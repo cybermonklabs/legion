@@ -13,13 +13,14 @@
  * IndexedDB is two rows, and a restore applies it once: the second copy changes nothing and goes.
  * A browser with no IndexedDB holds each kept edit in the page's memory instead, as it holds the
  * edits it types, and keeps its key until the server answers 1 to a frame that carried it or the
- * person discards it (`keepInMemory`).
+ * person discards it (`keepUnloadRowInMemory`).
  */
 
 import { startEverySessionSave } from "./editing-session";
 import {
-  keepInMemory,
+  keepUnloadRowInMemory,
   openPendingEdits,
+  type PendingEdits,
   type RowDocument,
   readKeptRows,
   setPageHiding,
@@ -173,14 +174,15 @@ async function documentHolds(row: UnloadRow): Promise<boolean> {
  * document with what the going page's store would have held, and removes the key of each it
  * recorded. It lists the keys in this task, before it waits for anything, and removes no key it
  * did not list: a key a tab writes after that stays. One tab's edits of a document are recorded in
- * the order it made them, after the rows its store already holds; a refused record keeps its key
- * and every later key of that run, each of which builds on it, for the next move, and answers them
- * as unrecorded. A record that meets a row under its key - another tab that loaded at the same
- * time moves the same edits under the same client - counts as recorded where a row of the
- * document holds the edit, which that tab stored, and is made again on a store opened afresh
- * where none does. Where the browser opens no IndexedDB, it holds each edit of the run in the
- * page's memory as a row of its document, in the same order, and keeps its key: the key goes as
- * that row does (`keepInMemory`). A key whose value it cannot read stays as it is.
+ * the order it made them, after the rows its store already holds; a refused record, or a store
+ * that fails to open, keeps its key and every later key of that run, each of which builds on it,
+ * for the next move, and answers them as unrecorded, while every other run is still moved. A
+ * record that meets a row under its key - another tab that loaded at the same time moves the same
+ * edits under the same client - counts as recorded where a row of the document holds the edit,
+ * which that tab stored, and is made again on a store opened afresh where none does. Where the
+ * browser opens no IndexedDB, it holds each edit of the run in the page's memory as a row of its
+ * document, in the same order, and keeps its key: the key goes as that row does
+ * (`keepUnloadRowInMemory`). A key whose value it cannot read stays as it is.
  */
 export async function moveUnloadFallback(
   storage: Storage = window.localStorage
@@ -209,9 +211,22 @@ export async function moveUnloadFallback(
     if (first === undefined) continue;
     const writer = { document: first.document, login: first.login };
     const open = () => openPendingEdits(first.artifactId, first.clientId, first.deletes, writer);
-    let store = await open();
+    // A store that fails to open - a read of the client's last row the browser refuses - leaves
+    // this run's keys for the next move and answers its edits as unrecorded; the other runs go on,
+    // and the keys of those recorded before it go.
+    let store: PendingEdits | undefined;
+    try {
+      store = await open();
+    } catch (error) {
+      console.error(
+        "Could not open the store of a kept document edit; it stays for the next load",
+        error
+      );
+      unrecorded.push(...run.map(({ row }) => row));
+      continue;
+    }
     if (store === undefined) {
-      for (const { key, row } of run) keepInMemory(row, { key, storage });
+      for (const { key, row } of run) keepUnloadRowInMemory(row, { key, storage });
       inMemory += run.length;
       continue;
     }

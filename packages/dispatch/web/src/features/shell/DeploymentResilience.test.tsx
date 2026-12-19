@@ -966,6 +966,45 @@ test("a hidden retired page whose storage refuses the write offers Reload and re
   }
 });
 
+// The chunk recovery keeps the same rule as `web/index.html`'s inline script: a reload it could
+// not record is one nothing bounds, so where the storage refuses the record, a chunk that fails -
+// one the inline script hands over (`__dispatchChunkFailed`), or Vite's own - reloads nothing,
+// however often it fails.
+test("a chunk failure in a tab whose storage refuses the write reloads nothing, however often it fails", () => {
+  const real = window.sessionStorage;
+  real.clear();
+  const refusing: Storage = {
+    clear: () => real.clear(),
+    getItem: (name) => real.getItem(name),
+    key: (index) => real.key(index),
+    get length() {
+      return real.length;
+    },
+    removeItem: (name) => real.removeItem(name),
+    setItem: () => {
+      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    },
+  };
+  const own = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  Object.defineProperty(window, "sessionStorage", { configurable: true, value: refusing });
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  try {
+    for (let failure = 0; failure < 5; failure += 1) {
+      window.__dispatchChunkFailed?.();
+      window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+      window.dispatchEvent(new Event("pagehide"));
+      window.dispatchEvent(new Event("pageshow"));
+    }
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
+    reload.mockRestore();
+    if (own === undefined) Reflect.deleteProperty(window, "sessionStorage");
+    else Object.defineProperty(window, "sessionStorage", own);
+    real.clear();
+  }
+});
+
 // An unknown event never reloads by itself, hidden or not: its page may hold reads a reload of the
 // same build would only repeat, and the notice offers Reload for it instead.
 test("an unknown event on a hidden page offers Reload and reloads nothing", () => {

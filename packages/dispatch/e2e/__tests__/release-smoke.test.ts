@@ -128,21 +128,34 @@ env > "$STUB_DIR/harness-env"
 stack=$(mktemp -d)
 children=()
 stop() { kill "\${children[@]}" 2>/dev/null; wait 2>/dev/null; rm -rf "$stack"; exit 0; }
+give_up() { echo "stand-in bun: $1" >&2; kill "\${children[@]}" 2>/dev/null; rm -rf "$stack"; exit 1; }
 trap stop TERM INT
+# Each stand-in server binds port 0 and the port is read from what it prints, so no other program
+# can take a port found free first. Each wait gives up after 30 s.
 serve() {
-  local name=$1 binary=$2 web=$3 root commit
+  local name=$1 binary=$2 web=$3 root commit log
   local binary_of=STUB_\${name}_BINARY web_of=STUB_\${name}_WEB commit_of=STUB_\${name}_COMMIT
   web=\${!web_of:-$web}
   commit=\${!commit_of:-$(tr -d '\\n' < "$(dirname "$binary")/COMMIT")}
   root=$(mktemp -d "$stack/root.XXXXXX")
   cp -R "$web/." "$root/"
   printf '{"ok":true,"commit":"%s"}' "$commit" > "$root/healthz"
-  port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-  python3 -m http.server "$port" --bind 127.0.0.1 --directory "$root" > /dev/null 2>&1 &
+  log="$root.server"
+  python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$root" > "$log" 2>&1 &
   children+=($!)
+  port=""
+  for _ in $(seq 300); do
+    [[ $(< "$log") =~ port\\ ([0-9]+) ]] && { port=\${BASH_REMATCH[1]}; break; }
+    sleep 0.1
+  done
+  [ -n "$port" ] || give_up "the stand-in server of $name named no port within 30 s: $(< "$log")"
   DISPATCH_PORT=$port DISPATCH_WEB_DIST=$web "\${!binary_of:-$binary}" 600 &
   children+=($!)
-  until curl -fsS -o /dev/null "http://127.0.0.1:$port/healthz"; do sleep 0.1; done
+  for _ in $(seq 300); do
+    curl -fsS -o /dev/null "http://127.0.0.1:$port/healthz" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  give_up "the stand-in server of $name did not answer /healthz within 30 s"
 }
 if [ "\${DISPATCH_E2E_PROCESSES:-1}" = 2 ]; then
   serve B "$DISPATCH_E2E_BINARY_B" "\${DISPATCH_E2E_WEB_DIST_B:-$DISPATCH_E2E_WEB_DIST}"

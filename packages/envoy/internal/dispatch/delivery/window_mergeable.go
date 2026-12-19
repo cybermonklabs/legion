@@ -131,11 +131,18 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 	if _, err := repo.spelledAs(data.Repository.NameWithOwner); err != nil {
 		return err
 	}
+	var failed []error
 	for i, target := range targets {
-		p, present := data.Repository.Pulls["p"+strconv.Itoa(i)]
+		alias := "p" + strconv.Itoa(i)
+		p, present := data.Repository.Pulls[alias]
 		// Absence is no observation. An explicit null retains the UNKNOWN handling below.
 		if !present {
 			cost.missingPullAliases++
+			continue
+		}
+		// Nor is a pull request GitHub refused a part of; the others are read all the same.
+		if failure := data.Repository.failures[alias]; failure != nil {
+			failed = append(failed, fmt.Errorf("the mergeability read of #%d: %w", target.number, failure))
 			continue
 		}
 		answer := ""
@@ -143,10 +150,10 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 			answer = p.Mergeable
 		}
 		if err := r.writeMergeableTarget(ctx, target, answer, started); err != nil {
-			return err
+			return errors.Join(append(failed, err)...)
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 func (r *WindowReconcile) writeMergeableTarget(ctx context.Context, target windowMergeableTarget, answer string, started time.Time) error {

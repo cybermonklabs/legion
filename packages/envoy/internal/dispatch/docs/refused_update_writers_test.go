@@ -296,8 +296,8 @@ func TestTheBlockIDBackfillWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *
 }
 
 // What a peer's update could not integrate is stored on its own, as the bytes a commit parked
-// (storeParked, AppendParkedUpdate): they wait for an edit the room has not received, and they can
-// as well build on an update the gate refused. storeParked reads the instance's mark before it
+// (storeParkedEntry, AppendParkedUpdate): they wait for an edit the room has not received, and they
+// can as well build on an update the gate refused. storeParkedEntry reads the instance's mark before it
 // appends them, and the gate reads it again once the append holds the document's lock
 // (gateAppend, appendRoomTx), which is the read that decides: the refusal that marks the
 // instance takes the mark under that lock. Here bob's update parks bytes of another client and

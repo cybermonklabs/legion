@@ -424,7 +424,7 @@ func removingDocument(t *testing.T, database *store.Store, artifactID string) pg
 }
 
 // A delete of an untouched document removes its row, and the removal can race a socket's token.
-// The token step reads the document's count of deletes again, with no lock (D7). A removal that
+// The token step reads the document's count of deletes again, with no lock. A removal that
 // committed before that read closes the socket before any answer to its token: 4410 for a page
 // with the document-delete capability, 4412 for an earlier page, a close on which the page neither
 // applies nor prunes the saved row of another client it holds (otherClientsRow). A removal that
@@ -683,7 +683,7 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 			// The issue closed longer ago than closeMargin before the writer's edit, and no room
 			// sync runs here, so nothing tells the room: the gate refuses the edit, the room's
 			// persistence drops it and marks the instance, and the close that starts waits. The
-			// store hold keeps the edit's SyncStatus back for good and the close drops it (R6), so
+			// store hold keeps the edit's SyncStatus back for good and the close drops it, so
 			// the writer's Ping is answered with no SyncStatus 1 before it.
 			writeIssueClosedAgo(t, database, "DOC-1", closeMargin+30*time.Second)
 			sendUpdate(t, writer, artifactID, typedParagraph(t, "Typed after the issue closed."))

@@ -20,6 +20,7 @@ What a test needs beyond `bazel test --config=ci` is an attribute of its target:
 
 `//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
 It keeps the analysis that native `go test` ran before each package's tests; rules_go's `go_test` runs no vet.
+`//packages/envoy:code_rules_vet` runs the module's code-rule analyzers (`packages/envoy/internal/lint`, through `cmd/code-rules`) as `go vet -vettool` on Linux, once for each tag set `.github/scripts/go_build_tags.py . linux <arch>` prints, from an empty Go build cache ([the lint notes](../../.github/ci-notes/ci-job-lint.md#the-code-rule-vet)).
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
 the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.
@@ -41,7 +42,8 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 
 ## Optional servers for a target
 
-`go_test`, `harness_test`, `deadline_test` (and so `with_tools_test`, which passes it on) and `bun_test` accept `services = ["postgres"]`, `["postgres_bun"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations; `go_test` and `deadline_test` also take `job_services`, the services whose servers the job runs and the target reads besides.
+`go_test`, `harness_test`, `deadline_test` (and so `with_tools_test`, which passes it on) and `bun_test` accept `services = ["postgres"]`, `["postgres_bun"]`, `["postgres_pg_stat"]`, `["postgres_commit_ts"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations; `go_test` and `deadline_test` also take `job_services`, the services whose servers the job runs and the target reads besides.
+`postgres_commit_ts` is the postgres service's server with `track_commit_timestamp=on` (`//bazel/postgres:server_commit_ts`), which gives its URL as `LEGION_TEST_PG_DSN`; the load tool's Postgres tests (`//packages/envoy/loadtest:loadtest_postgres_test`) run on it.
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
 They wait for its health checks before the test starts and stop its servers when the target ends.
@@ -50,9 +52,10 @@ For a Go target, the service wrapper runs `<name>_run`, which runs the Go test `
 A deadline makes the public target a timed wrapper around `<name>_service`, bounding service startup, the test and cleanup.
 Tools and checks compose with services; `services` defaults to empty.
 A `go_test_part` inherits its base's services unless it selects its own.
+A `go_test_part` with `shared = True` runs its base's inner Go test, compiled and linked once, under a deadline wrapper of its own, and takes `tools` as every other part does: `with_tools_test` is then that wrapper, so `bazel/tools/with-tools.sh` puts the declared tools first on `PATH` and in their variables before the binary runs, as the service wrapper's `<name>_run` where the part has services; it takes no `check`.
 For a Bun target, the service wrapper runs `<name>_inner`, the manual sh_test of `bazel/bun/runner.sh` (of `bazel/tools/with-tools.sh` around it when the target names tools); the wrapper carries the runner's args and env, as a `harness_test`'s does, and both are built by `bazel/sh/defs.bzl`'s `service_runner_test`.
 `bun_test` also takes `tools` (`bazel/tools/defs.bzl`): `with_tools_test` runs the runner under `bazel/tools/with-tools.sh`, so the declared tools are first on `PATH` and in their variables before the runner copies anything.
-Bun 1.4.4's SQL client refuses a SCRAM verifier of fewer than 4,096 iterations, and the postgres service's server stores one; a Bun target names `postgres_bun` instead (`//bazel/postgres:server_bun`, the same server with its verifier at 4,096 iterations, and the same three variables), `bun_test` refuses `postgres` and `postgres_pg_stat`, and `//bazel/bun:service_test` holds that.
+Bun 1.4.4's SQL client refuses a SCRAM verifier of fewer than 4,096 iterations, and the postgres service's server stores one; a Bun target names `postgres_bun` instead (`//bazel/postgres:server_bun`, the same server with its verifier at 4,096 iterations, and the same three variables), `bun_test` refuses `postgres`, `postgres_pg_stat` and `postgres_commit_ts`, and `//bazel/bun:service_test` holds that.
 A file a Bun target names in a `BUN_RUNNER_RUNFILE_ONLY_` variable, as `$(rlocationpath <label>)`, stays out of the runner's copy and is read through `TEST_SRCDIR`; `bun_test` writes `<name>_runfile_kinds`, each such file's kind as Bazel's `File.is_source` gives it, and `bazel/bun/runner.sh` refuses one that is a source file, which the copy would then hide (`//bazel/bun:runner_test`).
 
 The wrapper drops the target's `no-sandbox`, `requires-network` and `local` and runs in the sandbox; unless the target also reads a job's server (`job_services`), it is tagged `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
@@ -123,13 +126,12 @@ When `data` is omitted, a part takes the data of its base go_test; explicit `dat
 Tool activation is per target; each part runs only the tools it names.
 A browser or shell suite can call `with_tools_test` itself; `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does (`bazel/sh/harness.sh`, in a copy of the runfiles' main tree) under the wrapper.
 `with_tools_test` takes `services` through `deadline_test`'s service path (`bazel/sh/defs.bzl`): the wrapper then runs as `<name>_run`, the test of a `service_test`, and the deadline bounds the servers' startup and cleanup too.
-The tool names are `actionlint`, `bazel`, `bun`, `bun_checkout`, `changie`, `claude`, `codex`, `crane`, `docker_compose_2_12_2`, `go`, `gofmt`, `helm`, `jj`, `jq`, `lean`, `nats_servers`, `omp`, `postgresql`, `postgresql_server`, `pulumi`, `pyyaml`, `quint`, `shellcheck`, `source_tree`, `source_tree_git`, `squawk`, `tmux` and `uv`.
-Each but `bun`, `bun_checkout`, `go`, `gofmt`, `postgresql`, `postgresql_server`, `source_tree`, `source_tree_git` and `tmux` (described below) is a repository `MODULE.bazel` fetches and holds to a digest a file of this repository pins (`bazel/ci_tools.bzl`: a row of `.github/ci-tools.yaml`, `.omp-pin` with the worker image's `ARG OMP_SHA256`, or `.claude-code-pin` and `.codex-pin` with the npm integrity), one for each CPU type, which `bazel/tools/BUILD.bazel` picks by the target platform.
-`omp` and `uv` have an x86_64 build alone: a test that names one is incompatible with arm64 and must also carry the `x86_64` tag, which sends it to an x86_64 leg.
+The tool names are the keys of `TOOLS` in `bazel/tools/defs.bzl`: each entry names the labels the wrapper puts first on `PATH` (`path`), the variables it sets to a runfile or to its directory (`files`, `dirs`), and the tool's other runfiles (`data`), and the comment above it says what the tool is.
+Each tool not described below is a repository `MODULE.bazel` fetches and holds to a digest a file of this repository pins (`bazel/ci_tools.bzl`: a row of `.github/ci-tools.yaml`, `.omp-pin` with the worker image's `ARG OMP_SHA256`, or `.claude-code-pin` and `.codex-pin` with the npm integrity), one for each CPU type, which `bazel/tools/BUILD.bazel` picks by the target platform.
+A tool whose `linux_tool` in `bazel/tools/BUILD.bazel` passes `arm64 = False` has an x86_64 build alone: a test that names one is incompatible with arm64 and must also carry the `x86_64` tag, which sends it to an x86_64 leg.
 `pyyaml` is one repository for both CPU types, since PyYAML is pure Python: the wrapper sets `PYTHONPATH` to the directory that holds its pinned `yaml` package, so the runner's `python3` imports that and no host copy, and its control checks that import.
-`//bazel/tools:tool_<name>_test` is the control of each of those tools and of `go`: under the wrapper, its name answers to the declared runfile and prints the pinned release.
-`claude`, `codex`, `omp` and `uv` also set `LEGION_TEST_CLAUDE`, `LEGION_TEST_CODEX`, `LEGION_TEST_OMP` and `LEGION_TEST_UV` to that runfile; `nats_servers` sets `TESTNATS_SERVER_2_10_29` and `TESTNATS_SERVER_2_15_4`; `quint` sets `QUINT_HOME` to the directory holding its pinned evaluator.
-Nine tools are not repositories of `bazel/ci_tools.bzl`:
+`//bazel/tools:tool_<name>_test` is the control of each tool `bazel/tools/BUILD.bazel` gives one: under the wrapper, its name answers to the declared runfile and prints the pinned release.
+These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
@@ -171,6 +173,7 @@ Nine tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH`; tmux publishes no binary of its own.
 
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
+`with_tools_test` drops from a target's `env_inherit` each variable its tools set, since Bazel gives an inherited variable the client's value over `env`: a part that names `omp` and inherits `LEGION_TEST_OMP` from its base still gets the declared runfile where CI's leg sets that variable.
 Tool declaration alone does not install or start a service.
 `.bazelrc`'s `ci` config forwards `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs, in the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
 `setup-bazel` writes `LEGION_RUNNER_TOOLS` and empty service identities; the test leg's service step writes a container job's own container (test-browser's image and options), and no job service, into a frozen runtime rc file.

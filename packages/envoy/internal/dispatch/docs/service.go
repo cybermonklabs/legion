@@ -46,9 +46,9 @@ var (
 	// ErrServiceUnavailable reports a room that could not load or persist durably.
 	ErrServiceUnavailable = errors.New("document service unavailable")
 	// ErrEarlierPageRefused refuses a write of text from an earlier page (webcaps.EarlierPage) to a
-	// document whose count of deletes is above 0 (the spec's unsafe write): the page's code cannot
-	// see a delete, so its text can predate one. Nothing is written, and the page keeps what it
-	// sent. The page reads EarlierPageRefusedMessage.
+	// document whose count of deletes is above 0: the page's code cannot see a delete, so its text
+	// can predate one. Nothing is written, and the page keeps what it sent. The page reads
+	// EarlierPageRefusedMessage.
 	ErrEarlierPageRefused = errors.New("an earlier page's text was refused: the document has been deleted since")
 	// ErrDocumentDeletedSinceRead refuses a write of caller content made at a count of deletes
 	// other than the document's, from any caller but an earlier page (ErrEarlierPageRefused): the
@@ -237,10 +237,11 @@ type Deps struct {
 // its preflight load, and only while its head is still the one that load read. Load, ygo's, is a
 // room's load. Head is the version Load would fold up to now, which says whether a state loaded
 // earlier is still the stored one. DocumentStamp names the stored state a read of the document
-// meets now, and LoadDocument is that state decoded once with the stamp it was read under, which
-// a read of a document no room holds caches its rendering by (coldRead). compactRoom is the
-// compaction every path Dispatch compacts a document on runs (a room's close, the compaction
-// queue, the compaction sweep), under the tail rule; Compact, ygo's, is the keep-N rule only.
+// meets now, DocumentStamps each of several documents' in one batch, and LoadDocument is that
+// state decoded once with the stamp it was read under, which a read of a document no room holds
+// caches its rendering by (coldRead). compactRoom is the compaction every path Dispatch compacts a
+// document on runs (a room's close, the compaction queue, the compaction sweep), under the tail
+// rule; Compact, ygo's, is the keep-N rule only.
 // pgVersioned is the PgVersioned the store is or wraps, which New hands the Service's
 // per-process values: its process id (Service.ProcessID), which every content-changing write's
 // announcement names (announceDocumentHead), and its note of each append and load
@@ -257,6 +258,7 @@ type VersionedStore interface {
 	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error)
 	Head(ctx context.Context, room string) (persistence.Version, error)
 	DocumentStamp(ctx context.Context, room string) (DocumentStamp, error)
+	DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error)
 	LoadDocument(ctx context.Context, room string) (LoadedDocument, error)
 	compactRoom(ctx context.Context, room string, rule compactRule, wait bool) (compactResult, error)
 	pgVersioned() *PgVersioned
@@ -639,7 +641,8 @@ type Service struct {
 	evictions duty.Work
 	// parkedAppends counts the rooms' appenders of parked bytes (handOffParked), which Shutdown
 	// waits for once ygo's Shutdown has ended the read loops that hand bytes off. It is never
-	// stopped: a read loop that hands bytes off while Shutdown runs is counted before that wait.
+	// stopped: an appender a read loop or a releaser of held messages (awaitQueuedParked) starts
+	// while that wait runs is counted, and the wait waits for it too.
 	parkedAppends duty.Work
 	// refusals counts the durable rewrites after a guarded landing refused page content
 	// (refuseGuardedLater). They run outside the document goroutine and every lock, and Shutdown
@@ -1756,8 +1759,10 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		return drainErr
 	}
 	err := s.srv.Shutdown(ctx)
-	// ygo's Shutdown has ended every read loop, so no hand-off starts an appender after this wait
-	// begins, and the appenders store what the read loops handed off before the store goes.
+	// ygo's Shutdown has ended every read loop, so no read loop hands bytes off after this wait
+	// begins. A releaser of held messages can still start an appender for bytes already queued
+	// (awaitQueuedParked); one that begins before the wait ends is waited for, so the appenders
+	// store what was handed off before the store goes.
 	if s.awaitingParkedAppends != nil {
 		s.awaitingParkedAppends()
 	}
@@ -2446,11 +2451,6 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
 		return advanced, err
 	}
-	// The settlement's own transaction commits here rather than through Ledger.Commit, so the
-	// display tree of the version it wrote is stored here too: a settlement's version is a text
-	// a reader is shown like any other, and its markdown is this write's own, not the markdown of
-	// the version the route before it wrote.
-	ledger.storeVersionTrees(ctx)
 	if advanced {
 		s.noteStoredUpdates(room, int64(appended[len(appended)-1]))
 	}

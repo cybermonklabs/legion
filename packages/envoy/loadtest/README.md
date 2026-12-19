@@ -3824,14 +3824,16 @@ histograms whose buckets end at 1, 2, 5, 10, 20, 50, 100, 200, 500, 1,000, 2,000
 ### Hold check
 
 The store hold's delivery judgments, for each step with editors.
-Four floors keep a judgment from passing without making a measured failure UNKNOWN: a step whose
+Five floors keep a judgment from passing without making a measured failure UNKNOWN: a step whose
 editors sent under 90% of their target rate (every judgment), judgment 2 under 1,000 paired
-markers, judgment 3 with no store wait measured, and judgments 2 and 3 with a marker the probe
-never found whose delivery cannot be told (Marker deliveries, Editors, above), or that a summary
-written before deliveries were recorded gives no delivery. Under a floor, a judgment that would
-pass is `UNKNOWN`, naming the floor, and one that fails on what was measured is `FAIL`; a step
-short of the rate ends its `FAIL` cells with the share sent. A marker the probe never found that an
-editor received fails judgments 2 and 3, naming the count delivered and never stored. A marker
+markers, judgment 3 with no store wait measured, judgments 2 and 3 with a marker the probe never
+found whose delivery cannot be told (Marker deliveries, Editors, above), or that a summary written
+before deliveries were recorded gives no delivery, and judgments 2 and 3 on a summary.json written
+before stats held a p95 (`p95 not recorded`, `delivery p95 not recorded`; the tables show such a
+p95 as `-`, never 0). Under a floor, a judgment that would pass is `UNKNOWN`, naming the floor,
+and one that fails on what was measured is `FAIL`; a step short of the rate ends its `FAIL` cells
+with the share sent. A marker the probe never found that an editor received fails judgments 2 and
+3, naming the count delivered and never stored. A marker
 neither found nor delivered measures no delivery beyond the store and floors nothing; the cell
 counts it after the verdict, as `PASS (27 / 53 (1,389)), 1 marker neither stored nor delivered`.
 A judgment with nothing measured is `UNKNOWN`. Which step each judgment binds at is the

@@ -10,8 +10,9 @@ body: |-
   lets the page delete the saved edit, with no reconnect. A part the room refuses gets the refusal.
   A socket's Ping is answered while its answer waits, so a slow store no longer stops the socket.
   Shutdown waits until the bytes of such a waiting part are stored. After a reload, a page sends an
-  edit that the document already holds again, and deletes its saved row only on the answer of 1 to
-  that frame. Dispatch's test switches add `parked_append_pause`, and its test hooks add
+  edit that the document already holds again, and deletes its saved row only on an answer of 1 to
+  a frame that carried it or to a later state the room asked for. Dispatch's test switches add
+  `parked_append_pause`, and its test hooks add
   `GET /api/v1/artifacts/{id}/_test/hold-verdicts`.
 time: 2026-12-17T19:08:41.000000000Z
 custom:

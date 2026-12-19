@@ -8,6 +8,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { Y } from "@legion/proof-editor/sync-wire";
 import type { Request, Response, WebSocket } from "@playwright/test";
 
 import {
@@ -90,7 +91,11 @@ async function withAgentPage(
 ): Promise<void> {
   const context = await openBearerContext(browser, { bearer: token.token, origin });
   try {
-    await use(await context.newPage(), context);
+    const page = await context.newPage();
+    const opened: string[] = [];
+    openedSockets.set(page, opened);
+    page.on("websocket", (socket) => opened.push(socket.url()));
+    await use(page, context);
   } finally {
     await context.close();
   }
@@ -220,6 +225,166 @@ async function redirectingOrigin(
   return listening(server);
 }
 
+/** A Yjs update of a client of its own that appends a paragraph holding `text` to document `id`, as
+ *  a page's editor would send it: built over the room's state, which the yjs-state test hook
+ *  answers (the live room's, else a load of the stored history), so it lands after the last block
+ *  the schema holds. */
+async function newParagraph(id: string, text: string): Promise<number[]> {
+  const response = await fetch(new URL(`/api/v1/artifacts/${id}/_test/yjs-state`, baseUrl), {
+    headers: await userHeaders("alice"),
+  });
+  expect(response.status, "GET .../_test/yjs-state answered").toBe(200);
+  const { live, stored } = (await response.json()) as {
+    live: string | null;
+    stored: string | null;
+  };
+  const state = live ?? stored;
+  if (state === null) throw new Error(`the server holds no state of document ${id}`);
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, Uint8Array.from(Buffer.from(state, "base64")));
+    const before = Y.encodeStateVector(doc);
+    doc.transact(() => {
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText(text)]);
+      doc.getXmlFragment("prosemirror").push([paragraph]);
+    });
+    return [...Y.encodeStateAsUpdate(doc, before)];
+  } finally {
+    doc.destroy();
+  }
+}
+
+/** Sends `update` over a document socket of `page`'s own, which carries the page's bearer as the
+ *  page's own socket does: the token, a SyncStep1, and once the room's SyncStep2 is in, the
+ *  update as a Sync Update frame, then reads the room's answers for a second. It answers
+ *  `sent <scope> [<answers>]`: the scope the room's Authenticated message named, and the type of
+ *  each message after the update (`8:<n>` a SyncStatus answering n, `7` a Stateless refusal), or
+ *  `closed <code>` where the socket closed first. A read-only page's editor sends nothing it
+ *  types, so this is the write the server must not store. */
+async function sendOverPageSocket(
+  page: Page,
+  artifactId: string,
+  update: number[]
+): Promise<string> {
+  const address = documentSocketAddress(page, artifactId).href;
+  return await page.evaluate(
+    ({ address, artifactId, update }) => {
+      const varUint = (out: number[], value: number) => {
+        let rest = value;
+        while (rest > 127) {
+          out.push((rest & 127) | 128);
+          rest = Math.floor(rest / 128);
+        }
+        out.push(rest);
+      };
+      const bytes = (out: number[], value: Uint8Array) => {
+        varUint(out, value.length);
+        for (const byte of value) out.push(byte);
+      };
+      const frame = (build: (out: number[]) => void) => {
+        const out: number[] = [];
+        bytes(out, new TextEncoder().encode(artifactId));
+        build(out);
+        return Uint8Array.from(out);
+      };
+      const readUint = (data: Uint8Array, at: number): [number, number] => {
+        let value = 0;
+        let scale = 1;
+        let next = at;
+        for (;;) {
+          const byte = data[next++] ?? 0;
+          value += (byte & 127) * scale;
+          if (byte < 128) return [value, next];
+          scale *= 128;
+        }
+      };
+      // The page's own socket's address and its token, the schema version it names: a raw socket
+      // admitted as the page's is admitted as the page's own.
+      const schemaVersion = new URL(address).searchParams.get("schema_version") ?? "";
+      const socket = new globalThis.WebSocket(address);
+      socket.binaryType = "arraybuffer";
+      const done = Promise.withResolvers<string>();
+      socket.onopen = () => {
+        // Hocuspocus: Auth (2) with its Token (0); Sync (0) with SyncStep1 (0) and an empty state
+        // vector.
+        socket.send(
+          frame((out) => {
+            varUint(out, 2);
+            varUint(out, 0);
+            bytes(out, new TextEncoder().encode(schemaVersion));
+          })
+        );
+        socket.send(
+          frame((out) => {
+            varUint(out, 0);
+            varUint(out, 0);
+            bytes(out, Uint8Array.of(0));
+          })
+        );
+      };
+      let scope = "none";
+      let sent = false;
+      const answers: string[] = [];
+      socket.onmessage = (event) => {
+        const data = new Uint8Array(event.data as ArrayBuffer);
+        const [nameLength, nameEnd] = readUint(data, 0);
+        const [type, typeEnd] = readUint(data, nameEnd + nameLength);
+        if (type === 2) {
+          // Auth (2), Authenticated (2) and its scope.
+          const [kind, kindEnd] = readUint(data, typeEnd);
+          if (kind === 2) {
+            const [length, start] = readUint(data, kindEnd);
+            scope = new TextDecoder().decode(data.slice(start, start + length));
+          }
+          return;
+        }
+        if (sent) {
+          if (type === 8) answers.push(`8:${readUint(data, typeEnd)[0]}`);
+          else if (type === 7) answers.push("7");
+          return;
+        }
+        if (type !== 0 || readUint(data, typeEnd)[0] !== 1) return;
+        sent = true;
+        // Sync (0), Update (2) and the update.
+        socket.send(
+          frame((out) => {
+            varUint(out, 0);
+            varUint(out, 2);
+            bytes(out, Uint8Array.from(update));
+          })
+        );
+        // A second after the update, the room has answered it.
+        setTimeout(() => {
+          socket.onclose = null;
+          socket.close();
+          done.resolve(`sent ${scope} [${answers.join(" ")}]`);
+        }, 1000);
+      };
+      socket.onclose = (event) => done.resolve(`closed ${event.code}`);
+      // A room answers within a second; thirty leave a loaded machine room to load one.
+      setTimeout(() => done.resolve("no SyncStep2 within 30 s"), 30_000);
+      return done.promise;
+    },
+    { address, artifactId, update }
+  );
+}
+
+/** The address of each socket a page of this file opened, in order (`withAgentPage` records them
+ *  from the page's start). */
+const openedSockets = new WeakMap<Page, string[]>();
+
+/** The address of the document socket `page` opened to `artifactId`, with the query its page sent
+ *  (schema version, creatable version, capability, delete count). */
+function documentSocketAddress(page: Page, artifactId: string): URL {
+  const path = `/ws/doc/${encodeURIComponent(artifactId)}`;
+  const address = (openedSockets.get(page) ?? [])
+    .map((name) => new URL(name))
+    .find((url) => url.pathname === path);
+  if (address === undefined) throw new Error(`the page opened no document socket to ${path}`);
+  return address;
+}
+
 // SLOW(>=2s): a page load of the document, its typing, and the stored text read until it holds
 // what was typed.
 test("an agent's page under its person's bearer loads as that person, sends the bearer on every request, holds no cookie, and stores what it types", async ({
@@ -248,6 +413,19 @@ test("an agent's page under its person's bearer loads as that person, sends the 
     expect(sent, "the page sent the server its requests").toBeGreaterThan(0);
     expect(unbearing, "every request the page sent the server carried its bearer").toEqual([]);
     expect(refused, "no answer refused the bearer").toEqual([]);
+
+    // The same frame the read-only row sends below is stored under this bearer, so that row's
+    // check of its frame can fail.
+    const sentText = "Sent over a socket of the agent's page.";
+    expect(
+      await sendOverPageSocket(page, document.id, await newParagraph(document.id, sentText)),
+      "the writing page's own socket joined read-write and its update was answered 1"
+    ).toMatch(/^sent read-write \[.*8:1/u);
+    await expect
+      .poll(async () => (await getArtifactText(document.id)).markdown, {
+        message: "the stored text holds the paragraph the page's own socket sent",
+      })
+      .toContain(sentText);
   });
 });
 
@@ -275,8 +453,18 @@ test("an agent's page under a read-only bearer draws the document read-only whil
     await page.keyboard.press("End");
     await page.keyboard.type(typed);
     await expect(documentEditor(page)).not.toContainText(typed);
+    // The editor of a read-only page sends nothing it types, so the server's refusal is tested by
+    // a frame the page's own socket sends: the one the row above shows stored under a writing
+    // bearer.
+    const sentText = "Sent over a socket of the read-only page.";
+    expect(
+      await sendOverPageSocket(page, document.id, await newParagraph(document.id, sentText)),
+      "the read-only page's own socket joined, not read-write, and its update was not answered 1"
+    ).toMatch(/^sent (?!read-write)\S+ \[(?!.*8:1)/u);
     for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
-      expect((await getArtifactText(document.id)).markdown, "nothing typed is stored").toBe(before);
+      expect((await getArtifactText(document.id)).markdown, "nothing typed or sent is stored").toBe(
+        before
+      );
       expect(await storedRows(page, document.id), "the page saved no row of its typing").toEqual(
         []
       );

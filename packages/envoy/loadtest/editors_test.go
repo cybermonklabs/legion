@@ -285,9 +285,9 @@ func TestTheSummaryPairsEachMarkersDeliveryWithItsOwnStoreWait(t *testing.T) {
 // neither stored nor delivered); marker 3 not received before its receiver's connection ended
 // without the room's close frame (unknown); marker 4 sent with no other editor relaying (unknown);
 // marker 5 received 50 ms after its send, after its sender had left (delivered, never found: the
-// case that breaks R4); marker 6 whose frame could not be written (no record). Control: let leave
-// drop the other editors' cursors on the editor that left, as it did, and marker 5 reads "not
-// delivered".
+// case where an editor reads an edit no store held); marker 6 whose frame could not be written
+// (no record). Control: let leave drop the other editors' cursors on the editor that left, as it
+// did, and marker 5 reads "not delivered".
 func TestEachMarkersDeliveryIsToldByTheStepsEnd(t *testing.T) {
 	t.Parallel()
 	seeded := crdt.EncodeStateAsUpdateV1(seededDocument(t), nil)
@@ -433,9 +433,10 @@ func TestTheDurableProbeStampsEachMarkerAtItsRowsCommit(t *testing.T) {
 // and its store wait is still its insert's. The probe refuses to start, naming what is missing, on
 // a Postgres that keeps no commit times (track_commit_timestamp off), and on one without
 // commit-trigger.sql's doc_updates trigger, so the editors report the durable latency as not
-// measured, with that reason. Needs LEGION_TEST_PG_DSN; a server with the setting on runs the first
-// cases, one with it off the last. Control: read the doc_updates row's own xmin in
-// durableProbeQuery, and marker 2's store wait reads about 200 ms.
+// measured, with that reason. Needs LEGION_TEST_PG_DSN (loopTestPG). On a server with the setting
+// off only the refusal runs, and the test then skips, naming the setting, or fails where the target
+// requires its Postgres tests (LOADTEST_PG_TESTS=required, loadtest_postgres_test). Control: read
+// the doc_updates row's own xmin in durableProbeQuery, and marker 2's store wait reads about 200 ms.
 func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 	pool, dsn := loopTestDBAt(t)
 	ctx := testwait.Context(t)
@@ -468,7 +469,10 @@ func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 	}
 	if commitTimes != "on" {
 		refused("track_commit_timestamp")
-		return
+		if loopTestPGRequired() {
+			t.Fatalf("track_commit_timestamp is %s on this server, and LOADTEST_PG_TESTS=required: the store-wait cases need it on", commitTimes)
+		}
+		t.Skipf("track_commit_timestamp is %s on this server: only the probe's refusal ran, and the store-wait cases need it on", commitTimes)
 	}
 	refused("public.loadtest_doc_update_commits")
 	// Twice, as stack.sh installs it on a seed that may hold it already: the file is idempotent.

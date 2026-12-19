@@ -586,8 +586,9 @@ async function testHook(
 }
 
 /** Holds every store of the browser edits the process's rooms of document `id` make for `ms` from
- *  now (`_test/hold-persistence`): the room applies and relays an edit meanwhile, and Postgres
- *  holds it only once the hold ends. */
+ *  now (`_test/hold-persistence`): the room applies an edit meanwhile, and relays it to the room's
+ *  other sockets, and Postgres holds it, only once the hold ends, since no socket receives an edit
+ *  before its store. */
 export function holdPersistence(id: string, ms: number): Promise<void> {
   return testHook("POST", `/api/v1/artifacts/${id}/_test/hold-persistence`, {
     duration: `${ms}ms`,
@@ -609,6 +610,9 @@ function itemClocks(update: Uint8Array): string[] {
 
 /** Every update the document `id`'s `doc_updates` holds, in the order the room stored them. */
 async function storedUpdates(id: string): Promise<Uint8Array[]> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(id)) {
+    throw new Error(`storedUpdates reads a document by its id, a uuid, not ${JSON.stringify(id)}`);
+  }
   const lines = await sql(
     `select encode(update, 'hex') from doc_updates where artifact_id = '${id}' order by version`
   );

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -820,11 +821,57 @@ type stat struct {
 	N   int     `json:"n"`
 	P50 float64 `json:"p50"`
 	P90 float64 `json:"p90"`
-	// P95 is read by the document-write limits, which bound a delivery at p95 and at p99. A
-	// summary.json written before it holds none, and reads as zero.
-	P95 float64 `json:"p95"`
-	P99 float64 `json:"p99"`
-	Max float64 `json:"max"`
+	// P95 is read by the hold check, which bounds a delivery at p95 and at p99. A summary.json
+	// written before stats held it has none: noP95 marks such a stat, whose P95 (0) is not a
+	// measurement (measuredP95).
+	P95   float64 `json:"p95"`
+	P99   float64 `json:"p99"`
+	Max   float64 `json:"max"`
+	noP95 bool
+}
+
+// UnmarshalJSON reads a stat as summary.json holds it, marking one with no p95 (noP95).
+func (s *stat) UnmarshalJSON(b []byte) error {
+	type plain stat
+	var v struct {
+		plain
+		P95 *float64 `json:"p95"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*s = stat(v.plain)
+	if v.P95 == nil {
+		s.P95, s.noP95 = 0, true
+	} else {
+		s.P95 = *v.P95
+	}
+	return nil
+}
+
+// MarshalJSON writes a stat with no p95 (noP95) without one, so a summary.json written again (the
+// cgroup merge rewrites its replay block) does not turn it into a measured 0.
+func (s stat) MarshalJSON() ([]byte, error) {
+	type plain stat
+	if !s.noP95 {
+		return json.Marshal(plain(s))
+	}
+	return json.Marshal(struct {
+		N   int     `json:"n"`
+		P50 float64 `json:"p50"`
+		P90 float64 `json:"p90"`
+		P99 float64 `json:"p99"`
+		Max float64 `json:"max"`
+	}{s.N, s.P50, s.P90, s.P99, s.Max})
+}
+
+// measuredP95 is the stat's P95, or NaN when its summary.json held none (noP95): num shows NaN as
+// "-", and a limit compared with it does not hold.
+func (s stat) measuredP95() float64 {
+	if s.noP95 {
+		return math.NaN()
+	}
+	return s.P95
 }
 
 // pct is the p-th percentile of sorted xs (the lower nearest rank).

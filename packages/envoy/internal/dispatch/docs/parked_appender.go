@@ -176,11 +176,11 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	}
 	if len(cut) > 0 {
 		// A refusal that committed while the append waited cut this guarded entry, all of it, or
-		// part of it with the rest stored. The frame that carried the entry must get no 1 (spec
-		// R1, R3): the page deletes a row on a 1 to a frame that carried it, and that row holds
-		// the cut part, which Postgres never holds. So the sender is refused before the entry
-		// counts as stored (or, cut to nothing, as settled, so no other socket's SyncStatus waits
-		// on it and the room does not fail).
+		// part of it with the rest stored. The frame that carried the entry must get no 1: the
+		// page deletes a row on a 1 to a frame that carried it, and that row holds the cut part,
+		// which Postgres never holds. So the sender is refused before the entry counts as stored
+		// (or, cut to nothing, as settled, so no other socket's SyncStatus waits on it and the
+		// room does not fail).
 		s.refuseCutSender(entry, cut)
 	} else if version == 0 {
 		// An instance the append found marked answers version 0, and is failed instead
@@ -192,7 +192,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 
 // refuseCutSender refuses the sender of entry, a guarded entry the refused suffixes cut took all
 // or part of while its append waited, before the entry counts as stored (storedParked), so the
-// frame that carried it gets no 1 (spec R1, R3).
+// frame that carried it gets no 1.
 //
 // The room's instance learns the suffixes first (refuseSuffix). A refusal another process
 // committed reaches this room by nothing else, and without them a frame of that suffix on the

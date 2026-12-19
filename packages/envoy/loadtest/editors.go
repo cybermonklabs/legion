@@ -745,18 +745,30 @@ type markerPair struct {
 // markerDelivery is one in-window marker update's delivery record: whether the durable probe found
 // its row; how many other editors of its document were relaying when it was sent (receivers) and
 // how many of them received it by the step's end; the first receipt's delay from the send, in ms;
-// and its delivery: "delivered" when an editor received it, "not delivered" when it had a receiver
-// and every receiver's connection lasted to the step's end or ended on the room's close frame
-// without receiving it, and "unknown" when it had no receiver, or a receiver's connection ended
-// without the room's close frame before receiving it.
+// and its delivery (markerDeliveryOutcome).
 type markerDelivery struct {
-	Marker          int64    `json:"marker"`
-	Found           bool     `json:"found"`
-	Receivers       int      `json:"receivers"`
-	Received        int      `json:"received"`
-	FirstDeliveryMs *float64 `json:"first_delivery_ms,omitempty"`
-	Delivery        string   `json:"delivery"`
+	Marker          int64                 `json:"marker"`
+	Found           bool                  `json:"found"`
+	Receivers       int                   `json:"receivers"`
+	Received        int                   `json:"received"`
+	FirstDeliveryMs *float64              `json:"first_delivery_ms,omitempty"`
+	Delivery        markerDeliveryOutcome `json:"delivery"`
 }
+
+// markerDeliveryOutcome is a marker update's delivery by the step's end (markerTrack.delivery),
+// which the summary counts each marker the probe never found by.
+type markerDeliveryOutcome string
+
+const (
+	// markerDelivered: an editor received it.
+	markerDelivered markerDeliveryOutcome = "delivered"
+	// markerNotDelivered: it had a receiver, and every receiver's connection lasted to the step's
+	// end or ended on the room's close frame without receiving it.
+	markerNotDelivered markerDeliveryOutcome = "not delivered"
+	// markerDeliveryUnknown: it had no receiver, or a receiver's connection ended without the
+	// room's close frame before receiving it.
+	markerDeliveryUnknown markerDeliveryOutcome = "unknown"
+)
 
 // markerTrack is one in-window marker update's delivery record while the step runs, under its
 // document's mu: its number, the other editors relaying when it was sent (receivers), how many of
@@ -794,14 +806,14 @@ func (c *editorConn) recordSent(clock uint64, at time.Time, inWindow bool, marke
 }
 
 // delivery is the record's delivery (markerDelivery.Delivery).
-func (t *markerTrack) delivery() string {
+func (t *markerTrack) delivery() markerDeliveryOutcome {
 	switch {
 	case t.got > 0:
-		return "delivered"
+		return markerDelivered
 	case t.receivers == 0 || t.missing > 0:
-		return "unknown"
+		return markerDeliveryUnknown
 	}
-	return "not delivered"
+	return markerNotDelivered
 }
 
 // summary reduces the workload once every goroutine has stopped.
@@ -862,11 +874,11 @@ func (w *editorWorkload) summary(durationS float64) *editorsSummary {
 				continue
 			}
 			switch md.Delivery {
-			case "delivered":
+			case markerDelivered:
 				out.MarkersDeliveredNotFound++
-			case "unknown":
+			case markerDeliveryUnknown:
 				out.MarkersDeliveryUnknownNotFound++
-			default:
+			case markerNotDelivered:
 				out.MarkersNeitherStoredNorDelivered++
 			}
 		}
@@ -931,43 +943,41 @@ func newDurableProbe(ctx context.Context, url string, docs []string) (*durablePr
 	if err != nil {
 		return nil, err
 	}
+	// fail closes the connection and answers err: the probe keeps it only once every check passes.
+	fail := func(err error) (*durableProbe, error) {
+		conn.Close(context.Background())
+		return nil, err
+	}
 	var commitTimes string
 	if err := conn.QueryRow(connectCtx, `select current_setting('track_commit_timestamp')`).Scan(&commitTimes); err != nil {
-		conn.Close(context.Background())
-		return nil, fmt.Errorf("read track_commit_timestamp: %w", err)
+		return fail(fmt.Errorf("read track_commit_timestamp: %w", err))
 	}
 	if commitTimes != "on" {
-		conn.Close(context.Background())
-		return nil, fmt.Errorf("track_commit_timestamp is %s on this Postgres: the probe times each marker to its row's commit (pg_xact_commit_timestamp)", commitTimes)
+		return fail(fmt.Errorf("track_commit_timestamp is %s on this Postgres: the probe times each marker to its row's commit (pg_xact_commit_timestamp)", commitTimes))
 	}
 	var copies bool
 	if err := conn.QueryRow(connectCtx, `select exists (select 1 from pg_trigger where tgname = 'loadtest_doc_update_commits' and tgrelid = 'public.doc_updates'::regclass and tgenabled <> 'D') and to_regclass('public.loadtest_doc_update_commits') is not null`).Scan(&copies); err != nil {
-		conn.Close(context.Background())
-		return nil, fmt.Errorf("read whether commit-trigger.sql's doc_updates trigger is installed: %w", err)
+		return fail(fmt.Errorf("read whether commit-trigger.sql's doc_updates trigger is installed: %w", err))
 	}
 	if !copies {
-		conn.Close(context.Background())
-		return nil, fmt.Errorf("this Postgres has no public.loadtest_doc_update_commits trigger on doc_updates (commit-trigger.sql, which loadgen seed-finish installs and loadgen trigger-sql prints): the probe reads each marker's store commit from it, since a rewrite of a doc_updates row moves the row's own xmin")
+		return fail(fmt.Errorf("this Postgres has no public.loadtest_doc_update_commits trigger on doc_updates (commit-trigger.sql, which loadgen seed-finish installs and loadgen trigger-sql prints): the probe reads each marker's store commit from it, since a rewrite of a doc_updates row moves the row's own xmin"))
 	}
 	p := &durableProbe{conn: conn, floors: map[string]int64{}, foundByMarker: map[int64]float64{}}
 	rows, err := conn.Query(connectCtx, `select artifact_id::text, max(version) from doc_updates where artifact_id = any($1::text[]::uuid[]) group by artifact_id`, docs)
 	if err != nil {
-		conn.Close(context.Background())
-		return nil, err
+		return fail(err)
 	}
 	for rows.Next() {
 		var doc string
 		var version int64
 		if err := rows.Scan(&doc, &version); err != nil {
 			rows.Close()
-			conn.Close(context.Background())
-			return nil, err
+			return fail(err)
 		}
 		p.floors[doc] = version
 	}
 	if err := rows.Err(); err != nil {
-		conn.Close(context.Background())
-		return nil, err
+		return fail(err)
 	}
 	return p, nil
 }

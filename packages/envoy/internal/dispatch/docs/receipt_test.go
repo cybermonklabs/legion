@@ -30,7 +30,7 @@ import (
 // held unstored when the SyncStatus was offered (send_hold.go, holdAnswerLocked). The page deletes
 // a saved row on that receipt alone, so a receipt that comes early loses the row's edit. A frame
 // whose bytes park waits for a part the room has not applied, so it gets no receipt at all: it is
-// answered 0 (INFRA-9179 R1, R2), once its parked bytes are stored too.
+// answered 0, once its parked bytes are stored too.
 //
 // Each row watches its sockets' SyncStatus messages and Pongs in the order they arrive
 // (answerWatch) and asks of each SyncStatus of 1 whether doc_updates held what it answers for
@@ -222,8 +222,8 @@ func (w *answerWatch) requireClosedWithNoReceipt(t *testing.T, who string, code 
 // requireClosedWithNoAnswer waits for the socket to end, and fails the test unless the server
 // closed it with code having sent it no SyncStatus at all, 0 or 1: the hold keeps every SyncStatus
 // of an instance whose store failed for good, and the close drops it. A frame whose bytes park is
-// answered 0 (INFRA-9179 R1, R2), so a hold that let that answer go after the failure shows here,
-// where a check for a 1 alone would pass.
+// answered 0, so a hold that let that answer go after the failure shows here, where a check for a
+// 1 alone would pass.
 func (w *answerWatch) requireClosedWithNoAnswer(t *testing.T, who string, code int) {
 	t.Helper()
 	within(t, fmt.Sprintf("the server to close %s", who), func() (string, bool) {
@@ -330,7 +330,7 @@ func (r *storeHoldRig) integratedAndParkedEdit(t *testing.T, paragraphText, park
 
 // requireParked fails the test unless the room parked or guarded something, without which a row
 // of parked bytes tests nothing. A page's update that waits for an edit the room lacks is guarded
-// (#8370's judged apply), and its bytes are queued and stored as parked bytes are (classifyDrained,
+// (the judged apply), and its bytes are queued and stored as parked bytes are (classifyDrained,
 // storeParkedEntry), so both count.
 func (r *storeHoldRig) requireParked(t *testing.T) {
 	t.Helper()
@@ -490,12 +490,12 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		rig.requireStored(t, heldEdit, "the writer's edit was answered 1")
 	})
 
-	// A frame whose bytes park, with the room's appender held after it took them. INFRA-9179 R1,
-	// R2 (LINUX-3245's parking kept): the bytes wait unjudged, so the frame is answered 0 and the
-	// page keeps its row; #8370 answered it 1. The answer still waits for the store of the parked
-	// bytes, as every SyncStatus does: the read loop that applied the frame has handed the append
-	// off, so it reads the Ping while the append is held. The frame that lands the parked bytes, the
-	// client's first insert, is answered 1, once doc_updates holds them landed.
+	// A frame whose bytes park, with the room's appender held after it took them. The bytes wait
+	// unjudged, so the frame is answered 0 and the page keeps its row. The answer still waits for
+	// the store of the parked bytes, as every SyncStatus does: the read loop that applied the frame
+	// has handed the append off, so it reads the Ping while the append is held. The frame that
+	// lands the parked bytes, the client's first insert, is answered 1, once doc_updates holds them
+	// landed.
 	for _, mode := range parkedOnlyModes {
 		t.Run("a frame whose bytes park is answered 0 only once they are in doc_updates, the frame that lands them 1, and its writer's Ping is answered meanwhile, "+mode.name, func(t *testing.T) {
 			t.Parallel()
@@ -527,9 +527,8 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 
 	// A frame that deletes an item the room has not received parks its deletion as ordinary
 	// parked bytes, which no judged apply guards, so its answer waits for the ordinary parked
-	// entry (classifyDrained), not a guarded one. INFRA-9179 R1, R2: the deletion waits outside the
-	// store, so the frame is answered 0; the frame of the item it deletes drains it, and is answered
-	// 1.
+	// entry (classifyDrained), not a guarded one. The deletion waits outside the store, so the
+	// frame is answered 0; the frame of the item it deletes drains it, and is answered 1.
 	for _, mode := range parkedOnlyModes {
 		t.Run("a frame whose deletion parks is answered 0 only once the deletion is in doc_updates, and the frame of the item it deletes 1, "+mode.name, func(t *testing.T) {
 			t.Parallel()
@@ -567,8 +566,8 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 	// The room keeps one queue of parked bytes for all its sockets. Page A's apply queues its
 	// bytes, and A's read loop is held before it hands them off, while page B's frame parks too and
 	// B's hand-off starts the appender, which takes A's entry with B's. A's own hand-off then
-	// starts nothing, and A's answer must still wait for A's bytes. INFRA-9179 R1, R2 (LINUX-3245's
-	// parking kept): A's bytes wait unjudged, so that answer is 0, where #8370 answered 1.
+	// starts nothing, and A's answer must still wait for A's bytes. A's bytes wait unjudged, so
+	// that answer is 0.
 	for _, mode := range parkedOnlyModes {
 		t.Run("a frame whose bytes another socket's hand-off took gets no 1 before they are in doc_updates, "+mode.name, func(t *testing.T) {
 			t.Parallel()
@@ -620,9 +619,8 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 	// can take a frame's commit off the log between the frame's unlock and the room's observers.
 	// The frame's own drain then finds the log empty and its hand-off finds nothing queued, so ygo
 	// offers the frame's SyncStatus before the frame's parked entry is numbered. That SyncStatus
-	// still waits until doc_updates holds the parked bytes, and an appender stores them. INFRA-9179
-	// R1, R2 (LINUX-3245's parking kept): the bytes wait unjudged, so the SyncStatus is 0, where #8370
-	// answered 1.
+	// still waits until doc_updates holds the parked bytes, and an appender stores them. The bytes
+	// wait unjudged, so the SyncStatus is 0.
 	for _, mode := range receiptAnswerModes {
 		t.Run("a frame whose commit another drain classifies is answered 0 only once its parked bytes are in doc_updates, "+mode.name, func(t *testing.T) {
 			t.Parallel()
@@ -658,7 +656,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 			})
 			// readPoint's drain waits once it has taken the frame's commit off the log, before it
 			// classifies it. A page's bytes that wait for an edit the room lacks are guarded
-			// (#8370's judged apply), so the drain is held for a commit that parked or guarded.
+			// (the judged apply), so the drain is held for a commit that parked or guarded.
 			inDrain, leaveDrain := make(chan struct{}), make(chan struct{})
 			var drainHeld, drainGone sync.Once
 			letDrainGo := func() { drainGone.Do(func() { close(leaveDrain) }) }
@@ -703,8 +701,8 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		})
 	}
 
-	// The read loop no longer stores the parked bytes, so ygo's Shutdown, which waits for the
-	// read loops, no longer waits for their store: the service's own Shutdown does.
+	// The room's appender stores the parked bytes, not the read loop, so ygo's Shutdown, which
+	// waits for the read loops, does not wait for their store: the service's own Shutdown does.
 	t.Run("Shutdown returns only once doc_updates holds the parked bytes its appender held", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)
@@ -738,8 +736,8 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 	// room's close, with 4412, drops it unsent. With ygo answering at once, ygo offers that
 	// SyncStatus as soon as the room applied the frame, so the hold alone keeps it back.
 	// The appender waits until the hold holds that SyncStatus, so the failure comes after the offer.
-	// The frame is answered 0 (INFRA-9179 R1, R2), so the row wants no SyncStatus of either value:
-	// a hold that let the held answer go after the failure would send a 0, never a 1.
+	// The frame is answered 0, so the row wants no SyncStatus of either value: a hold that let the
+	// held answer go after the failure would send a 0, never a 1.
 	for _, mode := range parkedOnlyModes {
 		t.Run("a frame that only parks, whose append fails, gets no 1 and its socket is closed with 4412, "+mode.name, func(t *testing.T) {
 			t.Parallel()
@@ -759,8 +757,8 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 	}
 
 	// A frame that integrates a paragraph and parks other bytes: ygo waits for the paragraph's
-	// store, and the hold for the parked bytes'. INFRA-9179 R1, R2 (LINUX-3245's parking kept): the
-	// parked bytes wait unjudged, so the frame is answered 0, where #8370 answered 1.
+	// store, and the hold for the parked bytes'. The parked bytes wait unjudged, so the frame is
+	// answered 0.
 	t.Run("a frame that integrates and parks gets no SyncStatus before both parts are stored", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)
@@ -780,8 +778,8 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 		rig.requireStored(t, receiptParked, "no SyncStatus before both parts are stored: the frame was answered")
 	})
 
-	// The frame is answered 0 (INFRA-9179 R1, R2), so the row wants no SyncStatus of either value
-	// after its parked append fails, as the row above does.
+	// The frame is answered 0, so the row wants no SyncStatus of either value after its parked
+	// append fails, as the row above does.
 	t.Run("a frame that integrates and parks, whose parked append fails, gets no 1 and its socket is closed with 4412", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRigWith(t, func(deps *Deps) { deps.TestHooks = true })
@@ -805,8 +803,7 @@ func TestAReceiptFollowsTheStore(t *testing.T) {
 	// A settlement holds the document's lock while settlement_commit_pause holds it between its
 	// repair and its commit, so both appends of the frame wait for that lock. Neither waits on the
 	// read loop, which reads the Ping, and the answer follows once both are stored: 0, since the
-	// parked bytes wait unjudged (INFRA-9179 R1, R2; LINUX-3245's parking kept), where #8370
-	// answered 1.
+	// parked bytes wait unjudged.
 	t.Run("a frame that integrates and parks while a settlement holds the document's lock does not deadlock its room", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)

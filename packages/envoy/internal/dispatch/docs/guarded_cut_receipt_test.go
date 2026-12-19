@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A frame whose guarded part a refusal cuts, all of it or part, gets no 1 (INFRA-9179 R1, R3; the
-// decision is recorded on LINUX-3245). The page deletes a row on a 1 to a frame that carried it,
+// A frame whose guarded part a refusal cuts, all of it or part, gets no 1. The page deletes a row
+// on a 1 to a frame that carried it,
 // and the cut part is one Postgres never holds. Dispatch runs ygo with Server.AnswerOnceStored, so
 // the cut frame's own answer can still wait in ygo for the stores of the page's earlier frames when
 // the appender returns: the room's batch of commits lingers (roomAppendLinger), while a guarded
@@ -85,7 +85,7 @@ func holdTheDocumentLock(t *testing.T, lockStore *store.Store, room string) (pid
 
 // parkedAnswerModes are the two answers ygo can give a frame that leaves part of it past the
 // store: 0, as Dispatch runs it (Server.AnswerParkedNotApplied), and 1, ygo's answer with the
-// option off. Each layer of R1 keeps a cut frame's 1 back alone: with ygo's 0 the frame gets no 1
+// option off. Each layer keeps a cut frame's 1 back alone: with ygo's 0 the frame gets no 1
 // whatever the appender does, so the cut-frame rows run a second time with ygo answering 1, where
 // only the appender's refusal of the sender (refuseCutSender, refuseSender) keeps the 1 back, and
 // a change that drops either layer fails a row.
@@ -97,13 +97,13 @@ var parkedAnswerModes = []struct {
 	{name: "with ygo answering a parked frame 1", serve: func(server *websocket.Server) { server.AnswerParkedNotApplied = false }},
 }
 
-// INFRA-9179 R1, R3 (LINUX-3245): page y's U waits for P while the document's lock is held. Page x
+// Page y's U waits for P while the document's lock is held. Page x
 // sends an edit of another client that integrates, then P, whose landing refuses U's client in
 // this process, then a frame of that client's later suffix. x's read loop applies that frame
 // before the refusal's transaction has committed and told the room, so it is guarded, and its
 // append waits on the lock. Once the lock is let go the frame's append runs first, while the
 // room's batch of x's first two frames lingers, and cuts it to nothing; its answer still waits in
-// ygo for those two frames' store when the appender counts the entry stored. Review probe E5.
+// ygo for those two frames' store when the appender counts the entry stored.
 func TestACutFrameWhoseAnswerWaitsForItsPagesEarlierFramesGetsNoOne(t *testing.T) {
 	t.Parallel()
 	for _, mode := range parkedAnswerModes {
@@ -198,12 +198,12 @@ func openRoomRefusedElsewhere(t *testing.T, f guardedHistory, before bool, serve
 	return database, room, service, server.URL
 }
 
-// INFRA-9179 R1, R3 (LINUX-3245): a refusal another process committed is one the room's instance
+// A refusal another process committed is one the room's instance
 // does not know, so a frame of the refused client's later suffix is guarded and its append cuts
 // it: to nothing, or in part where the frame also carries another client's valid V, which the
 // append stores. The page's frame just before it integrates, so ygo's own wait holds the cut
 // frame's answer for that frame's lingering store when the appender returns. The cut frame gets no
-// 1 either way; sent alone, its answer waits for nothing else. Review probe E2. Each row runs in
+// 1 either way; sent alone, its answer waits for nothing else. Each row runs in
 // both of parkedAnswerModes.
 func TestACutFrameBehindALingeringFrameGetsNoOne(t *testing.T) {
 	t.Parallel()

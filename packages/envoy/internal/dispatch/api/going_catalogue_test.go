@@ -100,6 +100,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/credential-requests/{id}/deny",
 	"POST /api/v1/credential-requests/{id}/dismiss",
 	"POST /api/v1/definitions",
+	// A read sent as a POST: it answers the delivery rank of issues of several projects and
+	// writes nothing, so no tool of the catalogue performs it.
+	"POST /api/v1/delivery-rank",
 	"POST /api/v1/delivery/session-groups",
 	"POST /api/v1/going/requests",
 	// The pre-mortem conversion dispatch_premortem_convert performs: it retires a document once,
@@ -624,6 +627,68 @@ func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 	}
 	if named := doer.requests[0].Header.Values(contracts.GoingRunHeader); len(named) != 0 {
 		t.Fatalf("a caller acting for no run sent %s %v, want none", contracts.GoingRunHeader, named)
+	}
+}
+
+// A document write's delete count may ride inside its precondition, as the tool spec allows
+// (precondition.delete_count, "the same as delete_count"); the write reads the count from the body's
+// own delete_count alone (model.EditPrecondition.DeleteCount reads no JSON). The caller moves it
+// there, as the command line does, so the write is judged at the count the call named; it refuses
+// a call that names two counts that differ, sending nothing.
+func TestAGoingCallerSendsAPreconditionsDeleteCountAsTheWritesOwn(t *testing.T) {
+	t.Parallel()
+	catalogue, err := BuildGoingCatalogue()
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	edit := func(precondition map[string]any, count any) map[string]any {
+		arguments := map[string]any{"issue": "DSP-1", "artifact": "spec",
+			"ops": []any{map[string]any{"op": "delete_column", "block": "table-123", "index": 1}}, "precondition": precondition}
+		if count != nil {
+			arguments["delete_count"] = count
+		}
+		return arguments
+	}
+	guard := func() map[string]any {
+		return map[string]any{"blocks": []any{map[string]any{"id": "table-123", "token": "sha256:current-table-token"}}}
+	}
+	for _, call := range []struct {
+		name  string
+		args  map[string]any
+		count float64
+	}{
+		{"inside the precondition", edit(func() map[string]any { g := guard(); g["delete_count"] = 2; return g }(), nil), 2},
+		{"in both places, the same", edit(func() map[string]any { g := guard(); g["delete_count"] = 2; return g }(), 2), 2},
+		{"in the body alone", edit(guard(), 2), 2},
+	} {
+		doer := &countingDoer{}
+		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+		if _, err := caller.Do(context.Background(), "dispatch_doc_edit", call.args); err != nil {
+			t.Fatalf("%s: %v", call.name, err)
+		}
+		if len(doer.requests) != 1 {
+			t.Fatalf("%s: the caller sent %d request(s), want 1", call.name, len(doer.requests))
+		}
+		var body struct {
+			DeleteCount  *float64       `json:"delete_count"`
+			Precondition map[string]any `json:"precondition"`
+		}
+		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil {
+			t.Fatalf("%s: read the sent body: %v", call.name, err)
+		}
+		if body.DeleteCount == nil || *body.DeleteCount != call.count {
+			t.Errorf("%s: the write's delete_count is %v, want %v", call.name, body.DeleteCount, call.count)
+		}
+		if _, inside := body.Precondition["delete_count"]; inside {
+			t.Errorf("%s: the sent precondition still holds delete_count, which the write never reads: %v", call.name, body.Precondition)
+		}
+	}
+	doer := &countingDoer{}
+	caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
+	two := edit(func() map[string]any { g := guard(); g["delete_count"] = 1; return g }(), 2)
+	var refused GoingArgumentError
+	if _, err := caller.Do(context.Background(), "dispatch_doc_edit", two); !errors.As(err, &refused) || len(doer.requests) != 0 {
+		t.Fatalf("a call naming the counts 1 and 2 = %v with %d request(s), want a GoingArgumentError and none sent", err, len(doer.requests))
 	}
 }
 

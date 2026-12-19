@@ -162,7 +162,7 @@ type Client interface {
 	// PutDesignGates publishes the document each of the issue's design-gate steps records onto
 	// the issue's Dispatch row, replacing whatever set it holds; an empty list is an issue whose
 	// gates record none.
-	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument) error
+	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
 	// PutRoleHolders publishes the session that holds each Legion role of the issue onto the
 	// issue's Dispatch row, replacing whatever set it holds; an empty list is an issue where no
 	// session holds a role.
@@ -1158,6 +1158,12 @@ const ArtifactNotFound = "ARTIFACT_NOT_FOUND"
 func artifactNotFound(refusal *Error) bool {
 	return refusal.Status == http.StatusNotFound && refusal.Code == ArtifactNotFound
 }
+
+// DocumentDeletedSinceRead is Dispatch's own spelling of the 409 a content write gets when it names
+// a count of deletes below the document's: the document was deleted and restored since the read
+// the write was made from (packages/envoy/internal/dispatch/api/apicode, DocumentDeletedSinceRead).
+// No mechanism shares a value between this module and Dispatch's, so the spellings change together.
+const DocumentDeletedSinceRead = "DOCUMENT_DELETED_SINCE_READ"
 
 // Handoff is one phase handoff record Dispatch keeps on an issue, as a phase completion names it:
 // the issue carrying it, its phase word (plan, implement, test or review; phase.Handoff), its

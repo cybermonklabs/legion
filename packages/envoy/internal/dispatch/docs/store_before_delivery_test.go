@@ -192,16 +192,18 @@ func carriedAfter(text string, stored ...string) frameRule {
 // arrived, the messages that must never have arrived, the awareness messages, Pongs and answers to
 // its token it read, the outer types of every other message it read, and how the socket ended.
 type heldFrames struct {
-	mu        sync.Mutex
-	seen      map[string]bool
-	order     []string
-	broken    []string
-	received  []receivedMessage
-	awareness int
-	pongs     int
-	auths     int
-	others    []uint64
-	ended     error
+	// connection is the socket watch reads, which sentThrough writes its Ping to.
+	connection *gws.Conn
+	mu         sync.Mutex
+	seen       map[string]bool
+	order      []string
+	broken     []string
+	received   []receivedMessage
+	awareness  int
+	pongs      int
+	auths      int
+	others     []uint64
+	ended      error
 }
 
 // receivedMessage is one SyncStep2 or Update a socket received, and whether a settlement the row
@@ -285,7 +287,7 @@ func (f *heldFrames) carriedDeletionOf(client crdt.ClientID) (bool, error) {
 // runs on a goroutine of its own, so it fails no test itself: what it found is read through
 // faults.
 func (r *storeHoldRig) watch(who string, connection *gws.Conn, rules ...frameRule) *heldFrames {
-	frames := &heldFrames{seen: map[string]bool{}}
+	frames := &heldFrames{connection: connection, seen: map[string]bool{}}
 	go func() {
 		for {
 			_, message, err := connection.ReadMessage()
@@ -501,6 +503,18 @@ func (r *storeHoldRig) sentThrough(t *testing.T, connection *gws.Conn, frames *h
 	})
 }
 
+// everySentThrough is sentThrough for each of readers. A watcher judges each message against the
+// store when it reads it, so a message the room let a socket have before the store took its edit,
+// read only after the release, would be judged against a store that holds the edit and pass. Once
+// this returns, every message each socket was let have has been read and judged, so a check that
+// follows it while the store is held sees each early one.
+func (r *storeHoldRig) everySentThrough(t *testing.T, readers map[string]*heldFrames) {
+	t.Helper()
+	for who, frames := range readers {
+		r.sentThrough(t, frames.connection, frames, who)
+	}
+}
+
 // awaitFrame waits until the socket frames watches has received text, and fails the test where
 // that socket ends first: a socket the server closed receives nothing more.
 func awaitFrame(t *testing.T, frames *heldFrames, who, text string) {
@@ -645,7 +659,7 @@ func applyInRoom(service *Service, artifactID string, edit func(*pmdoc.Node) *pm
 func pingAnswered(t *testing.T, connection *gws.Conn, artifactID, what string) {
 	t.Helper()
 	writeHocuspocusFrame(t, connection, artifactID, hocuspocusPing, nil)
-	if err := connection.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	if err := connection.SetReadDeadline(socketDeadline(t)); err != nil {
 		t.Fatalf("set the read deadline: %v", err)
 	}
 	defer func() { _ = connection.SetReadDeadline(time.Time{}) }()
@@ -741,6 +755,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 			rig.holdTheStore(t)
 			row.write(t, rig, writer)
 			rig.roomHoldsUnstored(t, heldEdit)
+			rig.everySentThrough(t, readers)
 			requireNoEarlyFrame(t, "the room took an edit the store cannot take", readers)
 
 			rig.releaseTheStore(t)
@@ -762,6 +777,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		sendUpdate(t, writer, rig.artifactID, typedParagraph(t, heldEdit))
 		pingAnswered(t, writer, rig.artifactID, "the writer's Ping is answered while its receipt waits for the held store")
 		rig.roomHoldsUnstored(t, heldEdit)
+		rig.everySentThrough(t, readers)
 		requireNoEarlyFrame(t, "the writer's Ping was answered", readers)
 
 		rig.releaseTheStore(t)
@@ -865,6 +881,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		if err := rig.service.srv.BroadcastUpdate(context.Background(), rig.artifactID, typedParagraph(t, broadcastBytes)); err != nil {
 			t.Fatalf("broadcast an update to the room's peers: %v", err)
 		}
+		rig.everySentThrough(t, readers)
 		requireNoEarlyFrame(t, "the server broadcast an update while the room held an edit the store cannot take", readers)
 
 		rig.releaseTheStore(t)
@@ -1296,8 +1313,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 	// close, once let go, closes its sockets with a close frame before it closes the room; the row
 	// holds the close back to see the failure come first. The closed issue's refusal closes each
 	// socket with the store hold's 4412; the delete's with the delete's own code, 4410 for a page
-	// with the capability and 4412 for an earlier page (INFRA-9179 R6, R8;
-	// refuseDeletedDocumentAppend).
+	// with the capability and 4412 for an earlier page (refuseDeletedDocumentAppend).
 	for _, refusal := range []struct {
 		name   string
 		refuse func(service *Service, room string, instance *roomInstance)
@@ -1476,6 +1492,7 @@ func TestAnAwarenessMessageMayPassAHeldDocumentMessage(t *testing.T) {
 			return fmt.Sprintf("%d awareness messages", awareness), awareness > 0
 		})
 	}
+	rig.everySentThrough(t, readers)
 	requireNoEarlyFrame(t, "the writer's awareness passed its held edits", readers)
 
 	rig.releaseTheStore(t)
@@ -1624,7 +1641,10 @@ func TestAwaitAppendedTellsStoredFromDropped(t *testing.T) {
 		answered := ask(ctx, instance, class)
 		requireWaiting(answered, "while its class was listed")
 		instance.unstoredMu.Lock()
-		time.Sleep(50 * time.Millisecond)
+		testwait.Quiet(t, "awaitAppended's answer while its class is listed", answered, 50*time.Millisecond,
+			"a look the wait must never make has no state or later action to show it: 50 ms is many of the "+
+				"clock ticks a wait that looked again would take, so such a wait is by then blocked on the "+
+				"instance's lock this row holds, and the context's end below cannot reach it")
 		cancel()
 		select {
 		case err := <-answered:
@@ -1708,7 +1728,7 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 	// (failDeliveryForDelete), before the refusal's close closes the sockets that joined already. A
 	// socket that joins the instance after that, as one authorized before the failure can, is closed
 	// with the delete's own code, not the store hold's 4412: a page with the capability gets 4410,
-	// on which it opens the fresh copy (INFRA-9179 R6, R8).
+	// on which it opens the fresh copy.
 	t.Run("a socket that joins an instance whose append the delete refused is closed with the delete's code", func(t *testing.T) {
 		t.Parallel()
 		instance := &roomInstance{}
@@ -1724,6 +1744,42 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 		}
 		if code, _ := closed.CloseCode(); code != contracts.DocumentDeletedCloseCode {
 			t.Fatalf("a page with the capability that joined the instance the delete refused was closed with %d, want %d", code, contracts.DocumentDeletedCloseCode)
+		}
+	})
+
+	// The delete's refusal of an append marks the instance deleted at once and closes its sockets
+	// later, on its own goroutine (refuseDeletedDocumentAppend). A close of the room that comes in
+	// between, an eviction's or a closed issue's (awaitCloseFrames), closes them first, and a
+	// socket's first close stands: it closes each with the delete's own code, so a page with the
+	// capability gets 4410 and opens the fresh copy, and an earlier page gets 4412.
+	t.Run("a close of the room between the delete's refusal and its close gives each socket the delete's code", func(t *testing.T) {
+		t.Parallel()
+		instance := &roomInstance{}
+		capable, closeCapable := context.WithCancelCause(context.Background())
+		defer closeCapable(nil)
+		earlier, closeEarlier := context.WithCancelCause(context.Background())
+		defer closeEarlier(nil)
+		instance.unstoredMu.Lock()
+		instance.bindSocketLocked(&schemaAdmission{cancel: closeCapable})
+		instance.bindSocketLocked(&schemaAdmission{cancel: closeEarlier, earlierPage: true})
+		instance.unstoredMu.Unlock()
+		instance.failDeliveryForDelete(errStoreDropped, false)
+		instance.closeSocketsForStore()
+		for _, socket := range []struct {
+			name string
+			ctx  context.Context
+			want int
+		}{
+			{"a page with the capability", capable, contracts.DocumentDeletedCloseCode},
+			{"an earlier page", earlier, contracts.DocumentAdmissionRevokedCloseCode},
+		} {
+			var closed deleteClose
+			if !errors.As(context.Cause(socket.ctx), &closed) {
+				t.Fatalf("%s's socket was closed with %v, want the delete's close", socket.name, context.Cause(socket.ctx))
+			}
+			if code, _ := closed.CloseCode(); code != socket.want {
+				t.Fatalf("%s's socket was closed with %d, want %d", socket.name, code, socket.want)
+			}
 		}
 	})
 

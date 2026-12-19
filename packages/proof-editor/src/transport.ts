@@ -147,7 +147,7 @@ export interface ConnectionCallbacks {
    * recording local edits (`onUpdateRefused`): the host has its editor take, in this task, the
    * input it holds that it has not read yet - an open input-method composition included - so
    * that input is a row the refusal judges, kept or parked as work the page cannot send, and not
-   * an update the page ignores (spec R2). A host with no editor leaves it out.
+   * an update the page ignores. A host with no editor leaves it out.
    */
   readUnreadInput?(): void;
   /**

@@ -486,13 +486,10 @@ func TestAPausedGuardedEditHoldsNoTurnOfItsDocument(t *testing.T) {
 	if parked := dispatchRequest(t, handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !decodeBody[writePauseState](t, parked).Parked {
 		t.Fatalf("the first guarded edit did not park: %d %s", parked.Code, parked.Body.String())
 	}
-	select {
-	case second := <-serve(guarded("The edit beside it.")):
-		if second.Code != http.StatusOK {
-			t.Fatalf("the second guarded edit answered %d %s, want 200", second.Code, second.Body.String())
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("the second guarded edit waited 15s on the first, which is parked holding the document's conditional-edit turn")
+	// The first edit is released only after the second answers, so a second edit that waited on the
+	// first's conditional-edit turn would never answer.
+	if second := testwait.Receive(t, "the second guarded edit, beside the parked one", serve(guarded("The edit beside it."))); second.Code != http.StatusOK {
+		t.Fatalf("the second guarded edit answered %d %s, want 200", second.Code, second.Body.String())
 	}
 	if released := dispatchRequest(t, handler, http.MethodDelete, pause, nil, "alice"); released.Code != http.StatusOK {
 		t.Fatalf("release the write pause: %d %s", released.Code, released.Body.String())

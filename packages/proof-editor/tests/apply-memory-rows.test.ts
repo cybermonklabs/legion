@@ -1,6 +1,6 @@
 // Apply over the rows a tab keeps in memory, where the browser cannot open IndexedDB
 // (`memoryPendingEdits`): `applyKeptRows` copies them, as it copies stored rows, at the document's
-// current count of deletes, and removes the sources (the main-merge review's finding 4).
+// current count of deletes, and removes the sources.
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
 

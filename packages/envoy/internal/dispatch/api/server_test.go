@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -85,24 +86,27 @@ const apiTestParallelism = 8
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
 // binary made for itself (Open's, the server's, stays on the server), and inside it through
-// testnats.Main, which removes the NATS server the CI verification tests share. The contract rows'
-// broker databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so
-// no broker harness wraps the run. Once the tests end it removes the counted test binary that the
-// walks of the list of terms share (removeCountedWalkBuild), fails the run where a route the
-// table does not declare WritesContent wrote caller content in it (undeclaredContentWrites): every
-// request of the run is a valid request to its route, and the recorder counts them all. That
-// judgement is only as good as the recorder's count, so where requests reached routes declared
-// WritesContent the run fails as UNKNOWN when the recorder saw no call of the document service's
-// writes, or named the route of none (takeContentWriteCensus); a run that reached no such route
-// says it judged no declaration. A run whose requests made documents and wrote none says so. It
-// then prints, without failing, each undeclared mutating route no request of the run reached
-// (unreachedUndeclaredWrites), so a route the run never held to its declaration shows.
+// testnats.Main, which removes the NATS server the CI verification tests share; each merge-window
+// harness's origin is a copy of the one built for the binary (mergewindowtest.Run). The contract
+// rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that test's
+// cleanup, so no broker harness wraps the run. Once the tests end it removes the counted test
+// binary that the walks of the list of terms share (removeCountedWalkBuild), fails the run where a
+// route the table does not declare WritesContent wrote caller content in it
+// (undeclaredContentWrites): every request of the run is a valid request to its route, and the
+// recorder counts them all. That judgement is only as good as the recorder's count, so where
+// routes declared WritesContent answered requests with a 2xx the run fails as UNKNOWN when the
+// recorder saw no call of the document service's writes, or named the route of none
+// (takeContentWriteCensus); a run that reached no such route, or whose requests to them were all
+// refused, as a run of one test by name can be, says it judged no declaration. A run whose
+// requests made documents and wrote none says so. It then prints, without failing, each undeclared mutating
+// route no request of the run reached (unreachedUndeclaredWrites), so a route the run never held
+// to its declaration shows.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Run(func() int { return testnats.Main(m) })
+	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
@@ -113,17 +117,20 @@ func TestMain(m *testing.M) {
 	switch {
 	case census.requested == 0:
 		fmt.Println("UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
-	case census.seen == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though %d requests reached routes declared WritesContent, so no route's declaration was judged\n",
+	case census.answered == 0:
+		fmt.Printf("UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
 			census.requested)
+	case census.seen == 0:
+		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though routes declared WritesContent answered %d of %d requests with a 2xx, so no route's declaration was judged\n",
+			census.answered, census.requested)
 		code = max(code, 1)
 	case census.routed == 0:
 		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw %d calls of the document service's writes and named the route of none, so no route's declaration was judged\n",
 			census.seen)
 		code = max(code, 1)
 	default:
-		fmt.Printf("the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached; it saw %d calls of the document service's writes, %d under a route\n",
-			census.recorded, census.writing, census.declared, census.requested, census.seen, census.routed)
+		fmt.Printf("the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
+			census.recorded, census.writing, census.declared, census.requested, census.answered, census.seen, census.routed)
 	}
 	unreached, undeclared, reached := unreachedUndeclaredWrites()
 	if undeclared == 0 {
@@ -451,7 +458,7 @@ type testServerOptions struct {
 	issueCreateScope bool
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
 	// project repositories read.
-	projectRepositoryReaders []string
+	projectRepositoryReaders []ServiceSubject
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
 	parentStatusRule bool
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
@@ -1333,6 +1340,10 @@ func (failingLoadStore) Load(context.Context, string) (persistence.LoadResult, e
 
 func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentStamp, error) {
 	return docs.DocumentStamp{}, errors.New("persistence unavailable")
+}
+
+func (failingLoadStore) DocumentStamps(context.Context, []string) ([]docs.DocumentStamp, error) {
+	return nil, errors.New("persistence unavailable")
 }
 
 func (failingLoadStore) LoadDocument(context.Context, string) (docs.LoadedDocument, error) {

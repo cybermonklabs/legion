@@ -6,6 +6,7 @@
  * each such edit in the page's memory instead, and its key until the server answers it.
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { IDBObjectStore } from "fake-indexeddb";
 import { Window } from "happy-dom";
 import * as Y from "yjs";
 
@@ -238,6 +239,41 @@ test("a kept edit whose record the store refuses keeps its key for the next load
   expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 1, unrecorded: [] });
   expect(await recorded(refused)).toBe(true);
   expect(refusedKeys.map((key) => storage.getItem(key))).toEqual([null]);
+});
+
+// A run whose store fails to open - a browser that refuses the read of its client's last row -
+// keeps its keys for the next load and is answered as unrecorded, for the page to show as not
+// saved, and the move goes on: every other run is moved and its keys go.
+test("a run whose store fails to open keeps its keys, and every other run is still moved", async () => {
+  const storage = profileStorage();
+  const [refused] = rowsTyped(artifactId(), 41, " refused");
+  const [moved] = rowsTyped(artifactId(), 42, " moved");
+  if (refused === undefined || moved === undefined) throw new Error("rows");
+  const refusedKeys = changedBy(storage, () => writeUnloadFallback([refused], storage, "tab-a"));
+  const movedKeys = changedBy(storage, () => writeUnloadFallback([moved], storage, "tab-a"));
+  const openKeyCursor = IDBObjectStore.prototype.openKeyCursor;
+  const opening = spyOn(IDBObjectStore.prototype, "openKeyCursor").mockImplementation(function (
+    this: IDBObjectStore,
+    query?: IDBValidKey | IDBKeyRange | null,
+    direction?: IDBCursorDirection
+  ) {
+    const lower = query instanceof IDBKeyRange ? query.lower : undefined;
+    if (Array.isArray(lower) && lower[1] === refused.clientId) {
+      throw new DOMException("The browser refused the read.", "UnknownError");
+    }
+    return openKeyCursor.call(this, query, direction);
+  });
+  cleanups.push(() => opening.mockRestore());
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  cleanups.push(() => logged.mockRestore());
+
+  const { recorded: count, unrecorded } = await moveUnloadFallback(storage);
+
+  expect(count).toBe(1);
+  expect(unrecorded.map((row) => [...row.update])).toEqual([[...refused.update]]);
+  expect(await recorded(moved)).toBe(true);
+  expect(movedKeys.map((key) => storage.getItem(key))).toEqual([null]);
+  expect(refusedKeys.every((key) => storage.getItem(key) !== null)).toBe(true);
 });
 
 /** Has the rest of the row run as a browser with no IndexedDB. */

@@ -113,7 +113,6 @@ exports_files(
         "go_build_tags.py",
         "gofmt-check.sh",
         "leg_selection.py",
-        "merge-group-entries.sh",
         "postgres-service-settings.sh",
         "repo-paths.sh",
         "squawk-migrations.sh",

@@ -20,7 +20,7 @@ import (
 )
 
 // A browser's update can park bytes, structs that wait for an edit the room has not received, and
-// the room stores them on their own once the update is applied (onPeerUpdate, storeParked,
+// the room stores them on their own once the update is applied (onPeerUpdate, storeParkedEntry,
 // AppendParkedUpdate). They carry no observed time, so once the document's issue is closed the
 // append gate refuses them (ErrIssueClosed), however soon after the edit the close came
 // (observedBeforeClose). Here alice's update types a paragraph and carries another client's edit
@@ -156,7 +156,7 @@ func (s *failingParkedStore) AppendGuardedUpdate(ctx context.Context, room strin
 }
 
 // The gate's refusal of a commit's parked bytes (ErrIssueClosed) closes their room for its issue,
-// as the test above holds; every other error of that append still fails the room (storeParked,
+// as the test above holds; every other error of that append still fails the room (storeParkedEntry,
 // appendFailed). Here the store fails the append of the parked bytes with an error of its own on
 // an open issue (failingParkedStore). Alice's update types a paragraph and carries another
 // client's edit that waits for its predecessor, so the room takes the paragraph and parks the
@@ -164,7 +164,7 @@ func (s *failingParkedStore) AppendGuardedUpdate(ctx context.Context, room strin
 // must fail on that error (beforeFailedEviction, for the store's error) and its eviction must end
 // alice's socket; refuseClosedIssueAppend must not run for it, so the room begins no close for
 // its issue (beforeRefusedAppendClose) and the instance that parked the bytes keeps its mark
-// untaken (issueCloseStarted). A storeParked that answered every error as the closed issue's
+// untaken (issueCloseStarted). A storeParkedEntry that answered every error as the closed issue's
 // refusal would close a room whose store had broken as though its issue had closed.
 func TestParkedBytesAStoreErrorOtherThanTheCloseFailsTheRoom(t *testing.T) {
 	t.Parallel()

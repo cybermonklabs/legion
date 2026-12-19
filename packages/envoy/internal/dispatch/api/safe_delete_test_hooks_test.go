@@ -460,7 +460,7 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 		Rooms      []string
 		RoomCloses int64
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if t.Failed() {
 			t.Logf("the second process's last reading of %s: rooms %v, its own closes of the room %d", announced.ID, last.Rooms, last.RoomCloses)
 		}

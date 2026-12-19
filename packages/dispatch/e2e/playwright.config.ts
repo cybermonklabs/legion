@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
 import { baseUrl } from "./api";
-import { heldFromHostNetwork } from "./chromium-network";
 import {
   askCardPicturesProject,
   askCardPicturesVariable,
@@ -11,6 +10,8 @@ import {
   clockProjectNames,
   clockSpecPattern,
   multiprocessSpecs,
+  nestingLayoutProjectName,
+  nestingLayoutSpecs,
   projectsOnCommandLine,
   stubProjectNames,
   stubSpecs,
@@ -177,7 +178,8 @@ const layoutRuleSpecs = /\/layout-rule\.stub\.e2e\.ts$/;
 // timing, bus or visual projects (e2e/README.md, "The Playwright configuration").
 const parallelProjects = [
   // Desktop Chromium runs every general spec and skips phone-only, WebKit-only, bus, clock,
-  // visual, multiprocess and stub rows (e2e/README.md, "The Playwright configuration").
+  // visual, multiprocess, stub and nesting-layout rows (e2e/README.md, "The Playwright
+  // configuration").
   {
     name: "chromium",
     testIgnore: [
@@ -190,6 +192,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
@@ -206,6 +209,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
@@ -224,6 +228,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
@@ -272,6 +277,7 @@ const parallelProjects = [
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
@@ -306,6 +312,16 @@ const parallelProjects = [
     },
   },
 ] satisfies Project[];
+
+// The complete nesting-layout specs in a project of their own, in the default selection so the
+// duplicate-row and no-browser listings still read them; the regular shards name their projects
+// and omit it (e2e/README.md, "The Playwright configuration").
+const nestingLayoutProject = {
+  name: nestingLayoutProjectName,
+  testMatch: nestingLayoutSpecs,
+  use: { ...devices["Desktop Chrome"] },
+  retries: 0,
+} satisfies Project;
 
 /** Wall-clock projects with `default: false`, `workers: 1` and `retries: 0` so timing rows run
  * alone without retrying past regressions (e2e/README.md, "The Playwright configuration"). */
@@ -557,13 +573,12 @@ export default defineConfig({
         },
   // Omits stub projects on deployed runs via `stub.declared` so projects and `webServer` stay
   // aligned and deployed runs test the target (e2e/README.md, "The Playwright configuration").
-  // Every Chromium project preloads e2e/chromium-netlink.c, so no change of the host's network
-  // fails a page's request (`heldFromHostNetwork`, e2e/chromium-network.ts).
-  projects: heldFromHostNetwork(
+  projects:
     harnessProcessCount === 2
       ? multiprocessProjects
       : [
           ...parallelProjects,
+          nestingLayoutProject,
           ...aloneProjects,
           ...viewAckTimingProjects,
           ...busProjects,
@@ -572,6 +587,5 @@ export default defineConfig({
           ...visualProjects,
           ...picturesProjects,
           ...(stub.declared ? stubProjects : []),
-        ]
-  ),
+        ],
 });
