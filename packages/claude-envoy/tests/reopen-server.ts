@@ -173,8 +173,8 @@ export interface ReopenServerOptions {
    *  (the default), or once the server has written its first stderr line: a row that stops the
    *  server while it starts never sees the registration. */
   readonly awaitRegistration?: boolean
-  /** The wait for the start's two facts: the shared `until`, for a row on the command's guard;
-   *  left out, `waitFor` at `PROCESS_WAIT_MS` each. */
+  /** The wait for the start's two facts: left out, the harness's `waitFor`, which also names the
+   *  server's state when it gives up at the row's deadline. */
   readonly waitForStart?: (what: string, probe: () => Promise<boolean>) => Promise<unknown>
   /** Whether the gate in front of the hub starts open (the default), or shut: the server's first
    *  dial is then refused, and dialed again, until the row opens it. */
@@ -307,8 +307,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     )
     return `this server is pid ${server.pid}; ${seen.join("; ")}`
   }
-  const waitForStart =
-    options.waitForStart ?? ((what, probe) => waitFor(probe, what, state, PROCESS_WAIT_MS))
+  const waitForStart = options.waitForStart ?? ((what, probe) => waitFor(probe, what, state))
   const serving = { server, stderrEnded, state }
   try {
     // A server that ends first is named with its exit and stderr. A server writing Bun's
