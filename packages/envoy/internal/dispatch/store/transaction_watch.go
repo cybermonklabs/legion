@@ -1235,7 +1235,7 @@ func (c *watchedConn) evidenceRead(view backendView, sent, answered time.Time, r
 		} else {
 			e.lastLower, e.lastSeen = view.lower, sent
 		}
-		if age := e.lengthMin(); age >= c.watch.evidenceAfter && e.vxid != c.cand.evidenced {
+		if age := e.lengthMin(); age >= c.watch.evidenceAfter-100*time.Millisecond && e.vxid != c.cand.evidenced {
 			c.cand.evidenced = e.vxid
 			c.writeEvidence(backendStart, age)
 		}
