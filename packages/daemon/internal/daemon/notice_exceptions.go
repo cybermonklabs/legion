@@ -488,9 +488,7 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 //
 // The notice goes back through the executor as a new row of its issue, counted in its Resends,
 // so it is routed, fenced and held as any notice is, and it is published under the dedupe key of
-// the row it copies (Notice.PublishKey), the copy's row taking that row's created_at as its own
-// (reported.createdAt), so a session that did get the forward recognises the copy. A report under
-// the key of a release before names no created_at, and its copy goes out under a key of its own.
+// the row it copies (Notice.PublishKey), so a session that did get the forward recognises the copy.
 // A copy of a catch-up the pacing held carries that row's reserved moments, so that the publish
 // which does reach the architect writes the one wake line (noticeAnswered); a copy an earlier
 // listener's report queues carries none, and is owed none, because that publish was answered and

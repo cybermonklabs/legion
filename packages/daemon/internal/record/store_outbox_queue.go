@@ -107,26 +107,17 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
 	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
 
-// Enqueue inserts row (enqueue).
+// Enqueue inserts row as EnqueueID does.
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
-	_, err := s.enqueue(ctx, tx, row)
+	_, err := s.EnqueueID(ctx, tx, row)
 	return err
 }
 
-// EnqueueID inserts row (enqueue) and answers its id.
+// EnqueueID inserts row and answers its id. It refuses a payload that is not JSON, writes row with
+// row.CreatedAt as its created_at, the column's own now() where row.CreatedAt is zero, and hands the
+// row to noticelog.Queued, which logs a notice once tx's transaction commits. A task_branch row
+// first takes the kept heads off the rows of its task it is newer than (supersedeTaskBranchHeads).
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
-	return s.enqueue(ctx, tx, row)
-}
-
-// enqueue is the one insert of an outbox row that Enqueue and EnqueueID make: it refuses a payload
-// that is not JSON, writes row with row.CreatedAt as its created_at, the column's own now() where
-// row.CreatedAt is zero, answers the row's id, and hands the row to noticelog.Queued, which logs a
-// notice once tx's transaction commits. A caller that dates the row keeps that date: as
-// NameUndeliveredHookPrompt dates the message whose window it reads again, and a re-held notice's
-// copy takes the created_at of the row it copies, which names the key it goes out under
-// (Notice.PublishKey). A task_branch row first takes the kept heads off the rows of its task it is
-// newer than (supersedeTaskBranchHeads).
-func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	var createdAt *time.Time
 	if !row.CreatedAt.IsZero() {
 		createdAt = &row.CreatedAt

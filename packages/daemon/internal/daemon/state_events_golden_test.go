@@ -166,9 +166,6 @@ func (r *stateGoldenRig) stamped(t *testing.T, live time.Time) time.Time {
 	return time.Time{}
 }
 
-// fixedKey is key, the key a state message went out under, with the head row's created_at it names
-// put on the fixed clock (stamped): the database wrote that time at the start of the row's
-// transaction (record.OutboxPublishKey).
 func (r *stateGoldenRig) fixedKey(t *testing.T, key string) string {
 	t.Helper()
 	id, createdAt, ok := record.ParseOutboxKey(key)

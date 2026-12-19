@@ -1973,8 +1973,7 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 
 // publishKey is the dedupe key the publish of outbox row id goes out under: an update ask's
 // claim-qualified key (record.UpdateAskKey), a copied notice's original row key
-// (record.Notice.PublishKey), or the row's own key (record.OutboxPublishKey) for every other row,
-// each naming the row's created_at.
+// (record.Notice.PublishKey), or the row's own key (record.OutboxPublishKey) for every other row.
 func publishKey(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var keyed int64

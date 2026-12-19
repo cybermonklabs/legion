@@ -3047,11 +3047,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	// The key is kept before the publish, so a listener's report of a forward of it, which can come
 	// after this daemon restarts, is read as this store's (exceptionNotice).
-	sent := payload.PublishKey(row)
-	if err := store.KeepPublishedNoticeKey(ctx, r.pool, sent); err != nil {
+	dedupeKey := payload.PublishKey(row)
+	if err := store.KeepPublishedNoticeKey(ctx, r.pool, dedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
-	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, sent)
+	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, dedupeKey)
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
 			return err

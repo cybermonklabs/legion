@@ -39,9 +39,9 @@ func (s *server) controllerNoticeRead(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_KEY", "key must be an outbox key, legion-outbox:<id>:<created_at>")
 		return
 	}
-	timed := ""
+	timedKey := ""
 	if !createdAt.IsZero() {
-		timed = req.Key
+		timedKey = req.Key
 	}
 	grant, ok := s.redeem(w, r, req.GrantID)
 	if !ok {
@@ -51,7 +51,7 @@ func (s *server) controllerNoticeRead(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusForbidden, "CONTROLLER_REQUIRED", "a controller notice's read-back requires a controller grant")
 		return
 	}
-	notice, found, err := store.PublishedControllerNotice(r.Context(), s.pool, s.dispatchProject, id, timed, s.now())
+	notice, found, err := store.PublishedControllerNotice(r.Context(), s.pool, s.dispatchProject, id, timedKey, s.now())
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read a published controller notice", "key", req.Key)
 		s.writeFailure(w, r, http.StatusInternalServerError, "NOTICE_READ_FAILED", err.Error())

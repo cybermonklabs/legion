@@ -84,12 +84,12 @@ func queuedNotices(t *testing.T, pool *store.Pool) []string {
 }
 
 // A notice the listener accepted but could not forward to the owning architect's session is queued
-// again, counted as one re-send and published under the key of the row it copies, its id and its
-// created_at, so a session that did get the forward recognises the copy. Every report is queued, a
-// late receipt from the claim's own session too: a Go relaunch resumes the session id, so that
-// report may come from the stopped process. The first copy is due at once when the architect's
-// agent has said it is ready (supervise.SaidReady), whichever session the forward went to, since
-// that ready will not come again to release it; otherwise it waits the first re-send delay.
+// again, counted as one re-send and published under the key of the row it copies, so a session that
+// did get the forward recognises the copy. Every report is queued, a late receipt from the claim's
+// own session too: a Go relaunch resumes the session id, so that report may come from the stopped
+// process. The first copy is due at once when the architect's agent has said it is ready
+// (supervise.SaidReady), whichever session the forward went to, since that ready will not come
+// again to release it; otherwise it waits the first re-send delay.
 func TestANoticeTheListenerCouldNotForwardIsQueuedAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -489,11 +489,7 @@ func TestOneNoticePublishIsQueuedAgainOnceFromAnswersAndExceptions(t *testing.T)
 			publisher := &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses_stopped")}
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
 			notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
-			row := mustOutboxRow(t, "LEGION-2", notice, time.Now())
-			enqueueOutbox(t, pool, records, row)
-			row.ID = noticeRowID(t, pool)
-			row.CreatedAt = rowCreatedAt(t, pool, row.ID)
-			row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
 			// The key the answer step's publish goes out under, kept as the outbox keeps it before that
 			// publish, which an exception step reports whichever comes first.
 			key := keptNoticeKey(t, pool, row.ID, row.CreatedAt)

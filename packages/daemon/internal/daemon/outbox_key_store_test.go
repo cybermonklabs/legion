@@ -112,20 +112,15 @@ func rowCreatedAt(t testing.TB, pool rowReader, id int64) time.Time {
 	return createdAt
 }
 
-// keptNoticeKey is the key notice row id went out under where Postgres wrote the row at at, kept as
-// the outbox keeps it before a publish (store.KeepPublishedNoticeKey): the key of a report about a
-// row this daemon published, for a test that publishes no row of its own.
 func keptNoticeKey(t testing.TB, pool *store.Pool, id int64, at time.Time) string {
 	t.Helper()
-	key := fmt.Sprintf("legion-outbox:%d:%d", id, at.UnixMicro())
+	key := record.OutboxPublishKey(id, at)
 	if err := store.KeepPublishedNoticeKey(context.Background(), pool, key); err != nil {
 		t.Fatalf("keep the published notice key %s: %v", key, err)
 	}
 	return key
 }
 
-// datedOutboxRow is mustOutboxRow due at at and written with at as its created_at (Enqueue keeps
-// it), for a golden that holds the key the row goes out under, which names its created_at.
 func datedOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, at time.Time) record.OutboxRow {
 	t.Helper()
 	row := mustOutboxRow(t, issue, payload, at)

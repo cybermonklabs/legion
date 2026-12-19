@@ -296,15 +296,13 @@ func reasonJoins(s reasonState) int {
 		}
 		var notice record.Notice
 		if json.Unmarshal(row.Payload, &notice) == nil && notice.Kind == "next-change" && notice.Role == "architect" && matches(notice.Reason) {
-			ids[fmt.Sprint(row.ID)] = true
+			ids[record.OutboxKey(row.ID)] = true
 		}
 	}
 	for _, p := range s.Published {
 		if matches(p.Payload + "\n" + p.Message) {
-			// A row's publish names its id and its created_at (record.OutboxPublishKey); the id is what
-			// joins it to the row the outbox still holds.
 			if id, _, ok := record.ParseOutboxKey(p.DedupeKey); ok {
-				ids[fmt.Sprint(id)] = true
+				ids[record.OutboxKey(id)] = true
 			} else {
 				ids[p.DedupeKey] = true
 			}

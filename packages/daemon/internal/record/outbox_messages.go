@@ -73,8 +73,7 @@ const outboxKeyPrefix = "legion-outbox:"
 
 // OutboxKey is the key of outbox row id within its own store, which the daemon keeps its own marks
 // of the row's publish under (processed_events: a told catch-up, a parked decision, a disk notice
-// handed to the controller, a re-hold). It is also the dedupe key a release before
-// OutboxPublishKey published the row under, which ParseOutboxKey still reads.
+// handed to the controller, a re-hold).
 func OutboxKey(id int64) string {
 	return outboxKeyPrefix + strconv.FormatInt(id, 10)
 }
@@ -89,7 +88,7 @@ func OutboxKey(id int64) string {
 // duplicate window. Two such rows share a key only where the second store's clock read, at the
 // row's write, the very microsecond the first store's row of that id was written.
 func OutboxPublishKey(id int64, createdAt time.Time) string {
-	return OutboxKey(id) + ":" + strconv.FormatInt(createdAt.UnixMicro(), 10)
+	return outboxKeyPrefix + rowAt(id, createdAt)
 }
 
 // ParseOutboxKey is the row id and the created_at an outbox key names, and whether key is one: the
@@ -102,25 +101,38 @@ func ParseOutboxKey(key string) (id int64, createdAt time.Time, ok bool) {
 	if !found {
 		return 0, time.Time{}, false
 	}
-	digits, micros, timed := strings.Cut(rest, ":")
-	if id, ok = keyNumber(digits); !ok {
+	return parseRowAt(rest)
+}
+
+// rowAt is the part of a key that names a row and its created_at:
+// <row>:<createdAt in integer microseconds since the epoch> (OutboxPublishKey, UpdateAskKey).
+func rowAt(row int64, createdAt time.Time) string {
+	return strconv.FormatInt(row, 10) + ":" + strconv.FormatInt(createdAt.UnixMicro(), 10)
+}
+
+// parseRowAt is the row and the created_at, in UTC, of the part rowAt writes, and the row alone,
+// with the zero time, of a part that names no created_at, the form of a release before rowAt.
+func parseRowAt(part string) (row int64, createdAt time.Time, ok bool) {
+	digits, micros, timed := strings.Cut(part, ":")
+	if row, ok = keyNumber(digits); !ok {
 		return 0, time.Time{}, false
 	}
 	if !timed {
-		return id, time.Time{}, true
+		return row, time.Time{}, true
 	}
 	at, ok := keyNumber(micros)
 	if !ok {
 		return 0, time.Time{}, false
 	}
-	return id, time.UnixMicro(at).UTC(), true
+	return row, time.UnixMicro(at).UTC(), true
 }
 
-// keyNumber is the positive int64 digits names, and whether digits is that number as
-// strconv.FormatInt writes it: no sign, no leading zero.
 func keyNumber(digits string) (int64, bool) {
+	if digits == "" || digits[0] < '1' || digits[0] > '9' {
+		return 0, false
+	}
 	n, err := strconv.ParseInt(digits, 10, 64)
-	return n, err == nil && n > 0 && strconv.FormatInt(n, 10) == digits
+	return n, err == nil
 }
 
 // Posted is the message the runner posts for row id: the body, then the row's marker.

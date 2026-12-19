@@ -49,8 +49,7 @@ func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]stri
 	return &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, supervisor: sup, log: jsonLogger(logs)}, logs
 }
 
-// askRow is the ask of askedRound to role, as row id, written at a moment of its own, as a row the
-// runner claims carries the created_at Postgres wrote, which its key names.
+// askRow is the ask of askedRound to role, as row id.
 func askRow(t *testing.T, id int64, role claim.Role) record.OutboxRow {
 	t.Helper()
 	row := mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now())

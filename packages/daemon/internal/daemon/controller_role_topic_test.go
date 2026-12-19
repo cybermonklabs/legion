@@ -53,8 +53,7 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	clock := time.Now().UTC()
 	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock)
 	enqueueOutbox(t, pool, records, row)
-	// The row's own key names the id the store gave it and its created_at, which the row built
-	// above does not hold.
+	// The row's own key names the id the store gave it, which the row built above does not hold.
 	row.ID = noticeRowID(t, pool)
 	key := rowKey(t, pool, row.ID)
 	// At debug, since settle logs a row's second wait there (the wait's first attempt is at INFO).

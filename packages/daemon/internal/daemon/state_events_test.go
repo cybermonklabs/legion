@@ -132,12 +132,12 @@ type stateWrite func(ctx context.Context, tx pgx.Tx, records record.Store) error
 // commitIDs runs write through records in a transaction of its own, under the commit scope the
 // daemon's facts run in (store.Transact, whose hooks run once it commits), and answers the ids of
 // the state rows it queued, read inside the transaction while they still carry no sequence: every
-// committed state row has one (record.OutboxRow.StateSeq). Each row's created_at is kept (key).
+// committed state row has one (record.OutboxRow.StateSeq).
 func (r *stateRig) commitIDs(ctx context.Context, records record.Store, write stateWrite) ([]int64, error) {
 	var ids []int64
 	var created map[int64]time.Time
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		ids, created = nil, map[int64]time.Time{}
+		created = map[int64]time.Time{}
 		if err := write(ctx, tx, records); err != nil {
 			return err
 		}
@@ -145,16 +145,16 @@ func (r *stateRig) commitIDs(ctx context.Context, records record.Store, write st
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
+		ids, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (int64, error) {
 			var id int64
 			var at time.Time
-			if err := rows.Scan(&id, &at); err != nil {
-				return err
+			if err := row.Scan(&id, &at); err != nil {
+				return 0, err
 			}
-			ids, created[id] = append(ids, id), at
-		}
-		return rows.Err()
+			created[id] = at
+			return id, nil
+		})
+		return err
 	})
 	if err == nil {
 		r.createdMu.Lock()
@@ -167,8 +167,6 @@ func (r *stateRig) commitIDs(ctx context.Context, records record.Store, write st
 	return ids, err
 }
 
-// key is the key the state lane publishes the state row id a commit queued under
-// (record.OutboxPublishKey): its id and the created_at its commit gave it.
 func (r *stateRig) key(t *testing.T, id int64) string {
 	t.Helper()
 	r.createdMu.Lock()

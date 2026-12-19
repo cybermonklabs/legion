@@ -61,8 +61,8 @@ func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 	if !published[0].keep {
 		t.Fatalf("the prompt was published with keep: false, want keep: the listener is its keeper for a role no live session holds")
 	}
-	if want := key; published[0].key != want {
-		t.Fatalf("the prompt went under key %q, want its row's own, %q: a retry under it while the copy is kept stores nothing new (notify.HTTPPublisher.PublishKept)", published[0].key, want)
+	if published[0].key != key {
+		t.Fatalf("the prompt went under key %q, want its row's own, %q: a retry under it while the copy is kept stores nothing new (notify.HTTPPublisher.PublishKept)", published[0].key, key)
 	}
 	if left := outboxRows(t, pool); left != 0 {
 		t.Fatalf("outbox rows left = %d, want the row finished", left)
@@ -702,8 +702,8 @@ func keptOnce(t *testing.T, publisher *holderPublisher, pool *store.Pool, role c
 	if kept[0].topic != topic || !kept[0].keep || kept[0].message != message || kept[0].payload != any(message) {
 		t.Fatalf("the listener keeps %#v, want the message to %s, published with keep:\n\t%q", kept[0], topic, message)
 	}
-	if want := key; kept[0].key != want {
-		t.Fatalf("the message went under key %q, want its row's own, %q, which a retry of the row repeats", kept[0].key, want)
+	if kept[0].key != key {
+		t.Fatalf("the message went under key %q, want its row's own, %q, which a retry of the row repeats", kept[0].key, key)
 	}
 	if left := outboxRows(t, pool); left != 0 {
 		t.Fatalf("outbox rows left after %s = %d, want the row finished with the listener as the message's keeper", what, left)

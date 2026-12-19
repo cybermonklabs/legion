@@ -166,7 +166,7 @@ func architectClaim(t *testing.T, sup *supervisor, issue string, state supervise
 
 // leasedOutboxRow enqueues row and leases it as the runner does before it executes a row, and
 // returns the row as the runner then holds it: the notice executor publishes only a row it finds
-// under its lease, under a key that names the row's created_at as the store wrote it.
+// under its lease.
 func leasedOutboxRow(t *testing.T, pool *store.Pool, records record.Store, row record.OutboxRow) record.OutboxRow {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {

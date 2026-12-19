@@ -82,8 +82,8 @@ func TestTheIntakeGaveUpNoticeReachesTheControllersRoleTopic(t *testing.T) {
 	if want := "intake-gave-up on " + project; got.message != want {
 		t.Errorf("the notice's summary is %q, want %q", got.message, want)
 	}
-	if want := key; got.key != want {
-		t.Errorf("the notice was published under key %q, want its row's own, %q", got.key, want)
+	if got.key != key {
+		t.Errorf("the notice was published under key %q, want its row's own, %q", got.key, key)
 	}
 	want := record.Notice{Kind: record.IntakeGaveUpNotice, Count: 2, GiveUps: []record.NoticeGiveUp{
 		{ID: given[0].ID, Consumer: given[0].Consumer, Subject: given[0].Subject},
