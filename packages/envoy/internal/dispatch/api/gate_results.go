@@ -44,6 +44,17 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // check's words moved does not stand. Where a check names branches, the gate also uses the
 // ordinary read to place checks and fails a branch check if the requested head is not known
 // (gateResultsOf).
+// A check CI proves is answered at head from checks, the window snapshot's checks of that pull
+// request that the bot judged ready before it asked (mergebot.SnapshotChecks), and no check run is
+// listed at GitHub for it (ciSnapshotReads): a name the snapshot holds failed or running fails, a
+// strict success passes, and any other answer fails closed, as for a run that proves nothing. Three
+// cases the snapshot cannot stand in for fail closed too: a commit status that shares the check
+// run's name, which the snapshot's lists merge with it; head heading a pull request of the issue in
+// another repository, of which the snapshot holds no view; and checks of another head than head.
+// The ordinary read, which names no commit, lists as the routes do, and where it holds the pull
+// request as a subject of a check, its answer there decides the check (gateResultsOf).
+// CIHeads is the number of heads the read at head selected for the checks CI proves, each of which
+// a listing read lists once.
 // Acceptance comes from workflowstore's newest plan and latest matching step runs, the records
 // the steps route prints. Every applicable step must have passed with its full EndCommit at head
 // or at an earlier head with a clean-base-merge-only suffix proved by the conflict worker at
@@ -53,21 +64,21 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // branches name parts.
 // A missing issue, invalid head or failed plan, step, carry or check read returns an error,
 // which the bot takes as facts not read.
-func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
+func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int, checks mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 	if !resultCommitSHA.MatchString(head) {
 		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of 40 lowercase hex characters")
 	}
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	body, _, err := g.s.readIssueChecks(ctx, issueKey, head, nil)
+	body, _, ciHeads, err := g.s.readIssueChecks(ctx, issueKey, head, &ciSnapshotEvidence{repo: repo, checks: checks}, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
 	var live []displaymodel.CheckBlock
 	at := gateHead{commit: head, repo: repo, number: number}
 	if slices.ContainsFunc(body.Checks, func(check displaymodel.CheckBlock) bool { return len(check.Branches) > 0 }) {
-		read, reader, err := g.s.readIssueChecks(ctx, issueKey, "", nil)
+		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", nil, nil)
 		if err != nil {
 			return mergebot.IssueResults{}, err
 		}
@@ -97,7 +108,7 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 		return mergebot.IssueResults{}, err
 	}
 	results := gateResultsOf(body.Checks, live, at)
-	results.AcceptanceRequired, results.AcceptancePassed = required, passed
+	results.AcceptanceRequired, results.AcceptancePassed, results.CIHeads = required, passed, ciHeads
 	return results, nil
 }
 

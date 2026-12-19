@@ -128,7 +128,9 @@ const GitHubCaller = "merge_bot"
 // Results reads the issue's acceptance:owner steps and before_merge checks for pull request
 // number at head in repo (api.GateReader.ResultsAt). base is the judged head of that pull
 // request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
-// clean-base-merge-only proof. A failed read is not ready. Now is the bot's time, time.Now when nil.
+// clean-base-merge-only proof. checks is that pull request's checks in the snapshot the bot judges
+// (SnapshotChecksOf), which the read answers each check CI proves from. A failed read is not
+// ready. Now is the bot's time, time.Now when nil.
 type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
@@ -137,7 +139,7 @@ type Bot struct {
 	GitHub        GitHubReads
 	Stagings      StagingStore
 	StagingGitHub StagingReads
-	Results       func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
+	Results       func(ctx context.Context, issueKey, head, repo, base string, number int, checks SnapshotChecks) (IssueResults, error)
 	Log           *slog.Logger
 	Now           func() time.Time
 	Builder       StagingBuilder
@@ -170,6 +172,9 @@ type Bot struct {
 	lastSeen map[string]time.Time
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
+	// resultsReads counts this step's issue-results reads, by repository, which the step logs
+	// when it ends; it is nil between steps.
+	resultsReads stepResultsReads
 	// swept holds each repository whose start sweep this process finished (sweepAtStart).
 	swept map[string]bool
 	// sweep holds, for each repository, what this process learned of the merge-bot check of the
@@ -324,6 +329,11 @@ func (b *Bot) Step(ctx context.Context) {
 	b.init()
 	b.step.Lock()
 	defer b.step.Unlock()
+	b.resultsReads = stepResultsReads{}
+	defer func() {
+		b.resultsReads.log(b.log())
+		b.resultsReads = nil
+	}()
 	b.mu.Lock()
 	repos := slices.Sorted(maps.Keys(b.pending))
 	passes := b.passes
@@ -521,6 +531,11 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 			continue
 		}
 		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef], seen.snapshot.RequiredChecks)
+		// readIssue reads nothing for a pull request with no issue, a design gate that is not open
+		// or a bot with no results reader, so the step counts none of those answers.
+		if pr.Rank.HasIssue && !read.DesignGateNotOpen && b.Results != nil {
+			b.resultsReads.add(repo, pr.Rank.IssueKey, read, err)
+		}
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue

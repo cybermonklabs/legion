@@ -69,7 +69,8 @@ type PullRequestReview struct {
 // UNKNOWN clears that affirmative answer but retains a known conflict. The window's conflict
 // worker checks against the current base.
 // SuccessfulChecks keeps strict GitHub successes separately from the window's PassedChecks,
-// which can also include neutral and skipped runs.
+// which can also include neutral and skipped runs. StatusContexts are the contexts of the
+// commit statuses of that view, sorted, each once, nil where it holds none.
 // approvalCheck is the reconcile's last read of the approval check, and approvalCheckAnswered
 // is the greatest run id of that check a read has answered. windowApprovalCheck reads them with
 // checkRuns, the check runs of the view ChecksHead's checks are read from. ReviewDecision is
@@ -85,6 +86,7 @@ type WindowFacts struct {
 	PassedChecks          []string
 	RunningChecks         []string
 	SuccessfulChecks      []string
+	StatusContexts        []string
 	ChecksHead            string
 	StackHead, StackBase  string
 	StackNumber           *int
@@ -1028,6 +1030,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			}
 			f.ChecksHead = *checksHead
 			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
+			f.StatusContexts = windowStatusContexts(view)
 			f.checkRuns = view.CheckRuns
 		}
 		if checksUnread {

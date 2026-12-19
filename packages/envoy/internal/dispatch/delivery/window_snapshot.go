@@ -228,7 +228,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 		pr.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool { return u == mergewindow.UnreadApprovalCheck })
 	}
 	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks
-	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision
+	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.StatusContexts = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.StatusContexts
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}

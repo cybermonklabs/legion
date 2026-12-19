@@ -126,7 +126,7 @@ func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullReq
 	if b.Results == nil {
 		return IssueResults{}, errors.New("the bot has no issue results reader")
 	}
-	return b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, head, repo, base, pr.Number)
+	return b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, head, repo, base, pr.Number, SnapshotChecksOf(pr))
 }
 
 // designGateReady is whether issue's design gate reads open in the verdict its Legion daemon

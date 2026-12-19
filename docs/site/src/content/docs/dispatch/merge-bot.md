@@ -181,6 +181,36 @@ facts reach [Build](https://github.com/cybermonklabs/legion/blob/main/packages/e
 in stage-mode proposals. [SelectStagingCandidates](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_selection.go)
 admits current ready members or re-read beyond-size heads, not a head excluded by acceptance.
 
+### Where the bot's CI evidence comes from
+
+The bot reads a pull request's issue results only after Ready passed at the head its checks were
+read at. For each `before_merge` check that CI proves (`ci_check`), that read answers from the
+window's snapshot of the same pull request, the lists Ready has just judged, and asks GitHub for no
+check run:
+
+- a run the snapshot holds failed, a cancelled run among them, or still running fails the check;
+- a run that concluded success passes it;
+- a neutral or skipped run, or no run of that name, fails it, as a run that proves nothing does.
+
+Three cases fail closed, since the snapshot cannot stand in for GitHub's check runs there: a commit
+status named like the check, because the snapshot merges a status with the check runs of its name;
+a head commit that also heads a pull request of the issue in another repository, of which the
+snapshot holds no view; and a snapshot read at another head. Each leaves the pull request out with
+`issue_results_not_passed`, unless the ordinary read below decides the check.
+
+Where a check of the issue names branches, the bot also makes the ordinary read, which names no
+commit and reads check runs from GitHub as the results routes do. Where that read holds the asked
+pull request as a subject of a check CI proves, the answer it read from GitHub decides that check,
+not the snapshot. The routes, `?at=` included, read check runs from GitHub.
+
+Each step that read results for the window's judgements logs
+`dispatch: merge bot: read the issues' results` with `reads`, `failed`, `ci_reads`, `ci_heads` and
+`issues`. It counts those reads, one for each pull request with an issue that Ready passed in a
+judgement and whose design gate, where the bot reads one, reads open. It counts neither the read
+when a staging run ends nor the landing's read again before each merge. `ci_heads` is the number
+of heads the counted reads selected for checks CI proves: a read that listed check runs listed
+each of them once.
+
 ## Mergeability freshness
 
 GitHub's `CONFLICTING` answer records the head and base branch and clears the affirmative answer.

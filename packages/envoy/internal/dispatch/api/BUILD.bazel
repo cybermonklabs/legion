@@ -1335,6 +1335,7 @@ go_test(
         "forward_merges_error_redaction_test.go",
         "forward_merges_test.go",
         "gate_acceptance_test.go",
+        "gate_results_snapshot_test.go",
         "gate_results_test.go",
         "github_account_test.go",
         "github_app_installation_test.go",

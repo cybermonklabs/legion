@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -132,14 +133,19 @@ import (
 //     (censusGrants) and the App's own client, so they reach the fake. Confirmed hands its context
 //     to Read, which tags it. Bot.Tokens (cmd/dispatch/merge_bot_broker.go) and the landing's grant
 //     taken ahead of a merge (Bot.Writes.PrepareMerge) ask the broker alone and call no GitHub.
-//     api/gate_results.go and api/results_ci.go,
-//     the merge bot's results read (api.GateReader.ResultsAt), run on the context mergebot.Bot
-//     tags merge_bot before it calls Results: Bot.issueResults, for each ready pull request of a
-//     window's judgement, and Bot.stagingReadyAtConclusion, for each member of a staging whose run
-//     ended. The merge_bot_issue_results and merge_bot_staging_readiness rows drive each of those
-//     two tags through Bot.Step, on a pull request of the results read's issue; the
-//     merge_bot_results row drives ResultsAt on a context it tags so, and its checks read stands
-//     for the acceptance carry's contents-token mint (GateReader.contentsToken) on the same context.
+//     api/gate_results.go and its reads, the merge bot's results read (api.GateReader.ResultsAt),
+//     run on the context mergebot.Bot tags merge_bot before it calls Results (Bot.readIssue):
+//     Bot.issueResults, for each ready pull request of a window's judgement, and
+//     Bot.stagingReadyAtConclusion, for each member of a staging whose run ended. The read at a
+//     head answers each check CI proves from the window's snapshot and lists no check run, so its
+//     calls to GitHub are those of its ordinary read, which it makes where a check names branches,
+//     and of the acceptance carry's contents-token mint. The
+//     merge_bot_issue_results and merge_bot_staging_readiness rows drive each of those two tags
+//     through Bot.Step, on a pull request of the bot's issue, whose check names its branch; the
+//     merge_bot_results row drives ResultsAt on a context it tags so, and its comparison's read
+//     stands for the acceptance carry's contents-token mint (GateReader.contentsToken) on the same
+//     context. The merge_bot_issue_results and merge_bot_results rows also hold the read to no
+//     listing of check runs.
 //
 // Each CIResults.Read makes its calls on the one context its caller tags, so a call site of
 // ci_results.go or ReadArtifactFile that one of the two rows' reads stops before counts under that
@@ -190,8 +196,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		return fake.coreReset
 	})
 	// rollupQueries counts the GraphQL queries the fake was sent, so the CI reconcile row shows
-	// that its pass's start read asked for the CI rollups (cireconcile.readRollups).
-	var answered, rollupQueries atomic.Int64
+	// that its pass's start read asked for the CI rollups (cireconcile.readRollups), and
+	// checkRunListings the listings of a commit's check runs, which the merge bot's results read
+	// makes none of.
+	var answered, rollupQueries, checkRunListings atomic.Int64
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !ciResults.serve(w, r) {
 			fake.serve(w, r)
@@ -203,6 +211,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
 			rollupQueries.Add(1)
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/check-runs") {
+			checkRunListings.Add(1)
 		}
 	}})
 	kinds := &gitHubCallKinds{row: map[string]int{}}
@@ -264,6 +275,53 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		values ('acme/results', 3, $1, 'legion/work', 'main', 'open', $2, now(), now())
 	`, fmt.Sprintf("%040d", 3), issue.Key); err != nil {
 		t.Fatalf("store the head of the issue's pull request: %v", err)
+	}
+	// The merge bot's issue: c1, a check CI proves, and c2, which names the branch of the issue's
+	// one pull request, acme/results#4, so the gate's read at #4's head runs its ordinary read
+	// beside it (api.GateReader.ResultsAt), the read whose calls to GitHub remain. #4 is a part on
+	// c2's branch, so c1, a check of the whole issue, is not yet due there, and that read lists no
+	// check run. c2's pass at botResultCommit, a commit no stored head names, has that read ask
+	// GitHub for the commit's pull requests in acme/results, the issue's own repository
+	// (serverRateGitHub.serve answers none). This build reads a check's branches but creates them
+	// only from the next version of its manifest (pmdoc's creatable_since), so the document is
+	// written while the package creates that version's elements, as DISPATCH_TEST_CREATE_STAGED
+	// makes a process create them.
+	botHead, botResultCommit := fmt.Sprintf("%040d", 4), fmt.Sprintf("%040d", 14)
+	var botIssue struct{ Key string }
+	if err := json.Unmarshal(call(t, http.MethodPost, "/api/v1/issues",
+		`{"project":"CALL","title":"The merge bot reads its issue","spec":"The bot reads the results of its issue.\n","repo":"acme/results"}`, http.StatusCreated), &botIssue); err != nil {
+		t.Fatalf("decode the merge bot's issue: %v", err)
+	}
+	botVerification, err := json.Marshal(map[string]string{"name": "verification.md", "content": ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\"}\n" +
+		"The server builds at the head.\n:::\n\n:::check{#c2 surface=\"cli\" run=\"go test ./...\" branches=\"legion/bot-work\"}\nThe part passes at its own head.\n:::\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoreCreate := pmdoc.CreateStagedForTest()
+	created := call(t, http.MethodPost, "/api/v1/issues/"+botIssue.Key+"/artifacts", string(botVerification), http.StatusCreated)
+	restoreCreate()
+	var botDocument struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(created, &botDocument); err != nil || botDocument.Artifact.ID == "" {
+		t.Fatalf("decode the merge bot's Verification document %s: %v", created, err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
+		values ('acme/results', 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now())
+	`, botHead, botIssue.Key); err != nil {
+		t.Fatalf("store the head of the merge bot's pull request: %v", err)
+	}
+	if tag, err := database.Pool.Exec(t.Context(), `
+		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
+			check_sha256, role, commit_sha, verdict, failed, actor)
+		select $1, $1, artifact_id, block_id, changed_version, text_sha256, 'tester', $2, 'pass', 0,
+			'{"kind":"user","id":"alice"}'::jsonb
+		from document_blocks where artifact_id = $3::uuid and block_id = 'c2'`,
+		botIssue.Key, botResultCommit, botDocument.Artifact.ID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store c2's pass at %s: %d rows, %v", botResultCommit, tag.RowsAffected(), err)
 	}
 
 	// Both delivery intakes, idle until a row publishes their event: the GitHub intake hands a
@@ -351,9 +409,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	// repository cache holds none of it and the row's first read of it is a call the fake answers.
 	bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil, mergeBotWriter{grants: censusGrants{}, gitHub: appCtx.GitHub()})
 	// stepBot runs one Step of a merge bot built as main builds it, for repo in print mode or in
-	// stage mode, after a window judgement that admits pull request #3 at the head of the results
-	// read's issue, so the bot asks that issue's results. The rig serves no conflict worker, so
-	// the bot's worker refuses every request.
+	// stage mode, after a window judgement that admits pull request #4 at the head of the merge
+	// bot's issue, so the bot asks that issue's results. The rig serves no conflict worker, so the
+	// bot's worker refuses every request.
 	refusingWorker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "the census rig serves no conflict worker", http.StatusServiceUnavailable)
 	}))
@@ -376,14 +434,13 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		if _, err := database.Pool.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2)`, repo, fingerprint); err != nil {
 			t.Fatalf("record the window pass of %s: %v", repo, err)
 		}
-		head := fmt.Sprintf("%040d", 3)
-		pr := mergewindow.PullRequest{Number: 3, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "legion/work", BaseRef: "main",
-			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, Proof: mergewindow.Readiness{Ready: true}}},
+		pr := mergewindow.PullRequest{Number: 4, Head: botHead, FactsHead: botHead, ChecksHead: botHead, HeadRef: "legion/bot-work", BaseRef: "main",
+			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead, Proof: mergewindow.Readiness{Ready: true}}},
 			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
-			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue.Key}}
+			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
 		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40),
 			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
-			InputFingerprint: fingerprint, Admissions: []mergewindow.Admission{{Number: 3, Head: head, Kind: mergewindow.Free}}})
+			InputFingerprint: fingerprint, Admissions: []mergewindow.Admission{{Number: 4, Head: botHead, Kind: mergewindow.Free}}})
 		stepped.OnPass(t.Context(), repo)
 		stepped.Step(t.Context())
 	}
@@ -621,13 +678,17 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				Confirmed(t.Context(), "acme/bot-flaky-record", "//:target", strings.Repeat("a", 64), 37, time.Now())
 		}},
 		{"merge_bot_issue_results", "the merge bot's results read of each ready pull request of a window's judgement (Bot.Step, issueResults)", mergebot.GitHubCaller, func(t *testing.T) {
+			listed := checkRunListings.Load()
 			stepBot(t, "acme/bot-issue-results", false)
+			if listings := checkRunListings.Load() - listed; listings != 0 {
+				t.Errorf("the bot's step listed check runs %d times; want none, the gate's read at a head answering from the snapshot", listings)
+			}
 		}},
 		{"merge_bot_staging_readiness", "the merge bot's results read at a staging's conclusion (Bot.Step, stagingReadyAtConclusion)", mergebot.GitHubCaller, func(t *testing.T) {
 			id := uuid.MustParse(stagingID)
 			stagings := mergebotstore.New(database.Pool)
 			if ok, err := stagings.StartStaging(t.Context(), mergebot.Staging{Repo: stagingRepo, ID: id, Group: id, BaseSHA: strings.Repeat("c", 40),
-				Members: []mergebot.Member{{Number: 3, Head: fmt.Sprintf("%040d", 3)}}}); err != nil || !ok {
+				Members: []mergebot.Member{{Number: 4, Head: botHead}}}); err != nil || !ok {
 				t.Fatalf("seed the staging: %t, %v", ok, err)
 			}
 			if ok, err := stagings.RecordStagingBuild(t.Context(), stagingRepo, id, stagingSHA, strings.Repeat("b", 40), []string{stagingSHA}); err != nil || !ok {
@@ -647,8 +708,12 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_results", "the merge bot's results read (api.GateReader.ResultsAt)", mergebot.GitHubCaller, func(t *testing.T) {
 			reader := api.NewGateReader(appCtx.APIDeps(), nil)
 			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
-			if _, err := reader.ResultsAt(ctx, issue.Key, fmt.Sprintf("%040d", 3), "acme/results", "", 3); err != nil {
+			listed := checkRunListings.Load()
+			if _, err := reader.ResultsAt(ctx, botIssue.Key, botHead, "acme/results", "", 4, mergebot.SnapshotChecks{}); err != nil {
 				t.Fatalf("read the merge bot's results: %v", err)
+			}
+			if listings := checkRunListings.Load() - listed; listings != 0 {
+				t.Errorf("the gate's read at a head listed check runs %d times; want none", listings)
 			}
 		}},
 	} {
