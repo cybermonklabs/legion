@@ -1107,10 +1107,38 @@ function contentProblems(read: ReadSpec, answer: JsonValue, manifest: Manifest):
   return defaultAnswerProblems(answer, manifest);
 }
 
-/** The differences of two answers once both are normalized (normalizeAnswer), `limit` of them at
- *  most. */
-function answerDiff(got: JsonValue, want: JsonValue, limit = 20): string[] {
-  return jsonDiff(normalizeAnswer(got).value, normalizeAnswer(want).value, limit);
+/** The origin of each fake GitHub this run's stacks recorded: `new URL(github_url).origin` of the
+ *  seed's stack.json and every cell's (results-many-heads.sh writes one in each stack's directory).
+ *  Each stack's fake GitHub listens on a port the kernel chose, so the base's and the head's differ,
+ *  and a CI detail names the URL it failed on; normalizeAnswer and normalizeText replace exactly
+ *  these origins, and any other host or port still compares. Read once per process. */
+let recordedGithubOrigins: readonly string[] | undefined;
+function githubOrigins(): readonly string[] {
+  if (recordedGithubOrigins === undefined) {
+    const cells = join(evidenceDir, "cells");
+    const files = [
+      join(evidenceDir, "seed", "stack.json"),
+      ...(existsSync(cells) ? readdirSync(cells).map((id) => join(cells, id, "stack.json")) : []),
+    ];
+    const origins = new Set<string>();
+    for (const file of files) {
+      if (existsSync(file)) origins.add(new URL(readOwn<Stack>(file).github_url).origin);
+    }
+    recordedGithubOrigins = [...origins].sort();
+  }
+  return recordedGithubOrigins;
+}
+
+/** The differences of two answers once both are normalized (normalizeAnswer) with the fake GitHub
+ *  origins `origins`, the run's recorded ones unless a negative control gives its own, `limit` of
+ *  them at most. */
+function answerDiff(
+  got: JsonValue,
+  want: JsonValue,
+  limit = 20,
+  origins = githubOrigins()
+): string[] {
+  return jsonDiff(normalizeAnswer(got, origins).value, normalizeAnswer(want, origins).value, limit);
 }
 
 /** The problems of a read held to `want`: its answer, normalized, equal to want's as JSON, and for
@@ -1134,7 +1162,11 @@ function equalityProblems(
     lines.push(...diff.map((line) => `answer ${line}`));
   }
   if (read.record.form !== "v2") {
-    const diff = textDiff(normalizeText(read.stdout).value, normalizeText(want.stdout).value);
+    const origins = githubOrigins();
+    const diff = textDiff(
+      normalizeText(read.stdout, origins).value,
+      normalizeText(want.stdout, origins).value
+    );
     if (diff.length > 0)
       problems.push(`the printed text differs from ${wantId}'s: ${diff.slice(0, 2).join("; ")}`);
     lines.push(...diff.map((line) => `text ${line}`));
@@ -1399,7 +1431,7 @@ function judge(
         continue;
       }
       problems.push(...contentProblems(spec, answer, manifest));
-      writeJson(join(dir, "answer.normalized.json"), normalizeAnswer(answer));
+      writeJson(join(dir, "answer.normalized.json"), normalizeAnswer(answer, githubOrigins()));
     }
   } else if (j.kind === "equal") {
     const want = firstReadOf(j.to);
@@ -1484,7 +1516,11 @@ function judge(
         ...boundProblems(read, {}, false).map((problem) => `read ${index + 1}: ${problem}`)
       );
       if (want !== undefined) {
-        const diff = textDiff(normalizeText(read.stdout).value, normalizeText(want.stdout).value);
+        const origins = githubOrigins();
+        const diff = textDiff(
+          normalizeText(read.stdout, origins).value,
+          normalizeText(want.stdout, origins).value
+        );
         if (diff.length > 0) {
           problems.push(
             `read ${index + 1}: the printed text differs from ${j.to}'s: ${diff.slice(0, 2).join("; ")}`
@@ -1684,6 +1720,33 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
     "a CI detail whose GitHub URL differs in a query value, not only in its order",
     { detail: `${failedUrl}?filter=all&per_page=99&page=1: 500` },
     (value) => answerDiff(value, { detail: `${failedUrl}?filter=all&page=1&per_page=100: 500` }),
+    (problem) => problem.startsWith("$.detail")
+  );
+  // The fake GitHub origins the stacks recorded become one token, and nothing else does: with two
+  // recorded origins, a detail whose path differs, and a detail on a host no stack recorded, still
+  // fail the comparison.
+  const [baseGithub, headGithub] = ["http://127.0.0.1:40001", "http://127.0.0.1:40002"];
+  const runsPath = "/repos/acme/many/commits/c0ffee/check-runs?filter=all&page=1&per_page=100";
+  plant(
+    "a CI detail on a recorded fake GitHub whose path differs",
+    {
+      detail: `GET ${headGithub}/repos/acme/other/commits/c0ffee/check-runs?filter=all&page=1&per_page=100: 500`,
+    },
+    (value) =>
+      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, 20, [
+        baseGithub,
+        headGithub,
+      ]),
+    (problem) => problem.startsWith("$.detail")
+  );
+  plant(
+    "a CI detail on a host no stack recorded",
+    { detail: `GET http://127.0.0.2:40002${runsPath}: 500` },
+    (value) =>
+      answerDiff(value, { detail: `GET ${baseGithub}${runsPath}: 500` }, 20, [
+        baseGithub,
+        headGithub,
+      ]),
     (problem) => problem.startsWith("$.detail")
   );
   // The base's own table where it holds the unknown bearer's refusal, else the table every row
