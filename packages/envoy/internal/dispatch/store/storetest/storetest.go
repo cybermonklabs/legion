@@ -417,9 +417,7 @@ var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
 // no admin pool for a later test to call.
 func ready(t testing.TB) {
 	t.Helper()
-	if !shared.main {
-		t.Fatal("storetest.Open needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }, or storetest.Run around another harness's Main")
-	}
+	requireMain(t)
 	raw, set, err := serverFromEnv()
 	if !set {
 		t.Skip(serverVariable() + " must be set to run Postgres-backed Dispatch tests")
@@ -431,6 +429,14 @@ func ready(t testing.TB) {
 	shared.once.Do(func() { shared.err = openAdmin(raw, end, bounded) })
 	if shared.err != nil {
 		t.Fatalf("open the admin pool: %v", shared.err)
+	}
+}
+
+// requireMain fails t where the package's TestMain does not run Run.
+func requireMain(t testing.TB) {
+	t.Helper()
+	if !shared.main {
+		t.Fatal("storetest.Open needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }, or storetest.Run around another harness's Main")
 	}
 }
 
@@ -579,6 +585,9 @@ func untilHangGuard(end time.Time, holds func() bool) bool {
 // suite has the builds it runs migrate theirs, in production's order. It makes no template.
 func Empty(t testing.TB) string {
 	t.Helper()
+	if pgmemBinary() != "" {
+		return emptyOnPgmem(t)
+	}
 	ready(t)
 	name := randomName(t, "dispatch_test_")
 	var timing cloneTiming
@@ -664,6 +673,9 @@ const emptyTemplate = "template1"
 // copies a database only while no session is connected to it, so source must have none open.
 func CopyOf(t testing.TB, source string) string {
 	t.Helper()
+	if pgmemBinary() != "" {
+		return copyOnPgmem(t, source)
+	}
 	ready(t)
 	parsed, err := url.Parse(source)
 	if err != nil {
@@ -812,6 +824,9 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 // where the clone finds it gone (clone).
 func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bounded bool) (string, error)) *store.Store {
 	t.Helper()
+	if pgmemBinary() != "" {
+		return openPgmemFork(t, key, maker)
+	}
 	ready(t)
 	end, bounded := testdb.ConnectEnd(t)
 	name, err := maker(end, bounded)
@@ -841,7 +856,13 @@ func makeFrom(key string, migrate func(databaseURL string) error, end time.Time,
 // makeBuilt and Run, which Run leaves on the server.
 func makeOpen(end time.Time, bounded bool) (string, error) {
 	entry := templateEntry(openKey)
-	entry.once.Do(func() { entry.name, entry.err = resolveOpen(end, bounded) })
+	entry.once.Do(func() {
+		if pgmemBinary() != "" {
+			entry.name, entry.err = makePgmemOpen(end, bounded)
+			return
+		}
+		entry.name, entry.err = resolveOpen(end, bounded)
+	})
 	return entry.name, entry.err
 }
 
@@ -874,6 +895,9 @@ func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
 		closed, err := fillThroughStore(filled.Key, databaseURL, filled.Fill)
 		if err != nil {
 			return err
+		}
+		if pgmemBinary() != "" {
+			return noSessionLeftOpenOnPgmem(filled.Key, name, databaseURL, closed)
 		}
 		return noSessionLeftOpen(filled.Key, name, closed, end, bounded)
 	})
@@ -944,6 +968,13 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 		return err
 	}
 	defer connection.Release()
+	return noSessionLeftOpenOn(connection, key, template, closed)
+}
+
+// noSessionLeftOpenOn is noSessionLeftOpen's read and verdict on connection, one to the postgres
+// database of the template's server: the admin pool's, or a pgmem fork's
+// (noSessionLeftOpenOnPgmem).
+func noSessionLeftOpenOn(connection *pgxpool.Conn, key, template string, closed []int32) error {
 	var sessions []templateSession
 	var readErr error
 	what := fmt.Sprintf("Postgres to end the backends of the %d connections that the pools of Filled %q closed, or its Fill took out of them and closed, as its Fill returned, on its template %s", len(closed), key, template)
@@ -1011,6 +1042,9 @@ func templateSessions(connection *pgxpool.Conn, template string) ([]templateSess
 // the error a fill that ended its test leaves. A caller after the maker gets what the maker got:
 // the template's database, or why it could not be made.
 func makeTemplate(key string, end time.Time, bounded bool, from string, again func() (string, error), step string, fill func(name, databaseURL string) error) (string, error) {
+	if pgmemBinary() != "" {
+		return makePgmemTemplate(key, end, bounded, from, step, fill)
+	}
 	entry := templateEntry(key)
 	entry.once.Do(func() {
 		// Set first, and cleared only once fill returns, so a fill that ends its test
@@ -1297,6 +1331,9 @@ func RunEagerBuilt(run func() int, built ...Built) int { return runPackage(run, 
 // bound, and the listing of the server's templates.
 func runPackage(run func() int, from []From, filled []Filled, built []Built) int {
 	shared.main = true
+	if pgmemBinary() != "" {
+		return runOnPgmem(run, from, filled, built)
+	}
 	if raw, ok := eagerServer(); ok {
 		makeEagerly(raw, from, filled, built)
 	}
@@ -1359,7 +1396,10 @@ func makeEagerly(raw string, from []From, filled []Filled, built []Built) {
 	if len(filled) == 0 && len(built) == 0 && len(from) == 0 {
 		return
 	}
-	shared.once.Do(func() { shared.err = openAdmin(raw, end, bounded) })
+	// pgmem makes each template on a server of its own (makePgmemTemplate), with no admin pool.
+	if pgmemBinary() == "" {
+		shared.once.Do(func() { shared.err = openAdmin(raw, end, bounded) })
+	}
 	made := func(key string, build func() (string, error)) {
 		began := time.Now()
 		var err error
