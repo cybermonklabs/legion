@@ -59,14 +59,14 @@ The one Bun package that does not is the fixture package itself, whose tests imp
 
 - Hand a child whose `HOME` the test replaces, and a stand-in that runs the real program, the program itself, never its name for the child to find on `PATH`:
   `hostTool(name)` (`@legion/test-fixtures/host-tools`), read once at module scope, before any directory of the test's own goes first on `PATH`;
-  for Python and Node, that module's `pythonInterpreter()` or `nodeInterpreter()`, and for Bun, `process.execPath`.
+  for Python, that module's `pythonInterpreter()`, and for Bun, `process.execPath`.
   On a machine where `name` on `PATH` is a mise shim, the shim reads its configuration from the child's `HOME` and from the directories above the child's working directory.
   Under a `HOME` of the test's own it refuses the real home's config as untrusted, or finds no version, and exits 1 before the program runs;
   behind a stand-in of the same name first on `PATH` it falls back to the stand-in, which runs the shim again, and mise stops with "shim fallback recursion detected".
   `hostTool` takes what `mise which` names for a shim, or the program the shim would fall back to, and skips the directory a stand-in lives in when it is given one.
   So every gate and every PATH a test builds from it holds real programs, and on a host without mise it runs no mise at all.
-  `hostTool` sees through a link to mise alone: a `python3` or `node` first on `PATH` that is a wrapper script, not a link to mise, it returns unchanged (`programAt`), and a wrapper that finds its program through the caller's `HOME` fails under the child's.
-  `pythonInterpreter()` and `nodeInterpreter()` instead ask the interpreter `python3` or `node` runs in this process's own environment for its own path (`sys.executable`, `process.execPath`), and so name it by its absolute path behind any wrapper.
+  `hostTool` sees through a link to mise alone: a `python3` first on `PATH` that is a wrapper script, not a link to mise, it returns unchanged (`programAt`), and a wrapper that finds its program through the caller's `HOME` fails under the child's.
+  `pythonInterpreter()` instead asks the interpreter `python3` runs in this process's own environment for its own path (`sys.executable`), and so names it by its absolute path behind any wrapper.
   A test that runs a rig's children under a `HOME` of its own, where they start tools by name, gives them `callerMiseEnvironment` and a state directory that `seedMiseState` fills (`@legion/test-fixtures/mise-environment`), so a shim they reach finds the caller's installs, configuration and trust records, and applies none of that configuration's `[env]` over the variables the test gives them (`MISE_NO_ENV=1`).
 
 - `mock.module` at module scope outlives the file that wrote it:
