@@ -1422,16 +1422,19 @@ func (t *trackedTx) prepareCommit(ctx context.Context) error {
 
 // sendCommitTail sends an opened graph transaction's commit tail (graphState.commitTail), for
 // every node it holds: the commit path's, which the commit sends before COMMIT and
-// PrepareTransaction before PREPARE TRANSACTION. Each statement goes on its own, read before the
-// next is sent, so a refusal of the head update or the flush ends the path before its seal is
-// sent. A transaction that never opened, or whose last write batch sealed it
+// PrepareTransaction before PREPARE TRANSACTION. The head update and the flush go as one batch,
+// and the seal as a batch of its own once that batch has answered, so a refusal of the head
+// update or the flush ends the path before its seal is sent, at one round trip more than the
+// seal alone. A transaction that never opened, or whose last write batch sealed it
 // (WriteBatch.SendLast), sends nothing.
 func (t *trackedTx) sendCommitTail(ctx context.Context) error {
 	if t.graph.identity == "" || t.graph.sealed {
 		return nil
 	}
-	for _, statement := range t.graph.commitTail(t.graph.written()) {
-		batch := pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{statement}}
+	tail := t.graph.commitTail(t.graph.written())
+	seal := len(tail) - 1
+	for _, part := range [][]*pgx.QueuedQuery{tail[:seal], tail[seal:]} {
+		batch := pgx.Batch{QueuedQueries: part}
 		if err := t.Tx.SendBatch(ctx, &batch).Close(); err != nil {
 			return err
 		}

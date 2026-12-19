@@ -77,6 +77,11 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// An answer whose question still cites what it cited queues no reconciliation of the
 	// question's references, and settles what the ask owes the reference queues in the statement
 	// that ends its parts' index (docs' planAskPartsCounted).
+	// Each of the five keyed writes (a browser's cookie POST carries an Idempotency-Key, whose mark
+	// is a BeforeCommit step) opens one graph transaction in its first graph batch (store's
+	// graphOpenStatement, no round trip of its own), and its commit path sends the tail after the
+	// mark: the head update and the flush in one batch, then the seal, so the graph transaction
+	// adds four statements and two round trips to each (store's trackedTx.sendCommitTail).
 	// The ask GET reads its inbound count and its parts' ids in one batch, after the setting that
 	// takes the count's generic plan (attachAskReadFields).
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
@@ -87,24 +92,24 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"bearer-get-ask":             10,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         35,
-		"cookie-post-comment":        34,
+		"cookie-post-answer":         39,
+		"cookie-post-comment":        38,
 		expertPressSendName:          36,
-		expertPressBlockAnswer:       49,
-		expertPressBlockAnswerChange: 54,
-		expertPressAskReply:          36,
+		expertPressBlockAnswer:       53,
+		expertPressBlockAnswerChange: 58,
+		expertPressAskReply:          40,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             10,
 		"bearer-get-ask":             8,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         11,
-		"cookie-post-comment":        10,
+		"cookie-post-answer":         13,
+		"cookie-post-comment":        12,
 		expertPressSendName:          21,
-		expertPressBlockAnswer:       16,
-		expertPressBlockAnswerChange: 20,
-		expertPressAskReply:          11,
+		expertPressBlockAnswer:       18,
+		expertPressBlockAnswerChange: 22,
+		expertPressAskReply:          13,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
