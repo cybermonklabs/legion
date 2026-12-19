@@ -79,7 +79,9 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	seedDeliverySettings(t, ctx, pool)
 	fetches, github := countingGitHub(t)
 	tuning := tuningFor(t)
-	intake := newIntake(tuning, client, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	// The hold's row lasts a day on the database's clock (dayLongHoldRows), so its first renewal finds
+	// it live however much wall time a loaded machine puts between the take and the move to it.
+	intake := newIntake(tuning, client, pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	// The run loop's tries, its checks of the durable and the hold's renewals and loss run on the
 	// hold's clock, a fake the row moves; it stands where the run began until then, so every one of
 	// them is armed relative to that moment.
@@ -147,7 +149,7 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	}
 
 	// A moment of the database's clock before the moves, which the hold's renewal the last of them
-	// brings must stamp the expiry intakeHoldTTL past.
+	// brings must stamp the expiry holdRowDay past (dayLongHoldRows), as the take stamped it before.
 	var renewing time.Time
 	if err := pool.QueryRow(ctx, "select clock_timestamp()").Scan(&renewing); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
@@ -179,7 +181,7 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	hold := testwait.Until(t, "the durable's hold to be renewed by the move, after "+renewing.Format(time.RFC3339Nano), func() (holdRead, bool) {
 		var read holdRead
 		if err := pool.QueryRow(ctx, "select holder::text, token, expires_at - make_interval(secs => $2) >= $3 from duty_holds where name = $1",
-			intakeHoldName(bus.DispatchDeliveryDurable), intakeHoldTTL.Seconds(), renewing).Scan(&read.holder, &read.token, &read.renewed); err != nil {
+			intakeHoldName(bus.DispatchDeliveryDurable), holdRowDay.Seconds(), renewing).Scan(&read.holder, &read.token, &read.renewed); err != nil {
 			t.Fatalf("read the durable's hold: %v", err)
 		}
 		return read, read.renewed

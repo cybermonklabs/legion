@@ -77,12 +77,14 @@ const (
 			set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at, token_write = excluded.token_write
 			where (duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder)
 				and (not $5::boolean or duty_holds.token = excluded.token)`
-	// renewHold extends the row only while it is this holder's and still live: a renewal the hold
-	// gave up on that the database runs after the row lapsed, by Lapse or at its TTL, finds no row
-	// and leaves the name free. It carries the holder's mark ($4, SetMark) into the row, and leaves
-	// the row's mark as it stands where the holder has set none (0).
+	// renewHold extends the row only while it is this holder's and still live at the moment the
+	// statement reads it (clock_timestamp(), not now(), its transaction's start, which can come
+	// before a lapse the statement then finds committed): a renewal the hold gave up on that the
+	// database runs after the row lapsed, by Lapse or at its TTL, finds no row and leaves the name
+	// free. It carries the holder's mark ($4, SetMark) into the row, and leaves the row's mark as
+	// it stands where the holder has set none (0).
 	renewHold = `update duty_holds set expires_at = now() + make_interval(secs => $3), mark = coalesce(nullif($4, 0), mark)
-		where name = $1 and holder = $2 and expires_at > now()`
+		where name = $1 and holder = $2 and expires_at > clock_timestamp()`
 	// setHoldToken writes the token and its write id ($5) only while the row is this holder's and
 	// records the id of a write $4 names (SetToken): a statement the hold gave up on that the
 	// database runs after a later write of the same hold, or after a later take, finds an id it did
