@@ -49,18 +49,20 @@ func logRefusal() {
 // otherwise or refuse it: the past-time reads' decorator (asof.WithCutDecorator) binds each
 // statement under a context that carries a cut to that cut, and refuses each connection that the
 // pool hands out under it, the ones Hijack and Dedicated dial beside it among them
-// (contextChecker). Each exported method runs the nested-acquire guard before it calls its Conn, so
-// a held connection is refused as poolguard.ErrNestedAcquire whatever a decorator would do, and the refusal
-// names the method's caller (logRefusal).
+// (contextChecker). Each exported method that sends a statement or hands out a connection runs the
+// nested-acquire guard before it calls its Conn, so a held connection is refused as
+// poolguard.ErrNestedAcquire whatever a decorator would do, and the refusal names the method's
+// caller (logRefusal).
 //
 // Pool names no feature. It holds no purpose pool, and no method of it opens, returns or reports
 // one: each purpose pool is declared outside store (Purpose) and opened beside this pool through a
 // PurposePool, which its owner closes. A statement sent through a purpose pool goes through none
 // of this pool's decorators, unless its user serves it under them (WithSameDecorators).
 type Pool struct {
-	// conn is the shared pgx pool's Conn under the pool's decorators, in the order they were
-	// given (NewPool). decorators is that list, and checkers each layer of conn that checks a
-	// context before a dial beside the pool (contextChecker).
+	// conn is the Conn of the pgx pool it serves, the shared pool's or that of a purpose pool its
+	// user serves under the shared pool's decorators (WithSameDecorators), under the pool's
+	// decorators, in the order they were given (NewPool). decorators is that list, and checkers
+	// each layer of conn that checks a context before a dial beside the pool (contextChecker).
 	conn       Conn
 	decorators []Decorator
 	checkers   []contextChecker
@@ -257,9 +259,11 @@ var ErrPoolClosed = errors.New("connection pool is closed")
 
 // Purpose declares a purpose pool: a pool of its own beside the shared pool, for work that must
 // not wait for the shared pool's connections, or must not hold one of them for long. A package
-// outside store declares it beside the argument for its numbers, mostly the package that uses it
-// (docs.RoomsPurpose, events.HorizonPurpose and the others; processes.HealthPurpose for the
-// probes cmd/dispatch sends), and it opens through a PurposePool, the one way store opens one.
+// outside store declares each, mostly the package that uses it (docs.RoomsPurpose,
+// events.HorizonPurpose and the others; processes.HealthPurpose for the probes cmd/dispatch
+// sends), the package that sets each number argues it, and the pool opens through a PurposePool,
+// the one way store opens one. SharedPurpose, store's own, names no purpose pool but the shared
+// pool, which Open opens.
 type Purpose struct {
 	// Name names the pool in the error of an open that failed, and in a Budget.
 	Name string
@@ -282,14 +286,15 @@ type Purpose struct {
 }
 
 // PurposePool is a purpose pool (Purpose) beside a shared pool, on its database: opened on demand,
-// at its first Open, from a copy of the shared pool's configuration, and closed by its owner, the
-// caller that made it. The copy keeps the shared pool's tracer and its AfterConnect, so the pool's
-// connections give back a large statement's arguments on release (argumentReleaser) and carry
-// sessionSettings, as the shared pool's do, and keeps any MaxConnIdleTime and HealthCheckPeriod
-// configured on the shared pool (WithMaxConnIdleTime). A purpose pool is outside the shared pool's
-// nested-acquire guard (poolguard.ErrNestedAcquire): a connection that belongs to no shared-pool caller
-// cannot close the cycle the guard prevents. A statement sent on it goes through none of the
-// shared pool's decorators; a user that serves under them wraps the opened pool in NewPool with
+// at its first Open, from a copy of the shared pool's configuration, and closed by its owner: the
+// caller that made it, or the one it hands the pool to (LeaseCallers). The copy keeps the shared
+// pool's tracer and its AfterConnect, so the pool's connections give back a large statement's
+// arguments on release (argumentReleaser) and carry sessionSettings, as the shared pool's do, and
+// keeps any MaxConnIdleTime and HealthCheckPeriod configured on the shared pool
+// (WithMaxConnIdleTime). A purpose pool is outside the shared pool's nested-acquire guard
+// (poolguard.ErrNestedAcquire): a connection that belongs to no shared-pool caller cannot close the
+// cycle the guard prevents. A statement sent on it goes through none of the shared pool's
+// decorators; a user that serves under them wraps the opened pool in NewPool with
 // WithSameDecorators.
 type PurposePool struct {
 	base *Pool
@@ -789,7 +794,7 @@ func (p *LeasePool) detachStoppedPasses() {
 }
 
 // Close closes the shared pool and returns once every connection in use has come back. It closes
-// no purpose pool: each is closed by its owner, the caller that made it (PurposePool.Close).
+// no purpose pool: each is closed by its owner (PurposePool.Close).
 func (p *Pool) Close() { p.conn.Close() }
 
 // Config returns a copy of the pool's configuration.
