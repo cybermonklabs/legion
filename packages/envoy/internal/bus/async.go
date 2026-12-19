@@ -187,8 +187,8 @@ type window struct {
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
 // repeated sends under a non-empty id on the same topic store one copy (envelopeMsgID). A send on a
 // lane laneaccept covers that the stream answers as a duplicate of a copy that is not this
-// envelope's is sent again under a republish id (republishPastPlants), on the window, before its
-// outcome is given.
+// envelope's is sent again under a republish id (settleLaneDuplicate), on the window, before its
+// outcome is given; its reads and sends together end within one window send's bound for each of them.
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
 	msgID := envelopeMsgID(item)
 	answer, err := w.send(item.Topic, item, msgID)
@@ -200,9 +200,9 @@ func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
 		if err != nil {
 			return err
 		}
-		ctx, cancel := w.client.publishAcknowledgementClock.WithTimeout(context.Background(), (maxLaneRepublishes+1)*publishAcknowledgementTimeout)
+		ctx, cancel := w.client.publishAcknowledgementClock.WithTimeout(context.Background(), 2*maxPlantedChecks*publishAcknowledgementTimeout)
 		defer cancel()
-		_, err = w.client.republishPastPlants(ctx, item, msgID, ack, func(id string) (StoredAck, error) {
+		_, err = w.client.settleLaneDuplicate(ctx, item, msgID, ack, func(id string) (StoredAck, error) {
 			republish, err := w.send(item.Topic, item, id)
 			if err != nil {
 				return StoredAck{}, err

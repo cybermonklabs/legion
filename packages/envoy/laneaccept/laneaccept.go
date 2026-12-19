@@ -22,7 +22,6 @@ package laneaccept
 import (
 	"encoding/json"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -64,7 +63,6 @@ const (
 	dispatchLane     = "notifications.dispatch."
 	legionLane       = "notifications.legion."
 	legionStateToken = ".state"
-	republishInfix   = ".republish."
 )
 
 // Covers reports whether subject is on a lane Notification judges: Dispatch's lane, GitHub's lane,
@@ -121,7 +119,7 @@ func CI(subject string, header nats.Header, data []byte) (listenerwire.Envelope,
 	if json.Unmarshal(data, &envelope) != nil || !strings.HasPrefix(envelope.Topic, contracts.CITopicPrefix) || envelope.SourceEventID == "" {
 		return listenerwire.Envelope{}, NotAnEnvelope
 	}
-	if !publishedAs(header.Get(nats.MsgIdHdr), envelope.SourceEventID) {
+	if !contracts.CIMsgIDMatches(header.Get(nats.MsgIdHdr), envelope.SourceEventID) {
 		return envelope, MsgIDMismatch
 	}
 	return envelope, OK
@@ -145,27 +143,19 @@ func MsgID(item listenerwire.Envelope) string {
 
 // RepublishMsgID is the id a publisher republishes its envelope under when the stream answered its
 // publish under msgID as a duplicate of a copy at sequence seq that is not its own: a copy another
-// user stored under that id to have the stream drop the publish. Each planted copy has a sequence
-// of its own, so a republish id is never one the stream already holds by the same plant.
+// user stored under that id to have the stream drop the publish. It is the CI lane's republish id
+// (contracts.CIRepublishMsgID): <msgID>.republish.<seq>, one grammar for every lane.
 func RepublishMsgID(msgID string, seq uint64) string {
-	return msgID + republishInfix + strconv.FormatUint(seq, 10)
+	return contracts.CIRepublishMsgID(msgID, seq)
 }
 
-// RepublishOf is the id a republish message id names: msgID is <id>.republish.<seq>, with id not
-// empty and seq a positive decimal integer as strconv writes it, nothing after it. Only the last
-// suffix is taken off, so a republish of a republish names the first republish. It is the inverse
-// of RepublishMsgID, and the grammar Dispatch's CI intake reads the CI lane's republish by.
+// RepublishOf is the id a republish message id names (contracts.ParseCIRepublishMsgID): msgID is
+// <id>.republish.<seq>, with id not empty and seq a positive decimal integer as strconv writes it,
+// nothing after it. Only the last suffix is taken off, so a republish of a republish names the
+// first republish.
 func RepublishOf(msgID string) (string, bool) {
-	at := strings.LastIndex(msgID, republishInfix)
-	if at <= 0 {
-		return "", false
-	}
-	seq := msgID[at+len(republishInfix):]
-	n, err := strconv.ParseUint(seq, 10, 64)
-	if err != nil || n == 0 || strconv.FormatUint(n, 10) != seq {
-		return "", false
-	}
-	return msgID[:at], true
+	of, _, ok := contracts.ParseCIRepublishMsgID(msgID)
+	return of, ok
 }
 
 // publishedAs reports whether a message's Nats-Msg-Id id is want or a republish of it

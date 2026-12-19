@@ -4074,7 +4074,7 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // the failure names (ErrUnacknowledged, sendStored).
 //
 // A publish on a lane laneaccept covers that the stream answers as a duplicate of a copy that is
-// not this envelope's is published again under a republish id (republishPastPlants).
+// not this envelope's is published again under a republish id (settleLaneDuplicate).
 func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header) (StoredAck, error) {
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
@@ -4084,7 +4084,7 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	if err != nil || !laneaccept.Covers(item.Topic) {
 		return ack, err
 	}
-	return c.republishPastPlants(ctx, item, msgID, ack, func(id string) (StoredAck, error) {
+	return c.settleLaneDuplicate(ctx, item, msgID, ack, func(id string) (StoredAck, error) {
 		return c.publishStoredEnvelope(ctx, item.Topic, item, id, header)
 	})
 }

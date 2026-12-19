@@ -2,12 +2,8 @@ package bus
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
-
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -15,29 +11,15 @@ import (
 )
 
 // The notification stream has one duplicate window for all its subjects, so a user that may publish
-// any subject the stream stores, an agent subject among them, can plant the message id a genuine
-// publish of a lane laneaccept covers will carry, and the stream then answers that publish as a
-// duplicate and drops it. So a publish of such a lane that the stream answers as a duplicate (and
-// not as the duplicate of a resend of the same call, StoredAck.Resent) reads the copy the stream
-// holds at the sequence the answer names, and takes the answer only when that copy is its own: a
-// copy a reader of the lane takes (laneaccept.Notification) with this envelope's payload, an earlier
-// attempt of the same event whose acknowledgement was lost. Otherwise it publishes the envelope
-// again under the republish id of that copy's sequence (laneaccept.RepublishMsgID), which every
-// reader takes and dedupes by the envelope's key, and checks that publish's answer the same way, at
-// most maxLaneRepublishes times.
+// any subject it stores, an agent subject among them, can plant the message id a later publish of a
+// lane laneaccept covers will carry. A publish of such a lane settles each duplicate answer with
+// republishPastPlants (settleLaneDuplicate): the copy the answer names is its own only where a
+// reader of the lane takes it as the same event (foreignLaneCopy), and otherwise the envelope is
+// published again under laneaccept.RepublishMsgID.
 
-// maxLaneRepublishes is how many republishes a publish makes before it fails with
-// ErrPlantedDuplicate: a planter that also planted each republish id ahead of the publisher.
-const maxLaneRepublishes = 3
-
-// ErrPlantedDuplicate is the failure of a publish of a lane laneaccept covers whose every republish
-// the stream also answered as a duplicate of a copy that is not the publisher's: nothing of the
-// envelope is stored, so its caller fails it and it is sent again (GitHub's redelivery, Dispatch's
-// outbox).
-var ErrPlantedDuplicate = errors.New("the stream holds another message under each id the publish was sent under")
-
-// LaneRepublishMetric counts the republishes of a lane laneaccept covers, labelled lane (dispatch,
-// github or legion).
+// LaneRepublishMetric counts the publishes of a lane laneaccept covers that the stream answered as
+// a duplicate of a copy that is not the publisher's and that were therefore published again,
+// labelled lane (dispatch, github or legion).
 const LaneRepublishMetric = "envoy_notification_republished_total"
 
 // NewLaneRepublishCounter registers LaneRepublishMetric on registry, for CountLaneRepublishes.
@@ -46,19 +28,11 @@ func NewLaneRepublishCounter(registry *metrics.Registry) *metrics.Counter {
 		"Publishes of Dispatch's, GitHub's or the Legion state lane sent again because the stream held another message under their id.")
 }
 
-// CountLaneRepublishes counts on counter each republish of a lane laneaccept covers that the
-// client makes from now on. A process calls it once its metrics registry exists, which is after
+// CountLaneRepublishes counts on counter each publish of a lane laneaccept covers that the client
+// publishes again from now on. A process calls it once its metrics registry exists, which is after
 // its client connects; a client it was never called on counts nothing.
 func (c *Client) CountLaneRepublishes(counter *metrics.Counter) {
 	c.laneRepublishes.Store(counter)
-}
-
-// StoredMessageAt reads the message the notification stream holds at sequence seq, whatever its
-// subject, with STREAM.MSG.GET. Its errors are NextStoredMessage's.
-func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage, error) {
-	return c.storedMessage(ctx, struct {
-		Seq uint64 `json:"seq"`
-	}{Seq: seq})
 }
 
 // laneOf is the lane label of a subject laneaccept covers.
@@ -73,41 +47,55 @@ func laneOf(subject string) string {
 	}
 }
 
-// ownCopy reports whether stored, the copy the stream answered a publish of item as a duplicate of,
-// is the publisher's own: a copy a reader of the lane takes, carrying item's dedupe key and payload.
-// A copy the stream no longer holds is none.
-func ownCopy(stored StoredMessage, item contracts.Envelope) bool {
-	held, reason := laneaccept.Notification(stored.Subject, stored.Header, stored.Data)
-	return reason == laneaccept.OK && held.DedupeKey == item.DedupeKey && held.Payload == item.Payload
+// storedNotificationAt reads the message the notification stream holds at sequence seq, whatever
+// its subject. Its errors are NextStoredMessage's.
+func (c *Client) storedNotificationAt(ctx context.Context, seq uint64) (StoredMessage, error) {
+	return c.storedMessage(ctx, storedMessageAPI, struct {
+		Seq uint64 `json:"seq"`
+	}{Seq: seq})
 }
 
-// republishPastPlants takes ack, the answer to a publish of item under msgID, and republishes item
-// while the answer is a duplicate of a copy that is not its own (the comment above
-// maxLaneRepublishes), with send as each republish's send and read as its read of a stored copy. It
-// returns the answer of the publish that stored item or found its own copy, or ErrPlantedDuplicate.
-func (c *Client) republishPastPlants(ctx context.Context, item contracts.Envelope, msgID string, ack StoredAck,
+// foreignLaneCopy says why stored, the copy the notification stream answered a publish of item
+// under sentUnder as a duplicate of, is not the publisher's own, or answers "" where it is. Its own
+// copy carries no header the server writes on a copy of a direct get or a republish, sentUnder as
+// its Nats-Msg-Id and item's topic as its subject, is a copy a reader of the lane takes
+// (laneaccept.Notification), and carries item's dedupe key. The payload is not compared: an event
+// whose key names it is one event however its deliveries differ (GitHub sends one delivery to each
+// installation of the App, with the same delivery id), and the stream keeps one copy of it by design.
+func foreignLaneCopy(stored StoredMessage, item contracts.Envelope, sentUnder string) string {
+	if name := stored.DirectGetHeader(); name != "" {
+		return "it carries " + name + ", which the server sets on a copy of a direct get or a republish"
+	}
+	if stored.MsgID != sentUnder {
+		return fmt.Sprintf("its Nats-Msg-Id is %q", stored.MsgID)
+	}
+	if stored.Subject != item.Topic {
+		return "it is stored on " + stored.Subject
+	}
+	held, reason := laneaccept.Notification(stored.Subject, stored.Header, stored.Data)
+	if reason != laneaccept.OK {
+		return "a reader of the lane refuses it (" + string(reason) + ")"
+	}
+	if held.DedupeKey != item.DedupeKey {
+		return fmt.Sprintf("it carries dedupe key %q", held.DedupeKey)
+	}
+	return ""
+}
+
+// settleLaneDuplicate takes ack, the notification stream's answer to a publish of item under msgID
+// on a lane laneaccept covers, and settles a duplicate answer with republishPastPlants: send
+// publishes item again under the id it is given. It returns the answer that stands, and the error of
+// a read or a publish that failed, or ErrPlantedDuplicate. A publish it sent again is counted
+// (CountLaneRepublishes).
+func (c *Client) settleLaneDuplicate(ctx context.Context, item contracts.Envelope, msgID string, ack StoredAck,
 	send func(id string) (StoredAck, error)) (StoredAck, error) {
-	for republished := 0; ack.Duplicate && !ack.Resent; republished++ {
-		stored, err := c.StoredMessageAt(ctx, ack.Sequence)
-		if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
-			return StoredAck{}, fmt.Errorf("bus: read the copy the stream holds under %s's message id at sequence %d: %w", item.Topic, ack.Sequence, err)
-		}
-		if err == nil && ownCopy(stored, item) {
-			return ack, nil
-		}
-		if republished == maxLaneRepublishes {
-			return StoredAck{}, fmt.Errorf("bus: %w: %s after %d republishes", ErrPlantedDuplicate, item.Topic, republished)
-		}
-		id := laneaccept.RepublishMsgID(msgID, ack.Sequence)
-		c.log().Warn("bus: the stream answered a publish as a duplicate of a message that is not the publisher's, so it publishes the envelope again under a republish id",
-			slog.String("topic", item.Topic), slog.String("msg_id", msgID), slog.Uint64("planted_sequence", ack.Sequence),
-			slog.String("planted_subject", stored.Subject), slog.String("republish_id", id))
+	ack, republished, err := c.republishPastPlants(ctx, msgID, ack, c.storedNotificationAt,
+		func(stored StoredMessage, sentUnder string) string { return foreignLaneCopy(stored, item, sentUnder) },
+		laneaccept.RepublishMsgID, send)
+	if republished {
 		if counter := c.laneRepublishes.Load(); counter != nil {
 			counter.Inc([2]string{"lane", laneOf(item.Topic)})
 		}
-		if ack, err = send(id); err != nil {
-			return StoredAck{}, err
-		}
 	}
-	return ack, nil
+	return ack, err
 }
