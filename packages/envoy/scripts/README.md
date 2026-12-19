@@ -174,8 +174,12 @@ packages/envoy/scripts/e2e-refill.sh [--scenario reread|interrupt|refuse|recreat
 The listener's watcher reads its bucket's stream every 2 s, so it finds a recreated bucket itself
 and starts the read of the new bucket at once. The `reread` and `interrupt` scenarios observe that
 read of a whole bucket, so the rig stops the listener (`SIGSTOP`) while it deletes, creates and
-fills the bucket, and continues it once the bucket is full, just after a tick of the listener's
-30 s self-health monitor, so no tick falls while the listener is stopped.
+fills the bucket, and continues it once the bucket is full. It starts the recreate at once when
+the listener's 30 s self-health monitor will not tick before the read can have completed (15 s for
+a `reread` phase, 20 s for an `interrupt`), and otherwise just after the next tick, so no tick
+falls while the listener is stopped or the read runs. Each scenario stops its polls once each list
+has answered ten times past the moment its judge holds the list to the bucket (the judge's settle
+after the completed read), not after a fixed wait.
 
 - `reread`: registers 3,000 `old` and 3,000 `both` sessions, then recreates the session bucket
   holding `both` with changed titles and 3,000 `new`, the interest bucket the same way with changed
@@ -219,15 +223,20 @@ fills the bucket, and continues it once the bucket is full, just after a tick of
   all three reasons.
 - `refuse`: a start on 40,000-record buckets, where every list answer is the refilling `503` with
   `Retry-After: 5` or the whole bucket and no gauge has a sample while its list refuses; NATS down
-  past the 2-minute stale bound, where both lists answer the refilling `503` and `/metrics` has
-  neither gauge's sample, then a complete `200` within 30 s of NATS's return with both gauges equal
-  to the lists; and empty buckets, which answer `200 []` and `0` samples. The outage waits out the
-  real bound, which the listener has no setting for, so the scenario takes about four minutes.
+  past the stale bound, where both lists answer the refilling `503` and `/metrics` has neither
+  gauge's sample, then a complete `200` within 30 s of NATS's return with both gauges equal to the
+  lists; and empty buckets, which answer `200 []` and `0` samples. The listener has no setting for
+  its stale bound (2 minutes, or half a bucket's `MaxAge` when that is shorter), so the outage
+  makes both buckets with a 2-minute `MaxAge`, which halves the bound to 1 minute and keeps every
+  record past the outage; NATS stays down until each poll has answered ten times 5 s past the
+  bound.
   `--during-refuse <command>` runs while both lists refuse and `--after-refuse <command>` once they
   are whole again, each with `bash -c`, `ENVOY_URL` and `REFILL_RIG_ROLE`, `REFILL_RIG_HOLDER` (a
   registered session whose topics make it that role's holder), `REFILL_RIG_SESSIONS` and
   `REFILL_RIG_DIR` exported, so another client (an MCP host, Dispatch) is checked in the same
-  window; their output is in `refuse/during-refuse.log` and `refuse/after-refuse.log`.
+  window; their output is in `refuse/during-refuse.log` and `refuse/after-refuse.log`. A
+  `--during-refuse` command runs inside the outage for as long as it takes, so with one the
+  buckets keep the fixture's ages and the bound its 2 minutes.
 
 Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, or
 `INVALID <reason>` when the run missed the window it was there to observe (no poll inside the read,

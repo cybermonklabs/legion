@@ -21,9 +21,9 @@
 #
 # The listener's watcher finds a recreated bucket itself: it reads its bucket's stream every 2 s,
 # and a new stream starts a read of the new bucket at once. The reread and interrupt scenarios stop
-# the listener while the rig recreates and fills a bucket, so that read reads all of it, and time
-# the recreate just after a tick of the listener's self-health monitor, which ticks every 30 s from
-# the "envoy-listener ready" line, so no tick falls while the listener is stopped. recreate-live
+# the listener while the rig recreates and fills a bucket, so that read reads all of it, and start
+# the recreate only where no tick of the listener's self-health monitor, which ticks every 30 s from
+# the "envoy-listener ready" line, falls before that read has completed (clear_tick). recreate-live
 # leaves the listener running and recreates 26 to 28 s before a tick, so the tick cannot be what
 # reads the new bucket. recreate-live runs an INVALID shape again, up to 3 attempts in all.
 set -euo pipefail
@@ -45,7 +45,8 @@ Run the listener and a throwaway NATS server and prove, per scenario:
   interrupt      a re-read that NATS interrupts removes nothing and is read again by the listener
                  itself (stop: SIGSTOP past the 10 s idle timer; restart: kill and start NATS again)
   refuse         both lists answer the refilling 503 or a complete 200 during boot; the refilling
-                 503, with no gauge sample, once NATS has been down past the 2-minute bound, then a
+                 503, with no gauge sample, once NATS has been down past the stale bound (1 minute:
+                 half the 2-minute MaxAge the outage's buckets are made with), then a
                  complete 200 once it is back; 200 [] and a 0 sample for empty buckets
   recreate-live  a session bucket recreated under a running listener, 26 to 28 s before a
                  self-health tick, is found and read by the watcher itself before that tick; no
@@ -66,7 +67,9 @@ Options:
                                are replaced
   --during-refuse <command>    run with bash -c while both lists refuse with NATS down, with
                                ENVOY_URL and the REFILL_RIG_* variables exported; its output goes
-                               to <out>/refuse/during-refuse.log and NATS restarts once it exits
+                               to <out>/refuse/during-refuse.log and NATS restarts once it exits.
+                               With one, the outage's buckets keep the fixture's ages and the
+                               bound its 2 minutes, so the command can take minutes
   --after-refuse <command>     the same, once both lists answer complete again
                                (<out>/refuse/after-refuse.log)
 
@@ -227,8 +230,20 @@ readonly outage_count=300
 readonly outage_api_count=3
 # The listener's stale bound: 2 minutes, or half a bucket's MaxAge when that is shorter (a session
 # bucket envoy-infra buckets creates keeps 2 hours, session.BucketMaxAge). The listener has no
-# setting for it.
+# setting for it, so the outage makes both its buckets with outage_max_age_seconds, which halves
+# the bound to 1 minute and keeps every record past the outage and the read after it (judge outage
+# requires NATS back 30 s before the records expire). A --during-refuse command runs inside the
+# outage for as long as it takes, so with one the buckets keep the fixture's ages and the 2 minutes.
 readonly stale_bound_seconds=120
+readonly outage_max_age_seconds=120
+# The longest a reread phase and an interrupt take from the recreate to the completed read of the
+# new bucket, in seconds, which clear_tick keeps clear of a self-health tick: a reread phase took
+# 2.3 s and an interrupt by SIGSTOP 11.5 s in a 4-CPU build Job, 10 s of it the scan's idle timer.
+readonly reread_window=15
+readonly interrupt_window=20
+# How many answers each list's poll takes after the moment a judge holds the list to the bucket
+# (wait_polls), so the judged window ends on answers past it rather than at a fixed time.
+readonly after_polls=10
 readonly refill_role="refill-rig"
 readonly refill_holder="ses_refill_api_0"
 
@@ -352,7 +367,7 @@ await_finish() {
 }
 
 # wait_ready waits for this start's "envoy-listener ready" line, from whose time the listener's
-# self-health monitor ticks every 30 s (align_tick).
+# self-health monitor ticks every 30 s (clear_tick).
 wait_ready() {
   local line
   line="$(await_line -offset "$listener_start_offset" -match 'envoy-listener ready' -timeout 180s)"
@@ -406,13 +421,40 @@ wait_whole() {
   return 1
 }
 
-# align_tick returns 1.5 s after the listener's next self-health tick, so a recreate that follows,
-# and the seconds the listener is stopped for it, end long before the tick after it.
-align_tick() {
-  local now_ms phase
+# wait_polls waits until each poll file named after the first two arguments holds count answers
+# begun after the Unix time in nanoseconds: the answers a judge reads past the moment it holds the
+# list to the bucket, or past the stale bound. A line the poll is still writing is not counted. It
+# fails 60 s after that moment, or after it was called when that is later.
+wait_polls() {
+  local after=$1 count=$2 file have deadline
+  shift 2
+  sleep_until_ms $((after / 1000000))
+  deadline=$(($(date +%s%N) + 60000000000))
+  for file in "$@"; do
+    until have="$(jq -R --argjson after "$after" 'fromjson? | select(.start > $after) | .start' "$file" 2>/dev/null | wc -l)" &&
+      ((have >= count)); do
+      if (($(date +%s%N) >= deadline)); then
+        say "ERR: ${file} holds ${have:-0} answers begun after ${after}, not ${count}, within 60 seconds"
+        return 1
+      fi
+      sleep 0.1
+    done
+  done
+}
+
+# clear_tick returns at once when the listener's next self-health tick is more than window seconds
+# away, so a recreate that starts now and the read of the new bucket after it, which take less, end
+# before it. Otherwise, and within 1.5 s after a tick, it returns 1.5 s after that tick, which
+# leaves 28.5 s.
+clear_tick() {
+  local window_ms=$(($1 * 1000)) now_ms phase
   now_ms=$(($(date +%s%N) / 1000000))
   phase=$(((now_ms - ready_ns / 1000000) % 30000))
-  sleep_until_ms $((now_ms + (31500 - phase) % 30000))
+  if ((phase < 1500)); then
+    sleep_until_ms $((now_ms + 1500 - phase))
+  elif ((30000 - phase <= window_ms)); then
+    sleep_until_ms $((now_ms + 31500 - phase))
+  fi
 }
 
 # sleep_until_ms sleeps until the Unix time in milliseconds, if it is still ahead.
@@ -470,7 +512,7 @@ judge() {
   "$rig" judge "$@" 2>"${run_dir}/judge.err" || printf 'INVALID the rig could not judge: %s\n' "$(tr '\n' ' ' <"${run_dir}/judge.err")"
 }
 
-# reread_phase recreates one bucket just after a self-health tick, polls both lists until the read
+# reread_phase recreates one bucket clear of a self-health tick, polls both lists until the read
 # of the new bucket has completed, and judges it into phase_result. The listener is stopped while
 # the rig deletes, creates and fills the bucket, so the read its watcher begins once it runs again
 # (its stream probe finds the new stream at once) reads the whole bucket, as one that a recreate
@@ -478,7 +520,7 @@ judge() {
 # starts are this shell's to stop on any exit.
 reread_phase() {
   local name=$1 kind=$2 before=$3 after=$4 steady=$5 universe=$6
-  local registry="session registry" steady_list=interests offset begin
+  local registry="session registry" steady_list=interests offset begin completed=""
   if [[ "$kind" == interests ]]; then
     registry="interest registry"
     steady_list=sessions
@@ -486,7 +528,7 @@ reread_phase() {
   offset="$(log_offset)"
   poll_start "$name" sessions "$universe"
   poll_start "$name" interests "$universe"
-  align_tick
+  clear_tick "$reread_window"
   say "${name}: recreating the ${kind} bucket with ${after} and ${reread_markers} delete markers, the listener stopped"
   kill -STOP "$listener_pid"
   if ! "$rig" recreate -nats "$nats_url" -bucket "$kind" -sets "$after" -markers "$reread_markers" >&2; then
@@ -497,10 +539,15 @@ reread_phase() {
   fi
   kill -CONT "$listener_pid"
   if begin="$(await_line -offset "$offset" -match "${registry} bucket was recreated;" -timeout 75s)"; then
-    await_line -offset "$offset" -match "${registry} cache warm-up@completed" \
-      -after-ns "${begin%% *}" -timeout 90s >/dev/null || true
+    completed="$(await_line -offset "$offset" -match "${registry} cache warm-up@completed" \
+      -after-ns "${begin%% *}" -timeout 90s)" || completed=""
   fi
-  sleep 3
+  # judge reread holds the list to the new bucket from 1 s after the read completed (its -settle);
+  # the polls end once both lists have answered after_polls times past that.
+  if [[ -n "$completed" ]]; then
+    wait_polls $((${completed%% *} + 1000000000)) "$after_polls" \
+      "${run_dir}/${name}-sessions.jsonl" "${run_dir}/${name}-interests.jsonl" || true
+  fi
   poll_stop
   phase_result="$(judge reread -log "$listener_log" -offset "$offset" -registry "$registry" \
     -obs "${run_dir}/${name}-${kind}.jsonl" -before "$before" -after "$after" \
@@ -542,7 +589,7 @@ run_reread() {
 # watcher begins once it runs again is the one interrupted, by SIGSTOP (mode stop) or SIGKILL and a
 # restart (mode restart) of NATS, sent the moment that read's install line appears.
 run_interrupt() {
-  local mode=$1 n=$interrupt_count side=$interrupt_side_count offset line interrupted signal=STOP
+  local mode=$1 n=$interrupt_count side=$interrupt_side_count offset line interrupted signal=STOP completed later
   fresh "interrupt-${mode}"
   start_listener
   wait_ready
@@ -554,7 +601,7 @@ run_interrupt() {
   wait_whole interests $((n + 2 * side))
   offset="$(log_offset)"
   poll_start interrupt sessions "old=${side},both=${n},new=${side}" -interval 200ms
-  align_tick
+  clear_tick "$interrupt_window"
   say "interrupt (${mode}): recreating the session bucket with both=${n}:2,new=${side}:2, the listener stopped"
   kill -STOP "$listener_pid"
   if ! "$rig" recreate -nats "$nats_url" -bucket sessions -sets "both=${n}:2,new=${side}:2" >&2; then
@@ -590,14 +637,25 @@ run_interrupt() {
       kill -KILL "$nats_pid" 2>/dev/null || true
       wait "$nats_pid" 2>/dev/null || true
       nats_pid=""
-      say "interrupt (restart): NATS killed; starting it again in 2 s"
-      sleep 2
+      # NATS starts again once the listener has logged the lost connection, which the judge reads
+      # as the interruption's outcome.
+      say "interrupt (restart): NATS killed; starting it again once the listener logs the lost connection"
+      await_line -offset "$offset" -after-ns $((interrupted - 1000000000)) -match 'envoy nats disconnected' \
+        -timeout 30s >/dev/null || true
       start_nats
       ;;
   esac
-  await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
-    -after-ns "$interrupted" -timeout 120s >/dev/null || true
-  sleep 10
+  # judge interrupt holds the list to the new bucket from 2 s after the last read that completed
+  # (its -settle): the poll ends once it has answered after_polls times past that, and past any
+  # read that completed while it waited.
+  if completed="$(await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
+    -after-ns "$interrupted" -timeout 120s)"; then
+    while wait_polls $((${completed%% *} + 2000000000)) "$after_polls" "${run_dir}/interrupt-sessions.jsonl" &&
+      later="$(await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
+        -after-ns "${completed%% *}" -timeout 0s 2>/dev/null)"; do
+      completed=$later
+    done
+  fi
   poll_stop
   verdict "interrupt(${mode})" "$(judge interrupt -log "$listener_log" -offset "$offset" \
     -obs "${run_dir}/interrupt-sessions.jsonl" -before "old=${side}:1,both=${n}:1" \
@@ -618,7 +676,7 @@ run_interrupt() {
 # by the tick's Check fails both shapes.
 live_shape() {
   local shape=$1 pads=$2 dir=$3 n=$live_count pad offset line now_ms ready_ms probe_ms recreate_ms
-  local renewed_from renewed_to
+  local renewed_from renewed_to filled completed
   local before="same=${n}:1,chg=${n}:1,hb=1:1" after="new=${n}:2,chg=${n}:2,same=${n}:1,hb=1:2"
   local universe="same=${n},chg=${n},new=${n},hb=1"
   fresh "$dir"
@@ -659,10 +717,16 @@ live_shape() {
     phase_result="INVALID the rig could not recreate the session bucket"
     return 0
   fi
+  filled=$(date +%s%N)
   await_finish || say "recreate-live (${shape}): the watcher never logged that it found the recreate; NATS was not stopped"
-  await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
-    -after-ns "$((recreate_ms * 1000000))" -timeout 60s >/dev/null || true
-  sleep 3
+  # judge recreate-live holds the list to the new bucket from 1 s after both the read and the fill
+  # are done (its -settle): the poll ends once it has answered after_polls times past that.
+  if completed="$(await_line -offset "$offset" -match 'session registry cache warm-up@completed' \
+    -after-ns "$((recreate_ms * 1000000))" -timeout 60s)"; then
+    completed=${completed%% *}
+    wait_polls $((completed > filled ? completed + 1000000000 : filled + 1000000000)) "$after_polls" \
+      "${run_dir}/live-sessions.jsonl" || true
+  fi
   poll_stop
   phase_result="$(judge recreate-live -log "$listener_log" -offset "$offset" \
     -obs "${run_dir}/live-sessions.jsonl" -before "$before" -after "$after" \
@@ -741,7 +805,8 @@ list_answer() {
 
 run_refuse() {
   local parts=() sets down_ns restart_ns seeded_ns status_sessions status_interests body metrics_text
-  local total=$((outage_count + outage_api_count))
+  local total=$((outage_count + outage_api_count)) max_age=$outage_max_age_seconds bound=$stale_bound_seconds
+  local judge_ttl=()
 
   # (a) A start on full buckets: every list answer is the refilling 503 or the whole bucket.
   fresh refuse
@@ -754,7 +819,10 @@ run_refuse() {
   wait_ready
   wait_whole sessions "$boot_count"
   wait_whole interests "$boot_count"
-  sleep 2
+  # judge boot reads the lists' answers after they are whole: the polls end once each has answered
+  # after_polls times past that.
+  wait_polls "$(date +%s%N)" "$after_polls" "${run_dir}/boot-sessions.jsonl" "${run_dir}/boot-interests.jsonl" \
+    "${run_dir}/boot-metrics.jsonl" || true
   poll_stop
   parts+=("boot: $(judge boot -sessions-obs "${run_dir}/boot-sessions.jsonl" \
     -interests-obs "${run_dir}/boot-interests.jsonl" -metrics-obs "${run_dir}/boot-metrics.jsonl" \
@@ -767,6 +835,14 @@ run_refuse() {
   rm -rf "$nats_store_dir"
   start_nats
   provision
+  # Both buckets get the outage's MaxAge before the listener starts, which halves its stale bound,
+  # unless a --during-refuse command runs inside the outage (stale_bound_seconds, above).
+  [[ -z "$during_refuse" ]] || max_age=0
+  if ((max_age > 0)); then
+    "$rig" seed -nats "$nats_url" -create -buckets sessions,interests -ttl "${max_age}s" -sets "" >&2
+    bound=$((max_age / 2 < stale_bound_seconds ? max_age / 2 : stale_bound_seconds))
+    judge_ttl=(-ttl "${max_age}s")
+  fi
   start_listener
   wait_ready
   sets="bulk=${outage_count},api=${outage_api_count}"
@@ -779,11 +855,17 @@ run_refuse() {
   poll_start outage sessions "$sets" -interval 100ms
   poll_start outage interests "$sets" -interval 100ms
   poll_start outage metrics "" -interval 250ms
-  sleep 3
+  # The judged window opens on an answer of each poll from before the outage.
+  wait_polls "$(date +%s%N)" 1 "${run_dir}/outage-sessions.jsonl" "${run_dir}/outage-interests.jsonl" \
+    "${run_dir}/outage-metrics.jsonl" || true
   down_ns="$(date +%s%N)"
-  say "refuse (outage): NATS stopped; waiting $((stale_bound_seconds + 10)) s, past the ${stale_bound_seconds} s bound"
+  say "refuse (outage): NATS stopped; waiting past the ${bound} s bound"
   stop_nats
-  sleep "$((stale_bound_seconds + 10))"
+  # judge outage holds both lists to the refilling 503, and /metrics to no sample, from 5 s past
+  # the bound (its -margin): NATS stays down until each poll has answered after_polls times past
+  # that.
+  wait_polls $((down_ns + (bound + 5) * 1000000000)) "$after_polls" "${run_dir}/outage-sessions.jsonl" \
+    "${run_dir}/outage-interests.jsonl" "${run_dir}/outage-metrics.jsonl" || true
   say "refuse (outage): GET /v1/sessions answers: $(list_answer /v1/sessions)"
   say "refuse (outage): GET /v1/interests/ answers: $(list_answer /v1/interests/)"
   run_hook during-refuse "$during_refuse"
@@ -792,7 +874,10 @@ run_refuse() {
   say "refuse (outage): NATS started again"
   wait_whole sessions "$total" 60 || true
   wait_whole interests "$total" 60 || true
-  sleep 3
+  # judge outage reads the lists' answers once NATS is back and they are whole: the polls end once
+  # each has answered after_polls times past that.
+  wait_polls "$(date +%s%N)" "$after_polls" "${run_dir}/outage-sessions.jsonl" "${run_dir}/outage-interests.jsonl" \
+    "${run_dir}/outage-metrics.jsonl" || true
   # The judged window ends before the after-refuse hook runs: a hook may register a session of its
   # own (an MCP server's envoy_sessions check does), which is not a record the rig seeded.
   poll_stop
@@ -800,7 +885,7 @@ run_refuse() {
   parts+=("outage: $(judge outage -sessions-obs "${run_dir}/outage-sessions.jsonl" \
     -interests-obs "${run_dir}/outage-interests.jsonl" -metrics-obs "${run_dir}/outage-metrics.jsonl" \
     -sets "$sets" -down-ns "$down_ns" -restart-ns "$restart_ns" -seeded-ns "$seeded_ns" \
-    -bound "${stale_bound_seconds}s")")
+    -bound "${bound}s" "${judge_ttl[@]}")")
   say "${parts[-1]}"
 
   # (c) Empty buckets: a complete read of nothing is 200 [] and a 0 sample.
