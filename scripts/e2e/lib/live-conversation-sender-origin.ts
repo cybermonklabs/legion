@@ -192,9 +192,30 @@ export function paneDelivery(
  * an inbox line the watch mapped than carry it. Undefined for a counted Send and for the card,
  * whose count the check does not ask for.
  */
-export function bridgeCountProblem(delivery: PaneDelivery): string | undefined {
+function bridgeCountProblem(delivery: PaneDelivery): string | undefined {
   if (delivery.accepts === undefined || delivery.bridgeDeliveries !== "unknown") return undefined;
   return `the bridge's deliveries of the Send ${delivery.deliveryId} are unknown: ${delivery.transcriptRows} transcript rows carry it, and the inputs watch mapped ${delivery.lines.length} of them to an inbox line of the plugin's`;
+}
+
+/**
+ * The pane's `reports`, each with `evidence` and what its case's delivery holds (`recorded`, by
+ * the case's operation) as its evidence; each report of a Send whose count of the bridge's
+ * deliveries is unknown fails (`bridgeCountProblem`).
+ */
+export function countedReports(
+  reports: Report[],
+  recorded: ReadonlyMap<string, PaneDelivery>,
+  evidence: Record<string, unknown>
+): Report[] {
+  for (const report of reports) {
+    const delivery = recorded.get(report.operation);
+    report.evidence = { ...evidence, delivery };
+    const unknown = delivery === undefined ? undefined : bridgeCountProblem(delivery);
+    if (unknown === undefined) continue;
+    report.failures.push(unknown);
+    delete report.verdict;
+  }
+  return reports;
 }
 
 /**
@@ -491,19 +512,11 @@ async function claudeOrigin(
     (await counted()).map(({ operation, delivery }) => [operation, delivery] as const)
   );
   for (const watch of watches) watch.close();
-  for (const report of reports) {
-    const delivery = recorded.get(report.operation);
-    report.evidence = {
-      listenerEventId: cardEvent,
-      paneCardText: cardText,
-      transcript: runtime.transcript,
-      delivery,
-    };
-    const unknown = delivery === undefined ? undefined : bridgeCountProblem(delivery);
-    if (unknown === undefined) continue;
-    report.failures.push(unknown);
-    delete report.verdict;
-  }
+  countedReports(reports, recorded, {
+    listenerEventId: cardEvent,
+    paneCardText: cardText,
+    transcript: runtime.transcript,
+  });
   return { reports: [...reports, ...unreportedFailures(failures, reports, phase)], cardText };
 }
 

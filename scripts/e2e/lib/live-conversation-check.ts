@@ -18,6 +18,7 @@ import {
 } from "./live-conversation-attachments";
 import type {
   ConversationPage,
+  FormQuestion,
   HistoryProbeResponse,
   ReaderPlace,
   Row,
@@ -90,9 +91,9 @@ type NativeWitness = { kind: "journal"; line: number; id?: string; type: string 
 /**
  * A tool call a case names by its tool's name, its `command` argument where it runs a command,
  * and `toolKind`, the kind a plugin of this checkout sends it as, whose words head its card, then
- * `title`, the title the session's own record of the call gives it, never one read from a frame. A
- * question names the questions it asks, in their order (`questions`), which its frame's form must
- * hold.
+ * `title`, the title its case expects, never one read from a frame. A question names the questions
+ * it asks and each one's choices, in their order (`form`), which its frame's form and the form
+ * its opened card draws must hold.
  */
 type Tool = {
   name: string;
@@ -100,7 +101,7 @@ type Tool = {
   id: string;
   toolKind: AgentStreamToolKind;
   title: string;
-  questions?: readonly string[];
+  form?: readonly FormQuestion[];
 } & ({ kind: "call" } | { kind: "result"; output: string });
 type QueueWitness = { eventId: string; callId: string; callRow: string; bridgeLogLine: number };
 /**
@@ -163,6 +164,9 @@ type Selected = {
   attachment?: ExpectedClaudeAttachment;
   bodyRow?: TranscriptRow;
   carriers?: TranscriptRow[];
+  /** For a reply's case that names its row by an id (`Check.id`), the id that gives each other
+   *  row of the phase: a row drawn under one is another reply, never the case's. */
+  others?: ReadonlySet<string>;
 };
 type Captured = { messages: Map<string, Fields>; results: Map<string, Fields> };
 type Observation = {
@@ -616,6 +620,9 @@ export function assess(
       : undefined;
   const matchesMarker = (part: string): boolean =>
     marker !== undefined && (check.exactPart === marker ? part === marker : part.includes(marker));
+  // A row of the case's words under another reply's id is that reply; an omission guard still
+  // counts every row of them.
+  const others = expected === "missing" || expected === "withheld" ? undefined : selected.others;
   const label = check.source === undefined ? undefined : `${check.source}:`;
   const modeEnd = hook?.kind === "native message_end" ? hook : undefined;
   // The head's web draws a message's pictures in place of the `[image]` part its publisher writes
@@ -692,6 +699,7 @@ export function assess(
       message.role === check.role &&
       // A separate runtime event can quote the input, such as a file mention or an answer context.
       (event || !isAgentStreamEventId(text(message.id))) &&
+      others?.has(text(message.id)) !== true &&
       asText(parts).some(matchesMarker)
     );
   });
@@ -747,6 +755,7 @@ export function assess(
     const separateEvent = !event && isAgentStreamEventId(shown.id);
     if (
       (marker !== undefined &&
+        others?.has(shown.id) !== true &&
         ((shown.testId === check.testId && !separateEvent && shown.text.some(matchesMarker)) ||
           (event && shown.event.body?.includes(marker)))) ||
       (dispatch !== undefined && expected === "missing" && shown.event.body === dispatch.body)
@@ -817,9 +826,12 @@ export function assess(
               ? card.name === tool.name
               : card.name === KIND_WORDS[tool.toolKind] && normalize(card.title) === title);
       const view = fields(call?.view);
-      const asked = [fields(view.question), ...blocks(view.more)].map((question) =>
-        text(question.question)
-      );
+      const formWords = (form: readonly FormQuestion[]) =>
+        JSON.stringify(form.map(({ question, choices }) => [question, ...choices].map(normalize)));
+      const asked = [fields(view.question), ...blocks(view.more)].map((question) => ({
+        question: text(question.question),
+        choices: Array.isArray(question.choices) ? question.choices.map(text) : [],
+      }));
       source =
         ids.has(dom.id) &&
         dom.model !== "" &&
@@ -827,9 +839,12 @@ export function assess(
         callParts.filter((part) => part.toolCallId === tool.id).length === 1 &&
         call?.toolName === tool.name &&
         (tool.command === undefined || readObject(args).command === tool.command) &&
-        (tool.questions === undefined ||
+        (tool.form === undefined ||
           baseline ||
-          (view.kind === "question" && JSON.stringify(asked) === JSON.stringify(tool.questions))) &&
+          (view.kind === "question" &&
+            card !== undefined &&
+            formWords(asked) === formWords(tool.form) &&
+            formWords(card.form) === formWords(tool.form))) &&
         card !== undefined &&
         sent &&
         named &&
@@ -1890,6 +1905,13 @@ export async function checkPhase({
             const bodyInput = check.bodyRow ? bodyRow : row;
             const attachment =
               row && check.attachment ? expectedClaudeAttachment(row, check.attachment) : undefined;
+            const { id } = check;
+            const own = row !== undefined && typeof id === "function" ? id(row) : undefined;
+            // Two replies of the same words are two messages of the model's, never a copy of one.
+            const others =
+              check.role === "assistant" && typeof id === "function" && own !== undefined
+                ? new Set(rows.map(id).filter((other) => other !== "" && other !== own))
+                : undefined;
             return {
               hook: await check.hook?.(rows),
               row,
@@ -1898,6 +1920,7 @@ export async function checkPhase({
               attachment,
               bodyRow,
               carriers: check.carriers?.(rows),
+              ...(others !== undefined && { others }),
             };
           })
         );

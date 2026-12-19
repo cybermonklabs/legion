@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import type { ConversationPage } from "./live-conversation-browser";
+import type { ConversationPage, FormQuestion } from "./live-conversation-browser";
 import {
   type Check,
   checkPhase,
@@ -530,17 +530,11 @@ async function piTerminalBlocks(
   }
 }
 
-/** The questions a question case asks, and what its answer must show of them. */
-const questionWords = (tag: string) => ({
-  questions: [
-    `Which color should CONVERSATION-QUESTION-${tag} use?`,
-    `Which size should CONVERSATION-QUESTION-${tag} use?`,
-  ],
-  options: [
-    ["Blue", "Green"],
-    ["Small", "Large"],
-  ],
-});
+/** The questions a question case asks, each with its choices, in order. */
+const questionForm = (tag: string): FormQuestion[] => [
+  { question: `Which color should CONVERSATION-QUESTION-${tag} use?`, choices: ["Blue", "Green"] },
+  { question: `Which size should CONVERSATION-QUESTION-${tag} use?`, choices: ["Small", "Large"] },
+];
 
 /** Claude Code's `AskUserQuestion` call on `row`, by its tool use: its id and arguments. */
 export function questionCall(
@@ -553,30 +547,43 @@ export function questionCall(
   return part === undefined ? undefined : { id: text(part.id), input: fields(part.input) };
 }
 
-/** The words of Claude Code's tool result for call `id` on `row`, or undefined for another row. */
-function toolResult(row: TranscriptRow, id: string): string | undefined {
+/** Claude Code's tool result for call `id` on `row`: its words and whether it is an error
+ *  (`is_error`); undefined for another row. */
+function toolResult(row: TranscriptRow, id: string): { words: string; error: boolean } | undefined {
   if (row.type !== "user") return undefined;
   const part = blocks(fields(row.message).content).find(
     (part) => part.type === "tool_result" && part.tool_use_id === id
   );
   if (part === undefined) return undefined;
   const { content } = part;
-  return typeof content === "string"
-    ? content
-    : blocks(content)
-        .map((piece) => text(piece.text))
-        .join("\n");
+  const words =
+    typeof content === "string"
+      ? content
+      : blocks(content)
+          .map((piece) => text(piece.text))
+          .join("\n");
+  return { words, error: part.is_error === true };
 }
 
 /**
- * The cases of an `AskUserQuestion` call, the call and its answer, as the session's own record of
- * it names them (`operation`): the call's card is headed by the question kind's words and its
- * first question's first line, its form holds every question it asks, in order, and the answer's
- * card holds the tool result's words.
+ * The cases of an `AskUserQuestion` call that asks `asked`, the call and its answer, as the
+ * session's record of the call names them (`operation`): the call's card is headed by the
+ * question kind's words and the first line of `asked`'s first question, its frame's form and the
+ * form its opened card draws hold each question of `asked` with its choices, in order, and the
+ * answer's card holds the tool result's words.
  */
-export function questionCases(operation: string, after: number): Check[] {
+export function questionCases(
+  operation: string,
+  after: number,
+  asked: readonly FormQuestion[]
+): Check[] {
   const selectCall = (rows: TranscriptRow[]) =>
     rows.find((row) => row.line > after && questionCall(row) !== undefined);
+  const title =
+    (asked[0]?.question ?? "")
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line !== "") ?? "";
   return (["call", "result"] as const).map((kind) => ({
     baseline: "shown",
     kind: `question ${kind}`,
@@ -590,23 +597,17 @@ export function questionCases(operation: string, after: number): Check[] {
     testId: assistant,
     tool: (row, rows) => {
       const call = kind === "call" ? row : selectCall(rows);
-      const asked = call === undefined ? undefined : questionCall(call);
-      if (asked === undefined) return undefined;
-      const questions = blocks(asked.input.questions).map((question) => text(question.question));
-      const title =
-        (questions[0] ?? "")
-          .split("\n")
-          .map((line) => line.trim())
-          .find((line) => line !== "") ?? "";
+      const id = call === undefined ? undefined : questionCall(call)?.id;
+      if (id === undefined) return undefined;
       const tool = {
-        id: asked.id,
+        form: asked,
+        id,
         name: "AskUserQuestion",
-        questions,
         title,
         toolKind: "question" as const,
       };
       if (kind === "call") return { ...tool, kind };
-      const output = toolResult(row, asked.id);
+      const output = toolResult(row, id)?.words;
       return output === undefined ? undefined : { ...tool, kind, output };
     },
   }));
@@ -642,17 +643,111 @@ export function formPage(
 }
 
 /**
+ * The person's answer, at Claude Code's terminal `session`, to the `AskUserQuestion` form that
+ * `prompt` asks the model for with the questions and choices of `asked`: Return on each question's
+ * highlighted first choice and on Submit answers, each once the screen shows that page
+ * (`formPage`), and never twice on one page, so each press after the first waits for the form to
+ * draw its next page. Claude Code writes the call's row only once the form is answered, so the
+ * form is read from the screen. Answers the result's row once Claude Code wrote, past line
+ * `after`, the call with exactly `asked`'s questions and choices, in order, and an answer to it
+ * that is no error, written after the driver pressed Submit answers, whose words name each choice
+ * chosen; fails otherwise, so a refused call answered at once fails, and fails a session that
+ * answered without the tool, naming its answer and the code of Claude Code that decides the
+ * tool's offer. `keep` keeps the screen at each press.
+ */
+export async function answerQuestionForm(
+  session: Pick<NativeTerminal, "submit" | "keys" | "capture" | "journal">,
+  scope: (rows: TranscriptRow[]) => TranscriptRow[],
+  prompt: string,
+  asked: readonly FormQuestion[],
+  after: number,
+  keep: (label: string) => Promise<void>,
+  signal: AbortSignal,
+  bound = 300_000
+): Promise<TranscriptRow> {
+  const questions = asked.map(({ question }) => question);
+  await session.submit(prompt);
+  let pressed: number | "submit" | undefined;
+  let submitted: number | undefined;
+  const outcome = await waitFor(
+    "the question form answered in the terminal",
+    async () => {
+      const rows = scope(await session.journal.read());
+      const callRow = rows.find((row) => row.line > after && questionCall(row) !== undefined);
+      const call = callRow === undefined ? undefined : questionCall(callRow);
+      const resultRow =
+        callRow === undefined || call === undefined
+          ? undefined
+          : rows.find((row) => row.line > callRow.line && toolResult(row, call.id) !== undefined);
+      if (call !== undefined && resultRow !== undefined) {
+        return { asked: true as const, call, resultRow };
+      }
+      const promptRow = rows.find((row) => row.line > after && exactUserText(row, prompt));
+      if (callRow === undefined && promptRow !== undefined && turnEnded(rows, promptRow.line)) {
+        const answer = rows
+          .filter((row) => row.line > promptRow.line && row.type === "assistant")
+          .flatMap((row) => blocks(fields(row.message).content))
+          .flatMap((part) => (part.type === "text" ? [text(part.text)] : []))
+          .join(" ");
+        return { asked: false as const, answer };
+      }
+      const page = formPage(await session.capture(), questions);
+      if (page !== undefined && page !== pressed) {
+        await keep(page === "submit" ? "form submit" : `form question ${page + 1}`);
+        if (page === "submit") submitted ??= Date.now();
+        session.keys("\r");
+        pressed = page;
+      }
+      return undefined;
+    },
+    bound,
+    signal
+  );
+  if (!outcome.asked) {
+    throw new Error(
+      `Claude Code offered no AskUserQuestion: asked ${JSON.stringify(prompt)}, it answered ${JSON.stringify(outcome.answer)}; Claude Code 2.1.310 decides the tool's offer by ${questionGate}`
+    );
+  }
+  const { call, resultRow } = outcome;
+  const recorded = blocks(call.input.questions).map((question) => ({
+    question: text(question.question),
+    choices: blocks(question.options).map((option) => text(option.label)),
+  }));
+  if (JSON.stringify(recorded) !== JSON.stringify(asked)) {
+    throw new Error(
+      `The session's AskUserQuestion asked ${JSON.stringify(recorded)}, not ${JSON.stringify(asked)}`
+    );
+  }
+  const result = toolResult(resultRow, call.id);
+  const words = JSON.stringify(result?.words ?? "");
+  if (result === undefined || result.error) {
+    throw new Error(`Claude Code answered the AskUserQuestion call with an error: ${words}`);
+  }
+  if (submitted === undefined || !(Date.parse(text(resultRow.timestamp)) >= submitted)) {
+    throw new Error(
+      `Claude Code answered the AskUserQuestion call before the driver pressed Submit answers: ${words}`
+    );
+  }
+  const unnamed = asked.flatMap(({ choices: [chosen] }) =>
+    chosen === undefined || result.words.includes(chosen) ? [] : [chosen]
+  );
+  if (unnamed.length > 0) {
+    throw new Error(
+      `The AskUserQuestion answer names no ${unnamed.map((choice) => JSON.stringify(choice)).join(" or ")}, the choices the driver chose: ${words}`
+    );
+  }
+  return resultRow;
+}
+
+/**
  * c-shown-local step 1's question kind: in the driver's Claude Code terminal, an interactive
  * session on the served stack's model, the person asks the model to call `AskUserQuestion` with two
- * questions and answers both through Claude Code's own form in the terminal, as a person does:
- * Return on each question's highlighted first choice and on Submit answers, each once the screen
- * shows that page (`formPage`), and again after 3 s where the page still stands. The call and its
- * answer are then confirmed from the session's transcript, and the turn must end (`turnOver`)
- * before the earlier turns' `!` commands. Each must show in place, the call headed by its first
- * question with every question in its form, live, after a reload and in the earlier turns
- * (`questionCases`); with `reference`, as `main` drew them. A session that answers without the
- * tool fails the case with the prompt it was given, its answer and the line of Claude Code that
- * decides the tool's offer. The screen at each step and the transcript are kept under `evidence`.
+ * questions and answers both through Claude Code's own form in the terminal, as a person does
+ * (`answerQuestionForm`), and the turn must end (`turnOver`) before the earlier turns' `!`
+ * commands. Each must show in place, the call headed by its first question with every question
+ * the prompt asked and its choices in its frame's form and in its opened card, live, after a
+ * reload and in the earlier turns (`questionCases`); with `reference`, as `main` drew them. The
+ * screen at each step and the transcript are kept under `evidence`.
  */
 export async function claudeQuestionScenario(
   view: ConversationPage,
@@ -684,63 +779,29 @@ export async function claudeQuestionScenario(
     const scope = (rows: TranscriptRow[]) =>
       rows.filter((row) => row.sessionId === session.id && row.isSidechain !== true);
     await view.open(session.id);
-    const tag = randomUUID().slice(0, 8);
-    const { questions, options } = questionWords(tag);
-    const prompt = `Call the AskUserQuestion tool once, with exactly two single-choice questions: first "${questions[0]}" with the header "Color" and the options "${options[0]?.join('" and "')}"; then "${questions[1]}" with the header "Size" and the options "${options[1]?.join('" and "')}". Call no other tool. Once I answer, reply only CONVERSATION-QUESTION-DONE.`;
+    const asked = questionForm(randomUUID().slice(0, 8));
+    const [color, size] = asked;
+    const prompt = `Call the AskUserQuestion tool once, with exactly two single-choice questions: first "${color?.question}" with the header "Color" and the options "${color?.choices.join('" and "')}"; then "${size?.question}" with the header "Size" and the options "${size?.choices.join('" and "')}". Call no other tool. Once I answer, reply only CONVERSATION-QUESTION-DONE.`;
     const after = (await session.journal.read()).length;
     const failures = new Map<string, string>();
     try {
       await kept.screen("before the prompt");
-      await session.submit(prompt);
-      let pressed: { page: number | "submit"; at: number } | undefined;
-      const outcome = await waitFor(
-        "the question form answered in the terminal",
-        async () => {
-          const rows = scope(await session.journal.read());
-          const asked = rows.find((row) => row.line > after && questionCall(row) !== undefined);
-          const id = asked === undefined ? undefined : questionCall(asked)?.id;
-          const result =
-            asked === undefined || id === undefined
-              ? undefined
-              : rows.find((row) => row.line > asked.line && toolResult(row, id) !== undefined);
-          if (result !== undefined) return { asked: true as const, result };
-          const promptRow = rows.find((row) => row.line > after && exactUserText(row, prompt));
-          if (asked === undefined && promptRow !== undefined && turnEnded(rows, promptRow.line)) {
-            const answer = rows
-              .filter((row) => row.line > promptRow.line && row.type === "assistant")
-              .flatMap((row) => blocks(fields(row.message).content))
-              .flatMap((part) => (part.type === "text" ? [text(part.text)] : []))
-              .join(" ");
-            return { asked: false as const, answer };
-          }
-          // Claude Code writes the call's row to its transcript only once the form is answered,
-          // so the form is read from the screen.
-          const page = formPage(await session.capture(), questions);
-          if (
-            page !== undefined &&
-            (page !== pressed?.page || performance.now() - pressed.at > 3_000)
-          ) {
-            await kept.screen(page === "submit" ? "form submit" : `form question ${page + 1}`);
-            session.keys("\r");
-            pressed = { page, at: performance.now() };
-          }
-          return undefined;
-        },
-        300_000,
+      const result = await answerQuestionForm(
+        session,
+        scope,
+        prompt,
+        asked,
+        after,
+        (label) => kept.screen(label),
         signal
       );
-      if (!outcome.asked) {
-        throw new Error(
-          `Claude Code offered no AskUserQuestion: asked ${JSON.stringify(prompt)}, it answered ${JSON.stringify(outcome.answer)}; Claude Code 2.1.310 decides the tool's offer by ${questionGate}`
-        );
-      }
-      await turnOver(session, session.journal, scope, outcome.result.line, inputBounds, signal);
+      await turnOver(session, session.journal, scope, result.line, inputBounds, signal);
     } catch (error) {
       signal.throwIfAborted();
       const screen = (await session.capture()).replaceAll(/\s+/g, " ").trim();
       failures.set(operation, `${failureStatus(error)}; the terminal shows: ${screen.slice(-600)}`);
     }
-    const cases = questionCases(operation, after);
+    const cases = questionCases(operation, after, asked);
     const ceiling = (await session.journal.read()).length;
     const reports = judged(
       await checkPhase({

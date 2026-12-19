@@ -27,6 +27,7 @@ import {
   type Baseline,
   bindingProblems,
   type Check,
+  checkPhase,
   dispatchLogRefusals,
   drawnBelowReplay,
   drawnLines,
@@ -70,15 +71,19 @@ import {
   judgeEarlier,
   judgeLive,
   pairContextProblems,
+  pairContexts,
   rolloutLines,
   type StageFacts,
+  soleCarrier,
   stagesDriven,
   stepSixCases,
+  typePrompt,
 } from "./live-conversation-codex-stages";
 import { nativeTurnEnd } from "./live-conversation-native-codex";
 import { appendixAnswer } from "./live-conversation-native-pi";
 import {
   type DrawnTerminal,
+  type NativeTerminal,
   parsedRows,
   pasteLanded,
   personInputs,
@@ -98,6 +103,7 @@ import {
 } from "./live-conversation-runtime";
 import {
   bashTitle,
+  piAssistantId,
   pictureSendRow,
   servesHistoryPages,
   taskReminder,
@@ -116,13 +122,14 @@ import {
   unansweredReplies,
 } from "./live-conversation-send-order";
 import {
-  bridgeCountProblem,
   busyPaneFailure,
+  countedReports,
   paneCardRow,
   paneDelivery,
   paneSendRow,
 } from "./live-conversation-sender-origin";
 import {
+  answerQuestionForm,
   formPage,
   pasteBlock,
   questionCases,
@@ -367,7 +374,14 @@ test("A tool card is judged by the header that names its call, the case's kind a
   // This checkout's card of an execute call: its header names the call, calls it Run and then
   // shows the call's title, and its terminal prints the output without its last newline.
   const sent = turn("execute", "Print hi");
-  const head = { callId: "call-1", name: "Run", title: "Print hi", args: argsText, output: "hi" };
+  const head = {
+    callId: "call-1",
+    name: "Run",
+    title: "Print hi",
+    args: argsText,
+    output: "hi",
+    form: [],
+  };
   expect(judge(sent, head)).toEqual([]);
   expect(judge(sent, { ...head, name: "bash" })).toEqual(wrong);
   expect(judge(sent, { ...head, callId: "call-2" })).toEqual(wrong);
@@ -403,7 +417,7 @@ test("A tool card is judged by the header that names its call, the case's kind a
   expect(judge(turn(), { ...head, title: "" }, { baseline: true })).toEqual(wrong);
   // `main`'s older card names no call and names its tool, with no title: a run on this checkout's
   // web refuses it, and a run on an older web or a baseline's passes it.
-  const older = { callId: null, name: "bash", title: "", args: argsText, output: "hi\n" };
+  const older = { callId: null, name: "bash", title: "", args: argsText, output: "hi\n", form: [] };
   expect(judge(sent, older)).toEqual(wrong);
   expect(judge(sent, older, { olderWeb: true })).toEqual([]);
   expect(judge(sent, older, { baseline: true })).toEqual([]);
@@ -1009,6 +1023,80 @@ test("Each phase's cases are judged again in the earlier turns from that phase's
   expect(taken.map(({ check }) => check.baseline)).toEqual(["shown", "shown", "shown"]);
   expect(taken.map(({ failed }) => failed)).toEqual(["the prompt timed out", undefined, undefined]);
 });
+
+test("An Oh My Pi reply's case takes its row by the id its stream gives the reply its turn selects, so another reply of the same words is that reply's row, while a copy under an id no reply has still fails it, on the head and on a baseline", async () => {
+  const said = "CONVERSATION-PI-REPLY";
+  const [first, second] = [1797681596651, 1797681639163];
+  const line = (role: "user" | "assistant", body: string, timestamp: number) =>
+    JSON.stringify({
+      type: "message",
+      message: { role, content: [{ type: "text", text: body }], timestamp },
+    });
+  const journal = join(temporary(), "pi.jsonl");
+  writeFileSync(
+    journal,
+    `${[
+      line("user", `Read the file. Reply ${said} only.`, first - 3_000),
+      line("assistant", said, first),
+      line("user", "Say it again.", second - 3_000),
+      line("assistant", said, second),
+    ].join("\n")}\n`
+  );
+  const reply: Check = {
+    baseline: "shown",
+    id: piAssistantId,
+    kind: "assistant response",
+    marker: said,
+    operation: "Pi @file input",
+    role: "assistant",
+    select: (rows) => rows.find((taken) => taken.line === 2),
+    testId: "agent-message-assistant",
+  };
+  const drawn = (ids: readonly string[], mode: "frame" | "replay"): Reading => ({
+    frames: ids.map((id) => ({
+      frame: {
+        ...frame(id, said),
+        message: { ...fields(frame(id, said).message), role: "assistant", model: "model-a" },
+      },
+      mode,
+    })),
+    rows: ids.map((id) => ({
+      ...row(id, said),
+      model: "model-a",
+      testId: "agent-message-assistant",
+    })),
+  });
+  const judged = async (ids: readonly string[], baseline: boolean) => {
+    const [report] = await checkPhase({
+      baseline,
+      cases: [reply],
+      journal: new Journal(journal),
+      mode: "frame",
+      phase: "Oh My Pi, Load earlier turns",
+      scope: (rows) => rows,
+      view: snapshotView([{ opening: drawn(ids, "frame") }, { opening: drawn(ids, "replay") }]),
+    });
+    return report?.failures;
+  };
+  const both = [`a${first}`, `a${second}`];
+  // Each judgement waits its bound for the rows it fails, so they wait side by side.
+  const [head, base, secondOnly, copied] = await Promise.all([
+    judged(both, false),
+    judged(both, true),
+    judged([`a${second}`], true),
+    judged([...both, "a1797681700000"], false),
+  ]);
+  expect(head).toEqual([]);
+  expect(base).toEqual([]);
+  // The second reply alone is no row of the case's.
+  expect(secondOnly).toContain("live: 0 matching rendered rows, expected one");
+  expect(copied).toEqual(
+    expect.arrayContaining([
+      "live: 2 matching rendered rows, expected one",
+      "live: duplicate wire identities",
+    ])
+  );
+}, 90_000);
 
 test("A host that answers no history page draws no case in the earlier turns: each is expected missing there, and a withheld one stays withheld", () => {
   const phase = {
@@ -2319,6 +2407,124 @@ test("A turn the window drew after the browser's clicks looked, with a fold the 
   }
 });
 
+/** A picture's state as the web draws it (`AgentImage`): its `img` still loading, its bytes still
+ *  on their way, or its bytes failed. */
+type PictureState = "loading" | "fetching" | "failed";
+const pictureSlots: Record<PictureState, string> = {
+  loading:
+    '<div data-slot="image-preview"><div data-slot="image-preview-loading"></div><img alt="PNG"></div>',
+  fetching:
+    '<div data-slot="image-generating"><span class="sr-only">Loading the image…</span></div>',
+  failed:
+    '<div data-slot="image-generating"><span class="text-xs">Could not load the image.</span></div>',
+};
+
+/**
+ * The rows `ConversationPage.rows` reads of a thread of three turns whose window holds the second,
+ * `a2`, undrawn, on happy-dom's DOM standing for the page's. Scrolled into view, `a2` draws one
+ * picture in state `picture`; `redrawAt` ms later the window lets it go and draws it again as a
+ * new element whose picture loads anew, and `loadAt` ms after the first draw the picture of the
+ * element drawn then loads. `bound` is the read's bound in ms. The read waits on real time in the
+ * page function, so the picture loads that long after in real time.
+ */
+async function readHeldPicture({
+  picture,
+  redrawAt,
+  loadAt,
+  bound = 5000,
+}: {
+  picture: PictureState;
+  redrawAt?: number;
+  loadAt?: number;
+  bound?: number;
+}): Promise<Row[]> {
+  const window = new happyDom.Window();
+  const { document } = window;
+  const globals = globalThis as { HTMLElement?: typeof HTMLElement };
+  globals.HTMLElement = window.HTMLElement;
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  try {
+    document.body.innerHTML = [
+      '<div data-testid="agent-thread">',
+      '<div data-message-id="a1" data-testid="agent-message-assistant"><div class="dispatch-markdown">first</div></div>',
+      '<div data-message-id="a2" aria-hidden="true"></div>',
+      '<div data-message-id="a3" data-testid="agent-message-assistant"><div class="dispatch-markdown">third</div></div>',
+      "</div>",
+    ].join("");
+    const root = document.querySelector('[data-testid="agent-thread"]') as HTMLElement;
+    const turn = (state: PictureState) => {
+      const node = document.createElement("div");
+      node.setAttribute("data-message-id", "a2");
+      node.setAttribute("data-testid", "agent-message-assistant");
+      node.innerHTML = `<div class="dispatch-markdown">second</div><div data-testid="agent-image">${pictureSlots[state]}</div>`;
+      return node;
+    };
+    let drawn = turn(picture);
+    const placeholder = document.querySelector('[data-message-id="a2"]') as HTMLElement;
+    placeholder.scrollIntoView = () => {
+      placeholder.replaceWith(drawn);
+      if (redrawAt !== undefined) {
+        timers.push(
+          setTimeout(() => {
+            const again = turn("loading");
+            drawn.replaceWith(again);
+            drawn = again;
+          }, redrawAt)
+        );
+      }
+      if (loadAt !== undefined) {
+        timers.push(
+          setTimeout(() => {
+            const holder = drawn.querySelector('[data-testid="agent-image"]') as HTMLElement;
+            holder.innerHTML = '<div data-slot="image-preview"><img alt="PNG"></div>';
+            Object.defineProperties(holder.querySelector("img"), {
+              complete: { value: true },
+              naturalWidth: { value: 1 },
+            });
+          }, loadAt)
+        );
+      }
+    };
+    const thread = {
+      evaluate: (read: (root: Element, arg: unknown) => unknown, arg: unknown) => read(root, arg),
+      getByTestId: () => ({ and: () => ({ count: async () => 0 }) }),
+      locator: () => ({}),
+    };
+    const view = new ConversationPage(
+      Object.assign(new EventEmitter(), { getByTestId: () => thread }) as unknown as Page,
+      "http://127.0.0.1:41867",
+      new AbortController().signal
+    );
+    const budget = { signal: new AbortController().signal, remaining: () => bound };
+    return await view.rows(budget, false, new Set());
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+    delete globals.HTMLElement;
+    await window.happyDOM.close();
+  }
+}
+
+test("A drawn turn's picture is read once it has loaded, however long that takes, and a turn the window draws again waits on its new element's picture", async () => {
+  // Past the 2 s a fixed settle gave the picture from the new element's draw.
+  const redrawn = await readHeldPicture({ picture: "loading", redrawAt: 300, loadAt: 2_500 });
+  expect(redrawn.map(({ id, pictures }) => [id, pictures])).toEqual([
+    ["a1", []],
+    ["a2", [true]],
+    ["a3", []],
+  ]);
+  // Bytes still on their way are a picture still loading too.
+  expect((await readHeldPicture({ picture: "fetching", loadAt: 200 }))[1]?.pictures).toEqual([
+    true,
+  ]);
+});
+
+test("A drawn turn whose picture failed is read at once in its failed state, and one still loading at the read's bound fails the read naming its turn", async () => {
+  expect((await readHeldPicture({ picture: "failed", bound: 500 }))[1]?.pictures).toEqual([false]);
+  await expect(readHeldPicture({ picture: "loading", bound: 300 })).rejects.toThrow(
+    "Timed out waiting for the pictures of the thread's turn a2 to load"
+  );
+});
+
 test("The older Codex host's step counts frames with a tool call that names no kind or a result that names no status, which the merge base's host writes and the head's never does, from a host built from the merge base", () => {
   const mergeBase = "41c4cb205bd10c29ca5af3219fbe3de985dc4195";
   const host = { revision: mergeBase, mergeBase };
@@ -2704,15 +2910,47 @@ test("A pane Send's deliveries are counted from the bridge's logs of the plugin'
   });
 });
 
-test("A pane Send whose bridge deliveries are unknown fails, naming the rows that carry it and the lines the watch mapped, and a counted Send or the card does not", () => {
+test("Each report of a pane Send whose bridge deliveries are unknown fails, naming the rows that carry it and the lines the watch mapped, and a counted Send's or the card's does not, each keeping its delivery as evidence", () => {
   const id = "0b9e7a52-8c1d-4f6a-9e3b-1d2c3b4a5f60";
   const bridge = [`[claude-bridge] Envoy delivery ${id} starts a turn\n`];
-  // Two rows carry the Send, and the watch mapped one of them to the plugin's inbox line.
-  expect(bridgeCountProblem(paneDelivery(paneSend.id, [id], bridge, "", 2))).toBe(
-    `the bridge's deliveries of the Send ${paneSend.id} are unknown: 2 transcript rows carry it, and the inputs watch mapped 1 of them to an inbox line of the plugin's`
+  const report = (operation: string, phase = "Claude Code senders from the delivery"): Report => ({
+    baseline: "missing",
+    failures: [],
+    kind: operation,
+    operation,
+    phase,
+    verdict: "shown",
+  });
+  const unknownSend = "person's realtime delegation block to the pane";
+  const countedSend = "person's Claude Code command-output block to the pane";
+  const card = "Envoy card to the Claude Code pane";
+  // Two rows carry the first Send, and the watch mapped one of them to the plugin's inbox line.
+  const recorded = new Map([
+    [unknownSend, paneDelivery(paneSend.id, [id], bridge, "", 2)],
+    [countedSend, paneDelivery("019b2c4e-0000-7000-8000-000000000001", [id], bridge, "", 1)],
+    [card, paneDelivery("evt-card", [], bridge, undefined, 1)],
+  ]);
+  const evidence = { listenerEventId: "evt-card", paneCardText: "card", transcript: "pane.jsonl" };
+  const reports = countedReports(
+    [
+      report(unknownSend),
+      report(unknownSend, "Claude Code senders from the delivery after a restart"),
+      report(countedSend),
+      report(card),
+    ],
+    recorded,
+    evidence
   );
-  expect(bridgeCountProblem(paneDelivery(paneSend.id, [id], bridge, "", 1))).toBeUndefined();
-  expect(bridgeCountProblem(paneDelivery("evt-card", [], bridge, undefined, 1))).toBeUndefined();
+  const unknown = `the bridge's deliveries of the Send ${paneSend.id} are unknown: 2 transcript rows carry it, and the inputs watch mapped 1 of them to an inbox line of the plugin's`;
+  expect(reports.map(({ failures, verdict }) => [failures, verdict])).toEqual([
+    [[unknown], undefined],
+    [[unknown], undefined],
+    [[], "shown"],
+    [[], "shown"],
+  ]);
+  expect(reports.map((counted) => counted.evidence)).toEqual(
+    reports.map(({ operation }) => ({ ...evidence, delivery: recorded.get(operation) }))
+  );
 });
 
 test("An inputs watch on the bridge's inbox maps each row an inbox line put in to that line's id", async () => {
@@ -3519,6 +3757,7 @@ test("Each delivery of a step-6 pair lands in a hook context of its own, or fail
   const pair = [card, message];
   const context = (offset: number, ...said: string[]) => ({
     offset,
+    part: 0,
     words: ["Messages delivered to this session while it worked:", ...said].join("\n\n"),
   });
   // The run at 02ed0243: the card's context at byte 91186 and the message's at 96040.
@@ -3527,7 +3766,7 @@ test("Each delivery of a step-6 pair lands in a hook context of its own, or fail
   expect(pairContextProblems(message, pair, apart)).toEqual([]);
   // Both in one context.
   expect(pairContextProblems(card, pair, [context(91186, card.words, message.words)])).toEqual([
-    "the card ae2722629f376f55b8be9b274f7fd33c: its hook context, at byte 91186, also carries the message 3bef1d7a-8259-433e-bf81-02dc48de8784 (made at 1500 ms, waiting at 14000 ms, taken at 30000 ms)",
+    "the card ae2722629f376f55b8be9b274f7fd33c: its hook context, at byte 91186 part 0, also carries the message 3bef1d7a-8259-433e-bf81-02dc48de8784 (made at 1500 ms, waiting at 14000 ms, taken at 30000 ms)",
   ]);
   // In no context, as where the turn ended first, and in two.
   const late = { ...message, taken: undefined };
@@ -3539,6 +3778,101 @@ test("Each delivery of a step-6 pair lands in a hook context of its own, or fail
   ).toEqual([
     "the card ae2722629f376f55b8be9b274f7fd33c: 2 hook contexts carry it, not one (made at 1500 ms, waiting at 14000 ms, taken at 30000 ms)",
   ]);
+});
+
+test("A pair's hook contexts are counted by part, so a row with two parts that each carry a delivery fails the delivery and builds no case of its sender, as two rows do", () => {
+  const card = {
+    path: "card" as const,
+    id: "ae2722629f376f55b8be9b274f7fd33c",
+    words: "SO6 MAIN-1 card. No reply needed.",
+    sent: 1500,
+    waited: 14000,
+    taken: 30000,
+  };
+  const message = {
+    path: "message" as const,
+    id: "3bef1d7a-8259-433e-bf81-02dc48de8784",
+    words: "SO6 MAIN-1 person message. No reply needed.",
+    sent: 30500,
+    waited: 41000,
+    taken: 52000,
+  };
+  const developer = (offset: number, line: number, ...said: string[]) => ({
+    offset,
+    row: {
+      line,
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "developer",
+        id: `msg_${line}`,
+        content: said.map((words) => ({
+          type: "input_text",
+          text: `Messages delivered to this session while it worked:\n\n${words}`,
+        })),
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: said.map(() => "hooks.additional_context"),
+        },
+      },
+    },
+  });
+  const twice = pairContexts([
+    developer(91186, 40, card.words, card.words),
+    developer(96040, 52, message.words),
+  ]);
+  expect(twice.map(({ offset, part }) => [offset, part])).toEqual([
+    [91186, 0],
+    [91186, 1],
+    [96040, 0],
+  ]);
+  expect(pairContextProblems(card, [card, message], twice)).toEqual([
+    "the card ae2722629f376f55b8be9b274f7fd33c: 2 hook contexts carry it, not one (made at 1500 ms, waiting at 14000 ms, taken at 30000 ms)",
+  ]);
+  expect(soleCarrier(twice, card.words)).toBeUndefined();
+  expect(soleCarrier(twice, message.words)).toEqual({ offset: 96040, part: 0 });
+  // The card's words in the second part of a row alone are carried there, by that part.
+  const once = pairContexts([developer(91186, 40, "an earlier card's words", card.words)]);
+  expect(pairContextProblems(card, [card, message], once)).toEqual([]);
+  expect(soleCarrier(once, card.words)).toEqual({ offset: 91186, part: 1 });
+});
+
+test("A prompt typed at Codex's terminal goes with Return only once the terminal shows it, wrapped and framed as its composer draws it, and never where it never shows", async () => {
+  const words = "SO6 H typed line. Do not call a tool. Reply only ACK-HT.";
+  const sent: string[][] = [];
+  const atReturn: string[] = [];
+  let screen = "› Ask Codex to do anything";
+  const pane = {
+    keys: async (...keys: string[]) => {
+      sent.push(keys);
+      if (keys[0] === "Enter") atReturn.push(screen);
+      // The composer draws the words a second later, past a fixed 800 ms, wrapped in its frame.
+      // The driver's wait runs on real timers, so the words come that long after in real time.
+      if (keys[0] === "-l") {
+        setTimeout(() => {
+          screen =
+            "╭────╮\n│ › SO6 H typed line. Do not call │\n│   a tool. Reply only ACK-HT. │\n╰────╯";
+        }, 1_000);
+      }
+    },
+    capture: async () => screen,
+  };
+  await typePrompt(pane, words, AbortSignal.timeout(10_000));
+  expect(sent).toEqual([["-l", words], ["Enter"]]);
+  expect(atReturn[0]).toContain("ACK-HT");
+  const silent: string[][] = [];
+  await expect(
+    typePrompt(
+      {
+        keys: async (...keys: string[]) => {
+          silent.push(keys);
+        },
+        capture: async () => "› Ask Codex to do anything",
+      },
+      words,
+      AbortSignal.timeout(400)
+    )
+  ).rejects.toThrow();
+  expect(silent).toEqual([["-l", words]]);
 });
 
 test("A pair's taken files are removed by its deliveries' ids, never by their words", async () => {
@@ -3649,16 +3983,18 @@ function stagesReadings(): StageReadings {
   };
 }
 
-/** The run's cases (`stepSixCases`) judged as the driver judges them, on `readings`. */
+/** The run's cases (`stepSixCases`) judged as the driver judges them, on `readings`, after a
+ *  report of each case it could not build. */
 async function judgeStages(readings: StageReadings): Promise<Report[]> {
   const journal = new Journal(join(stagesData, "rollout.jsonl"));
-  const cases = stepSixCases(stagesRun.facts, await rolloutLines(journal));
+  const { cases, unbuilt } = stepSixCases(stagesRun.facts, await rolloutLines(journal));
   const live = snapshotView([{ opening: readings.live }, { opening: readings.reload }]);
   const earlier = snapshotView([
     { opening: readings.opening, earlier: readings.pages },
     { opening: readings.reopening, earlier: readings.repages },
   ]);
   return [
+    ...unbuilt,
     ...(await judgeLive(live, journal, cases)),
     ...(await judgeEarlier(earlier, journal, cases)),
   ];
@@ -3749,6 +4085,42 @@ test("Step 6's cases refuse a fact whose byte starts no line, a hook context's f
   );
 });
 
+test("A pair's delivery that no one hook context carries leaves its case unbuilt, and that case's report fails the step", async () => {
+  const rows = await rolloutLines(new Journal(join(stagesData, "rollout.jsonl")));
+  const { main2 } = stagesRun.facts;
+  if (main2 === undefined) throw new Error("the run's facts hold no second pair");
+  const { cases, unbuilt } = stepSixCases(
+    { main2: { ...main2, card: { ...main2.card, context: undefined } } },
+    rows
+  );
+  expect(cases.map(({ kind }) => kind)).toEqual([
+    `MAIN-2 person's message ${main2.message.stored.id}'s hook context`,
+  ]);
+  expect(unbuilt).toEqual([
+    {
+      baseline: "shown",
+      failures: [
+        "no one hook context of the pair's turn carries it, so the step built no case of its sender",
+      ],
+      kind: `MAIN-2 card ${main2.card.id}'s hook context`,
+      operation: "main's plugin: the second pair",
+      phase: "c-sender-origin step 6",
+    },
+  ]);
+  const pairs = ["MAIN-1", "MAIN-2", "HEAD"].flatMap((label) =>
+    (["card", "message"] as const).map((path) => ({
+      baseline: "shown" as const,
+      failures: [],
+      kind: `${label} ${path} event-1 hook context`,
+      operation: `deliver the ${label} pair while a turn runs`,
+      phase: "c-sender-origin step 6",
+      verdict: "shown" as const,
+    }))
+  );
+  expect(stagesDriven(pairs)).toBe(true);
+  expect(stagesDriven([...pairs, ...unbuilt])).toBe(false);
+});
+
 test("Step 6's judgement fails a line drawn under another sender live, one lost after the reload, one drawn twice in the earlier turns and lines the opening replay holds, each under its case's name", async () => {
   const failed = (reports: Report[]) =>
     reports.filter(({ failures }) => failures.length > 0).map(({ kind }) => kind);
@@ -3835,30 +4207,44 @@ test("Step 6's judgement fails a line drawn under another sender live, one lost 
   }
 }, 90_000);
 
-test("A move whose plugin install fails leaves the earlier stage's build installed, and the stage fails naming both commits", () => {
-  const work = temporary();
-  const commits = ["a", "b", "c"].map((digit) => digit.repeat(40));
-  // Three builds of one version, each with a channel server of its own.
+/**
+ * The library's install of the first of `commits`' codex-envoy builds and its move to each next
+ * one, in `work`, and the `codex-plugins.json` it wrote after each, by stage. Each build is one
+ * version with a manifest, one command hook and the files `files` gives it. Codex's `plugin add`
+ * copies the marketplace's plugin into the Codex home's cache, except at stage `add.stage`, where
+ * it fails, or exits 0 and leaves the cache as it was (`keeps`); the hook trust answers one hook
+ * trusted, and Codex's stop is a no-op.
+ */
+function codexMoves(
+  work: string,
+  commits: readonly string[],
+  files: (commit: string) => Record<string, string>,
+  add: { stage: number; outcome: "fails" | "keeps" }
+): Fields[] {
   for (const [stage, commit] of commits.entries()) {
     const plugin = join(work, "codex-plugins", String(stage), "plugin");
-    for (const directory of [".codex-plugin", "dist", "hooks"]) {
-      mkdirSync(join(plugin, directory), { recursive: true });
-    }
-    writeFileSync(
-      join(plugin, ".codex-plugin", "plugin.json"),
-      JSON.stringify({ name: "codex-envoy", version: "1.0.0" })
-    );
-    writeFileSync(join(plugin, "dist", "envoy-channel.js"), `// built from ${commit}\n`);
-    writeFileSync(
-      join(plugin, "hooks", "hooks.json"),
-      JSON.stringify({
+    const written = {
+      ".codex-plugin/plugin.json": JSON.stringify({ name: "codex-envoy", version: "1.0.0" }),
+      "hooks/hooks.json": JSON.stringify({
         hooks: { PostToolUse: [{ hooks: [{ type: "command", command: "true" }] }] },
-      })
-    );
+      }),
+      ...files(commit),
+    };
+    for (const [name, content] of Object.entries(written)) {
+      mkdirSync(join(plugin, name, ".."), { recursive: true });
+      writeFileSync(join(plugin, name), content);
+    }
   }
-  // The library's own install and move, with Codex's `plugin add` copying the marketplace's
-  // plugin into the Codex home's cache until the run says it fails, the hook trust answering one
-  // hook trusted, and Codex's stop a no-op.
+  const moves = commits
+    .slice(1)
+    .map((_, index) => {
+      const stage = index + 1;
+      return `real_codex_running=1
+${stage === add.stage ? `touch "$work/add-${add.outcome}"` : ""}
+real_codex_next_plugin
+cp "$work/codex-plugins.json" "$work/after-${stage}.json"`;
+    })
+    .join("\n");
   const script = `set -u
 . "$LIB"
 note() { printf '%s\\n' "$*" >>"$work/notes"; }
@@ -3868,6 +4254,7 @@ real_codex_stop() { real_codex_running=""; }
 real_codex_run() {
   [[ "$1 $2" == "plugin add" ]] || return 0
   [[ ! -e "$work/add-fails" ]] || return 1
+  [[ ! -e "$work/add-keeps" ]] || return 0
   local cache=$real_codex_home/plugins/cache/$real_codex_market_name/codex-envoy/1.0.0
   rm -rf -- "$cache" && mkdir -p "$cache" && cp -R -- "$real_codex_market/plugins/codex-envoy/." "$cache"
 }
@@ -3875,19 +4262,14 @@ declare -A sid=([codex]=the-thread)
 real_codex_market=$work/market real_codex_market_name=legion-plugins real_codex_home=$work/codex-home
 real_codex_log=$work/codex.log real_codex_cwd=$work real_codex_base=$work real_codex_bin=codex
 real_codex_state=$work/state
-for stage in 0 1 2; do
+for ((stage = 0; stage < ${commits.length}; stage++)); do
   real_codex_stage_dir+=("$work/codex-plugins/$stage")
   real_codex_stage_label+=("plugin $((stage + 1))")
 done
 real_codex_stage_commit=(${commits.join(" ")})
 real_codex_install 0
 cp "$work/codex-plugins.json" "$work/after-0.json"
-real_codex_running=1
-real_codex_next_plugin
-cp "$work/codex-plugins.json" "$work/after-1.json"
-real_codex_running=1
-touch "$work/add-fails"
-real_codex_next_plugin
+${moves}
 `;
   const run = Bun.spawnSync(["bash", "-c", script], {
     env: {
@@ -3900,16 +4282,56 @@ real_codex_next_plugin
     status: 0,
     stderr: "",
   });
-  const record = (name: string): Fields => JSON.parse(readFileSync(join(work, name), "utf8"));
-  expect(installedPluginProblem(record("after-0.json"), 0)).toBeUndefined();
-  expect(installedPluginProblem(record("after-1.json"), 1)).toBeUndefined();
+  return commits.map((_, stage) =>
+    JSON.parse(readFileSync(join(work, `after-${stage}.json`), "utf8"))
+  );
+}
+
+test("A move whose plugin install fails leaves the earlier stage's build installed, and the stage fails naming both commits", () => {
+  const work = temporary();
+  const commits = ["a", "b", "c"].map((digit) => digit.repeat(40));
+  // Three builds of one version, each with a channel server of its own.
+  const records = codexMoves(
+    work,
+    commits,
+    (commit) => ({ "dist/envoy-channel.js": `// built from ${commit}\n` }),
+    { stage: 2, outcome: "fails" }
+  );
+  expect(installedPluginProblem(records[0] ?? {}, 0)).toBeUndefined();
+  expect(installedPluginProblem(records[1] ?? {}, 1)).toBeUndefined();
   const failure = `codex plugin add failed for codex-envoy from plugin 3; see ${join(work, "codex.log")}`;
-  expect(record("codex-plugins.json")).toEqual({
+  expect(records[2]).toEqual({
     installed: commits[1],
     problem: failure,
     stages: commits.map((commit, stage) => ({ commit, label: `plugin ${stage + 1}` })),
   });
-  expect(installedPluginProblem(record("codex-plugins.json"), 2)).toBe(
+  expect(installedPluginProblem(records[2] ?? {}, 2)).toBe(
+    `the plugin built from ${commits[1]} is installed, not the one built from ${commits[2]} (plugin 3): ${failure}`
+  );
+});
+
+test("An installed copy is a stage's build only where it holds every file of it, so a move that leaves an earlier build with the same manifest and channel server fails naming both commits", () => {
+  const work = temporary();
+  const commits = ["a", "b", "c"].map((digit) => digit.repeat(40));
+  // The second and third builds differ only in their hook script.
+  const records = codexMoves(
+    work,
+    commits,
+    (commit) => ({
+      "dist/envoy-channel.js": `// built from ${commit === commits[0] ? commit : commits[1]}\n`,
+      "dist/codex-hook.js": `// built from ${commit}\n`,
+    }),
+    { stage: 2, outcome: "keeps" }
+  );
+  expect(installedPluginProblem(records[1] ?? {}, 1)).toBeUndefined();
+  const installed = join(work, "codex-home/plugins/cache/legion-plugins/codex-envoy/1.0.0");
+  const failure = `codex plugin add installed no copy of codex-envoy from plugin 3 at ${installed}; see ${join(work, "codex.log")}`;
+  expect(records[2]).toEqual({
+    installed: commits[1],
+    problem: failure,
+    stages: commits.map((commit, stage) => ({ commit, label: `plugin ${stage + 1}` })),
+  });
+  expect(installedPluginProblem(records[2] ?? {}, 2)).toBe(
     `the plugin built from ${commits[1]} is installed, not the one built from ${commits[2]} (plugin 3): ${failure}`
   );
 });
@@ -4003,29 +4425,30 @@ test("A terminal session answered an input once a reply after it ends the turn o
   }
 });
 
-test("A question case takes its questions, title and answer from the session's own AskUserQuestion record, and a card whose form or title differs from it fails", () => {
-  const questions = ["Which color should Q use?\nPick one.", "Which size should Q use?"];
-  const input = {
-    questions: questions.map((question, index) => ({
+test("A question case holds the call to the questions and choices the prompt asked, never those of the session's own record, in its frame's form and in the form its opened card draws, and takes its answer from the record", () => {
+  const asked = [
+    { question: "Which color should Q use?\nPick one.", choices: ["Blue", "Green"] },
+    { question: "Which size should Q use?", choices: ["Small", "Large"] },
+  ];
+  const input = (form: readonly { question: string; choices: readonly string[] }[]) => ({
+    questions: form.map(({ question, choices }, index) => ({
       question,
       header: index === 0 ? "Color" : "Size",
-      options: [
-        { label: index === 0 ? "Blue" : "Small" },
-        { label: index === 0 ? "Green" : "Large" },
-      ],
+      options: choices.map((label) => ({ label })),
       multiSelect: false,
     })),
-  };
+  });
   const answer = 'User has answered your questions: "Which color should Q use?"="Blue".';
-  const call = {
+  const callOf = (form: readonly { question: string; choices: readonly string[] }[]) => ({
     line: 10,
     type: "assistant",
     message: {
       role: "assistant",
-      content: [{ type: "tool_use", id: "toolu_1", name: "AskUserQuestion", input }],
+      content: [{ type: "tool_use", id: "toolu_1", name: "AskUserQuestion", input: input(form) }],
       stop_reason: "tool_use",
     },
-  };
+  });
+  const call = callOf(asked);
   const result = {
     line: 11,
     type: "user",
@@ -4035,22 +4458,25 @@ test("A question case takes its questions, title and answer from the session's o
     },
   };
   const rows = [call, result];
-  const [callCase, resultCase] = questionCases("ask", 9);
+  const [callCase, resultCase] = questionCases("ask", 9, asked);
   if (callCase === undefined || resultCase === undefined) throw new Error("two cases expected");
   expect(callCase.select?.(rows)).toBe(call);
   expect(resultCase.select?.(rows)).toBe(result);
-  expect(questionCases("ask", 10)[0]?.select?.(rows)).toBeUndefined();
-  const asked = {
+  expect(questionCases("ask", 10, asked)[0]?.select?.(rows)).toBeUndefined();
+  const expected = {
+    form: asked,
     id: "toolu_1",
     name: "AskUserQuestion",
-    questions,
     title: "Which color should Q use?",
     toolKind: "question" as const,
   };
-  expect(callCase.tool?.(call, rows)).toEqual({ ...asked, kind: "call" });
-  expect(resultCase.tool?.(result, rows)).toEqual({ ...asked, kind: "result", output: answer });
+  expect(callCase.tool?.(call, rows)).toEqual({ ...expected, kind: "call" });
+  expect(resultCase.tool?.(result, rows)).toEqual({ ...expected, kind: "result", output: answer });
+  // A record that asks one question still holds the call to the two the prompt asked.
+  const one = callOf(asked.slice(0, 1));
+  expect(callCase.tool?.(one, [one, result])).toEqual({ ...expected, kind: "call" });
 
-  const argsText = JSON.stringify(input);
+  const argsText = JSON.stringify(input(asked));
   const turn = (title: string, view: Fields): Fields => ({
     v: 1,
     kind: "message",
@@ -4076,11 +4502,14 @@ test("A question case takes its questions, title and answer from the session's o
       ],
     },
   });
-  const form = (words: readonly string[]): Fields => ({
-    kind: "question",
-    question: { question: words[0] },
-    ...(words.length > 1 ? { more: words.slice(1).map((question) => ({ question })) } : {}),
-  });
+  const form = (questions: readonly { question: string; choices: readonly string[] }[]): Fields => {
+    const [first, ...more] = questions;
+    return {
+      kind: "question",
+      question: first,
+      ...(more.length > 0 ? { more } : {}),
+    };
+  };
   const tool = callCase.tool?.(call, rows);
   const judge = (frame: Fields, card: Row["tools"][number]) =>
     problems(
@@ -4104,21 +4533,40 @@ test("A question case takes its questions, title and answer from the session's o
       ),
       "shown"
     );
+  // The opened card draws each question's words, its lines joined as the page's text joins them,
+  // and its choices.
+  const drawn = asked.map(({ question, choices }) => ({
+    question: question.replace("\n", " "),
+    choices: [...choices],
+  }));
   const head = {
     callId: "toolu_1",
     name: "Question from the agent",
     title: "Which color should Q use?",
     args: argsText,
     output: "",
+    form: drawn,
   };
   const wrong = ["wrong frame shape, source or rendered content"];
-  expect(judge(turn(head.title, form(questions)), head)).toEqual([]);
-  // The form holds every question the call asks, in order.
-  expect(judge(turn(head.title, form([...questions].reverse())), head)).toEqual(wrong);
-  expect(judge(turn(head.title, form(questions.slice(0, 1))), head)).toEqual(wrong);
+  expect(judge(turn(head.title, form(asked)), head)).toEqual([]);
+  // The frame's form holds every question the prompt asked, with its choices, in order.
+  expect(judge(turn(head.title, form([...asked].reverse())), head)).toEqual(wrong);
+  expect(judge(turn(head.title, form(asked.slice(0, 1))), head)).toEqual(wrong);
+  expect(
+    judge(turn(head.title, form(asked.map(({ question }) => ({ question, choices: [] })))), head)
+  ).toEqual(wrong);
   expect(judge(turn(head.title, { kind: "other" }), head)).toEqual(wrong);
-  // A frame and a card that agree on a title other than the record's fail.
-  expect(judge(turn("Pick one.", form(questions)), { ...head, title: "Pick one." })).toEqual(wrong);
+  // So does the form the opened card draws: a page that draws the first question alone, the
+  // questions without their choices, or no form at all fails.
+  for (const shown of [
+    drawn.slice(0, 1),
+    drawn.map(({ question }) => ({ question, choices: [] })),
+    [],
+  ]) {
+    expect(judge(turn(head.title, form(asked)), { ...head, form: shown })).toEqual(wrong);
+  }
+  // A frame and a card that agree on a title other than the asked question's fail.
+  expect(judge(turn("Pick one.", form(asked)), { ...head, title: "Pick one." })).toEqual(wrong);
 });
 
 test("A shell call's expected title comes from the session's own record: Claude Code's description, else its command's first line, and Oh My Pi's intent, else the tool's name", () => {
@@ -4606,6 +5054,231 @@ test("The question form's page is read from the terminal's emulated screen: each
   // Once submitted, the form is gone.
   screen.write("\x1b[3;1H\x1b[J⏺ CONVERSATION-QUESTION-DONE");
   expect(formPage(await parsedRows(screen), questions)).toBeUndefined();
+});
+
+type AskedForm = { question: string; choices: string[] }[];
+/** A test terminal of `questionTerminal`, and the page each Return it took found. */
+type QuestionTerminal = {
+  session: Pick<NativeTerminal, "submit" | "keys" | "capture" | "journal">;
+  presses: (number | "submit" | "done" | undefined)[];
+};
+
+/**
+ * A Claude Code terminal at which the person's prompt draws an AskUserQuestion form of `drawn`'s
+ * questions, one page at a time as Claude Code 2.1.310 draws it, and each Return takes the page it
+ * shows to the next, the first one `slow` ms later. At Return on the review page it writes, to a
+ * transcript of its own in `directory`, the call with `recorded`'s questions, the answer `answer`
+ * and the turn's end. `early` writes the call and its answer at the prompt with no form drawn, as a
+ * refused call answered at once does, and `noTool` answers the prompt without the tool. `presses`
+ * records the page each Return found.
+ */
+function questionTerminal(
+  directory: string,
+  drawn: AskedForm,
+  {
+    recorded = drawn,
+    answer = { words: 'User has answered your questions: "Color"="Blue", "Size"="Small".' },
+    early = false,
+    noTool = false,
+    slow = 0,
+  }: {
+    recorded?: AskedForm;
+    answer?: { words: string; error?: boolean };
+    early?: boolean;
+    noTool?: boolean;
+    slow?: number;
+  } = {}
+): QuestionTerminal {
+  const path = join(directory, "question.jsonl");
+  writeFileSync(path, "");
+  const write = (row: Fields) =>
+    appendFileSync(path, `${JSON.stringify({ ...row, timestamp: new Date().toISOString() })}\n`);
+  const call = {
+    type: "assistant",
+    message: {
+      role: "assistant",
+      content: [
+        {
+          type: "tool_use",
+          id: "toolu_q",
+          name: "AskUserQuestion",
+          input: {
+            questions: recorded.map(({ question, choices }) => ({
+              question,
+              options: choices.map((label) => ({ label })),
+            })),
+          },
+        },
+      ],
+      stop_reason: "tool_use",
+    },
+  };
+  const result = {
+    type: "user",
+    message: {
+      role: "user",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "toolu_q",
+          content: answer.words,
+          ...(answer.error === true && { is_error: true }),
+        },
+      ],
+    },
+  };
+  const reply = {
+    type: "assistant",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "CONVERSATION-QUESTION-DONE" }],
+      stop_reason: "end_turn",
+    },
+  };
+  let prompt = "";
+  let page: number | "submit" | "done" | undefined;
+  let moving = false;
+  const presses: (number | "submit" | "done" | undefined)[] = [];
+  const bar = (answered: boolean) =>
+    ` ←  ${answered ? "☒" : "☐"} Color  ${answered ? "☒" : "☐"} Size  ✔ Submit  →`;
+  const session = {
+    journal: new Journal(path),
+    async submit(words: string) {
+      prompt = words;
+      write({ type: "user", message: { role: "user", content: words } });
+      if (noTool) {
+        write(reply);
+      } else if (early) {
+        write(call);
+        write(result);
+      } else {
+        page = 0;
+      }
+    },
+    keys(sequence: string) {
+      if (sequence !== "\r") return;
+      presses.push(page);
+      if (moving || page === undefined || page === "done") return;
+      const from = page;
+      const next = () => {
+        if (from === "submit") {
+          page = "done";
+          write(call);
+          write(result);
+          write(reply);
+        } else {
+          page = from + 1 < drawn.length ? from + 1 : "submit";
+        }
+      };
+      if (slow === 0 || presses.length > 1) return next();
+      moving = true;
+      setTimeout(() => {
+        moving = false;
+        next();
+      }, slow);
+    },
+    async capture() {
+      const form =
+        page === undefined || page === "done"
+          ? ["⏺ CONVERSATION-QUESTION-DONE"]
+          : page === "submit"
+            ? [
+                "─".repeat(50),
+                bar(true),
+                "Review your answers",
+                "Ready to submit your answers?",
+                "❯ 1. Submit answers",
+                "  2. Cancel",
+              ]
+            : [
+                "─".repeat(50),
+                bar(false),
+                drawn[page]?.question ?? "",
+                ...(drawn[page]?.choices.map((choice, index) => `  ${index + 1}. ${choice}`) ?? []),
+                "Enter to select · Tab/Arrow keys to navigate · Esc to cancel",
+              ];
+      return [`> ${prompt}`, "", ...form].join("\n");
+    },
+  };
+  return { session, presses };
+}
+
+const questionAsked: AskedForm = [
+  { question: "Which color should CONVERSATION-QUESTION-7 use?", choices: ["Blue", "Green"] },
+  { question: "Which size should CONVERSATION-QUESTION-7 use?", choices: ["Small", "Large"] },
+];
+
+/** `answerQuestionForm` at `terminal`, with every row in scope, the screens it keeps in `kept`. */
+function answerAt(terminal: QuestionTerminal, kept: string[] = []) {
+  return answerQuestionForm(
+    terminal.session,
+    (rows) => rows,
+    "Call the AskUserQuestion tool once.",
+    questionAsked,
+    0,
+    async (label) => {
+      kept.push(label);
+    },
+    AbortSignal.timeout(20_000),
+    15_000
+  );
+}
+
+test("The question form is answered once on each page as the terminal draws it, and the answer is the result Claude Code wrote after Submit answers", async () => {
+  const terminal = questionTerminal(temporary(), questionAsked);
+  const kept: string[] = [];
+  const result = await answerAt(terminal, kept);
+  expect(result.line).toBe(3);
+  expect(terminal.presses).toEqual([0, 1, "submit"]);
+  expect(kept).toEqual(["form question 1", "form question 2", "form submit"]);
+});
+
+test("A question page the form takes a while to leave is pressed once, and its next page only once the terminal draws it", async () => {
+  // Past the 3 s at which a fixed wait would press the first page again. The driver's wait runs on
+  // real timers, so the page stands that long in real time.
+  const terminal = questionTerminal(temporary(), questionAsked, { slow: 3_300 });
+  await answerAt(terminal);
+  expect(terminal.presses).toEqual([0, 1, "submit"]);
+});
+
+test("A question answer fails where Claude Code refused the call, answered it before Submit answers, answered without the tool, asked other questions, or names no choice chosen", async () => {
+  const refused =
+    "<tool_use_error>AskUserQuestion is not available in this session</tool_use_error>";
+  await expect(
+    answerAt(
+      questionTerminal(temporary(), questionAsked, {
+        early: true,
+        answer: { words: refused, error: true },
+      })
+    )
+  ).rejects.toThrow(
+    `Claude Code answered the AskUserQuestion call with an error: ${JSON.stringify(refused)}`
+  );
+  const unasked = questionTerminal(temporary(), questionAsked, { early: true });
+  await expect(answerAt(unasked)).rejects.toThrow(
+    "Claude Code answered the AskUserQuestion call before the driver pressed Submit answers"
+  );
+  expect(unasked.presses).toEqual([]);
+  await expect(
+    answerAt(questionTerminal(temporary(), questionAsked, { noTool: true }))
+  ).rejects.toThrow(
+    'Claude Code offered no AskUserQuestion: asked "Call the AskUserQuestion tool once.", it answered "CONVERSATION-QUESTION-DONE"'
+  );
+  const first = questionAsked.slice(0, 1);
+  await expect(answerAt(questionTerminal(temporary(), first, { recorded: first }))).rejects.toThrow(
+    `The session's AskUserQuestion asked ${JSON.stringify(first)}, not ${JSON.stringify(questionAsked)}`
+  );
+  const choices = questionAsked.map(({ question }) => ({ question, choices: ["Green", "Large"] }));
+  await expect(
+    answerAt(questionTerminal(temporary(), questionAsked, { recorded: choices }))
+  ).rejects.toThrow("The session's AskUserQuestion asked");
+  await expect(
+    answerAt(
+      questionTerminal(temporary(), questionAsked, {
+        answer: { words: 'User has answered your questions: "Color"="Blue".' },
+      })
+    )
+  ).rejects.toThrow('The AskUserQuestion answer names no "Small", the choices the driver chose');
 });
 
 test("The Claude Code terminal's settings ask the model nothing for a `!` command, and with dontAsk refuse a call that would ask the person's permission", () => {

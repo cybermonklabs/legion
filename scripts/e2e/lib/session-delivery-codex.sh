@@ -286,12 +286,23 @@ real_codex_install() {
   [[ -z "$problem" ]]
 }
 
+# real_codex_holds_build BUILD COPY: whether COPY holds every file of the plugin directory BUILD at
+# the same path, byte for byte, as a copy `codex plugin add` installed of that build does.
+real_codex_holds_build() {
+  local build=$1 copy=$2 file
+  [[ -d "$build" && -d "$copy" ]] || return 1
+  while IFS= read -r -d '' file; do
+    cmp -s -- "$build/$file" "$copy/$file" || return 1
+  done < <(cd "$build" && find . ! -type d -print0)
+}
+
 # real_codex_record_installed STAGE PROBLEM: <evidence>/codex-plugins.json, which the step-6 driver
 # (lib/live-conversation-codex-stages.ts) reads after each move: each stage's commit and label;
-# `installed`, the commit of the stage whose build the installed copy is byte for byte, STAGE's
-# first since two stages can build alike, or "" where it is no stage's build; and `problem`,
-# PROBLEM, why STAGE's install failed, or "". A copy left from an install before a failed one is
-# that earlier stage's, so the record names the plugin the thread then runs.
+# `installed`, the commit of the stage whose build the installed copy holds whole
+# (real_codex_holds_build), STAGE's first since two stages can build alike, or "" where it is no
+# stage's build; and `problem`, PROBLEM, why STAGE's install failed, or "". A copy left from an
+# install before a failed one is that earlier stage's, so the record names the plugin the thread
+# then runs.
 real_codex_record_installed() {
   local stage=$1 problem=$2 installed="" i record=$work/codex-plugins.json
   local -a order=("$1") stages=()
@@ -300,8 +311,7 @@ real_codex_record_installed() {
     stages+=("${real_codex_stage_commit[$i]}" "${real_codex_stage_label[$i]}")
   done
   for i in "${order[@]}"; do
-    if cmp -s "${real_codex_stage_dir[$i]}/plugin/.codex-plugin/plugin.json" "${real_codex_installed:-}/.codex-plugin/plugin.json" &&
-      cmp -s "${real_codex_stage_dir[$i]}/plugin/dist/envoy-channel.js" "${real_codex_installed:-}/dist/envoy-channel.js"; then
+    if real_codex_holds_build "${real_codex_stage_dir[$i]}/plugin" "${real_codex_installed:-}"; then
       installed=${real_codex_stage_commit[$i]}
       break
     fi
@@ -317,9 +327,9 @@ real_codex_record_installed() {
 
 # real_codex_add STAGE: the codex-envoy that stage built, put into the marketplace's plugin
 # directory and installed with `codex plugin add`, which copies it into the Codex home's plugin
-# cache and leaves the plugin's state directory as it is; the installed manifest and channel server
-# must be that build's, and its hooks are trusted. Returns 1 with real_codex_problem set when one
-# of those fails.
+# cache and leaves the plugin's state directory as it is; the installed copy must hold every file
+# of that build (real_codex_holds_build), and its hooks are trusted. Returns 1 with
+# real_codex_problem set when one of those fails.
 real_codex_add() {
   local stage=$1 plugin=${real_codex_stage_dir[$1]}/plugin expected trusted
   rm -rf -- "$real_codex_market/plugins/codex-envoy"
@@ -330,8 +340,7 @@ real_codex_add() {
     return 1
   fi
   real_codex_installed=$real_codex_home/plugins/cache/$real_codex_market_name/codex-envoy/$(jq -r .version "$plugin/.codex-plugin/plugin.json")
-  if ! cmp -s "$plugin/.codex-plugin/plugin.json" "$real_codex_installed/.codex-plugin/plugin.json" ||
-    ! cmp -s "$plugin/dist/envoy-channel.js" "$real_codex_installed/dist/envoy-channel.js"; then
+  if ! real_codex_holds_build "$plugin" "$real_codex_installed"; then
     real_codex_problem="codex plugin add installed no copy of codex-envoy from ${real_codex_stage_label[$stage]} at $real_codex_installed; see $real_codex_log"
     return 1
   fi

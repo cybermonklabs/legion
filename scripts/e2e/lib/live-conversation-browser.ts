@@ -30,9 +30,6 @@ const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
 /** How long a turn the thread's window holds undrawn may take to draw once it is scrolled into
  *  view: the window draws it on the scroll's next frame. */
 const WINDOWED_TURN_DRAW_MS = 5000;
-/** How long a drawn turn's pictures may take to load before the read takes the turn as it stands:
- *  a picture whose bytes the page already holds loads within a frame or two of its draw. */
-const PICTURE_SETTLE_MS = 2000;
 
 /** A frame the page's socket carried live (`frame`) or in a replay, or one a history page held. */
 export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
@@ -186,6 +183,8 @@ type SendWatchWindow = Window & {
   };
 };
 export type StoredSend = { id: string; body: string; watch?: SendWatch };
+/** A question a call asks the person, and the choices it offers, in their order. */
+export type FormQuestion = { question: string; choices: string[] };
 export type Row = {
   dispatchTurn: string | null;
   event: { source: string | null; body: string | null; expanded: string | null };
@@ -201,10 +200,19 @@ export type Row = {
   text: string[];
   /**
    * Each call's card: the call it names (`data-tool-call-id`), what its header calls it and the
-   * title its header shows after that, its raw arguments and what it answered or printed. `main`'s
-   * older card names no call (`callId` null) and names its tool in its button, with no title.
+   * title its header shows after that, its raw arguments, what it answered or printed, and the
+   * questions an opened question card draws above its answer, each with its list of choices.
+   * `main`'s older card names no call (`callId` null) and names its tool in its button, with no
+   * title.
    */
-  tools: { callId: string | null; name: string; title: string; args: string; output: string }[];
+  tools: {
+    callId: string | null;
+    name: string;
+    title: string;
+    args: string;
+    output: string;
+    form: FormQuestion[];
+  }[];
 };
 
 /** Observe the socket used by the page, not an auxiliary replay subscription. */
@@ -1164,14 +1172,15 @@ export class ConversationPage {
    * opens is still closed, as a turn the window drew after the browser's clicks looked: before each
    * click the read makes the checks Playwright waits on before its own click, that the fold is
    * visible, is enabled and takes the pointer, and a fold that still fails one at the read's bound
-   * fails the read with its turn's id and that check.
+   * fails the read with its turn's id and that check. Such a turn is read once each picture it
+   * draws has loaded or failed, and one still loading at the read's bound fails the read with its id.
    */
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
     const thread = this.page.getByTestId("agent-thread");
     for (;;) {
       await this.#openFolds(thread, budget, expandTools, eventIds);
       const read = await thread.evaluate(
-        async (root, { drawMs, ms, openEvents, openTools, pictureMs }) => {
+        async (root, { drawMs, ms, openEvents, openTools }) => {
           const visibleText = (element: Element | null) =>
             element instanceof HTMLElement && element.getClientRects().length > 0
               ? element.innerText
@@ -1215,6 +1224,7 @@ export class ConversationPage {
                       name: visibleText(card.querySelector("button > span:first-child")),
                       title: "",
                       output: visibleText(card.querySelector('[data-testid="agent-tool-result"]')),
+                      form: [],
                     };
                   }
                   // What the call is and its title: the header's first two spans, after the kind's
@@ -1228,6 +1238,20 @@ export class ConversationPage {
                     output: visibleText(
                       card.querySelector('[data-testid="agent-tool-result"]') ??
                         card.querySelector('[data-testid="agent-terminal"] pre')
+                    ),
+                    // An answered question's form, as `FormWords` in packages/dispatch/web/src/
+                    // features/agent-view/parts/tool-parts.tsx draws it in the opened card: each
+                    // question a paragraph, its choices the list after it. The answer is a `pre`.
+                    form: Array.from(
+                      card.querySelectorAll(':scope > [data-slot="tool-fallback-content"] > p'),
+                      (question) => {
+                        const list = question.nextElementSibling;
+                        return {
+                          question: visibleText(question),
+                          choices:
+                            list?.tagName === "UL" ? Array.from(list.children, visibleText) : [],
+                        };
+                      }
                     ),
                   };
                 }
@@ -1317,10 +1341,15 @@ export class ConversationPage {
             return promise;
           };
           const find = (key: string) => turns().find((turn) => turn.key === key);
-          // When the read first found each drawn turn's pictures in the element the window drew it
-          // as, which it gives `pictureMs` to load: a window that lets the turn go and draws it
-          // again draws a new element, whose pictures load again.
-          const picturesSince = new Map<string, { node: Element; since: number }>();
+          // Whether turn `node` draws a picture that still loads: its `img` neither loaded nor
+          // failed, or its bytes still on their way, where `ImageGenerating` (packages/dispatch/
+          // web/src/features/agent-view/parts/image.tsx) says so to a screen reader alone; its
+          // failed state shows words of its own instead and loads no further.
+          const picturesLoading = (node: Element) =>
+            node.querySelector('[data-slot="image-preview-loading"]') !== null ||
+            Array.from(node.querySelectorAll('[data-slot="image-generating"]')).some(
+              (slot) => slot.querySelector(".sr-only") !== null
+            );
           const top = root.scrollTop;
           try {
             for (const key of order) {
@@ -1345,6 +1374,8 @@ export class ConversationPage {
                 // A fold that fails a check this pass: Playwright would wait on it, and so the
                 // read waits, until its bound.
                 let refused: { id: string; check: string } | undefined;
+                // A turn this pass found still loading a picture.
+                let loading: string | undefined;
                 const drawnTurns = turns();
                 // Each of the opening's turns by its place among them alone, so a turn drawn since
                 // the opening moves none of them.
@@ -1369,16 +1400,11 @@ export class ConversationPage {
                   const { event: eventClosed, all: closed } = closedFolds(id, node);
                   if (closed.length === 0) {
                     // The window draws a picture again from its cached bytes each time it draws
-                    // the turn, and the picture loads a moment later: a reader sees it then.
-                    const settling =
-                      node.querySelector(
-                        '[data-slot="image-preview-loading"], [data-slot="image-generating"]'
-                      ) !== null;
-                    const seen = picturesSince.get(drawnKey);
-                    const since =
-                      seen !== undefined && seen.node === node ? seen.since : performance.now();
-                    picturesSince.set(drawnKey, { node, since });
-                    if (settling && performance.now() - since < pictureMs) {
+                    // the turn, and the picture loads a moment later: a reader sees it then. Each
+                    // pass looks at the element the window draws the turn as now, so a turn it
+                    // let go and drew again waits on its new element's pictures.
+                    if (picturesLoading(node)) {
+                      loading = id;
                       opened = true;
                       continue;
                     }
@@ -1408,9 +1434,10 @@ export class ConversationPage {
                 }
                 if (opened) {
                   if (performance.now() >= end) {
-                    return refused === undefined
+                    if (refused !== undefined) return { kind: "unclickable" as const, ...refused };
+                    return loading === undefined
                       ? { kind: "late" as const, id: turn.id }
-                      : { kind: "unclickable" as const, ...refused };
+                      : { kind: "loading" as const, id: loading };
                   }
                   await tick();
                 }
@@ -1426,7 +1453,6 @@ export class ConversationPage {
           ms: budget.remaining(),
           openEvents: [...eventIds],
           openTools: expandTools,
-          pictureMs: PICTURE_SETTLE_MS,
         },
         { timeout: budget.remaining() }
       );
@@ -1434,6 +1460,11 @@ export class ConversationPage {
       if (read.kind === "changed") continue;
       if (read.kind === "late") {
         throw new WaitTimeout(`Timed out waiting for the thread's turn ${read.id} to draw`);
+      }
+      if (read.kind === "loading") {
+        throw new WaitTimeout(
+          `Timed out waiting for the pictures of the thread's turn ${read.id} to load`
+        );
       }
       if (read.kind === "undrawn") {
         throw new Error(

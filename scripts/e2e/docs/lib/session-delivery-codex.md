@@ -19,10 +19,10 @@ The `envoy.json` that Codex's `ENVOY_CONFIG_FILE` names holds listener `shared`,
 The run's marketplace is this checkout's `.agents/plugins/marketplace.json` with codex-envoy's npm source swapped for a local directory, added to Codex once, so every plugin installs under one marketplace name and keeps one state directory, `plugins/data/codex-envoy-<marketplace>`.
 
 `real_codex_install` puts one stage's build into that local directory and runs `codex plugin add`, which copies it into the Codex home's plugin cache and leaves the state directory as it is (measured on 0.171.0 with a stand-in plugin: a second `plugin add` of a changed directory replaces the cached copy, and `plugins/data/` stays).
-The installed manifest and channel server must then be that build's.
+The installed copy must then hold every file of that build, byte for byte (`real_codex_holds_build`).
 It trusts the plugin's hooks as a person does in Codex's terminal, through Codex's own app server: `hooks/list`, then `config/batchWrite` of each hook's current hash as its trusted one, and Codex must then list every command hook of the plugin's `hooks.json` trusted.
 A hook's hash covers the plugin's content, so each install is trusted again.
-After each install, whether it passed or failed, it writes `<evidence>/codex-plugins.json` (`real_codex_record_installed`): each stage's `commit` and `label`; `installed`, the commit of the stage whose build the installed copy's manifest and channel server equal byte for byte, the stage just installed asked first since two stages can build alike, or `""` where they are no stage's build; and `problem`, why the install failed, or `""`.
+After each install, whether it passed or failed, it writes `<evidence>/codex-plugins.json` (`real_codex_record_installed`): each stage's `commit` and `label`; `installed`, the commit of the stage whose build the installed copy holds whole, the stage just installed asked first since two stages can build alike, or `""` where it holds no stage's build; and `problem`, why the install failed, or `""`.
 A failed `codex plugin add` leaves the earlier stage's copy, so the record then names the earlier commit, the plugin the thread runs on.
 The step-6 driver reads it after each move and fails the move where `installed` is not the stage's commit or `problem` is set ([Step 6's driver](../live-conversation.md#step-6s-driver)).
 

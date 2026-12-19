@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { appendFile, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { isAgentStreamEventId } from "@legion/contracts";
 import { type ConversationPage, type StoredSend, withBrowser } from "./live-conversation-browser";
 import {
@@ -77,16 +76,49 @@ export type PairDelivery = {
   taken?: number;
 };
 
+/** A hook context of the rollout: the byte its row starts at, and its part's index among that
+ *  row's content parts. */
+export type ContextAt = { offset: number; part: number };
+
+/** A hook context of a pair's turn, with its words: one part of a row, since a row can hold several
+ *  and each is a line of its own to the head's host (`stageCase`). */
+export type PairContext = ContextAt & { words: string };
+
+/** Each hook context of the rollout's `lines`, one for each part Codex marks as a hook's
+ *  `additionalContext`. */
+export function pairContexts(lines: readonly RolloutLine[]): PairContext[] {
+  return lines.flatMap(({ offset, row }) => {
+    const content = blocks(fields(row.payload).content);
+    return hookContextParts(row).map((part) => ({
+      offset,
+      part: content.indexOf(part),
+      words: text(part.text),
+    }));
+  });
+}
+
+/** The one hook context of `contexts` that carries `words`, or undefined where none or more
+ *  than one does, which fails the delivery of those words (`pairContextProblems`). */
+export function soleCarrier(
+  contexts: readonly PairContext[],
+  words: string
+): ContextAt | undefined {
+  const [carrier, ...more] = contexts.filter((context) => context.words.includes(words));
+  return carrier === undefined || more.length > 0
+    ? undefined
+    : { offset: carrier.offset, part: carrier.part };
+}
+
 /**
  * Why `delivery`'s hook context fails: of the hook contexts Codex recorded in the pair's turn
- * (`contexts`, each by its rollout byte offset and its words), exactly one must carry the
- * delivery's words, and that one no other delivery's of `pair`, since every plugin writes a line
- * only once a hook took the one before. A failure names the delivery's id and its timings.
+ * (`contexts`), exactly one must carry the delivery's words, and that one no other delivery's of
+ * `pair`, since every plugin writes a line only once a hook took the one before. A failure names
+ * the delivery's id and its timings.
  */
 export function pairContextProblems(
   delivery: PairDelivery,
   pair: readonly PairDelivery[],
-  contexts: readonly { offset: number; words: string }[]
+  contexts: readonly PairContext[]
 ): string[] {
   const named = `the ${delivery.path} ${delivery.id}`;
   const timings = `made at ${delivery.sent} ms, waiting at ${delivery.waited ?? "never"} ms, taken at ${delivery.taken ?? "never"} ms`;
@@ -99,13 +131,9 @@ export function pairContextProblems(
   if (others.length === 0) return [];
   const also = others.map((other) => `the ${other.path} ${other.id}`).join(", ");
   return [
-    `${named}: its hook context, at byte ${context.offset}, also carries ${also} (${timings})`,
+    `${named}: its hook context, at byte ${context.offset} part ${context.part}, also carries ${also} (${timings})`,
   ];
 }
-
-/** A hook context of the rollout: the byte its row starts at, and its part's index among that
- *  row's content parts. */
-export type ContextAt = { offset: number; part: number };
 
 /**
  * What a pair made: the agent's card, by its listener event id and its words, and the person's
@@ -232,10 +260,15 @@ function stageCase(
  * under the label for a hook's. Every other delivery shows under its own sender: a card under its
  * session, a person's message as the person's Send. Under the head's plugin, the typed line and
  * each hand-run line show as the person's own, and each SessionStart context as the plugin's
- * hook's.
+ * hook's. A pair's delivery that no one hook context carries has no line to build its case on, so
+ * a failed report (`unbuilt`) stands for that case.
  */
-export function stepSixCases(facts: StageFacts, rows: readonly RolloutLine[]): Check[] {
+export function stepSixCases(
+  facts: StageFacts,
+  rows: readonly RolloutLine[]
+): { cases: Check[]; unbuilt: Report[] } {
   const cases: Check[] = [];
+  const unbuilt: Report[] = [];
   const add = (
     kind: string,
     operation: string,
@@ -245,25 +278,38 @@ export function stepSixCases(facts: StageFacts, rows: readonly RolloutLine[]): C
     cases.push(stageCase(kind, operation, at, expected, rows));
   };
   const unrecorded = { sender: "label", source: unrecordedLine } as const;
+  const delivered = (
+    kind: string,
+    operation: string,
+    at: ContextAt | undefined,
+    expected: Expected
+  ) => {
+    if (at !== undefined) return add(kind, operation, at, expected);
+    unbuilt.push({
+      baseline: "shown",
+      failures: [
+        "no one hook context of the pair's turn carries it, so the step built no case of its sender",
+      ],
+      kind,
+      operation,
+      phase: stepSix,
+    });
+  };
   const pair = (label: string, operation: string, made: PairFacts, recorded: boolean) => {
     const { card, message } = made;
     const context = { sender: "label", source: unrecordedContext } as const;
-    if (card.context !== undefined) {
-      add(
-        `${label} card ${card.id}'s hook context`,
-        operation,
-        card.context,
-        recorded ? { sender: "card", words: card.words } : context
-      );
-    }
-    if (message.context !== undefined) {
-      add(
-        `${label} person's message ${message.stored.id}'s hook context`,
-        operation,
-        message.context,
-        recorded ? { sender: "send", stored: message.stored } : context
-      );
-    }
+    delivered(
+      `${label} card ${card.id}'s hook context`,
+      operation,
+      card.context,
+      recorded ? { sender: "card", words: card.words } : context
+    );
+    delivered(
+      `${label} person's message ${message.stored.id}'s hook context`,
+      operation,
+      message.context,
+      recorded ? { sender: "send", stored: message.stored } : context
+    );
   };
   const { main, main1, main2, p2, headPair, head, same } = facts;
   if (main !== undefined) {
@@ -335,7 +381,7 @@ export function stepSixCases(facts: StageFacts, rows: readonly RolloutLine[]): C
       person
     );
   }
-  return cases;
+  return { cases, unbuilt };
 }
 
 /**
@@ -404,6 +450,32 @@ export function judgeEarlier(view: ConversationPage, journal: Journal, cases: Ch
     scope: (rows) => rows,
     view,
   });
+}
+
+/** Codex's terminal in the stack's tmux, as a person meets it: `send-keys` of `keys` to it, and
+ *  what its screen shows. */
+export type CodexPane = { keys(...keys: string[]): Promise<unknown>; capture(): Promise<string> };
+
+/**
+ * A person's prompt typed at Codex's terminal `pane`: its words, then Return once the screen shows
+ * them, since a terminal can take a Return that comes with the words into its composer as one more
+ * line of them. The screen is read by its letters and digits alone, as the composer wraps the
+ * prompt and draws marks of its own around it.
+ */
+export async function typePrompt(
+  pane: CodexPane,
+  words: string,
+  signal: AbortSignal
+): Promise<void> {
+  const letters = (value: string) => value.replaceAll(/[^\p{L}\p{N}]/gu, "");
+  await pane.keys("-l", words);
+  await waitFor(
+    "Codex's terminal to show the typed prompt",
+    async () => (letters(await pane.capture()).includes(letters(words)) ? true : undefined),
+    35_000,
+    signal
+  );
+  await pane.keys("Enter");
 }
 
 /**
@@ -550,9 +622,14 @@ async function codexStages(
     return id;
   };
   const type = async (words: string) => {
-    await run([...stack.tmux, "send-keys", "-t", "codex", "-l", words]);
-    await sleep(800, undefined, { signal });
-    await run([...stack.tmux, "send-keys", "-t", "codex", "Enter"]);
+    await typePrompt(
+      {
+        keys: (...keys) => run([...stack.tmux, "send-keys", "-t", "codex", ...keys]),
+        capture: () => run([...stack.tmux, "capture-pane", "-p", "-t", "codex"]),
+      },
+      words,
+      signal
+    );
     await log("typed", { words });
   };
   const send = async (words: string): Promise<StoredSend> => {
@@ -680,13 +757,9 @@ async function codexStages(
     }
     await idleAfter(`the ${label} prompt`, floor, 600_000);
     const after = (await lines()).filter((line) => line.offset > floor);
-    const contexts = after.flatMap((line) => {
-      const parts = hookContextParts(line.row);
-      return parts.length === 0
-        ? []
-        : [{ offset: line.offset, words: parts.map((part) => text(part.text)).join("\n") }];
-    });
-    await log("pair", { label, pair, contexts: contexts.map(({ offset }) => offset), failure });
+    const contexts = pairContexts(after);
+    const placed = contexts.map(({ offset, part }) => ({ offset, part }));
+    await log("pair", { label, pair, contexts: placed, failure });
     for (const delivery of pair) {
       const failures = [
         ...(failure !== undefined && delivery === pair.at(-1) ? [failure] : []),
@@ -694,7 +767,7 @@ async function codexStages(
       ];
       reports.push({
         baseline: "shown",
-        evidence: { delivery, contexts: contexts.map(({ offset }) => offset) },
+        evidence: { delivery, contexts: placed },
         failures,
         kind: `${label} ${delivery.path} ${delivery.id} hook context`,
         operation: pairOperation(label),
@@ -706,31 +779,17 @@ async function codexStages(
     if (cardDelivery === undefined || messageDelivery === undefined || stored === undefined) {
       throw new Error(`the ${label} pair stopped at its card: ${failure}`);
     }
-    const partsOf = (line: RolloutLine) =>
-      hookContextParts(line.row).map((part) => ({
-        part,
-        at: { offset: line.offset, part: blocks(fields(line.row.payload).content).indexOf(part) },
-      }));
-    // The context whose part alone carries `words`, as `pairContextProblems` requires of it.
-    const carrier = (words: string) => {
-      const carrying = after
-        .flatMap(partsOf)
-        .filter(({ part }) => text(part.text).includes(words))
-        .map(({ at }) => at);
-      return carrying.length === 1 ? carrying[0] : undefined;
-    };
     const prompt = after.find((line) => userMessageOf(line.row) !== undefined);
     return {
       card: {
         id: cardDelivery.id,
         words: cardDelivery.words,
-        context: carrier(cardDelivery.words),
+        context: soleCarrier(contexts, cardDelivery.words),
       },
-      message: { stored, context: carrier(messageDelivery.words) },
-      starts: after
-        .filter((line) => prompt !== undefined && line.offset < prompt.offset)
-        .flatMap(partsOf)
-        .map(({ at }) => at),
+      message: { stored, context: soleCarrier(contexts, messageDelivery.words) },
+      starts: pairContexts(
+        after.filter((line) => prompt !== undefined && line.offset < prompt.offset)
+      ).map(({ offset, part }) => ({ offset, part })),
     };
   };
 
@@ -862,7 +921,9 @@ async function codexStages(
   let cases: Check[] = [];
   await operation("the cases of the lines the step names", async () => {
     await log("facts", { facts });
-    cases = stepSixCases(facts, await lines());
+    const built = stepSixCases(facts, await lines());
+    cases = built.cases;
+    reports.push(...built.unbuilt);
   });
   await operation("each line's sender, live and after a reload", async () => {
     reports.push(...(await judgeLive(view, journal, cases)));

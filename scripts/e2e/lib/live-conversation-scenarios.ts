@@ -63,6 +63,15 @@ export const piPersonId = (row: TranscriptRow) => {
     ? `u${timestamp}${typeof tag === "string" ? `:${tag}` : ""}`
     : "";
 };
+/** The id Oh My Pi's stream draws its assistant message on `row` under, `main`'s as the head's
+ *  (`keyFor` in packages/pi-shared/src/agent-stream.ts): `a<timestamp>`; "" for another row. A
+ *  reply case names its row by it, so another reply of the same words is never taken for it. */
+export const piAssistantId = (row: TranscriptRow) => {
+  const { role, timestamp } = fields(row.message);
+  return row.type === "message" && role === "assistant" && typeof timestamp === "number"
+    ? `a${timestamp}`
+    : "";
+};
 // Main's publisher keys a person's row of Claude Code by the row's own uuid.
 const oldClaudePersonId = (row: TranscriptRow) =>
   typeof row.uuid === "string" ? `u:${row.uuid}` : "";
@@ -1459,6 +1468,7 @@ export async function scenarios(
         "assistant",
         "CONVERSATION-PI-REPLY"
       ),
+      id: piAssistantId,
       select: (rows) => answerTo(rows, piFileInput, "CONVERSATION-PI-REPLY"),
     },
     {
@@ -1471,6 +1481,7 @@ export async function scenarios(
           textFrom("assistant", "CONVERSATION-PI-REASONING")(row) &&
           blocks(fields(row.message).content).some((part) => part.type === "thinking")
       ),
+      id: piAssistantId,
       reasoning: true,
     },
     ...tools(piBg, "pi", piBgCommand),
@@ -1494,6 +1505,7 @@ export async function scenarios(
     {
       ...words("reply before background result", piBg, "assistant", piBgStarted),
       exactPart: piBgStarted,
+      id: piAssistantId,
       select: (rows) => rows.find((row) => row.line === backgroundStart?.line),
     },
     dispatchSend("Dispatch Send to Pi", "CONVERSATION-PI-DISPATCH"),
@@ -1511,6 +1523,7 @@ export async function scenarios(
     {
       ...words("reply to background result", piBg, "assistant", piBgReply),
       exactPart: piBgReply,
+      id: piAssistantId,
       // A reply before the journal's result can repeat the instruction without answering it.
       select: (rows) => {
         const result = rows.find(piBgResult);
@@ -1859,6 +1872,7 @@ export async function scenarios(
     {
       ...words("reply to the Send after the held turn", heldOperation, "assistant", heldReply),
       exactPart: heldReply,
+      id: piAssistantId,
       select: (rows) => {
         const taken = heldSend.select?.(rows);
         return taken && rows.find((row) => row.line > taken.line && exactPiReply(row, heldReply));
@@ -1880,13 +1894,16 @@ export async function scenarios(
       typeIs("compaction"),
       piSummary
     ),
-    words(
-      "reply after compaction",
-      "Pi compact RPC",
-      "assistant",
-      "CONVERSATION-PI-COMPACT-ACK",
-      textFrom("assistant", "CONVERSATION-PI-COMPACT-ACK")
-    ),
+    {
+      ...words(
+        "reply after compaction",
+        "Pi compact RPC",
+        "assistant",
+        "CONVERSATION-PI-COMPACT-ACK",
+        textFrom("assistant", "CONVERSATION-PI-COMPACT-ACK")
+      ),
+      id: piAssistantId,
+    },
   ]);
 
   await arm("Oh My Pi branch move");
@@ -1919,13 +1936,16 @@ export async function scenarios(
       typeIs("branch_summary"),
       piSummary
     ),
-    words(
-      "reply after branch move",
-      "Pi navigate_tree summarize",
-      "assistant",
-      "CONVERSATION-PI-BRANCH-ACK",
-      textFrom("assistant", "CONVERSATION-PI-BRANCH-ACK")
-    ),
+    {
+      ...words(
+        "reply after branch move",
+        "Pi navigate_tree summarize",
+        "assistant",
+        "CONVERSATION-PI-BRANCH-ACK",
+        textFrom("assistant", "CONVERSATION-PI-BRANCH-ACK")
+      ),
+      id: piAssistantId,
+    },
   ]);
   if (!baseline && (await abandoned.count()) > 0) {
     reports.push({
@@ -2016,6 +2036,7 @@ export async function scenarios(
     {
       ...words("post-mode assistant reply", modesOffOperation, "assistant", modesOffReply),
       exactPart: modesOffReply,
+      id: piAssistantId,
       select: (rows) => {
         const reply = answerTo(rows, piModePrompts.disabled, modesOffReply);
         return reply && exactPiReply(reply, modesOffReply) ? reply : undefined;
@@ -3064,6 +3085,7 @@ export async function historyPageScenario(
         ...piCustomChecks(customOperation),
         {
           ...words("reply after the custom events", customOperation, "assistant", piReply),
+          id: piAssistantId,
           select: (rows) => answerTo(rows, customInput, piReply),
         },
       ],
