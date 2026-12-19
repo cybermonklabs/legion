@@ -44,7 +44,7 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { holdRefusedPort } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { shellQuote } from "../../scripts/shell-quote";
-import type { Answers, Seen } from "./outside-path-reach-origin";
+import type { Seen } from "./outside-path-reach-origin";
 
 export const script = fileURLToPath(
   new URL("../acceptance/outside-path-reach.sh", import.meta.url)
@@ -61,10 +61,9 @@ const mkdir = hostTool("mkdir") ?? "mkdir";
 export const CURL_VERSION_LINE =
   "curl 7.40.0 (a stand-in for the curl of this host) libcurl/7.40.0";
 
-/** The timeout of a row that stops before the probes. It only stops a run that hangs: each such row
- *  is decided by the verdicts and exit codes its runs print. A hang guard is at least twice the
- *  longest correct run, read on the machines that run it; in CI's dispatch-ui job on 2026-11-19
- *  (job 135904767413) each such row took at most 1.54 s. */
+/** The hostname row runs the script twice in sequence against an origin held bound and never
+ *  listening, once with a planted HOSTNAME and once with bash's own. Both runs stop at the refused
+ *  origin before any probe. This timeout only stops a hang; elapsed time is not an assertion. */
 const rowTimeout = 109_000;
 
 /** One row that stops before the probes: `test.skipIf(skip)` with `rowTimeout`. */
@@ -222,25 +221,21 @@ export function fakeHost<Config, Entry>(
 }
 
 /** Starts a fake Dispatch in a host of its own. */
-const dispatchHost = fakeHost<Answers, Seen>(
+const dispatchHost = fakeHost<Record<string, never>, Seen>(
   fileURLToPath(new URL("./outside-path-reach-origin.ts", import.meta.url)),
   "a fake Dispatch host"
 );
 
-/** A fake Dispatch, whose head in `outside-path-reach-origin.ts` says what it answers for
- *  `health`, `projects` and `refusal`. `seen()` reads the list of every request it answered, in the
- *  order it answered them, and `stop()` stops it and closes its connections.
+/** A fake Dispatch, whose head in `outside-path-reach-origin.ts` says what it answers. `seen()`
+ *  reads the list of every request it answered, in the order it answered them, and `stop()` stops
+ *  it and closes its connections.
  *
  *  It answers from a process of its own, whose event loop does nothing but answer, because a
  *  server in the test process answers only while the test process's event loop runs, and a loaded
  *  test process stalls its loop for seconds: a stall past the script's limit for a read of the
  *  origin leaves that read unanswered. The runs here give each read `originSeconds`. */
-export function fakeDispatch(
-  health = 200,
-  projects = 401,
-  refusal: object = { code: "NO_IDENTITY" }
-): Promise<Fake<Seen>> {
-  return dispatchHost({ health, projects, refusal });
+export function fakeDispatch(): Promise<Fake<Seen>> {
+  return dispatchHost({});
 }
 
 /** A port that refuses a connection: 127.0.0.1 and a port the kernel chose, which this process
@@ -282,39 +277,35 @@ export function holdingTarget(port = 0) {
 
 /** The bash wrapper `drive` runs to give the script its target list. Its arguments: how the list
  *  is given (`stdin`, `fifo` or `substitution`), the list's first part, its last part (none when
- *  empty), the seconds to wait before the last part, whether the list is then held open with
- *  nothing more until the script exits (any word for yes, empty for no), the paths of sleep and
- *  mkfifo, the named pipe's path, the path the wrapper creates once the script exits, then the
- *  shell and the script. Before a last part it writes 128 comment lines of 1024 bytes, 128 KiB,
- *  twice the 64 KiB a new pipe holds on 4 KiB-page Linux, under gVisor and on macOS, so those
- *  writes return only once the script has read past the first part; lines of 1 KiB, since the
- *  script splits the list one line at a time and a long line costs it seconds. The writer of a
- *  named pipe is stopped once the script exits, in case the script stopped before it opened the
- *  pipe, and a held list's writer stops once the test process, the wrapper's parent, has gone. */
+ *  empty), the seconds to wait before the last part, the paths of sleep and mkfifo, the named
+ *  pipe's path, then bash and the script. Before a last part it writes 128 comment lines of 1024
+ *  bytes, 128 KiB, twice the 64 KiB a new pipe holds on 4 KiB-page Linux, under gVisor and on
+ *  macOS, so those writes return only once the script has read past the first part; lines of
+ *  1 KiB, since the script splits the list one line at a time and a long line costs it seconds.
+ *  The writer of a named pipe is stopped once the script exits, in case the script stopped before
+ *  it opened the pipe. */
 const listFeeder = [
-  "via=$1 first=$2 later=$3 pause=$4 hold=$5 sleep=$6 mkfifo=$7 fifo=$8 ended=$9",
-  "shift 9",
+  "via=$1 first=$2 later=$3 pause=$4 sleep=$5 mkfifo=$6 fifo=$7",
+  "shift 7",
   "feed() {",
   '  printf "%s" "$first"',
   '  [ -z "$later" ] || {',
   '    n=0; while [ "$n" -lt 128 ]; do printf "#%*s\\n" 1022 ""; n=$((n + 1)); done',
   '    "$sleep" "$pause"; printf "%s" "$later"',
   "  }",
-  '  [ -z "$hold" ] || until [ -e "$ended" ]; do kill -0 "$PPID" 2>/dev/null || exit 70; "$sleep" 0.05; done',
   "}",
   "case $via in",
-  '  stdin) feed | { OUTSIDE_PATH_TARGETS=/dev/stdin "$@"; status=$?; : >"$ended"; exit "$status"; } ;;',
+  '  stdin) feed | OUTSIDE_PATH_TARGETS=/dev/stdin "$@" ;;',
   "  fifo)",
   '    "$mkfifo" "$fifo" || exit 70',
   '    feed >"$fifo" &',
   "    writer=$!",
   '    OUTSIDE_PATH_TARGETS=$fifo "$@"',
   "    status=$?",
-  '    : >"$ended"',
   '    kill "$writer" 2>/dev/null',
   '    exit "$status"',
   "    ;;",
-  '  substitution) OUTSIDE_PATH_TARGETS=<(feed) "$@"; status=$?; : >"$ended"; exit "$status" ;;',
+  '  substitution) OUTSIDE_PATH_TARGETS=<(feed) "$@" ;;',
   "esac",
 ].join("\n");
 
@@ -369,26 +360,23 @@ export function reachFixtures() {
     };
   }
 
-  /** One run of the script with `env`, over a HOME of its own holding `curlrc` as `.curlrc` when
-   *  given, PATH the host's unless given, and run by bash unless `shell` names another program.
-   *  With `stdin`, the target list is `stdin`. With `stdinLater`, it goes on with a comment that
-   *  overfills the pipe, whose write returns only once the script is reading the list, and then,
-   *  `stdinPause` seconds (0 unless given) after that write returned, `stdinLater`. With
-   *  `stdinHeld`, the list is then held open with nothing more until the script exits. The run sets
-   *  OUTSIDE_PATH_TARGETS to where it is given: `/dev/stdin` on a pipe (the default), a named pipe
-   *  in the scratch directory, or a process substitution. Bun hands a child's stdin over as a memfd
-   *  or a socket, neither of which reads as a pipe does, so a bash wrapper makes each of them; it
-   *  runs sleep and mkfifo by the host's own paths, so a PATH of the script's tools alone serves. */
+  /** One run of the script by bash with `env`, over a HOME of its own holding `curlrc` as `.curlrc`
+   *  when given, and PATH the host's unless given. With `stdin`, the target list is `stdin`. With
+   *  `stdinLater`, it goes on with a comment that overfills the pipe, whose write returns only once
+   *  the script is reading the list, and then, `stdinPause` seconds (0 unless given) after that
+   *  write returned, `stdinLater`. The run sets OUTSIDE_PATH_TARGETS to where it is given:
+   *  `/dev/stdin` on a pipe (the default), a named pipe in the scratch directory, or a process
+   *  substitution. Bun hands a child's stdin over as a memfd or a socket, neither of which reads as
+   *  a pipe does, so a bash wrapper makes each of them; it runs sleep and mkfifo by the host's own
+   *  paths, so a PATH of the script's tools alone serves. */
   async function drive(
     env: Record<string, string>,
     options: {
       path?: string;
       curlrc?: string;
-      shell?: string;
       stdin?: string;
       stdinLater?: string;
       stdinPause?: string;
-      stdinHeld?: boolean;
       via?: "stdin" | "fifo" | "substitution";
     } = {}
   ): Promise<Run> {
@@ -399,7 +387,7 @@ export function reachFixtures() {
     }
     const argv =
       options.stdin === undefined
-        ? [options.shell ?? bash, script]
+        ? [bash, script]
         : [
             bash,
             "-c",
@@ -409,12 +397,10 @@ export function reachFixtures() {
             options.stdin,
             options.stdinLater ?? "",
             options.stdinPause ?? "0",
-            options.stdinHeld === true ? "held" : "",
             hostSleep,
             hostTool("mkfifo") ?? "mkfifo",
             join(scratch, `fifo-${randomUUID()}`),
-            join(scratch, `ended-${randomUUID()}`),
-            options.shell ?? bash,
+            bash,
             script,
           ];
     const child = Bun.spawn(argv, {
@@ -436,9 +422,8 @@ export function reachFixtures() {
     return written(lines.map((line) => `${line}\n`).join(""));
   }
 
-  /** A target file holding `text` (UTF-8 for a string), byte for byte, under the run's scratch
-   *  directory. */
-  function written(text: string | Uint8Array): string {
+  /** A target file holding `text` in UTF-8, under the run's scratch directory. */
+  function written(text: string): string {
     const path = join(scratch, `targets-${randomUUID()}.txt`);
     writeFileSync(path, text);
     return path;
