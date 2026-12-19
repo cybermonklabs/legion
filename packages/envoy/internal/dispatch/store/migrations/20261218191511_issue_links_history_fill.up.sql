@@ -32,12 +32,14 @@
 -- The fills run one at a time, in the order of their migrations. Each range is one short
 -- transaction that takes this row for update skip locked, writes the rows of at most 10,000 ids
 -- under a 30 s statement timeout and moves the cursor; a process that finds the row held rests
--- rather than waits. A range whose write fails runs again at half its width, down to one id.
+-- rather than waits. A range whose write fails runs again at half its width, down to one id,
+-- unless it lost its connection, which runs it again whole.
 -- The fill logs `dispatch: the issue_links history fill began`, `... is filling` every
 -- 30 s and `... finished`; where it has to, `... is waiting for transactions older than the
 -- migration`, `... has nothing to do: every event stored before its trigger has its row`,
--- `... failed a range, which runs again at half its width` (WARN) and `... cannot write an
--- event, so it stays owed and the next fill runs` (ERROR).
+-- `... lost its connection in a range, which runs again` (WARN), `... failed a range, which
+-- runs again at half its width` (WARN) and `... cannot write an event, so it stays owed and
+-- the next fill runs` (ERROR).
 --
 -- A rollback to the release before leaves the history, its trigger and this progress row in
 -- place: that release reads no history, its writes still fire the trigger, and a fill the
