@@ -57,7 +57,16 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
   }
 }
 
-/** Resolves once the clock (`Date.now`) reads a later millisecond than `ms`. */
+/** The longest, in monotonic milliseconds, `pastMillisecond` waits. A clock that runs leaves a
+ *  millisecond within one; a wall clock stepped back reads earlier milliseconds for the size of
+ *  the step, and the session's later messages wait behind this one, so the wait ends here. */
+const PAST_MILLISECOND_MAX_MS = 1_000
+
+/** Resolves once the clock (`Date.now`) reads a later millisecond than `ms`, or after
+ *  `PAST_MILLISECOND_MAX_MS` where it does not. */
 async function pastMillisecond(ms: number): Promise<void> {
-  while (Date.now() <= ms) await delay(1)
+  const started = performance.now()
+  while (Date.now() <= ms && performance.now() - started < PAST_MILLISECOND_MAX_MS) {
+    await delay(1)
+  }
 }
