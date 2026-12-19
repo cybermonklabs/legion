@@ -56,9 +56,13 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // at GitHub for it: a run of another App than the one the CI checks map gives the name proves
 // nothing, and a name the map renames is read through its entry. A record that is missing, not
 // whole, or lacks a needed suite's facts reads no pass (record_undecided), and the results stay
-// read; only a failed read of the bucket is a read that failed. The ordinary read, which names no
-// commit, lists as the routes do and takes the records the read at head read, and where it holds
-// the pull request as a subject of a check, its answer there decides the check (gateResultsOf).
+// read: a record gap is never read_failed at the gate, while a failed read of the bucket, a failed
+// GitHub listing and the ordinary read's other failed reads stay read_failed. The read at head
+// writes one line with the number of watches of the record's keys and gets of a key it sent
+// (ciRecordReadsCounted), where a check CI proves selected a head. The ordinary read, which names
+// no commit, lists as the routes do and reads the record at each head again, and where it holds
+// the pull request as a subject of a check, its answer there decides the check (gateResultsOf); a
+// record gap reads record_undecided there too.
 // CIHeads is the number of heads the read at head selected for the checks CI proves, each of which
 // a listing read lists once. A read that fails after the read at head answers them alone with its
 // error, since the read at head had selected them by then.
@@ -78,12 +82,17 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	gate := &ciGateRecords{records: map[ciHeadKey]ciGateRecord{}}
-	body, _, ciHeads, err := g.s.readIssueChecks(ctx, issueKey, head, gate, nil)
+	counted, reads := ciRecordReadsCounted(ctx)
+	body, _, ciHeads, err := g.s.readIssueChecks(counted, issueKey, head, true, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, gate)
+	if ciHeads > 0 {
+		watches, gets := reads()
+		g.s.log().Info("dispatch: merge gate: read the listener's CI record at a head", "issue", issueKey, "repo", repo,
+			"number", number, "head", head, "ci_heads", ciHeads, "watches", watches, "gets", gets)
+	}
+	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks)
 	if err != nil {
 		return mergebot.IssueResults{CIHeads: ciHeads}, err
 	}
@@ -92,14 +101,13 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 }
 
 // resultsOfChecks is ResultsAt's answer from atHead, the checks its read at head answered, without
-// CIHeads; gate holds the records that read read, which the ordinary read takes. ResultsAt answers
-// each error of it with CIHeads alone, whatever the error return here answered beside it, so no
-// return here has to carry the heads or keep a fact out of a failed read.
-func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, gate *ciGateRecords) (mergebot.IssueResults, error) {
+// CIHeads. ResultsAt answers each error of it with CIHeads alone, whatever the error return here
+// answered beside it, so no return here has to carry the heads or keep a fact out of a failed read.
+func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock) (mergebot.IssueResults, error) {
 	var live []displaymodel.CheckBlock
 	at := gateHead{commit: head, repo: repo, number: number}
 	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return len(check.Branches) > 0 }) {
-		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", gate, nil)
+		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", true, nil)
 		if err == nil {
 			err = g.faults["ordinary read"]
 		}

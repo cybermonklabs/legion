@@ -1,9 +1,9 @@
 kind: Changed
 body: |-
   One selection (`internal/dispatch/cichecks`, `Select`) now decides each check CI proves at a head,
-  for the results read (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) and
-  for the stored check states alike, so `dispatch results` and the approval answer the same from
-  the same runs and facts.
+  for the results read (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`),
+  for the stored check states and for the merge bot's gate alike, so `dispatch results`, the
+  approval and the merge answer the same from the same runs and facts.
   - Only the CI App's run counts: the App that `.dispatch/ci-checks.yaml` names for the name under
     `apps`, else its `app_id`, else GitHub Actions (App 15368). A run of the same name by any
     other App proves nothing, and where it is the only run, the check reads `absent` and its
@@ -43,6 +43,21 @@ body: |-
   (`pull_request_heads.ci_read_whole_sha`), every such head of the read in one statement
   (`delivery.RequestCIWholeReads`), as the settler asks for every head of a settle. A read-only
   caller's read stores nothing.
+  The merge bot's gate reads each check CI proves at the head it judges from the listener's record
+  of each of the issue's pull requests there, through the settler's reader, in place of the merge
+  window's lists of the pull request's checks, and still asks GitHub for no check run there. A run
+  of another App that the window lists as successful no longer passes a check at the gate. Where the
+  record is missing, overflowed, not whole or lacks a needed suite's facts, the check fails with
+  the case and reason `record_undecided`, which replaces `snapshot_undecided`, and the results stay
+  read, so a lower pull request that conflicts is judged. A record gap is never `read_failed` at
+  the gate; a failed read of the record, a failed GitHub listing and the gate's other failed reads
+  stay `read_failed`. In the gate's read naming no commit, made where a check names branches, a
+  record gap reads `record_undecided` too. The gate logs each such check at INFO, and each
+  `ambiguous` one whose suite's earlier attempts the record does not hold, with the fact the record
+  lacks (`dispatch: merge gate: the listener's CI record cannot decide a check`), and, for each read
+  at a head, the watches of a head's keys and gets of a key that the record's reader sent
+  (`dispatch: merge gate: read the listener's CI record at a head`). The window's snapshot no
+  longer carries `StatusContexts`, and `Bot.Results` and `GateReader.ResultsAt` take no checks.
   While a release rolls, a process of the build before this one decides as before.
 time: 2026-12-19T01:30:00Z
 custom:

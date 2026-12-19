@@ -154,7 +154,6 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 // expires each.
 func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
 	// A Reader holds no store clock, so its scan's RecordWait runs on the process clock.
-	countRead(ctx, 1, 0)
 	scanned, err := headKeys(ctx, clock.Real(), r.bucket, number, sha, Key(owner, repo, number, sha))
 	if err != nil || len(scanned) == 0 {
 		return State{}, false, err
@@ -209,10 +208,10 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	return merged, true, nil
 }
 
-// ReadCount counts the requests a Reader makes on the bucket under a context that carries it
-// (WithReadCount): each watch of a head's keys and each get of a key, whatever it answered. The
-// merge gate writes the count of its read at a head in a log line, so the line shows what one read
-// of the record cost.
+// ReadCount counts the requests a Reader sends on the bucket under a context that carries it
+// (WithReadCount): one for each WatchKeys of a head's keys (headKeys) and one for each
+// GetFromLeader of a key, whatever each answered. The merge gate writes the count of its read at a
+// head in a log line, so the line shows what one read of the record cost.
 type ReadCount struct {
 	watches, gets atomic.Int64
 }
@@ -267,6 +266,7 @@ func (r *Reader) bucketMaxAge() (time.Duration, error) {
 func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha, key string) ([]jetstream.KeyValueEntry, error) {
 	ctx, cancel := c.WithTimeout(ctx, RecordWait)
 	defer cancel()
+	countRead(ctx, 1, 0)
 	watcher, err := kv.WatchKeys(ctx, "*.*.pr"+cievidence.Segment(number)+"."+cievidence.Segment(sha), jetstream.MetaOnly(), jetstream.IgnoreDeletes())
 	if err != nil {
 		return nil, err

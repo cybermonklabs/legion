@@ -93,6 +93,7 @@ type answerWant struct {
 	conclusion string
 	mapped     bool
 	missing    []int64
+	unrecorded bool
 	says       []string
 	saysNot    []string
 }
@@ -130,10 +131,10 @@ func checkRows(t *testing.T, rows []selectRow) {
 				ids[index] = run.ID
 			}
 			if got.Case != row.want.ciCase || !slices.Equal(ids, row.want.runs) || got.Conclusion != row.want.conclusion ||
-				got.Mapped != row.want.mapped || !slices.Equal(got.Missing, row.want.missing) {
-				t.Errorf("Select answers case %q, runs %v, conclusion %q, mapped %t, missing %v; want case %q, runs %v, conclusion %q, mapped %t, missing %v\ndetail: %s",
-					got.Case, ids, got.Conclusion, got.Mapped, got.Missing,
-					row.want.ciCase, row.want.runs, row.want.conclusion, row.want.mapped, row.want.missing, got.Detail)
+				got.Mapped != row.want.mapped || !slices.Equal(got.Missing, row.want.missing) || got.AttemptsUnrecorded != row.want.unrecorded {
+				t.Errorf("Select answers case %q, runs %v, conclusion %q, mapped %t, missing %v, attempts unrecorded %t; want case %q, runs %v, conclusion %q, mapped %t, missing %v, attempts unrecorded %t\ndetail: %s",
+					got.Case, ids, got.Conclusion, got.Mapped, got.Missing, got.AttemptsUnrecorded,
+					row.want.ciCase, row.want.runs, row.want.conclusion, row.want.mapped, row.want.missing, row.want.unrecorded, got.Detail)
 			}
 			for _, part := range row.want.says {
 				if !strings.Contains(got.Detail, part) {
@@ -743,9 +744,10 @@ func TestAPartialReRunOfASuiteWithTwoJobsOfOneNameIsAmbiguous(t *testing.T) {
 func TestARunOfNoRecordedAttemptStopsTheAttemptsFromReplacingRuns(t *testing.T) {
 	t.Parallel()
 	notRecorded := answerWant{
-		ciCase:  CaseAmbiguous,
-		says:    []string{id(10), id(11), "not recorded", "new head"},
-		saysNot: []string{Path},
+		ciCase:     CaseAmbiguous,
+		unrecorded: true,
+		says:       []string{id(10), id(11), "not recorded", "new head"},
+		saysNot:    []string{Path},
 	}
 	suite := func(attempts ...Attempt) map[int64]Suite {
 		return map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempts...)}
@@ -838,7 +840,9 @@ func TestAMappedNameWithRunsOfTwoWorkflowsMakesItsCheckAmbiguous(t *testing.T) {
 		100: facts(prWorkflow, "pull_request", 1001, attempt(1, 0)),
 		200: facts(ciWorkflow, "push", 2002, attempt(1, 0)),
 		300: facts(handWorkflow, "workflow_dispatch", 3003, attempt(1, 0)),
+		500: facts(prWorkflow, "pull_request", 5005),
 	}
+	unrecordedUnit := []Run{ran(12, "go / unit", 500, "failure", 1), ran(13, "go / unit", 500, "success", 2)}
 	ambiguousUnit := []Run{ran(12, "go / unit", 100, "success", 0), ran(22, "go / unit", 200, "success", 1)}
 	unitPass, racePass, raceFail := ran(12, "go / unit", 100, "success", 0), ran(11, "go / race", 100, "success", 0), ran(11, "go / race", 100, "failure", 0)
 	unitUnread, raceUnread := ran(12, "go / unit", 400, "success", 0), ran(11, "go / race", 400, "success", 0)
@@ -850,6 +854,18 @@ func TestAMappedNameWithRunsOfTwoWorkflowsMakesItsCheckAmbiguous(t *testing.T) {
 			ask:  old,
 			head: at(append(ambiguousUnit, racePass)...),
 			want: answerWant{ciCase: CaseAmbiguous, mapped: true, says: []string{"go / unit", id(12), id(22), prWorkflow, ciWorkflow}},
+		},
+		{
+			name: "a mapped name ambiguous for attempts the record does not hold",
+			ask:  old,
+			head: at(append(unrecordedUnit, racePass)...),
+			want: answerWant{ciCase: CaseAmbiguous, mapped: true, unrecorded: true, says: []string{"go / unit", "not recorded"}},
+		},
+		{
+			name: "a fail decides over a mapped name ambiguous for attempts the record does not hold",
+			ask:  old,
+			head: at(append(unrecordedUnit, raceFail)...),
+			want: answerWant{runs: []int64{11}, conclusion: "failure", mapped: true},
 		},
 		{
 			name: "another mapped name with one run, which failed",

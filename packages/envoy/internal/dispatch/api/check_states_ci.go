@@ -226,7 +226,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	for _, p := range proved {
 		answer := selected[p.key]
 		needsRead = needsRead || len(answer.Missing) > 0
-		ci, result := ciAnswerOfSelection(p.check, p.name, at, answer, byID, words)
+		ci, result := ciAnswerOfSelection(p.check, p.name, at, answer, byID, words, ciCaseReadFailed)
 		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
 			// A conclusion the event's cases do not list fails, as the results route reads it,
 			// and the event, whose cases are a closed list, names it failure.
@@ -283,6 +283,15 @@ func readCIRecordedHead(ctx context.Context, records delivery.CIRecords, owner, 
 		return ciRecordedHead{}, err
 	}
 	return ciRecordedHeadOf(reads), nil
+}
+
+// ciRecordReadsCounted is ctx carrying a count of the requests the record's reader sends on the CI
+// bucket under it (cistore.WithReadCount), and the function that answers that count so far: the
+// watches of a head's keys and the gets of a key. It sits beside readCIRecordedHead, the one file
+// of this package that names cistore, so the gate's read at a head takes plain counts.
+func ciRecordReadsCounted(ctx context.Context) (context.Context, func() (watches, gets int64)) {
+	counted, count := cistore.WithReadCount(ctx)
+	return counted, func() (int64, int64) { return count.Watches(), count.Gets() }
 }
 
 // ciRecordRead is one pull request's read of its record at a head (readCIRecords): its number, and

@@ -117,6 +117,10 @@ type Answer struct {
 	// Missing are the needed suites that are SuiteMissing, sorted: a whole read of a current head
 	// can fill them.
 	Missing []int64
+	// AttemptsUnrecorded says an ambiguous answer stands because the record holds no attempt for a
+	// run of the suite that decides (R7's rule 4), as for a suite whose earlier attempts ended
+	// before the record kept them: no whole read gives them, and a new head decides.
+	AttemptsUnrecorded bool
 }
 
 // RunNames is each name whose runs Select reads for names: each of them, and each name the map
@@ -339,7 +343,7 @@ func (s *selection) suiteOutcome(name string, ran []Run) Answer {
 	if !unplaced && !twoJobs {
 		return decided(newest)
 	}
-	return Answer{Case: CaseAmbiguous, Detail: s.suiteDetail(name, suite, ran, numbers, unplaced)}
+	return Answer{Case: CaseAmbiguous, Detail: s.suiteDetail(name, suite, ran, numbers, unplaced), AttemptsUnrecorded: unplaced}
 }
 
 // recordedAttempts is attempts by number where they run from 1 without a gap, each with a start,
@@ -378,7 +382,7 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 	states := make([]string, len(mapped))
 	var notes []string
 	var failed, unproved string
-	var ambiguous, unread, pending, absent bool
+	var ambiguous, unrecorded, unread, pending, absent bool
 	for index, mappedName := range mapped {
 		sub := s.choose(mappedName)
 		answer.Missing = append(answer.Missing, sub.answer.Missing...)
@@ -386,6 +390,7 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 		switch sub.answer.Case {
 		case CaseAmbiguous:
 			ambiguous = true
+			unrecorded = unrecorded || sub.answer.AttemptsUnrecorded
 			notes = append(notes, sub.answer.Detail)
 		case CaseReadFailed:
 			unread = true
@@ -433,7 +438,7 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 		answer.Conclusion = failed
 		return answer
 	case ambiguous:
-		answer.Case = CaseAmbiguous
+		answer.Case, answer.AttemptsUnrecorded = CaseAmbiguous, unrecorded
 	case unread:
 		answer.Case = CaseReadFailed
 	case pending:

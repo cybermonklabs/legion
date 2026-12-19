@@ -198,6 +198,14 @@ var gatePartHeads = map[int]string{70: headCommit, 71: newHeadCommit, 72: ciEach
 // first (useTheNextReleasesManifest).
 func newPartCIGateRig(t *testing.T) gateRig {
 	t.Helper()
+	return newPartCIGateRigOf(t, false)
+}
+
+// newPartCIGateRigOf is newPartCIGateRig, whose record of #70's head holds its go-checks run without
+// the facts of the run's suite where gap says so (recordCIRuns), which the selection needs at an
+// open pull request's current head.
+func newPartCIGateRigOf(t *testing.T, gap bool) gateRig {
+	t.Helper()
 	const partBranch, wholeBranch, otherBranch = "legion/GATE-1-p1", "legion/GATE-1", "legion/GATE-1-other"
 	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
 		":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+partBranch+"\"}\n"+
@@ -206,7 +214,12 @@ func newPartCIGateRig(t *testing.T) gateRig {
 	r.head(t, 71, wholeBranch, gatePartHeads[71], nil)
 	r.head(t, 72, otherBranch, gatePartHeads[72], nil)
 	for number, head := range gatePartHeads {
-		r.github.set(r.repo, head, completedRun(int64(number), "go-checks", "success"))
+		run := completedRun(int64(number), "go-checks", "success")
+		r.github.set(r.repo, head, run)
+		if gap && number == 70 {
+			recordCIRuns(t, r.github.record, r.repo, number, head, []map[string]any{run})
+			continue
+		}
 		r.github.deliver(t, r.repo, number, head)
 	}
 	r.pass(t, "p1", headCommit)

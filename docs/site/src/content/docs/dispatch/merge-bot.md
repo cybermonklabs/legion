@@ -185,23 +185,38 @@ admits current ready members or re-read beyond-size heads, not a head excluded b
 
 The bot reads a pull request's issue results only after Ready passed at the head its checks were
 read at. For each `before_merge` check that CI proves (`ci_check`), that read answers from the
-window's snapshot of the same pull request, the lists Ready has just judged, and asks GitHub for no
-check run:
+listener's CI record of each of the issue's pull requests at that head, by the same selection
+that the results routes and the stored check states apply, and asks GitHub for no check run:
 
-- a run the snapshot holds failed, a cancelled run among them, or still running fails the check;
-- a run that concluded success passes it;
-- a neutral or skipped run, or no run of that name, fails it, as a run that proves nothing does.
+- only a run of the App that the repository's `.dispatch/ci-checks.yaml` gives the name counts
+  (else its `app_id`, else GitHub Actions), so a passing run of the same name by another App,
+  which the window's own lists show as successful, proves nothing;
+- a check that names a renamed job is read through the map's `checks` entry;
+- a failed or running run fails the check, a run that concluded success passes it, and a run
+  that proves nothing fails it.
 
-Three cases fail closed, since the snapshot cannot stand in for GitHub's check runs there: a commit
-status named like the check, because the snapshot merges a status with the check runs of its name;
-a head commit that also heads a pull request of the issue in another repository, of which the
-snapshot holds no view; and a snapshot read at another head. Each leaves the pull request out with
-`issue_results_not_passed`, unless the ordinary read below decides the check.
+Where the record is missing, overflowed, not whole, or lacks the facts of a GitHub Actions suite
+that the selection needs, the check reads `record_undecided`: it fails, and the pull request is
+left out with `issue_results_not_passed`, but the results stay read, so a lower pull request that
+conflicts with it is judged rather than not judged. Two runs of one suite that did not conclude
+alike, where the record holds no attempt for one of them, as for a suite whose earlier attempts
+ended before the record kept them, read `ambiguous` until a new head. Each check of either kind is
+logged at INFO as `dispatch: merge gate: the listener's CI record cannot decide a check`, with the
+head, the pull requests, the suites the record lacks and `fact`: `suite facts missing`,
+`record overflowed`, `no record`, `runs not whole`, `no CI bucket` or
+`earlier attempts not recorded`. A record gap is never `read_failed` at the gate; a failed read of
+the record, a failed GitHub listing and the ordinary read's other failed reads stay `read_failed`,
+which leaves the results not read. Each read at a head where a check CI proves selected a head
+logs `dispatch: merge gate: read the listener's CI record at a head` with `ci_heads` and the
+record's `watches` and `gets`, counted at each watch of a head's keys and each get of a key that
+the record's reader sends: one watch of the keys of each of the issue's pull requests at the head
+and one get of each key the watches find.
 
 Where a check of the issue names branches, the bot also makes the ordinary read, which names no
-commit and reads check runs from GitHub as the results routes do. Where that read holds the asked
-pull request as a subject of a check CI proves, the answer it read from GitHub decides that check,
-not the snapshot. The routes, `?at=` included, read check runs from GitHub.
+commit and reads check runs from GitHub as the results routes do, with each head's record read
+again. Where that read holds the asked pull request as a subject of a check CI proves, its answer
+decides that check; a record that cannot decide reads `record_undecided` there too. The routes,
+`?at=` included, read check runs from GitHub and answer such a record `read_failed`.
 
 Each step that read results for the window's judgements logs
 `dispatch: merge bot: read the issues' results` with `reads`, `failed`, `ci_reads`, `ci_heads` and

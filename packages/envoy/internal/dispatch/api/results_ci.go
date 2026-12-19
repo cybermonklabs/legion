@@ -119,11 +119,11 @@ const (
 	// `ci_repo` where it names one, where Dispatch reads no head because it cannot tell which pull
 	// request in scope merged last.
 	ciCaseReadFailed = model.ReasonReadFailed
-	// ciCaseRecordUndecided is the merge bot gate's answer at its head where the listener's record
-	// read there lacks the facts of a GitHub Actions suite the selection needs, or is not whole
-	// (no record, an overflow, runs not yet whole): unread, so no pass stands at its commit, but
-	// for passStandsReasonRecordUndecided, which the gate does not take for a failed read. The
-	// results route answers the same record read_failed.
+	// ciCaseRecordUndecided is the merge bot gate's answer where the listener's record of a head
+	// lacks the facts of a GitHub Actions suite the selection needs, an overflowed record among
+	// them, or, at the head the gate is asked about, is missing or not whole: unread, so no pass
+	// stands at its commit, but for passStandsReasonRecordUndecided, which the gate does not take
+	// for a failed read. The results routes answer the same record read_failed.
 	ciCaseRecordUndecided = passStandsReasonRecordUndecided
 )
 
@@ -167,9 +167,10 @@ type ciApp struct {
 // per repository and commit, and all those reads share one deadline. A failed GitHub read makes
 // that head unread, while a failed Dispatch database read returns an error. With gate, the merge
 // bot gate's read, a read at a commit reads no check run: it selects the same heads and answers
-// each from the listener's record there (readCIRecordsAt), and the gate's ordinary read takes
-// those records in place of reading them again. The count it answers is the number of heads it
-// selected, each of which a read that lists check runs lists once.
+// each from the listener's record there (readCIRecordsAt). In either of the gate's reads, a check
+// the record cannot decide reads record_undecided where a route's read answers read_failed. The
+// count it answers is the number of heads it selected, each of which a read that lists check runs
+// lists once.
 //
 // Before GitHub is read, and only where a head is read, the CI checks maps of every repository
 // among the heads are read in one statement (cichecks.ReadHeads); where that read fails, every head
@@ -186,7 +187,7 @@ type ciApp struct {
 // A pass or fail at a head adds a derived result to the check's results, newest first. The
 // returned reads are keyed by block ID, then repository and commit, so each subject gets its
 // own read and a pass in one repository cannot hide a fail at the same commit in another.
-func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGateRecords) (map[string]map[ciHeadKey]*model.CheckCI, int, error) {
+func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate bool) (map[string]map[ciHeadKey]*model.CheckCI, int, error) {
 	if githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, resultsCaller)
 	}
@@ -254,8 +255,8 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	var atHeads []ciAtHead
 	switch {
 	case len(heads) == 0:
-	case gate != nil && reader.at != noCommitNamed:
-		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names, gate)
+	case gate && reader.at != noCommitNamed:
+		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names)
 	default:
 		atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, names, gate)
 	}
@@ -295,11 +296,12 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			case at.read.err != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
 					ciUnreadDetail(head, at.read.err), words)
-			case at.fromRecord && at.answers[p.name].Case == cichecks.CaseReadFailed:
-				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, at.undecided,
-					text.HeadRunes(at.answers[p.name].Detail, ciUnreadDetailRunes), words)
 			default:
-				answer, result := ciAnswerOfSelection(*p.check, p.name, head, at.answers[p.name], at.read.byID, words)
+				unreadCase := ciCaseReadFailed
+				if at.undecided != "" {
+					unreadCase = at.undecided
+				}
+				answer, result := ciAnswerOfSelection(*p.check, p.name, head, at.answers[p.name], at.read.byID, words, unreadCase)
 				atHead[key] = answer
 				if result != nil {
 					p.check.Results = append(p.check.Results, *result)
@@ -316,43 +318,17 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 // ciAtHead is how the read decides the checks at one head: skipped, a head at another commit than
 // the gate's read at a commit, which it does not read; mapErr, why the CI checks maps of the read's
 // repositories could not be read, so that no run was read at any head; else read, GitHub's answer
-// of the head's check runs, or at the gate's read at a commit (fromRecord) the record's runs by id;
-// and, where that answer came, answers, the selection's answer for each name the checks write, by
-// name. A record answer's read_failed is the case undecided: read_failed where the bucket read
-// failed, record_undecided where the record cannot decide.
+// of the head's check runs, or at the gate's read at a commit the record's runs by id; and, where
+// that answer came, answers, the selection's answer for each name the checks write, by name.
+// undecided, where set, is the case a read_failed answer of the selection reads instead: at a gate's
+// read, record_undecided where the record cannot decide, or read_failed where the bucket read
+// failed at the head the gate is asked about.
 type ciAtHead struct {
-	skipped    bool
-	mapErr     error
-	read       ciHeadRead
-	answers    map[string]cichecks.Answer
-	fromRecord bool
-	undecided  string
-}
-
-// ciGateRecords is the listener's CI record of each head the merge bot gate's read at a commit
-// read (readCIRecordsAt), by head, which the gate's ordinary read takes in place of reading the
-// bucket again (readCIAtHeads).
-type ciGateRecords struct {
-	records map[ciHeadKey]ciGateRecord
-}
-
-// ciGateRecord is one head's record as the gate's read at a commit read it: the pull requests it
-// was read for, their records folded into one, and the read's error.
-type ciGateRecord struct {
-	numbers  []int
-	recorded ciRecordedHead
-	err      error
-}
-
-// taken is the record the gate's read at a commit read at head for numbers. A nil g, a read with no
-// gate, holds none, and a record read for other pull requests is not taken, as where one opened at
-// the head between the two reads.
-func (g *ciGateRecords) taken(head delivery.NewestHead, numbers []int) (ciGateRecord, bool) {
-	if g == nil {
-		return ciGateRecord{}, false
-	}
-	record, ok := g.records[ciHeadKeyOf(head.Repo, head.HeadSHA)]
-	return record, ok && slices.Equal(slices.Sorted(slices.Values(record.numbers)), slices.Sorted(slices.Values(numbers)))
+	skipped   bool
+	mapErr    error
+	read      ciHeadRead
+	answers   map[string]cichecks.Answer
+	undecided string
 }
 
 // readCIRecordsAt is the merge bot gate's read at a commit (GateReader.ResultsAt): it decides names
@@ -364,10 +340,9 @@ func (g *ciGateRecords) taken(head delivery.NewestHead, numbers []int) (ciGateRe
 // record's runs and facts by the one selection (ciSelectRecorded). Where the bucket read fails,
 // each name reads read_failed there. Where the record is missing, overflowed, not whole or lacks a
 // needed suite's facts, each name it cannot decide reads record_undecided, which the gate takes for
-// no pass and not for a failed read, and each such answer is logged, so the share of heads whose
-// record cannot decide is read from the logs. Each head's record goes into gate for the gate's
-// ordinary read. It asks for no whole read and writes nothing.
-func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}, gate *ciGateRecords) ([]ciAtHead, error) {
+// no pass and not for a failed read (logRecordCannotDecide). It asks for no whole read and writes
+// nothing.
+func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}) ([]ciAtHead, error) {
 	atHeads := make([]ciAtHead, len(heads))
 	var repos []string
 	for index, head := range heads {
@@ -403,8 +378,7 @@ func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, 
 		if recordErr == nil {
 			recorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)
 		}
-		gate.records[ciHeadKeyOf(head.Repo, head.HeadSHA)] = ciGateRecord{numbers: pulls.numbers, recorded: recorded, err: recordErr}
-		at.fromRecord, at.undecided = true, ciCaseRecordUndecided
+		at.undecided = ciCaseRecordUndecided
 		if note := ciRecordNote(head, pulls.numbers, s.deps.CIRecords == nil, recorded, recordErr); note != "" {
 			if recordErr != nil {
 				at.undecided = ciCaseReadFailed
@@ -416,18 +390,54 @@ func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, 
 		} else {
 			at.answers, at.read.byID = ciSelectRecorded(recorded, ciMaps[refs.RepoKey(head.Repo)], asked, len(pulls.open) > 0, head)
 		}
-		if at.undecided != ciCaseRecordUndecided {
-			continue
-		}
-		for _, name := range asked {
-			if answer := at.answers[name]; answer.Case == cichecks.CaseReadFailed {
-				s.log().Info("dispatch: merge gate: the listener's CI record cannot decide a check", "issue", issueKey,
-					"repo", head.Repo, "pull_requests", pulls.numbers, "head", head.HeadSHA, "check_run", name,
-					"missing_suites", answer.Missing, "detail", answer.Detail)
-			}
+		if at.undecided == ciCaseRecordUndecided {
+			s.logRecordCannotDecide(issueKey, head, pulls.numbers, at.answers, ciRecordGap(recorded, s.deps.CIRecords == nil, true))
 		}
 	}
 	return atHeads, nil
+}
+
+// logRecordCannotDecide writes a line for each name of answers, the gate's answers at head, that
+// the listener's record of pulls there could not decide, with the fact it lacks: a check it reads
+// record_undecided, with gap (ciRecordGap), or "suite facts missing" where gap is "", and an
+// ambiguous one whose earlier attempts the record does not hold (cichecks.Answer.AttemptsUnrecorded),
+// which a whole read does not mend and a new head ends. So the share of heads whose record cannot
+// decide is read from the logs.
+func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, pulls []int, answers map[string]cichecks.Answer, gap string) {
+	for _, name := range slices.Sorted(maps.Keys(answers)) {
+		answer := answers[name]
+		var fact string
+		switch {
+		case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:
+			fact = "earlier attempts not recorded"
+		case answer.Case != cichecks.CaseReadFailed:
+			continue
+		case gap != "":
+			fact = gap
+		default:
+			fact = "suite facts missing"
+		}
+		s.log().Info("dispatch: merge gate: the listener's CI record cannot decide a check", "issue", issueKey,
+			"repo", head.Repo, "pull_requests", pulls, "head", head.HeadSHA, "check_run", name, "fact", fact,
+			"missing_suites", answer.Missing, "detail", answer.Detail)
+	}
+}
+
+// ciRecordGap is why recorded, the listener's record of a head, cannot decide any check there, as
+// the gate logs it: "no CI bucket" (noBucket), "record overflowed", "no record" or, where the
+// read decides from the record's own runs (whole), "runs not whole"; "" where none holds.
+func ciRecordGap(recorded ciRecordedHead, noBucket, whole bool) string {
+	switch {
+	case noBucket:
+		return "no CI bucket"
+	case recorded.Overflowed:
+		return "record overflowed"
+	case !recorded.Found:
+		return "no record"
+	case whole && !recorded.RunsWhole:
+		return "runs not whole"
+	}
+	return ""
 }
 
 // ciSelectRecorded decides names at head from recorded, the listener's record there, as the settler
@@ -456,9 +466,10 @@ func ciSelectRecorded(recorded ciRecordedHead, ciMap cichecks.Map, names []strin
 // repository with no head row reads the empty Map. Where that read fails, each head answers its
 // error alone. Else it reads each head's check runs (readCIHeads), and at each head GitHub
 // answered, the listener's record of each of the issue's pull requests at it (ciPullsAt,
-// readCIRecordedHead), and gives the selection both. Where gate's read at a commit read that
-// record already, it takes that read (ciGateRecords.taken) in place of a second. Where the record
-// holds no facts, a read_failed answer's detail says why (ciRecordNote).
+// readCIRecordedHead), and gives the selection both. Where the record holds no facts, a read_failed
+// answer's detail says why (ciRecordNote). At the gate's ordinary read (gate), a check the record
+// cannot decide reads record_undecided where the bucket answered (logRecordCannotDecide), and
+// read_failed where its read failed.
 //
 // It sends GitHub no request for a suite's facts, lists no workflow runs and writes nothing into
 // the record. One write it makes: at each open pull request's current head, a writer's read whose
@@ -470,7 +481,7 @@ func ciSelectRecorded(recorded ciRecordedHead, ciMap cichecks.Map, names []strin
 // in one statement (delivery.RequestCIWholeReads), so a read adds one statement however many heads
 // it asks for. A read-only caller's read stores nothing, and a process with no CI bucket asks
 // nothing, since it holds no record to judge.
-func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}, gate *ciGateRecords) ([]ciAtHead, error) {
+func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}, gate bool) ([]ciAtHead, error) {
 	atHeads := make([]ciAtHead, len(heads))
 	repos := make([]string, 0, len(heads))
 	for _, head := range heads {
@@ -499,13 +510,9 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 			continue
 		}
 		pulls := ciPullsAt(head, attributed)
-		taken, held := gate.taken(head, pulls.numbers)
-		recorded, recordErr := taken.recorded, taken.err
-		if !held {
-			// readCIRuns read the head, so its repository splits.
-			owner, repo, _ := refs.SplitGitHubRepo(head.Repo)
-			recorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)
-		}
+		// readCIRuns read the head, so its repository splits.
+		owner, repo, _ := refs.SplitGitHubRepo(head.Repo)
+		recorded, recordErr := readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)
 		answers := cichecks.Select(cichecks.Head{
 			Map: ciMaps[refs.RepoKey(head.Repo)], Runs: read.runs, Suites: recorded.Suites,
 			OpenCurrent: len(pulls.open) > 0, RunsWhole: true, Repo: head.Repo, Place: ciHeadPlace(head),
@@ -519,6 +526,10 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 			}
 		}
 		atHeads[index].answers = answers
+		if gate && recordErr == nil {
+			atHeads[index].undecided = ciCaseRecordUndecided
+			s.logRecordCannotDecide(issueKey, head, pulls.numbers, answers, ciRecordGap(recorded, s.deps.CIRecords == nil, false))
+		}
 		if reader.readOnly || s.deps.CIRecords == nil || len(pulls.open) == 0 || recordErr != nil || recorded.Overflowed ||
 			!ciListsUnheldSuite(read.runs, recorded.HeldSuites) {
 			continue
@@ -1032,17 +1043,18 @@ func ciRunOfSelection(run cichecks.Run) *ciRun {
 // ciAnswerOfSelection decides one check CI proves, whose `ci_check` is name, at head from answer,
 // the selection's answer for name there (cichecks.Select), and runs, the caller's runs by id, which
 // hold each run answer names: the `ci` member and the result derived there, nil but for a pass or a
-// fail. The selection's read_failed is unread, its detail cut to ciUnreadDetailRunes; each other
-// case it names is no result for that case, with its detail. A name the map resolved (Mapped)
+// fail. The selection's read_failed is unread for unreadCase, read_failed or, at the merge gate,
+// record_undecided, its detail cut to ciUnreadDetailRunes; each other case it names is no result
+// for that case, with its detail. A name the map resolved (Mapped)
 // passes or fails by the conclusion the selection gives (delivery.ProofOfCheckRun), through the one
 // result made of the mapped runs (ciMappedResult), and any other conclusion proves nothing; the
 // `ci` member keeps name as its run, and the selection's detail names each mapped run with its
 // state. Else the one run the selection chose decides it (ciAnswerOf). Both the results read and
 // the check-state settler derive each answer here, so they word one answer alike.
-func ciAnswerOfSelection(check displaymodel.CheckBlock, name string, head delivery.NewestHead, answer cichecks.Answer, runs map[int64]*ciRun, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
+func ciAnswerOfSelection(check displaymodel.CheckBlock, name string, head delivery.NewestHead, answer cichecks.Answer, runs map[int64]*ciRun, words lineWords, unreadCase string) (*model.CheckCI, *displaymodel.CheckResult) {
 	switch {
 	case answer.Case == cichecks.CaseReadFailed:
-		return ciUnconcluded(check, name, &head, model.CIStateUnread, ciCaseReadFailed,
+		return ciUnconcluded(check, name, &head, model.CIStateUnread, unreadCase,
 			text.HeadRunes(answer.Detail, ciUnreadDetailRunes), words), nil
 	case answer.Case != "":
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, answer.Case, answer.Detail, words), nil
