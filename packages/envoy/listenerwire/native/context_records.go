@@ -9,8 +9,9 @@ import (
 )
 
 // The keys of a session context's records in the envoy_context_records bucket, the topic digest
-// that names a topic's text, and the codecs of the session's context operation: the commit answer,
-// and the part request, the manifest, the part answer and the refusal answer of a change in parts.
+// that names a topic's text, the history digest a challenge's binding names, and the codecs of the
+// session's context operation: the commit answer, the challenge answer with its binding, and the
+// part request, the manifest, the part answer and the refusal answer of a change in parts.
 // They are the twins of packages/contracts' src/envoy-native-context-records.ts, and
 // fixtures/envoy-native/context-records.json holds both languages to the same keys and bytes. The
 // values these keys hold, and their maxima, are the catch-up service's contracts, and none is read
@@ -19,13 +20,16 @@ import (
 // and the retirement-request subject are in subjects.go (ContextSubject, ContextSyncSubject,
 // RetirementRequestSubject).
 //
-// The commit answer, the manifest, the part answer and the refusal answer are JSON in the rules of
-// the context records: one object with no white space and its fields in the order each encoder
-// writes them, v first; digests as 64 lowercase hexadecimal characters and the change id, 128
-// random bits, as 32; every number a whole number in decimal from 0 to JSONSequenceMax; and a time
-// as its canonical text (canonicalTime). Each decoder refuses text checkJSONText refuses, a v other
-// than ContextChangeVersion, a missing or unknown field, a value of another form and an encoding
-// past its maximum, and each encoder refuses what its decoder refuses.
+// The commit answer, the challenge answer and its binding, the manifest, the part answer and the
+// refusal answer are JSON in the rules of the context records: one object with no white space and
+// its fields in the order each encoder writes them, v first; digests as 64 lowercase hexadecimal
+// characters and the change id, 128 random bits, as 32; every number a whole number in decimal from
+// 0 to JSONSequenceMax; and a time as its canonical text (canonicalTime), but a binding's at and a
+// challenge answer's generation_seen, which have exactly nine fraction digits (bindingTimeLayout).
+// Each decoder refuses text checkJSONText refuses, a v other than ContextChangeVersion, a missing or
+// unknown field, a value of another form and an encoding past its maximum, and each encoder refuses
+// what its decoder refuses. A decoder takes an object's fields in any order, and an encoder writes
+// them in its own, so a form's decoded value encodes to one text.
 //
 // The part request is binary, since an authority part is a byte range of UTF-8 text that may end
 // inside a character: the version byte ContextChangeVersion, the change id as its 32 ASCII
@@ -372,6 +376,9 @@ type ContextManifest struct {
 	Kind   string
 	Topics []ContextManifestTopic
 	Parts  uint64
+	// Acknowledges is, for a registration sent again after a challenge's report, the binding as the
+	// challenge carried it, and nil for none.
+	Acknowledges *ContextBinding
 }
 
 type contextManifestTopicWire struct {
@@ -380,14 +387,16 @@ type contextManifestTopicWire struct {
 }
 
 type contextManifestWire struct {
-	V      int                        `json:"v"`
-	Change string                     `json:"change"`
-	Kind   string                     `json:"kind"`
-	Topics []contextManifestTopicWire `json:"topics"`
-	Parts  uint64                     `json:"parts"`
+	V            int                        `json:"v"`
+	Change       string                     `json:"change"`
+	Kind         string                     `json:"kind"`
+	Topics       []contextManifestTopicWire `json:"topics"`
+	Parts        uint64                     `json:"parts"`
+	Acknowledges *contextBindingWire        `json:"acknowledges,omitempty"`
 }
 
-// EncodeContextManifest writes m, refusing what DecodeContextManifest refuses.
+// EncodeContextManifest writes m, acknowledges last where it names one, refusing what
+// DecodeContextManifest refuses.
 func EncodeContextManifest(m ContextManifest) ([]byte, error) {
 	if len(m.Topics) > ContextManifestMaxTopics {
 		return nil, fmt.Errorf("native: context manifest: more than %d topics", ContextManifestMaxTopics)
@@ -396,7 +405,13 @@ func EncodeContextManifest(m ContextManifest) ([]byte, error) {
 	for i, topic := range m.Topics {
 		topics[i] = contextManifestTopicWire{T: topic.Digest, F: topic.Follows}
 	}
-	raw, err := encodeRecord(contextManifestWire{V: ContextChangeVersion, Change: m.Change, Kind: m.Kind, Topics: topics, Parts: m.Parts}, m.Change, m.Kind)
+	wire := contextManifestWire{V: ContextChangeVersion, Change: m.Change, Kind: m.Kind, Topics: topics, Parts: m.Parts}
+	texts := []string{m.Change, m.Kind}
+	if m.Acknowledges != nil {
+		wire.Acknowledges = m.Acknowledges.wire()
+		texts = append(texts, m.Acknowledges.texts()...)
+	}
+	raw, err := encodeRecord(wire, texts...)
 	if err != nil {
 		return nil, err
 	}
@@ -407,11 +422,12 @@ func EncodeContextManifest(m ContextManifest) ([]byte, error) {
 }
 
 // DecodeContextManifest reads a manifest. It refuses a kind outside contextChangeKinds, more than
-// ContextManifestMaxTopics topics, a topic that is not a digest and a boolean, and a topic named
-// twice.
+// ContextManifestMaxTopics topics, a topic that is not a digest and a boolean, a topic named
+// twice, a binding acknowledges names that DecodeContextBinding refuses, and acknowledges on a
+// manifest of any kind but a registration.
 func DecodeContextManifest(raw []byte) (ContextManifest, error) {
 	r := readRecord("context manifest", raw, ContextManifestMaxBytes)
-	r.keys([]string{"v", "change", "kind", "topics", "parts"})
+	r.keys([]string{"v", "change", "kind", "topics", "parts"}, "acknowledges")
 	r.version(ContextChangeVersion)
 	m := ContextManifest{
 		Change: r.contextChange(),
@@ -438,6 +454,14 @@ func DecodeContextManifest(raw []byte) (ContextManifest, error) {
 			}
 			seen[digest] = struct{}{}
 			m.Topics = append(m.Topics, ContextManifestTopic{Digest: digest, Follows: follows})
+		}
+	}
+	if r.failed() == nil && r.has("acknowledges") {
+		if m.Kind != ContextChangeRegistration {
+			r.fail("acknowledges is on a manifest of kind %s, not registration", m.Kind)
+		} else {
+			binding := r.object("acknowledges", r.fields["acknowledges"]).contextBinding()
+			m.Acknowledges = &binding
 		}
 	}
 	if err := r.failed(); err != nil {
@@ -522,6 +546,246 @@ func DecodeContextRefusal(raw []byte) (ContextRefusal, error) {
 	}
 	if err := r.failed(); err != nil {
 		return ContextRefusal{}, err
+	}
+	return a, nil
+}
+
+// ContextHistoryRestore is a restore that ENVOY_NOTIFICATIONS's recovery chain records: the
+// identity the restore created and the last sequence it recovered.
+type ContextHistoryRestore struct {
+	StreamID        string
+	RestoredThrough uint64
+}
+
+// ContextHistory is the history a binding names: textDigest of ContextHistoryTag over
+// ENVOY_NOTIFICATIONS's current stream identity, then each recorded restore's identity and
+// RestoredThrough as decimal text with no leading zero, in chain order, framed as the ckey is. So a
+// binding read against one recovery chain names another history than one read against a longer or
+// another chain. It refuses an identity ValidStreamID refuses and a RestoredThrough past
+// JSONSequenceMax.
+func ContextHistory(currentStreamID string, restores []ContextHistoryRestore) (string, error) {
+	if !ValidStreamID(currentStreamID) {
+		return "", fmt.Errorf("native: %q is not a stream identity", currentStreamID)
+	}
+	texts := make([]string, 0, 1+2*len(restores))
+	texts = append(texts, currentStreamID)
+	for _, restore := range restores {
+		if !ValidStreamID(restore.StreamID) {
+			return "", fmt.Errorf("native: %q is not a stream identity", restore.StreamID)
+		}
+		if restore.RestoredThrough > JSONSequenceMax {
+			return "", fmt.Errorf("native: restored_through %d is past %d", restore.RestoredThrough, uint64(JSONSequenceMax))
+		}
+		texts = append(texts, restore.StreamID, strconv.FormatUint(restore.RestoredThrough, 10))
+	}
+	return textDigest(ContextHistoryTag, texts...)
+}
+
+// bindingTimeLayout is a binding's time: RFC 3339 in UTC with exactly nine fraction digits, 30
+// characters, as a binding's at and a challenge answer's generation_seen are written.
+const bindingTimeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
+const bindingTimeForm = "an RFC 3339 time in UTC with nine fraction digits"
+
+func formatBindingTime(t time.Time) string {
+	return t.UTC().Format(bindingTimeLayout)
+}
+
+// parseBindingTime reads text written by formatBindingTime, other than the zero time, and refuses
+// any other spelling of a time.
+func parseBindingTime(text string) (time.Time, bool) {
+	t, err := time.Parse(bindingTimeLayout, text)
+	if err != nil || formatBindingTime(t) != text || t.IsZero() {
+		return time.Time{}, false
+	}
+	return t.UTC(), true
+}
+
+// bindingTime reads a time in a binding's form (parseBindingTime).
+func (r *recordReader) bindingTime(key string) time.Time {
+	var t time.Time
+	r.matching(key, func(value string) bool {
+		parsed, ok := parseBindingTime(value)
+		t = parsed
+		return ok
+	}, bindingTimeForm)
+	return t
+}
+
+// ContextRetirementPair is a retirement record's position in ENVOY_NOTIFICATIONS, which a retired
+// binding names.
+type ContextRetirementPair struct {
+	Seq    uint64
+	Stream string
+}
+
+// ContextBinding is what a challenge binds: the context by its ckey (ContextCkey), the identity of
+// the bucket's stream at the read (Generation), the head key's revision, the delete marker's or 0,
+// the SHA-256 of the head value's bytes as read, or of the empty string for no value (State), the
+// history of ENVOY_NOTIFICATIONS the read resolved against (ContextHistory), the reason
+// (ContextChallengeRetired or ContextChallengeUnknown), for a retired binding the retirement
+// record's pair, and the service's clock at the read (At).
+type ContextBinding struct {
+	Context    string
+	Generation string
+	Revision   uint64
+	State      string
+	History    string
+	Reason     string
+	Retirement *ContextRetirementPair
+	At         time.Time
+}
+
+type contextRetirementWire struct {
+	Seq    uint64 `json:"seq"`
+	Stream string `json:"stream"`
+}
+
+type contextBindingWire struct {
+	Context    string                 `json:"context"`
+	Generation string                 `json:"generation"`
+	Revision   uint64                 `json:"revision"`
+	State      string                 `json:"state"`
+	History    string                 `json:"history"`
+	Reason     string                 `json:"reason"`
+	Retirement *contextRetirementWire `json:"retirement,omitempty"`
+	At         string                 `json:"at"`
+}
+
+func (b ContextBinding) wire() *contextBindingWire {
+	w := &contextBindingWire{
+		Context:    b.Context,
+		Generation: b.Generation,
+		Revision:   b.Revision,
+		State:      b.State,
+		History:    b.History,
+		Reason:     b.Reason,
+		At:         formatBindingTime(b.At),
+	}
+	if b.Retirement != nil {
+		w.Retirement = &contextRetirementWire{Seq: b.Retirement.Seq, Stream: b.Retirement.Stream}
+	}
+	return w
+}
+
+// texts is b's text fields, which encodeRecord checks are UTF-8.
+func (b ContextBinding) texts() []string {
+	texts := []string{b.Context, b.Generation, b.State, b.History, b.Reason}
+	if b.Retirement != nil {
+		texts = append(texts, b.Retirement.Stream)
+	}
+	return texts
+}
+
+// contextBinding reads the binding r holds, its fields in the encoder's order. A retired binding
+// names its retirement's pair and an unknown one names none.
+func (r *recordReader) contextBinding() ContextBinding {
+	r.keys([]string{"context", "generation", "revision", "state", "history", "reason", "at"}, "retirement")
+	b := ContextBinding{
+		Context:    r.matching("context", isDigestHex, "64 lowercase hexadecimal characters"),
+		Generation: r.streamIdentity("generation"),
+		Revision:   r.integer("revision", JSONSequenceMax),
+		State:      r.matching("state", isDigestHex, "64 lowercase hexadecimal characters"),
+		History:    r.matching("history", isDigestHex, "64 lowercase hexadecimal characters"),
+		Reason:     r.word("reason", contextChallengeReasons),
+	}
+	if r.failed() == nil {
+		switch {
+		case b.Reason == ContextChallengeRetired && !r.has("retirement"):
+			r.fail("a retired binding names no retirement")
+		case b.Reason == ContextChallengeRetired:
+			pair := r.object("retirement", r.fields["retirement"])
+			pair.keys([]string{"seq", "stream"})
+			b.Retirement = &ContextRetirementPair{Seq: pair.integer("seq", JSONSequenceMax), Stream: pair.streamIdentity("stream")}
+		case r.has("retirement"):
+			r.fail("an unknown binding names a retirement")
+		}
+	}
+	b.At = r.bindingTime("at")
+	return b
+}
+
+// EncodeContextBinding writes b in its canonical text: its fields in the order context,
+// generation, revision, state, history, reason, retirement and at. It refuses what
+// DecodeContextBinding refuses.
+func EncodeContextBinding(b ContextBinding) ([]byte, error) {
+	raw, err := encodeRecord(b.wire(), b.texts()...)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := DecodeContextBinding(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// DecodeContextBinding reads a binding on its own: what a challenge answer carries in challenge and
+// a registration names in acknowledges. It refuses an encoding past ContextBindingMaxBytes, a
+// context that is no ckey, a generation that is no stream identity, a revision past
+// JSONSequenceMax, a state or history that is no digest, a reason outside contextChallengeReasons,
+// a retired binding with no retirement or an unknown one with one, a retirement that is not
+// {"seq","stream"} of a whole number and a stream identity, and an at that is not 30 characters
+// with nine fraction digits. Its fields may come in any order.
+func DecodeContextBinding(raw []byte) (ContextBinding, error) {
+	r := readRecord("context binding", raw, ContextBindingMaxBytes)
+	var b ContextBinding
+	if r.failed() == nil {
+		b = r.contextBinding()
+	}
+	if err := r.failed(); err != nil {
+		return ContextBinding{}, err
+	}
+	return b, nil
+}
+
+// ContextChallenge is a withheld change: the change, the binding of the state the library's host
+// reports before it registers again, and the stored time of the bucket generation's key
+// (GenerationSeen), the zero time while the key does not exist yet.
+type ContextChallenge struct {
+	Change         string
+	Challenge      ContextBinding
+	GenerationSeen time.Time
+}
+
+type contextChallengeWire struct {
+	V              int                 `json:"v"`
+	Change         string              `json:"change"`
+	Challenge      *contextBindingWire `json:"challenge"`
+	GenerationSeen string              `json:"generation_seen,omitempty"`
+}
+
+// EncodeContextChallenge writes a challenge answer, generation_seen last where a names one,
+// refusing what DecodeContextChallenge refuses.
+func EncodeContextChallenge(a ContextChallenge) ([]byte, error) {
+	wire := contextChallengeWire{V: ContextChangeVersion, Change: a.Change, Challenge: a.Challenge.wire()}
+	if !a.GenerationSeen.IsZero() {
+		wire.GenerationSeen = formatBindingTime(a.GenerationSeen)
+	}
+	raw, err := encodeRecord(wire, append([]string{a.Change}, a.Challenge.texts()...)...)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := DecodeContextChallenge(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// DecodeContextChallenge reads a challenge answer. It refuses a binding DecodeContextBinding
+// refuses and a generation_seen that is not a binding's time; a generation_seen may be absent.
+func DecodeContextChallenge(raw []byte) (ContextChallenge, error) {
+	r := readRecord("context challenge answer", raw, ContextChallengeMaxBytes)
+	r.keys([]string{"v", "change", "challenge"}, "generation_seen")
+	r.version(ContextChangeVersion)
+	a := ContextChallenge{Change: r.contextChange()}
+	if r.failed() == nil {
+		a.Challenge = r.object("challenge", r.fields["challenge"]).contextBinding()
+	}
+	if r.failed() == nil && r.has("generation_seen") {
+		a.GenerationSeen = r.bindingTime("generation_seen")
+	}
+	if err := r.failed(); err != nil {
+		return ContextChallenge{}, err
 	}
 	return a, nil
 }

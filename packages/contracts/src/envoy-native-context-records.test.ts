@@ -7,11 +7,16 @@ import {
   contextHeadKeySubject,
   contextStagedKeySubject,
   contextTopicKeySubject,
+  decodeEnvoyContextBinding,
+  decodeEnvoyContextChallenge,
   decodeEnvoyContextCommitAnswer,
   decodeEnvoyContextManifest,
   decodeEnvoyContextPartAnswer,
   decodeEnvoyContextPartRequest,
   decodeEnvoyContextRefusal,
+  ENVOY_CONTEXT_BINDING_MAX_BYTES,
+  ENVOY_CONTEXT_CHALLENGE_MAX_BYTES,
+  ENVOY_CONTEXT_CHALLENGE_REASONS,
   ENVOY_CONTEXT_CHANGE_KINDS,
   ENVOY_CONTEXT_COMMIT_ANSWER_MAX_BYTES,
   ENVOY_CONTEXT_MANIFEST_MAX_BYTES,
@@ -22,9 +27,13 @@ import {
   ENVOY_CONTEXT_REFUSALS,
   ENVOY_CONTEXT_SYNC_KEY,
   ENVOY_CONTEXT_SYNC_KEY_SUBJECT,
+  type EnvoyContextBinding,
+  type EnvoyContextHistoryRestore,
   type EnvoyContextManifestTopic,
   type EnvoyContextPartItem,
   type EnvoyContextPartKind,
+  encodeEnvoyContextBinding,
+  encodeEnvoyContextChallenge,
   encodeEnvoyContextCommitAnswer,
   encodeEnvoyContextManifest,
   encodeEnvoyContextPartAnswer,
@@ -33,9 +42,11 @@ import {
   envoyContextAuthorityKey,
   envoyContextCkey,
   envoyContextHeadKey,
+  envoyContextHistory,
   envoyContextStagedKey,
   envoyContextTopicKey,
   envoyTopicDigest,
+  gapChallengeRecordKey,
 } from "./envoy-native-context-records";
 import {
   JSON_SEQUENCE_MAX,
@@ -132,6 +143,20 @@ const records = vectors<{
   part_answer_refused: Refused[];
   refusals: Valid[];
   refusal_refused: Refused[];
+  bindings: Valid[];
+  binding_orders: { name: string; value: string; canonical: string }[];
+  binding_refused: Refused[];
+  challenges: Valid[];
+  challenge_orders: { name: string; value: string; canonical: string }[];
+  challenge_refused: Refused[];
+  histories: {
+    name: string;
+    current: string;
+    restores: EnvoyContextHistoryRestore[];
+    history: string;
+  }[];
+  history_refused: { name: string; current: string; restores: EnvoyContextHistoryRestore[] }[];
+  challenge_record_keys: { name: string; binding: string; key: string }[];
   source_limit: {
     sourced_head_bytes: number;
     header_block_bytes: number;
@@ -174,12 +199,21 @@ test("the shared context-record vectors hold every section", () => {
     commit_answer_refused: records.commit_answer_refused.length >= 22,
     part_requests: records.part_requests.length >= 4,
     part_request_refused: records.part_request_refused.length >= 14,
-    manifests: records.manifests.length >= 4,
-    manifest_refused: records.manifest_refused.length >= 15,
+    manifests: records.manifests.length >= 5,
+    manifest_refused: records.manifest_refused.length >= 18,
     part_answers: records.part_answers.length >= 2,
     part_answer_refused: records.part_answer_refused.length >= 5,
     refusals: records.refusals.length >= 9,
     refusal_refused: records.refusal_refused.length >= 7,
+    bindings: records.bindings.length >= 2,
+    binding_orders: records.binding_orders.length >= 2,
+    binding_refused: records.binding_refused.length >= 22,
+    challenges: records.challenges.length >= 2,
+    challenge_orders: records.challenge_orders.length >= 1,
+    challenge_refused: records.challenge_refused.length >= 8,
+    histories: records.histories.length >= 6,
+    history_refused: records.history_refused.length >= 3,
+    challenge_record_keys: records.challenge_record_keys.length >= 5,
   }).toEqual({
     keys: true,
     key_refused: true,
@@ -199,6 +233,15 @@ test("the shared context-record vectors hold every section", () => {
     part_answer_refused: true,
     refusals: true,
     refusal_refused: true,
+    bindings: true,
+    binding_orders: true,
+    binding_refused: true,
+    challenges: true,
+    challenge_orders: true,
+    challenge_refused: true,
+    histories: true,
+    history_refused: true,
+    challenge_record_keys: true,
   });
 });
 
@@ -462,7 +505,105 @@ test("each change codec encodes to its vector and decodes to its record", () => 
   expect(records.manifest_refused.map(({ name }) => name)).toContain("a manifest of another kind");
 });
 
+// A challenge's binding and the challenge answer encode to their vectors and decode back to their
+// records, a retired binding with its retirement's pair and an unknown one with none, and an
+// answer with and without generation_seen; each decodes from its members in any order to the
+// record its canonical text encodes; and each refused vector is refused, for its reason where it
+// names one. The Go twin is TestContextChallengeVectors (context_records_vectors_test.go).
+test("each binding and challenge answer encodes to its vector, whatever order its members came in", () => {
+  const forms = [
+    [records.bindings, decodeEnvoyContextBinding, encodeEnvoyContextBinding],
+    [records.challenges, decodeEnvoyContextChallenge, encodeEnvoyContextChallenge],
+  ] as const;
+  for (const [rows, decode, encode] of forms) {
+    for (const { name, value, record } of rows) {
+      const decoded = decode(value);
+      expect({ name, decoded }).toEqual({ name, decoded: record as never });
+      expect({ name, decoded: decode(textBytes(value)) }).toEqual({
+        name,
+        decoded: record as never,
+      });
+      expect({ name, encoded: encode(decoded as never) }).toEqual({ name, encoded: value });
+    }
+  }
+  expect(records.bindings.map(({ record }) => record.reason)).toEqual([
+    ...ENVOY_CONTEXT_CHALLENGE_REASONS,
+  ]);
+  for (const { name, value, canonical } of records.binding_orders) {
+    expect(value).not.toBe(canonical);
+    expect({ name, encoded: encodeEnvoyContextBinding(decodeEnvoyContextBinding(value)) }).toEqual({
+      name,
+      encoded: canonical,
+    });
+  }
+  for (const { name, value, canonical } of records.challenge_orders) {
+    expect(value).not.toBe(canonical);
+    expect({
+      name,
+      encoded: encodeEnvoyContextChallenge(decodeEnvoyContextChallenge(value)),
+    }).toEqual({ name, encoded: canonical });
+  }
+  const refusals: [string, Refused[], (body: string | Uint8Array) => unknown][] = [
+    ["binding", records.binding_refused, decodeEnvoyContextBinding],
+    ["challenge answer", records.challenge_refused, decodeEnvoyContextChallenge],
+  ];
+  for (const [form, rows, decode] of refusals) {
+    for (const row of rows) {
+      const body = vectorBody(row.value, row.splice);
+      expect(
+        refusalOf(() => decode(body)),
+        `${form}: ${row.name}`
+      ).toEndWith(row.reason ?? "");
+    }
+  }
+});
+
+// A binding's history is the length-prefixed digest of envoy-context-history-v1 over the current
+// identity and each restore's identity and restored_through in chain order, so another order or
+// another current identity is another history; and an identity that is no stream identity or a
+// restored_through past JSON_SEQUENCE_MAX is refused.
+test("each history is its vector, and each refused history is refused", () => {
+  for (const { name, current, restores, history } of records.histories) {
+    expect({ name, history: envoyContextHistory(current, restores) }).toEqual({ name, history });
+  }
+  expect(new Set(records.histories.map(({ history }) => history)).size).toBe(
+    records.histories.length
+  );
+  for (const { name, current, restores } of records.history_refused) {
+    expect(() => envoyContextHistory(current, restores), name).toThrow();
+  }
+});
+
+// A challenge's report is keyed by its binding's canonical text, `at` included: a binding decoded
+// from its members in any order gives the canonical text's key, and a binding read a nanosecond
+// later or against another history another key.
+test("a challenge's record key hashes the decoded binding's canonical text", () => {
+  const keyOf = new Map<string, string>();
+  for (const { name, binding, key } of records.challenge_record_keys) {
+    const decoded = decodeEnvoyContextBinding(binding);
+    expect({ name, key: gapChallengeRecordKey(decoded) }).toEqual({ name, key });
+    const canonical = encodeEnvoyContextBinding(decoded);
+    expect({ name, same: keyOf.get(canonical) ?? key }).toEqual({ name, same: key });
+    keyOf.set(canonical, key);
+  }
+  expect(new Set(keyOf.values()).size).toBe(keyOf.size);
+  expect(keyOf.size).toBeLessThan(records.challenge_record_keys.length);
+});
+
 const LONGEST_TIME = "2026-12-12T15:04:05.123456789Z";
+
+/** The largest binding: every digest and stream identity at its 64 characters, both numbers at
+ *  JSON_SEQUENCE_MAX and a retirement, which an unknown binding does not carry. */
+const LARGEST_BINDING: EnvoyContextBinding = {
+  context: "f".repeat(64),
+  generation: "s".repeat(64),
+  revision: JSON_SEQUENCE_MAX,
+  state: "f".repeat(64),
+  history: "f".repeat(64),
+  reason: "retired",
+  retirement: { seq: JSON_SEQUENCE_MAX, stream: "s".repeat(64) },
+  at: LONGEST_TIME,
+};
 
 /** The topics of the largest manifest: ENVOY_CONTEXT_MANIFEST_MAX_TOPICS distinct digests, each
  *  `f: false`, the longer boolean. */
@@ -491,7 +632,9 @@ function filledItems(bodyBytes: number): EnvoyContextPartItem[] {
 // The largest legal case of each form, built with the real encoders, fits its stated maximum, and
 // each encoder refuses a value past it: a number past JSON_SEQUENCE_MAX, a body a byte past
 // ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES and a manifest of one topic more than
-// ENVOY_CONTEXT_MANIFEST_MAX_TOPICS.
+// ENVOY_CONTEXT_MANIFEST_MAX_TOPICS. The binding at 509 bytes, the challenge answer at 624 and the
+// manifest that acknowledges it at 43,130 are the largest with 16-digit numbers, within the
+// declared 517, 632 and 43,144, which count 20-digit numbers.
 test("the largest case of each change codec fits its maximum, and one past it is refused", () => {
   const commit = encodeEnvoyContextCommitAnswer({
     change: CHANGE,
@@ -509,6 +652,13 @@ test("the largest case of each change codec fits its maximum, and one past it is
     kind: "registration",
     topics: manifestTopics(ENVOY_CONTEXT_MANIFEST_MAX_TOPICS),
     parts: JSON_SEQUENCE_MAX,
+    acknowledges: LARGEST_BINDING,
+  });
+  const binding = encodeEnvoyContextBinding(LARGEST_BINDING);
+  const challenge = encodeEnvoyContextChallenge({
+    change: CHANGE,
+    challenge: LARGEST_BINDING,
+    generation_seen: LONGEST_TIME,
   });
   const partAnswer = encodeEnvoyContextPartAnswer({ change: CHANGE, stored: JSON_SEQUENCE_MAX });
   const refusal = encodeEnvoyContextRefusal({
@@ -520,26 +670,39 @@ test("the largest case of each change codec fits its maximum, and one past it is
     commit: utf8Bytes(commit) <= ENVOY_CONTEXT_COMMIT_ANSWER_MAX_BYTES,
     body: body.length,
     manifest: utf8Bytes(manifest) <= ENVOY_CONTEXT_MANIFEST_MAX_BYTES,
+    binding: utf8Bytes(binding) <= ENVOY_CONTEXT_BINDING_MAX_BYTES,
+    challenge: utf8Bytes(challenge) <= ENVOY_CONTEXT_CHALLENGE_MAX_BYTES,
     partAnswer: utf8Bytes(partAnswer) <= ENVOY_CONTEXT_PART_ANSWER_MAX_BYTES,
     refusal: utf8Bytes(refusal) <= ENVOY_CONTEXT_REFUSAL_MAX_BYTES,
   }).toEqual({
     commit: true,
     body: ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES,
     manifest: true,
+    binding: true,
+    challenge: true,
     partAnswer: true,
     refusal: true,
   });
   expect({
+    binding: utf8Bytes(binding),
+    challenge: utf8Bytes(challenge),
+    manifest: utf8Bytes(manifest),
+  }).toEqual({ binding: 509, challenge: 624, manifest: 43_130 });
+  expect({
     commit: ENVOY_CONTEXT_COMMIT_ANSWER_MAX_BYTES,
     body: ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES,
     manifest: ENVOY_CONTEXT_MANIFEST_MAX_BYTES,
+    binding: ENVOY_CONTEXT_BINDING_MAX_BYTES,
+    challenge: ENVOY_CONTEXT_CHALLENGE_MAX_BYTES,
     topics: ENVOY_CONTEXT_MANIFEST_MAX_TOPICS,
     partAnswer: ENVOY_CONTEXT_PART_ANSWER_MAX_BYTES,
     refusal: ENVOY_CONTEXT_REFUSAL_MAX_BYTES,
   }).toEqual({
     commit: 293,
     body: 524_288,
-    manifest: 42_609,
+    manifest: 43_144,
+    binding: 517,
+    challenge: 632,
     topics: 512,
     partAnswer: 81,
     refusal: 120,
@@ -552,6 +715,8 @@ test("the largest case of each change codec fits its maximum, and one past it is
   );
   for (const decode of [
     () => decodeEnvoyContextCommitAnswer(commit),
+    () => decodeEnvoyContextBinding(binding),
+    () => decodeEnvoyContextChallenge(challenge),
     () => decodeEnvoyContextPartAnswer(partAnswer),
     () => decodeEnvoyContextRefusal(refusal),
   ]) {
@@ -600,6 +765,22 @@ test("the largest case of each change codec fits its maximum, and one past it is
       "a refusal's retry interval past JSON_SEQUENCE_MAX",
       () =>
         encodeEnvoyContextRefusal({ change: CHANGE, refused: "unavailable", retry_after_ms: past }),
+    ],
+    [
+      "a binding's revision past JSON_SEQUENCE_MAX",
+      () => encodeEnvoyContextBinding({ ...LARGEST_BINDING, revision: past }),
+    ],
+    [
+      "a challenge answer whose binding's retirement is past JSON_SEQUENCE_MAX",
+      () =>
+        encodeEnvoyContextChallenge({
+          change: CHANGE,
+          challenge: { ...LARGEST_BINDING, retirement: { seq: past, stream: "s".repeat(64) } },
+        }),
+    ],
+    [
+      "an unknown binding that names a retirement",
+      () => encodeEnvoyContextBinding({ ...LARGEST_BINDING, reason: "unknown" }),
     ],
   ] as const) {
     expect(encode, name).toThrow();

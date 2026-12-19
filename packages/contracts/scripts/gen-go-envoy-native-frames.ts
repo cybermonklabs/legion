@@ -6,10 +6,14 @@ import {
 } from "../src/envoy-native-catchup";
 import {
   ENVOY_CONTEXT_AUTHORITY_KEY_TOKEN,
+  ENVOY_CONTEXT_BINDING_MAX_BYTES,
+  ENVOY_CONTEXT_CHALLENGE_MAX_BYTES,
+  ENVOY_CONTEXT_CHALLENGE_REASONS,
   ENVOY_CONTEXT_CHANGE_KINDS,
   ENVOY_CONTEXT_CHANGE_VERSION,
   ENVOY_CONTEXT_COMMIT_ANSWER_MAX_BYTES,
   ENVOY_CONTEXT_HEAD_KEY_TOKEN,
+  ENVOY_CONTEXT_HISTORY_TAG,
   ENVOY_CONTEXT_KEY_TAG,
   ENVOY_CONTEXT_MANIFEST_MAX_BYTES,
   ENVOY_CONTEXT_MANIFEST_MAX_TOPICS,
@@ -28,12 +32,15 @@ import {
   COPY_ID_TAG,
   COVERED_COPY_STATES,
   FANOUT_MARKER_ID_TAG,
+  GAP_CHALLENGE_RECORD_KEY_TAG,
   GAP_DIGEST_TAG,
+  GAP_LOSS_RECORD_KEY_TAG,
   GAP_RANGE_DIGEST_TAG,
   PUBLICATION_DIGEST_HEADER,
   PUBLICATION_DIGEST_TAG,
   PUBLICATION_ID_KINDS,
   PUBLICATION_POSITION_SEPARATOR,
+  REGISTRATION_MARKER_ID_TAG,
 } from "../src/envoy-native-digest";
 import {
   CATCHUP_GAP_KINDS,
@@ -46,10 +53,12 @@ import {
   FRAME_KINDS,
   FRAME_REFUSAL_REASONS,
   FRAME_REQUEST_HEADER,
+  GAP_CONTEXT_HEADER,
   GAP_FIRST_SEQ_HEADER,
   GAP_FORMS,
   GAP_FROM_HEADER,
   GAP_KIND_HEADER,
+  GAP_LOSS_HEADER,
   GAP_SEQ_HEADER,
   GAP_THROUGH_HEADER,
   JETSTREAM_HEADER_MAX_BYTES,
@@ -146,6 +155,9 @@ ${constBlock("// The domain tags of the native digests (digest.go, gap.go, heade
   ["GapDigestTag", GAP_DIGEST_TAG],
   ["GapRangeDigestTag", GAP_RANGE_DIGEST_TAG],
   ["FanoutMarkerIDTag", FANOUT_MARKER_ID_TAG],
+  ["RegistrationMarkerIDTag", REGISTRATION_MARKER_ID_TAG],
+  ["GapLossRecordKeyTag", GAP_LOSS_RECORD_KEY_TAG],
+  ["GapChallengeRecordKeyTag", GAP_CHALLENGE_RECORD_KEY_TAG],
 ])}
 // PublicationIDKind is the kind byte of a publication id, which the publication digest hashes
 // before the id's text: a source's Nats-Msg-Id, or the stream position of a source that carries
@@ -207,6 +219,8 @@ ${constBlock(
     ["HeaderGapFrom", GAP_FROM_HEADER],
     ["HeaderGapThrough", GAP_THROUGH_HEADER],
     ["HeaderGapFirstSeq", GAP_FIRST_SEQ_HEADER],
+    ["HeaderGapContext", GAP_CONTEXT_HEADER],
+    ["HeaderGapLoss", GAP_LOSS_HEADER],
     ["HeaderSessionContexts", SESSION_CONTEXTS_HEADER],
   ]
 )}
@@ -275,7 +289,7 @@ ${constBlock("// The words of a role receipt answer (receipt.go).", [
   ...words("ReceiptRefusal", ROLE_RECEIPT_REFUSALS),
 ])}
 ${constBlock(
-  "// The keys of a context's records in envoy_context_records, the domain tags of a context's ckey\n// and of the topic digest, and the version every form of the context operation carries\n// (context_records.go).",
+  "// The keys of a context's records in envoy_context_records, the domain tags of a context's ckey,\n// of the topic digest and of a binding's history, and the version every form of the context\n// operation carries (context_records.go).",
   [
     ["ContextHeadKeyToken", ENVOY_CONTEXT_HEAD_KEY_TOKEN],
     ["ContextSyncKey", ENVOY_CONTEXT_SYNC_KEY],
@@ -285,20 +299,23 @@ ${constBlock(
     ["ContextStagedKeyToken", ENVOY_CONTEXT_STAGED_KEY_TOKEN],
     ["ContextKeyTag", ENVOY_CONTEXT_KEY_TAG],
     ["TopicDigestTag", ENVOY_TOPIC_DIGEST_TAG],
+    ["ContextHistoryTag", ENVOY_CONTEXT_HISTORY_TAG],
     ["ContextChangeVersion", ENVOY_CONTEXT_CHANGE_VERSION],
   ]
 )}
 ${constBlock(
-  "// The words of the context operation's forms: a change's kind, a refusal answer's word and a part\n// request item's kind, whose byte on the wire is its index in contextPartKinds plus one.",
+  "// The words of the context operation's forms: a change's kind, a refusal answer's word, a\n// challenge's reason and a part request item's kind, whose byte on the wire is its index in\n// contextPartKinds plus one.",
   [
     ...words("ContextChange", ENVOY_CONTEXT_CHANGE_KINDS),
     ...words("ContextRefusal", ENVOY_CONTEXT_REFUSALS),
+    ...words("ContextChallenge", ENVOY_CONTEXT_CHALLENGE_REASONS),
     ...words("ContextPart", ENVOY_CONTEXT_PART_KINDS),
   ]
 )}
 var (
 ${wordList("contextChangeKinds", "ContextChange", ENVOY_CONTEXT_CHANGE_KINDS)}
 ${wordList("contextRefusals", "ContextRefusal", ENVOY_CONTEXT_REFUSALS)}
+${wordList("contextChallengeReasons", "ContextChallenge", ENVOY_CONTEXT_CHALLENGE_REASONS)}
 ${wordList("contextPartKinds", "ContextPart", ENVOY_CONTEXT_PART_KINDS)}
 )
 
@@ -306,6 +323,8 @@ ${constBlock(
   "// The encoded maxima of the context operation's forms, each derived in\n// src/envoy-native-context-records.ts, and the most topics a manifest names.",
   [
     ["ContextCommitAnswerMaxBytes", ENVOY_CONTEXT_COMMIT_ANSWER_MAX_BYTES],
+    ["ContextBindingMaxBytes", ENVOY_CONTEXT_BINDING_MAX_BYTES],
+    ["ContextChallengeMaxBytes", ENVOY_CONTEXT_CHALLENGE_MAX_BYTES],
     ["ContextPartRequestMaxBytes", ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES],
     ["ContextManifestMaxBytes", ENVOY_CONTEXT_MANIFEST_MAX_BYTES],
     ["ContextManifestMaxTopics", ENVOY_CONTEXT_MANIFEST_MAX_TOPICS],
