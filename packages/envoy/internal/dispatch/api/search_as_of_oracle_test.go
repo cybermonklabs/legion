@@ -203,8 +203,8 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // in two changed after the cut, each for every reader and for a reader who may see few. With
 // nothing changed and every reader, it plants the two controls of rule 6 that read every arm
 // (cutControlReadsMainAsHead, with its own control of a read of one block planted in each arm,
-// cutControlReadsPlantedRead; cutControlReadsExtraScan), and in each case for every reader the
-// control that makes the issue arm's check twice (cutControlReadsDoubledCheck).
+// cutControlReadsPlantedRead; cutControlReadsExtraScan), and in each case the control that makes
+// the issue arm's check twice (cutControlReadsDoubledCheck).
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
@@ -232,9 +232,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 			cutControlReadsMainAsHead(t, database, main, mainReads, label)
 			cutControlReadsExtraScan(t, database, live, mainReads, label)
 		}
-		if !c.few {
-			cutControlReadsDoubledCheck(t, database, live, headReads, label)
-		}
+		cutControlReadsDoubledCheck(t, database, live, headReads, label)
 	})
 }
 
@@ -300,8 +298,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // test reads the project of the ask's issue alone, else its document's (cutControlBeforeFill). In
 // the status search, it plants the control that reads the issue's version for every window before
 // the arm's filters and fails unless the version-read checker finds it (cutControlReadsVersion).
-// In each case for every reader, each scenario plants the control of the read count that makes the
-// issue arm's check twice on the search of the project searched (cutControlReadsDoubledCheck).
+// In each case, each scenario plants the control of the read count that makes the issue arm's
+// check twice on the search of the project searched (cutControlReadsDoubledCheck).
 //
 // The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
@@ -423,9 +421,7 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 			cutControlReadsMainAsHead(t, database, scoped.main, mainReads, label)
 			cutControlReadsExtraScan(t, database, scoped.live, mainReads, label)
 		}
-		if !c.few {
-			cutControlReadsDoubledCheck(t, database, scoped.live, headReads, label)
-		}
+		cutControlReadsDoubledCheck(t, database, scoped.live, headReads, label)
 	}
 	if crossing {
 		holdScoped(t)
@@ -2122,8 +2118,8 @@ func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label
 // cutReadsHold reads each meaning arm of live and of main, the head's and main's statement of
 // one search at one cut (cutReadsArmBlocks), fails the test on each problem rule 6 finds between
 // them (cutReadsCostProblems), label naming the case, and answers the head's and main's reads:
-// the version-read check reads the head's (cutReadsVersionHolds), and the controls of rule 6
-// read against main's.
+// the version-read check and the control of the read count read the head's (cutReadsVersionHolds,
+// cutControlReadsDoubledCheck), and the controls of rule 6 read against main's.
 func cutReadsHold(t *testing.T, database *store.Store, live, main explaintest.Statement, label string) (headReads, mainReads map[string]cutReadsArm) {
 	t.Helper()
 	mainReads = cutReadsArmBlocks(t, database, main)
@@ -2268,11 +2264,13 @@ func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaint
 // plants in the walk instead. The repeated scalar subquery always passes and preserves the
 // windows. The copy is judged against the head's own reads of the same search (headReads, from
 // cutReadsHold), not against main's: rule 6 lets the head read up to main's blocks, and how far
-// main's reads stand above the head's is not fixed (main's issue arm has read 6709 blocks in one
-// database and 7339 in another of the same code, the head's 5244 in both), so a fault the count
+// main's reads stand above the head's is not fixed. In changed 1 in 2 for every reader of
+// TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail, main's issue arm read 6709 blocks in
+// one database and 7339 in another of the same code, the head's 5244 in both, so a fault the count
 // does see can still read fewer blocks than main's. cutReadsHold holds the head to main's reads on
-// its own. Only reader=all cases use this control: hidden windows skip the check, so a search a
-// reader may see few of need run it on no window at all.
+// its own. Each window the arm keeps passed its visibility test and so ran the check, and running
+// it again reads at least one block, so the copy must walk as the head walks and read at least one
+// more block for each row the head's arm keeps.
 func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head explaintest.Statement, headReads map[string]cutReadsArm, label string) {
 	t.Helper()
 	label += " control of the read count with the issue arm's check made twice for each window"
@@ -2286,10 +2284,11 @@ func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head expla
 	}
 	arm := searchMeaningArmKinds["issue"]
 	copied, own := cutReadsArmBlocks(t, database, planted)[arm], headReads[arm]
-	t.Logf("READ COST %s arm=issue head=%.0f copy=%.0f", label, own.blocks, copied.blocks)
-	if own.blocks <= 0 || copied.blocks <= own.blocks {
-		t.Errorf("%s: the copy's issue arm reads %.0f blocks, want more than the %.0f the head's statement reads: the count does not see the check made twice",
-			label, copied.blocks, own.blocks)
+	t.Logf("READ COST %s arm=issue head=%.0f copy=%.0f rows=%.0f head_walk=%.0f copy_walk=%.0f",
+		label, own.blocks, copied.blocks, own.rows, own.walk, copied.walk)
+	if own.rows <= 0 || copied.walk != own.walk || copied.blocks-own.blocks < own.rows {
+		t.Errorf("%s: the copy's issue arm walks %.0f and reads %.0f blocks, want the head's walk of %.0f and at least one block more than the head's %.0f for each of its %.0f rows: the count does not see the check made twice",
+			label, copied.walk, copied.blocks, own.walk, own.blocks, own.rows)
 	}
 }
 
