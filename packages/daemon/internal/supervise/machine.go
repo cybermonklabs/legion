@@ -1663,18 +1663,18 @@ type Deps struct {
 	// machine's own Clock, and is not answered at or after that moment.
 	IssueBackgroundWork func(ctx context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error)
 	// AdoptionBackgroundLimit is `worker_background_hours`, the bound of a phase task's hold by the
-	// adoption gate: when a turn or background hold notifies the architect, and how long after the
-	// task's first hold the gate refuses its send (refuseHeldSend). It never allows the adoption.
-	// Zero bounds nothing.
+	// adoption gate: when a turn or background hold notifies the architect, and how long after a
+	// hold of the task began the gate refuses its send (refuseHeldSend). It never allows the
+	// adoption. Zero bounds nothing.
 	AdoptionBackgroundLimit time.Duration
 	// AdoptionBackgroundStalled reports whether it queued the notice. A failed write is
 	// retried at the next adoption decision.
 	AdoptionBackgroundStalled func(context.Context, Claim, AdoptionBackgroundStall) (bool, error)
 	// AdoptionRefused tells the project's controller of a send the adoption gate refused past
 	// AdoptionBackgroundLimit, and reports whether it queued the notice. The machine asks it at
-	// the first refusal of each bound period and of each launch of the waiting claim
-	// (refuseHeldSend); a failed write is asked again at the next refusal. nil tells nobody, and
-	// the refusal is still written on the task.
+	// the first refusal of each hold, of each bound period that hold runs and of each launch of the
+	// waiting claim (refuseHeldSend); a failed write is logged and asked again at the next refusal.
+	// nil tells nobody, and the refusal is still written on the task.
 	AdoptionRefused func(context.Context, Claim, AdoptionRefusal) (bool, error)
 	// StepStands says whether d, a delivery queued for c, is still the work of c's issue: the step
 	// the workflow queued it for still stands, c's claim running an open run of the issue at d's

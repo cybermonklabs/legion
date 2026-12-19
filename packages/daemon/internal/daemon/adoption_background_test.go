@@ -831,7 +831,7 @@ func TestAPhaseTaskTheAdoptionGateHoldsPastWorkerBackgroundHoursIsRefusedAndTheC
 				rig.t.Fatalf("the start of the planner's turn: %v", err)
 			}
 			planning.Wait()
-			return adoptionHolder{token: planner, hold: "turn", end: func() {
+			return adoptionHolder{token: planner, hold: "with a turn or a send in flight", end: func() {
 				rig.reports.put(planner, launch, supervise.ActivityReport{At: rig.clock.Now()})
 				if err := planning.Handle(rig.ctx, supervise.StreamTurnEnd{Claim: planner}); err != nil {
 					rig.t.Fatalf("the end of the planner's turn: %v", err)
@@ -880,13 +880,13 @@ func TestAPhaseTaskTheAdoptionGateHoldsPastWorkerBackgroundHoursIsRefusedAndTheC
 					first.refusal, first.waiting.Token, rig.tester, holder.token, holder.hold, bound)
 			}
 
-			// Each later decision refuses again; within the same bound and launch the controller is
-			// not told again.
+			// A later decision still refuses the send, but with the same holder, hold, bound and
+			// launch nothing new is written on the task, logged or told.
 			rig.clock.advance(time.Minute)
 			rig.wake()
 			rig.requireHeld("the holder still held the working copy past the bound")
-			if view := rig.storedTask(); view.SendFailures != 2 {
-				t.Fatalf("sendFailures = %d at the second refusal, want 2", view.SendFailures)
+			if view := rig.storedTask(); view.SendFailures != 1 {
+				t.Fatalf("sendFailures = %d at a refusal that changed nothing, want the first refusal's 1", view.SendFailures)
 			}
 			if told := refusals.all(); len(told) != 1 {
 				t.Fatalf("the controller was told %+v within the first bound, want the one refusal", told)
@@ -894,23 +894,40 @@ func TestAPhaseTaskTheAdoptionGateHoldsPastWorkerBackgroundHoursIsRefusedAndTheC
 
 			// The controller's suspend and resume_agent launch the tester again, and the ready's
 			// send is refused at once: the bound still counts from the task's first hold, and the
-			// new launch is told.
+			// new launch is written and told.
 			testerLaunch := rig.waiting.Claim().Generation
-			rig.findGone(rig.tester, rig.waiting, false)
+			if err := rig.waiting.Handle(rig.ctx, supervise.RequestSuspend{Claim: rig.tester, By: supervise.SuspendedByController,
+				Reason: "the controller suspends the waiting claim", Asked: true}); err != nil {
+				t.Fatalf("the controller's suspend of the tester: %v", err)
+			}
+			rig.waiting.Wait()
+			if c := rig.waiting.Claim(); c.State != supervise.StateSuspended {
+				t.Fatalf("the tester is %s after the controller's suspend, want suspended", c.State)
+			}
+			if err := rig.waiting.Handle(rig.ctx, supervise.RequestResume{Claim: rig.tester, By: supervise.SuspendedByController}); err != nil {
+				t.Fatalf("the controller's resume_agent of the tester: %v", err)
+			}
+			rig.waiting.Wait()
 			if c := rig.waiting.Claim(); c.Generation == testerLaunch {
-				t.Fatalf("the tester runs launch %d once its process was found gone, want its relaunch", c.Generation)
+				t.Fatalf("the tester runs launch %d after the controller's resume_agent, want its next launch", c.Generation)
 			}
 			rig.sayReady(rig.tester, rig.waiting)
 			rig.waiting.Wait()
-			rig.requireHeld("the holder still held the working copy at the relaunched tester's ready")
+			rig.requireHeld("the holder still held the working copy at the resumed tester's ready")
+			if view := rig.storedTask(); view.SendFailures != 2 {
+				t.Fatalf("sendFailures = %d at the resumed tester's ready, want 2", view.SendFailures)
+			}
 			told = refusals.all()
 			if len(told) != 2 || told[1].waiting.Generation == testerLaunch || told[1].refusal.Holder != holder.token {
-				t.Fatalf("the controller was told %+v after the tester's relaunch, want a second refusal of its new launch", told)
+				t.Fatalf("the controller was told %+v after the tester's resume, want a second refusal of its new launch", told)
 			}
 
-			// A further bound is told again.
+			// A further bound is written and told again.
 			rig.clock.advance(bound)
 			rig.wake()
+			if view := rig.storedTask(); view.SendFailures != 3 {
+				t.Fatalf("sendFailures = %d at the second bound, want 3", view.SendFailures)
+			}
 			told = refusals.all()
 			if len(told) != 3 || told[2].refusal.Period != 2 {
 				t.Fatalf("the controller was told %+v at the second bound, want a third refusal, of period 2", told)
@@ -941,4 +958,97 @@ func TestAPhaseTaskHeldBrieflyByBackgroundWorkGoesWhenTheWorkEndsWithNoRefusal(t
 	rig.wake()
 	rig.requireTesterSent("once the implementer's subagent ended")
 	rig.requireUnrefused(refusals, "the hold lasted a minute")
+}
+
+// The bound counts one hold, not the task's whole wait: a decision that finds nothing holding the
+// working copy lets the task go, and a later hold of the same task starts the bound again. Here the
+// gate lets the tester's task go after a minute's hold, the tester's own agent is in a turn of its
+// own (the adoption asks it, and records it working instead of sending), and that turn lasts past
+// the bound. When it ends, a new hold of the same task, the same delivery, is a new hold: it is not
+// refused, and nothing is told, until it has itself lasted the bound.
+func TestALaterHoldOfTheSameTaskStartsTheAdoptionGatesBoundAgain(t *testing.T) {
+	t.Parallel()
+	const bound = 4 * time.Hour
+	refusals := &adoptionRefusals{}
+	rig := newBackgroundRigWith(t, func(d *supervise.Deps) {
+		d.AdoptionBackgroundLimit, d.AdoptionRefused = bound, refusals.tell
+	})
+	launch, testerLaunch := rig.writing.Claim().Generation, rig.waiting.Claim().Generation
+	rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now(), Background: true, Kinds: []string{"subagent"}})
+	rig.deliverTesterTask()
+	rig.requireHeld("the implementer's subagent ran")
+
+	// The subagent ends, and the gate lets the task go, into the tester's own turn.
+	rig.clock.advance(time.Minute)
+	rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now()})
+	rig.testerConn.SetStreaming(true)
+	rig.wake()
+	rig.requireHeld("the tester's own agent was in a turn")
+	if c := rig.waiting.Claim(); c.State != supervise.StateWorking || c.Pending == nil || c.Pending.ID != "outbox:2" {
+		t.Fatalf("the tester is %s holding %+v, want it recorded working with outbox:2 still pending", c.State, c.Pending)
+	}
+
+	// Its turn ends past the bound, and the implementer's next subagent holds the same task.
+	rig.clock.advance(bound + time.Hour)
+	rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now(), Background: true, Kinds: []string{"subagent"}})
+	rig.reports.put(rig.tester, testerLaunch, supervise.ActivityReport{At: rig.clock.Now()})
+	rig.testerConn.SetStreaming(false)
+	if err := rig.waiting.Handle(rig.ctx, supervise.StreamTurnEnd{Claim: rig.tester}); err != nil {
+		t.Fatalf("the end of the tester's own turn: %v", err)
+	}
+	rig.waiting.Wait()
+	rig.requireHeld("the implementer's next subagent ran")
+	if c := rig.waiting.Claim(); c.Pending == nil || c.Pending.ID != "outbox:2" {
+		t.Fatalf("the tester holds %+v, want outbox:2, the same task, still pending", c.Pending)
+	}
+	rig.requireUnrefused(refusals, "the second hold of the task had just begun")
+
+	rig.clock.advance(bound)
+	rig.wake()
+	if view := rig.storedTask(); view.SendFailures != 1 {
+		t.Fatalf("sendFailures = %d once the second hold lasted the bound, want the one refused send", view.SendFailures)
+	}
+	if told := refusals.all(); len(told) != 1 || told[0].refusal.Period != 1 || told[0].refusal.Age != bound {
+		t.Fatalf("the controller was told %+v once the second hold lasted the bound, want one refusal of its first bound", told)
+	}
+}
+
+// A controller's notice of a refused send that the store did not take fails no decision: the
+// refusal is written on the task all the same, and the next refusal tells the notice again.
+func TestAFailedNoticeOfARefusedSendFailsNoDecisionAndIsToldAgain(t *testing.T) {
+	t.Parallel()
+	const bound = 4 * time.Hour
+	var mu sync.Mutex
+	tries, failing := 0, true
+	rig := newBackgroundRigWith(t, func(d *supervise.Deps) {
+		d.AdoptionBackgroundLimit = bound
+		d.AdoptionRefused = func(context.Context, supervise.Claim, supervise.AdoptionRefusal) (bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			tries++
+			if failing {
+				return false, errors.New("the store took no notice")
+			}
+			return true, nil
+		}
+	})
+	launch := rig.writing.Claim().Generation
+	rig.reports.put(rig.implementer, launch, supervise.ActivityReport{At: rig.clock.Now(), Background: true, Kinds: []string{"subagent"}})
+	rig.deliverTesterTask()
+	rig.clock.advance(bound)
+	rig.wake()
+	rig.requireHeld("the implementer's subagent ran past the bound")
+	if view := rig.storedTask(); view.SendFailures != 1 || !strings.Contains(view.LastSendError, string(rig.implementer)) {
+		t.Fatalf("the tester's task as read_state shows it is %+v after a refusal whose notice failed, want the refusal written", view)
+	}
+	mu.Lock()
+	failing = false
+	mu.Unlock()
+	rig.clock.advance(time.Minute)
+	rig.wake()
+	mu.Lock()
+	defer mu.Unlock()
+	if tries != 2 {
+		t.Fatalf("the controller's notice was tried %d times, want the failed try and one more at the next refusal", tries)
+	}
 }

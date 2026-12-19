@@ -1,15 +1,16 @@
 kind: Fixed
 body: |-
   A phase task the adoption gate holds no longer waits for ever with no word. Its hold is bounded
-  by `worker_background_hours`, counted from the task's first hold: past it, each decision that
-  still holds the task refuses its send, logs the refusal and writes it on the task's record of
-  failed sends, so `read_state` shows `sendFailures` and a `lastSendError` that names the holding
-  claim and what holds the working copy. The project's controller gets an `adoption-refused`
-  notice at the first refusal, for each further bound and after each launch of the waiting claim,
-  whichever claim holds. Before, the architect's notice of the hold went once per holder, and a
-  controller's suspend and resume_agent of the waiting claim met the same hold with no notice, no
-  record on the task and no new log line. The task still stays pending and goes once nothing holds
-  it.
+  by `worker_background_hours`, counted from the start of the hold; a decision that finds nothing
+  holding the task ends the hold. Past the bound, each decision that still holds the task refuses
+  its send. The first refusal, and each later one that changes the holder, what holds, the bound
+  period or the waiting claim's launch, is logged and written on the task's record of failed sends,
+  so `read_state` shows `sendFailures` and a `lastSendError` that names the holding claim and what
+  holds the working copy. The project's controller gets an `adoption-refused` notice at the first
+  refusal of a hold, for each further bound and after each launch of the waiting claim, whichever
+  claim holds. Before, the architect's notice of the hold went once per holder, and a controller's
+  suspend and resume_agent of the waiting claim met the same hold with no notice, no record on the
+  task and no new log line. The task still stays pending and goes once nothing holds it.
 time: 2026-12-19T13:07:09Z
 custom:
   Issue: adoption-refusal

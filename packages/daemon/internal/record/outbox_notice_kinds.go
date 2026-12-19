@@ -147,14 +147,16 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // says which architect is told, and for which claim none.
 //
 // An adoption-refused notice names a phase task that the adoption gate has held for
-// `worker_background_hours` or longer, counted from its first hold, so that each decision now
-// refuses its send (supervise's refuseHeldSend): its Role and Phase are the waiting claim's and
+// `worker_background_hours` or longer, counted from when that hold began, so that each decision
+// now refuses its send (supervise's refuseHeldSend): its Role and Phase are the waiting claim's and
 // the task's, and its Reason names the waiting claim, the task, the claim that holds the working
 // copy and what holds it, and what the controller can do. The task stays pending, and its record
-// of failed sends names the same holder on the state's claim view. It is told once for each
-// launch of the waiting claim and each further bound the hold runs, also across a restart (the
-// daemon's adoptionRefused), never through admit.Admission.wakeController, whose rule keeps one
-// unsent notice per kind. No earlier release decodes the kind: the rollback section
+// of failed sends names the same holder on the state's claim view. One hold is told once for each
+// launch of the waiting claim and each further bound it runs, also across a restart (the daemon's
+// adoptionRefused), never through admit.Admission.wakeController, whose rule keeps one unsent
+// notice per kind. It is no runtime.OutcomeAdoptionRefused (`adoption_refused`), the shim's refusal
+// to adopt the working copy for a send already under way. No earlier release decodes the kind:
+// the rollback section
 // docs/rollbacks/sections/rolling-back-the-release-that-refuses-a-send-the-adoption-gate-holds-past-its-bound.md
 // deletes its unsent rows.
 const (

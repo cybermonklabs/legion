@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -39,8 +38,8 @@ type AdoptionBackgroundStall struct {
 // AdoptionRefusal is a send of a phase task that the adoption gate refused because its hold had
 // lasted Bound (Deps.AdoptionBackgroundLimit) or longer (refuseHeldSend). DeliveryID and Phase
 // are the task's; Holder is the claim that holds the working copy and Hold what holds it, in
-// words; FirstHeld is the task's first hold in this daemon, and Age how long ago that was. Period
-// is how many whole bounds Age spans, one at the first refusal.
+// words; FirstHeld is when this hold of the task began in this daemon (adoptionFirstHold), and Age
+// how long ago that was. Period is how many whole bounds Age spans, one at the first refusal.
 type AdoptionRefusal struct {
 	DeliveryID string
 	Phase      phase.Phase
@@ -74,15 +73,33 @@ type adoptionTurnHold struct {
 }
 
 // adoptionFirstHold is the bound of a delivery's hold by the adoption gate (refuseHeldSend): since
-// is the delivery's first hold of any kind in this daemon, across holders, turns and launches of
-// the waiting claim. No stored fact dates that first hold, so a daemon restart starts its clock
-// again, as adoptionTurnHold's; an in-process rebuild keeps it. toldPeriod and toldGeneration are
-// the bound period and the waiting claim's launch the controller was last told of, zero before.
+// is when the gate began to hold the delivery this time, across holders, turns and launches of the
+// waiting claim, and a decision that finds nothing holding it ends the hold (adoptionHeld), so the
+// next hold of the same delivery starts the bound again. No stored fact dates that first hold, so a
+// daemon restart starts its clock again, as adoptionTurnHold's; an in-process rebuild keeps it.
+// written is the refusal last written on the delivery, and told the bound period and the waiting
+// claim's launch the controller was last told of; each is zero before.
 type adoptionFirstHold struct {
-	delivery       string
-	since          time.Time
-	toldPeriod     uint64
-	toldGeneration uint64
+	delivery string
+	since    time.Time
+	written  adoptionRefusalWritten
+	told     adoptionRefusalTold
+}
+
+// adoptionRefusalWritten is what a refusal wrote on the delivery and in the log: a later refusal
+// that changes none of it writes nothing (refuseHeldSend).
+type adoptionRefusalWritten struct {
+	period     uint64
+	generation uint64
+	holder     claim.Token
+	hold       string
+}
+
+// adoptionRefusalTold is the bound period and the waiting claim's launch the controller was told
+// of (Deps.AdoptionRefused).
+type adoptionRefusalTold struct {
+	period     uint64
+	generation uint64
 }
 
 const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task"
@@ -160,16 +177,23 @@ func (m *Machine) AdoptionClaim(adoption AdoptionCopy) (Claim, bool) {
 func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery Delivery, asked bool) (bool, error) {
 	adoption := AdoptionCopy{Issue: m.claim.Issue, Branch: delivery.BranchOf(m.claim.Issue), Claim: m.claim.Token}
 	if other, held, err := m.adoptionHeldByTurn(ctx, delivery, adoption); err != nil || held {
-		return true, errors.Join(err, m.refuseHeldSend(ctx, delivery, other, turnHoldWords(other)))
+		m.refuseHeldSend(ctx, delivery, other, turnHoldWords(other))
+		return true, err
 	}
 	hold, err := m.issueBackgroundWork(ctx, adoption)
 	if err != nil {
 		return false, err
 	}
 	if hold.Holder != "" {
-		return true, errors.Join(m.noteAdoptionBackgroundHold(ctx, delivery, hold), m.refuseHeldSend(ctx, delivery, hold.Holder, backgroundHoldWords(hold)))
+		err := m.noteAdoptionBackgroundHold(ctx, delivery, hold)
+		m.refuseHeldSend(ctx, delivery, hold.Holder, backgroundHoldWords(hold))
+		return true, err
 	}
+	// Nothing of another claim holds the task now, so its hold has ended: a later hold of the same
+	// delivery starts the bound again (adoptionFirstHold), and the agent's own turn below is no
+	// hold of the gate's.
 	m.adoptionBackgroundHold = adoptionBackgroundHold{}
+	m.adoptionFirstHold = adoptionFirstHold{}
 	m.disarm(TimerAdoptionRetry)
 	if !asked {
 		if streaming, _ := m.streaming(ctx, conn); streaming {
@@ -182,7 +206,8 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 	}
 	other, held, err := m.adoptionHeldByTurn(ctx, delivery, adoption)
 	if err != nil || held {
-		return true, errors.Join(err, m.refuseHeldSend(ctx, delivery, other, turnHoldWords(other)))
+		m.refuseHeldSend(ctx, delivery, other, turnHoldWords(other))
+		return true, err
 	}
 	return false, nil
 }
@@ -244,19 +269,24 @@ func backgroundHoldWords(hold AdoptionBackgroundHold) string {
 
 // refuseHeldSend bounds the adoption gate's hold of the claim's pending task, delivery, which the
 // gate holds now for holder, what hold says. The bound is worker_background_hours
-// (Deps.AdoptionBackgroundLimit), counted from the task's first hold in this daemon
-// (adoptionFirstHold), whoever held it then. Below it, the task waits, as it always has. At or past
-// it, every decision that holds the task refuses its send: the task stays pending and is asked
-// again at the next decision, and the refusal is written on the task's record of failed sends
+// (Deps.AdoptionBackgroundLimit), counted from when this hold of the task began in this daemon
+// (adoptionFirstHold), whoever held it then; a decision that finds nothing holding the task ends
+// the hold (adoptionHeld). Below the bound, the task waits, as it always has. At or past it, every
+// decision that holds the task refuses its send, and the task stays pending and is asked again at
+// the next decision. The first refusal, and each later one that changes the holder, what holds, the
+// bound period or the waiting claim's launch, is written on the task's record of failed sends
 // (Delivery.SendFailures, LastSendFailureAt, LastSendError), which the state's claim views serve,
-// naming the holder and what holds. Nothing else would show why an owed task does not go: the
-// architect's notice of the hold is told once per holder (reportAdoptionStall), and a controller
-// that suspends and resumes the waiting claim sees its ready's send held again with no word. The
-// controller is told too (Deps.AdoptionRefused), at the first refusal of each whole bound the hold
-// has run and of each launch of the waiting claim, so a hold that lasts, or comes back after a
-// resume, is told again whoever holds. The refusal charges no budget: it is no fault of the
+// naming the holder and what holds, and in the log; a refusal that changes none of them writes
+// nothing more, so a held task does not write the store and the log at every sweep. Nothing else
+// would show why an owed task does not go: the architect's notice of the hold is told once per
+// holder (reportAdoptionStall), and a controller that suspends and resumes the waiting claim sees
+// its ready's send held again with no word. The controller is told too (Deps.AdoptionRefused), at
+// the first refusal of each whole bound the hold has run and of each launch of the waiting claim,
+// so a hold that lasts, or comes back after a resume, is told again whoever holds. A notice the
+// store did not take is logged and told again at the next refusal; it fails no decision, since the
+// refusal is written whatever became of it. The refusal charges no budget: it is no fault of the
 // claim's.
-func (m *Machine) refuseHeldSend(ctx context.Context, delivery Delivery, holder claim.Token, hold string) error {
+func (m *Machine) refuseHeldSend(ctx context.Context, delivery Delivery, holder claim.Token, hold string) {
 	now := m.deps.Clock.Now()
 	first := &m.adoptionFirstHold
 	if first.delivery != delivery.ID || first.since.IsZero() {
@@ -265,8 +295,28 @@ func (m *Machine) refuseHeldSend(ctx context.Context, delivery Delivery, holder 
 	bound, age := m.deps.AdoptionBackgroundLimit, now.Sub(first.since)
 	p := m.claim.Pending
 	if bound <= 0 || age < bound || p == nil || p.ID != delivery.ID {
-		return nil
+		return
 	}
+	period, generation := uint64(age/bound), m.claim.Generation
+	written := adoptionRefusalWritten{period: period, generation: generation, holder: holder, hold: hold}
+	told := adoptionRefusalTold{period: period, generation: generation}
+	controller := "told before"
+	if first.told != told {
+		var err error
+		controller, err = m.tellAdoptionRefused(ctx, AdoptionRefusal{DeliveryID: p.ID, Phase: p.Phase, Holder: holder, Hold: hold,
+			FirstHeld: first.since, Age: age, Bound: bound, Period: period})
+		if err != nil {
+			controller = "failed"
+			m.log.Warn("supervise: the controller's notice of a send the adoption gate refused was not written; the next refusal tells it again",
+				"delivery", p.ID, "holder", holder, "error", err)
+		} else {
+			first.told = told
+		}
+	}
+	if first.written == written {
+		return
+	}
+	first.written = written
 	p.SendFailures++
 	p.LastSendFailureAt = now
 	p.LastSendError = fmt.Sprintf("the adoption gate has held this phase task since %s, past worker_background_hours (%s): %s",
@@ -274,27 +324,18 @@ func (m *Machine) refuseHeldSend(ctx context.Context, delivery Delivery, holder 
 	if err := m.putPending(ctx); err != nil {
 		m.log.Warn("supervise: the refused send was not recorded on the delivery; settle writes it again", "delivery", p.ID, "error", err)
 	}
-	period, controller := uint64(age/bound), "told before"
-	if first.toldPeriod != period || first.toldGeneration != m.claim.Generation {
-		var err error
-		if controller, err = m.tellAdoptionRefused(ctx, AdoptionRefusal{DeliveryID: p.ID, Phase: p.Phase, Holder: holder, Hold: hold,
-			FirstHeld: first.since, Age: age, Bound: bound, Period: period}); err != nil {
-			return err
-		}
-		first.toldPeriod, first.toldGeneration = period, m.claim.Generation
-	}
 	m.log.Warn("supervise: the adoption gate has held this phase task past worker_background_hours; its send is refused, and the task stays pending until nothing holds the working copy",
 		"delivery", p.ID, "issue", m.claim.Issue, "holder", holder, "hold", hold, "firstHeld", first.since, "age", age, "controller", controller)
-	return nil
 }
 
 // tellAdoptionRefused tells the controller of refusal (Deps.AdoptionRefused) and answers what
-// became of the notice, for the refusal's log line. A failed write is the decision's error, and
-// the next refusal tells it again.
+// became of the notice, for the refusal's log line: queued, or not written where the route wrote
+// no row (a claim of another project's issue, a deployment with no workflow, an event already
+// recorded as told, or no route at all).
 func (m *Machine) tellAdoptionRefused(ctx context.Context, refusal AdoptionRefusal) (string, error) {
 	tell := m.deps.AdoptionRefused
 	if tell == nil {
-		return "no route", nil
+		return "not written", nil
 	}
 	writing, cancel := m.bounded(ctx)
 	defer cancel()

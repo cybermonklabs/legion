@@ -408,7 +408,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "Hours before the daemon notifies the architect of a running activity report or a turn/send hold on working-copy adoption, and the bound of a phase task's hold by that adoption gate: past it, counted from the task's first hold, each decision that still holds the task refuses its send, records the refusal on the task, and tells the controller once for each launch of the waiting claim and each further bound. Neither releases the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
+			Description: "Hours before the daemon notifies the architect of a running activity report or a turn/send hold on working-copy adoption, and the bound of a phase task's hold by that adoption gate: past it, counted from when the hold began, each decision that still holds the task refuses its send, the refusal is recorded on the task, and the controller is told once for each launch of the waiting claim and each further bound. Neither releases the hold. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{

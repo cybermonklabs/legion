@@ -110,9 +110,10 @@ func TestATurnAdoptionNoticeNamesTheTurnCauseAndDeduplicatesByDelivery(t *testin
 
 // A send the adoption gate refused past worker_background_hours (supervise's refuseHeldSend) is
 // told to the project's controller in a controller notice of kind adoption-refused, a wake, which
-// names the waiting claim, its task, the holder and what holds. One refusal is told once for each
+// names the waiting claim, its task, the holder and what holds. One hold is told once for each
 // launch of the waiting claim and each bound period, across a restart, whoever holds: the same
-// launch and period told again writes nothing, and a new launch or a further period is told.
+// hold, launch and period told again writes nothing, and a new launch, a further period or a new
+// hold of the same task in the same launch (another first hold) is told.
 func TestAnAdoptionRefusalTellsTheControllerOncePerLaunchAndBound(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -174,7 +175,11 @@ func TestAnAdoptionRefusalTellsTheControllerOncePerLaunchAndBound(t *testing.T) 
 	if written, err := boot().adoptionRefused(ctx, waiting, refusal); err != nil || !written {
 		t.Fatalf("a further bound: written=%v, err=%v; want a new notice", written, err)
 	}
-	if rows := outboxRowsOfKind(t, pool, waiting.Issue, record.OutboxKindControllerNotice); rows != 2 {
-		t.Fatalf("outbox holds %d controller notices after the new launch and the further bound, want 2", rows)
+	refusal.Period, refusal.FirstHeld = 1, refusal.FirstHeld.Add(9*time.Hour)
+	if written, err := boot().adoptionRefused(ctx, waiting, refusal); err != nil || !written {
+		t.Fatalf("a second hold of the task in the same launch, at its first bound: written=%v, err=%v; want a new notice", written, err)
+	}
+	if rows := outboxRowsOfKind(t, pool, waiting.Issue, record.OutboxKindControllerNotice); rows != 3 {
+		t.Fatalf("outbox holds %d controller notices after the new launch, the further bound and the second hold, want 3", rows)
 	}
 }
