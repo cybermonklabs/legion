@@ -315,6 +315,10 @@ type bootConfig struct {
 	// /api/v1/_test/backlink-hold (a browser case of a page whose issue the fill has not reached).
 	// Only DISPATCH_TEST_BACKLINK_HOLD_ISSUES, under the test hooks, sets it (backlinkHoldIssues).
 	BacklinkHoldIssues []string
+	// BacklinkCountPasses is DISPATCH_BACKLINK_COUNT_PASSES, how many count passes the backlink
+	// count's fill runs at once across the processes of a definition (backlinkCountPasses); a
+	// process runs no more than a quarter of its shared pool of them (backlinkFillPasses).
+	BacklinkCountPasses int
 	// OIDCIssuers and OIDCAudience configure verification of projected service-account tokens:
 	// DISPATCH_OIDC_ISSUER's issuers (oidc.ParseNamedIssuers), one with no name for a bare issuer
 	// URL, and DISPATCH_OIDC_AUDIENCE. Both set or neither; none means no verifier.

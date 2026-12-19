@@ -595,6 +595,11 @@ func (h *backlinkHold) release() { h.releaseOnce.Do(func() { close(h.freed) }) }
 // it, and once the first is let go both settle to Q. two-definitions holds the same of workers of
 // two definitions: B skips ACME-2 while A holds it, B's issue mark of it stays and B stores no
 // part of it, and after A's release B counts it, each definition's stored count Q(NULL).
+// n-fill-passes-in-one-process holds it of one process's fill with N = 4 passes and its mark loop:
+// over a new definition with 8 issues to fill and writes marking 2 of them, the 4 fill passes
+// stand at the gate after their claims while the mark loop passes, skipping the marked issue a
+// fill pass holds; no two passes, of the fill or the mark loop, are ever inside one issue's claim
+// at once, and once the worker settles each issue's stored count is Q(NULL).
 func TestTwoWorkersNeverCountOneIssueAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -701,6 +706,69 @@ func TestTwoWorkersNeverCountOneIssueAtOnce(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, a.Definition, backlinkReaders)
 		requireBacklinkCountsAreQ(t, database, b.Definition, backlinkReaders, "ACME-2")
 	})
+
+	t.Run("n-fill-passes-in-one-process", func(t *testing.T) {
+		t.Parallel()
+		database := newFillSeed(t)
+		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+			createFillIssue(t, tx, "ACME-7")
+			createFillIssue(t, tx, "ACME-8")
+		})
+		dropBacklinkMarks(t, database)
+		fill := newBacklinkWorker(t, database, "definition")
+		marks := &BacklinkWorker{Pool: database.Pool, Definition: fill.Definition, Process: "backlink-test-marks", Logger: fill.Logger, build: fill.build}
+		// ACME-2 comes first in the fill's order with the write's link, which the first 4 passes
+		// take; ACME-8, with one, comes after them.
+		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+			comment := createReferenceComment(t, tx, "ACME-1")
+			for _, key := range []string{"ACME-2", "ACME-8"} {
+				execFixture(t, tx, "cite "+key, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', $2, 'mentions')`, comment, key)
+			}
+		})
+		var mu sync.Mutex
+		claims := map[string]int{}
+		var overlaps []string
+		watch := func(_ context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			switch point {
+			case backlinkCountAfterClaim:
+				if claims[issue]++; claims[issue] > 1 {
+					overlaps = append(overlaps, issue)
+				}
+			case backlinkCountAfterCommit:
+				claims[issue]--
+			}
+			return nil
+		}
+		marks.at = watch
+		gate := holdFillPasses(fill, func(string) bool { return false }, watch)
+		run := startFillRound(t, fill, 4, gate.open)
+		held := gate.awaitStanding(t, 4, run)
+		pass, err := marks.Pass(ctx)
+		if err != nil {
+			t.Fatalf("the mark loop's pass while 4 fill passes stand at the gate: %v", err)
+		}
+		if !slices.Contains(held, "ACME-2") || pass.Skipped == 0 {
+			t.Errorf("with 4 fill passes at the gate holding %q, the mark loop's pass counted %d issues and skipped %d, want ACME-2, which a write marked, held and skipped",
+				held, pass.Counted, pass.Skipped)
+		}
+		gate.open()
+		run.wait(t)
+		settleBacklinks(t, database, marks)
+		mu.Lock()
+		if len(overlaps) > 0 {
+			t.Errorf("two passes were inside the claim of %q at once", overlaps)
+		}
+		mu.Unlock()
+		for n := 1; n <= 8; n++ {
+			key := fmt.Sprintf("ACME-%d", n)
+			if parts, want := storedBacklinkParts(t, database.Pool, key, fill.Definition), baseBacklinkCount(t, database.Pool, key, nil); parts[""] != want {
+				t.Errorf("%s stores %v, want its first part Q(NULL), %d", key, parts, want)
+			}
+		}
+		requireBacklinkCountsAreQ(t, database, fill.Definition, backlinkReaders)
+	})
 }
 
 // exportedSnapshot opens a REPEATABLE READ transaction, takes its snapshot and exports it, and
@@ -734,7 +802,11 @@ func snapshotXmin(t *testing.T, q store.Queryer) string {
 // committed, after another worker has counted ACME-2 with that write, is refused and stores
 // nothing, and the later count stands. same-xmin-different-writes holds it where the two
 // snapshots have the same xmin, which an open transaction holds back, and still differ by the
-// write: a check of the xmin would let the earlier one through.
+// write: a check of the xmin would let the earlier one through. fill-pass holds it of a fill pass,
+// whose slot statement, the first of its transaction, took its snapshot: held after that statement
+// and before its claim (backlinkFillAfterSlot) while a write cites the issue it took, ACME-3, and
+// another worker counts ACME-3 with the write and commits, the pass is refused at its claim and
+// stores nothing, and the other worker's count stands.
 func TestAnEarlierSnapshotNeverReplacesALaterCount(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T, pinned bool) {
@@ -803,6 +875,57 @@ func TestAnEarlierSnapshotNeverReplacesALaterCount(t *testing.T) {
 	t.Run("same-xmin-different-writes", func(t *testing.T) {
 		t.Parallel()
 		run(t, true)
+	})
+	t.Run("fill-pass", func(t *testing.T) {
+		t.Parallel()
+		database := newFillSeed(t)
+		var comment string
+		commitBacklinkWrite(t, database, func(tx pgx.Tx) { comment = createReferenceComment(t, tx, "ACME-1") })
+		fill := newBacklinkWorker(t, database, "definition")
+		other := &BacklinkWorker{Pool: database.Pool, Definition: fill.Definition, Process: "backlink-test-other", Logger: fill.Logger, build: fill.build}
+		before := baseBacklinkCount(t, database.Pool, "ACME-3", nil)
+		var counted map[string]int
+		held, claimed := false, false
+		fill.at = func(_ context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
+			if issue != "ACME-3" {
+				return nil
+			}
+			switch point {
+			case backlinkFillAfterSlot:
+				if held {
+					return nil
+				}
+				held = true
+				// The pass's context holds its transaction's connection: the write and the other
+				// worker's count take connections of their own.
+				ctx := context.Background()
+				if _, err := database.Pool.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-3', 'mentions')`, comment); err != nil {
+					return fmt.Errorf("cite ACME-3 while the fill pass stands after its slot: %w", err)
+				}
+				stored, err := other.count(ctx, "ACME-3")
+				if err != nil || !stored {
+					return fmt.Errorf("the other worker's count of ACME-3 stored %t: %v", stored, err)
+				}
+				counted = storedBacklinkParts(t, database.Pool, "ACME-3", fill.Definition)
+			case backlinkCountAfterClaim:
+				claimed = true
+			}
+			return nil
+		}
+		fillRound(t, fill)
+		if !held {
+			t.Fatal("the fill never stood between its slot and its claim of ACME-3")
+		}
+		if claimed {
+			t.Error("the fill pass claimed ACME-3 in a snapshot taken before the other worker's count of it committed")
+		}
+		requireBacklinkQChanged(t, database, "ACME-3", nil, before)
+		if parts := storedBacklinkParts(t, database.Pool, "ACME-3", fill.Definition); !maps.Equal(parts, counted) || parts[""] == before {
+			t.Errorf("after the fill ACME-3's parts are %v, want the other worker's count with the write, %v", parts, counted)
+		}
+		fill.at = nil
+		settleBacklinks(t, database, fill)
+		requireBacklinkCountsAreQ(t, database, fill.Definition, backlinkReaders)
 	})
 }
 
@@ -1068,7 +1191,7 @@ func TestANewDefinitionWakesTheMarkLoopAndTheFill(t *testing.T) {
 	database := newFillSeed(t)
 	identity := newBacklinkIdentity(database.Pool, "backlink-test", slog.New(slog.DiscardHandler), thisBacklinkBuild())
 	marks := startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkMarks(ctx, identity, nil) })
-	fill := startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkFill(ctx, identity) })
+	fill := startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkFill(ctx, identity, 1) })
 	untilBacklinkLoopWaits(t, marks, "the mark loop, its process holding no definition, to wait")
 	untilBacklinkLoopWaits(t, fill, "the fill, its process holding no definition, to wait")
 	before := baseBacklinkCount(t, database.Pool, "ACME-4", nil)
@@ -1126,7 +1249,7 @@ func TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds(t *testing.T) {
 		t.Fatalf("hold the count of ACME-3: %v", err)
 	}
 	t.Cleanup(func() { ReleaseBacklinkCount() })
-	startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkFill(ctx, identity) })
+	startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkFill(ctx, identity, 1) })
 	testwait.Receive(t, "the fill to stand before the commit of its count of ACME-3", hold.Standing())
 	before := baseBacklinkCount(t, database.Pool, "ACME-3", nil)
 	if _, err := database.Pool.Exec(ctx, `

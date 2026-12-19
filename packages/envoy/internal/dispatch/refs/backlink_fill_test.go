@@ -124,10 +124,11 @@ func fillTimes(t *testing.T, database *store.Store, definition string) (started,
 	return started, ended
 }
 
-// fillRound runs one round of worker's fill, failing t on an error.
+// fillRound runs one round of worker's fill with one pass, the N of every check of the fill but
+// those that set their own, failing t on an error.
 func fillRound(t *testing.T, worker *BacklinkWorker) backlinkFillRound {
 	t.Helper()
-	round, err := worker.fill(context.Background())
+	round, err := worker.fill(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("a round of the fill: %v", err)
 	}
@@ -144,9 +145,18 @@ func fillRound(t *testing.T, worker *BacklinkWorker) backlinkFillRound {
 //     that order and keeps the fill from ending; the mark loop counts it, by its own insert's mark,
 //     and the next round ends the fill, after its count;
 //   - issue-made-after-the-end: once the fill has ended, an issue made with links is counted by the
-//     mark loop, and the fill's start and end stay as they were.
+//     mark loop, and the fill's start and end stay as they were;
+//   - n-passes-most-links-first: one process's round with N = 3 passes, held at the barrier, which
+//     the check lets go one issue at a time (requireFillOrderAtTheBarrier): each pass that opens
+//     holds the issue with the most links that is neither stored nor claimed;
+//   - n-slots-two-processes: the same over two processes, each a child of this test binary
+//     (TestTheBacklinkFillChild) with N = 3, so 6 passes for 3 slots. The second starts once the
+//     first holds the 3 slots, and its passes look for a slot again for several back-offs with no
+//     pass of the barrier moving; then each pass the check lets go stands past its commit until the
+//     passes stand still again, so the slot its commit freed goes to a pass that had found none.
 //
-// Each ends with every stored count Q.
+// The cases before the last two run with one pass (fillRound), and compare the exact order of the
+// counts' commits. Each ends with every stored count Q.
 func TestFillOrder(t *testing.T) {
 	t.Parallel()
 	filled := func(t *testing.T) (*store.Store, *BacklinkWorker, []string) {
@@ -247,6 +257,77 @@ func TestFillOrder(t *testing.T) {
 		}
 		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 	})
+	t.Run("n-passes-most-links-first", func(t *testing.T) {
+		t.Parallel()
+		database := newFillSeed(t)
+		worker := newBacklinkWorker(t, database, "definition")
+		barrier := holdBacklinkFillBarrier(t, database, backlinkFillBarrierKey, slices.Sorted(maps.Keys(fillLinks)))
+		atBacklinkFillBarrier(worker, backlinkFillBarrierKey, 0)
+		run := startFillRound(t, worker, 3, func() { barrier.releaseAll(t) })
+		requireFillOrderAtTheBarrier(t, database, worker.Definition, barrier, nil, func() string {
+			if run.over() {
+				return fmt.Sprintf("the round ended (%v)", run.err)
+			}
+			return ""
+		})
+		if round := run.wait(t); !round.ended || round.counted != len(fillLinks) {
+			t.Errorf("the round counted %d issues and ended %t, want every issue, %d, and its end", round.counted, round.ended, len(fillLinks))
+		}
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	})
+	t.Run("n-slots-two-processes", func(t *testing.T) {
+		t.Parallel()
+		database := newFillSeed(t)
+		worker := newBacklinkWorker(t, database, "definition")
+		issues := slices.Sorted(maps.Keys(fillLinks))
+		barrier := holdBacklinkFillBarrier(t, database, backlinkFillBarrierKey, issues)
+		after := holdBacklinkFillBarrier(t, database, backlinkFillAfterKey, issues)
+		t.Cleanup(func() {
+			barrier.releaseAll(t)
+			after.releaseAll(t)
+		})
+		child := backlinkFillChild{Database: database.Pool.Config().ConnString(), Definition: "definition", Passes: 3,
+			Barrier: backlinkFillBarrierKey, After: backlinkFillAfterKey}
+		child.Process = "backlink-fill-a"
+		first := startBacklinkFillProcess(t, child)
+		held := testwait.Until(t, "the first process's passes to hold the 3 slots at the barrier", func() ([]backlinkFillWait, bool) {
+			ended := first.exited()
+			waits := barrier.waiting(t, database.Pool)
+			if len(waits) > 3 {
+				t.Fatalf("%d passes of one process with 3 slots wait at the barrier: %v", len(waits), waits)
+			}
+			if len(waits) < 3 && ended {
+				t.Fatalf("%s ended (%v) with %d passes at the barrier:\n%s", first.name, first.err, len(waits), first.output.String())
+			}
+			return waits, len(waits) == 3
+		})
+		child.Process = "backlink-fill-b"
+		second := startBacklinkFillProcess(t, child)
+		second.awaitRanked(t)
+		testwait.Span(t, 4*backlinkFillBackOff,
+			"a pass that finds no free slot takes nothing and writes nothing a check could wait for: the span lets the second process's passes look for a slot again several times")
+		if waits := barrier.waiting(t, database.Pool); !slices.Equal(waits, held) || second.exited() {
+			t.Fatalf("with the 3 slots held, the passes at the barrier moved from %v to %v (the second process ended: %t)", held, waits, second.exited())
+		}
+		processes := []*backlinkFillProcess{first, second}
+		requireFillOrderAtTheBarrier(t, database, worker.Definition, barrier, after, func() string {
+			for _, process := range processes {
+				if process.exited() {
+					return fmt.Sprintf("%s ended (%v):\n%s", process.name, process.err, process.output.String())
+				}
+			}
+			return ""
+		})
+		for _, process := range processes {
+			if roundErr := process.requireEnded(t); roundErr != "<nil>" {
+				t.Errorf("%s's round ended with %s", process.name, roundErr)
+			}
+		}
+		if _, ended := fillTimes(t, database, worker.Definition); ended.IsZero() {
+			t.Error("the two processes' rounds counted every issue and neither ended the fill")
+		}
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	})
 }
 
 // TestFillResumesAfterACrash holds the fill across a stop: a worker's fill is stopped by a fault in
@@ -267,7 +348,7 @@ func TestFillResumesAfterACrash(t *testing.T) {
 		}
 		return nil
 	})
-	if _, err := first.fill(context.Background()); err == nil {
+	if _, err := first.fill(context.Background(), 1); err == nil {
 		t.Fatal("the stopped fill answered no error")
 	}
 	if got := firstOrder.read(); !slices.Equal(got, fillOrder[:2]) {
@@ -296,7 +377,10 @@ func TestFillResumesAfterACrash(t *testing.T) {
 // TestHotWriteDuringFill holds a write into the issue the fill counts at that moment: the fill
 // stands after it has counted ACME-3, the first of its order, and before its store, while a write
 // citing ACME-3 commits without waiting for it; the fill stores what its snapshot held, leaves the
-// write's mark and ends, and once the mark loop settles ACME-3's stored count is Q.
+// write's mark and ends, and once the mark loop settles ACME-3's stored count is Q. n-fill-passes
+// holds a write into an issue the fill has counted while N = 4 fill passes stand at the gate after
+// their claims: the mark loop counts it, and its stored count is Q(NULL) with the write before any
+// of the 4 is let go.
 func TestHotWriteDuringFill(t *testing.T) {
 	t.Parallel()
 	database := newFillSeed(t)
@@ -337,6 +421,37 @@ func TestHotWriteDuringFill(t *testing.T) {
 	worker.at = nil
 	settleBacklinks(t, database, worker)
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+
+	t.Run("n-fill-passes", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database := newFillSeed(t)
+		var comment string
+		commitBacklinkWrite(t, database, func(tx pgx.Tx) { comment = createReferenceComment(t, tx, "ACME-1") })
+		fill := newBacklinkWorker(t, database, "definition")
+		marks := &BacklinkWorker{Pool: database.Pool, Definition: fill.Definition, Process: "backlink-test-marks", Logger: fill.Logger, build: fill.build}
+		gate := holdFillPasses(fill, func(issue string) bool { return issue == "ACME-3" }, nil)
+		run := startFillRound(t, fill, 4, gate.open)
+		held := gate.awaitStanding(t, 4, run)
+		if parts := storedBacklinkParts(t, database.Pool, "ACME-3", fill.Definition); len(parts) == 0 {
+			t.Fatalf("with 4 fill passes at the gate holding %q, the fill stored no count of ACME-3, the first of its order", held)
+		}
+		before := baseBacklinkCount(t, database.Pool, "ACME-3", nil)
+		if _, err := database.Pool.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-3', 'mentions')`, comment); err != nil {
+			t.Fatalf("cite ACME-3 while 4 fill passes stand at the gate: %v", err)
+		}
+		requireBacklinkQChanged(t, database, "ACME-3", nil, before)
+		if _, err := marks.Pass(ctx); err != nil {
+			t.Fatalf("a pass of the mark loop while 4 fill passes stand at the gate: %v", err)
+		}
+		if parts, want := storedBacklinkParts(t, database.Pool, "ACME-3", fill.Definition), baseBacklinkCount(t, database.Pool, "ACME-3", nil); parts[""] != want {
+			t.Errorf("while 4 fill passes stood at the gate holding %q, the mark loop stored ACME-3's parts %v, want its first part Q(NULL) with the write, %d", held, parts, want)
+		}
+		gate.open()
+		run.wait(t)
+		settleBacklinks(t, database, marks)
+		requireBacklinkCountsAreQ(t, database, fill.Definition, backlinkReaders)
+	})
 }
 
 // TestHeldIssuesAreNotCountedUntilReleased holds the issue hold a test process starts with

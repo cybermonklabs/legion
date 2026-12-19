@@ -156,7 +156,7 @@ func TestTheBaseServersWritesAreCountedAfterRedeploy(t *testing.T) {
 	filled := make(chan struct{})
 	go func() {
 		defer close(filled)
-		refs.RunBacklinkFill(fillContext, identity)
+		refs.RunBacklinkFill(fillContext, identity, 1)
 	}()
 	testwait.Eventually(t, "this build's fill to end", func() bool {
 		var ended bool

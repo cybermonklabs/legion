@@ -164,6 +164,9 @@ const (
 	backlinkDistributeBeforeCommit backlinkPoint = "distribute-before-commit"
 	// backlinkFillRanked is the fill's, once it has read the issues it counts, in their order.
 	backlinkFillRanked backlinkPoint = "fill-ranked"
+	// backlinkFillAfterSlot is a fill pass's, after the slot statement, the first of its count
+	// transaction, and before its claim of the issue it took.
+	backlinkFillAfterSlot backlinkPoint = "fill-after-slot"
 )
 
 // reach tells the test's hook, if one is set, that the pass stands at point.

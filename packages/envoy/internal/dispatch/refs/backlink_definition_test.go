@@ -487,12 +487,12 @@ func (p *backlinkProcess) fill(t *testing.T, database *store.Store) *BacklinkWor
 	return worker
 }
 
-// fillToTheEnd runs worker's fill rounds until its fill ends.
+// fillToTheEnd runs worker's fill rounds, each with one pass, until its fill ends.
 func fillToTheEnd(t *testing.T, worker *BacklinkWorker) {
 	t.Helper()
 	var failure error
 	testwait.Eventually(t, "the fill to end", func() bool {
-		round, err := worker.fill(context.Background())
+		round, err := worker.fill(context.Background(), 1)
 		if err != nil {
 			failure = err
 			return true

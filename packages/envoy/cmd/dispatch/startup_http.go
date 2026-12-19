@@ -176,8 +176,9 @@ func (state *startupState) prepareServer() {
 	if boot.BacklinkWorkerOff {
 		slog.Info("dispatch: the backlink count's mark loop, fill and sweep are off in this process", "setting", "DISPATCH_TEST_BACKLINK_WORKER", "value", "0")
 	} else {
+		passes := backlinkFillPasses(boot.BacklinkCountPasses, database.Pool.Sizes().Shared, slog.Default())
 		backlinkLoops.Go(func() { refs.RunBacklinkMarks(ctx, backlinks, backlinkMarksWake) })
-		backlinkLoops.Go(func() { refs.RunBacklinkFill(ctx, backlinks) })
+		backlinkLoops.Go(func() { refs.RunBacklinkFill(ctx, backlinks, passes) })
 		backlinkLoops.Go(func() { refs.RunBacklinkSweep(ctx, backlinks, backlinkSweepLeases) })
 	}
 	waitBacklinks := backlinkLoops.Wait

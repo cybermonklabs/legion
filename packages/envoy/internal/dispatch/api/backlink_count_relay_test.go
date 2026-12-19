@@ -930,7 +930,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig.breakListener(t)
 		fill, stop := context.WithCancel(context.Background())
 		filled := make(chan struct{})
-		go func() { defer close(filled); refs.RunBacklinkFill(fill, rig.identity) }()
+		go func() { defer close(filled); refs.RunBacklinkFill(fill, rig.identity, 1) }()
 		testwait.UntilPolling(t, 20*time.Millisecond, "the fill to end (whether it has)", func() (bool, bool) {
 			var ended bool
 			if err := rig.database.Pool.QueryRow(context.Background(), `select fill_ended_at is not null from issue_backlink_count_definitions where id = $1`, rig.definition).Scan(&ended); err != nil {
