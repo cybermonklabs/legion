@@ -14,7 +14,8 @@ body: |-
   advances, and an entry of no priority leaves `priority_rank` out.
   `Dispatch-As-Of` gives the time of the answer, a re-read naming its ETag is answered 304, and a
   read at a past time answers the asks open then and names the threads it leaves out in
-  `Dispatch-As-Of-Absent`. The request's log line names `shape=counts` or `shape=list`.
+  `Dispatch-As-Of-Absent`. The access line of a `shape=counts` request names
+  `read_shape=shape=counts`; the list, the route's default form, names no `read_shape`.
 time: 2026-12-17T15:25:49Z
 custom:
     Issue: INFRA-1152

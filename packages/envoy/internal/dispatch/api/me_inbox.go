@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -149,7 +148,13 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		}
 		request.WaitingOn = login
 	}
-	accesslog.NoteShape(ctx, query.Shape)
+	// The counts are a form of the route's read of their own (read_shape=shape=counts); the list,
+	// its default form, notes no member, and at a cut noteReadShape adds as_of=set.
+	var shape readShape
+	if request.CountsOnly {
+		shape.members = append(shape.members, readShapeMember{"shape", meInboxShapeCounts})
+	}
+	noteReadShape(ctx, shape)
 	page, err := inbox.Read(ctx, s.deps.Store.Pool, request)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
