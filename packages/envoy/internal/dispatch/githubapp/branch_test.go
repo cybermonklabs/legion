@@ -110,13 +110,13 @@ func TestBranchOtherFailures(t *testing.T) {
 
 // A SHA-256 repository names its commits and trees by 64 digits, and each read of the App that
 // holds GitHub's answer to a whole commit takes one: a branch's head (Branch), a ref's commit
-// (Ref), a merge base (MergeBase), a commit's root tree (CommitTree) and a check run's head
+// (Ref), a commit's root tree (CommitTree) and parent (GitCommit) and a check run's head
 // (CheckRun).
 func TestTheAppReadsTakeASHA256CommitSHA(t *testing.T) {
 	const (
-		head = "4a6c0d2b9e8f71356b0a2c4e6f8d1a3b5c7e9f0a2b4c6d8e0f1a3b5c7d9e1f23"
-		base = "5b7d1e3c0f9a82467c1b3d5f7a9e2b4c6d8f0a1b3c5d7e9f1a2b4c6d8e0f2a34"
-		tree = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+		head   = "4a6c0d2b9e8f71356b0a2c4e6f8d1a3b5c7e9f0a2b4c6d8e0f1a3b5c7d9e1f23"
+		parent = "5b7d1e3c0f9a82467c1b3d5f7a9e2b4c6d8f0a1b3c5d7e9f1a2b4c6d8e0f2a34"
+		tree   = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
 	)
 	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.EscapedPath() {
@@ -124,10 +124,8 @@ func TestTheAppReadsTakeASHA256CommitSHA(t *testing.T) {
 			fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q,"type":"commit"}}`, head)
 		case "/repos/legion/arch/commits/main":
 			fmt.Fprint(w, head)
-		case "/repos/legion/arch/compare/main..." + head:
-			fmt.Fprintf(w, `{"merge_base_commit":{"sha":%q}}`, base)
 		case "/repos/legion/arch/git/commits/" + head:
-			fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q}}`, head, tree)
+			fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}]}`, head, tree, parent)
 		case "/repos/legion/arch/check-runs/7":
 			fmt.Fprintf(w, `{"id":7,"name":"ci","head_sha":%q,"app":{"id":15368}}`, head)
 		default:
@@ -143,8 +141,11 @@ func TestTheAppReadsTakeASHA256CommitSHA(t *testing.T) {
 	}{
 		{"Branch", func() (string, error) { return client.Branch(ctx, "ghs_installation", "legion", "arch", "main") }, head},
 		{"Ref", func() (string, error) { return client.Ref(ctx, "ghs_installation", "legion", "arch", "main") }, head},
-		{"MergeBase", func() (string, error) { return client.MergeBase(ctx, "ghs_installation", "legion", "arch", head) }, base},
 		{"CommitTree", func() (string, error) { return client.CommitTree(ctx, "ghs_installation", "legion", "arch", head) }, tree},
+		{"GitCommit", func() (string, error) {
+			commit, err := client.GitCommit(ctx, "ghs_installation", "legion", "arch", head)
+			return strings.Join(commit.Parents, " "), err
+		}, parent},
 		{"CheckRun", func() (string, error) {
 			run, err := client.CheckRun(ctx, "ghs_installation", "legion", "arch", 7)
 			return run.HeadSHA, err
