@@ -115,8 +115,9 @@ func (s *Store) FillHistory(ctx context.Context, entity string, gate *HistoryGat
 // lease and holds no connection between ranges: each range is one short transaction on the shared
 // pool that reads every progress row, works on the first owed fill whose row records no pass (a
 // passed fill only once none such is owed), and locks that fill's row with skip locked, so two
-// processes never work on two fills at once and never wait on each other. A range that failed
-// outside its write is logged, and the loop tries again historyFillRetry later.
+// processes never work on two fills at once, and one waits on another only where its rest after a
+// failed write waits for the range that took the row first. A range that failed outside its write
+// is logged, and the loop tries again historyFillRetry later.
 func RunHistoryFills(ctx context.Context, s *Store, gate *HistoryGate) {
 	runHistoryFills(ctx, s, gate, HistoryFillOptions{})
 }

@@ -370,11 +370,11 @@ func requireTheSelectionRule(t *testing.T, w world, entity *historyEntity) {
 }
 
 // A picked entity's shadow reads its history and not its events once its fill is done: on a store
-// under the cut decorator with a gate of its own, the entity's fill, run as the server runs it
-// (store.FillHistory), records itself done in that gate (a database migrated on an empty log owes
-// none), and then a state whose history row is changed to disagree with its event's payload
-// answers, at its cut, the history row's value. Each read answers the payload's value first, so the
-// row holds a state the payload decides too.
+// under the cut decorator with a gate of its own, the entity's fill (store.FillHistory) records
+// itself done in that gate (a database migrated on an empty log owes none), and then a state whose
+// history row is changed to disagree with its event's payload answers, at its cut, the history
+// row's value. Each read answers the payload's value first, so the row holds a state the payload
+// decides too.
 func TestAPickedEntityReadsItsHistoryAtACut(t *testing.T) {
 	t.Parallel()
 	for _, entity := range registeredHistory() {
@@ -427,14 +427,14 @@ func TestAPickedEntityReadsItsHistoryAtACut(t *testing.T) {
 // and the fills' progress rows), writes the row's steps before the history tables and the
 // triggers, between them and the progress rows, around the triggers, or after the fill, and holds
 // the history to one row for each event its selection rule selects, the rows of the events written
-// after the trigger and before the fill to the trigger alone. It reads once the entity's fill, run
-// as the server runs it (store.FillHistory), records itself done in the gate the reads take. A run
-// that writes nothing before the triggers, or nothing before the fill, starts from a template
-// already migrated through them (historyStart). The cuts are each time T the workload holds, at
-// T - 1µs, T and T + 1µs: each event's created_at and each time the entity's times name. Then each
-// non-event rule of the shadow holds its payload and its cut fixed, sets the rule's source in each
-// variant, and compares the payload derivation with the history reader in each. Each variant runs
-// on a database of its own, beside the others.
+// after the trigger and before the fill to the trigger alone. It reads once the entity's fill
+// (store.FillHistory) records itself done in the gate the reads take. A run that writes nothing
+// before the triggers, or nothing before the fill, starts from a template already migrated through
+// them (historyStart). The cuts are each time T the workload holds, at T - 1µs, T and T + 1µs:
+// each event's created_at and each time the entity's times name. Then each non-event rule of the
+// shadow holds its payload and its cut fixed, sets the rule's source in each variant, and compares
+// the payload derivation with the history reader in each. Each variant runs on a database of its
+// own, beside the others.
 func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
 	t.Parallel()
 	for _, entity := range registeredHistory() {

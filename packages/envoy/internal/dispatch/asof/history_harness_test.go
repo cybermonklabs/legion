@@ -419,8 +419,7 @@ func (r *historyRun) applyTriggers() {
 
 // applyFill holds the trigger to each event written since applyTriggers, then applies the
 // migrations through the history fills' progress rows (applyProgressRows) and runs the entity's
-// fill as the server runs it (store.FillHistory) until it records itself done in the gate the run's
-// reads take.
+// fill (store.FillHistory) until it records itself done in the gate the run's reads take.
 func (r *historyRun) applyFill() {
 	r.t.Helper()
 	if wrong := r.recordedWrong(r.watermark, triggerTypes(r.t, r.w.database.Pool, r.entity)); len(wrong) > 0 {
