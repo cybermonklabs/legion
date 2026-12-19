@@ -30,6 +30,7 @@ CONTAINERS = [
     "TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone",
     "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
     "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
+    "TestLegionReaderCountsNoMalformedGithubRateMessageOfAPrivateProject",
     "TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic",
     "TestOneRecord",
     "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
