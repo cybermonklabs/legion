@@ -696,7 +696,11 @@ func TestARemovedDocumentsRevisionsStayKeyed(t *testing.T) {
 	if other := rowsOf("after a later bump", "question_document_revisions", ` and (project_key, owner, parties) is distinct from (null::text, 'deployment', '{}'::text[])`); other != 0 {
 		t.Errorf("after a later bump, %d of the removed document's revision rows hold a key other than owner deployment with no parties", other)
 	}
-	keyExec(t, ctx, database.Pool, "write a search row for the removed document",
+	// The document's search row outlives it (main gives document_search no foreign key), keyed PUB
+	// as written while the document stood; it is written again here as an index racing the removal
+	// writes it after the row is gone.
+	keyExec(t, ctx, database.Pool, "write the removed document's search row again",
+		`delete from document_search where artifact_id = '`+document+`'`,
 		`insert into document_search (artifact_id, number, created_at, search) values ('`+document+`', 1, now(), to_tsvector('simple', 'late'))`)
 	if got := readKeys(t, ctx, database.Pool, "document_search", "artifact_id = '"+document+"'", []string{"project_key", "owner", "parties"}); !slices.Equal(got, []string{keyNull, "deployment", "{}"}) {
 		t.Errorf("after the removal, a search row written for the removed document holds the keys %v, want owner deployment and no parties", got)
