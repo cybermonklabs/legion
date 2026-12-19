@@ -1137,29 +1137,6 @@ jobs:
       pi_legion_version: ${{ needs.legion_build.outputs.pi_legion_version }}
       pi_envoy_version: ${{ needs.legion_build.outputs.pi_envoy_version }}
 
-  # The registry cache CI's image target reads: a build of its own beside worker_image, with the
-  # target's build arguments (both plugin versions empty), that exports every stage's layers and
-  # saves the export's digest. No job needs it, so a slow or failed export never delays or fails the
-  # release; the target then reads the digest an earlier run saved.
-  # why: .github/ci-notes/ci-job-worker-image.md#why-a-job-of-its-own-writes-the-registry-cache
-  worker_image_cache:
-    needs: legion_build
-    if: always() && needs.legion_build.result == 'success'
-    uses: ./.github/workflows/worker-image.yaml
-    # The scopes worker-image.yaml names, as worker_image's call grants them.
-    # why: .github/ci-notes/release.md#why-the-worker-image-call-declares-every-scope-worker-imageyaml-names
-    permissions:
-      contents: read
-      packages: write
-      actions: read
-      checks: write
-      id-token: write
-      attestations: write
-    with:
-      publish: false
-      skip_attest: true
-      cache_export: true
-
   # why: .github/ci-notes/release.md#why-the-image-attestation-is-a-second-call-of-worker-imageyaml
   worker_image_attest:
     needs: [worker_image, publish]

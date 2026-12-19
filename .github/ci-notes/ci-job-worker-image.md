@@ -349,7 +349,7 @@ That exceeded the repository's limit, so main evicted its own entries.
 The Envoy listener measured 136.8 MB a run with `mode=min` against 1.6 GB with `mode=max`.
 `ignore-error=true` keeps a failed cache export from failing the build that pushed the image a release pins, since the cache only saves time.
 
-A second cache, every stage's layers (`mode=max`) in a registry, is written by a job of its own on main, release.yaml's `worker_image_cache` ([its section](#why-a-job-of-its-own-writes-the-registry-cache)), at the digest that job saves ([that section](#why-the-image-target-reads-only-a-digest-main-saved)).
+A second cache, every stage's layers (`mode=max`) in a registry, is written by a workflow of its own on main, worker-image-cache.yaml ([its section](#why-a-workflow-of-its-own-writes-the-registry-cache)), at the digest its build saves ([that section](#why-the-image-target-reads-only-a-digest-main-saved)).
 The image target reads it ([its section](#why-the-image-target-reads-mains-layer-cache)), and so does the release's build ([its section](#why-the-releases-build-reads-the-registry-cache)); the export reads no registry cache.
 
 ## The image target beside the build
@@ -359,7 +359,7 @@ context, the Dockerfile, the platform, the four build arguments) with no output,
 every file the build copies, so the change that reached it is the one a release build builds.
 worker-image.yaml runs no Bazel: its build step stays the image's published build, whose
 provenance, metadata and cache settings guard what a release pins. The target reads the registry
-cache that release.yaml's `worker_image_cache` writes on main, at the digest that job saved, and
+cache that worker-image-cache.yaml writes on main, at the digest its build saved, and
 writes none.
 
 ## Why the image target reads main's layer cache
@@ -370,7 +370,7 @@ Its longest steps in that log were the tar stage's source build and test suite (
 
 A cache of the final image's layers alone does not serve those stages.
 [Job 154036263279 of run 49971799417](https://github.com/cybermonklabs/legion/actions/runs/49971799417/job/154036263279), a release build on main reading the `mode=min` Actions cache on 2026-12-17, served 101 of its 201 steps and still ran the module download (38.3 s), go-licenses (38.4 s), the plugin stage's workspace install (24.3 s) and the go stage (172.0 s).
-So a build on main of its own, release.yaml's `worker_image_cache`, writes every stage's layers (`mode=max`) to `ghcr.io/cybermonklabs/legion/worker-image-cache` under the tag `main`, and the target reads that export at the digest the build saved ([the next section](#why-the-image-target-reads-only-a-digest-main-saved)), never by the tag.
+So a build on main of its own, worker-image-cache.yaml's, writes every stage's layers (`mode=max`) to `ghcr.io/cybermonklabs/legion/worker-image-cache` under the tag `main`, and the target reads that export at the digest the build saved ([the next section](#why-the-image-target-reads-only-a-digest-main-saved)), never by the tag.
 The registry and not the Actions cache holds it, because a `mode=max` export there takes room the other caches need: at 2026-12-17T08:04:11Z the repository's Actions cache held 44,267,715,456 bytes in 1,049 entries against its 50 GB limit (`gh api repos/cybermonklabs/legion/actions/cache/usage`; [the cache footprint](ci-caches.md#the-cache-footprint-on-main-and-the-storage-limit)), and past the limit GitHub evicts the entries read least recently.
 The package is public, so the target pulls it with no login and needs no token: no credential reaches the test leg.
 
@@ -385,12 +385,13 @@ Every FROM image and the BuildKit image already come from ghcr.io, so an outage 
 
 Only main writes the export: `cache-to` is empty off main, as for the Actions cache, and its digest comes only from main's own Actions cache scope, which only runs of main write.
 
-## Why a job of its own writes the registry cache
+## Why a workflow of its own writes the registry cache
 
-release.yaml's `worker_image_cache` calls worker-image.yaml with `cache_export: true`, beside `worker_image`, the release's build, and needing only `legion_build`, as it does.
+worker-image-cache.yaml calls worker-image.yaml with `cache_export: true` on each push to main that release.yaml's paths name, the paths that hold every file the image builds from.
 That call builds the image with the image target's build arguments: the commit, its contract order, and both plugin versions empty, as packages/daemon/worker-image.sh passes them in a merge group.
 It exports every stage's layers to the registry cache, saves the export's digest, pushes no image and attests nothing; its build groups apart from the release's build (`worker-image-cache-<commit>`), so neither waits for the other.
-No job needs it, so a slow or failed export never delays or fails the release, and the target then reads the digest an earlier run saved.
+It is a workflow of its own, not a job of the release run: release.yaml's runs share one concurrency group (`release-<ref>`) that waits for a run to end, so a job of the release run, needed by none, still held the next push's release pending until the export ended, and its failure turned the release run red (a `uses:` job takes no `continue-on-error`).
+Its own group (`worker-image-cache-<ref>`) lets a newer push replace a pending export while a running one finishes; a slow or failed export delays or fails no release, and the readers then read the digest an earlier export saved.
 
 The export first ran inside the release's build step, where it cost about 7 minutes on every run on the release's path and could not fail cleanly.
 In [the scratch writer](https://github.com/cybermonklabs/legion/actions/runs/50054015344/job/154307457787), built as main's build is (the `type=gha` cache source, a release's plugin versions), `exporting cache to registry` took 413.1 s: 332.8 s to prepare the layers and 80.3 s to send them, in a job of 18.5 minutes.

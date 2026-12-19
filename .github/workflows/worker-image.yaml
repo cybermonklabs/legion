@@ -43,7 +43,7 @@ on:
         required: false
         default: ""
       cache_export:
-        description: Build the image as CI's image target builds it (both plugin versions empty) and export every stage's layers to the registry cache the target reads, on main only, saving the export's digest; push no image and attest nothing. release.yaml's worker_image_cache call, beside the release's build
+        description: Build the image as CI's image target builds it (both plugin versions empty) and export every stage's layers to the registry cache the target and the release's build read, on main only, saving the export's digest; push no image and attest nothing. worker-image-cache.yaml's call
         type: boolean
         required: false
         default: false
@@ -104,7 +104,7 @@ jobs:
     timeout-minutes: 30
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
     # A cache_export call groups apart, so the release's build never waits behind the export.
-    # why: .github/ci-notes/ci-job-worker-image.md#why-a-job-of-its-own-writes-the-registry-cache
+    # why: .github/ci-notes/ci-job-worker-image.md#why-a-workflow-of-its-own-writes-the-registry-cache
     concurrency:
       group: worker-image-${{ inputs.cache_export && 'cache-' || '' }}${{ github.sha }}
       cancel-in-progress: false
@@ -244,7 +244,7 @@ jobs:
           # A cache_export call on main writes the registry cache the image target reads, every
           # stage's layers, at the digest the steps after this one save; every other build on main
           # writes the Actions cache it reads itself, and nothing writes off main.
-          # why: .github/ci-notes/ci-job-worker-image.md#why-a-job-of-its-own-writes-the-registry-cache
+          # why: .github/ci-notes/ci-job-worker-image.md#why-a-workflow-of-its-own-writes-the-registry-cache
           cache-to: ${{ github.ref == 'refs/heads/main' && (inputs.cache_export && format('type=registry,ref=ghcr.io/{0}/worker-image-cache:main,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', github.repository) || 'type=gha,mode=min,scope=worker-image,ignore-error=true') || '' }}
           tags: ${{ steps.meta.outputs.tags }}
           # org.opencontainers.image.source is the Dockerfile's LABEL (the in-repo convention).

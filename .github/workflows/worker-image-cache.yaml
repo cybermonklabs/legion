@@ -1,0 +1,92 @@
+name: Worker image cache
+
+# Writes the registry cache that CI's image target and the release's build read: a build of the
+# worker image with the image target's build arguments (both plugin versions empty) that exports
+# every stage's layers and saves the export's digest, on each push to main the release's paths
+# name. A workflow of its own, so no release run waits for it and its failure turns no release red.
+# why: .github/ci-notes/ci-job-worker-image.md#why-a-workflow-of-its-own-writes-the-registry-cache
+on:
+  push:
+    branches: [main]
+    # release.yaml's paths, which hold every file the image builds from.
+    paths:
+      - "package.json"
+      - "bun.lock"
+      - "patches/**"
+      - "packages/contracts/package.json"
+      - "packages/envoy-client/package.json"
+      - "packages/cipher-client/package.json"
+      - "packages/pi-envoy/package.json"
+      - "packages/pi-legion/package.json"
+      - "packages/pi-shared/package.json"
+      - "packages/claude-envoy/**"
+      - "packages/proof-editor/package.json"
+      - "packages/proof-editor/proof-sdk-*.tgz"
+      - "packages/design/package.json"
+      - "packages/dispatch/package.json"
+      - "packages/dispatch/e2e/package.json"
+      - "packages/test-fixtures/package.json"
+      - "packages/envoy/internal/dispatch/pmdoc/gen/package.json"
+      - "docs/site/package.json"
+      - "packages/daemon/**"
+      - "go.work"
+      - "go.work.sum"
+      - "tools/go.mod"
+      - "tools/go.sum"
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
+      - "tools/moves/cmd/**"
+      - "tools/moves/internal/**"
+      - "!tools/**/*_test.go"
+      - "!tools/**/testdata/**"
+      - "!tools/moves/internal/testrepo/**"
+      - "!tools/moves/internal/splittest/**"
+      - "packages/envoy/**"
+      - "packages/envoy-client/**"
+      - "packages/cipher-client/**"
+      - "packages/contracts/**"
+      - "packages/pi-envoy/**"
+      - "packages/pi-legion/**"
+      - "packages/pi-shared/**"
+      - "skills/**"
+      - "scripts/pi-plugin-prepack.sh"
+      - "scripts/bundled-dependencies.ts"
+      - "scripts/third-party-notices.ts"
+      - "scripts/go-third-party-notices.sh"
+      - "tools/pinned/go-licenses/go.mod"
+      - "tools/pinned/go-licenses/go.sum"
+      - "tools/pinned/gopls/go.mod"
+      - "tools/pinned/gopls/go.sum"
+      - "scripts/assemble-third-party-notices.sh"
+      - ".github/go-release-targets.json"
+      - "scripts/daemon-contract-order.sh"
+      - "scripts/daemon-contract.sh"
+      - ".omp-pin"
+      - ".bun-version"
+      - ".dockerignore"
+      - ".github/workflows/worker-image.yaml"
+      - ".github/workflows/worker-image-cache.yaml"
+
+permissions: {}
+
+# One export at a time: a newer push replaces a pending export, and a running one finishes, since
+# the newest finished export is the one both readers want.
+concurrency:
+  group: worker-image-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  export:
+    uses: ./.github/workflows/worker-image.yaml
+    # The scopes worker-image.yaml names, as release.yaml's calls grant them.
+    # why: .github/ci-notes/release.md#why-the-worker-image-call-declares-every-scope-worker-imageyaml-names
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+      checks: write
+      id-token: write
+      attestations: write
+    with:
+      publish: false
+      skip_attest: true
+      cache_export: true

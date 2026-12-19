@@ -1,7 +1,7 @@
 name: Hand a worker image build the registry cache digest main saved
 description: >-
   Restores the newest entry of the Actions cache family worker-image-cache-digest, the digest of
-  the registry cache that release.yaml's cache export on main wrote, and writes it to GITHUB_ENV
+  the registry cache that worker-image-cache.yaml's export on main wrote, and writes it to GITHUB_ENV
   as WORKER_IMAGE_CACHE_DIGEST, which //packages/daemon:worker_image inherits and the release's
   build in worker-image.yaml reads. A restore finds the entry in the run's own ref's scope, which
   only that ref's runs write, or in main's, which only runs of main's own workflow files write.
