@@ -39,7 +39,7 @@ type storeCase struct {
 var growElsewhere = [2]string{"collection=$collection&count=7", "collection=elsewhere&count=7"}
 
 // noGrow cuts the grow, for a case that fails after it and needs no volumes: every volume the
-// grow makes preallocates its 1 GiB in the server's data directory (startWeedOn's
+// grow makes preallocates its 1 GiB in the server's data directory (startWeedServer's
 // -master.volumePreallocate).
 var noGrow = [2]string{"\n  grow\n  configure\n", "\n  configure\n"}
 
@@ -190,28 +190,21 @@ func TestOneCollectionFailsWhenTheRuleDoesNotHold(t *testing.T) {
 }
 
 // The browser runs several stores on one host. Both the HTTP requests and weed shell must reach
-// this store's master and filer, including their non-default gRPC ports, not another store.
-//
-// The server listens on fixed ports. Under tests3_containers_test's block-network, linux-sandbox
-// gives the target a loopback of its own, so no other test's server holds them there; a plain go
-// test shares its host's loopback, where another server may.
+// this store's master and filer, including their non-default gRPC ports, not another store. The
+// server listens on ports the test reserves (startWeedServer), none of them one-collection.sh's
+// defaults.
 func TestOneCollectionWithCustomPorts(t *testing.T) {
 	ctx := context.Background()
-	s := startWeedOn(t, time.Now(), []int{
-		12001, 12002, // -master.port, -master.port.grpc
-		12005, 12006, // -volume.port, -volume.port.grpc
-		12003, 12004, // -filer.port, -filer.port.grpc
-		8333, 18333, // -s3.port, and weed's default -s3.port.grpc for it
-	})
+	s := startWeedServer(t)
 	s.script(t, "one-collection.sh", oneCollection)
 	// runWeedScriptWithin gives a script the step, the collection and the server's log, and then
 	// the server's addresses. Each wrapper here passes one-collection.sh the first three alone, and
 	// the addresses it names itself; this one names none, so the script reads them from the port
 	// variables.
-	variables := s.script(t, "port-variables.sh", `#!/bin/sh
-export SEAWEED_MASTER_PORT=12001 SEAWEED_MASTER_GRPC_PORT=12002 SEAWEED_FILER_PORT=12003 SEAWEED_FILER_GRPC_PORT=12004
+	variables := s.script(t, "port-variables.sh", fmt.Sprintf(`#!/bin/sh
+export SEAWEED_MASTER_PORT=%d SEAWEED_MASTER_GRPC_PORT=%d SEAWEED_FILER_PORT=%d SEAWEED_FILER_GRPC_PORT=%d
 exec sh "$(dirname "$0")/one-collection.sh" "$1" "$2" "$3"
-`)
+`, s.ports[0], s.ports[1], s.ports[4], s.ports[5]))
 	if code, output := runServerScript(ctx, t, s, variables, "prepare"); code != 0 {
 		t.Fatalf("prepare against custom ports: exit %d:\n%s", code, output)
 	}
@@ -229,10 +222,10 @@ exec sh "$(dirname "$0")/one-collection.sh" "$1" "$2" "$3"
 		t.Fatalf("check against custom ports: exit %d:\n%s", code, output)
 	}
 	// Explicit addresses must win even when a caller inherited port variables for another store.
-	positional := s.script(t, "positional-check.sh", `#!/bin/sh
+	positional := s.script(t, "positional-check.sh", fmt.Sprintf(`#!/bin/sh
 export SEAWEED_MASTER_PORT=1 SEAWEED_MASTER_GRPC_PORT=2 SEAWEED_FILER_PORT=3 SEAWEED_FILER_GRPC_PORT=4
-exec sh "$(dirname "$0")/one-collection.sh" "$1" "$2" "$3" 127.0.0.1:12001.12002 127.0.0.1:12003.12004
-`)
+exec sh "$(dirname "$0")/one-collection.sh" "$1" "$2" "$3" %s %s
+`, s.master, s.filer))
 	code, output, err := runWeedScriptWithin(ctx, s, positional, "check", scriptDeadline)
 	if err != nil || code != 0 {
 		t.Fatalf("check with explicit addresses: exit %d, error %v:\n%s", code, err, output)

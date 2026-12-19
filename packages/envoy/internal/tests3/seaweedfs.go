@@ -101,7 +101,7 @@ const requestDeadline = time.Minute
 // (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object).
 const portDeadline = 2 * time.Minute
 
-// stopDeadline bounds the wait for a server startWeedOn started to exit once it was killed,
+// stopDeadline bounds the wait for a server startWeedServer started to exit once it was killed,
 // and for a step of one-collection.sh to give up its output once its deadline killed it.
 const stopDeadline = 10 * time.Second
 
@@ -236,8 +236,11 @@ var portFlags = []string{
 // return is process-start in the timing file; then through GET / with 200 is process-ready.
 //
 // It listens on 127.0.0.1 alone, on ports the kernel chose and t holds for its whole life
-// (testport.Reserve): each reservation binds with SO_REUSEADDR and never listens, so weed binds
-// beside it and no other socket asking the kernel for a port gets one of them.
+// (testport.Reserve), one for each of portFlags in its order: each reservation binds with
+// SO_REUSEADDR and never listens, so weed binds beside it and no other socket asking the kernel
+// for a port gets one of them. The filer's and S3 gateway's unix sockets use a short directory of
+// t's own (testtmp), so none is left behind. The rest of its flags are //bazel/seaweedfs:server's
+// (bazel/seaweedfs/weed_server.sh).
 func startWeedServer(t testing.TB) server {
 	t.Helper()
 	began := time.Now()
@@ -250,15 +253,6 @@ func startWeedServer(t testing.TB) server {
 		t.Cleanup(func() { _ = syscall.Close(fd) })
 		ports[i] = port
 	}
-	return startWeedOn(t, began, ports)
-}
-
-// startWeedOn is startWeedServer on 127.0.0.1 at ports, one for each of portFlags in its order,
-// with began the start of its preparation. The filer's and S3 gateway's unix sockets use a short
-// directory of t's own (testtmp), so none is left behind. The rest of its flags are
-// //bazel/seaweedfs:server's (bazel/seaweedfs/weed_server.sh).
-func startWeedOn(t testing.TB, began time.Time, ports []int) server {
-	t.Helper()
 	s := server{weed: weedPath(t), dir: t.TempDir(), ports: ports}
 	address := func(port, grpc int) string { return "127.0.0.1:" + strconv.Itoa(port) + "." + strconv.Itoa(grpc) }
 	s.master, s.filer = address(s.ports[0], s.ports[1]), address(s.ports[4], s.ports[5])
