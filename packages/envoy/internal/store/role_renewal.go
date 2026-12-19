@@ -19,7 +19,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -47,7 +46,8 @@ type RoleRenewal struct {
 	Renewed []string
 	// Superseded is the roles of Set the renewal refused as superseded, sorted: the registration
 	// stated a holder epoch for each (RenewRoleClaims' epochs) and its claim carries a later one,
-	// so the renewal wrote nothing for it. A registration that states no epoch refuses none.
+	// so the renewal wrote nothing for it. A registration that states no epoch refuses none. The
+	// caller logs each refusal at the level of the registration path it chose, as it logs Dropped.
 	Superseded []string
 	// Dropped is each renewal of Set a claim landed under between the renewal's read and its
 	// write, which renewRoleClaim drops rather than retries, in Set's order. The caller logs
@@ -437,7 +437,7 @@ func roleOfTopic(topic string) (string, bool) {
 // stated is the holder epoch the registration states for role (HolderEpochs.of). A statement
 // reads the claim from the role bucket stream's leader, refuses a claim that carries a later
 // epoch before the write, and after a write that lost its compare-and-swap reads the claim once
-// more from the leader rather than only logging the lost write (writeRoleClaim): either refusal
+// more from the leader rather than only reporting the lost write (writeRoleClaim): either refusal
 // writes nothing and answers errRoleEffectSuperseded, which is no renewal failure and is not
 // recorded as one. The zero statement states none: its claim is read with a direct get and is
 // never refused as superseded.
@@ -457,7 +457,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 		r.renewalFailures.record(r.now(), key, err)
 		return false, nil, err
 	}
-	outcome, standing, err := r.writeRoleClaim(ctx, claim, roleClaimWrite{
+	outcome, _, err := r.writeRoleClaim(ctx, claim, roleClaimWrite{
 		role:     role,
 		attempts: 1,
 		stated:   stated,
@@ -503,13 +503,6 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 		r.renewalFailures.clear(key)
 		return true, nil, nil
 	case outcome == roleClaimWriteSuperseded:
-		r.logger().Info("registry refused a role claim renewal stating an older holder epoch than the claim's",
-			slog.String("role", role),
-			slog.String("session_id", sessionID),
-			slog.String("client_instance_id", clientInstanceID),
-			slog.Uint64("stated_holder_epoch", stated.epoch),
-			slog.Uint64("holder_epoch", standing.HolderEpoch()),
-		)
 		return false, nil, errRoleEffectSuperseded
 	case outcome == roleClaimWriteRaced, outcome == roleClaimWriteMissing:
 		return false, &DroppedRenewal{Role: role, ReadRevision: claim.Revision}, nil
