@@ -11,9 +11,29 @@
 
 # host_tool NAME prints the path of the program NAME itself, and fails naming NAME where it finds
 # none: the first NAME on PATH, or, where that is a link to mise, what that mise names for NAME,
-# and where mise names nothing, the next NAME on PATH.
+# and where mise names nothing, the next NAME on PATH. A NAME that holds a / names one file, and no
+# PATH is walked: where that file is a link to mise, what that mise names for its base name
+# (`mise which` refuses a path), else the file itself, by its absolute path, where it is an
+# executable file. A shim whose mise names nothing then fails too, since no PATH entry follows a
+# file the caller named. That is hostTool's rule for a name that holds a path separator.
 host_tool() {
   local name=$1 found='' candidate program
+  if [[ $name == */* ]]; then
+    candidate=$(realpath -ms -- "$name")
+    if [[ -f $candidate && -x $candidate ]] && program=$(realpath -e -- "$candidate"); then
+      found=$candidate
+      if [ "${program##*/}" = mise ]; then
+        found=$("$program" which "${candidate##*/}" 2>/dev/null) || found=''
+        [[ $found == /* && -f $found && -x $found ]] || found=''
+      fi
+    fi
+    if [ -z "$found" ]; then
+      printf 'host_tool: %s is neither a program of its own nor a mise shim that names one\n' "$name" >&2
+      return 1
+    fi
+    printf '%s\n' "$found"
+    return 0
+  fi
   while IFS= read -r candidate; do
     program=$(realpath -e -- "$candidate" 2>/dev/null) || continue
     if [ "${program##*/}" != mise ]; then

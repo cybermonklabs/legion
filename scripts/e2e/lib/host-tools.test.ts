@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readlinkSync,
+  realpathSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -115,6 +116,58 @@ describe("host_tool", () => {
       stdout: `${standIn}\n`,
       stderr: "",
     });
+  });
+
+  test("a path to a mise shim is replaced by what its mise names for the base name", () => {
+    const dir = directories();
+    const real = script(join(dir, "installs", "tmux"), "echo real tmux");
+    const mise = standInMise(dir, { tmux: real });
+    const named = shim(join(dir, "shims"), "tmux", mise);
+    expect(sourced(`host_tool ${JSON.stringify(named)}`, systemPath, dir)).toEqual({
+      code: 0,
+      stdout: `${real}\n`,
+      stderr: "",
+    });
+    expect(existsSync(join(dir, "shim-ran"))).toBe(false);
+  });
+
+  test("a path to a program of its own is that path", () => {
+    const dir = directories();
+    const standIn = script(join(dir, "stand-ins", "bun"), 'echo "stand-in bun $*"');
+    expect(sourced(`host_tool ${JSON.stringify(standIn)}`, systemPath, dir)).toEqual({
+      code: 0,
+      stdout: `${standIn}\n`,
+      stderr: "",
+    });
+  });
+
+  test("a relative path to a program of its own is taken against the working directory", () => {
+    const dir = directories();
+    const standIn = script(join(dir, "stand-ins", "bun"), 'echo "stand-in bun $*"');
+    const run = sourced(`cd ${JSON.stringify(dir)}\nhost_tool ./stand-ins/bun`, systemPath, dir);
+    expect(run).toEqual({ code: 0, stdout: `${realpathSync(standIn)}\n`, stderr: "" });
+  });
+
+  test("a path to no file fails naming it", () => {
+    const dir = directories();
+    const missing = join(dir, "nowhere", "tmux");
+    const run = sourced(`host_tool ${JSON.stringify(missing)}`, systemPath, dir);
+    expect(run.code).not.toBe(0);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain(missing);
+  });
+
+  test("a path to a shim whose mise names nothing fails naming it, and walks no PATH", () => {
+    const dir = directories();
+    const mise = standInMise(dir, {});
+    const named = shim(join(dir, "shims"), "tmux", mise);
+    script(join(dir, "next", "tmux"), "echo next tmux");
+    const path = `${join(dir, "next")}:${systemPath}`;
+    const run = sourced(`host_tool ${JSON.stringify(named)}`, path, dir);
+    expect(run.code).not.toBe(0);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain(named);
+    expect(existsSync(join(dir, "shim-ran"))).toBe(false);
   });
 });
 
