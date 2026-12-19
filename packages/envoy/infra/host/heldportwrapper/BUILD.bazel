@@ -117,7 +117,10 @@ step_test(
         "@go_module_proxy_envoy_infra//:proxy",
     ],
     deadline = 900,
-    env = {"HELD_PORT_GO_MODULES": "$(rlocationpath @go_module_proxy_envoy_infra//:proxy)"},
+    env = {
+        "BUILDX_METADATA_PROVENANCE": "disabled",
+        "HELD_PORT_GO_MODULES": "$(rlocationpath @go_module_proxy_envoy_infra//:proxy)",
+    },
     env_inherit = [
         "ENVOY_SMOKE_HELD_PORT_IMAGE",
         "ENVOY_SMOKE_IMAGE",

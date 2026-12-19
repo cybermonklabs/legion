@@ -1171,7 +1171,7 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 			recorder := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
 			if tc.refusal.Reasons != nil {
 				assertPlanRefused(t, recorder, PlanReason{Task: "a", Reason: "task a is running, so a later version can change only its text. " +
-					"Stop it with stop_task before you change any other part of it or remove it."})
+					"Stop it with stop_task before you change any other part of it."})
 				return
 			}
 			refusedSaying(t, recorder, tc.refusal.Status, tc.refusal.Code, tc.refusal.Message)

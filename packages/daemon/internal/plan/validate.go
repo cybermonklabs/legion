@@ -56,6 +56,13 @@ const MostQuotedBytes = 128
 // at most MostQuotedBytes, the other bound.
 const MostKeyBytes = 32
 
+// MostSteps is the most steps one task names, the length of its line before its retro and merge.
+// A step's place and each place's count of starts are stored as integers, and a model of a task's
+// line takes its length from a bounded range, so a line needs a bound far below an integer's. The
+// longest line an owner writes is a handful of steps (the project's default steps are five), so 64
+// refuses no plan that is meant.
+const MostSteps = 64
+
 // quoted is word as a reason quotes it, with the credentials of every URL it writes removed
 // (redact.URLCredentials): what the rule leaves, whole within MostQuotedBytes, else its first
 // bytes up to that bound, cut at the start of a character, and a mark that it was cut, with the
@@ -135,6 +142,7 @@ const (
 	outsideIssueNeed
 	undefinedRole
 	longKey
+	longLine
 	joinKey
 	needsItself
 	roleFile
@@ -173,6 +181,7 @@ var causeWords = [causes]string{
 	outsideIssueNeed:       "needs that name another issue",
 	undefinedRole:          "roles that neither Legion, the plan nor the repository's .legion/roles defines",
 	longKey:                "keys longer than an agent's name",
+	longLine:               "tasks that name more steps than a task's line holds",
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
 	roleFile:               "role files of the issue's repository that define no role",
@@ -276,6 +285,7 @@ func (r *reasons) refusals() []Refusal {
 // (Task.OutsideIssue), naming that issue, each in the block's order, as FromBlocks fills them, then
 // each step whose key is longer than MostKeyBytes and each step that names a role neither d nor the
 // plan defines, refused once for each role at the first step of each task that names it, then each
+// task that names more than MostSteps steps, then each
 // key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
 // that need each other (cycles), named by its first task in id order with the chain from that
 // task. A type of that form, whatever word it is, and a role with no type or no model, are taken.
@@ -361,6 +371,11 @@ func Validate(p Plan, d Deployment) []Refusal {
 			refused[step.Role] = true
 			found.add(undefinedRole, task.ID, func() string {
 				return fmt.Sprintf("step %d of task %s names the role %s, %s.", i+1, task.ID, quoted(step.Role), undefinedRoleWords(d.DefaultSteps))
+			})
+		}
+		if len(task.Steps) > MostSteps {
+			found.add(longLine, task.ID, func() string {
+				return fmt.Sprintf("task %s names %d steps, and a task's line holds at most %d.", task.ID, len(task.Steps), MostSteps)
 			})
 		}
 		joinKeyReasons(task, &found)

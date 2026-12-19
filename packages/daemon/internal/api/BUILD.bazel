@@ -104,6 +104,7 @@ go_library(
         "contract_20261217042417_failed-inputs-on-main.go",
         "contract_20261217170432_deployment-roles-setting-removed.go",
         "contract_20261217215649_sha256-defect-heads.go",
+        "contract_20261218021824_plan-task-work-kept.go",
         "contract_20261218203636_parked-tree-adoption.go",
         "contracts.go",
         "controller.go",

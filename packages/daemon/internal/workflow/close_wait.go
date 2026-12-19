@@ -439,7 +439,9 @@ func ChecksReadUsed(ctx context.Context, store record.Store, tx pgx.Tx, issue re
 // it. A row that runs already may have read Dispatch before this event, and the read it carries
 // back is applied while its row is claimed, so only a row no runner has claimed counts, and that
 // row is held until tx ends, so no runner claims it before this event commits
-// (record.Store.OutboxWaiting).
+// (record.Store.OutboxWaiting). So an ask while the issue's row runs queues a second row, and,
+// within one daemon, the first of the two rows whose read fails folds the other into itself (the
+// daemon's retryCloseRead).
 func (e *Engine) askCloseRead(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	return e.askCloseReadAt(ctx, tx, issue, e.now())
 }
@@ -448,7 +450,7 @@ func (e *Engine) askCloseRead(ctx context.Context, tx pgx.Tx, issue record.Issue
 // backoff of a read that did not count. A row of the issue that waits is made due at the earlier
 // of its own time and at (record.Store.ExpediteOutbox) rather than left where it stands, since a
 // backoff can have left it an hour out and an event's read would wait that hour for it. So a
-// later ask moves no nearer row out, and no ask queues a second row: the issue keeps one read.
+// later ask moves no nearer row out.
 // Once tx commits, one line says what the ask did, by its outcome: a row enqueued due at at, the
 // waiting row expedited to at, or the waiting row kept where it stands because ExpediteOutbox moved
 // nothing, its own next_at being no later than at.
