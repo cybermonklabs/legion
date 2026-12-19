@@ -361,29 +361,46 @@ func TestResultGrantMasksThePlaceholderInAGitHubJob(t *testing.T) {
 // one, is refused in a GitHub job and outside one: result-grant exits 1 with nothing on stdout -
 // no mask, and no environment printed by a command it ran - and stderr is exactly the one fixed
 // refusal line, which names the form by its public prefix and placeholder.Length, so a refusal
-// that quotes any part of the answered placeholder, of any length, fails.
+// that quotes any part of the answered placeholder, of any length, fails. Each row but R7 breaks
+// one clause of the form and keeps the others: R1 to R3 the prefix, R4 and R5 the length, R6 the
+// alphabet, and R8 and R9 the result grant's kind, with a well-formed placeholder of another
+// kind. R7 is the attack the check stops, and breaks the length and the alphabet at once.
 // TestResultGrantMasksThePlaceholderInAGitHubJob is the control: resultPlaceholder is of the
 // form, and runs.
 func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 	t.Parallel()
+	results := placeholder.MintedPrefix(oauthwire.AirlockResultsWord)
 	refusal := fmt.Sprintf("agent-secrets result-grant: the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits); nothing was run\n",
-		placeholder.MintedPrefix(oauthwire.AirlockResultsWord), placeholder.Length)
-	for _, c := range []struct{ name, held string }{
-		{"a line break and a workflow command after it", resultPlaceholder + "\n::warning::planted"},
-		{"a character outside the alphabet", resultPlaceholder[:len(resultPlaceholder)-1] + "%"},
-		{"one character too few", resultPlaceholder[:len(resultPlaceholder)-1]},
-		{"one character too many", resultPlaceholder + "c"},
-		{"another prefix, then a line break and a workflow command", "PLANTEDvalueQqRrSsTtUuVvWwXxYyZz0123\n::warning::planted"},
+		results, placeholder.Length)
+	tail := resultPlaceholder[len(results):]
+	changed := []byte(resultPlaceholder)
+	changed[len(results)/2]++
+	for _, c := range []struct{ row, name, held string }{
+		{"R1", "the tail alone", tail},
+		{"R2", "a middle byte of the prefix changed", string(changed)},
+		{"R3", "a space before", " " + resultPlaceholder},
+		{"R4", "one character too few", resultPlaceholder[:len(resultPlaceholder)-1]},
+		{"R5", "one character too many", resultPlaceholder + "c"},
+		{"R6", "a line break in place of the last character", resultPlaceholder[:len(resultPlaceholder)-1] + "\n"},
+		{"R7", "a line break and a workflow command after it", resultPlaceholder + "\n::warning::planted"},
+		{"R8", "a secret release's placeholder", placeholder.Prefix + tail},
+		// cmd/cipher does not import internal/cipher/oauth, which names the approve kind's word.
+		{"R9", "the approve kind's placeholder", placeholder.MintedPrefix("approve") + tail},
 	} {
-		for _, job := range [][]string{{"GITHUB_ACTIONS=true"}, nil} {
-			broker := startResultBroker(t, http.StatusOK, placeholderGrantOf(t, c.held))
-			stdout, stderr, exit := runResultGrant(t, broker, job...)
-			if exit != 1 || stdout != "" {
-				t.Errorf("%s, with %q: result-grant = exit %d, stdout %q (%q); want exit 1 and nothing on stdout, no mask and nothing run", c.name, job, exit, stdout, stderr)
-			}
-			if stderr != refusal {
-				t.Errorf("%s, with %q: result-grant's stderr = %q; want exactly %q, which quotes no part of the placeholder", c.name, job, stderr, refusal)
-			}
+		for _, job := range []struct {
+			name string
+			env  []string
+		}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}} {
+			t.Run(c.row+"/"+job.name, func(t *testing.T) {
+				broker := startResultBroker(t, http.StatusOK, placeholderGrantOf(t, c.held))
+				stdout, stderr, exit := runResultGrant(t, broker, job.env...)
+				if exit != 1 || stdout != "" {
+					t.Errorf("%s, %q: result-grant = exit %d, stdout %q (%q); want exit 1 and nothing on stdout, no mask and nothing run", c.name, c.held, exit, stdout, stderr)
+				}
+				if stderr != refusal {
+					t.Errorf("%s, %q: result-grant's stderr = %q; want exactly %q, which quotes no part of the placeholder", c.name, c.held, stderr, refusal)
+				}
+			})
 		}
 	}
 }
