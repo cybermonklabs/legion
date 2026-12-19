@@ -510,6 +510,10 @@ type SessionConsumerStart struct {
 	// Gap is set when StartSeq is below the stream's first sequence: messages the consumer would
 	// have delivered from StartSeq have aged out of the stream or been discarded.
 	Gap bool
+	// Clamped is set when create moved a start past the sequence after the stream's last to the
+	// stream's first sequence. It is set only once the server confirmed the create, when create
+	// writes the WARN line of that clamp.
+	Clamped bool
 	// StreamID is the stream's identity (StreamIDMetadataKey) as the call read it, when it created
 	// the consumer; "" when the stream carries none.
 	StreamID string
@@ -1398,22 +1402,39 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 // carries and a session's resume point names, and ErrNoStreamID for a stream that carries none
 // (sessionStreamState.streamID), as Client.StreamID does.
 func (s *SessionConsumers) StreamID(ctx context.Context) (string, error) {
-	id, _, err := s.StreamIDAndFirstSequence(ctx)
+	id, _, _, err := s.StreamIDAndSequences(ctx)
 	return id, err
 }
 
-// StreamIDAndFirstSequence is StreamID with the first sequence the stream still holds, both from
-// the same stream read (streamState), so a registration compares a resume point with the first
-// sequence of the stream it names. A stream that holds no message reports the sequence it stores
-// next, its last sequence plus one, once it has stored any. A stream with no identity still
-// returns its first sequence with ErrNoStreamID.
-func (s *SessionConsumers) StreamIDAndFirstSequence(ctx context.Context) (string, uint64, error) {
+// StreamIDAndSequences returns the stream's identity, as StreamID does, with the first sequence
+// the stream still holds and the last sequence it stored, all from one read of the stream's state
+// (streamState). A registration judges its resume point against both: a point below the first
+// sequence is a gap it tells once, and a point above the last is a gap of a stream whose
+// sequences went back (cmd/listener consumerFor). A stream that holds no message reports as its
+// first sequence the one it stores next, its last sequence plus one, once it has stored any. A
+// stream with no identity still returns its sequences with ErrNoStreamID.
+func (s *SessionConsumers) StreamIDAndSequences(ctx context.Context) (string, uint64, uint64, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
-		return "", 0, err
+		return "", 0, 0, err
 	}
 	id, err := state.streamID()
-	return id, state.firstSeq, err
+	return id, state.firstSeq, state.lastSeq, err
+}
+
+// StreamIDAndFirstSequence is StreamIDAndSequences without the last sequence.
+func (s *SessionConsumers) StreamIDAndFirstSequence(ctx context.Context) (string, uint64, error) {
+	id, first, _, err := s.StreamIDAndSequences(ctx)
+	return id, first, err
+}
+
+// StreamIDAndLastSequence is StreamIDAndSequences without the first sequence, as
+// Client.StreamIDAndLastSequence answers it: a registration reads it again after its consumer
+// call, to hold a resume point past the stream's end to a read begun after that call
+// (cmd/listener consumerFor).
+func (s *SessionConsumers) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
+	id, _, last, err := s.StreamIDAndSequences(ctx)
+	return id, last, err
 }
 
 // StreamPresence is what a reader of which stored messages the stream still holds reads of it
@@ -1772,9 +1793,10 @@ type consumerStart struct {
 // Whatever its source, the start is never past the sequence after the stream's last: a start past
 // the end of the read it was fixed from is held to a second read (pastStreamEnd), and is set to
 // that read's first sequence (firstStart) only when it is past that read's end too. The read
-// pastStreamEnd returns is the one the answer's Gap, StreamID and LastSeq come from. So a start
-// that is not past the stream's real end is never moved, and the answer's StartSeq and AckFloor
-// are the clamped start and the sequence before it.
+// pastStreamEnd returns is the one the answer's Gap, StreamID and LastSeq come from. A start that
+// is not past the stream's real end is never moved. A clamped create reports the moved start as
+// StartSeq, the sequence before it as AckFloor, and Clamped true, for which a registration is
+// answered gap: true (cmd/listener consumerFor).
 //
 // The clamp's target is the stream's first sequence, as Kafka's earliest reset policy starts a
 // consumer whose offset is out of range, because a client reports only sequences the server
@@ -1884,7 +1906,7 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 			slog.String("stream_id", bound.id),
 			slog.Uint64("consumer_start", startSeq))
 	}
-	return SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1, LastSeq: bound.lastSeq, ConsumerCreated: created.Created}, nil
+	return SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1, LastSeq: bound.lastSeq, ConsumerCreated: created.Created}, nil
 }
 
 // firstOwnMessage is the first sequence the stream holds on sessionID's own agent subject, in

@@ -301,7 +301,7 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("Ensure: %v", err)
 			}
-			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1, LastSeq: lastSeq,
+			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1, LastSeq: lastSeq,
 				ConsumerCreated: consumerInfo(t, consumers, tc.session).Created}); start != want {
 				t.Errorf("Ensure asked for a start of %d, past the stream's last sequence %d = %+v; want %+v, the consumer created at the stream's first sequence", asked, lastSeq, start, want)
 			}
@@ -346,8 +346,8 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("Ensure: %v", err)
 			}
-			if !start.Created || start.StartSeq != want {
-				t.Errorf("Ensure asked for a start of %d, the stream's last sequence being %d = %+v; want the consumer created there, which is not past the stream's end", want, lastSeq, start)
+			if !start.Created || start.StartSeq != want || start.Clamped {
+				t.Errorf("Ensure asked for a start of %d, the stream's last sequence being %d = %+v; want the consumer created there with Clamped false, which is not past the stream's end", want, lastSeq, start)
 			}
 			requireConsumerStart(t, consumers, tc.session, want, "the start asked, which is not past the stream's end")
 			if lines := sessionLines(t, logs, clampedStartLine, tc.session); len(lines) != 0 {
@@ -461,7 +461,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 	// before, the info read just before the restart, reports it.
 	restarted := func(t *testing.T, session string, lastSeq uint64, before *jetstream.ConsumerInfo, start SessionConsumerStart) {
 		t.Helper()
-		want := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1, LastSeq: lastSeq + 2,
+		want := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1, LastSeq: lastSeq + 2,
 			PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer,
 			ConsumerCreated: consumerInfo(t, consumers, session).Created}
 		if start != want {

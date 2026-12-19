@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -91,11 +92,11 @@ type deliveryRefusal struct {
 	// Reason is the refusal's cause, short and machine-readable, which the answer carries and
 	// envoy_registrations_refused_total counts it under (registrationRefusals).
 	Reason registrationRefusal `json:"reason"`
-	// filtered is set on the one refusal decided after a consumer call was sent, the call that
-	// failed (consumerFor): that call may have set the session consumer's filter to the plan it
-	// was made for, so the registration that is not answered holds the filter to the row the
-	// bucket holds before it returns (registerSession). Every other refusal is decided before
-	// anything is sent.
+	// filtered is set on a refusal decided after a consumer call was sent (consumerFor): the call
+	// that failed, which may have set the session consumer's filter to the plan it was made for,
+	// and the read of the stream's end that failed after a call that set it. The registration that
+	// is not answered then holds the filter to the row the bucket holds before it returns
+	// (registerSession). Every other refusal is decided before anything is sent.
 	filtered bool
 	// unanswered holds the error of a registration whose consumer call brought no answer because
 	// NATS is reconnecting (bus.ErrReconnecting), or its request was lost with the connection and
@@ -956,13 +957,29 @@ func versionPart(version string, i int) (int, bool) {
 // which hands the session everything stored since, and one past the stream's end, with no record
 // to lower it, creates it at the stream's first sequence, which hands it every message the stream
 // holds on its filters (bus.SessionConsumers.Ensure). The answer's consumer_start and the session
-// entry's start are the start the consumer was created at (bus.SessionConsumerStart.StartSeq),
-// the lowered or clamped one included. A registration with no resume point, or one with no seq or
+// entry's start are the start the consumer was created at (bus.SessionConsumerStart.StartSeq), the
+// lowered or clamped one included. A registration with no resume point, or one with no seq or
 // naming another identity, starts at the resume record's floor plus one when the record matches
 // this stream. Without that record, a session whose stored row was stopped starts at the stream's
 // first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
 // the stream holds on the session's own agent subject, or at the stream's end if it holds none
 // (bus.SessionConsumers.Ensure).
+// A resume point of the stream's identity whose seq is above the stream's last sequence is
+// answered gap: true wherever its consumer starts - clamped to the stream's first sequence
+// (bus.SessionConsumerStart.Clamped), lowered to the resume record's floor, or where the consumer
+// the call found stands: the stream's sequences went back under that point, so messages stored
+// after it may be gone. That last sequence is the one the read that gave the stream's identity
+// holds, and a seq above it is held to a second read begun after that one - create's own, for a
+// start it clamped (bus.SessionConsumers.create), and otherwise one made once the consumer call
+// returns - so the answer reads the gap only when the seq is above that read's last sequence too
+// or that read names another identity. A second read that fails refuses the registration. A seq
+// at or below the stream's last sequence costs no second read and reads no gap of its own.
+// A resume point with a non-empty stream_id other than the stream's is answered gap: true wherever
+// its consumer starts: its seq counts another stream's messages. A consumer created below the
+// stream's first sequence is answered gap: true too (bus.SessionConsumerStart.Gap): what it would
+// have delivered from that start has aged out of the stream or been discarded. A consumer the call
+// found keeps its own position, and its answer reads a gap only for a resume point of another
+// stream or one past the stream's end.
 // The filter is the topics the registration is about to store, so a message published on a newly
 // followed topic once the registration is answered is the consumer's to deliver. It is a plan and
 // not a row the bucket holds, so something judges it against the bucket afterwards every time:
@@ -1032,9 +1049,9 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, m.registrationCallBudgetOr())
 	defer cancel()
-	streamID, firstSeq, err := m.consumers.StreamIDAndFirstSequence(ctx)
+	streamID, firstSeq, lastSeq, err := m.consumers.StreamIDAndSequences(ctx)
 	for bus.Reconnected(ctx, err) {
-		streamID, firstSeq, err = m.consumers.StreamIDAndFirstSequence(ctx)
+		streamID, firstSeq, lastSeq, err = m.consumers.StreamIDAndSequences(ctx)
 	}
 	if err != nil {
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, lostWaitEnded(ctx, err)), noUnlock
@@ -1042,8 +1059,15 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	var startSeq uint64
 	var toldResume *session.ToldResumePoint
 	epoch := delivery.Epoch
-	if resume := delivery.Resume; resume != nil && resume.Seq != nil && resume.StreamID == streamID {
-		startSeq = *resume.Seq + 1
+	resume := delivery.Resume
+	if resume != nil && resume.Seq != nil && resume.StreamID == streamID {
+		// The sequence after the resume point. The largest sequence has none, so it asks for the
+		// largest start, which create judges past the stream's end, rather than wrapping to 0,
+		// which asks for no start at all.
+		startSeq = *resume.Seq
+		if startSeq < math.MaxUint64 {
+			startSeq++
+		}
 		point := session.ToldResumePoint{StreamID: streamID, Seq: *resume.Seq}
 		if startSeq < firstSeq && (told == nil || *told != point) {
 			toldResume = &point
@@ -1088,7 +1112,23 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	// The session holds a consumer now, and one this call created for a session whose relay found
 	// none is a consumer made again after it was lost (sessionConsumerCounts.registered).
 	m.consumerCounts.registered(body.SessionID, start.Created)
-	gap := start.Gap || toldResume != nil
+	gap := start.Gap || start.Clamped || toldResume != nil || (resume != nil && resume.StreamID != "" && resume.StreamID != streamID)
+	if !gap && resume != nil && resume.Seq != nil && resume.StreamID == streamID && *resume.Seq > lastSeq {
+		// A resume point past the stream's end is a gap wherever the consumer starts, and the
+		// call reports no clamp for a create the resume record lowered or a consumer it found.
+		// The point is held to a second read, begun after the consumer call, as create holds a
+		// start past its read's end (bus.SessionConsumers.create), so a point the stream has
+		// reached by then is never answered a gap. A read that fails refuses the registration
+		// rather than answer a gap it did not judge, and the call above set the plan's filter,
+		// which that refusal settles (deliveryRefusal.filtered).
+		newerID, newerLastSeq, err := m.consumers.StreamIDAndLastSequence(ctx)
+		if err != nil {
+			refusal := m.refused(body.SessionID, err)
+			refusal.filtered = true
+			return sessionDeliveryOutcome{}, refusal, unlock
+		}
+		gap = newerID != streamID || *resume.Seq > newerLastSeq
+	}
 	// A consumer the call found holds a position of its own, which the call read with it: the
 	// session's relay may prune its record to that floor where the consumer is the one its start
 	// left standing (relayConsumerFloor). The call reports no stream identity for it, so the floor

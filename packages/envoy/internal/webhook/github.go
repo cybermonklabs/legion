@@ -202,12 +202,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Records and publishes end with the request and at its write deadline (extendDeadlines).
 		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
 		defer cancelAnswer()
-		// The delivery's publishes, its CI lane's and its envelopes', are one logical publish, begun
-		// before the first of them and counted once one reached its publisher. The lane's refusal of
-		// an id that is no GUID is its publisher's own (errCILaneNoGUID), so it counts; a delivery
-		// refused before any publish, as an envelope that fails validation is, publishes nothing and
-		// counts none, as in Slack. Only the publishes send under the operation's observer
-		// (observed): the CI record writes under answer.
+		// The delivery's publishes, its envelopes' and its CI lane's, are one logical publish, begun
+		// before the first of them and counted once one reached its publisher. The lane's refusals
+		// of a delivery it cannot store (errCILaneNoGUID, errCILaneNoObject) are its publisher's own,
+		// so they count; a delivery refused before any publish, as an envelope that fails validation
+		// is, publishes nothing and counts none, as in Slack. Only the publishes send under the
+		// operation's observer (observed): the CI record writes under answer.
 		publication := options.publishes.Begin(bus.ProducerWebhook)
 		publishing := false
 		defer func() {
@@ -216,14 +216,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 		}()
 		observed := bus.WithPublishObserver(answer, publication.Observer())
-		laneStored := event == contracts.GithubWorkflowJob && options.ciLane != nil
-		if laneStored {
-			publishing = true
-			if err := options.publishCILane(observed, w, failures, delivery, action, payload, body); err != nil {
-				result = failedResult(err)
-				return
-			}
-		}
 		// A pull request's CI events only update durable state. The summary loop publishes one
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
 		// Actions job on the default branch, of a run with no pull request, records nothing and is
@@ -317,6 +309,19 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			if err != nil {
 				result = failedResult(err)
 				failures.deliveryFailed(w, delivery, githubPublishAction, err)
+				return
+			}
+		}
+		// The GitHub lane goes first, so a CI-lane failure never holds back an envelope the GitHub
+		// lane's readers take: GitHub's redelivery keeps the delivery's GUID, so its republish there
+		// is a duplicate the stream drops, and the CI lane then stores the delivery. The CI-record
+		// branch above never takes a CI-lane event: contracts.GithubCIObservations reads check_run
+		// and check_suite alone.
+		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
+		if laneStored {
+			publishing = true
+			if err := options.publishCILane(observed, w, failures, delivery, event, action, payload, body); err != nil {
+				result = failedResult(err)
 				return
 			}
 		}
