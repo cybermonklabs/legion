@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -137,44 +136,55 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 	}
 }
 
-// The boot tells the workflow core's state of each issue of the daemon's project that the runner
-// restarted, under the key of the boot's fact (workflowRuntime.booted, restartCore), and leaves the
-// issues of another project on the same database to that project's daemon. Both issues hold a state
-// the runner keeps (core_subjects) and a record the core loads.
-func TestTheBootTellsTheWorkflowCoreOfEachIssueOfItsProject(t *testing.T) {
+// A boot writes nothing to the workflow core's record of the events it applied (core_events) for
+// the issues of its project that owe the core no work: two boots over one store, each by a runtime
+// of its own as a daemon started again builds it, leave the record as they found it, however many
+// issues the runner holds a state of (core_subjects). The control is the count itself: the delivery
+// of an owed task to one of the same issues after the boots is one row more, so a count blind to
+// the rows a boot would write fails it.
+func TestABootWritesNothingToTheWorkflowCoreOfAnIssueThatOwesNoWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	const own, other = "LEGION-208", "OTHER-7"
-	for _, issue := range []record.Issue{
-		{Key: own, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: own,
-			Title: "own", Phase: phase.Planning, Generation: 1, Status: "in_progress"},
-		{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "OTHER", Tree: other,
-			Title: "other", Phase: phase.Planning, Generation: 1, Status: "in_progress"},
-	} {
-		putOutboxIssue(t, pool, records, issue)
-		if _, err := pool.Exec(ctx, `insert into core_subjects (core, subject, now, minted) values ($1, $2, 0, 0)`, workflowcore.Name, issue.Key); err != nil {
-			t.Fatalf("keep a workflow core state of %s: %v", issue.Key, err)
+	issues := []string{"LEGION-208", "LEGION-209"}
+	for _, key := range issues {
+		putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: "LEGION", Tree: key, Title: key, Phase: phase.Planning, Generation: 1, Status: "in_progress"})
+		if _, err := pool.Exec(ctx, `insert into core_subjects (core, subject, now, minted) values ($1, $2, 0, 0)`, workflowcore.Name, key); err != nil {
+			t.Fatalf("keep a workflow core state of %s: %v", key, err)
 		}
 	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-	w := coreRuntime(t, pool, engine)
+	applied := func() int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `select count(*) from core_events where core = $1`, workflowcore.Name).Scan(&n); err != nil {
+			t.Fatalf("count the events the workflow core applied: %v", err)
+		}
+		return n
+	}
+	started := func() *workflowRuntime {
+		return coreRuntime(t, pool, workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+			Steps: config.DesignGateRootIssues.Steps()}, quietLogger()))
+	}
 
-	const boot = 42
-	if err := w.booted(ctx, boot); err != nil {
-		t.Fatalf("boot: %v", err)
+	for boot := int64(1); boot <= 2; boot++ {
+		before := applied()
+		if err := started().booted(ctx, boot); err != nil {
+			t.Fatalf("boot %d: %v", boot, err)
+		}
+		if wrote := applied() - before; wrote != 0 {
+			t.Errorf("boot %d wrote %d rows to the workflow core's record of %d issues that owe it no work; want none", boot, wrote, len(issues))
+		}
 	}
-	_, key := w.bootFact(boot)
-	if key != fmt.Sprintf("boot:LEGION:%d", boot) {
-		t.Fatalf("the boot's key = %q, want the boot's own fact's", key)
+
+	const owed = core.EffectID(9)
+	before := applied()
+	if err := started().owedTaskDelivered(ctx, issues[0], owed, time.Now()); err != nil {
+		t.Fatalf("tell the core of %s of the delivery of effect %d: %v", issues[0], owed, err)
 	}
-	if !coreKeySpent(t, pool, own, key) {
-		t.Fatalf("the workflow core of %s did not spend %s, want the boot's restart applied to it", own, key)
-	}
-	if coreKeySpent(t, pool, other, key) {
-		t.Fatalf("the workflow core of %s spent %s, want nothing: it is an issue of another project's daemon", other, key)
+	if wrote := applied() - before; wrote != 1 {
+		t.Fatalf("the delivery of effect %d to %s wrote %d rows to the workflow core's record; want 1, the row the count must see", owed, issues[0], wrote)
 	}
 }
 

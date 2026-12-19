@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -154,7 +153,6 @@ var (
 	errStartDropped    = errors.New("the queued start that carries the owed task is gone or changed")
 	errNotOnce         = errors.New("the event did not apply exactly once")
 	errPointMissed     = errors.New("a point that passed while the runner was down was not delivered at the restart")
-	errNotOwned        = errors.New("the restarted runner does not hold the obligation's issue")
 	errResultLate      = errors.New("the result applied at another runner time than the end of its stage")
 	errRepeatActed     = errors.New("the receiver acted on a repeated effect")
 	errSourceTime      = errors.New("the store does not keep the event's own source time")
@@ -174,8 +172,8 @@ type runnerFault struct {
 	// resume is the clock the daemon started again reads, its runner's and its outbox's, nil for
 	// the rig's.
 	resume func(*rig) corerun.Clock
-	// project is the project whose issues the daemon started again restarts and whose core_point
-	// rows its outbox runs, "" for the rig's.
+	// project is the project whose core_point rows the outbox of the daemon started again runs, ""
+	// for the rig's.
 	project string
 	// change, if set, changes the production adapter of each runner the case builds (built), from
 	// its first on.
@@ -183,13 +181,10 @@ type runnerFault struct {
 	// resultLate: the runner holds a result that came back until r after the obligation's
 	// controller point, and applies it then.
 	resultLate bool
-	// sweepClock, if set, is the clock the boot's outbox and runner read in place of the rig's.
-	sweepClock func(*rig) corerun.Clock
 }
 
 // rigDaemon is a daemon of the rig's database as a case starts it: the runner it builds, the
-// project whose issues it restarts and whose core_point rows its outbox runs, as the daemon's own
-// does (internal/daemon's workflowRuntime.restartCore and ownsCoreSubject, record.Store.DueRows'
+// project whose core_point rows its outbox runs, as the daemon's own does (record.Store.DueRows'
 // project scope), and the one clock its runner and its outbox read (workflowRuntime.newOutbox).
 type rigDaemon struct {
 	*workflowRunner
@@ -236,17 +231,19 @@ type runnerControl struct {
 //     each act of the table, keeps the effect, repeats it under its identity and applies its result
 //     once; the receiver of a repeated start's result ignores it; and a start's result at the end
 //     of its stage keeps the obligation until it comes and ends it once.
-//   - Recovery and downtime: downtime across each point, across all three before one boot, and
-//     across a point whose boot's restart the store refuses each deliver the late point events at
-//     the restart's runner time.
+//   - Recovery and downtime: downtime across each point and across all three before one boot each
+//     deliver the late point events at the restart's runner time. The boot applies no event to the
+//     issue's core, so no apply moves the project's stored time to the restart before the boot's
+//     sweep, and a sweep that reads only the stored time (RF4 of the acceptance review) misses the
+//     point: downtimeKeeps' control "the restart does not count the downtime" is that sweep.
 //
 // Each case is a check that answers an error; each control is a runner changed to lose what the
-// real one keeps, which the same check must catch for the reason it names. Each daemon restarts
-// the rig project's issues and runs that project's core_point rows, as the daemon's own does
-// (rigDaemon), and the test runs its outbox's due points (rigDaemon.Sweep, as the outbox's lanes
-// run them) at each boot, the outbox's first sweep, and after each point. It runs no daemon and
-// starts no session, so it shows no turn n after its send, and a repeated start reaches the
-// composed core's apply of its result, not the outbox's start or the supervisor (internal/daemon).
+// real one keeps, which the same check must catch for the reason it names. Each daemon runs the rig
+// project's core_point rows, as the daemon's own does (rigDaemon), and the test runs its outbox's
+// due points (rigDaemon.Sweep, as the outbox's lanes run them) at each boot, the outbox's first
+// sweep, and after each point. It runs no daemon and starts no session, so it shows no turn n after
+// its send, and a repeated start reaches the composed core's apply of its result, not the outbox's
+// start or the supervisor (internal/daemon).
 func TestRunnerKeepsObligations(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -267,7 +264,7 @@ func TestRunnerKeepsObligations(t *testing.T) {
 		{"downtime across a point keeps the obligation", downtimeKeeps, []runnerControl{
 			{"the restart loses the points", runnerFault{lose: losing(`delete from outbox where kind = 'core_point'`)}, errPointMissed},
 			{"the restart does not count the downtime", runnerFault{resume: resumeAtLastApply}, errPointMissed},
-			{"the restarted daemon is another project's", runnerFault{project: "OTHER"}, errNotOwned},
+			{"the restarted daemon is another project's", runnerFault{project: "OTHER"}, errPointMissed},
 		}},
 		{"a start at the end of its stage keeps the obligation", startAtTheEndOfItsStage, []runnerControl{
 			{"the runner drops the start's result", runnerFault{change: dropsResults}, errNotOnce},
@@ -292,13 +289,10 @@ func TestRunnerKeepsObligations(t *testing.T) {
 			{"the point is taken outside the refused commit", runnerFault{change: takesPointsOutside(0)}, errObligationMoved},
 		}},
 		{"a restart between a table effect and its result keeps the obligation", restartBetweenActAndResult, []runnerControl{
-			{"the restart drops the queued table effect", runnerFault{change: dropsActsAtRestart}, errActDropped},
+			{"the restart drops the queued table effect", runnerFault{lose: losing(`delete from outbox where kind in ('notice', 'controller_notice', 'core_outage') and payload->'obligation' is not null`)}, errActDropped},
 		}},
 		{"one downtime across every point keeps the obligation", downtimeAcrossEveryPoint, []runnerControl{
 			{"the boot delivers only the first due point", runnerFault{change: deliversOnlyTheFirstPoint}, errPointMissed},
-		}},
-		{"downtime counts as time when the boot's restart is refused", downtimeCountsWhenTheRestartIsRefused, []runnerControl{
-			{"the sweep reads only the project's stored time", runnerFault{sweepClock: resumeAtLastApply}, errPointMissed},
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -404,7 +398,7 @@ func restartKeepsUnknownEffect(r *rig, report workflow.Report, f *runnerFault) e
 	if err := r.holding(id).same(before); err != nil {
 		return fmt.Errorf("across the restart: %w", err)
 	}
-	if n, err := r.boot(runner, 1); n != 0 || err != nil {
+	if n, err := r.boot(runner); n != 0 || err != nil {
 		return fmt.Errorf("the boot delivered %d, %v; want nothing due", n, err)
 	}
 	if err := r.holding(id).same(before); err != nil {
@@ -463,7 +457,7 @@ func downtimeKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 	}
 	runner := r.daemon()
 	var want acts
-	for i, p := range points {
+	for _, p := range points {
 		r.clock.Set(wall(p.Due - limits.Runner))
 		if n, err := runner.Sweep(r.t.Context()); n != 0 || err != nil {
 			return fmt.Errorf("r before the %s point the sweep delivered %d, %v; want nothing due", p.Point, n, err)
@@ -471,7 +465,7 @@ func downtimeKeeps(r *rig, report workflow.Report, f *runnerFault) error {
 		restart := p.Due + limits.Runner
 		r.clock.Set(wall(restart))
 		runner = r.started(f)
-		n, err := r.boot(runner, i+1)
+		n, err := r.boot(runner)
 		if err != nil {
 			return fmt.Errorf("the boot r after the %s point: %w", p.Point, err)
 		}
@@ -563,32 +557,10 @@ func (r *rig) started(f *runnerFault) *rigDaemon {
 	return r.built(f, clock, project)
 }
 
-// subjects is each subject of d's runner that is an issue of d's project, the subjects d's boot
-// restarts (internal/daemon's workflowRuntime.restartCore and ownsCoreSubject).
-func (d *rigDaemon) subjects(ctx context.Context) ([]string, error) {
-	subjects, err := d.Subjects(ctx)
-	return slices.DeleteFunc(subjects, func(subject string) bool { return !claim.KeyOfProject(d.project, subject) }), err
-}
-
-// boot is the boot of a daemon started again: the core's restart applied to each subject of its
-// project the runner holds, under the boot's key (internal/daemon/workflow.go, restartCore and
-// bootFact), then its outbox's first sweep, which runs every core_point row of its project that
-// came due while it was down (corerun/doc.go, guarantee 3). It answers how many points that
-// sweep applied.
-func (r *rig) boot(d *rigDaemon, n int) (int, error) {
-	subjects, err := d.subjects(r.t.Context())
-	if err != nil {
-		return 0, err
-	}
-	if !slices.Contains(subjects, issueKey) {
-		return 0, fmt.Errorf("%w: it holds the subjects %v, not %s", errNotOwned, subjects, issueKey)
-	}
-	key := fmt.Sprintf("boot:LEGION:%d", n)
-	for _, subject := range subjects {
-		if _, err := d.Apply(r.t.Context(), subject, key, workflowcore.Event(subject, workflow.NewRestart(0))); err != nil {
-			return 0, fmt.Errorf("apply the restart to %s: %w", subject, err)
-		}
-	}
+// boot is the boot of a daemon started again: its outbox's first sweep, which runs every core_point
+// row of its project that came due while it was down (corerun/doc.go, guarantee 3). The boot
+// applies no event to the core of any issue. It answers how many points that sweep applied.
+func (r *rig) boot(d *rigDaemon) (int, error) {
 	return d.Sweep(r.t.Context())
 }
 

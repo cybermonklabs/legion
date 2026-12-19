@@ -5,10 +5,9 @@
 // own (Engine), so every start, send, step record, issue write and read of the tree it makes is the
 // engine's. The completion route applies a report through Runner and answers AnswerOf of the
 // result; the engine's pull request handlers apply the core's pull_request event through
-// NewEvents; the confirmed delivery of an owed task is applied as workflow.NewDelivered under
-// DeliveredKey; the boot applies workflow.NewRestart. An apply inside a fact of the engine a
-// handler opened leaves that fact's settle to it; any other apply opens and settles a fact of its
-// own.
+// NewEvents; and the confirmed delivery of an owed task is applied as workflow.NewDelivered under
+// DeliveredKey. An apply inside a fact of the engine a handler opened leaves that fact's settle to
+// it; any other apply opens and settles a fact of its own.
 //
 // # What each State field is read from and written to
 //
