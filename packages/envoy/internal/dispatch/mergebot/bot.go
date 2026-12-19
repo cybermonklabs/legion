@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -233,12 +234,15 @@ type LandWrites interface {
 	CancelCI(ctx context.Context, repo string, run int64) error
 }
 
-// evaluated is one evaluation the window handed the bot, at the moment it handed it.
+// evaluated is one evaluation the window handed the bot, at the moment it handed it. read holds the
+// issue results of a record of it that the bot's GitHub budget held part way (issueResults), so the
+// next attempt reads only the pull requests not yet read, instead of reading them all again.
 type evaluated struct {
 	at         time.Time
 	sequence   uint64
 	snapshot   mergewindow.Snapshot
 	evaluation mergewindow.Evaluation
+	read       map[int]IssueResults
 }
 
 func (b *Bot) init() {
@@ -371,10 +375,19 @@ func (b *Bot) Step(ctx context.Context) {
 			if seen.at.After(b.lastSeen[repo]) {
 				b.lastSeen[repo] = seen.at
 			}
-			if !b.recordGroup(ctx, repo, seen) {
+			recorded, read := b.recordGroup(ctx, repo, seen)
+			if !recorded {
+				if read != nil {
+					b.mu.Lock()
+					if queue := b.pending[repo]; len(queue) != 0 && queue[0].sequence == seen.sequence {
+						queue[0].read = read
+					}
+					b.mu.Unlock()
+				}
 				blocked[repo] = true
 				break
 			}
+			seen.read = nil
 			b.latest[repo], processed[repo] = seen, true
 			b.mu.Lock()
 			queue = b.pending[repo]
@@ -392,7 +405,8 @@ func (b *Bot) Step(ctx context.Context) {
 		}
 		if !processed[repo] && !blocked[repo] {
 			if seen, held := b.latest[repo]; held {
-				b.recordGroup(ctx, repo, seen)
+				_, seen.read = b.recordGroup(ctx, repo, seen)
+				b.latest[repo] = seen
 			}
 		}
 		claimed, err := b.Store.ClaimOutcomeStep(ctx, repo, OutcomeInterval)
@@ -427,26 +441,26 @@ func (b *Bot) Step(ctx context.Context) {
 // recordGroup skips an obsolete evaluation before reading its issue results.
 // RecordGroup repeats that check under its marker lock and owns deduplication,
 // so a newer unchanged evaluation still advances the accepted judgement.
-func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool {
+func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (bool, map[int]IssueResults) {
 	// An allocation failure supersedes this process's previous snapshot but
 	// contributes no record of its own. Keeping it as latest prevents an old
 	// local judgement from being reused on the next recheck.
 	if seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() {
-		return true
+		return true, nil
 	}
 	log := b.log().With("repo", repo)
 	latest, err := b.Store.LatestJudgement(ctx, repo)
 	if err != nil {
 		log.Error("dispatch: merge bot: read the latest judgement", "error", err)
-		return false
+		return false, seen.read
 	}
 	if latest > seen.evaluation.Judgement {
-		return true
+		return true, nil
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
-		return false
+		return false, seen.read
 	}
 	var excluded map[int][]string
 	mode := b.Modes.Of(repo)
@@ -458,27 +472,24 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		excluded, err = b.Stagings.ExcludedHeads(ctx, repo, candidates)
 		if err != nil {
 			log.Error("dispatch: merge bot: read excluded heads", "error", err)
-			return false
+			return false, seen.read
 		}
 	}
-	// A read the bot's GitHub budget held can still answer, as checks not passed, so the step
-	// asks the watch rather than the answers, and records no group built on such a read.
-	watched, budgetHeld := githubapp.WatchCallerBudget(ctx)
-	results := b.issueResults(watched, log, repo, seen)
-	if budgetHeld() {
-		log.Warn("dispatch: merge bot: the bot's GitHub budget held a results read; the step records no group and keeps the judgement",
-			"judgement", seen.evaluation.Judgement, "calls_per_hour", GitHubCallsPerHour)
-		return false
+	results, held := b.issueResults(WithSweep(ctx), log, repo, seen)
+	if held {
+		log.Warn("dispatch: merge bot: the bot's GitHub budget held a results read, or could not be read; the step records no group and keeps the judgement and the reads it made",
+			"judgement", seen.evaluation.Judgement, "read", len(results), "calls_per_hour", GitHubCallsPerHour)
+		return false, results
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: results, Size: b.GroupSizes[repo], Excluded: excluded})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
-		return false
+		return false, results
 	}
 	if !inserted {
-		return true
+		return true, nil
 	}
 	members := make([]int, len(group.Members))
 	for k, m := range group.Members {
@@ -486,30 +497,47 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	}
 	log.Info("dispatch: merge bot: recorded the group it would build", "group", group.ID, "mode", group.Mode, "base", group.BaseSHA,
 		"members", members, "size", group.Size, "left_out", len(group.LeftOut))
-	return true
+	return true, nil
 }
 
 // issueResults is the issue results Build needs of seen's admission list: those of each pull
 // request that every other fact of Ready admits, since Ready asks the results last and no other
 // pull request's are read. A pull request with no Dispatch issue has nothing to fail. One whose
 // read fails is left out of the map, which Build reads as results not read, and logged.
-func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
+//
+// It starts from seen.read, the reads an earlier attempt made, and reads only the pull requests
+// missing from it. The first read the bot's GitHub budget held (githubapp.CallerBudgetError, or a
+// held call the read turned into an answer, which githubapp.WatchCallerBudget sees) ends the walk:
+// it answers the reads made so far, without the held one, and true. So an attempt that the budget
+// holds spends its calls on reads the next attempt keeps, and a record needs each read once
+// however often the budget holds it.
+func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) (map[int]IssueResults, bool) {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
 		prs[p.Number] = p
 	}
-	results := map[int]IssueResults{}
+	results := maps.Clone(seen.read)
+	if results == nil {
+		results = map[int]IssueResults{}
+	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
+	watched, budgetHeld := githubapp.WatchCallerBudget(ctx)
 	for _, admission := range seen.evaluation.Admissions {
 		pr, held := prs[admission.Number]
 		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, repo, seen.snapshot.ApprovalCheck).Ready {
+			continue
+		}
+		if _, done := results[pr.Number]; done {
 			continue
 		}
 		if !pr.Rank.HasIssue {
 			results[pr.Number] = IssueResults{Read: true}
 			continue
 		}
-		read, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, pr.Head, repo, bases[pr.BaseRef], pr.Number, SnapshotChecksOf(pr))
+		read, err := b.Results(githubrate.WithCaller(watched, GitHubCaller), pr.Rank.IssueKey, pr.Head, repo, bases[pr.BaseRef], pr.Number, SnapshotChecksOf(pr))
+		if budgetHeld() || heldByBudget(err) {
+			return results, true
+		}
 		b.resultsReads.add(repo, pr.Rank.IssueKey, read, err)
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
@@ -517,7 +545,13 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 		}
 		results[pr.Number] = read
 	}
-	return results
+	return results, false
+}
+
+// heldByBudget says whether err is a call the bot's GitHub budget held (githubapp.WithCallerBudget).
+func heldByBudget(err error) bool {
+	var held *githubapp.CallerBudgetError
+	return errors.As(err, &held)
 }
 
 // SameGroup compares group contents, not their record ids, judgement ids or

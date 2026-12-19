@@ -4,6 +4,7 @@ package mergebotgithub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -71,6 +72,11 @@ func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int6
 			if err == nil {
 				messages, err = r.client.CheckRunAnnotationMessages(ctx, token, owner, repo, job.CheckRunID)
 			}
+		}
+		if held := (*githubapp.CallerBudgetError)(nil); errors.As(err, &held) {
+			// The bot's own GitHub budget, not GitHub, refused the read: the job's evidence is
+			// unread, not an outside cancellation, so the run's jobs are not answered yet.
+			return nil, err
 		}
 		if err != nil {
 			log := r.log

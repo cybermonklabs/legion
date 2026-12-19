@@ -61,11 +61,22 @@ func WatchCallerBudget(ctx context.Context) (context.Context, func() bool) {
 	return context.WithValue(ctx, budgetWatchKey{}, &held), held.Load
 }
 
+type sharedFetchKey struct{}
+
+// withoutCallerBudget is ctx marked as a lookup that serves every caller waiting on it
+// (ttlCache.get): its calls spend no caller's budget.
+func withoutCallerBudget(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sharedFetchKey{}, true)
+}
+
 // spendCallerBudget takes one call of the budget of ctx's caller on scope, and answers the error
-// that holds the call when there is none to take. A call of a caller with no budget, and a call
-// under a scope that names no installation, take nothing.
+// that holds the call when there is none to take. A call of a caller with no budget, a call under
+// a scope that names no installation, and a shared lookup's call take nothing.
 func (c *Client) spendCallerBudget(ctx context.Context, scope string) error {
 	if len(c.budgets) == 0 || !strings.HasPrefix(scope, installationScopePrefix) {
+		return nil
+	}
+	if shared, _ := ctx.Value(sharedFetchKey{}).(bool); shared {
 		return nil
 	}
 	caller := githubrate.CallerOf(ctx)

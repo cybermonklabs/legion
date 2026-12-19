@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/poolguard"
@@ -1343,6 +1345,12 @@ func (c *comparisonReader) storeClaimed(ctx context.Context, repo, sha, issue st
 	if ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
+	}
+	if held := (*githubapp.CallerBudgetError)(nil); errors.As(readErr, &held) {
+		// The caller's own GitHub budget, not GitHub, refused the ask: it says nothing of the
+		// commit, so the claim ends with no failed mark and the next read asks again.
+		claims.Release(repo, sha, claimed)
+		return commitDiscovery{failed: true}
 	}
 	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.deps.Store.Pool, c.server.deps.Events, pulls)
 	if storeErr != nil && ctx.Err() != nil {

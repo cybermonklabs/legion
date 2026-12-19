@@ -295,9 +295,9 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			readCtx, cancel := context.WithTimeout(ctx, OutcomeReadTimeout)
 			dispatchBase, baseErr = b.TreeGitHub.MergeBase(readCtx, c.Repo, c.HeadSHA)
 			cancel()
-			// The pass's own read budget and a stopping process are no answer from GitHub, so they
-			// spend no send; the next pass reads again.
-			if errors.Is(baseErr, errTreeReadBudget) || ctx.Err() != nil {
+			// The pass's own read budget, the bot's GitHub budget and a stopping process are no
+			// answer from GitHub, so they spend no send; the next pass reads again.
+			if errors.Is(baseErr, errTreeReadBudget) || heldByBudget(baseErr) || ctx.Err() != nil {
 				return baseErr
 			}
 			if baseErr == nil && dispatchBase == "" {

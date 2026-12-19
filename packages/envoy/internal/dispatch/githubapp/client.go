@@ -290,8 +290,10 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 		if value, ok := c.fresh(key); ok {
 			return value, nil
 		}
-		// Armed in the one call that runs, so a caller that joins a running fetch arms nothing.
-		shared, cancel := c.bound(context.WithoutCancel(ctx), calls)
+		// Armed in the one call that runs, so a caller that joins a running fetch arms nothing. The
+		// fetch serves every caller waiting on it, so it spends no caller's budget
+		// (withoutCallerBudget): the budget of the caller that started it holds no other caller.
+		shared, cancel := c.bound(withoutCallerBudget(context.WithoutCancel(ctx)), calls)
 		defer cancel()
 		fetched, err := fetch(shared)
 		if err != nil {

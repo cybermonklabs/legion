@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -78,30 +79,23 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	var live []displaymodel.CheckBlock
 	at := gateHead{commit: head, repo: repo, number: number}
 	if slices.ContainsFunc(body.Checks, func(check displaymodel.CheckBlock) bool { return len(check.Branches) > 0 }) {
-		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", nil, nil)
+		// The ordinary read names no commit, so it answers alike for every pull request of the
+		// issue: a bot step reads it once for the issue (mergebot.Once), not once per pull request.
+		ordinary, err := mergebot.Once(ctx, "gate-ordinary-read:"+issueKey, func() (gateOrdinaryRead, error) {
+			return g.ordinaryRead(ctx, issueKey)
+		})
 		if err != nil {
 			return mergebot.IssueResults{}, err
 		}
-		if reader == nil {
-			return mergebot.IssueResults{}, fmt.Errorf("read the checks of %s: the ordinary read answered no comparison", issueKey)
-		}
-		resolved, answered := reader.repositoryOf(ctx, issueKey)
-		if !answered {
-			return mergebot.IssueResults{}, fmt.Errorf("read the repository of %s: the resolve did not answer", issueKey)
-		}
-		heads, err := reader.attributedHeads(ctx, issueKey)
-		if err != nil {
-			return mergebot.IssueResults{}, err
-		}
-		for _, attributed := range heads {
+		for _, attributed := range ordinary.heads {
 			if attributed.Open && attributed.Number == number && strings.EqualFold(attributed.Repo, repo) &&
 				strings.EqualFold(attributed.HeadSHA, head) {
 				at.known = true
-				at.part = reader.isPartHead(issueKey, attributed)
+				at.part = ordinary.reader.isPartHead(issueKey, attributed)
 				break
 			}
 		}
-		live, at.issueRepo = read.Checks, resolved
+		live, at.issueRepo = ordinary.checks, ordinary.repo
 	}
 	required, passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base)
 	if err != nil {
@@ -110,6 +104,35 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	results := gateResultsOf(body.Checks, live, at)
 	results.AcceptanceRequired, results.AcceptancePassed, results.CIHeads = required, passed, ciHeads
 	return results, nil
+}
+
+// gateOrdinaryRead is the gate's ordinary read of an issue's checks, the read that names no commit,
+// with what the gate places a pull request by: the repository the issue resolves to and the
+// attributed heads of the read's comparison.
+type gateOrdinaryRead struct {
+	checks []displaymodel.CheckBlock
+	repo   *string
+	heads  []delivery.AttributedHead
+	reader *comparisonReader
+}
+
+func (g *GateReader) ordinaryRead(ctx context.Context, issueKey string) (gateOrdinaryRead, error) {
+	read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", nil, nil)
+	if err != nil {
+		return gateOrdinaryRead{}, err
+	}
+	if reader == nil {
+		return gateOrdinaryRead{}, fmt.Errorf("read the checks of %s: the ordinary read answered no comparison", issueKey)
+	}
+	resolved, answered := reader.repositoryOf(ctx, issueKey)
+	if !answered {
+		return gateOrdinaryRead{}, fmt.Errorf("read the repository of %s: the resolve did not answer", issueKey)
+	}
+	heads, err := reader.attributedHeads(ctx, issueKey)
+	if err != nil {
+		return gateOrdinaryRead{}, err
+	}
+	return gateOrdinaryRead{checks: read.Checks, repo: resolved, heads: heads, reader: reader}, nil
 }
 
 func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string) (bool, bool, error) {

@@ -2422,6 +2422,9 @@ What the two processes share, and what each keeps to itself:
   A delivery intake read fails and is acknowledged as any failure is, and the five-minute reconcile catches up once the limit ends.
   The webhook redelivery sweep stops (Webhook redelivery, above).
   A database that cannot be read or written leaves each process to GitHub's own answers, with a log line.
+  The merge bot's own REST calls under an installation's token also spend a budget every process shares, 750 in any sixty minutes on each installation (`mergebot.GitHubCallsPerHour`, `github_caller_budgets`, `githubapp.WithCallerBudget`), and a bot call past it fails without asking GitHub (`githubapp.CallerBudgetError`).
+  No other caller has a budget: the proxy, the routes and every other loop send whatever the bot has spent, and a cached lookup that serves every caller waiting on it (an installation's repositories, say) spends no budget even where the bot started it.
+  The budget charges a call when it is sent, a 304 answer included, which GitHub does not charge.
   Installation tokens stay in each process:
   GitHub budgets the installation, not the token, and storing tokens would put live credentials in Postgres and its backups.
   A repository's installation is remembered for ten minutes, so every process finds an App moved to another installation within that.

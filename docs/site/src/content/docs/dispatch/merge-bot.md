@@ -127,16 +127,24 @@ The budget is a token bucket in `github_caller_budgets`, read and written on the
 it holds at most 75 calls at once and refills at 675 an hour.
 A budget that cannot be read holds the call too.
 
-A step whose results read the budget held records no group and keeps its judgement for a later
-step, and logs
-`dispatch: merge bot: the bot's GitHub budget held a results read; the step records no group and keeps the judgement`.
-An outcome or staging read the budget holds fails as any failed GitHub read does, and the step
-that made it tries again at its next claim.
+A step whose results read the budget held records no group, keeps its judgement and keeps the
+results it read before the hold, and logs
+`dispatch: merge bot: the bot's GitHub budget held a results read, or could not be read; the step records no group and keeps the judgement and the reads it made`.
+The next step reads only the pull requests not yet read, so a record needs each read once however
+often the budget holds it. Within one record, the read of an issue's checks that names no commit,
+made where a check names branches, is made once for the issue, not once for each pull request.
+A readiness read at a staging's conclusion that the budget held leaves the staging waiting, a
+merge-base read the budget held spends no CI send of a tested-tree check, and a cancelled job's
+annotation read the budget held leaves the run's jobs unread; the next step reads again. An
+outcome read the budget held fails as any failed GitHub read does, and is read again at the next
+claim.
 
 The budget bounds the bot's calls alone.
 No other caller has one: an agent's call through the GitHub proxy, a route's call, and every other
 loop of Dispatch go to GitHub whatever the bot has spent, and so do the App's own calls and
-GraphQL queries, which GitHub charges apart from an installation's REST calls.
+GraphQL queries, which GitHub charges apart from an installation's REST calls. A cached lookup that
+serves every caller waiting on it spends no budget, even where the bot started it, so the bot's
+hold never reaches a caller waiting on the same lookup.
 `envoy_dispatch_github_requests_total{caller="merge_bot"}` counts the calls the bot sent.
 
 ## Mergeability freshness

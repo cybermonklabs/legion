@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -59,7 +60,15 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 			if bases == nil {
 				bases = mergewindow.BaseHeads(seen.snapshot)
 			}
-			results, err = b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, member.Head, s.Repo, bases[pr.BaseRef], member.Number, SnapshotChecksOf(pr))
+			watched, budgetHeld := githubapp.WatchCallerBudget(ctx)
+			results, err = b.Results(githubrate.WithCaller(watched, GitHubCaller), pr.Rank.IssueKey, member.Head, s.Repo, bases[pr.BaseRef], member.Number, SnapshotChecksOf(pr))
+			// The bot's own GitHub budget, not the pull request, stopped the read: the staging waits
+			// for a read the budget lets through, rather than ending on facts it never read.
+			if budgetHeld() || heldByBudget(err) {
+				b.log().Warn("dispatch: merge bot: the bot's GitHub budget held the readiness read at staging conclusion; the staging waits",
+					"repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
+				return false, false
+			}
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
 				return false, true

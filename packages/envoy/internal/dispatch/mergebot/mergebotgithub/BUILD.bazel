@@ -31,6 +31,7 @@ go_test(
     srcs = [
         "attempts_test.go",
         "audit_reads_test.go",
+        "budget_held_test.go",
         "completed_attempts_test.go",
         "flaky_record_lazy_test.go",
         "flaky_record_test.go",
