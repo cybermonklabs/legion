@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -464,6 +465,85 @@ func TestADaemonsBrokerTokenWritesTheRegistryOfItsOwnProjectAlone(t *testing.T) 
 	}
 	if _, found, err := agents.Project(testwait.Context(t), "acme"); err != nil || found {
 		t.Errorf("another project's record is found %t (%v), want none", found, err)
+	}
+}
+
+// The proxy requires a broker token on each registry write even when the listener is otherwise
+// open. The same requests under the daemon's token reach the registry, and a direct unauthenticated
+// write is still served. These controls distinguish the proxy rule from a route that cannot write.
+func TestTrustedProxyRegistryWritesRequireBrokerToken(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerRig(t)
+	const (
+		token   = "access-token-of-the-proxied-infra-daemon"
+		proxy   = "10.129.0.7:40001"
+		single  = "ses_proxy_single"
+		batched = "ses_proxy_batch"
+	)
+	rig.broker.Says(token, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+	handler := apiAuth(listenerAPIAuth{
+		brokers:        listenerBrokerTokens(t, rig.broker),
+		trustedProxies: []netip.Prefix{trustedProxyRange},
+		logger:         logging.NewWithWriter("test-machine", rig.logs),
+	}, rig.routes)
+	agents := rig.deps.legionAgents.store()
+	for _, write := range []struct {
+		name, path, body, session string
+	}{
+		{"single entry", "/v1/legion/agents/sessions/" + single,
+			legionEntry(single, "INFRA-204", "implementer", "2026-10-26T03:00:00Z"), single},
+		{"batch", "/v1/legion/agents",
+			`{"entries":[` + legionEntry(batched, "INFRA-204", "tester", "2026-10-26T03:00:00Z") + `]}`, batched},
+		{"project", "/v1/legion/projects/infra", `{"answering":true,"updated_at":"2026-10-26T04:00:00Z"}`, ""},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPut, write.path, strings.NewReader(write.body))
+			request.Host = "127.0.0.1:9020"
+			request.RemoteAddr = proxy
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-Forwarded-For", forwardedFor("203.0.113.9"))
+			refused := httptest.NewRecorder()
+			handler.ServeHTTP(refused, request)
+			if refused.Code != http.StatusUnauthorized {
+				t.Fatalf("no credential through the proxy: status = %d, body = %s; want 401", refused.Code, refused.Body.String())
+			}
+			if write.session != "" {
+				if _, err := agents.Get(testwait.Context(t), write.session); !errors.Is(err, legionagents.ErrNotFound) {
+					t.Fatalf("entry after refusal = %v, want no entry", err)
+				}
+			} else if _, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || found {
+				t.Fatalf("project after refusal: found %t, error %v; want no record", found, err)
+			}
+
+			request = brokerTokenRequest(t, rig.caller, http.MethodPut, write.path, token, write.body)
+			request.RemoteAddr = proxy
+			request.Header.Set("X-Forwarded-For", forwardedFor("203.0.113.9"))
+			admitted := httptest.NewRecorder()
+			handler.ServeHTTP(admitted, request)
+			if admitted.Code != http.StatusOK {
+				t.Fatalf("daemon token through the proxy: status = %d, body = %s; want 200", admitted.Code, admitted.Body.String())
+			}
+			if write.session != "" {
+				if _, err := agents.Get(testwait.Context(t), write.session); err != nil {
+					t.Fatalf("entry after daemon write = %v, want it stored", err)
+				}
+			} else if record, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || !found || !record.Answering {
+				t.Fatalf("project after daemon write = %+v, found %t, error %v; want answering record", record, found, err)
+			}
+		})
+	}
+	request := httptest.NewRequest(http.MethodPut, "/v1/legion/projects/infra",
+		strings.NewReader(`{"answering":false,"updated_at":"2026-10-26T05:00:00Z"}`))
+	request.Host = "127.0.0.1:9020"
+	request.RemoteAddr = "192.0.2.10:40002"
+	request.Header.Set("Content-Type", "application/json")
+	direct := httptest.NewRecorder()
+	handler.ServeHTTP(direct, request)
+	if direct.Code != http.StatusOK {
+		t.Fatalf("no credential outside the proxy: status = %d, body = %s; want 200", direct.Code, direct.Body.String())
+	}
+	if record, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || !found || record.Answering {
+		t.Fatalf("project after direct write = %+v, found %t, error %v; want answering false", record, found, err)
 	}
 }
 
