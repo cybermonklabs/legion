@@ -1104,23 +1104,26 @@ func TestTheV2FormsJudgeJudgesTheWindowsLastFiveMinutesAlone(t *testing.T) {
 	}
 }
 
-// TestTheV2FormsReportGivesTheAllVisibleShareAtTheWindowsStartAndEnd: under -v2-forms with
-// -visibility (withVisibility), the report gives, at the window's start and at its end, the share
-// of the heap pages of issues that are all-visible (relallvisible over relpages of pg_class, which
-// job/issue-list-run.sh's v2_visibility_reading reads just after an analyze of issues), and the
-// autovacuum runs on issues in the window, its end's autovacuum_count less its start's. Over
-// readings of 9,000 of 10,000 pages at the start (90.00%) and 5,020 of 10,040 at the end (50.00%),
-// with autovacuum_count 12 and then 15, the report gives both rows and 3 runs; a reading of no page
-// gives no share; readings without the window's end, or with another reading than the two, are
-// refused, naming it.
-func TestTheV2FormsReportGivesTheAllVisibleShareAtTheWindowsStartAndEnd(t *testing.T) {
+// TestTheV2FormsReportGivesTheAllVisibleShareAfterTheUpdatesAndAtTheWindowsStartAndEnd: under
+// -v2-forms with -visibility (withVisibility), the report gives, right after the start state's
+// updates, at the window's start and at its end, the share of the heap pages of issues that are
+// all-visible (relallvisible over relpages of pg_class, which job/issue-list-run.sh's
+// v2_visibility_reading reads just after an analyze of issues), the autovacuum runs on issues from
+// the reading after the updates to the window's start, and those in the window, each the later
+// reading's autovacuum_count less the earlier's. Over readings of 4,000 of 10,000 pages after the
+// updates (40.00%), 9,000 of 10,000 at the start (90.00%) and 5,020 of 10,040 at the end (50.00%),
+// with autovacuum_count 0, 2 and then 5, the report gives the three rows, 2 runs before the window
+// and 3 in it; a reading of no page gives no share; readings without the reading after the updates
+// or the window's end, or with another reading than the three, are refused, naming it.
+func TestTheV2FormsReportGivesTheAllVisibleShareAfterTheUpdatesAndAtTheWindowsStartAndEnd(t *testing.T) {
 	mix, err := loadRouteMix(issueListV2TenfoldMixName)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const (
-		start = `{"reading": "window start", "at": "2026-12-14T10:05:00.120000+00:00", "relpages": 10000, "relallvisible": 9000, "autovacuum_count": 12}`
-		end   = `{"reading": "window end", "at": "2026-12-14T10:35:00.480000+00:00", "relpages": 10040, "relallvisible": 5020, "autovacuum_count": 15}`
+		updated = `{"reading": "after the updates", "at": "2026-12-14T09:58:10.250000+00:00", "relpages": 10000, "relallvisible": 4000, "autovacuum_count": 0}`
+		start   = `{"reading": "window start", "at": "2026-12-14T10:05:00.120000+00:00", "relpages": 10000, "relallvisible": 9000, "autovacuum_count": 2}`
+		end     = `{"reading": "window end", "at": "2026-12-14T10:35:00.480000+00:00", "relpages": 10040, "relallvisible": 5020, "autovacuum_count": 5}`
 	)
 	readingsOf := func(t *testing.T, lines ...string) string {
 		t.Helper()
@@ -1145,16 +1148,18 @@ func TestTheV2FormsReportGivesTheAllVisibleShareAtTheWindowsStartAndEnd(t *testi
 		}
 		return out.String(), nil
 	}
-	t.Run("both readings", func(t *testing.T) {
-		text, err := reportWith(t, readingsOf(t, start, end))
+	t.Run("the three readings", func(t *testing.T) {
+		text, err := reportWith(t, readingsOf(t, updated, start, end))
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, want := range []string{
 			"\n## The all-visible share of issues\n",
+			"| after the updates | 2026-12-14T09:58:10.25Z | 4000 | 10000 | 40.00% |",
 			"| window start | 2026-12-14T10:05:00.12Z | 9000 | 10000 | 90.00% |",
 			"| window end | 2026-12-14T10:35:00.48Z | 5020 | 10040 | 50.00% |",
-			"Autovacuum runs on `issues` in the window: 3 (its autovacuum_count 12 at the window's start and 15 at its end).",
+			"Autovacuum runs on `issues` from the reading after the updates to the window's start: 2 (its autovacuum_count 0 after the updates and 2 at the window's start).",
+			"Autovacuum runs on `issues` in the window: 3 (its autovacuum_count 2 at the window's start and 5 at its end).",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("the report lacks %q:\n%s", want, text)
@@ -1162,7 +1167,7 @@ func TestTheV2FormsReportGivesTheAllVisibleShareAtTheWindowsStartAndEnd(t *testi
 		}
 	})
 	t.Run("a reading of no page", func(t *testing.T) {
-		text, err := reportWith(t, readingsOf(t, strings.Replace(strings.Replace(start, `"relpages": 10000`, `"relpages": 0`, 1), `"relallvisible": 9000`, `"relallvisible": 0`, 1), end))
+		text, err := reportWith(t, readingsOf(t, updated, strings.Replace(strings.Replace(start, `"relpages": 10000`, `"relpages": 0`, 1), `"relallvisible": 9000`, `"relallvisible": 0`, 1), end))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1175,8 +1180,9 @@ func TestTheV2FormsReportGivesTheAllVisibleShareAtTheWindowsStartAndEnd(t *testi
 		lines []string
 		want  string
 	}{
-		{"no reading at the window's end", []string{start}, `no reading "window end"`},
-		{"a reading of another moment", []string{start, strings.Replace(end, "window end", "warm-up start", 1), end}, `"warm-up start"`},
+		{"no reading after the updates", []string{start, end}, `no reading "after the updates"`},
+		{"no reading at the window's end", []string{updated, start}, `no reading "window end"`},
+		{"a reading of another moment", []string{updated, start, strings.Replace(end, "window end", "warm-up start", 1), end}, `"warm-up start"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if _, err := reportWith(t, readingsOf(t, c.lines...)); err == nil || !strings.Contains(err.Error(), c.want) {

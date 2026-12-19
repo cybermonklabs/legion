@@ -26,7 +26,8 @@ import (
 // /api/v2 forms alone (routes-INFRA-7548-v2-tenfold.txt, c-v2-tenfold), the report holds the /api/v2
 // routes, the filters and the forms, and judges each form on the read limits (keepV2Forms), over the
 // whole window and over its last 5 minutes alone, beside it (withLastSpan); with -visibility it also
-// gives the all-visible share of issues at the window's start and end (withVisibility).
+// gives the all-visible share of issues after the start state's updates and at the window's start
+// and end (withVisibility).
 
 // The issue list's routes as the report keys them (accessLine.routeKey), and the row of the list
 // of one priority, GET /api/v1/issues?advances=<id>, which the spec names a route of its own.
@@ -373,8 +374,8 @@ func readSamples(path string) ([]sample, error) {
 // size class and judges each form on the read limits. Last is the /api/v2 forms' report of the
 // window's last lastSpan alone, from LastFrom to LastTo (withLastSpan), which the verdict judges
 // and writes beside the whole window's; nil in every other report. Visibility is the all-visible
-// share of issues at the window's start and at its end (withVisibility), which the report gives;
-// nil where no readings were given.
+// share of issues right after the start state's updates, at the window's start and at its end
+// (withVisibility), which the report gives; nil where no readings were given.
 type issueListReport struct {
 	Requests   int
 	ClassLines []int
@@ -598,9 +599,9 @@ func (rep *issueListReport) lastSpanWords() string {
 }
 
 // visibilityReading is one reading of the all-visible share of issues that job/issue-list-run.sh's
-// v2_visibility_reading takes at a moment of c-v2-tenfold's window, just after an analyze of
-// issues: the moment (one of visibilityMoments), the time, relpages and relallvisible of issues in
-// pg_class, and its autovacuum_count in pg_stat_user_tables.
+// v2_visibility_reading takes for c-v2-tenfold, just after an analyze of issues: the moment (one of
+// visibilityMoments), the time, relpages and relallvisible of issues in pg_class, and its
+// autovacuum_count in pg_stat_user_tables.
 type visibilityReading struct {
 	Reading         string    `json:"reading"`
 	At              time.Time `json:"at"`
@@ -609,8 +610,10 @@ type visibilityReading struct {
 	AutovacuumCount int64     `json:"autovacuum_count"`
 }
 
-// visibilityMoments are the moments of the window whose readings the report gives, in its order.
-var visibilityMoments = []string{"window start", "window end"}
+// visibilityMoments are the moments whose readings the report gives, in its order: right after the
+// start state's updates of issues, before the warm-up and before any autovacuum
+// (job/issue-list-run.sh's v2-start-state mode), then the window's start and its end.
+var visibilityMoments = []string{"after the updates", "window start", "window end"}
 
 // withVisibility sets the report's Visibility from the readings of the file at path, one JSON line
 // a reading, which must be one at each of visibilityMoments and none at another moment.
@@ -636,11 +639,11 @@ func (rep *issueListReport) withVisibility(path string) error {
 	return nil
 }
 
-// writeVisibility writes the all-visible share of issues at each reading and the autovacuum runs
-// on issues from the first reading to the last.
+// writeVisibility writes the all-visible share of issues at each reading, and the autovacuum runs
+// on issues from the reading after the updates to the window's start and in the window.
 func (rep *issueListReport) writeVisibility(md *markdown) {
 	md.line("\n## The all-visible share of issues\n")
-	md.line("At the window's start and at its end, the share of the heap pages of `issues` that the visibility map holds all-visible (`relallvisible` over `relpages` of `pg_class`, each read just after an analyze of `issues`), and the autovacuum runs on `issues` between the two readings (`autovacuum_count` of `pg_stat_user_tables`).\n")
+	md.line("Right after the start state's updates of `issues` and before any autovacuum, at the window's start and at its end, the share of the heap pages of `issues` that the visibility map holds all-visible (`relallvisible` over `relpages` of `pg_class`, each read just after an analyze of `issues`), and the autovacuum runs on `issues` from the first reading to the window's start and in the window (`autovacuum_count` of `pg_stat_user_tables`).\n")
 	md.header("reading", "at", "all-visible pages", "heap pages", "share")
 	for _, r := range rep.Visibility {
 		share := "-"
@@ -649,9 +652,11 @@ func (rep *issueListReport) writeVisibility(md *markdown) {
 		}
 		md.row(r.Reading, r.At.UTC().Format(time.RFC3339Nano), strconv.FormatInt(r.RelAllVisible, 10), strconv.FormatInt(r.RelPages, 10), share)
 	}
-	first, last := rep.Visibility[0], rep.Visibility[len(rep.Visibility)-1]
-	md.line("\nAutovacuum runs on `issues` in the window: %d (its autovacuum_count %d at the window's start and %d at its end).",
-		last.AutovacuumCount-first.AutovacuumCount, first.AutovacuumCount, last.AutovacuumCount)
+	updated, start, end := rep.Visibility[0], rep.Visibility[1], rep.Visibility[2]
+	md.line("\nAutovacuum runs on `issues` from the reading after the updates to the window's start: %d (its autovacuum_count %d after the updates and %d at the window's start).",
+		start.AutovacuumCount-updated.AutovacuumCount, updated.AutovacuumCount, start.AutovacuumCount)
+	md.line("Autovacuum runs on `issues` in the window: %d (its autovacuum_count %d at the window's start and %d at its end).",
+		end.AutovacuumCount-start.AutovacuumCount, start.AutovacuumCount, end.AutovacuumCount)
 }
 
 // judgeRows sets each row's failures and answers how many rows failed. A route, the list of one

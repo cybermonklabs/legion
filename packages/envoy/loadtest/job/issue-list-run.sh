@@ -139,20 +139,25 @@
 #                 person-0, who owns every project; and the changed_after, priority, advances and
 #                 advances with own forms read twice more, as person-7, on the private project's
 #                 list, who sees every project, and as person-10, whom the seed lists on one small
-#                 project alone (loadtest/issuelist.go, v2Reader). Beside the
-#                 step, a reader in the background reads, at the window's start and at its end,
-#                 the share of the heap pages of issues that are all-visible (relallvisible over
-#                 relpages of pg_class, each read just after an analyze (skip_locked) of issues,
-#                 asked again while an autovacuum holds the table) with its autovacuum_count of
-#                 pg_stat_user_tables. Then loadgen accesslog -judge -v2-forms over the window
-#                 with the step's summary.json and samples.json and those readings (-visibility;
-#                 -expect-head on the head side): for each /api/v2 route, filter and form, its
-#                 offered and completed counts, the p50, p95 and p99 of its server time and of
-#                 its db_ms, and its 5xx count, over the whole window and, beside them, over its
-#                 last 5 minutes alone, each form judged on the read limits over both (p95 at most
-#                 300 ms, p99 at most 1 s, at most one 5xx in 1,000), with the all-visible share at
-#                 the window's start and end and the autovacuum runs on issues between them. Then
-#                 the totals after
+#                 project alone (loadtest/issuelist.go, v2Reader). The step's
+#                 --before-window script, job/v2-tenfold-start-state.sh, makes the start state of
+#                 issues after the step's reset and before its probe and warm-up (v2-start-state,
+#                 below): at least 50% of its heap pages not all-visible, read right after its
+#                 updates, before any autovacuum, and each build's own settings of issues back.
+#                 Beside the step, a reader in the background reads, at the window's start and at
+#                 its end, the share of the heap pages of issues that are all-visible (relallvisible
+#                 over relpages of pg_class, each read just after an analyze (skip_locked) of
+#                 issues, asked again while an autovacuum holds the table) with its
+#                 autovacuum_count of pg_stat_user_tables. Then loadgen accesslog -judge -v2-forms
+#                 over the window with the step's summary.json and samples.json and the three
+#                 readings (-visibility; -expect-head on the head side): for each /api/v2 route,
+#                 filter and form, its offered and completed counts, the p50, p95 and p99 of its
+#                 server time and of its db_ms, and its 5xx count, over the whole window and,
+#                 beside them, over its last 5 minutes alone, each form judged on the read limits
+#                 over both (p95 at most 300 ms, p99 at most 1 s, at most one 5xx in 1,000), with
+#                 the all-visible share after the updates and at the window's start and end, and
+#                 the autovacuum runs on issues from the first reading to the window's start and
+#                 in the window. Then the totals after
 #                 the window (v2_totals): stack.sh start-dispatch starts Dispatch again, which the
 #                 step stopped, on the step's database as the window's writes left it, with no
 #                 write, so the totals read the rows the window's writes left and no total moves
@@ -184,10 +189,14 @@
 #                 #6938 when R7 was written, whose page statement gathers, sorts and counts the
 #                 whole filtered list in one statement (the base side builds that commit's Dispatch
 #                 with this tree's harness, as load's base side does), it must fail GET
-#                 /api/v2/issues's plain form on the read limits; and with ISSUE_LIST_BASE_COMMIT a
+#                 /api/v2/issues's plain form on the read limits; with ISSUE_LIST_BASE_COMMIT a
 #                 scratch commit of the head with job/v2-tenfold-count-cap.patch applied (git
 #                 apply), pushed and never merged, whose totals count at most 1,000 issues, the
-#                 totals must differ on each form whose count is above 1,000.
+#                 totals must differ on each form whose count is above 1,000; and with
+#                 ISSUE_LIST_BASE_COMMIT a scratch commit of the head without the migration that
+#                 sets the autovacuum settings of issues, pushed and never merged, no autovacuum
+#                 may run on issues, at least 50% of its heap pages stay not all-visible through
+#                 the window, and GET /api/v2/issues's plain form must fail the read limits.
 #   check-stream  c-stream. Builds the D/api test binary at ISSUE_LIST_COMMIT and runs it against
 #                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, collating under
 #                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
@@ -262,6 +271,24 @@
 #                 stopped and again with the two readings equal, and a head run whose snapshots
 #                 hold no definition of an index the base lacks are refused (exit 2), each naming
 #                 its run (and kind). Touches no cluster.
+#   v2-start-state STEP_DIR
+#                 run-step.sh's, through job/v2-tenfold-start-state.sh, in v2-tenfold's Job,
+#                 with STEP_DIR the step's directory and the stack that LOADTEST_ROOT's stack.json
+#                 names: c-v2-tenfold's start state of issues (v2_start_state). It sets
+#                 autovacuum_enabled = off on issues; in one repeatable-read transaction it updates
+#                 one row of each of three heap pages in five, spread evenly over the heap, with an
+#                 update that changes no value (updated_at set to itself, a column no trigger of
+#                 issues names), and holds the hash of every row of issues after it to the hash
+#                 before it; it analyzes issues and reads the all-visible share with its
+#                 autovacuum_count while autovacuum is still off (STEP_DIR/visibility-start.jsonl,
+#                 the reading "after the updates"); it resets autovacuum_enabled, so each build
+#                 keeps its own settings; and it writes STEP_DIR/start-state.json. It exits 0, or
+#                 non-zero with its reasons on stderr, which stops the step before its window,
+#                 when a value of issues moved, an autovacuum or a vacuum of issues ran between the
+#                 updates and that reading, the dead rows then reach autovacuum's trigger without
+#                 the table's settings (50 plus a fifth of the rows, as the server's settings
+#                 give it), fewer than 50% of the heap pages are then not all-visible, or the
+#                 storage parameters of issues did not come back.
 #   help          prints this header.
 #
 # Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
@@ -1437,18 +1464,21 @@ fills_done() {
   cat -- "$out/fills.txt" >&2
 }
 
-# load_step: load's, heap-only's and v2-tenfold's step, run-step.sh issue-lists --probe over the mix
-# at its rate (step, its directory), with the container's cgroup read at its start and at its end,
+# load_step [BEFORE_WINDOW]: load's, heap-only's and v2-tenfold's step, run-step.sh issue-lists
+# --probe over the mix at its rate (step, its directory), with BEFORE_WINDOW, where given, as its
+# --before-window script, and with the container's cgroup read at its start and at its end,
 # checked by what it says; its tables, summary, meta.json, run.log, access log (gzipped) and
 # archive (step.tgz, the access log left out) go to the bucket.
 load_step() {
   local f
+  local -a before=()
+  [ -z "${1:-}" ] || before=(--before-window "$1")
   # The step: every form of the mix at its rate, the writes at ten times production's, behind the
   # probe, after its own reset of the database from the template.
   step=$LOADTEST_ROOT/runs/issue-lists
   cgroup_reading >"$out/cgroup-start.txt"
   logged step "$lt/run-step.sh" issue-lists --events "$events" --sessions "$sessions" --requests "$requests" \
-    --warmup "$warmup" --duration "$duration" --route-mix "$mix" --probe --out "$step" ||
+    --warmup "$warmup" --duration "$duration" --route-mix "$mix" --probe "${before[@]}" --out "$step" ||
     {
       [ ! -f "$step.not-run.json" ] || upload "$step.not-run.json"
       upload "$out/step.log"
@@ -1837,7 +1867,7 @@ v2_visibility_reading() {
 
 # v2_visibility_reader: in the background beside the step (run_v2_tenfold), the all-visible share
 # of issues at the window's start and at its end (v2_visibility_reading), into
-# visibility/readings.jsonl. loadgen run writes window_start and window_end into the step's
+# visibility/window.jsonl. loadgen run writes window_start and window_end into the step's
 # meta.json as its warm-up starts, and common.sh's wait_for_window, the harness's wait for a moment
 # of a window (README.md, "Acting at a moment of the window"), prints window_start as soon as it
 # reads it there; the readings are taken at window_start, the judge's -from, and at window_end, its
@@ -1848,7 +1878,7 @@ v2_visibility_reading() {
 # then fails.
 v2_visibility_reader() {
   # load_step sets step only once this reader runs beside it, so the reader names its directory.
-  local file=$out/visibility/readings.jsonl dir=$LOADTEST_ROOT/runs/issue-lists start end
+  local file=$out/visibility/window.jsonl dir=$LOADTEST_ROOT/runs/issue-lists start end
   # shellcheck source=packages/envoy/loadtest/common.sh
   source "$lt/common.sh"
   start=$(wait_for_window "$dir" "$$")
@@ -1859,23 +1889,156 @@ v2_visibility_reader() {
   v2_visibility_reading "$file" "window end"
 }
 
+# v2_start_pages_of_five: c-v2-tenfold's start state updates one row of each heap page of issues
+# whose number, modulo 5, is below this: three pages in five, spread evenly over the heap. Each page
+# an update touches loses its bit in the visibility map, so about 60% of the pages are then not
+# all-visible, above v2_start_not_visible, with one dead row a page: about 17,800 at the Tenfold
+# corpus's 29,654 pages, below autovacuum's default trigger of 50 plus a fifth of the rows (32,792
+# of 163,710), so a build without the settings of issues does not vacuum it for them.
+v2_start_pages_of_five=3
+# v2_start_not_visible: the share of the heap pages of issues, in percent, that c-v2-tenfold's start
+# holds not all-visible at least, judged on the reading right after the updates.
+v2_start_not_visible=50
+
+# v2_start_stats: issues' autovacuum and vacuum counts and dead rows in pg_stat_user_tables, its
+# reltuples in pg_class, and autovacuum's trigger without the table's own settings (the server's
+# autovacuum_vacuum_threshold plus its autovacuum_vacuum_scale_factor times reltuples), as one JSON
+# object.
+v2_start_stats="select json_build_object('autovacuum_count', s.autovacuum_count, 'vacuum_count', s.vacuum_count,
+    'n_dead_tup', s.n_dead_tup, 'reltuples', c.reltuples,
+    'trigger', current_setting('autovacuum_vacuum_threshold')::float8
+      + current_setting('autovacuum_vacuum_scale_factor')::float8 * greatest(c.reltuples, 0))
+  from pg_class c join pg_stat_user_tables s on s.relid = c.oid where c.oid = 'public.issues'::regclass"
+# v2_start_options: the storage parameters of issues (pg_class.reloptions), comma-separated.
+v2_start_options="select coalesce(array_to_string(reloptions, ','), '') from pg_class where oid = 'public.issues'::regclass"
+
+# v2_start_updates DIR: v2_start_state's part while autovacuum is off on issues: the counts before
+# the updates (DIR/start-before.json); in one repeatable-read transaction, which sees its own
+# writes and no other's, the hash of every row of issues, the updates, which set updated_at, a
+# column no trigger of issues names, to itself on one row of each chosen heap page, and the hash
+# again (DIR/start-update.json); the reading after the updates (v2_visibility_reading, into
+# DIR/visibility-start.jsonl); and the counts at that reading (DIR/start-after.json).
+v2_start_updates() {
+  local dir=$1
+  stack_psql dispatch -c "$v2_start_stats" >"$dir/start-before.json" || return 1
+  stack_psql dispatch -v kept="$v2_start_pages_of_five" >"$dir/start-update.json" <<'SQL' || return 1
+begin isolation level repeatable read;
+select count(*) as rows_before, sum(('x' || left(md5(i::text), 15))::bit(60)::bigint) as hash_before from issues i \gset
+with pages as (
+  select min(ctid) as row, (ctid::text::point)[0]::bigint as page from issues group by page
+), updated as (
+  update issues set updated_at = updated_at
+  where ctid = any (array(select row from pages where page % 5 < :kept)) returning 1
+)
+select count(*) as updated from updated \gset
+select count(*) as rows_after, sum(('x' || left(md5(i::text), 15))::bit(60)::bigint) as hash_after from issues i \gset
+commit;
+select json_build_object('pages_of_five', :kept, 'updated', :updated, 'rows_before', :rows_before,
+  'rows_after', :rows_after, 'hash_before', :'hash_before', 'hash_after', :'hash_after');
+SQL
+  v2_visibility_reading "$dir/visibility-start.jsonl" "after the updates" || return 1
+  stack_psql dispatch -c "$v2_start_stats" >"$dir/start-after.json"
+}
+
+# v2_start_state STEP_DIR: v2-start-state (the header): c-v2-tenfold's start state of issues, as
+# run-step.sh's --before-window script (job/v2-tenfold-start-state.sh), which run-step.sh runs with
+# the step's directory after its reset of the database from the template and before its probe and
+# warm-up. It sets autovacuum_enabled = off on issues, runs v2_start_updates, resets
+# autovacuum_enabled whatever they did, so each build keeps its own settings, and writes
+# STEP_DIR/start-state.json: the updates, the counts before them and at the reading after them,
+# that reading, the storage parameters of issues before and after, and the share of its heap pages
+# not all-visible. run_v2_tenfold puts STEP_DIR/visibility-start.jsonl ahead of the window's
+# readings. It returns non-zero, saying why on stderr, which stops the step before its window,
+# where a psql failed, a value of issues moved (the hashes differ), an autovacuum or a vacuum of
+# issues ran between the counts before the updates and the reading after them, the dead rows at
+# that reading reached autovacuum's trigger without the table's settings, fewer than
+# v2_start_not_visible percent of the heap pages were then not all-visible, or the storage
+# parameters of issues did not come back to those it found.
+v2_start_state() {
+  local dir=${1:-} options back rc=0 why
+  if [ ! -d "$dir" ]; then
+    note "v2-start-state: no step directory '$dir'"
+    return 2
+  fi
+  pg_port=$(jq -er .ports.postgres "$LOADTEST_ROOT/stack.json") || {
+    note "v2-start-state: $LOADTEST_ROOT/stack.json records no Postgres port"
+    return 1
+  }
+  options=$(stack_psql dispatch -c "$v2_start_options") || {
+    note "v2-start-state: could not read the storage parameters of issues"
+    return 1
+  }
+  stack_psql dispatch -c 'alter table issues set (autovacuum_enabled = off)' || {
+    note "v2-start-state: could not set autovacuum_enabled = off on issues"
+    return 1
+  }
+  v2_start_updates "$dir" || rc=$?
+  stack_psql dispatch -c 'alter table issues reset (autovacuum_enabled)' || {
+    note "v2-start-state: could not reset autovacuum_enabled on issues"
+    return 1
+  }
+  if ((rc != 0)); then
+    note "v2-start-state: the counts, the updates or the reading after them failed (above)"
+    return 1
+  fi
+  back=$(stack_psql dispatch -c "$v2_start_options") || {
+    note "v2-start-state: could not read the storage parameters of issues again"
+    return 1
+  }
+  jq -n --slurpfile before "$dir/start-before.json" --slurpfile after "$dir/start-after.json" \
+    --slurpfile update "$dir/start-update.json" --slurpfile reading "$dir/visibility-start.jsonl" \
+    --arg options "$options" --arg back "$back" --argjson bound "$v2_start_not_visible" '
+    $reading[0] as $r
+    | $update[0] + {before: $before[0], after: $after[0], reading: $r, reloptions_before: $options, reloptions_after: $back,
+        not_all_visible_percent: (if $r.relpages > 0 then 100 * ($r.relpages - $r.relallvisible) / $r.relpages else 0 end),
+        bound_percent: $bound}' >"$dir/start-state.json" || {
+    note "v2-start-state: could not write start-state.json"
+    return 1
+  }
+  why=$(jq -r '[
+      (if .rows_before != .rows_after or .hash_before != .hash_after
+        then "the updates moved a value of issues (rows \(.rows_before) and \(.rows_after), hashes \(.hash_before) and \(.hash_after))" else empty end),
+      (if .after.autovacuum_count != .before.autovacuum_count or .after.vacuum_count != .before.vacuum_count
+        then "a vacuum of issues ran between the updates and the reading after them (autovacuum_count \(.before.autovacuum_count) to \(.after.autovacuum_count), vacuum_count \(.before.vacuum_count) to \(.after.vacuum_count))" else empty end),
+      (if .after.n_dead_tup >= .after.trigger
+        then "the \(.after.n_dead_tup) dead rows of issues reach autovacuum'"'"'s trigger without its settings, \(.after.trigger)" else empty end),
+      (if .not_all_visible_percent < .bound_percent
+        then "\(.not_all_visible_percent)% of the \(.reading.relpages) heap pages of issues are not all-visible after the updates, under \(.bound_percent)%" else empty end),
+      (if .reloptions_after != .reloptions_before
+        then "the storage parameters of issues were \"\(.reloptions_before)\" and are \"\(.reloptions_after)\"" else empty end)
+    ] | join("; ")' "$dir/start-state.json") || {
+    note "v2-start-state: could not read start-state.json"
+    return 1
+  }
+  if [ -n "$why" ]; then
+    note "v2-start-state: c-v2-tenfold's start state does not hold: $why ($dir/start-state.json)"
+    return 1
+  fi
+  note "v2-start-state: $(jq -r '"\(.updated) rows of issues updated with no value moved; \(.not_all_visible_percent)% of its \(.reading.relpages) heap pages not all-visible, no vacuum since the updates, \(.after.n_dead_tup) dead rows under the trigger of \(.after.trigger)"' "$dir/start-state.json")"
+}
+
 # run_v2_tenfold: v2-tenfold (the header): v2-explain's setup and seed with no EXPLAIN, load's step
-# with the reader of the all-visible share of issues beside it (v2_visibility_reader), the judge of
-# each /api/v2 route, filter and form (-v2-forms) over the whole window and over its last 5
-# minutes, with the readings in its report (-visibility), the totals after the window (v2_totals),
-# and report.md and v2-tenfold.json; it passes only when every row meets the read limits over both
-# spans and every page of every form answered its form's count.
+# behind the start state of issues (job/v2-tenfold-start-state.sh, v2_start_state) with the reader
+# of the all-visible share of issues beside it (v2_visibility_reader), the judge of each /api/v2
+# route, filter and form (-v2-forms) over the whole window and over its last 5 minutes, with the
+# readings after the updates and at the window's start and end in its report (-visibility), the
+# totals after the window (v2_totals), and report.md and v2-tenfold.json; it passes only when
+# every row meets the read limits over both spans and every page of every form answered its form's
+# count.
 run_v2_tenfold() {
   local from to verdict=0 judged totals_failed why="" reader
   local -a judge
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
   fills_done "${fills_v2[@]}"
   mkdir -p -- "$out/visibility"
-  : >"$out/visibility/readings.jsonl"
+  : >"$out/visibility/window.jsonl"
   v2_visibility_reader >"$out/visibility/reader.log" 2>&1 &
   reader=$!
-  load_step
+  load_step "$lt/job/v2-tenfold-start-state.sh"
   wait "$reader" || fail "the reader of the all-visible share of issues at the window's start and end did not take both readings (visibility/reader.log in logs.tgz)"
+  cat -- "$step/visibility-start.jsonl" "$out/visibility/window.jsonl" >"$out/visibility/readings.jsonl"
+  cp -- "$step/start-state.json" "$out/start-state.json"
+  upload "$out/start-state.json"
   from=$(jq -er .window_start "$step/meta.json") || fail "the step's meta.json names no window_start"
   to=$(jq -er .window_end "$step/meta.json") || fail "the step's meta.json names no window_end"
   judge=(-log "$step/dispatch.log" -from "$from" -to "$to" -mix "$mix" -summary "$step/summary.json" -samples "$step/samples.json"
@@ -1896,6 +2059,8 @@ run_v2_tenfold() {
     report_head c-v2-tenfold " ($from to $to)"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
     printf 'The boot fills its reads depend on: %s\n\n' "$(paste -sd ';' "$out/fills.txt" | sed 's/;/; /g')"
+    # shellcheck disable=SC2016 # jq's string interpolation and Markdown's code spans
+    jq -r '"The start state of issues (v2-start-state, after the step'"'"'s reset and before its probe and warm-up): \(.updated) rows updated with no value moved, one on each heap page whose number modulo 5 is below \(.pages_of_five) (the hash of all \(.rows_after) rows the same before and after); \(.not_all_visible_percent * 100 | round / 100)% of the \(.reading.relpages) heap pages not all-visible right after the updates, at least \(.bound_percent)%; autovacuum_count \(.before.autovacuum_count) and vacuum_count \(.before.vacuum_count) before the updates and \(.after.autovacuum_count) and \(.after.vacuum_count) at that reading, with autovacuum off on issues between them; \(.after.n_dead_tup) dead rows then, below autovacuum'"'"'s trigger without the table'"'"'s settings, \(.after.trigger | floor); the storage parameters of issues `\(.reloptions_before)` before and `\(.reloptions_after)` after.\n"' "$out/start-state.json"
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
     printf '`loadgen accesslog %s`\n\n' "${judge[*]}"
     cat -- "$out/report.log"
@@ -1905,13 +2070,13 @@ run_v2_tenfold() {
   jq -n --arg run "$run" --arg side "$side" --arg dispatch "$dispatch_commit" --arg harness "$head_commit" --arg base "$base_commit" \
     --arg postgres "$pg" --arg mix "$(basename -- "$mix")" --arg from "$from" --arg to "$to" --arg command "loadgen accesslog ${judge[*]}" \
     --arg judged "$judged" --arg how "$v2_totals_how" --rawfile report "$out/report.log" --slurpfile corpus "$out/issue-list-corpus.json" \
-    --slurpfile totals "$out/totals.json" --slurpfile visibility "$out/visibility/readings.jsonl" "$v2_judge_rows_def"'
+    --slurpfile totals "$out/totals.json" --slurpfile visibility "$out/visibility/readings.jsonl" --slurpfile start "$out/start-state.json" "$v2_judge_rows_def"'
     {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, base_commit: $base, postgres: $postgres, mix: $mix,
      corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues, private_project}),
-     window: {from: $from, to: $to}, visibility: $visibility,
+     window: {from: $from, to: $to}, start_state: $start[0], visibility: $visibility,
      judge: {command: $command, verdict: $judged, rows: ($report | judge_rows)},
      totals: {how: $how, verdict: (if all($totals[0][]; .pass) then "pass" else "fail" end), forms: [$totals[0][] | .pages |= ((. // []) | map(del(.form)))]}}' \
-    >"$out/v2-tenfold.json" || fail "could not write v2-tenfold.json (report.log, totals.json, visibility/readings.jsonl)"
+    >"$out/v2-tenfold.json" || fail "could not write v2-tenfold.json (report.log, totals.json, visibility/readings.jsonl, start-state.json)"
   cp -- "$out/totals/pages.jsonl" "$out/totals-pages.jsonl"
   cp -- "$out/totals/counts.tsv" "$out/totals-counts.tsv"
   upload "$out/report.md" "$out/v2-tenfold.json" "$out/totals-pages.jsonl" "$out/totals-counts.tsv" "$out/totals-dispatch.log"
@@ -2834,9 +2999,14 @@ case $mode in
     heap_only_judge "$@"
     exit
     ;;
+  v2-start-state)
+    shift
+    v2_start_state "$@"
+    exit
+    ;;
   load | heap-only | v2-explain | v2-tenfold | check-stream | v1-same | lint-counts) ;;
   *)
-    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same, lint-counts, render, heap-only-judge and help\n\n' "$mode" >&2
+    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same, lint-counts, render, heap-only-judge, v2-start-state and help\n\n' "$mode" >&2
     usage >&2
     exit 2
     ;;
