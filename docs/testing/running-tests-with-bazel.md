@@ -47,7 +47,7 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 
 A Go test target is a `go_test` with its parts and wrappers, a `dispatch_build_test`, or a `harness_test`, `tool_harness_test` or `step_test` that sets `go_program`, whose program is a Go test.
 It reads no server that a CI job starts.
-It starts each server it needs inside itself, from declared, pinned inputs, in one of these forms:
+It starts each server it needs inside itself, from declared, pinned inputs, in one of the first four forms below, or, where its subject is a container image or a tool that runs images, takes the fifth:
 
 - a server its `services` name ([Optional servers for a target](#optional-servers-for-a-target));
 

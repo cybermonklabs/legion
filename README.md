@@ -242,8 +242,8 @@ Use the test result's `test.log` URI to locate its testlogs directory if the con
 Treat that map as evidence: update only the committed entries that need a refresh, not unrelated
 measurement noise.
 
-Under `bazel test`, a Go test target starts each server it needs inside itself and reads no
-server a CI job starts, in one of the forms
+Under `bazel test`, a Go test target reads no server a CI job starts: it starts each server it
+needs inside itself or, for an image-subject target, on the host's Docker, in one of the forms
 [docs/testing/running-tests-with-bazel.md](docs/testing/running-tests-with-bazel.md#the-servers-a-test-reads)
 lists. CI's own Postgres, the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6
 with pgvector and `pg_textsearch` 1.5.1 preloaded), serves only the external non-Go tests that
