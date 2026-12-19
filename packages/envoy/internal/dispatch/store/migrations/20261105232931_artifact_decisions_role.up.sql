@@ -5,7 +5,8 @@
 -- INFRA-1272: a Legion deployment's design gate becomes a list of steps, each naming one document
 -- of a root issue, and the `decisions` step names the issue's decisions document. The daemon binds
 -- that step to a document by its role, so `decisions` joins `verification` and `plan` as a part
--- `artifacts.role` holds (api/artifacts.go, roleSlugs).
+-- `artifacts.role` holds (roleSlugs in api/artifacts.go then; model.RoleDocumentSlugs, which
+-- replaced it, names only `verification` and `plan`).
 --
 -- The check is dropped and added again in one statement, so no moment passes with the column
 -- unchecked, and the new one admits everything the old one did. Widening it is safe beside the
@@ -15,12 +16,14 @@
 -- and by then every server runs with this check
 -- (`internal/dispatch/store/README.md`).
 --
--- No row is backfilled. A decisions document stored before the role existed keeps its null role:
--- every reader of a role finds such a row by its slug as well (documentRolePredicate and
--- documentPlays), which is what lets Dispatch and the daemon deploy in either order, and the next
--- version written under that row sets the role from the same slug (storeArtifact). Rewriting the
--- stored rows would buy nothing those two already give.
+-- No row is backfilled. A decisions document stored before the role existed kept its null role:
+-- every reader of a role found such a row by its slug as well (documentRolePredicate and
+-- documentPlays), which is what let Dispatch and the daemon deploy in either order, and the next
+-- version written under that row set the role from the same slug (storeArtifact). Rewriting the
+-- stored rows would have bought nothing those two gave. Both read model.RoleDocumentSlugs, which
+-- names no `decisions` now, so neither gives such a row that role.
 -- replaces: 20261105232931_artifact_decisions_role.up.sql sha256:bf4bc615f8a957a59f0f3f30114f2a9e95e4da5489128f1cbc02c5e2e0a0526c
+-- replaces: 20261105232931_artifact_decisions_role.up.sql sha256:b6b45b268b3f496150a891c8107ed9e20fe12a6f1af4c08d2913eb95cb2525f2
 --
 -- The partial unique index artifacts_issue_role (20261102110000) covers every non-null role, so it
 -- now holds an issue to one decisions document, which is the one document the gate's step binds
