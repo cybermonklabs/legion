@@ -19,6 +19,7 @@ go_test(
         "parallel_rule_test.go",
     ],
     embed = [":dpopreplay"],
+    race = "on",  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
