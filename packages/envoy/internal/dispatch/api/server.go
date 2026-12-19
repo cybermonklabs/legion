@@ -1412,7 +1412,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// comment's create an issue, of a project its caller does not read is marked before any layer
 	// or the handler reads it, and each read of it by its name answers as for a name no row has
 	// (withinSeenTarget).
-	handler = s.withinSeenTarget(route, handler)
+	// CONTROL, not for merge: the chain as on main, without the hidden-target layer.
 	// Outside the two scope checks and outside the GET test, so it runs before them and
 	// before every handler, on a read as on a write: the whole id it resolves a path
 	// prefix into is the value the project check resolves and the value the handler
