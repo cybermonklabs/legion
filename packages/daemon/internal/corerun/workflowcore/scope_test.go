@@ -26,7 +26,8 @@ func (r *rig) openRunClaim(role string) string {
 
 // A report that names no task is read on the task of its claim's run as the engine's completion
 // reads it, the run's entry 0 among them, and that run, holding no entry, fences no entry the
-// report names (intake.EntryFence): the implementer's completion is taken. Its task's pull request
+// report names (rule 8 of the workflow core's report compares entries only where both are above
+// 0): the implementer's completion is taken. Its task's pull request
 // stands open at the report's commit.
 func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
 	t.Parallel()

@@ -393,9 +393,7 @@ func TestEachBoundNamesItsWorkLimit(t *testing.T) {
 	}
 }
 
-// R7, version of 2026-12-19: with r 10 s, n 1 min and s 1 h, the escalation budget
-// P = s/2 + n + 4r is 31 min 40 s; it was s + 2n + 5r, 1 h 2 min 50 s, while a controller point told
-// the controller.
+// R7: with r 10 s, n 1 min and s 1 h, the escalation budget P = s/2 + n + 4r is 31 min 40 s.
 func TestTheDefaultBudgetIsThirtyOneMinutesFortySeconds(t *testing.T) {
 	t.Parallel()
 	if got, want := DefaultLimits().Budget(), core.Time((31*60+40)*1000); got != want {

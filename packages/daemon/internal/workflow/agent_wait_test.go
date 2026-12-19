@@ -111,7 +111,7 @@ func waitEngine() (*Engine, *bytes.Buffer) {
 // hands it to the workflow core at the fact's settle (CoreEvents.Start), and the core, finding the
 // agent busy, opens its one wait and the wait's start obligation, and the wait's carrier writes the
 // wait on the task's row. A test that seeds the wait on the row alone gives the core a waiter it
-// does not own, which its loader skips (INFRA-3570 S2). task is seeded waiting, not running, so no
+// does not own, which its loader skips. task is seeded waiting, not running, so no
 // fact before its own settles a running step of it that has no run, which would open a run of it
 // the start then ends. The fact is of what the store held before the daemon booted, as a seeded
 // wait was (factTx, no boot pass). Each wait coreWait opens begins later than the one before it
@@ -607,7 +607,7 @@ func TestTheHandOnGoesOnPastAnIssueWithNoRecord(t *testing.T) {
 
 // A start held on the workflow core's wait for its agent is released only by the core's settle
 // (its agent_available, the start after the wait, StartWaitedStep), never by a hand-off of the
-// same step (INFRA-3570 S2; the copy's held start leaves agentWaiters only so): y waits for k on
+// same step (the copy's held start leaves agentWaiters only so): y waits for k on
 // the core's wait, opened while h's step held k (coreWait), and h's step leaves k with no fact of
 // the issue. A fact then hands the core y's start again. The core makes nothing of that hand-off,
 // since its wait of y stands, and logs so; the same fact's settle hands k to y, which starts once,

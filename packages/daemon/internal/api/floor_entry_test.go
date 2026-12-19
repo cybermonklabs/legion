@@ -11,8 +11,8 @@ import (
 // one-call-completion (20261218082828): the 24 entries main held below reviewer-own-clone
 // (20261130013039) at cef0916a, the floor's entry before it, the entries from that one up to
 // the one-call entry's base, 7504f085 on infra-3570/train-batch, state-read-credential
-// (20261130025255), which main merged at 8e607bde, and the three main merged after (#9914's
-// stable-delivery-id, which raised main's floor, narrowed-github-credentials and #9982's
+// (20261130025255), which main merged at 8e607bde, and the three main merged after
+// (stable-delivery-id, which raised main's floor, narrowed-github-credentials and
 // failed-inputs-on-main). Every new entry takes the UTC second its script ran
 // (scripts/daemon-contract-entry.sh), so a new entry sorts above every merged one; this change's
 // entries took new seconds at its merge of main 91611d77, so its floor's entry sorts above

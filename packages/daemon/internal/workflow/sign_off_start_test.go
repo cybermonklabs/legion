@@ -286,7 +286,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				return err
 			}
 			// The merger's start is handed to the workflow core, which decides it at the fact's
-			// settle (INFRA-3570 S2): the move's fact settles before the sentinel rolls it back.
+			// settle: the move's fact settles before the sentinel rolls it back.
 			if err := engine.SettleFact(ctx, tx); err != nil {
 				return err
 			}

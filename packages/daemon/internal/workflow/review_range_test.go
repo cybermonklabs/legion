@@ -592,7 +592,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		// TestAHandedOverChildCarriesItsPhaseGateAndPullRequest drives the real hand-over, its
 		// reviewing case holding a reviewed commit. Round 2's start reached the reviewer before the
 		// hand-over (deliveredToCore): seedAt ends its run behind the workflow core, which would
-		// otherwise still owe that start and make nothing of the promotion's (INFRA-3570 S2).
+		// otherwise still owe that start and make nothing of the promotion's.
 		deliveredToCore(t, pool, engine, "LEGION-208")
 		carried := issueRecord(t, pool, "LEGION-208")
 		carried.Generation++

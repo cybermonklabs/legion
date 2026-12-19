@@ -333,7 +333,7 @@ func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *tes
 // claim starts nothing.
 func TestAPromotionStartsTheJoinedReviewerOnItsOwnClaim(t *testing.T) {
 	t.Parallel()
-	// The workflow core decides every start of a step (INFRA-3570 S2), and it models one step at a
+	// The workflow core decides every start of a step, and it models one step at a
 	// task's place: under its input contract no task's place holds a join, since plan.Refusals
 	// refuses every join of steps, and the core's line has no Together. A start of a join's later
 	// step is handed to the core at a place its task does not stand at, and the core makes nothing

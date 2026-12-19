@@ -20,8 +20,8 @@ func testerRuns(s workflow.State) []workflow.Run {
 	return runs
 }
 
-// A run whose start raised no entry keeps entry 0 (R20), and LEGION's loader contract of
-// 2026-12-17 11:08Z reads it as its place's current run where it is the only run of that task,
+// A run whose start raised no entry keeps entry 0 (R20), and the loader reads it as its place's
+// current run where it is the only run of that task,
 // place and role in the generation. The seed opens the tester's run of the issue's one task with no
 // entry raised, and nothing else runs there, so the state holds that run.
 func TestAnEntryZeroRunAloneAtItsPlaceIsItsCurrentRun(t *testing.T) {

@@ -133,8 +133,8 @@ func TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge(t *testing.T) {
 	}
 }
 
-// The next change a check's fail starts waits for run 1's retro beside the merge (INFRA-3570
-// R22): that retro's step run is open while the retro is (openRetroOn), and no change starts while
+// The next change a check's fail starts waits for run 1's retro beside the merge (R22): that
+// retro's step run is open while the retro is (openRetroOn), and no change starts while
 // a run of the issue is open (startChangeIfDue). LEGION-208 walks into merging, which opens the
 // retro of run 1, merges into verifying with the retro still open, and the read an hour after the
 // merge (changeDue) answers a check failed: the issue stays at generation 1 with no next change

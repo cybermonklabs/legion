@@ -5,14 +5,13 @@ import (
 	"testing"
 )
 
-// cybermonklabs/legion#9982 and LEGION's decisions of 2026-12-16 (22:36Z, 22:42Z, 22:53Z) on the
-// core: a task is finished only on the ancestry read of its own head; a passed task, or a task that
-// merges waiting at the merge's gate, whose own head's read lacks an input returns to its last
-// implementation step; a task whose own pull request merged stands as on main and holds no task. Each
-// case is field for field the Lean theorem of the same name in
-// Cores/Workflow/Witnesses/OwnHeadRead.lean, on Step at a Settle; the cases of main's merged #9982
-// (22fa0ba1) row 2, a read answers only for the inputs it compared, are those of
-// Cores/Workflow/Witnesses/Main9982.lean (infra-6532/main-9982-wip).
+// The own-head read rules of the core: a task is finished only on the ancestry read of its own head;
+// a passed task, or a task that merges waiting at the merge's gate, whose own head's read lacks an
+// input returns to its last implementation step; a task whose own pull request merged stands as on
+// main and holds no task. Each case is field for field the Lean theorem of the same name in
+// Cores/Workflow/Witnesses/OwnHeadRead.lean, on Step at a Settle; the cases of row 2 of
+// Main9982.lean, a read answers only for the inputs it compared, are those of
+// Cores/Workflow/Witnesses/Main9982.lean.
 
 var ownHeadReadStep = []LineStep{{Phase: Implementing, Role: Implementer, Claim: "impl", Implements: true}}
 
@@ -136,7 +135,7 @@ func TestOwnHeadReadTable(t *testing.T) {
 		{name: "merge_gate_lacking_returns", start: gateLacking, task: 1,
 			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &FailedInput{Task: "m", Place: 1, Input: "m", Head: "h", Lacking: ownHeadCarried}},
-		// Row 2 of main's #9982: the read of head-c compared a@head-a; a passed again at head-a2. The
+		// Row 2 of Main9982.lean: the read of head-c compared a@head-a; a passed again at head-a2. The
 		// read stands for nothing c needs now, so c is neither done nor returned, and head-c is read again.
 		{name: "inputs_changed_is_read_again", start: inputsChanged, task: 1,
 			want: ownHeadReadC(ownHeadHolding, PullRequestOpen), whole: true,

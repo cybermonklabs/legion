@@ -284,8 +284,7 @@ func owedEffectStartRow(t *testing.T, issue, task string, entry, effect int64) O
 // start over the one owed while they send the same run's entry again (the engine's restart, the
 // boot's resume and the silence repair), and the outbox tells the core a start was delivered only
 // by the effect its row carries, so a replacement that dropped it left the core owing a start whose
-// delivery no claim would ever report, which the core then reads as the live start of that step
-// (INFRA-3570 S2).
+// delivery no claim would ever report, which the core then reads as the live start of that step.
 //
 // The controls: a start of another entry keeps no effect of the replaced one, and a start that
 // carries an effect of its own keeps its own.

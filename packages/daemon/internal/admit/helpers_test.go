@@ -219,8 +219,8 @@ func assertEffects(t *testing.T, pool *pgxpool.Pool, want []effect) {
 // The state lane's rows are left out too (notStateRows): these tests assert the effects of the
 // other lanes, and the state events are asserted where they are written. So are the core point
 // lane's rows (record.LaneCorePoint), and a start's owe identity (OwedEffect, Obligation,
-// ObligationGeneration) is cleared: every start of a step is the workflow core's to owe
-// (INFRA-3570 S2), and each start the core owes carries the identity of its owe and queues its
+// ObligationGeneration) is cleared: every start of a step is the workflow core's to owe, and each
+// start the core owes carries the identity of its owe and queues its
 // obligation's work, controller and outage points, which the core numbers in its own sequence and
 // the core's and the runner's tests pin. These tests assert what admission writes.
 func effects(t *testing.T, pool *pgxpool.Pool) []effect {

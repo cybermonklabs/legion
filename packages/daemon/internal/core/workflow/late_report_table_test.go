@@ -39,8 +39,8 @@ func lateReportState(completed, aMerged bool) State {
 	}
 }
 
-// Row 7 refuses a current report whose failure names only work on main, and takes a late one as main takes it
-// (LEGION 2026-12-18 17:14Z): the copy's Faults/LateReportTaken.lean controls, case by case. The late report of a
+// Row 7 refuses a current report whose failure names only work on main, and takes a late one as main
+// takes it: the copy's Faults/LateReportTaken.lean controls, case by case. The late report of a
 // failure of merged a is taken (its step is recorded, nothing refused); the same report once the row completed is
 // current and refused FAILED_INPUTS_ON_MAIN, alone; and with a's pull request open the late report is taken. The
 // whole effect list of each is the copy's to answer (TestStepAgreesWithLean/late_report_of_merged_input_taken).

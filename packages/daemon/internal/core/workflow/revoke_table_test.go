@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// The table of the revoke rule (LEGION, 2026-12-16 16:46Z and 16:49Z, INFRA-3570), field for field the Lean
-// copy's Witnesses/RevokeInputs and the restated Witnesses/DoneInputs (infra-6532/input-return).
+// The table of the revoke rule, field for field the Lean copy's Witnesses/RevokeInputs and the
+// restated Witnesses/DoneInputs.
 
 func inputsIn(aState, cState TaskState, aPull, cPull string) State {
 	s := integrationOverDone(TaskDone)
@@ -132,9 +132,9 @@ func revokeWithD(aPull string) State {
 	return s
 }
 
-// Main9982.lean merged_input_told_to_nobody, row 12 of main's #9982 (workflow/attestation.go:427-436
-// at 22fa0ba1): t fails a and c, both done; a's own pull request merged to main. c goes back; d, which
-// needs a, is told nothing: merged work failed is told to nobody.
+// Main9982.lean merged_input_told_to_nobody, its row 12: t fails a and c, both done; a's own pull
+// request merged to main. c goes back; d, which needs a, is told nothing: merged work failed is told
+// to nobody.
 func TestRevokeTable_MergedInputToldToNobody(t *testing.T) {
 	start := revokeWithD(PullRequestMerged)
 	got, effects := Step(start, NewReport(200, failsAC()))

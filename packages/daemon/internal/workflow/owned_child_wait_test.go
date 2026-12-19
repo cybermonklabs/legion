@@ -71,8 +71,7 @@ func sameOwnedWait(a, b *record.ChildrenWait) bool {
 
 // returnRefused runs ReturnFromChildren on key in a fact's transaction, settled as a fact's
 // application settles it (Engine.SettleFact: the starts it hands the workflow core are decided
-// there, INFRA-3570 S2), and answers its error, which the transaction rolls back with everything it
-// wrote.
+// there), and answers its error, which the transaction rolls back with everything it wrote.
 func returnRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) error {
 	t.Helper()
 	return store.Transact(engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {

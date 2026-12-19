@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow/leancopy"
 )
 
-// retroLine is a task line whose retro runs on the implementer's agent, as in LEGION's busy-retro
+// retroLine is a task line whose retro runs on the implementer's agent, as in the busy-retro
 // tests (busy_reentry_hold_test.go, busy_entry_told_record_test.go).
 func retroLine() []workflow.LineStep {
 	return []workflow.LineStep{
@@ -57,7 +57,7 @@ func testerPass() workflow.Report {
 		Session: "s-tester"}
 }
 
-// The copy follows LEGION's three busy-agent and attestation core fixes (co-b2-core baed7c92):
+// The copy holds three busy-agent and attestation rules of the core:
 // a busy retro's re-entry holds for a child that opened while it waited; a retro started after its
 // agent frees starts with its told record emptied; a failing report on a task waiting for
 // attestation ends the wait. Each case runs Go and the copy over the same events from the same

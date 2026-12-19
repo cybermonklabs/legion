@@ -2,8 +2,8 @@ package workflow
 
 import "testing"
 
-// TestLinkedDraftTable is the run of LEGION's ruling of 2026-12-17 23:05Z (INFRA-3570): the engine
-// leaves a linked draft out of the review round (workflow's mergesInRound), and the core keeps that
+// TestLinkedDraftTable is the run of the linked-draft rule: the engine leaves a linked draft out of
+// the review round (workflow's mergesInRound), and the core keeps that
 // rule. Task a is at reviewing, the reviewer's row holding a person's approval of h2, its own pull
 // request o/r#7 open at h2 and clean; the reviewer completes at h2. Each subtest is the Lean theorem
 // of the same name in Cores/Workflow/Witnesses/DraftLinked.lean.
@@ -35,7 +35,7 @@ func TestLinkedDraftTable(t *testing.T) {
 			control: "the round passes over a linked pull request that is no draft",
 			start:   ready,
 			// The round answers nothing, so the reviewer is asked for the round's obligation after the
-			// review-stuck notice (site (ii), the copy at infra-6532/row7-row8-fix 0c7a203b).
+			// review-stuck notice, as the copy does.
 			steps: []step{{NewReport(200, reviewerReport()), with(completed(ready, "reviewer", 200), func(s *State) { s.LastEffect = 2 }),
 				[]Effect{stuckNotice(1, "the reviewer completed its round on pull request o/r#9 with no review that decides it: only an APPROVE of head l1"+undecidedSuffix, reviewerTopic),
 					roundAsked(2, "a", 4)}}},

@@ -25,7 +25,7 @@ func firstStartState(started bool) State {
 	}
 }
 
-// An attester's first start is a start, not a rejoin (LEGION 2026-12-18 18:11Z; the copy's FirstStartRejoin): a
+// An attester's first start is a start, not a rejoin (the copy's FirstStartRejoin): a
 // settle leaves d, which has not entered its first step, as it stands, Pass 0 and At 0, with no join asked, so its
 // first start reads a's head as a start does. The control is the same d once it has entered that step: its join is
 // stale, so the settle rejoins it (wait join, Pass 1), as main's stale-join rejoin does.

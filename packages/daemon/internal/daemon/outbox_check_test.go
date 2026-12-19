@@ -489,7 +489,7 @@ func bootOpenChecks(t *testing.T, pool *store.Pool, records record.Store, at tim
 }
 
 // The boot's repair of the open production checks runs only at a boot after a release change
-// (Main's decision, INFRA-3570: a boot replays nothing it does not owe). The project's newest boot
+// (a boot replays nothing it does not owe). The project's newest boot
 // before this one ran release before, and this boot runs release now. The same release booting
 // again leaves an older daemon's open look as it stands, with no look id and no start queued; a
 // changed release over that broken shape gives the look its id and queues its new task; a changed

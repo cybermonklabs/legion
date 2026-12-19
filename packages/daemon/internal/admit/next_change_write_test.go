@@ -448,7 +448,7 @@ func keptChange(key string, before changeMoveOutcome, seq int64) changeMoveOutco
 // notice tells the architect, listing the request, the architect starts on the tree's run 1 with
 // the request's task, the move out of admitted is told with no role, and the planner starts on the
 // change. The planner's start is the last row: the engine hands it to the workflow core, which
-// makes it at the fact's settle, after the move's own rows (INFRA-3570 S2).
+// makes it at the fact's settle, after the move's own rows.
 func requestedChange(key string, seq, request int64) changeMoveOutcome {
 	reason := fmt.Sprintf("- %d (request) person set %s to todo (issue.updated, Dispatch sequence %d)", request, key, seq)
 	return changeMoveOutcome{generation: 3, nextChange: 3, changes: 2, phase: phase.Planning, status: "in_progress", shown: "todo", seq: seq, tree: key,

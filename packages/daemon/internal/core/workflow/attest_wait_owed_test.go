@@ -8,8 +8,8 @@ import (
 
 // gatedOwedState is the copy's Witnesses.gatedState with a start still owed: task a stands at its
 // tester step of an attesting line that merges, task z keeps the merge's gate shut, a's tester has
-// run entries 1 and 2 at that step, and the start of entry 1 is still owed (INFRA-3570 S2, CHECK's Go
-// note §2.10).
+// run entries 1 and 2 at that step, and the start of entry 1 is still owed (CHECK's Go note
+// §2.10).
 func gatedOwedState() State {
 	return State{
 		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true,

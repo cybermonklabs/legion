@@ -6,13 +6,11 @@ import (
 	"testing"
 )
 
-// LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z and 03:00Z (INFRA-3570): "on main"
-// is one per-task fact, R7's two ways at once (onMain). A task whose own pull request is open, whose
-// last passed head the loader found on the issue's base branch (PassedHeadOnMain), stands as every
-// rule of merged work reads it. Each case runs with the fact and again without it, the control,
-// which is what the core answered before this change: the case and its control differ in that field
-// alone. The copy is Cores/Workflow at infra-6532/row7-row8-fix c777f042 (onMain, Types.lean's
-// passedHeadOnMain).
+// "On main" is one per-task fact, R7's two ways at once (onMain). A task whose own pull request is
+// open, whose last passed head the loader found on the issue's base branch (PassedHeadOnMain), stands
+// as every rule of merged work reads it. Each case runs with the fact and again without it, the
+// control: the case and its control differ in that field alone. The copy is Cores/Workflow (onMain,
+// Types.lean's passedHeadOnMain).
 
 // onMainFact sets, or clears, the fact on each task of s named in ids.
 func onMainFact(s State, on bool, ids ...string) State {
@@ -79,8 +77,8 @@ func TestOnMainTable(t *testing.T) {
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1",
 				"evidence a<-c fail",
 				"effect owe_task task=a place=1", "effect open", "effect end_step task=c result=failed returnedTo=0"}},
-		// Site 1, the settle's stale join, reads no on-main fact since LEGION 2026-12-18 20:16Z: it rejoins an
-		// attester on main as main does (merged_stands_table's site1 cases).
+		// Site 1, the settle's stale join, reads no on-main fact: it rejoins an attester on main as main
+		// does (merged_stands_table's site1 cases).
 		// Site 5: a passed task's own pull request event, before its line's end.
 		{name: "a_pull_request_event_of_a_passed_task_on_main_moves_nothing",
 			start: msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}), on: []string{"b"},

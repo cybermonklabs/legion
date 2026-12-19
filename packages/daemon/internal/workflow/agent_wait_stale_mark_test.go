@@ -11,7 +11,7 @@ import (
 )
 
 // A wait for an agent is the workflow core's, of the generation that opened it, so no row of a
-// later generation keeps one the core does not own (INFRA-3570 S2): p's step waits for k, which s
+// later generation keeps one the core does not own: p's step waits for k, which s
 // does, on the core's one wait its start opened (coreWait), its row keeping the wait's mark; the
 // run is carried to generation 2 as a re-admission that keeps its run carries it
 // (record.Store.CarryPlan, carried). The carried row of p keeps no wait, no moment, no kept start and

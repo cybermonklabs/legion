@@ -13,7 +13,7 @@ import (
 )
 
 // TestRunnerStoresEachEventsSourceTime holds the production composed runner (workflowcore.Runner)
-// to R8's accepted event (dispatch://INFRA-6532/spec, R8): "The runner stores each input event with
+// to R8's accepted event (the runner spec's R8): "The runner stores each input event with
 // its source time, and gives it its runner time." The event is the result of the owed task's start:
 // the outbox's lane saw the task delivered at its source time, a turn n after the report's commit,
 // and the daemon applies it r later. The event carries that source time as its own time

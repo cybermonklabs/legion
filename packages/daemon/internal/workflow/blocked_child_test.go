@@ -121,7 +121,7 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 	// child the line starts tells the architect above it (ChildStartedNotice), whether a blocker
 	// held it or its tree's gate did: the child's move out of admitted tells nobody (noticeFor).
 	// The planner's start is the last row: the engine hands it to the workflow core, which decides
-	// it at the fact's settle, after the move's own rows (INFRA-3570 S2).
+	// it at the fact's settle, after the move's own rows.
 	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 }
 
@@ -254,7 +254,7 @@ func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
 		t.Fatalf("the child that waits on nothing = %s once the line reached it, want planning", got)
 	}
 	// The child's planner's start is the last row: the workflow core decides it at the fact's
-	// settle, after the move's own rows (INFRA-3570 S2).
+	// settle, after the move's own rows.
 	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "notice", "issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 }
 

@@ -676,9 +676,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// that stayed open; it starts no worker turn and is not in pauseHolds (outbox.go), so the
 		// pause holds none of its rows and the escalation reaches Dispatch through the pause.
 		OutboxKindCoreOutage: "",
-		// A core_point applies one point of an obligation in the composed core and starts no turn
-		// (decision D11 of INFRA-3570's plan for the runner's due times): the owner's notice it
-		// may queue is a notice, which the pause holds, and the pause holds none of its rows.
+		// A core_point applies one point of an obligation in the composed core and starts no turn:
+		// the owner's notice it may queue is a notice, which the pause holds, and the pause holds
+		// none of its rows.
 		OutboxKindCorePoint: "",
 	}
 	for _, lane := range OutboxLanes() {

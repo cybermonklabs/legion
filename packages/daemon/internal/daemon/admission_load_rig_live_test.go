@@ -1311,8 +1311,7 @@ github_apps:
 // seedRepository makes the one commit every issue's repository starts from, in a repository of
 // the run's own, and one commit on it for each issue's pull request, on legion/<key>: a reviewer's
 // launch reads its pull request's base and head commits from GitHub and fetches both
-// (readReviewBase, workspace.PrepareReviewObjects), so neither may be a made-up ID (Job
-// admission-pass-load-jpq2c: "pull request #10015 has no full base commit ID" on both arms).
+// (readReviewBase, workspace.PrepareReviewObjects), so neither may be a made-up ID.
 func (r *loadRig) seedRepository() (string, string) {
 	work := r.t.TempDir()
 	repo := filepath.Join(work, "seed")

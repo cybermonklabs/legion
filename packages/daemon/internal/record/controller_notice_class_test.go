@@ -43,7 +43,7 @@ var wantControllerNoticeClasses = map[NoticeKind]NoticeClass{
 	"worker-stalled":               ClassAlert,
 	StallStoppedNotice:             ClassAlert,
 	// An obligation still open at its alert point goes to the alert route and never to the
-	// controller (R7, version of 2026-12-19).
+	// controller (R7).
 	CoreObligationAlertNotice: ClassAlert,
 }
 

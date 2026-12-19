@@ -380,7 +380,7 @@ func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
 // request no record of an issue names.
 const assignedSideHead = "7777777777777777777777777777777777777777"
 
-// A review assignment of the issue (#9389's assign_review) records a side pull request for its
+// A review assignment of the issue (an architect's assign_review) records a side pull request for its
 // reviewer, and the reviewer reviews it through submit_review naming it: the daemon posts the
 // review on that pull request at the assigned head, its repository matched without case. A pull
 // request the assignment does not record, nor the task's own nor a link of the issue, is refused

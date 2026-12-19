@@ -501,8 +501,8 @@ const (
 )
 
 // `dispatch_token_broker: true` makes the daemon's Dispatch credential its own pod identity,
-// traded at the secrets broker (dispatch://INFRA-4425 R1). Under runtime kubernetes, beside
-// dispatch_token_file, without dispatch_url, and without
+// traded at the secrets broker. Under runtime kubernetes, beside dispatch_token_file, without
+// dispatch_url, and without
 // runtime.kubernetes.agent_secrets.exchange_audience it is each refused, naming the key; with
 // dispatch_url and the audience it loads, and that dispatch_url needs no token file.
 func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {

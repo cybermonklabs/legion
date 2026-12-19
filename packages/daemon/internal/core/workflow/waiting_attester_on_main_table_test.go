@@ -6,10 +6,9 @@ import (
 	"testing"
 )
 
-// LEGION's decision of 2026-12-19 02:28:59Z (INFRA-3570): the rule of 2026-12-18 20:16Z covers the
-// settle's waiting branch. An attester (a task that implements nothing) that waits for its
-// attestation, whose row failed or whose join is no longer current, is joined again whether or not
-// its own work is on main, as main's engine joins it (6ad3bb3e workflow/attestation.go:719): it
+// The rejoin of an attester on main covers the settle's waiting branch too. An attester (a task that
+// implements nothing) that waits for its attestation, whose row failed or whose join is no longer
+// current, is joined again whether or not its own work is on main, as main's engine joins it: it
 // keeps its id, its pull request, its on-main facts and its passed head, and sends none of its
 // merged work back. Each case runs with m's own pull request merged and again open, the control,
 // and both answer the same rejoin. A task that implements is no case of the clause: the last case
@@ -50,7 +49,7 @@ func wrImplementer() State {
 }
 
 // wrDump is mergedStandsDump less the ancestry read of a's head that the settle's finish asks, or
-// not, by what the tree's State holds of a's last read (readStands; ownHeadCovered at 1f57adef): a
+// not, by what the tree's State holds of a's last read (readStands): a
 // is no case of the clause, and its read is the same whatever the settle does with m.
 func wrDump(s State, effects []Effect) []string {
 	return mergedStandsDump(s, slices.DeleteFunc(slices.Clone(effects), func(e Effect) bool {
