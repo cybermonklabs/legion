@@ -29,7 +29,6 @@ go_library(
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/record",
-        "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
