@@ -47,11 +47,13 @@ const lifeCheckEvery = 10 * time.Second
 type connLife struct {
 	conn *nats.Conn
 	// reports is the listener the drain takes nats.go's reports from, and checks carries the
-	// watch's reads of the reconnect count to the drain. quit closes when the connection closes, and
-	// ends the drain and the watch; a room request's wait for its replies ends at it too
-	// (Rooms.Request).
+	// watch's reads of the reconnect count to the drain. settles carries a request watch's ask that
+	// the drain take every report already queued before the watch takes its life (settle). quit
+	// closes when the connection closes, and ends the drain and the watch; a room request's wait for
+	// its replies ends at it too (Rooms.Request).
 	reports chan nats.Status
 	checks  chan reconnectRead
+	settles chan chan struct{}
 	quit    chan struct{}
 	// states is a second listener, on the same statuses, which the status record is taken from
 	// (takeStates). No goroutine waits on it: its reports are taken only under mu, by a read of the
@@ -153,7 +155,7 @@ func lifeOf(conn *nats.Conn) *connLife {
 	if connLives.of == nil {
 		connLives.of = map[*nats.Conn]*connLife{}
 	}
-	life = &connLife{conn: conn, reports: reports, states: states, checks: make(chan reconnectRead), quit: make(chan struct{}), life: make(chan struct{}), follows: 1}
+	life = &connLife{conn: conn, reports: reports, states: states, checks: make(chan reconnectRead), settles: make(chan chan struct{}), quit: make(chan struct{}), life: make(chan struct{}), follows: 1}
 	connLives.of[conn] = life
 	connLives.mu.Unlock()
 	go func() {
@@ -356,9 +358,10 @@ func lifeCurrent(life <-chan struct{}) bool {
 
 // drain takes each report on reports and ends the current life at each one that ends a life
 // (reportReading.take), and acts on each count the watch read (endReconnected), one at a time,
-// until the connection closes. A listener removed while the connection is open ends the reports and
-// not the drain, which still acts on the watch's reads. The status record is taken from its own
-// listener instead (takeStates), by whoever reads it.
+// until the connection closes. A request watch's ask to settle (settle) has it take every report
+// already queued before it answers. A listener removed while the connection is open ends the
+// reports and not the drain, which still acts on the watch's reads. The status record is taken from
+// its own listener instead (takeStates), by whoever reads it.
 func (l *connLife) drain() {
 	reports := l.reports
 	var reading reportReading
@@ -371,22 +374,68 @@ func (l *connLife) drain() {
 				reports = nil
 				continue
 			}
-			endsLife, _ := reading.take(status, len(reports), cap(reports))
-			if status != nats.CONNECTING && status != nats.CONNECTED {
-				if taken := l.reportTaken.Load(); taken != nil {
-					(*taken)()
-				}
-			}
-			if !endsLife {
-				continue
-			}
-			if l.end(status) {
+			if l.takeReport(&reading, status, reports) {
 				return
 			}
 		case read := <-l.checks:
 			l.endReconnected(read.reconnects)
 			close(read.acted)
+		case taken := <-l.settles:
+			closed := false
+		queued:
+			for reports != nil {
+				select {
+				case status, open := <-reports:
+					if !open {
+						reports = nil
+						break queued
+					}
+					if closed = l.takeReport(&reading, status, reports); closed {
+						break queued
+					}
+				default:
+					break queued
+				}
+			}
+			close(taken)
+			if closed {
+				return
+			}
 		}
+	}
+}
+
+// takeReport is the drain's reading of status, the next report it took from reports: it ends the
+// current life at a report that ends one (reportReading.take), and reports true once the connection
+// is closed, which ends the drain.
+func (l *connLife) takeReport(reading *reportReading, status nats.Status, reports chan nats.Status) (closed bool) {
+	endsLife, _ := reading.take(status, len(reports), cap(reports))
+	if status != nats.CONNECTING && status != nats.CONNECTED {
+		if taken := l.reportTaken.Load(); taken != nil {
+			(*taken)()
+		}
+	}
+	if !endsLife {
+		return false
+	}
+	return l.end(status)
+}
+
+// settle returns once the drain has taken every report nats.go had sent its listener when settle
+// was called, and ended the life at each that ends one, or once the connection is closed. A request
+// watch calls it after it reads nats.go's reconnect count and before it takes the life
+// (watchConnection): nats.go reports a drop under its connection lock before it reconnects, and
+// counts the reconnect under that lock, so every report of a drop the count has seen the reconnect
+// of is queued by the time the read answers. A drain the machine schedules late would otherwise
+// still hold such a report, and the watch would take the life that report is to end, losing a
+// request that went out on the connection that came back. It costs a request one hand-off to the
+// drain's goroutine, which serves it between two reports.
+func (l *connLife) settle() {
+	taken := make(chan struct{})
+	select {
+	case l.settles <- taken:
+		<-taken
+	case <-l.quit:
 	}
 }
 
