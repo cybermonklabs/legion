@@ -29,7 +29,7 @@ func planned(t *testing.T) (*rig, workflow.Report) {
 	planner := runOf(t, r.load(workflow.Event{}), string(claim.RolePlanner))
 	return r, workflow.Report{Key: "handoff:LEGION-208:7:7:7:planner:planning:default:0:1:c1:", Claim: planner.Claim,
 		Role: string(claim.RolePlanner), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c1", Summary: "planned",
-		Body: planBody, Write: workflow.WriteWritten, Record: "rec-plan", Version: 1, Session: "ses-planner"}
+		Body: planBody, Record: "rec-plan", Version: 1, Session: "ses-planner"}
 }
 
 // A taken report owes the next step's task to its worker, carrying the report: the start the
@@ -197,7 +197,7 @@ func TestAStaleEntryOwesTheCurrentEntrysTaskAndAnswersTheRefusal(t *testing.T) {
 	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
 	stale := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c-old:", Claim: implementer.Claim,
 		Role: string(claim.RoleImplementer), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c-old",
-		Body: `{"head":"c-old"}`, Write: workflow.WriteWritten, Record: "rec-old", Version: 1, Session: "ses-implementer"}
+		Body: `{"head":"c-old"}`, Record: "rec-old", Version: 1, Session: "ses-implementer"}
 	result := r.apply(stale.Key, workflow.NewReport(0, stale))
 	answer := workflowcore.AnswerOf(result)
 	if answer.Recorded || answer.Refusal == nil || answer.Refusal.Status != 409 || answer.Refusal.Code != "HANDOFF_STALE_ENTRY" {
@@ -277,7 +277,7 @@ func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"})
 	implemented := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: owe.Owe.Claim,
 		Role: string(claim.RoleImplementer), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2",
-		Body: `{"head":"c2"}`, Write: workflow.WriteWritten, Record: "rec-implement", Version: 1, Session: "ses-implementer"}
+		Body: `{"head":"c2"}`, Record: "rec-implement", Version: 1, Session: "ses-implementer"}
 	got := r.apply(implemented.Key, workflow.NewReport(0, implemented))
 	effects := workflowEffects(got.Effects)
 	kinds := make([]workflow.EffectKind, len(effects))
@@ -313,7 +313,7 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 		reviewer := runOf(t, r.load(workflow.Event{}), string(claim.RoleReviewer))
 		reviewed := workflow.Report{Key: "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:", Claim: reviewer.Claim,
 			Role: string(claim.RoleReviewer), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c3",
-			Body: `{"head":"c3"}`, Write: workflow.WriteWritten, Record: "rec-review", Version: 1, Session: "ses-reviewer"}
+			Body: `{"head":"c3"}`, Record: "rec-review", Version: 1, Session: "ses-reviewer"}
 		got := r.apply(reviewed.Key, workflow.NewReport(0, reviewed))
 		effects := workflowEffects(got.Effects)
 		// The round answers nothing, so the review-stuck notice is followed by the round's ask (site
@@ -332,7 +332,7 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 		tester := runOf(t, r.load(workflow.Event{}), string(claim.RoleTester))
 		late := workflow.Report{Key: "handoff:LEGION-208:7:7:7:tester:testing:default:0:1:c4:pass", Claim: tester.Claim,
 			Role: string(claim.RoleTester), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c4", Verdict: workflow.VerdictPass,
-			Body: `{"head":"c4"}`, Write: workflow.WriteWritten, Record: "rec-test", Version: 1, Session: "ses-tester"}
+			Body: `{"head":"c4"}`, Record: "rec-test", Version: 1, Session: "ses-tester"}
 		got := r.apply(late.Key, workflow.NewReport(0, late))
 		answer := workflowcore.AnswerOf(got)
 		if answer.Refusal == nil || answer.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {

@@ -715,7 +715,7 @@ func (g *wfGen) report(is workflow.State) workflow.Report {
 	}
 	if wfWriter(step.Phase) == step.Role {
 		rep.Body = wfBodies[r.IntN(len(wfBodies))]
-		rep.Write, rep.Record, rep.Version, rep.Session = workflow.WriteWritten, "rec-"+rep.Key, 1, "s-"+step.Role
+		rep.Record, rep.Version, rep.Session = "rec-"+rep.Key, 1, "s-"+step.Role
 	}
 	if r.IntN(5) == 0 {
 		switch r.IntN(6) {

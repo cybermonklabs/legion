@@ -272,7 +272,7 @@ func atTesting() State {
 
 func testerPass() Report {
 	return Report{Key: "tester-pass", Claim: cTester, Role: Tester, Task: "a", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "h2", Verdict: VerdictPass, Summary: "tests pass", Body: testBody, Write: WriteWritten,
+		Commit: "h2", Verdict: VerdictPass, Summary: "tests pass", Body: testBody,
 		Record: "rec-test", Version: 1, Session: "s-tester"}
 }
 
@@ -452,7 +452,7 @@ func atReviewing(decision, head string) State {
 
 func reviewerReport() Report {
 	return Report{Key: "reviewer", Claim: cReviewer, Role: Reviewer, Task: "a", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "h2", Summary: "reviewed", Body: reviewBody, Write: WriteWritten, Record: "rec-review", Version: 1, Session: "s-reviewer"}
+		Commit: "h2", Summary: "reviewed", Body: reviewBody, Record: "rec-review", Version: 1, Session: "s-reviewer"}
 }
 
 // reviewedAt is the reviewer's completion reporting commit, which its decision's head may differ from.
@@ -483,7 +483,7 @@ func atImplementing(pr PullRequest) State {
 
 func implementerReport() Report {
 	return Report{Key: "implementer", Claim: cImplementer, Role: Implementer, Task: "a", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "h2", Summary: "implemented", Body: implBody, Write: WriteWritten, Record: "rec-impl", Version: 1, Session: "s-impl"}
+		Commit: "h2", Summary: "implemented", Body: implBody, Record: "rec-impl", Version: 1, Session: "s-impl"}
 }
 
 func implementerRow(at core.Time) Row {
@@ -649,7 +649,6 @@ func sequences() []sequence {
 	noBody := testerReport(func(r *Report) {
 		r.Key = "tester-no-report"
 		r.Body = ""
-		r.Write = WriteNone
 		r.Record = ""
 		r.Version = 0
 	})
