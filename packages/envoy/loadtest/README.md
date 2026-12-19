@@ -1804,20 +1804,30 @@ The two latencies:
 - **Durable**: from the same send time to the commit of the transaction that stored the marker's
   row in `doc_updates`. A probe finds the row over its own direct Postgres connection
   (`application_name` `loadgen-durable-probe`), not through the proxy. Every 10 ms it sends, in one
-  pipelined batch, for each marker not yet found, `select version, pg_xact_commit_timestamp(xmin)
-  from doc_updates where artifact_id = $1 and version > $2 and position($3 in update) > 0`, so it
-  reads the documents with a marker pending only. `$2` is the highest version the probe had seen
-  on the document before the marker was sent: its read of each document's head before the first
-  editor connects, then the versions of the markers it found. The value ends at the row's commit
-  time, not at the look's answer, which can come long after it under load: no row is rewritten
-  before compaction folds it, 2 min after it is written, and the probe gives up first, so the row's
-  `xmin` is the transaction that stored the update. Postgres takes the commit time just before it
+  pipelined batch, for each marker not yet found, `select d.version,
+  pg_xact_commit_timestamp(c.xmin) from doc_updates d join public.loadtest_doc_update_commits c
+  using (artifact_id, version) where artifact_id = $1 and version > $2 and position($3 in update) >
+  0`, so it reads the documents with a marker pending only. `$2` is the highest version the probe
+  had seen on the document before the marker was sent: its read of each document's head before the
+  first editor connects, then the versions of the markers it found. The value ends at the commit of
+  the transaction that stored the row, not at the look's answer, which can come long after it under
+  load. The probe does not read that commit from the `doc_updates` row's own `xmin`: Dispatch
+  rewrites a row in place when a guarded landing moves parked bytes out of it
+  (`docs.landedGuardRewrites`) or a refusal cuts a client's bytes out of it
+  (`docs.PgVersioned.RefuseGuarded`), and compaction folds it after 2 min, each of which gives the
+  row a new `xmin`. It reads the `xmin` of the row's copy in `public.loadtest_doc_update_commits`,
+  which `commit-trigger.sql`'s trigger on `doc_updates` inserts inside the storing transaction, for
+  each row that holds `lge`, and which nothing rewrites. A marker row with no copy is never found,
+  so it counts in `markers` minus `markers_found`. Postgres takes the commit time just before it
   flushes the commit to the WAL, so the value leaves out that flush and Dispatch's read of the
   commit's answer; the probe's own timing is not in it. The commit time needs
-  `track_commit_timestamp = on`, which the local stack and the cluster copy set: on a Postgres
-  without it the probe does not start, and `durable_note` says so. The commit time is Postgres's
-  clock: on the local stack that is the box's clock, and elsewhere the value needs `loadgen` and
-  Postgres on one clock, as the delivery latency from commit does. A marker not found 60 s after
+  `track_commit_timestamp = on`, which the local stack and the cluster copy set, and the trigger,
+  which `loadgen seed-finish` installs: on a Postgres without either the probe does not start, and
+  `durable_note` says which. The trigger adds one small insert to each storing transaction of a
+  marker row (every 50th update of an editor), as the events trigger does to each event's. The
+  commit time is Postgres's clock: on the local stack that is the box's clock, and elsewhere the
+  value needs `loadgen` and Postgres on one clock, as the delivery latency from commit does. A
+  marker not found 60 s after
   its send is given up: `markers` minus `markers_found`.
 
 - **Delivery beyond the store**: for each marker update, each of its relay latencies minus that
@@ -5350,9 +5360,9 @@ leaves half:
     `track_commit_timestamp` is off: `commit_times_missing` counts those events, and the
     committed counts, receipts and the other latencies stay,
   - no editors' durable latency, store waits or paired markers when its database has
-    `track_commit_timestamp` off: the durable probe does not start, `editors.durable_note` names
-    the setting, and the Hold check reads judgments 2 and 3 `UNKNOWN`, or `FAIL` on failing
-    delivery limits, never `PASS`,
+    `track_commit_timestamp` off or lacks `commit-trigger.sql`'s `doc_updates` trigger: the durable
+    probe does not start, `editors.durable_note` names what is missing, and the Hold check reads
+    judgments 2 and 3 `UNKNOWN`, or `FAIL` on failing delivery limits, never `PASS`,
   - no reset per step. `cluster.sh` resets its copy before each step (Running on a cluster copy,
     above).
 - `cluster.sh` runs the 10-minute steps, the hour with its trend, and INFRA-639's replay of
