@@ -157,17 +157,30 @@ theorem KeepsPQ.row {a x : Stepping} {ex : List String} {S : State} {E : List Ef
   · rw [he] at h3
     exact h.done hp0 u hu hid ⟨h1, h2, h3⟩
 
-/-- A row the copy read of a stepping: where it is the merger's and completed, the stepping's rows hold a completed
-merger row at its key. -/
-def RowHeld (x : Stepping) (row : Row) : Prop :=
-  row.role = Merger → row.completed ≠ 0 → (rowAt x.s.rows row.task row.place Merger).completed ≠ 0
+/-- A row the copy read of a stepping, as the walk from `a` reads it: where `a`'s own pull request has no state and the
+row is the merger's and completed, the stepping's rows hold a completed merger row at its key, or no task of its task's
+id runs at its merge. -/
+def RowHeld (a x : Stepping) (row : Row) : Prop :=
+  a.s.pullRequest.state = "" → row.role = Merger → row.completed ≠ 0 →
+    (rowAt x.s.rows row.task row.place Merger).completed ≠ 0 ∨
+      ∀ u ∈ x.s.tasks, u.id = row.task → ¬ (u.state = TaskRunning ∧ phaseAt u = Merging)
 
-/-- A row written over one the copy read keeps the completion at its key. -/
-theorem rowHeld_side {x y : Stepping} {row w : Row} (hrow : RowHeld x row) (hy : y.s.rows = x.s.rows)
-    (h1 : w.task = row.task) (h2 : w.place = row.place) (h3 : w.role = row.role) (h4 : w.completed = row.completed)
-    (hr : w.role = Merger) (hc : w.completed ≠ 0) : (rowAt y.s.rows w.task w.place Merger).completed ≠ 0 := by
-  rw [hy, h1, h2]
-  exact hrow (h3 ▸ hr) (h4 ▸ hc)
+/-- A row written over one the copy read keeps the completion at its key, or the key's task does not run at its merge:
+`KeepsPQ.row`'s side condition. -/
+theorem rowHeld_side {a x y : Stepping} {row w : Row} {ex : List String} (hrow : RowHeld a x row)
+    (hy : y.s.rows = x.s.rows) (hyt : y.s.tasks = x.s.tasks) (h1 : w.task = row.task) (h2 : w.place = row.place)
+    (h3 : w.role = row.role) (h4 : w.completed = row.completed) (hp : a.s.pullRequest.state = "")
+    (hr : w.role = Merger) (hc : w.completed ≠ 0) :
+    (rowAt y.s.rows w.task w.place Merger).completed ≠ 0 ∨ ∀ u ∈ y.s.tasks, u.id ∉ ex → u.id = w.task →
+      u.«at» = w.place → ¬ (u.state = TaskRunning ∧ phaseAt u = Merging) := by
+  rcases hrow hp (h3 ▸ hr) (h4 ▸ hc) with hk | hk
+  · left
+    rw [hy, h1, h2]
+    exact hk
+  · right
+    intro u hu _ hid _
+    rw [hyt] at hu
+    exact hk u hu (hid.trans h1)
 
 /-- The row `rowAt` reads where `rowOf` finds none has no completion. -/
 theorem rowAt_completed_of_not_found {rows : List Row} {task : String} {place : Int64} {role : String}
@@ -190,9 +203,10 @@ theorem rowAt_of_found {rows : List Row} {task : String} {place : Int64} {role :
   rfl
 
 /-- A row the copy read of the stepping it writes: `rowOf` found it. -/
-theorem rowHeld_of_found {x : Stepping} {task : String} {place : Int64} {role : String}
-    (h : (rowOf x.s.rows task place role).2 = true) : RowHeld x (rowOf x.s.rows task place role).1 := by
-  intro hr hc
+theorem rowHeld_of_found {a x : Stepping} {task : String} {place : Int64} {role : String}
+    (h : (rowOf x.s.rows task place role).2 = true) : RowHeld a x (rowOf x.s.rows task place role).1 := by
+  intro _ hr hc
+  left
   obtain ⟨h1, h2, h3⟩ := rowOf_key h
   have hrole : Merger = role := hr.symm.trans h3
   rw [h1, h2, hrole, rowAt_of_found h]
@@ -207,14 +221,14 @@ theorem rowOf_fst_of_not_found : ∀ {rows : List Row} {task : String} {place : 
     split at h
     · simp at h
     · rename_i hc
-      rw [if_neg hc]
+      simp only [hc, Bool.false_eq_true, ↓reduceIte]
       exact rowOf_fst_of_not_found h
 
 /-- A row the copy read of the stepping it writes, found or not (`rowOf`'s default row has no completion). -/
-theorem rowHeld_rowOf (x : Stepping) (task : String) (place : Int64) (role : String) :
-    RowHeld x (rowOf x.s.rows task place role).1 := by
+theorem rowHeld_rowOf (a x : Stepping) (task : String) (place : Int64) (role : String) :
+    RowHeld a x (rowOf x.s.rows task place role).1 := by
   cases hf : (rowOf x.s.rows task place role).2
-  · intro _ hc
+  · intro _ _ hc
     rw [rowOf_fst_of_not_found hf] at hc
     exact absurd rfl hc
   · exact rowHeld_of_found hf
@@ -579,11 +593,11 @@ would log instead of passing to `first`. -/
 macro "pq_side" : tactic => `(tactic| first
   | (refine nmd_state ?_; dsimp only; decide)
   | (refine nmd_state ?_; exact C5Reach.doneState_ne _ _)
-  | (refine Or.inl ?_; apply rowHeld_side
+  | (apply rowHeld_side
      case hrow => first | assumption | (apply rowHeld_of_found; assumption)
-     all_goals first | pq_rows | pq_field | assumption)
-  | (refine Or.inl ?_; apply rowHeld_side (hrow := rowHeld_rowOf _ _ _ _)
-     all_goals first | pq_rows | pq_field | assumption)
+     all_goals first | pq_rows | pq_eq | pq_field | assumption)
+  | (apply rowHeld_side (hrow := rowHeld_rowOf _ _ _ _ _)
+     all_goals first | pq_rows | pq_eq | pq_field | assumption)
   | (refine Or.inr fun _ _ _ _ _ hst => absurd hst.1 ?_; dsimp only; decide)
   | (refine absurd (?_ : _ = Merger) ?_; assumption; dsimp only; decide)
   | (apply absurd_ne_self; assumption)
@@ -808,7 +822,8 @@ theorem KeepsPQ.tellPullRequestAtAnotherHead {t : Task} {c : String} {pr : PullR
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' kq_step
 
-theorem KeepsPQ.tellStuckMergeState {t : Task} {row : Row} {r : Round} (h : KeepsPQ a x ex) (hrow : RowHeld x row) :
+theorem KeepsPQ.tellStuckMergeState {t : Task} {row : Row} {r : Round} (h : KeepsPQ a x ex)
+    (hrow : RowHeld a x row) :
     KeepsPQ a (tellStuckMergeState x t row r) ex := by
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' kq_step
@@ -817,7 +832,7 @@ theorem KeepsPQ.openRound {ti : Nat} {w : StepRecord} (h : KeepsPQ a x ex) : Kee
   ok_unfold [Workflow.openRound]
   repeat' kq_step
 
-theorem KeepsPQ.stuckRound {t : Task} {row : Row} {before r : Round} (h : KeepsPQ a x ex) (hrow : RowHeld x row) :
+theorem KeepsPQ.stuckRound {t : Task} {row : Row} {before r : Round} (h : KeepsPQ a x ex) (hrow : RowHeld a x row) :
     KeepsPQ a (stuckRound x t row before r) ex := by
   ok_unfold [Workflow.stuckRound]
   repeat' kq_step
@@ -1054,7 +1069,7 @@ theorem KeepsPQ.rowsIf {e : String} {T : Task} {step : LineStep} (h : KeepsPQ a 
     unfold phaseAt stepAt at hph
     unfold stepAt
     split
-    · rename_i hc; rw [if_pos hc] at hph; exact absurd hph (by decide)
+    · rename_i hc; rw [ite_eq_left hc] at hph; exact absurd hph (by decide)
     · rfl
   have hmem : (stepAt T T.«at»).1 ∈ v.line := by
     rw [hvl]; exact Heads.stepAt_mem (hvl ▸ hN) hok
@@ -1445,7 +1460,7 @@ theorem KeepsPQ.tellRejection {t : Task} {row : Row} {other : Nat} (h : KeepsPQ 
 /-- A reviewer's round: its approval or rejection writes evidence alone, then the move or the return keeps the walk; a
 stuck round writes no task, and reads the row it is given (`RowHeld`). -/
 theorem KeepsPQ.settleRound {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff} {n : Notice}
-    {w : StepRecord} (h : KeepsPQ a x ex) (hti : ti < x.s.tasks.length) (hrow : RowHeld x row) :
+    {w : StepRecord} (h : KeepsPQ a x ex) (hti : ti < x.s.tasks.length) (hrow : RowHeld a x row) :
     KeepsPQ a (Workflow.settleRound x ti row before at' c n w) ex := by
   unfold Workflow.settleRound
   dsimp only
