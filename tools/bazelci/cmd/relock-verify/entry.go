@@ -17,8 +17,10 @@ import (
 //
 //   - lock_files: the lock files the relock rewrites, paths from the workspace's root; they hold
 //     MODULE.bazel.lock, whose facts keep the snapshot's index digests.
-//   - marker: the name each line of MODULE.bazel that holds the entry's snapshot date ends with,
-//     as ` # relock:<marker>`.
+//   - marker: the name that marks each line of MODULE.bazel that holds the entry's snapshot date: a
+//     line of MODULE.bazel is marked for an entry when it ends with
+//     ` # relock:<marker>[,<marker>...]`, a list of entry markers joined by `,` with no space,
+//     that holds the entry's marker (module.go).
 //   - rows: null, or the PGDG rows the entry moves: `file`, the file that holds them; `key`, the
 //     directory under bazel/image/keys of the key both suites are signed with; `main`, the suite
 //     the rows move from, and `archive`, the suite that keeps every build, whose `uri` is the base

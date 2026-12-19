@@ -3640,11 +3640,12 @@ echo
 echo "Case: relock-tree commits the relock pull request's change from a relock run's upload"
 # Each case runs over a repository whose HEAD holds the shared fixture of
 # tools/bazelci/cmd/relock-verify (its MODULE.bazel, its rows file at image/rows.MODULE.bazel and
-# its entry at bazel/image/relock/fixture.json), a committed lock, and a refresh output holding a
-# file the run's output lacks, and over a copy of the fixture's upload, laid out as the relock
-# workflow's relock-upload is: the lock and the refresh output at their paths, with snapshot.txt
-# and fixture.rows.json beside the lock. relock-verify's own test holds the fixture's date and
-# record to the bytes its writer gives, so the two writers give the same bytes.
+# its entries at bazel/image/relock/<entry>.json, fixture and twin, which share one marked line), a
+# committed lock, and a refresh output holding a file the run's output lacks, and over a copy of the
+# fixture's upload, laid out as the relock workflow's relock-upload is: the lock and the refresh
+# output at their paths, with snapshot.txt and fixture.rows.json beside the lock. relock-verify's
+# own test holds the fixture's date and record to the bytes its writer gives, so the two writers
+# give the same bytes.
 relock_shared="$script_dir/../../tools/bazelci/cmd/relock-verify/testdata/shared"
 relock_count=0
 # relock_repo: a new repository and upload as above, in rr.
@@ -3656,7 +3657,7 @@ relock_repo() {
   identity "$rr/repo"
   cp "$relock_shared/MODULE.bazel.txt" "$rr/repo/MODULE.bazel"
   cp "$relock_shared/rows.MODULE.bazel.txt" "$rr/repo/image/rows.MODULE.bazel"
-  cp "$relock_shared/fixture.json" "$rr/repo/bazel/image/relock/fixture.json"
+  cp "$relock_shared"/*.json "$rr/repo/bazel/image/relock/"
   printf '{"lockFileVersion": 28, "committed": true}\n' > "$rr/repo/MODULE.bazel.lock"
   printf 'the committed effects\n' > "$rr/repo/image/postinst/effects.txt"
   printf 'a file the regenerated tree lacks\n' > "$rr/repo/image/postinst/stale.txt"
@@ -3842,7 +3843,21 @@ relock_repo
 sed -i 's/"marker": "fixture"/"marker": "listener"/' "$rr/repo/bazel/image/relock/fixture.json"
 git -C "$rr/repo" commit -q -am "a marker no line names"
 relock_run
-check "relock-tree: a marker no line of MODULE.bazel ends with is refused" "$(relock_refused "no line of MODULE.bazel is marked # relock:listener")"
+check "relock-tree: an entry no line of MODULE.bazel is marked for is refused" "$(relock_refused "no line of MODULE.bazel is marked # relock:listener")"
+
+relock_repo
+git -C "$rr/repo" rm -q bazel/image/relock/twin.json
+git -C "$rr/repo" commit -q -m "a marked line that names a marker of no entry"
+relock_run
+check "relock-tree: a marked line that names an entry's marker beside a marker of no entry is refused, naming the line and both markers" \
+  "$(relock_refused "MODULE.bazel:15 is marked # relock:fixture,twin, and HEAD holds the relock entry bazel/image/relock/fixture.json, marked fixture, but no entry marked twin: the commit would move the line without relocking twin$")"
+
+relock_repo
+sed -i 's/  # relock:fixture,twin$/  # relock:fixture,twin,fixture/' "$rr/repo/MODULE.bazel"
+git -C "$rr/repo" commit -q -am "a marked line that names one marker twice"
+relock_run
+check "relock-tree: a marked line that names one marker twice is refused, naming the line and the marker" \
+  "$(relock_refused "MODULE.bazel:15 is marked # relock:fixture,twin,fixture, which names fixture twice$")"
 
 relock_repo
 relock_run "$rr/artifact" "$rr/artifact"

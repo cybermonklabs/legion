@@ -7,7 +7,17 @@ import (
 	"testing"
 )
 
-const entryArg = entryDir + "/fixture.json"
+const (
+	entryArg = entryDir + "/fixture.json"
+	twinArg  = entryDir + "/twin.json"
+	twinText = `{"lock_files": ["MODULE.bazel.lock"], "marker": "twin", "rows": null, "refresh": null}`
+)
+
+// markedModule is fixtureModule with its debian-security line, line 13, marked # relock:<list>.
+func markedModule(date, list string) string {
+	return strings.Replace(fixtureModule(date),
+		`/debian-security/`+date+`"],  # relock:fixture`, `/debian-security/`+date+`"],  # relock:`+list, 1)
+}
 
 func TestNextMovesEveryMarkedDateToTheImportEveryArchiveHasFinishedAndKeepsTheVerifiedLock(t *testing.T) {
 	w := newWorld(t)
@@ -130,6 +140,34 @@ func TestRefusesMarkedLinesThatNameNoSecuritySuite(t *testing.T) {
 	w.write("MODULE.bazel", strings.Replace(fixtureModule(committedDate),
 		`/debian-security/`+committedDate+`"],  # relock:fixture`, `/debian-security/`+committedDate+`"],`, 1))
 	w.refused("name no debian-security snapshot", entryArg, "--snapshot", "next")
+}
+
+func TestALineMarkedForTwoEntriesTakesTheDateTheRunOfBothWrites(t *testing.T) {
+	w := newWorld(t)
+	w.write("MODULE.bazel", markedModule(committedDate, "fixture,twin"))
+	w.write(twinArg, twinText)
+	status, stdout, stderr := w.run(entryArg, twinArg, "--snapshot", "next")
+	if status != 0 || stdout != "snapshot="+nextImport+"\n" {
+		t.Fatalf("status %d, stdout %q, stderr %q", status, stdout, stderr)
+	}
+	if got := w.read("MODULE.bazel"); got != markedModule(nextImport, "fixture,twin") {
+		t.Fatalf("MODULE.bazel is\n%s\nwant both marked lines at %s and every other byte kept", got, nextImport)
+	}
+}
+
+func TestRefusesALineThatNamesAMarkerOfNoEntryOfTheRun(t *testing.T) {
+	w := newWorld(t)
+	w.write("MODULE.bazel", markedModule(committedDate, "fixture,twin"))
+	w.write(twinArg, twinText)
+	w.refused("MODULE.bazel:13 is marked # relock:fixture,twin, and this run relocks the entry "+entryArg+
+		", marked fixture, but no entry marked twin: it would move the line without relocking twin", entryArg, "--snapshot", "next")
+}
+
+func TestRefusesALineThatNamesOneMarkerTwice(t *testing.T) {
+	w := newWorld(t)
+	w.write("MODULE.bazel", markedModule(committedDate, "fixture,twin,fixture"))
+	w.write(twinArg, twinText)
+	w.refused("MODULE.bazel:13 is marked # relock:fixture,twin,fixture, which names fixture twice", entryArg, twinArg, "--snapshot", "committed")
 }
 
 func TestRefusesALockThatReadsNoSecuritySuite(t *testing.T) {
