@@ -504,11 +504,13 @@ func varyingIn(t *testing.T, ctx context.Context, store *Store, varying runVaryi
 
 // applyOrderSeedEntry is one entry of applyOrderSeedValues. A table's entry, keyed by the table's
 // name, gives its rows (rows), each as column → SQL literal: two rows, or one for a table that
-// holds one row at most. A column's entry, keyed `<table>.<column>`, gives the literal every row
-// of the table takes in that column (literal). meets names the constraint, the trigger or the type
-// the entry meets. A column the entry names that the table does not have at the schema being
-// seeded is left out, and so is an entry of a table that schema does not hold, so one entry fits
-// an older prefix too.
+// holds one row at most, and after them a row whose values only a later migration's check takes,
+// which an older prefix's check refuses once the first row has landed, so the seed drops it there
+// (seedRows). A column's entry, keyed `<table>.<column>`, gives the literal every row of the table
+// takes in that column (literal). meets names the constraint, the trigger or the type the entry
+// meets. A column the entry names that the table does not have at the schema being seeded is left
+// out, and so is an entry of a table that schema does not hold, so one entry fits an older prefix
+// too.
 type applyOrderSeedEntry struct {
 	meets   string
 	rows    []map[string]string
@@ -697,10 +699,18 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"message_deliveries": {
 		meets: "message_deliveries_accepted_as_check and message_deliveries_accepted_check, an accepted delivery and one not accepted; " +
 			"message_deliveries_urgency_check and message_deliveries_connected_only_check; " +
-			"message_deliveries_command_outcome_check",
+			"message_deliveries_command_outcome_check; message_write_receipt_valid, message_delivery_held_reason_valid and " +
+			"message_delivery_reply_reason_valid, by values each check takes from its column's first migration on; " +
+			"message_delivery_handoff_valid and message_delivery_handoff_recorded, a recorded handoff, whose handed_over_at the " +
+			"seed sets in the first row and leaves null in the second; message_delivery_taken_valid, no taken report in the first " +
+			"row and a third row with a taken receipt, its reason and an awaiting_take hold, which a prefix that holds " +
+			"write_receipt but not 20261217003000_delivery_handoff refuses",
 		rows: []map[string]string{
-			{"accepted_as": "'user_turn'", "urgency": "'med'", "connected_only": "'connected_only'", "command_outcome": "'ran'"},
+			{"accepted_as": "'user_turn'", "urgency": "'med'", "connected_only": "'connected_only'", "command_outcome": "'ran'",
+				"write_receipt": "'written'", "taken": "null", "handoff": "'recorded'", "held_reason": "'record_unsaved'",
+				"reply_reason": "'transcript_unread'"},
 			{},
+			{"write_receipt": "'taken'", "taken": `'{"reason": "row_unsaved"}'`, "held_reason": "'awaiting_take'"},
 		},
 	},
 	"message_deliveries.delivery": {meets: "message_deliveries_delivery_check", literal: "'btw'"},
@@ -789,6 +799,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
 	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
 	"search_text_versions_spec.spec_vector": {meets: "search_text_versions_spec_spec_vector_check", literal: "'row'"},
+	"session_holds.held_reason":             {meets: "session_holds_held_reason_check", literal: "'record_unsaved'"},
 	"spec_check_results.commit_sha":         {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_results.verdict":            {meets: "spec_check_results_verdict_check", literal: "'pass'"},
 	"spec_check_run_reads": {
@@ -876,11 +887,11 @@ var seedEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 //  1. the table's entry, or the column's, in applyOrderSeedValues;
 //  2. the table itself, where the column has a default (identity and generated columns
 //     included), which it keeps;
-//  3. nothing, in the second row, for a nullable column: so both a value and a null reach each
-//     migration, but in a table the seed leaves with one row, which is compared on that row
-//     alone, with no null row for its nullable columns;
+//  3. nothing, in the second row and any later one, for a nullable column: so both a value and a
+//     null reach each migration, but in a table the seed leaves with one row, which is compared on
+//     that row alone, with no null row for its nullable columns;
 //  4. a parent's row, for a column of a foreign key: the key's columns of the parent's first or
-//     second row, sorted by their text, as the row is the table's first or second. A nullable
+//     second row, sorted by their text, as the row is the table's first or a later one. A nullable
 //     column of a key to the table itself is left null, and a NOT NULL one needs a table entry;
 //  5. the column's type and the row's ordinal (seedTypeValue).
 //
