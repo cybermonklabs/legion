@@ -35,7 +35,7 @@ harness or a Postgres when Playwright has not downloaded a browser the run
 needs, naming `bun run e2e:install` and how large that download is.
 `e2e/run-server.sh` builds the server, `dispatchd-test`
 (`go build -tags testhooks`, the build that serves the test hooks),
-with the caller's `go` into `packages/envoy/dispatchd-test` and execs it, so a
+with the caller's `go` into `packages/envoy/dispatch-e2e` and execs it, so a
 SIGTERM to the pid it hands its caller stops the server. It pins every server
 setting: cookie identity, the production mode, with `alice` and `bob` signed in through the
 server's dev sign-in route (`DISPATCH_DEV_SIGNIN=1`, fenced to a loopback

@@ -67,11 +67,10 @@ func seedUncountedIssues(t *testing.T, database *store.Store, markdowns ...strin
 }
 
 // The task lists the rows seed, with the counts this build's reader takes of them: oneOfTwo
-// holds two items with one checked, twoOfThree three with two, noneOfOne one unchecked.
+// holds two items with one checked, twoOfThree three with two.
 const (
 	oneOfTwo   = "- [x] a\n- [ ] b\n"
 	twoOfThree = "- [x] a\n- [x] b\n- [ ] c\n"
-	noneOfOne  = "- [ ] a\n"
 	threeOfAll = "- [x] a\n- [x] b\n- [x] c\n"
 )
 
@@ -90,18 +89,6 @@ func primaryDocumentOf(t *testing.T, database *store.Store, key string) string {
 		t.Fatalf("read the primary document of %s: %v", key, err)
 	}
 	return artifactID
-}
-
-// appendSpecVersion writes version number of issue key's primary document, holding markdown, and
-// nothing else: the version write of a build that records no count, or an earlier build's.
-func appendSpecVersion(t *testing.T, database *store.Store, key string, number int, markdown string) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		select id, $2, $3, '[]' from artifacts where issue_key = $1 and is_primary
-	`, key, number, markdown); err != nil {
-		t.Fatalf("write version %d of %s: %v", number, key, err)
-	}
 }
 
 // storeCount stores done of total at version as issue key's count, and stamps nothing: the count
@@ -176,28 +163,6 @@ func requireCounted(t *testing.T, database *store.Store, key string, done, total
 	}
 }
 
-// awaitCounted waits until issue key holds a count at version, then requires it is done of total
-// at that version (requireCounted).
-func awaitCounted(t *testing.T, database *store.Store, key string, done, total, version int) {
-	t.Helper()
-	testwait.Until(t, key+" to be counted", func() (int, bool) {
-		_, _, counted := taskCount(t, database, key)
-		return counted, counted == version
-	})
-	requireCounted(t, database, key, done, total, version)
-}
-
-// requireUncounted fails unless issue key holds no count and is drift.
-func requireUncounted(t *testing.T, database *store.Store, key string) {
-	t.Helper()
-	if done, total, version := taskCount(t, database, key); version != -1 {
-		t.Fatalf("%s counted %d/%d at version %d; want no count", key, done, total, version)
-	}
-	if !taskDrift(t, database, key) {
-		t.Fatalf("%s holds no count and is not drift", key)
-	}
-}
-
 // rowXmin is the transaction that last wrote the row of table whose column holds key.
 func rowXmin(t *testing.T, database *store.Store, table, column, key string) string {
 	t.Helper()
@@ -235,38 +200,6 @@ func taskProgressService(t *testing.T, database *store.Store) (*Service, *storet
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	return service, logs
-}
-
-// taskProgressLoop is a service's reconciliation (RunTaskProgressReconciliation), run as a server
-// runs it: its boot round, then its rest until its context ends. The test hooks' worker counts the
-// rounds it has ended.
-type taskProgressLoop struct {
-	service *Service
-	cancel  context.CancelFunc
-	done    chan struct{}
-}
-
-// runTaskProgressLoop starts service's reconciliation and stops it when the test ends.
-func runTaskProgressLoop(t *testing.T, service *Service) *taskProgressLoop {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	loop := &taskProgressLoop{service: service, cancel: cancel, done: make(chan struct{})}
-	go func() {
-		defer close(loop.done)
-		service.RunTaskProgressReconciliation(ctx)
-	}()
-	testcleanup.Add(t, func() {
-		cancel()
-		<-loop.done
-	})
-	return loop
-}
-
-// stop cancels the loop's context and waits for it to return.
-func (l *taskProgressLoop) stop(t *testing.T) {
-	t.Helper()
-	l.cancel()
-	testwait.Receive(t, "the loop to return once its context ended", l.done)
 }
 
 // An issue whose count already names its spec's latest version is counted again where no stamp
@@ -333,11 +266,6 @@ func TestTaskProgressRecountsAnAlreadyCountedVersion(t *testing.T) {
 		t.Errorf("the versions are %s after the pass, want them as they were, %s: a recount writes no version", after, versionsBefore)
 	}
 }
-
-// perMinuteTaskProgressTick is the period of the round main ran every minute after the boot round
-// before this build, which does not run it: main's reconciliation ticked on a time.NewTicker of a
-// minute, created as it started, on the real clock and not on Deps.Clock.
-const perMinuteTaskProgressTick = time.Minute
 
 // A count the snapshot took is discarded where, by the publish, the issue's version moved under
 // a writer that counted it or another writer counted the version the snapshot read: the publish

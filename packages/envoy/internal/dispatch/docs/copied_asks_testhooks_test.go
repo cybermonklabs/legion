@@ -16,6 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// copyLockWait is the LIKE pattern of a statement waiting on a project's copy lock.
+const copyLockWait = "%" + projectCopiesLock + "%"
+
 // settlementBarrier is a settlement hook (afterSettleLock, afterSettleReconcile) that holds each
 // settlement calling it until all n have called it or wait on their project's copy lock
 // (lockProjectCopies). It runs on settlement's goroutine, so a failed read is reported with
@@ -215,5 +218,19 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 				t.Fatalf("the copy holds %d asks and owes %d settlements, want none of either", count, owed)
 			}
 		})
+	}
+}
+
+// awaitDone waits for what, which sends its result on done, failing the test on an error or when
+// ctx ends first.
+func awaitDone(t *testing.T, ctx context.Context, what string, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("%s never finished", what)
 	}
 }

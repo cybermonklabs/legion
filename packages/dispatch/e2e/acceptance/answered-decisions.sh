@@ -103,7 +103,7 @@
 #
 # Last it stops this head and runs the Go test that carries a drop by a broker token the secrets
 # broker scoped to a person, which no shell driver can present, since that token signs a DPoP proof
-# for each request: `go test -tags basebuild -count=1 -v -timeout 30m -run
+# for each request: `go test -tags basebuild,testhooks -count=1 -v -timeout 30m -run
 # '^TestADropByAPersonScopedBrokerTokenUnderTheBaseStays$' ./cmd/dispatch` in packages/envoy, with
 # BASELINE_SHA and the test database server, DISPATCH_TEST_DATABASE_URL or else LEGION_TEST_PG_DSN,
 # passed through. It requires the test's `--- PASS:` line and fails on any `--- SKIP` line, printing
@@ -1519,7 +1519,7 @@ broker_code=0
 (
   cd -- "$envoy_dir"
   env DISPATCH_TEST_DATABASE_URL="$test_database_url" BASELINE_SHA="$BASELINE_SHA" \
-    go test -tags basebuild -count=1 -v -timeout 30m -run "^${broker_test}\$" ./cmd/dispatch
+    go test -tags basebuild,testhooks -count=1 -v -timeout 30m -run "^${broker_test}\$" ./cmd/dispatch
 ) >"$work/broker.out" 2>&1 || broker_code=$?
 broker_failure=""
 if [[ "$broker_code" != 0 ]]; then
@@ -1532,7 +1532,7 @@ fi
 [[ -z "$broker_failure" ]] || {
   printf 'the output of go test -run ^%s$ ./cmd/dispatch:\n' "$broker_test"
   sed 's/^/  /' "$work/broker.out"
-  fail broker "go test -tags basebuild -run ^$broker_test\$ ./cmd/dispatch passes and skips nothing" "$broker_failure"
+  fail broker "go test -tags basebuild,testhooks -run ^$broker_test\$ ./cmd/dispatch passes and skips nothing" "$broker_failure"
 }
 sed -n "/^--- PASS: $broker_test /p" "$work/broker.out"
 pass broker "$broker_test passes and skips nothing: under the base release a broker token scoped to a person drops an answered ask, and this head's step leaves it out, with one removed_by to that person"

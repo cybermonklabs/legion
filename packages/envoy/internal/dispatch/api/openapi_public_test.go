@@ -12,6 +12,7 @@ import (
 var hookCodeNames = []string{
 	"DURATION_INPUT",
 	"FRAME_INPUT",
+	"NOTHING_TO_AGE",
 	"PAUSE_ARMED",
 	"PAUSE_NOT_ARMED",
 	"PAUSE_POINT_INPUT",

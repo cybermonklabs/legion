@@ -911,7 +911,8 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 // (dispatchdTestSettingNames) are one list, in one order: the production build refuses exactly what
 // dispatchd-test takes. A name that one list lacks fails naming it, and a list in another order
 // fails too. The table ends with those rows, so `dispatchd-test settings` prints them after the
-// rows every build reads.
+// rows every build reads, and no other row of it is a DISPATCH_TEST_ setting: one added to another
+// group would be taken by the production build too, and refused by nothing.
 func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
 	t.Parallel()
 	var rows []string
@@ -941,6 +942,11 @@ func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
 	}
 	if !slices.Equal(tail, want) {
 		t.Errorf("the settings table ends with %q, want dispatchd-test's rows in dispatchdTestSettingNames' order, %q", tail, want)
+	}
+	for _, row := range table[:len(table)-len(rows)] {
+		if strings.HasPrefix(row.Name, "DISPATCH_TEST_") {
+			t.Errorf("the settings table holds %s outside dispatchd-test's rows (testSettingRows), so the production build takes it", row.Name)
+		}
 	}
 }
 

@@ -1,7 +1,8 @@
 services:
-  # Acceptance run of the Playwright suite against a deployed image, isolated from production. The
-  # suite signs in through the fenced dev sign-in route, so it uses cookie identity, loopback
-  # listener, origin, and database, and no signing key is passed or mounted. The server generates
+  # Acceptance run of the Playwright suite against the image the acceptance service builds,
+  # isolated from production. The suite signs in through the fenced dev sign-in route, so it uses
+  # cookie identity, loopback listener, origin, and database, and no signing key is passed or
+  # mounted. The server generates
   # one key for its process alone. ENVOY_URL derives from the harness port, and no Envoy token is
   # set, so this server reaches only the fake listener Playwright starts. It presents the suite's
   # stand-in identity token (packages/dispatch/e2e/fake-listener-account-token) to that listener,

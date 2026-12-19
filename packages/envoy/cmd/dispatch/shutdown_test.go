@@ -1757,10 +1757,10 @@ type dispatchOptions struct {
 	SigningKey string
 	// SettleDelay is DISPATCH_TEST_SETTLE_DELAY; zero leaves the server's own default.
 	SettleDelay time.Duration
-	// Binary is the Dispatch binary to run. Empty builds dispatchd-test, this tree's build with its
-	// test hooks (dispatchdTestBinary); a row whose processes serve given builds builds each once
-	// with stampedDispatchdTest and runs it here, and the two-build test names an earlier build's
-	// binary here (twobuild_test.go).
+	// Binary is the envoy-dispatch binary to run. Empty builds the command's own with the test
+	// hooks, unstamped (cmdtest.Build with serverTag); a row whose processes serve given builds
+	// builds each once with cmdtest.BuildStamped and serverTag and runs it here, and the two-build
+	// test names an earlier build's binary here (twobuild_test.go).
 	Binary string
 	// Env overrides and adds to the rows below, by name: a row the caller names wins over the
 	// one here, and a name not here is added. It is how a test gives the process a GitHub App,
@@ -1898,20 +1898,6 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		releaseConnections()
 		releaseSlot()
 	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget}
-}
-
-// dispatchdTestBinary builds dispatchd-test, this tree's Dispatch with its test hooks (go build
-// -tags testhooks), once per test binary: the server every process test starts.
-func dispatchdTestBinary(t testing.TB) string {
-	t.Helper()
-	return cmdtest.Build(t, "dispatchd-test", "testhooks")
-}
-
-// stampedDispatchdTest builds dispatchd-test as name. BuildStamped records the commit the same
-// way as the image build, so a test can serve each commit with its own binary.
-func stampedDispatchdTest(t testing.TB, name, commit string) string {
-	t.Helper()
-	return cmdtest.BuildStamped(t, name, commit, "-tags=testhooks")
 }
 
 func (p *dispatchProcess) url(path string) string {

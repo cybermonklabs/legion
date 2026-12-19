@@ -86,10 +86,9 @@ export * from "./dispatch-api-requests";
 export * from "./dispatch-api-search";
 export * from "./dispatch-api-sessions";
 export * from "./dispatch-api-targeted";
-// The seven test hook shapes this barrel exported while the `/api/v1` document described the
-// hooks, which `export-surface.main.json` holds: the hooks left that document for their own
-// (`dispatch-api-test-hooks.ts`), and each name is kept here as an alias of the shape that module
-// declares, so no consumer loses one. Every other hook type is that module's alone.
+// Seven hook shapes, which `export-surface.main.json` holds, are re-exported here by name as
+// aliases of the shapes `dispatch-api-test-hooks.ts` declares. Every other hook type is that
+// module's alone.
 export type {
   HoldPersistenceInput,
   LiveWritePauseState,

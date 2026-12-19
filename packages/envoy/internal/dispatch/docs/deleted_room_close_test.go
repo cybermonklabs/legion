@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -417,67 +416,4 @@ func (r parkedRefusal) waitForClose(t *testing.T) {
 	t.Helper()
 	testwait.Receive(t, "the close the refusal started to begin", r.begun)
 	waitForRefusedAppendClose(t, r.service)
-}
-
-// outlivedRoom is a room that stays open across the delete of its document: a browser of issue
-// DOC-1's document holds it when the delete commits, the delete's closes have not run, and the
-// browser types a keystroke the room's persistence holds before it appends it
-// (HoldRoomPersistence), so the keystroke is in the room's queue when a restore commits. The
-// room's instance was loaded before the delete, so the document's count of deletes is above the
-// one it recorded (roomCursor.deletes), and the gate refuses every run of it whatever the
-// document's mark reads.
-type outlivedRoom struct {
-	database   *store.Store
-	service    *Service
-	serverURL  string
-	artifactID string
-	// alice is the browser that holds the room and typed the keystroke the delete had not seen
-	// stored; instance is the room instance she types into.
-	alice    *docstest.Peer
-	instance *roomInstance
-	// text is the document's stored text when the delete committed.
-	text string
-	// begun is closed once the close the gate's refusal of the instance starts has begun
-	// (beforeRefusedAppendClose).
-	begun <-chan struct{}
-}
-
-// outlivedRoomHold is how long the room's appends are held: long enough for a restore to commit
-// while alice's keystroke waits, which the rows check once it has.
-const outlivedRoomHold = 3 * time.Second
-
-// requireHeldAcrossTheRestore fails unless alice's keystroke is still held in the room's
-// persistence, so a restore the row committed before this call was committed while the keystroke
-// waited for its append.
-func (r outlivedRoom) requireHeldAcrossTheRestore(t *testing.T) {
-	t.Helper()
-	if !r.service.hasDurableAppend(r.artifactID) {
-		t.Fatalf("alice's held append finished before the restore committed, so the restore met no queued keystroke and nothing here is tested")
-	}
-}
-
-// requireNothingStored waits for the room's held append to reach the gate and fails unless
-// nothing alice typed is stored, in an update or in the document's text, then waits for the close
-// the refusal starts to have run and fails unless the instance she typed into is closed, her
-// socket is ended, and a browser that opens the document next loads the stored text.
-func (r outlivedRoom) requireNothingStored(t *testing.T) {
-	t.Helper()
-	waitForLandedAppends(t, r.service, r.artifactID)
-	if rows := storedRowsOf(t, r.database, r.artifactID, r.alice.Doc.ClientID()); rows != 0 {
-		t.Fatalf("%d stored updates of %s hold what alice typed into a room that was open when the document was deleted, after the restore had committed", rows, r.artifactID)
-	}
-	testwait.Receive(t, "the close of the room that outlived the delete to begin", r.begun)
-	waitForRefusedAppendClose(t, r.service)
-	stored := storedMarkdown(t, r.database, r.artifactID)
-	if strings.Contains(stored, refusedKeystrokeText) {
-		t.Fatalf("the store renders %q, which holds the keystroke alice typed into a room that was open when the document was deleted", stored)
-	}
-	if !r.instance.deleteCloseStarted.Load() {
-		t.Fatalf("the room instance that outlived the delete took no mark of the delete's refusal, so it started no close")
-	}
-	if r.service.instanceOf(r.service.srv.GetDoc(r.artifactID)) == r.instance {
-		t.Fatalf("the room of %s still holds the instance that was open when the document was deleted: it serves an edit its stored history does not hold", r.artifactID)
-	}
-	requireEnds(t, r.alice, "the close of the room that outlived the delete left alice's browser on the room that took her keystroke")
-	connectWithScope(t, r.serverURL, r.artifactID, "bob", "read-write", stored)
 }

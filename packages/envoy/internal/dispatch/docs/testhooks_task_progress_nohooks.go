@@ -17,5 +17,6 @@ func (*taskProgressWorker) askedPause() <-chan struct{} { return nil }
 // bootRoundEnded records nothing.
 func (*taskProgressWorker) bootRoundEnded(bool) {}
 
-// holdIfPaused holds nothing: no pause is ever asked of the production build's worker.
-func (*taskProgressWorker) holdIfPaused(context.Context) bool { return true }
+// endedWhileHeld holds nothing and answers false: no pause is ever asked of the production build's
+// worker.
+func (*taskProgressWorker) endedWhileHeld(context.Context) bool { return false }

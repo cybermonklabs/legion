@@ -40,7 +40,7 @@ Change the source and regenerate; never edit these by hand.
   Only `dispatchd-test`, the build with the Go tag `testhooks`, serves and renders them.
   In `packages/envoy`, `go run -tags testhooks ./cmd/dispatch openapi` updates all three entry trees, and `go run -tags testhooks ./cmd/dispatch openapi --check` compares them with a fresh render.
   Resolve a conflict in any entry by running that tagged emitter after the Go sources merge and build, never by hand.
-  CI's `//packages/envoy/cmd/dispatch:openapi_check` checks all three trees.
+  CI's `//packages/envoy/cmd/dispatch:openapi_check` checks the two public trees with the untagged binary, and the api package's tagged go_test (`TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites`) checks all three.
 - The default developer root postinstall and `bun run gen:api` assemble the ignored `schemas/dispatch-openapi.json`, `schemas/dispatch-openapi-v2.json` and `schemas/dispatch-openapi-test-hooks.json` from those entries.
   The assembled bytes match the Go emitter.
   Bazel's own install (`bazel/bun/repositories.bzl`) skips that postinstall (`--ignore-scripts`)

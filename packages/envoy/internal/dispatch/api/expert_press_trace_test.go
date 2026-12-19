@@ -92,17 +92,6 @@ func expertPressCases(issueKey, askID, option string) (reads, writes []expertPre
 	return reads, writes
 }
 
-func seedSmallExpertPress(t *testing.T, rig *expertPressRig, commentBody string) (issueKey, askID string) {
-	t.Helper()
-	issueKey = commentingIssue(t, rig.signedIn(), "PRESS", commentBody)
-	askID = openAskAs(t, rig.handler, issueKey, expertPressSession, "Proceed with the **sample**?")
-
-	// No GET has filled the list cache. The seed write does not fill the process tree
-	// cache, but it stores the tree in Postgres. Remove that row for a cold tree read too.
-	forgetExpertPressCommentTree(t, rig.database, commentBody)
-	return issueKey, askID
-}
-
 // forgetExpertPressCommentTree deletes the stored tree of body, once the store of it that body's
 // write handed the server's background work (storeTreesDetached) has run, so a later read of
 // body finds no tree in the table.
@@ -113,16 +102,6 @@ func forgetExpertPressCommentTree(t *testing.T, database *store.Store, body stri
 	if _, err := database.Pool.Exec(t.Context(), `delete from text_trees where sum = $1`, sum[:]); err != nil {
 		t.Fatalf("forget the comment's stored tree: %v", err)
 	}
-}
-
-func smallExpertPressCases(issueKey, askID string) (reads, writes []expertPressCase) {
-	reads, writes = expertPressCases(issueKey, askID, "Yes")
-	for i := range reads {
-		if reads[i].treePath == expertPressCommentsTree {
-			reads[i].name = expertPressColdComments
-		}
-	}
-	return reads, writes
 }
 
 // The write shapes runPreparedWrites measures, each on a target it prepares for the shape.
@@ -439,17 +418,6 @@ func (trace *expertPressRequestTrace) listenerRequestStarted(_ string) {
 	defer trace.mu.Unlock()
 	trace.listenerFrom = time.Now()
 	trace.listenerName = ""
-}
-
-// The fixture receives each request after GetConn and before the first byte. The
-// intercept only names the call; the existing fake serves it.
-func (trace *expertPressRequestTrace) listenerRequestReceived(_ http.ResponseWriter, r *http.Request) bool {
-	trace.mu.Lock()
-	defer trace.mu.Unlock()
-	if !trace.listenerFrom.IsZero() {
-		trace.listenerName = r.Method + " " + r.URL.Path
-	}
-	return false
 }
 
 func (trace *expertPressRequestTrace) listenerFirstByte() {

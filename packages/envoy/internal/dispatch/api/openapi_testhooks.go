@@ -5,6 +5,7 @@ package api
 import (
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/swaggest/openapi-go/openapi31"
 
@@ -63,15 +64,25 @@ func openAPIHooksInfo() openapi31.Info {
 	return info
 }
 
+// routeKeys is the method and pattern of each route, as a set.
+func routeKeys(routes []apiRoute) map[string]bool {
+	keys := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		keys[route.Method+" "+route.Pattern] = true
+	}
+	return keys
+}
+
+// hooksOffRouteKeys is routeKeys of a server with the hooks off, built once for the process:
+// every server's register reads it (servedOpenAPIRoutes), and the table does not change.
+var hooksOffRouteKeys = sync.OnceValue(func() map[string]bool { return routeKeys((&server{}).routes()) })
+
 // openAPIHookDocumentRoutes are the routes the test hooks' document describes: every route a
 // server with Deps.TestHooks.Enabled mounts and a server with the hooks off does not, which is
 // each test hook at its /api/v1 path and at its /api/v2/_test path (testHookRoutes), in the
 // table's order. It filters the hooks-on table in place.
 func openAPIHookDocumentRoutes(hooksOff, hooksOn []apiRoute) []apiRoute {
-	public := map[string]bool{}
-	for _, route := range hooksOff {
-		public[route.Method+" "+route.Pattern] = true
-	}
+	public := routeKeys(hooksOff)
 	return slices.DeleteFunc(hooksOn, func(route apiRoute) bool {
 		return public[route.Method+" "+route.Pattern]
 	})
@@ -82,10 +93,7 @@ func openAPIHookDocumentRoutes(hooksOff, hooksOn []apiRoute) []apiRoute {
 // mount. So dispatchd-test serves the public document, which lists no hook, as the production
 // build does; the hooks are in the test hooks' own document alone.
 func servedOpenAPIRoutes(routes []apiRoute) []apiRoute {
-	public := map[string]bool{}
-	for _, route := range (&server{}).routes() {
-		public[route.Method+" "+route.Pattern] = true
-	}
+	public := hooksOffRouteKeys()
 	return slices.DeleteFunc(slices.Clone(routes), func(route apiRoute) bool {
 		return !public[route.Method+" "+route.Pattern]
 	})

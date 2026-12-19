@@ -75,21 +75,6 @@ func expertPressAnsweredAt(t *testing.T, database *store.Store, issueKey, askID 
 	return answeredAt
 }
 
-func expertPressCommentFields(t *testing.T, database *store.Store, issueKey, body, prefix string) []expertPressGenerated {
-	t.Helper()
-	var id string
-	var created time.Time
-	if err := database.Pool.QueryRow(t.Context(), `
-		select id::text, created_at from comments where issue_key = $1 and body = $2 and author->>'id' = $3
-	`, issueKey, body, signedInLogin).Scan(&id, &created); err != nil {
-		t.Fatalf("read the stored comment %q: %v", body, err)
-	}
-	return []expertPressGenerated{
-		expertPressUUID(t, prefix+"id", id),
-		expertPressTime(t, prefix+"created_at", created),
-	}
-}
-
 type expertPressGenerated struct{ field, value string }
 
 func expertPressUUID(t *testing.T, field, value string) expertPressGenerated {

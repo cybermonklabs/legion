@@ -3,8 +3,9 @@
 # twin pair runs the untagged twin's test too, a `!(testhooks)` file is found, a failing
 # !testhooks test fails the unit naming it, a tree with no such file reads UNKNOWN, a test file
 # whose imports go list cannot read in the tagged build fails the unit, a named test both builds
-# compile runs untagged, a named test no package declares fails the unit naming it, and an
-# argument that names no package's test is refused.
+# compile runs untagged, a named test no package declares fails the unit naming it, a test both
+# named and declared in an untagged-only file runs once, and an argument that names no package's
+# test is refused.
 #
 # //packages/envoy/scripts:production_unit_test runs it; each fixture is a module of its own.
 set -euo pipefail
@@ -96,6 +97,11 @@ echo "case: a named test that no package declares fails the unit, naming it"
 out=$(unit "$root" ./p:TestNamed ./p:TestNoSuchTest)
 check "it exits 1" "$([[ "$out" == *$'\nexit 1' ]] && echo true || echo false)"
 check "it names TestNoSuchTest alone as without its pass" "$([[ "$out" == *"without their own top-level pass: TestNoSuchTest"$'\n'* ]] && echo true || echo false)"
+
+echo "case: a test both named and declared in an untagged-only file runs once and passes"
+root=$(fixture both only_nohooks_test.go "$(test_file '!testhooks' TestBoth 't.Log("ok")')")
+out=$(unit "$root" ./p:TestBoth)
+check "it runs TestBoth once and passes" "$([[ "$out" == *"1 test(s) passed untagged: TestBoth"*$'\nexit 0' ]] && echo true || echo false)"
 
 echo "case: an argument that is no <package directory>:<test> is refused"
 out=$(unit "$root" p:TestNamed)

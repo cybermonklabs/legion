@@ -72,7 +72,7 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 	proof.keepJSON(t, "builds.json", map[string]any{
 		"commit": commit, "go": runtime.Version(),
 		"dispatch": proof.binary(t, binary), "loadgen": proof.binary(t, loadgen),
-		"dispatch_build": "stampedDispatchdTest: -tags=testhooks -ldflags \"-X main.buildCommit=" + commit + "\"",
+		"dispatch_build": "cmdtest.BuildStamped: -tags " + serverTag + " -X main.buildCommit=" + commit,
 		"loadgen_build":  "cmdtest.BuildCommand: ./loadtest",
 	})
 	for _, fault := range standaloneReaderFaults() {

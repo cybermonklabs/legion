@@ -230,3 +230,35 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// their side tables, and keeps every other row.
 	t.Run(expertPressKeptComments, func(t *testing.T) { rig.readKeptComments(t, issueKey) })
 }
+
+func seedSmallExpertPress(t *testing.T, rig *expertPressRig, commentBody string) (issueKey, askID string) {
+	t.Helper()
+	issueKey = commentingIssue(t, rig.signedIn(), "PRESS", commentBody)
+	askID = openAskAs(t, rig.handler, issueKey, expertPressSession, "Proceed with the **sample**?")
+
+	// No GET has filled the list cache. The seed write does not fill the process tree
+	// cache, but it stores the tree in Postgres. Remove that row for a cold tree read too.
+	forgetExpertPressCommentTree(t, rig.database, commentBody)
+	return issueKey, askID
+}
+
+func smallExpertPressCases(issueKey, askID string) (reads, writes []expertPressCase) {
+	reads, writes = expertPressCases(issueKey, askID, "Yes")
+	for i := range reads {
+		if reads[i].treePath == expertPressCommentsTree {
+			reads[i].name = expertPressColdComments
+		}
+	}
+	return reads, writes
+}
+
+// The fixture receives each request after GetConn and before the first byte. The
+// intercept only names the call; the existing fake serves it.
+func (trace *expertPressRequestTrace) listenerRequestReceived(_ http.ResponseWriter, r *http.Request) bool {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	if !trace.listenerFrom.IsZero() {
+		trace.listenerName = r.Method + " " + r.URL.Path
+	}
+	return false
+}

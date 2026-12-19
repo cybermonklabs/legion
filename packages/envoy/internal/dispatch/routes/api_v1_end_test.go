@@ -63,7 +63,7 @@ type apiV1Request struct {
 }
 
 // apiV1Requests are a route's, an unknown path's and, in the testhooks build, a test hook's
-// (router_hooks_test.go): the kinds of path the end holds.
+// (router_testhooks_test.go): the kinds of path the end holds.
 var apiV1Requests = []apiV1Request{
 	{"a route", http.MethodGet, "/api/v1/schema/blocks", http.StatusOK, `</api/v2/block-schema>; rel="successor-version"`},
 	{"an unknown path", http.MethodGet, "/api/v1/no-such-route", http.StatusNotFound, `</api/v2>; rel="successor-version"`},
@@ -74,7 +74,7 @@ var apiV1Requests = []apiV1Request{
 type apiV1EndLoggedRequest struct{ method, path, route string }
 
 // apiV1EndLoggedRequests are a route's, a path no route answers and, in the testhooks build, a
-// test hook's under its own method and under one its route does not serve (router_hooks_test.go).
+// test hook's under its own method and under one its route does not serve (router_testhooks_test.go).
 var apiV1EndLoggedRequests = []apiV1EndLoggedRequest{
 	{http.MethodGet, "/api/v1/schema/blocks", "/api/v1/schema/blocks"},
 	{http.MethodGet, "/api/v1/no-such-route", unmatchedRoute},

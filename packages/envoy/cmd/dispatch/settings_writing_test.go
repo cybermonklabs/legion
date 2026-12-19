@@ -19,7 +19,7 @@ var _ = declareSettingReaderCases(writingSettingCases())
 // writingSettingCases are the cases TestEverySettingReachesItsReader runs for the rows of Rewrite
 // and Define, their model group and the deployments' quotas: each hands its row to
 // resolveWritingSettings through the table. The rows of the stand-in model and the test models,
-// dispatchd-test's alone, have their cases in settings_writing_hooks_test.go.
+// dispatchd-test's alone, have their cases in settings_writing_testhooks_test.go.
 func writingSettingCases() map[string]func(t *testing.T) {
 	cases := map[string]func(t *testing.T){
 		"DISPATCH_REVIEWER_RULES": func(t *testing.T) {

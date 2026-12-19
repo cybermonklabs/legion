@@ -17,6 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// Session routes are keyed by session ID, but a harness can keep session state on shared disk, so
+// several live processes can hold the same session at once: the process explicitly driving it,
+// plus any process that merely has it loaded. Every such process heartbeats a claim, and the
+// route follows whichever claim was written last.
+
 func TestSessionRegistry_PutWritesTheLatestClaimThrough(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)

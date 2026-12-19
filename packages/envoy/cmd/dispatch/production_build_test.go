@@ -47,9 +47,11 @@ func TestTheProductionBuildRefusesEachTestSetting(t *testing.T) {
 // The production build's binary, on Postgres with NATS off, serves no test hook. Started with
 // DISPATCH_TEST_HOOKS=1, which the base took to mount its hooks, it refuses to start, naming the
 // setting. Started with no DISPATCH_TEST_* setting at all, it answers each of the 54 hook
-// requests (hookRequests) 404, and its boot log says the agent conversation relay is off and a
-// targeted message to a session no store holds fails: the twins of the in-process stream and
-// recorder dispatchd-test serves (testHookAgentStream, testHookAgentPublisher) answer nil.
+// requests (hookRequests) as a path no route serves: 404 NOT_FOUND at /api/v1, 404 NO_ROUTE at
+// /api/v2, never a hook's own 404 such as TEST_HOOKS_OFF or PAUSE_NOT_ARMED. Its boot log says the
+// agent conversation relay is off and a targeted message to a session no store holds fails: the
+// twins of the in-process stream and recorder dispatchd-test serves (testHookAgentStream,
+// testHookAgentPublisher) answer nil.
 func TestTheProductionBuildServesNoHook(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch")
@@ -79,8 +81,12 @@ func TestTheProductionBuildServesNoHook(t *testing.T) {
 	placed := strings.NewReplacer("{id}", artifactID, "{key}", issueKey, "{session_id}", "11111111-1111-4111-8111-111111111111", "{point}", "after-commit")
 	for _, request := range hookRequests {
 		path := placed.Replace(request.path)
-		if answer := process.send(t, request.method, path, request.body, asUser(dispatchTestLogin)); answer.status != http.StatusNotFound {
-			t.Errorf("%s %s answered %s, want 404: the production build serves no test hook", request.method, path, answer)
+		want := "NOT_FOUND"
+		if strings.HasPrefix(path, "/api/v2/") {
+			want = "NO_ROUTE"
+		}
+		if answer := process.send(t, request.method, path, request.body, asUser(dispatchTestLogin)); answer.status != http.StatusNotFound || answer.code() != want {
+			t.Errorf("%s %s answered %s, want 404 %s, the answer of a path no route serves: the production build serves no test hook", request.method, path, answer, want)
 		}
 	}
 	for _, line := range []string{
@@ -89,6 +95,19 @@ func TestTheProductionBuildServesNoHook(t *testing.T) {
 	} {
 		if !strings.Contains(process.Output.String(), line) {
 			t.Errorf("the production build's boot log holds no %q:\n%s", line, process.Output.String())
+		}
+	}
+}
+
+// The production build's settings table holds no DISPATCH_TEST_ row: every such setting is
+// dispatchd-test's (testSettingRows, which only the testhooks build declares), and the production
+// build only refuses it. A DISPATCH_TEST_ row added to a group every build reads would be taken by
+// the production build, and the refusal, which reads testSettingNames, would not name it.
+func TestTheProductionTableHoldsNoTestSetting(t *testing.T) {
+	t.Parallel()
+	for _, row := range settings() {
+		if strings.HasPrefix(row.Name, "DISPATCH_TEST_") {
+			t.Errorf("the production build's settings table holds %s: a DISPATCH_TEST_ setting belongs in dispatchd-test's rows (testSettingRows)", row.Name)
 		}
 	}
 }

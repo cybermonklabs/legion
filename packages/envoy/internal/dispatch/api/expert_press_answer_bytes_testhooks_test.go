@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -119,4 +120,19 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 		got := rig.readKeptComments(t, issueKey).Body.Bytes()
 		baseline.require(t, expertPressKeptComments, got, expertPressListFields(t, database, issueKey)...)
 	})
+}
+
+func expertPressCommentFields(t *testing.T, database *store.Store, issueKey, body, prefix string) []expertPressGenerated {
+	t.Helper()
+	var id string
+	var created time.Time
+	if err := database.Pool.QueryRow(t.Context(), `
+		select id::text, created_at from comments where issue_key = $1 and body = $2 and author->>'id' = $3
+	`, issueKey, body, signedInLogin).Scan(&id, &created); err != nil {
+		t.Fatalf("read the stored comment %q: %v", body, err)
+	}
+	return []expertPressGenerated{
+		expertPressUUID(t, prefix+"id", id),
+		expertPressTime(t, prefix+"created_at", created),
+	}
 }

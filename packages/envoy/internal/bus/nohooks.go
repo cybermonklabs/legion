@@ -16,6 +16,10 @@ func afterSeverReset() {}
 // read and the connection wait. The testhooks build's twin runs streamReadStepHook.
 func (*Client) streamReadStepForTest(streamReadStep) {}
 
+// clientTestHooks is empty: the production build holds no install or life-end hook. The testhooks
+// build's twin holds the two a test sets.
+type clientTestHooks struct{}
+
 // afterInstallForTest does nothing: the production build runs no hook once an install has set the
 // connected flag. The testhooks build's twin runs the client's afterInstall hook.
 func (*Client) afterInstallForTest(*nats.Conn) {}

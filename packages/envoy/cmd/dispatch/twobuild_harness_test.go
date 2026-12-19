@@ -89,16 +89,12 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
 // previousBuildParts is every part of a previous build's directory a row reads, as
-// build-dispatch-build.sh lays it out. BUILD_TAGS says how the script built envoy-dispatch:
-// `testhooks` for a commit whose tree holds the tag, built with -tags testhooks, and empty for one
-// from before it, built with no tag, which mounts its hooks only with the setting
-// startDispatchProcessWith gives every process for such a build.
+// build-dispatch-build.sh lays it out.
 var previousBuildParts = []struct {
 	path string
 	dir  bool
 }{
 	{"COMMIT", false},
-	{"BUILD_TAGS", false},
 	{"envoy-dispatch", false},
 	{"dispatch.js", false},
 	{"web/index.html", false},
@@ -308,7 +304,7 @@ func lanePage(t *testing.T) string {
 // requireEarlierBuildFirst fails the test unless b's earlier build booted first on b's database,
 // before this tree did, which is production's order. The database's row of lanePage keeps the
 // commit of the first process that published it (migrateInOrder), and of the two only the earlier
-// build's binary carries a commit (build-dispatch-build.sh stamps it; dispatchdTestBinary stamps none).
+// build's binary carries a commit (build-dispatch-build.sh stamps it; cmdtest.Build stamps none).
 // A database the earlier build never booted on, as storetest.Open's, holds no such row, and one
 // this tree booted first names the empty commit.
 func requireEarlierBuildFirst(t *testing.T, b *twoBuilds) {

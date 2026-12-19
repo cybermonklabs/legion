@@ -139,29 +139,29 @@ func (w *taskProgressWorker) bootRoundEnded(driftLeft bool) {
 	w.last = &TaskProgressRound{Number: w.rounds, Cause: TaskProgressBoot, DriftLeft: driftLeft}
 }
 
-// holdIfPaused holds the reconciliation, at rest, under the pause asked of it, until a resume ends
-// that pause; with no pause asked it returns at once. The reconciliation calls it only at rest
-// after its boot round, with no transaction and no owner lock of its own open, so a pause asked
-// during that round is held only once the round has ended. It reports false when ctx ended while
-// it was held.
-func (w *taskProgressWorker) holdIfPaused(ctx context.Context) bool {
+// endedWhileHeld holds the reconciliation, at rest, under the pause asked of it, until a resume
+// ends that pause; with no pause asked it returns at once. The reconciliation calls it only at
+// rest after its boot round, with no transaction and no owner lock of its own open, so a pause
+// asked during that round is held only once the round has ended. It reports whether ctx ended
+// while it was held.
+func (w *taskProgressWorker) endedWhileHeld(ctx context.Context) bool {
 	if w == nil {
-		return true
+		return false
 	}
 	w.mu.Lock()
 	pause := w.pause
 	if pause == nil || pause.held {
 		w.mu.Unlock()
-		return true
+		return false
 	}
 	pause.held = true
 	close(pause.holding)
 	w.mu.Unlock()
 	select {
 	case <-ctx.Done():
-		return false
-	case <-pause.ended:
 		return true
+	case <-pause.ended:
+		return false
 	}
 }
 
@@ -199,7 +199,7 @@ func (s *Service) ReadTaskProgressWorker() (TaskProgressWorkerState, error) {
 }
 
 // PauseTaskProgressWorker asks this process's task progress worker to pause, and answers once the
-// reconciliation holds at rest under the pause (holdIfPaused): after its boot round has ended, at
+// reconciliation holds at rest under the pause (endedWhileHeld): after its boot round has ended, at
 // once where it had, with no transaction and no owner lock of its own open. A held worker stays
 // held until ResumeTaskProgressWorker. A pause is asked of a worker that holds none,
 // ErrTaskProgressPauseArmed otherwise. Where ctx ends before the reconciliation comes to rest the

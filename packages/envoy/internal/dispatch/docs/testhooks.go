@@ -645,9 +645,10 @@ type roomSettleDue struct{ at time.Time }
 // arm records the due time of a timer armed now on c to fire after delay.
 func (d *roomSettleDue) arm(c clock.Clock, delay time.Duration) { d.at = c.Now().Add(delay) }
 
-// settleSeams are the hooks a test sets at three points of every settlement (settleRoomWithin),
-// each through its setter below. Each is nil until a test sets it, and a settlement reads each
-// unlocked. The production build's twin is empty and runs nothing.
+// settleSeams are the hooks a test sets at three points of every settlement (settleRoomWithin):
+// a test of this package sets each field, and a test of package api sets afterSettleLock through
+// AfterSettleLockForTest. Each is nil until a test sets it, and a settlement reads each unlocked.
+// The production build's twin is empty and runs nothing.
 type settleSeams struct {
 	// afterSettleLock runs after settleRoom has taken the document's advisory lock and before
 	// it touches the room. Tests use it to fail the room in that window.

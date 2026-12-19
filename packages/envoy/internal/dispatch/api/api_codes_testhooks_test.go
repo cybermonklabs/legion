@@ -125,7 +125,7 @@ func everyCode() []apicode.Code {
 func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
 	t.Parallel()
 	listed := readV1Codes(t)
-	for _, mismatch := range v1CodeMismatches(apicode.All(), listed) {
+	for _, mismatch := range v1CodeMismatches(everyCode(), listed) {
 		t.Error(mismatch)
 	}
 	for _, code := range []apicode.Code{apicode.NoRoute, apicode.PositionInvalid, apicode.AskNotFound} {
@@ -141,7 +141,7 @@ func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
 				short[pair] = true
 			}
 		}
-		mismatches := v1CodeMismatches(apicode.All(), short)
+		mismatches := v1CodeMismatches(everyCode(), short)
 		lost := fmt.Sprintf("renders %q under /api/v1", v1Pair(apicode.IssueNotFound))
 		if len(mismatches) != 2 || !slices.ContainsFunc(mismatches, func(m string) bool { return strings.Contains(m, lost) }) ||
 			!slices.Contains(mismatches, `v1-codes.txt lists "NOT_A_CODE 499", which no constant renders under /api/v1`) {

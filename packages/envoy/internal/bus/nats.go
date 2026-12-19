@@ -59,7 +59,7 @@ type connectOpts struct {
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
-	lifeEndGate                 func()
+	testHooks                   clientTestHooks
 	jetStreamWatchTaken         func()
 	watchRead                   func(read func() connWatch) connWatch
 	beforeStoredSend            func(resend bool)
@@ -695,12 +695,10 @@ type Client struct {
 	// (WithReconnectWaitTick, export_test.go) to know a publish is inside that wait, or to act at
 	// the moment the wait ends.
 	reconnectWaitTick func()
-	// lifeEndGate, when not nil, runs right before a connection watch ends its request at the loss
-	// of its connection (connWatch.bound), on the watch's goroutine. Nothing outside a test sets it:
-	// a test sets it (withLifeEndGate, close_lost_test.go) to hold that end until a request has had
-	// nats.go's answer for its connection's close, the order nats.go gives when close clears the
-	// pending requests before its status report.
-	lifeEndGate func()
+	// testHooks are the install and life-end hooks only tests set (clientTestHooks); the
+	// production build's type is empty. It sits among the fields rather than last, since a final
+	// zero-sized field can still pad the struct.
+	testHooks clientTestHooks
 	// jetStreamWatchTaken counts watches taken by a legacy wrapper or RequestOnConnection.
 	// Nothing outside a test sets it.
 	jetStreamWatchTaken func()
@@ -714,10 +712,6 @@ type Client struct {
 	// and before its closed-connection retry waits for a connection (resend true).
 	// Nothing outside a test sets it.
 	beforeStoredSend func(resend bool)
-	// afterInstall, when not nil, runs once an install has set the connected flag and let go of
-	// mu (afterInstallForTest). It is nil outside tests: a test sets it to deliver a connection
-	// event in that moment.
-	afterInstall func(*nats.Conn)
 	// beforeRequestSend, when not nil, runs on a request's goroutine (requestConfirmed,
 	// RequestCore, RequestOnConnection, RequestOnConnectionWithoutWait). It runs after any
 	// default-policy connection wait (ensureConnWithContext) and after the connection watch is
@@ -1286,7 +1280,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
-		lifeEndGate:                 opts.lifeEndGate,
+		testHooks:                   opts.testHooks,
 		jetStreamWatchTaken:         opts.jetStreamWatchTaken,
 		watchRead:                   opts.watchRead,
 		beforeStoredSend:            opts.beforeStoredSend,

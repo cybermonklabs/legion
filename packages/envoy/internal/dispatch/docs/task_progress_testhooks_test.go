@@ -179,6 +179,75 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	}
 }
 
+// noneOfOne is a task list of one item, unchecked: this build's reader counts it none of one.
+const noneOfOne = "- [ ] a\n"
+
+// appendSpecVersion writes version number of issue key's primary document, holding markdown, and
+// nothing else: the version write of a build that records no count, or an earlier build's.
+func appendSpecVersion(t *testing.T, database *store.Store, key string, number int, markdown string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		select id, $2, $3, '[]' from artifacts where issue_key = $1 and is_primary
+	`, key, number, markdown); err != nil {
+		t.Fatalf("write version %d of %s: %v", number, key, err)
+	}
+}
+
+// awaitCounted waits until issue key holds a count at version, then requires it is done of total
+// at that version (requireCounted).
+func awaitCounted(t *testing.T, database *store.Store, key string, done, total, version int) {
+	t.Helper()
+	testwait.Until(t, key+" to be counted", func() (int, bool) {
+		_, _, counted := taskCount(t, database, key)
+		return counted, counted == version
+	})
+	requireCounted(t, database, key, done, total, version)
+}
+
+// requireUncounted fails unless issue key holds no count and is drift.
+func requireUncounted(t *testing.T, database *store.Store, key string) {
+	t.Helper()
+	if done, total, version := taskCount(t, database, key); version != -1 {
+		t.Fatalf("%s counted %d/%d at version %d; want no count", key, done, total, version)
+	}
+	if !taskDrift(t, database, key) {
+		t.Fatalf("%s holds no count and is not drift", key)
+	}
+}
+
+// taskProgressLoop is a service's reconciliation (RunTaskProgressReconciliation), run as a server
+// runs it: its boot round, then its rest until its context ends. The test hooks' worker counts the
+// rounds it has ended.
+type taskProgressLoop struct {
+	service *Service
+	cancel  context.CancelFunc
+	done    chan struct{}
+}
+
+// runTaskProgressLoop starts service's reconciliation and stops it when the test ends.
+func runTaskProgressLoop(t *testing.T, service *Service) *taskProgressLoop {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	loop := &taskProgressLoop{service: service, cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(loop.done)
+		service.RunTaskProgressReconciliation(ctx)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		<-loop.done
+	})
+	return loop
+}
+
+// stop cancels the loop's context and waits for it to return.
+func (l *taskProgressLoop) stop(t *testing.T) {
+	t.Helper()
+	l.cancel()
+	testwait.Receive(t, "the loop to return once its context ended", l.done)
+}
+
 // awaitRounds waits until the worker has ended n rounds.
 func (l *taskProgressLoop) awaitRounds(t *testing.T, n int, what string) {
 	t.Helper()
@@ -187,6 +256,11 @@ func (l *taskProgressLoop) awaitRounds(t *testing.T, n int, what string) {
 		return rounds, rounds >= n
 	})
 }
+
+// perMinuteTaskProgressTick is the period of the round main ran every minute after the boot round
+// before this build, which does not run it: main's reconciliation ticked on a time.NewTicker of a
+// minute, created as it started, on the real clock and not on Deps.Clock.
+const perMinuteTaskProgressTick = time.Minute
 
 // The reconciliation runs its boot round and then no round, however much time passes. Once the
 // boot round has counted the issue there is, two counts are made drift that main's per-minute

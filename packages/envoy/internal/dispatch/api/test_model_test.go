@@ -19,7 +19,7 @@ import (
 // server of the production build is, refuses the header before any model is called, in both
 // builds. That under the test hooks a person's Define and a person's Rewrite of an ask call the
 // test model the header names, and that a name DISPATCH_TEST_MODELS does not list is refused, is
-// the testhooks build's alone (test_model_hooks_test.go).
+// the testhooks build's alone (test_model_testhooks_test.go).
 
 // testModelName is the one test model of these tests, called over Anthropic Messages while the
 // group speaks OpenAI chat, so a request tells the two apart by its protocol and its model.

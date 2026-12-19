@@ -1276,9 +1276,6 @@ func sharesOneAsk(t *testing.T, service *Service, copies []string, opener string
 	return true
 }
 
-// copyLockWait is the LIKE pattern of a statement waiting on a project's copy lock.
-const copyLockWait = "%" + projectCopiesLock + "%"
-
 // roomGeneration is document's room generation once its live updates are durable, the generation a
 // settlement of it runs at (settleCurrentGeneration). Its two waits are on the room's idle signal
 // (waitForPendingUpdates, waitForDurableAppends) and go through the shared wait, whose one bound is
@@ -1518,20 +1515,6 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 
 // closeSourceGate is the advisory lock closeSource's write phase waits on while between runs.
 const closeSourceGate int64 = 0x434C4F5345474154
-
-// awaitDone waits for what, which sends its result on done, failing the test on an error or when
-// ctx ends first.
-func awaitDone(t *testing.T, ctx context.Context, what string, done <-chan error) {
-	t.Helper()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	case <-ctx.Done():
-		t.Fatalf("%s never finished", what)
-	}
-}
 
 // copyOwed is how many pending settlements document owes: 0 or 1.
 func copyOwed(t *testing.T, service *Service, document string) int {

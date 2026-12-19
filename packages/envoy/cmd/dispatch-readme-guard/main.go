@@ -18,7 +18,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -28,7 +27,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -286,72 +284,14 @@ func buildDispatchBinaries(root, revision, out string, command commandRunner) (e
 			return commandError("check out commit "+revision, detail, code)
 		}
 	}
-	tagged, err := treeHoldsTestHooks(tree)
-	if err != nil {
-		return fmt.Errorf("read the build constraints of %s: %w", filepath.Base(out), err)
-	}
-	// A tree that holds the testhooks tag is built as dispatchd-test, so its settings list the
-	// DISPATCH_TEST_* settings its test hooks take, as a tree from before the tag lists them untagged.
-	args := []string{"build"}
-	if tagged {
-		args = append(args, "-tags", "testhooks")
-	}
-	args = append(args, "-o", out, "./cmd/dispatch")
-	_, detail, code := command(filepath.Join(tree, "packages/envoy"), "go", args...)
+	// Every tree is built as dispatchd-test, so its settings list the DISPATCH_TEST_* settings its
+	// test hooks take. A tree from before the tag holds no testhooks file and lists them untagged,
+	// so the tag changes nothing of its build.
+	_, detail, code := command(filepath.Join(tree, "packages/envoy"), "go", "build", "-tags", "testhooks", "-o", out, "./cmd/dispatch")
 	if code != 0 {
 		return commandError("build "+filepath.Base(out)+" envoy-dispatch", detail, code)
 	}
 	return copyTestHookEntries(tree, out)
-}
-
-var testHooksBuildLine = regexp.MustCompile(`^//go:build (.*[^[:alnum:]_.])?testhooks([^[:alnum:]_.]|$)`)
-
-// treeHoldsTestHooks uses the tag rule in packages/envoy/scripts/build-dispatch-build.sh: the tree
-// holds the tag when a Go file of its packages/envoy/cmd/dispatch names testhooks in its build line.
-// Build constraints end at the package clause, so the rest of each file is not read.
-func treeHoldsTestHooks(tree string) (bool, error) {
-	directory := filepath.Join(tree, "packages/envoy/cmd/dispatch")
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return false, err
-	}
-	files := 0
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-			continue
-		}
-		files++
-		tagged, err := fileHoldsTestHooks(filepath.Join(directory, entry.Name()))
-		if err != nil || tagged {
-			return tagged, err
-		}
-	}
-	if files == 0 {
-		return false, fmt.Errorf("%s has no Go files", directory)
-	}
-	return false, nil
-}
-
-func fileHoldsTestHooks(path string) (bool, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.HasPrefix(line, "package ") {
-			break
-		}
-		if testHooksBuildLine.MatchString(line) {
-			return true, nil
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return false, fmt.Errorf("read %s: %w", path, err)
-	}
-	return false, nil
 }
 
 // copyTestHookEntries writes tree's test hooks' document, assembled from its committed entries, to

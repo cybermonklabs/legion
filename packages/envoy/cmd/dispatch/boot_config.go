@@ -291,7 +291,7 @@ type bootConfig struct {
 	// dispatchd-test, sets it.
 	ArchitectureImportAtStart bool
 	// MergeBotFast gives the merge bot mergebot.FastIntervals in place of a deployment's pauses;
-	// only DISPATCH_TEST_MERGE_BOT_FAST=1, under the test hooks, sets it.
+	// only DISPATCH_TEST_MERGE_BOT_FAST=1, in dispatchd-test, sets it.
 	MergeBotFast bool
 	// OIDCIssuer and OIDCAudience configure verification of projected
 	// service-account tokens. Both set or neither; empty means no verifier.
