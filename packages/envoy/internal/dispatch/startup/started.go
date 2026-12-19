@@ -63,9 +63,9 @@ type Payload struct {
 }
 
 // announceRetry is how long Run waits before its next pass after a pass that left something it
-// could do undone, which no notification will announce the end of: its announce failed or found
-// another process holding announceLock, or an announcement it could publish is still unpublished
-// because its bus is down or its publish failed.
+// could do undone, which no notification will announce the end of: its announce failed, its
+// announce or its publish found another process holding announceLock, or an announcement it could
+// publish is still unpublished because its bus is down or its publish failed.
 const announceRetry = 5 * time.Second
 
 // statementTimeout bounds one pass's announcing transaction, and the read of a pass at a lapse, so
@@ -87,11 +87,12 @@ const publishPassTimeout = 30 * time.Second
 // announceLock is the transaction advisory lock a pass takes, with pg_try_advisory_xact_lock,
 // before it announces and again before it publishes, so one process at a time does either: two
 // processes finding the fleet agreeing at once insert one row, and two with a connected bus
-// publish it once. A pass that finds the lock held when it would publish skips the publish, since
-// the holder publishes every unpublished row; one that finds it held when it would announce
-// retries (announceRetry), since the holder decides only for the commit it serves itself. It is a
-// single 64-bit key ("DANNOUNC"), apart from every other single-key advisory lock of the server
-// for the reason processes' registryLock gives, and apart from that one.
+// publish it once. A pass that finds the lock held, when it would announce or when it would
+// publish, does neither and retries (announceRetry): the holder decides only for the commit it
+// serves itself, and a holder that is announcing publishes nothing in that transaction, and
+// nothing at all where its bus is down. It is a single 64-bit key ("DANNOUNC"), apart from every
+// other single-key advisory lock of the server for the reason processes' registryLock gives, and
+// apart from that one.
 const announceLock int64 = 0x44414E4E4F554E43
 
 // Publisher is what an Announcer publishes through: the bus client.
@@ -205,13 +206,12 @@ func (a *Announcer) loop(ctx context.Context, wake <-chan struct{}) duty.WokenLo
 }
 
 // pass is one whole pass of Run, and answers when Run passes again with no wake: announceRetry
-// from now where its announce failed or found another process holding announceLock, or where an
-// announcement this process could publish is still unpublished because its bus is down or its
-// publish failed; else, or sooner, the earliest lapse of a live process's heartbeat, as announce
-// read it; and no time where neither is due. A pass whose publish another process holds the lock
-// for retries nothing, since the holder publishes, and a process with no publisher retries no
-// publish: every process is woken by the announcement's insert, and one whose bus answers
-// publishes it.
+// from now where its announce failed, where its announce or its publish found another process
+// holding announceLock, or where an announcement this process could publish is still unpublished
+// because its bus is down or its publish failed; else, or sooner, the earliest lapse of a live
+// process's heartbeat, as announce read it; and no time where neither is due. A process with no
+// publisher retries no publish: every process is woken by the announcement's insert, and one whose
+// bus answers publishes it.
 func (a *Announcer) pass(ctx context.Context) time.Time {
 	read, err := a.announce(ctx)
 	if err != nil && ctx.Err() == nil {
@@ -223,10 +223,12 @@ func (a *Announcer) pass(ctx context.Context) time.Time {
 	if (read.unpublished || err != nil) && a.deps.Publisher != nil {
 		if !a.deps.Publisher.Connected() {
 			retry = true
-		} else if err := a.publish(ctx); err != nil {
+		} else if held, err := a.publish(ctx); err != nil {
 			if ctx.Err() == nil {
 				slog.Warn("dispatch: publish the server fleet's build; the pass retries", "error", err)
 			}
+			retry = true
+		} else if !held {
 			retry = true
 		}
 	}
@@ -386,33 +388,34 @@ type pending struct {
 
 // publish publishes every announcement whose published_at is null, oldest first, and sets
 // published_at on each one the stream acknowledges, holding announceLock so one process publishes
-// at a time. Its caller holds a publisher that reports a connection. It does nothing when another
-// process holds the lock. The first publish that fails ends the pass, so announcements reach the
-// stream in their order; the acknowledged ones before it are kept. A publish that landed but whose
-// acknowledgement or whose published_at was lost is published again by a later pass, and the
-// stream, which keys a Dispatch envelope by its dedupe key, stores it once.
-func (a *Announcer) publish(ctx context.Context) error {
+// at a time, and reports whether it held the lock. Its caller holds a publisher that reports a
+// connection. It does nothing when another process holds the lock. The first publish that fails
+// ends the pass, so announcements reach the stream in their order; the acknowledged ones before it
+// are kept. A publish that landed but whose acknowledgement or whose published_at was lost is
+// published again by a later pass, and the stream, which keys a Dispatch envelope by its dedupe
+// key, stores it once.
+func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, publishPassTimeout)
 	defer cancel()
 	tx, err := a.deps.Pool.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var locked bool
 	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&locked); err != nil {
-		return err
+		return false, err
 	}
 	if !locked {
-		return nil
+		return false, nil
 	}
 	rows, err := tx.Query(ctx, `
 		select seq, commit, announced_at from server_build_announcements
 		where published_at is null
 		order by seq`)
 	if err != nil {
-		return fmt.Errorf("read the unpublished announcements: %w", err)
+		return true, fmt.Errorf("read the unpublished announcements: %w", err)
 	}
 	unpublished, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pending, error) {
 		var p pending
@@ -420,7 +423,7 @@ func (a *Announcer) publish(ctx context.Context) error {
 		return p, err
 	})
 	if err != nil {
-		return fmt.Errorf("read the unpublished announcements: %w", err)
+		return true, fmt.Errorf("read the unpublished announcements: %w", err)
 	}
 	var failed error
 	for _, p := range unpublished {
@@ -443,9 +446,9 @@ func (a *Announcer) publish(ctx context.Context) error {
 		slog.Info("dispatch: published the server fleet's build", "commit", p.commit, "seq", p.seq, "event_id", item.EventID, "duplicate", duplicate)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return errors.Join(failed, err)
+		return true, errors.Join(failed, err)
 	}
-	return failed
+	return true, failed
 }
 
 // Envelope is the server.started envelope of announcement seq, which found every live process

@@ -3285,7 +3285,7 @@ A process that finds it held tries again
   No manual backfill is required.
   The [embedding queue package](../../internal/dispatch/embedqueue/) defines repair timing, identity checks and coordination.
 
-- The task progress reconciliation (`docs.Service.RunTaskProgressReconciliation`) counts, at start, every issue whose stored task count is not this build's count of its latest version, and then, while the process serves, each issue `task_progress_owed` holds; every process runs it, with no lease.
+- The task progress reconciliation (`docs.Service.RunTaskProgressReconciliation`) owes, at start, every issue a stamp of another rule vouches for, and then counts the issues `task_progress_owed` holds, at start and again on each wake while the process serves; every process runs it, with no lease.
   Every version write of this build and of the release before records and stamps its count in its own transaction, so it owes nothing.
   A commit that leaves an issue's count behind its spec's latest version, or without this rule's stamp, owes the issue: deferred triggers on `artifact_versions` and `issues` append a row to `task_progress_owed` and notify `dispatch_task_progress_owed` at its commit (migrations `20261217042206` to `20261217042208`), and that notification wakes the loop, which counts the owed issues in pages of 50 and deletes exactly the rows it read.
   At start and after each change of the registry's membership it also owes every issue a stamp of another rule vouches for, as a process of another build leaves one at the end of a roll.

@@ -271,3 +271,167 @@ func recordedD0Versions(t *testing.T, store *Store) []int64 {
 	}
 	return versions
 }
+
+// stampTableRollback names the rollback script of 20261209152803, which made
+// issue_task_progress_rules, the table of the task count stamps: migrations/<stampTableRollback>.down.sql.
+const stampTableRollback = "20261209152803_issue_task_progress_rules"
+
+// stampTableReaders are the versions of D-0's migrations that read issue_task_progress_rules at the
+// commit of other writes, the two task-progress triggers and the function they run, newest first,
+// the order their rollback scripts run in.
+var stampTableReaders = []int64{20261217042208, 20261217042207, 20261217042206}
+
+// stampTableState is what the stamps table's rollback script drops or deletes, beside what D-0's
+// migrations add: whether issue_task_progress_rules stands, whether 20261217042205's index on it
+// stands and is valid, the table's stamps as "<issue_key> <counted_version> <rule>" in key order,
+// D-0's triggers and functions (presentD0Objects), and every version schema_migrations records, in
+// order.
+type stampTableState struct {
+	table, index        bool
+	stamps              []string
+	triggers, functions []string
+	versions            []int64
+}
+
+// sameAs is whether s and other hold the same.
+func (s stampTableState) sameAs(other stampTableState) bool {
+	return s.table == other.table && s.index == other.index && slices.Equal(s.stamps, other.stamps) &&
+		slices.Equal(s.triggers, other.triggers) && slices.Equal(s.functions, other.functions) &&
+		slices.Equal(s.versions, other.versions)
+}
+
+// readStampTableState reads store's stampTableState.
+func readStampTableState(t *testing.T, store *Store) stampTableState {
+	t.Helper()
+	ctx := context.Background()
+	var state stampTableState
+	if err := store.Pool.QueryRow(ctx, `
+		select to_regclass('issue_task_progress_rules') is not null,
+			coalesce((select indisvalid from pg_index where indexrelid = to_regclass('issue_task_progress_rules_rule')), false)`).Scan(&state.table, &state.index); err != nil {
+		t.Fatalf("read whether the stamps table and its index stand: %v", err)
+	}
+	if state.table {
+		rows, err := store.Pool.Query(ctx, `select issue_key || ' ' || counted_version || ' ' || rule from issue_task_progress_rules order by issue_key`)
+		if err != nil {
+			t.Fatalf("read the stamps: %v", err)
+		}
+		if state.stamps, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			t.Fatalf("read the stamps: %v", err)
+		}
+	}
+	state.triggers, state.functions = presentD0Objects(t, store)
+	rows, err := store.Pool.Query(ctx, `select version from schema_migrations order by version`)
+	if err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	if state.versions, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	return state
+}
+
+// owedRowsOf is how many rows of task_progress_owed owe issue.
+func owedRowsOf(t *testing.T, store *Store, issue string) int {
+	t.Helper()
+	var owed int
+	if err := store.Pool.QueryRow(context.Background(), `select count(*) from task_progress_owed where issue_key = $1`, issue).Scan(&owed); err != nil {
+		t.Fatalf("read the rows that owe %s: %v", issue, err)
+	}
+	return owed
+}
+
+// The rollback script of 20261209152803, run as an operator runs it with psql (runDownScript),
+// drops issue_task_progress_rules, which the function of D-0's task-progress triggers reads at the
+// commit of every insert into issues and artifact_versions, so with the triggers standing each such
+// commit would fail. While schema_migrations records 20261217042208, 20261217042207 or
+// 20261217042206, the script refuses, naming the ones recorded and the rollback scripts to run
+// first, newest first, and changes nothing: the table, its stamp, 20261217042205's index on it,
+// D-0's triggers and functions and every version row stay, whether psql goes on past the refusal
+// or stops at it. D-0's six rollback scripts run in turn, in d0RollbackVersions' order, and the
+// script runs before each of the first three, so it is refused with all three recorded, with
+// 20261217042207 and 20261217042206, and with 20261217042206 alone. After the six it drops the
+// table, the index with it, and deletes the version rows of 20261209152803, 20261217042205 and the
+// seed, 20261217042209, and no other. The migration runner, as the next boot of a build carrying
+// them runs it, then creates the table again, empty, builds the index again and runs the seed
+// again, which owes the issue whose count was current until its stamp went with the table.
+//
+// Control: with the refusal taken out of the script, its first run, with every D-0 migration
+// recorded, drops the table and answers no error, and the test fails at that run. Before the
+// scripts the table, its stamp and the index stand, every version the script deletes is recorded,
+// and the issue is owed nothing, so each check after them can fail.
+func TestTheStampTablesRollbackRefusesUnderD0sTriggersAndLetsTheNextBootOweEveryIssue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, 20261217042210)
+	const issue = "TPRB-1"
+	if _, err := store.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('TPRB', 'Stamp table rollback', 'alice@d.example');
+		insert into issues (key, project_key, number, title, created_by, rank, tasks_done, tasks_total, tasks_version)
+			values ('TPRB-1', 'TPRB', 1, 'Counted, with no spec', '{"kind":"user","id":"alice"}', '00000001', 0, 0, 0);
+		insert into issue_task_progress_rules (issue_key, counted_version, rule)
+			values ('TPRB-1', 0, 'paragraph-task-markers-v1')`); err != nil {
+		t.Fatalf("seed an issue whose count is current and stamped: %v", err)
+	}
+	if owed := owedRowsOf(t, store, issue); owed != 0 {
+		t.Fatalf("after the seed of an issue with its count current and stamped, %d rows owe it, want none", owed)
+	}
+	initial := readStampTableState(t, store)
+	deleted := []int64{20261209152803, 20261217042205, 20261217042209}
+	for _, version := range slices.Concat(deleted, stampTableReaders) {
+		if !slices.Contains(initial.versions, version) {
+			t.Fatalf("before the rollbacks schema_migrations records %v, want %d among them", initial.versions, version)
+		}
+	}
+	if !initial.table || !initial.index || !slices.Equal(initial.stamps, []string{issue + " 0 paragraph-task-markers-v1"}) ||
+		len(initial.triggers) != len(d0Triggers) || len(initial.functions) != len(d0Functions) {
+		t.Fatalf("before the rollbacks the database holds %+v, want the stamps table, its index, the issue's stamp and every trigger and function of D-0", initial)
+	}
+
+	for _, name := range d0RollbackVersions {
+		before := readStampTableState(t, store)
+		var recorded []string
+		for _, version := range stampTableReaders {
+			if slices.Contains(before.versions, version) {
+				recorded = append(recorded, strconv.FormatInt(version, 10))
+			}
+		}
+		if len(recorded) > 0 {
+			refusal := "schema_migrations records " + strings.Join(recorded, ", ") + ", the task progress triggers and the function they run, which reads issue_task_progress_rules: " +
+				"run the rollback scripts 20261217042208_task_progress_owe_issues.down.sql, then 20261217042207_task_progress_owe_versions.down.sql, then 20261217042206_task_progress_owe.down.sql first"
+			for _, run := range psqlRuns {
+				err := runDownScript(t, store, stampTableRollback, run)
+				if !isSQLState(err, "P0001") || !strings.Contains(err.Error(), refusal) {
+					t.Fatalf("%s.down.sql, run by %s before %s.down.sql, answered %v, want the refusal %q", stampTableRollback, run.name, name, err, refusal)
+				}
+				if after := readStampTableState(t, store); !after.sameAs(before) {
+					t.Fatalf("after %s.down.sql, run by %s before %s.down.sql, was refused, the database holds %+v, want what it held before the run, %+v", stampTableRollback, run.name, name, after, before)
+				}
+			}
+		}
+		if err := runDownScript(t, store, name, psqlStops); err != nil {
+			t.Fatalf("run %s.down.sql: %v", name, err)
+		}
+	}
+
+	beforeDrop := readStampTableState(t, store)
+	wantVersions := slices.DeleteFunc(slices.Clone(beforeDrop.versions), func(version int64) bool { return slices.Contains(deleted, version) })
+	if len(wantVersions) != len(beforeDrop.versions)-len(deleted) {
+		t.Fatalf("after D-0's rollbacks schema_migrations records %v, want each of %v among them", beforeDrop.versions, deleted)
+	}
+	if err := runDownScript(t, store, stampTableRollback, psqlStops); err != nil {
+		t.Fatalf("run %s.down.sql after D-0's rollbacks: %v", stampTableRollback, err)
+	}
+	if after := readStampTableState(t, store); after.table || after.index || !slices.Equal(after.versions, wantVersions) {
+		t.Fatalf("after %s.down.sql ran after D-0's rollbacks, the database holds %+v, want no stamps table, no index and the versions %v: those it recorded before the run, %v, less %v", stampTableRollback, after, wantVersions, beforeDrop.versions, deleted)
+	}
+
+	if err := store.migrate(ctx, migrationsThrough(t, 20261217042210)); err != nil {
+		t.Fatalf("run the migration runner after the rollbacks: %v", err)
+	}
+	if after := readStampTableState(t, store); !after.table || !after.index || len(after.stamps) != 0 || !slices.Equal(after.versions, initial.versions) {
+		t.Fatalf("after the migration runner the database holds %+v, want the stamps table again, empty, its index and the versions it recorded before the rollbacks, %v", after, initial.versions)
+	}
+	if owed := owedRowsOf(t, store, issue); owed != 1 {
+		t.Fatalf("after the migration runner %d rows owe %s, whose stamp went with the table, want the one the seed appends", owed, issue)
+	}
+}

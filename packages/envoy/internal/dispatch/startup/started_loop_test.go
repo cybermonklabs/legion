@@ -336,50 +336,130 @@ func TestALapsedProcessThatRejoinsWakesTheAnnouncer(t *testing.T) {
 	requireEnvelopes(t, database, publisher, c1, c2)
 }
 
-// A pass that finds announceLock held decides nothing, since the holder decides only for the
-// commit it serves itself, and a holder whose heartbeat lapsed is no member of the fleet it reads:
-// the pass asks for its retry announceRetry on, and the retry, with the lock free, announces. A C1
-// process whose heartbeat ticks on a clock nothing moves, stamped an hour ahead so it stays live
-// and lapses at one moment of the database's clock, and its announcer on a fake clock and no wake;
-// the test holds the lock in a transaction of its own through the boot pass, then ends it and
-// moves the fake to the retry, which arms the loop's timer for that lapse (requireLapseAt).
+// holdAnnounceLock takes announceLock in a transaction of its own on pool, as another process's
+// pass holds it, and answers the transaction, which the test ends to give the lock back and t's
+// end ends otherwise; nil where it could not, having reported why on t. It ends no test, so it may
+// run off the test goroutine.
+func holdAnnounceLock(ctx context.Context, t testing.TB, pool *store.Pool) pgx.Tx {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Errorf("begin the lock holder's transaction: %v", err)
+		return nil
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, announceLock); err != nil {
+		t.Errorf("take announceLock: %v", err)
+		return nil
+	}
+	return tx
+}
+
+// lockingPublisher is a connected publisher (recordingPublisher) whose first Connected takes
+// announceLock (holdAnnounceLock) and sends the transaction that holds it on held, which has room
+// for it. A pass asks Connected once its announce has committed and before its publish tries the
+// lock, so the lock is taken between the two, as another process's woken pass takes it to announce.
+type lockingPublisher struct {
+	*recordingPublisher
+	t    *testing.T
+	ctx  context.Context
+	pool *store.Pool
+	held chan<- pgx.Tx
+	once sync.Once
+}
+
+func (p *lockingPublisher) Connected() bool {
+	p.once.Do(func() { p.held <- holdAnnounceLock(p.ctx, p.t, p.pool) })
+	return p.recordingPublisher.Connected()
+}
+
+// A pass that finds announceLock held retries announceRetry on, whether it finds it held when it
+// would announce or when it would publish. The holder decides only for the commit it serves
+// itself, and a holder whose heartbeat lapsed is no member of the fleet it reads; and a holder that
+// is announcing publishes nothing in that transaction, and nothing at all where its bus is down.
+// The retry, with the lock free, announces and publishes. A C1 process whose heartbeat ticks on a
+// clock nothing moves, stamped an hour ahead so it stays live and lapses at one moment of the
+// database's clock, and its announcer on a fake clock and no wake. Through the announce, the test
+// holds the lock in a transaction of its own from before the boot pass, which announces nothing.
+// Through the publish, the boot pass's announce takes the lock and announces C1, and its publisher,
+// asked whether it is connected once that announce has committed, takes the lock in a transaction
+// of its own (lockingPublisher), so the pass's publish finds it held and C1 stays unpublished.
+// Either way the boot pass arms the loop's timer for announceRetry on; the test then ends the
+// holder's transaction and moves the fake to the retry, which publishes C1 and arms the timer for
+// that lapse (requireLapseAt).
+//
+// Control: a publish that reports the lock it could not take as taken, as a publish that held it
+// reports, leaves the boot pass through the publish nothing to retry: its timer is armed for the
+// lapse, an hour on, and that case fails.
 func TestAPassThatFindsTheAnnounceLockHeldRetries(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	live := registerStopped(t, database, c1)
-	lapse := stampHeartbeat(t, database, live.ID, time.Hour).Add(processes.LiveWindow)
-	ctx := testwait.Context(t)
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the lock holder's transaction: %v", err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, announceLock); err != nil {
-		t.Fatalf("take announceLock: %v", err)
-	}
-	publisher := &recordingPublisher{}
-	announcer := New(serving(database.Pool, publisher, c1))
-	fake := fakeLoopClock()
-	start := fake.Now()
-	announcer.clock = fake
-	run := runLoop(t, func(ctx context.Context) duty.WokenLoop { return announcer.loop(ctx, make(chan struct{})) })
-	run.Next(t, "the announcer's wait before its boot pass")
-	due := run.Next(t, "the announcer's wait after its boot pass, the lock held")
-	if !due.OK || !due.At.Equal(start.Add(announceRetry)) || due.Passes != 1 {
-		t.Fatalf("after a boot pass that found the lock held the announcer waits %+v, want its timer armed for %v after one pass",
-			due, start.Add(announceRetry))
-	}
-	requireEnvelopes(t, database, publisher)
+	for _, tc := range []struct {
+		name string
+		// atPublish has the publisher take the lock once the boot pass has announced
+		// (lockingPublisher); otherwise the test takes it before the boot pass.
+		atPublish bool
+		// booted is the commit of each announcement the boot pass leaves, none of them published.
+		booted []string
+	}{
+		{name: "through the announce"},
+		{name: "through the publish", atPublish: true, booted: []string{c1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			live := registerStopped(t, database, c1)
+			lapse := stampHeartbeat(t, database, live.ID, time.Hour).Add(processes.LiveWindow)
+			ctx := testwait.Context(t)
+			recorded := &recordingPublisher{}
+			var publisher Publisher = recorded
+			held := make(chan pgx.Tx, 1)
+			if tc.atPublish {
+				publisher = &lockingPublisher{recordingPublisher: recorded, t: t, ctx: ctx, pool: database.Pool, held: held}
+			} else {
+				holder := holdAnnounceLock(ctx, t, database.Pool)
+				if holder == nil {
+					t.FailNow() // holdAnnounceLock reported why
+				}
+				held <- holder
+			}
+			announcer := New(serving(database.Pool, publisher, c1))
+			fake := fakeLoopClock()
+			start := fake.Now()
+			announcer.clock = fake
+			run := runLoop(t, func(ctx context.Context) duty.WokenLoop { return announcer.loop(ctx, make(chan struct{})) })
+			run.Next(t, "the announcer's wait before its boot pass")
+			due := run.Next(t, "the announcer's wait after its boot pass, the lock held")
+			if !due.OK || !due.At.Equal(start.Add(announceRetry)) || due.Passes != 1 {
+				t.Fatalf("after a boot pass that found the lock held the announcer waits %+v, want its timer armed for %v after one pass",
+					due, start.Add(announceRetry))
+			}
+			var booted []string
+			for _, row := range announcements(t, database) {
+				if row.published {
+					t.Fatalf("a boot pass that found the lock held left %+v published", row)
+				}
+				booted = append(booted, row.commit)
+			}
+			if got := recorded.envelopes(); !slices.Equal(booted, tc.booted) || len(got) != 0 {
+				t.Fatalf("after a boot pass that found the lock held the announcements name %v and the publisher holds %+v, want %v and nothing published",
+					booted, got, tc.booted)
+			}
 
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("give back announceLock: %v", err)
+			holder := testwait.Receive(t, "the transaction that held announceLock through the boot pass", held)
+			if holder == nil {
+				t.FailNow() // holdAnnounceLock reported why
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("give back announceLock: %v", err)
+			}
+			before := databaseNow(t, database)
+			run.Release(t)
+			fake.Set(due.At)
+			retried := run.Next(t, "the announcer's wait after its retry")
+			requireLapseAt(t, "the retry with the lock free", retried, fake.Now(), lapse, before, databaseNow(t, database), 2)
+			requireEnvelopes(t, database, recorded, c1)
+		})
 	}
-	before := databaseNow(t, database)
-	run.Release(t)
-	fake.Set(due.At)
-	retried := run.Next(t, "the announcer's wait after its retry")
-	requireLapseAt(t, "the retry with the lock free", retried, fake.Now(), lapse, before, databaseNow(t, database), 2)
-	requireEnvelopes(t, database, publisher, c1)
 }
 
 // Each statement the announcer sends that reads the registry, at a whole pass and at a pass at a
