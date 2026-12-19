@@ -1,7 +1,7 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
-load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
@@ -165,7 +165,8 @@ harness_test(
 # that read the image hold it in their data (//packages/envoy/internal/smoke:smoke_test,
 # //packages/envoy:smoke_image_notices, and through the held-port image
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
-# Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
+# Its data are the Dockerfile, its own Dockerfile.dockerignore, which BuildKit reads in place of
+# the root .dockerignore, and each COPY source, a directory by its tree.
 # keep
 step_test(
     name = "smoke_image",
@@ -184,10 +185,10 @@ step_test(
     ],
     data = [
         "docker/Dockerfile",
+        "docker/Dockerfile.dockerignore",
         # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
         # internal/dispatch/pmdoc/schema/blocks.json among it.
         ":tree",
-        "//:.dockerignore",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
@@ -407,7 +408,7 @@ go_vet_darwin(
 # SDK and module proxy, run by checkout.sh in the tree of its declared files (source_tree): the
 # module's every file (:tree) and the workspace and module files (//:go_work). A file it does not
 # declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result. The tag
-# vets above run the same command over the same tree.
+# vets above and the code-rule vet below run the same command over the same tree.
 # keep
 sh_binary(
     name = "go_vet_command",
@@ -437,6 +438,20 @@ with_tools_test(
         "go",
         "source_tree",
     ],
+)
+
+# Job test-arm64: the code rules of internal/lint, cmd/code-rules run by go vet over the module for
+# linux, once for each tag set .github/scripts/go_build_tags.py prints, in one test that loops over
+# them with one build cache, so the packages the sets share compile once. bazel/go/defs.bzl
+# (go_code_rules_vet) says how it runs and why from an empty build cache.
+# exclusive: its go vet compiles the module's packages several at once, the dispatch API's among
+# them, as go_vet_darwin's does, whose compiles held 11.5 GB at once in a leg (its comment above),
+# so it runs alone.
+# keep
+go_code_rules_vet(
+    name = "code_rules_vet",
+    command = ":go_vet_command",
+    tags = ["exclusive"],
 )
 
 # The module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads (:tree).
@@ -763,28 +778,6 @@ go_srcs(
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [
         "//packages/envoy/cmd/dispatch",
-    ],
-)
-
-# What envoy-go-build's edited-migrations step builds with Bazel
-# (//.github/ci/jobs:envoy-go-build_steps): the edited-migrations command's sources.
-# keep
-go_srcs(
-    name = "edited_migrations_go_srcs",
-    visibility = ["//.github/ci/jobs:__pkg__"],
-    deps = [
-        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
-    ],
-)
-
-# What envoy-go-race's cold-migration timing step builds with `go build -race`
-# (//.github/ci/jobs:envoy-go-race_steps): the coldmigration command's sources.
-# keep
-go_srcs(
-    name = "cold_migration_go_srcs",
-    visibility = ["//.github/ci/jobs:__pkg__"],
-    deps = [
-        "//packages/envoy/internal/dispatch/store/cmd/coldmigration",
     ],
 )
 
