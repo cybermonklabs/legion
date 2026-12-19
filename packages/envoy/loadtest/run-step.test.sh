@@ -55,7 +55,7 @@
 # postgres, (t) `stack.sh stop postgres` on a root whose pidfile names another root's postgres
 # (the recorded executable, with another -D) exits 0 and leaves that process running; (u) `stack.sh
 # stop` on a root whose pidfile names its own postgres (the recorded executable, with -D the root's
-# pg/data) exits 0, and that process is gone.
+# pg/data) exits 0, and that process ended on SIGINT.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -309,9 +309,9 @@ expect_record "a step refused at a flag check before its --out" "${temporary_dir
 # generic failure. The stack is faked: run-step.sh and common.sh are copied beside a stack.sh
 # whose every command succeeds but `loadgen run`, which writes that meta.json and exits 1. The fake
 # does what the steps after this one need under three variables: LOADTEST_TEST_SETUP=refuse refuses
-# the setup, as stack.sh refuses a port that another process holds, once wait-polls is in the root
-# (the first poll of the test's wait_window writes it), or after 1,200 looks for it 0.05 s apart
-# when no poll comes; LOADTEST_TEST_LOADGEN=early ends `loadgen run` before it writes meta.json, as
+# the setup, as stack.sh refuses a port that another process holds, once wait-polls in the root
+# holds 15 polls of the test's wait_window or wait-returned is there, or after 1,200 looks 0.05 s
+# apart; LOADTEST_TEST_LOADGEN=early ends `loadgen run` before it writes meta.json, as
 # a failed dashboard probe does, while LOADTEST_TEST_LOADGEN=window opens a window 1.2 s in and
 # holds it until the test creates end-window in the root (10 s at most); LOADTEST_TEST_BUSY names a
 # file of readings, the Nth `loadgen box-busy` printing its Nth line, and 0 past its end or without
@@ -332,7 +332,11 @@ case "$1" in
   setup)
     if [ "${LOADTEST_TEST_SETUP:-}" = refuse ]; then
       for ((i = 0; i < 1200; i++)); do
-        [ ! -e "${LOADTEST_ROOT}/wait-polls" ] || break
+        [ ! -e "${LOADTEST_ROOT}/wait-returned" ] || break
+        if [ -f "${LOADTEST_ROOT}/wait-polls" ]; then
+          mapfile -t polls <"${LOADTEST_ROOT}/wait-polls"
+          ((${#polls[@]} < 15)) || break
+        fi
         sleep 0.05
       done
       die "port 10004 (listener, for envoy-listener) is already in use by pid 1 (sleep)"
@@ -416,8 +420,9 @@ expect_record "a step loadgen run refused before its window for its GOMAXPROCS" 
 # window (what it printed) and said (what it said on stderr). Each sleep wait_for_window asks for
 # between its checks of PID is one of its polls, which wait_window appends to wait-polls in the root
 # as "<seconds asked> ran", or "<seconds asked> ended" when PID had ended (gone, or a zombie) as the
-# poll began. A wait still polling 10 polls after PID ended is stopped there, with status 3, and
-# wait-polls then ends with "stopped".
+# poll began. A sleep of anything but one plain number of seconds, which a row would misread, is
+# logged as "bad <its arguments>" and stops the wait with status 4; a wait still polling 10 polls
+# after PID ended is stopped there with status 3, and wait-polls then ends with "stopped".
 wait_window() {
   rc=0
   window=$(LOADTEST_ROOT="$relay_root" bash -c '
@@ -426,56 +431,66 @@ wait_window() {
     test_step_pid=$3 test_polls_after_end=0
     sleep() {
       local stat state=ended
+      if [[ $# != 1 || ! $1 =~ ^[0-9]*[.]?[0-9]+$ ]]; then
+        printf "bad %s\n" "$*" >>"$ROOT/wait-polls"
+        exit 4
+      fi
       { read -r stat <"/proc/$test_step_pid/stat"; } 2>/dev/null && [[ ${stat##*) } != Z* ]] && state=ran
       printf "%s %s\n" "$1" "$state" >>"$ROOT/wait-polls"
       if [[ $state == ended ]] && ((++test_polls_after_end >= 10)); then
         printf "stopped\n" >>"$ROOT/wait-polls"
         exit 3
       fi
-      command sleep "$@"
+      command sleep "$1"
     }
     wait_for_window "$2" "$3"' wait "${relay_dir}/common.sh" "$1" "$2" 2>"${temporary_dir}/wait-said") || rc=$?
   said=$(<"${temporary_dir}/wait-said")
 }
 
 # A step that its stack.sh setup refuses while wait_for_window waits on it. The setup refuses once
-# the wait has polled the step, so the step ends while the wait polls it however slowly the box
-# starts either; a wait whose polls wait_window cannot see gets the refusal after the setup's 1,200
-# looks, and fails here on its zero polls rather than hanging. The wait returns non-zero at its
-# first check after the step ended, giving the record's exit status and the message stack.sh died
-# with, which the record holds as its reason. How soon is judged by what the wait asks for, not by
-# the clock, which also counts the box's time to run the step's exit and the wait's read of the
-# record: from the start of its last poll while the step ran, through its polls after the end, it
-# asks to sleep under a second in all.
-rm -f "${relay_root}/wait-polls"
+# the wait has logged 15 polls, so the step ends after as many polls however slowly the box runs
+# either, and a wait that slows its polls as it goes has slowed by then. A wait whose polls
+# wait_window cannot see gets the refusal after the setup's 1,200 looks, each of which starts a
+# sleep, so a busy box stretches them as it stretches the wait's own start, and fails here on its
+# zero polls rather than hanging. The wait returns non-zero at its first check after the step ended,
+# giving the record's exit status and the message stack.sh died with, which the record holds as its
+# reason. How soon is judged by what the wait asks for, not by the clock, which also counts the
+# box's time to run the step's exit and the wait's read of the record: at most one of its polls
+# begins after the end (one does when the step ends between a check and the sleep after it), and
+# from the start of its last poll while the step ran through its return it asks to sleep under a
+# second in all. A delay that is no `sleep` (`command sleep`, a sleep by its path, `read -t`, a slow
+# command) is not a poll this row sees.
+rm -f "${relay_root}/wait-polls" "${relay_root}/wait-returned"
 "${relay_env[@]}" LOADTEST_TEST_SETUP=refuse bash "${relay_dir}/run-step.sh" refused-step --replay \
   >"${temporary_dir}/refused-output" 2>&1 &
 refused_pid=$!
 wait_window refused-step "$refused_pid"
-# A wait that returned before its first poll left the setup waiting for one: release it.
-: >>"${relay_root}/wait-polls"
+# A wait that returned before its 15th poll left the setup waiting for them: release it.
+: >"${relay_root}/wait-returned"
 wait "$refused_pid" || true
 expect_record "a step its stack.sh setup refused" "${relay_root}/runs/refused-step.not-run.json" 1 \
   "stack.sh: port 10004 (listener, for envoy-listener) is already in use"
-# polls: the wait's polls while the step ran; asked: the seconds it asked to sleep from the start of
-# the last of them through its return; stopped: 1 when wait_window stopped the wait.
-read -r polls asked stopped < <(awk '$1 == "stopped" { s = 1; next } $2 == "ran" { n++; last = $1; after = 0; next }
-  { after += $1 } END { printf "%d %.2f %d\n", n, last + after, s }' "${relay_root}/wait-polls")
-if ((rc == 0 || polls == 0 || stopped == 1)) || [[ -n $window ]] ||
+# polls: the wait's polls while the step ran; ended: its polls after the last of them; asked: the
+# seconds it asked to sleep from the start of the last poll while the step ran through its return.
+read -r polls ended asked < <(awk '$1 == "stopped" || $1 == "bad" { next }
+  $2 == "ran" { n++; last = $1; after = 0; ended = 0; next } { after += $1; ended++ }
+  END { printf "%d %d %.2f\n", n, ended, last + after }' "${relay_root}/wait-polls")
+if ((rc != 1 || polls == 0 || ended > 1)) || [[ -n $window ]] ||
   [[ $said != *"run-step.sh exited 1 at "*"stack.sh: port 10004 (listener, for envoy-listener) is already in use"* ]] ||
   ! awk -v s="$asked" 'BEGIN { exit !(s < 1) }'; then
   cat "${temporary_dir}/refused-output" >&2
   printf 'wait_for_window said: %s\n' "$said" >&2
   printf 'its polls (seconds asked, and whether the step had ended as each began):\n' >&2
   cat "${relay_root}/wait-polls" >&2
-  printf 'FAIL: wait_for_window on a step its setup refused returned %d after %d polls while the step ran, asking to sleep %s s from the last of them on, not non-zero under a second with the record'"'"'s exit status and reason' \
-    "$rc" "$polls" "$asked" >&2
+  printf 'FAIL: wait_for_window on a step its setup refused returned %d after %d polls while the step ran and %d after the end, asking to sleep %s s from the last poll while it ran on, not 1 at its first check after the end and under a second, with the record'"'"'s exit status and reason' \
+    "$rc" "$polls" "$ended" "$asked" >&2
   ((polls > 0)) || printf ' (with no poll while the step ran, this row cannot see how soon it noticed the end)' >&2
-  ((stopped == 0)) || printf ' (stopped at its 10th poll after the end)' >&2
+  ((rc != 3)) || printf ' (stopped at its 10th poll after the end)' >&2
+  ((rc != 4)) || printf ' (it asked a sleep this row cannot read as seconds)' >&2
   printf '\n' >&2
   exit 1
 fi
-printf 'PASS: wait_for_window returns at its first check after a refused step ends, asking to sleep %s s from its last poll while the step ran, with its record'"'"'s exit status and reason\n' "$asked"
+printf 'PASS: wait_for_window returns at its first check after a refused step ends (%d of its polls began after the end), asking to sleep %s s from its last poll while the step ran, with its record'"'"'s exit status and reason\n' "$ended" "$asked"
 
 # A step refused at a flag check, then run again with its flags right: its record does not make
 # the run refuse its step directory, wait_for_window prints the start of the window the run opens,
@@ -717,8 +732,9 @@ printf 'PASS: a --before-window script exiting 0 runs after reset with the step 
 # (s) A root from an older Postgres must be refused without changing its data.
 native_root="${temporary_dir}/native-pg/root"
 # stack.sh on the native root, with the saved installation and no override. It runs with no time
-# limit: each command starts dozens of processes, which a busy box stretches past any fixed limit,
-# and stack.sh bounds its own waits (stop_one waits 60 s for a process, then kills it).
+# limit: each command starts dozens of processes, which a busy box stretches past any fixed limit.
+# stack.sh bounds its own wait for a process (stop_one: 60 s, then SIGKILL), and the test target's
+# deadline (BUILD.bazel) bounds the rest.
 native_stack=(env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$native_root" bash "$here/stack.sh")
 native_bin="${temporary_dir}/native-pg/install/bin"
 mkdir -p "$native_bin" "$native_root/pg/data"
@@ -732,19 +748,40 @@ if ((rc == 0)) || [[ $out != *"holds PostgreSQL 16 data"* || $out != *"fresh LOA
   printf 'FAIL: a mismatched root was not refused unchanged: %s\n' "$out" >&2
   exit 1
 fi
+# start_fake_postgres PIDFILE HOLD DATA: start a fake postgres, the recorded executable (a link to
+# bash) with -D DATA, which writes its pid into PIDFILE as its first act and then blocks on the FIFO
+# HOLD, and wait until it has written it, so its command line is the fake's when stop reads it. Sets
+# fake_pid, a child of this shell, which reaps it as it ends, so /proc no longer holds it when
+# stop_one looks. The fake takes SIGINT, stack.sh's stop signal for postgres, and SIGTERM, this
+# test's own, at their defaults (env --default-signal), as postgres handles them whatever its parent
+# ignored: an asynchronous command ignores SIGINT, and a test started as a background job runs with
+# SIGINT ignored, which its bash cannot reset with trap.
+start_fake_postgres() {
+  local i got
+  # shellcheck disable=SC2016 # $$, $1 and $2 belong to the fake's bash, which expands them.
+  env --default-signal=INT,TERM "$native_bin/postgres" -c 'printf "%s\n" "$$" >"$1" && read -r _ <"$2"' \
+    _ "$1" "$2" -D "$3" &
+  fake_pid=$!
+  for ((i = 0; i < 50; i++)); do
+    got=""
+    { read -r got <"$1"; } 2>/dev/null || true
+    [[ $got != "$fake_pid" ]] || return 0
+    sleep 0.1
+  done
+  kill -TERM "$fake_pid" 2>/dev/null || true
+  wait "$fake_pid" 2>/dev/null || true
+  printf 'FAIL: the fake postgres with -D %s wrote no pid into %s in 50 looks 0.1 s apart\n' "$3" "$1" >&2
+  exit 1
+}
+
 # (t) A stale pidfile must not make stop signal a different root's process using the same native
-# executable. Each fake postgres takes SIGINT, stack.sh's stop signal for postgres, at its default
-# (env --default-signal), as postgres handles it whatever its parent ignored: an asynchronous
-# command ignores SIGINT, and a test started as a background job runs with SIGINT ignored, which its
-# bash cannot reset with trap. So a stop that signals a fake ends it at once.
+# executable. A stop that signals the fake ends it at once, so the row sees it gone.
 ln -s "$(type -P bash)" "$native_bin/postgres"
 mkfifo "${temporary_dir}/native-pg/hold"
-# shellcheck disable=SC2016 # $1 belongs to the fake's bash, which expands it.
-env --default-signal=INT "$native_bin/postgres" -c 'read -r _ <"$1"' _ "${temporary_dir}/native-pg/hold" \
-  -D "${temporary_dir}/native-pg/other-data" &
-foreign_pid=$!
 mkdir -p "$native_root/run"
-printf '%s\n' "$foreign_pid" >"$native_root/run/postgres.pid"
+start_fake_postgres "$native_root/run/postgres.pid" "${temporary_dir}/native-pg/hold" \
+  "${temporary_dir}/native-pg/other-data"
+foreign_pid=$fake_pid
 rc=0
 out=$("${native_stack[@]}" stop postgres 2>&1) || rc=$?
 alive_exe=$(readlink "/proc/$foreign_pid/exe" 2>/dev/null || true)
@@ -757,44 +794,27 @@ fi
 printf 'PASS: old Postgres data is refused unchanged and stop leaves another root alone\n'
 
 # (u) The positive control of (t): stop still stops this root's own postgres, a process of the
-# recorded executable whose -D is this root's data directory, which pid_of requires of both. The
-# fake writes its pid into the pidfile as its first act, so stop runs only once the process's
-# command line is the fake's. A subshell starts it and waits on it, so SIGINT ends a process that
-# its parent reaps at once and /proc no longer holds when stop_one looks.
+# recorded executable whose -D is this root's data directory, which pid_of requires of both, with
+# SIGINT, which ends the fake with status 130 (128 + 2). A stop that ends it otherwise, as
+# stop_one's SIGKILL after 60 s would, fails.
 own_data="$(cd "$native_root" && pwd -P)/pg/data"
 own_pidfile="$native_root/run/postgres.pid"
 mkfifo "${temporary_dir}/native-pg/own-hold"
-(
-  # shellcheck disable=SC2016 # $$, $1 and $2 belong to the fake's bash, which expands them.
-  env --default-signal=INT "$native_bin/postgres" -c 'printf "%s\n" "$$" >"$1" && read -r _ <"$2"' _ \
-    "$own_pidfile" "${temporary_dir}/native-pg/own-hold" -D "$own_data"
-) &
-own_parent=$!
-own_pid=""
-for ((i = 0; i < 50; i++)); do
-  own_pid=$(cat "$own_pidfile" 2>/dev/null || true)
-  [[ $own_pid =~ ^[0-9]+$ ]] && break
-  sleep 0.1
-done
-if ! [[ $own_pid =~ ^[0-9]+$ ]]; then
-  # End the fake, which may still block on own-hold, and the subshell that waits on it.
-  pkill -TERM -P "$own_parent" 2>/dev/null || true
-  kill -TERM "$own_parent" 2>/dev/null || true
-  wait "$own_parent" 2>/dev/null || true
-  printf 'FAIL: the fake postgres of this root wrote no pid into %s within 5 s\n' "$own_pidfile" >&2
-  exit 1
-fi
+start_fake_postgres "$own_pidfile" "${temporary_dir}/native-pg/own-hold" "$own_data"
+own_pid=$fake_pid
 rc=0
 out=$("${native_stack[@]}" stop 2>&1) || rc=$?
 if [[ -d "/proc/$own_pid" ]]; then
   kill -TERM "$own_pid" 2>/dev/null || true
-  wait "$own_parent" 2>/dev/null || true
+  wait "$own_pid" 2>/dev/null || true
   printf 'FAIL: stop (exit %d) left this root'"'"'s own postgres (pid %s, -D %s) running: %s\n' "$rc" "$own_pid" "$own_data" "$out" >&2
   exit 1
 fi
-wait "$own_parent" 2>/dev/null || true
-if ((rc != 0)); then
-  printf 'FAIL: stop ended this root'"'"'s own postgres (pid %s) but exited %d: %s\n' "$own_pid" "$rc" "$out" >&2
+own_status=0
+wait "$own_pid" || own_status=$?
+if ((rc != 0 || own_status != 130)); then
+  printf 'FAIL: stop exited %d and ended this root'"'"'s own postgres (pid %s) with status %d, not 0 and SIGINT'"'"'s 130: %s\n' \
+    "$rc" "$own_pid" "$own_status" "$out" >&2
   exit 1
 fi
-printf 'PASS: stop stops this root'"'"'s own postgres\n'
+printf 'PASS: stop stops this root'"'"'s own postgres with SIGINT\n'
