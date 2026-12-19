@@ -15,8 +15,9 @@ A file needs a tag set when its `//go:build` line names the tag without `!`, oth
 The lines form one block right after the `load` statements, one tag per line in sorted order, so two changes that each add a tag to a package touch different lines.
 A tag declared in a package holds for every package below it too.
 rules_go compiles a tagged file only where its tag is set: by `.bazelrc`'s `--config=<tag>` for each tag a bazel test runs under; `.bazelrc` names the tags a go vet target or the host go sets instead.
-Without the line Gazelle leaves the file out of every target's `srcs`, and which check notices depends on the file: for a file a `BUILD.bazel` already lists, `//:gazelle_test` fails; for a new `_test.go`, `bazel/test-inventory.sh` fails, since no test target holds it; for a new file that is not a test, no check fails, and Bazel compiles it nowhere.
-Three tags stay undeclared on purpose: `capture` (`bazel/test-inventory.sh` says why), and `cipher_test_backoff` and `cipher_test_time_unit` (`packages/envoy/cmd/cipher/BUILD.bazel`).
+Without the line Gazelle leaves the file out of every target's `srcs`, so Bazel compiles it nowhere.
+`//.github/scripts:check_go_build_tags` (`.github/scripts/check-go-build-tags.sh`) fails for each such file, a new library file among them, and names the line to add; `//:gazelle_test` also fails for a file a `BUILD.bazel` already lists, and `bazel/test-inventory.sh` for a `_test.go` no test target holds.
+The tags that stay undeclared on purpose, with each one's reason, are the check's `UNDECLARED` list.
 
 Tests that read files from another package need explicit `data` dependencies.
 For one file, use that package's `exports_files` with visibility limited to the test's package.
