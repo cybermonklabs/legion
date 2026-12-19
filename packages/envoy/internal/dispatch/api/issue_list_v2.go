@@ -793,10 +793,11 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 // routed keys and count of that order; the routed routes in the status order, either way; plus the
 // continued key statements, in every order: the index form (issuePlainIndexContinuedV2Query), each
 // form of the filter terms and each with its routes form (issueContinuedListingV2Query); for each
-// set of the list's own filters, the paged and the routes text, pinned or not, in every order, a
-// changed_after set's texts, in the status order alone, with its examined count, and beside each
-// set without changed_after its continued key statements and routes forms; and the statement that
-// keeps a route_status read's kept keys, so the access inventory names them all.
+// set of the list's own filters, the paged and the routes text, pinned or not, in every order, and
+// its count, pinned or not, which a page that holds none of its issues reads; a changed_after set's
+// texts, in the status order alone, with its examined count, and beside each set without
+// changed_after its continued key statements and routes forms; and the statement that keeps a
+// route_status read's kept keys, so the access inventory names them all.
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	texts := map[v2IssueListTextKey]string{}
 	add := func(key v2IssueListTextKey) { texts[key] = issuePlainListingV2Query(key) }
@@ -862,6 +863,9 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 			texts[v2IssueListTextKey{filters: set, examined: true}] = issueChangedAfterExaminedV2Query(set)
 		}
 		for _, pinned := range []bool{false, true} {
+			if !set.ChangedAfter {
+				texts[v2IssueListTextKey{filters: set, pinned: pinned, count: true}] = issueFilteredCountV2Query(set, pinned)
+			}
 			for _, routes := range []bool{false, true} {
 				key := v2IssueListTextKey{filters: set, pinned: pinned, routes: routes}
 				if set.ChangedAfter {
@@ -1298,7 +1302,9 @@ func issueFilteredSubjectsSeed(f v2IssueFilterSet) string {
 // of the starting filters `ancestor=` and `key=` (a changed_after set has its own,
 // issueChangedAfterListingV2Query), pinned or not, either paged (full summaries with
 // `last_event_id` and `total`) or routes-only (candidate keys and routes for two-step
-// `route_status` filtering), each in order.
+// `route_status` filtering), each in order. A paged statement answers its page's rows alone, each
+// carrying the total, so a page that holds no issue, such as one past the end, reads its total
+// from issueFilteredCountV2Query and no summary of an issue outside the page.
 //
 // Parameters:
 //
@@ -1324,11 +1330,7 @@ func issueFilteredSubjectsSeed(f v2IssueFilterSet) string {
 //	then in order: anchor text (if f.Ancestor), keys text[] (if f.Key),
 //	login text (if pinned), limit int and offset int (if !routes).
 func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool, order v2Order) string {
-	param, anchorParam, keyParam, pinnedJoin := issueFilteredParameters(f, pinned)
-	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19", true)
-	terms := startTerms + `, ` +
-		issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, routes, issueFilteredRouteColumns, "", true, true)
-
+	terms, chainTerm, param := issueFilteredTermsV2(f, pinned, routes)
 	if routes {
 		return issueFilteredRoutesText(terms, order)
 	}
@@ -1339,19 +1341,15 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool, order 
 		select i.key from filtered i
 		order by %s
 		limit %s offset %s
-	), listed as (
-		select p.key, true as in_page from page p
-		union all
-		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
 	)`, order.terms(), limit, offset)
-	columns := "(select count(*) from filtered) as total, listed.in_page,\n\t       " +
+	columns := "(select count(*) from filtered) as total,\n\t       " +
 		issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + ",\n\t       " + issueLastEventIDColumn("i")
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
-		select key from listed
+		select key from page
 	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
 	select ` + columns + `
-	from listed join issues i on i.key = listed.key
+	from page join issues i on i.key = page.key
 	` + issueKeyedSummaryJoins + `
 	order by ` + order.terms() + `
 `
@@ -1384,6 +1382,28 @@ func issueFilteredRoutesText(terms string, order v2Order) string {
 	from filtered i
 	order by ` + order.terms() + `
 `
+}
+
+// issueFilteredCountV2Query counts every issue a filtered /api/v2 read keeps (the filtered term of
+// issueFilteredListingV2Query), for a page that holds none of them. Its parameters are those of
+// that read's routes text.
+func issueFilteredCountV2Query(f v2IssueFilterSet, pinned bool) string {
+	terms, _, _ := issueFilteredTermsV2(f, pinned, true)
+	return `with recursive ` + terms + `
+	select count(*) from filtered
+`
+}
+
+// issueFilteredTermsV2 writes the terms every filtered /api/v2 statement starts from: the
+// candidates its starting filters name (issueFilteredStartTerms) and filtered, those the other
+// filters and the reader's access keep (issueFilteredMatchTerms). It answers the term of the
+// candidates' chain and the next parameter after those the terms bind.
+func issueFilteredTermsV2(f v2IssueFilterSet, pinned, routes bool) (string, func(chain, from string) string, func() string) {
+	param, anchorParam, keyParam, pinnedJoin := issueFilteredParameters(f, pinned)
+	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19", true)
+	terms := startTerms + `, ` +
+		issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, routes, issueFilteredRouteColumns, "", true, true)
+	return terms, chainTerm, param
 }
 
 // changedAfterExamined is how many issues one changed_after read examines at most, in the order of
@@ -1662,7 +1682,8 @@ func scanIssueSummariesV2(ctx context.Context, q queryer, listQuery string, argu
 }
 
 // scanIssuePageV2 runs a paged /api/v2 listing query through q and returns the page's rows and
-// total count, each actor decoded once for the page (actorDecodeCache).
+// the total count each row carries, 0 where the page holds no row, each actor decoded once for the
+// page (actorDecodeCache).
 func scanIssuePageV2(ctx context.Context, q queryer, listQuery string, arguments []any) ([]issueListItemV2, int, error) {
 	rows, err := q.Query(ctx, listQuery, arguments...)
 	if err != nil {
@@ -1673,15 +1694,11 @@ func scanIssuePageV2(ctx context.Context, q queryer, listQuery string, arguments
 	actors := make(actorDecodeCache)
 	total := 0
 	var row issueListRowV2
-	var inPage bool
-	targets := row.targets(&total, &inPage)
+	targets := row.targets(&total)
 	for rows.Next() {
 		row = issueListRowV2{}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, 0, err
-		}
-		if !inPage {
-			continue
 		}
 		issue, err := row.resolve(actors)
 		if err != nil {
@@ -1818,6 +1835,12 @@ func (read v2IssueListRead) text(routes bool) string {
 	return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, pinned: read.pinned, routes: routes}]
 }
 
+// countText is the builder's text of the count of read's filters, pinned or not, which a page that
+// holds none of its issues reads (issueFilteredCountV2Query), with the routes text's parameters.
+func (read v2IssueListRead) countText() string {
+	return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, pinned: read.pinned, count: true}]
+}
+
 // arguments are the parameters of read's paged or routes text: common, then the anchor, the keys,
 // a changed_after read's cursor and horizon, the pinned login, and the page: limit and offset, or
 // under changed_after the limit alone; a routes text takes no page.
@@ -1920,12 +1943,24 @@ func routeCandidateKeys(candidates []v2IssueRouteCandidate) []string {
 }
 
 // answerFilteredIssueListV2 runs a /api/v2 issue-list read with at least one new starting filter
-// (ancestor=, key=, or ref= resolved to a key set) and no changed_after. When read.routeStatus is
-// set, it reads candidates' keys and routes first, applies the Envoy roster in Go to choose the
-// page's keys, and reads full summaries for the page's keys alone through the key-set text.
+// (ancestor=, key=, or ref= resolved to a key set) and no changed_after. Without route_status it
+// reads its page, whose rows carry the total, and for a page past offset 0 that holds no issue
+// its count, in one snapshot (readOneSnapshot): an empty first page counts 0, as limit is at least
+// 1. When read.routeStatus is set, it reads candidates' keys and routes first, applies the Envoy
+// roster in Go to choose the page's keys, and reads full summaries for the page's keys alone
+// through the key-set text.
 func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead) {
 	if read.routeStatus == "" {
-		items, total, err := scanIssuePageV2(r.Context(), s.deps.Store.Pool, read.text(false), read.arguments(false, 0, 0))
+		ctx := r.Context()
+		var items []issueListItemV2
+		var total int
+		err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+			var err error
+			if items, total, err = scanIssuePageV2(ctx, tx, read.text(false), read.arguments(false, 0, 0)); err != nil || len(items) > 0 || read.page.Offset == 0 {
+				return err
+			}
+			return tx.QueryRow(ctx, read.countText(), read.arguments(true, 0, 0)...).Scan(&total)
+		})
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

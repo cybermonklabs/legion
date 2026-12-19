@@ -719,10 +719,14 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 // than the page's items have, nor more issues up their parent chains than those chains hold; and
 // the walks up the parent chains of the issues a request tests, and the advances relations of those
 // issues, read a row only under priority= and advances=, whose answer an issue above decides. Each
-// bound is what the corpus holds for the page (v2PageScope).
+// bound is what the corpus holds for the page (v2PageScope). Each form is read once more at its
+// first page past the end, which holds no issue (for changed_after=, after the corpus's newest
+// event), where none of its statements reads an item's summary, components, children or chain.
 //
 // At the base, every form's statement reads issue_links, issue_components, issue_component_members
 // and priority_tuples whole on production's corpus, and route_status reads every match's summary.
+// At 917a2f790a, a page past the end of ancestor=, key= or ref= reads the summary, chain and
+// components of a filtered issue it then drops, which carried the total of the page.
 func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -736,6 +740,10 @@ func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {
 	rig := newV2IssueScanRig(t, database, testServerOptions{envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held()}, false)
 	vacuumV2PageCorpus(t, database)
 	issues := loadStoredIssues(t, database)
+	var newestEvent int64
+	if err := database.Pool.QueryRow(ctx, `select coalesce(max(last_event_id), 0) from issue_last_event`).Scan(&newestEvent); err != nil {
+		t.Fatalf("read the corpus's newest event: %v", err)
+	}
 	for _, route := range v2PageRoutes(corpus) {
 		for _, form := range slices.Concat(v2PageForms(corpus), v2PageFilteredForms(corpus)) {
 			if form.across && route.project != "" {
@@ -743,18 +751,30 @@ func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {
 			}
 			target := route.target(form, v2PageLimit, 0, corpus.ChangedAfter)
 			response, report := rig.measureRequest(t, newDispatchRequest(t, http.MethodGet, target, nil, corpus.PinnedBy))
+			first := decodeV2IssueListPage(t, response)
 			var page []string
-			for _, item := range decodeV2IssueListPage(t, response).Items {
+			for _, item := range first.Items {
 				page = append(page, item.Key)
-			}
-			if len(page) == 0 {
-				t.Errorf("%s answered no item, so it bounds no read", target)
-				continue
 			}
 			scope := newV2PageScope(t, database, issues, page)
 			for _, statement := range report.Statements {
 				for _, plan := range readV2StatementPlans(t, database, statement) {
 					scope.hold(t, target, form, plan)
+				}
+			}
+			past := route.target(form, v2PageLimit, 0, newestEvent)
+			if !form.filtered.ChangedAfter {
+				past = route.target(form, v2PageLimit, (*first.Total/v2PageLimit+1)*v2PageLimit, 0)
+			}
+			response, report = rig.measureRequestThatMayReadNothing(t, newDispatchRequest(t, http.MethodGet, past, nil, corpus.PinnedBy))
+			if items := decodeV2IssueListPage(t, response).Items; len(items) != 0 {
+				t.Errorf("%s, a page past the end, answered %d issues", past, len(items))
+				continue
+			}
+			none := newV2PageScope(t, database, issues, nil)
+			for _, statement := range report.Statements {
+				for _, plan := range readV2StatementPlans(t, database, statement) {
+					none.hold(t, past, form, plan)
 				}
 			}
 		}
@@ -822,12 +842,25 @@ func newV2PageScope(t *testing.T, database *store.Store, issues map[string]store
 	return scope
 }
 
-// hold fails t for each read of plan, one of a statement target sent for form, past the scope.
+// hold fails t for each read of plan, one of a statement target sent for form, past the scope. A
+// node that reads for the page's items (their summaries, components, children and chains) looks up
+// one key a loop, a loop that finds no row included, so a node of more loops than the keys it may
+// look up (the page's items, or for a chained one the rows of their walks) looks up a key outside
+// the page; and a statement that reads for the page's items answers at most a row for each.
 func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2StatementPlan) {
 	t.Helper()
 	type tally struct{ read, rounding float64 }
 	relations, chains := map[string]tally{}, map[string]tally{}
 	var children, tested tally
+	failed, readsForItems := false, false
+	page := float64(len(s.page))
+	lookups := func(node explaintest.Node, keys float64) {
+		readsForItems = readsForItems || node.Loops > 0
+		if node.Loops > keys {
+			t.Errorf("%s (%s plan): %s looks up %.0f keys, where the page holds %.0f", target, plan.kind, node, node.Loops, keys)
+			failed = true
+		}
+	}
 	for at, node := range plan.nodes {
 		if node.Relation == "" || node.Type == "Bitmap Index Scan" {
 			continue
@@ -843,6 +876,11 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 			counted := relations[relation.name]
 			add(&counted)
 			relations[relation.name] = counted
+			if relation.chained {
+				lookups(node, s.chains)
+			} else {
+				lookups(node, page)
+			}
 		case node.Relation != issuesTable:
 		case slices.Contains(v2PageTestedChains, term):
 			add(&tested)
@@ -850,11 +888,17 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 			counted := chains[term]
 			add(&counted)
 			chains[term] = counted
+			lookups(node, s.chains)
 		case term == "" && (node.Alias == "c" || strings.HasPrefix(node.Alias, "c_")):
 			add(&children)
+			lookups(node, page)
 		}
 	}
-	failed := false
+	if root := plan.nodes[0]; readsForItems && root.Rows*root.Loops > page {
+		t.Errorf("%s (%s plan): answers %.0f rows and reads for the page's items, where the page holds %.0f", target, plan.kind, root.Rows*root.Loops, page)
+		failed = true
+	}
+
 	for _, relation := range v2PageRelations {
 		if read := relations[relation.name]; read.read-read.rounding > s.relations[relation.name] {
 			t.Errorf("%s (%s plan): reads %.0f rows of %s, where the page's items hold %.0f", target, plan.kind, read.read, relation.name, s.relations[relation.name])
