@@ -303,12 +303,16 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 	// agent, which the caller reads nothing of (hiddenSessions), and so is a session the listener's
 	// Legion agent registry names an agent of such a project (readLegionAgents): a stopped agent,
 	// which the sessions list no longer names, among them. The registry is read only for a caller
-	// that does not see every project, one listener call for each listed session that holds no
-	// Legion role.
+	// that does not see every project Dispatch holds (seesEveryHeldProject), one listener call for
+	// each listed session that holds no Legion role: nothing could be hidden from any other caller.
 	if len(result) > 0 {
 		viewer, err := s.callerViewer(r)
 		var hidden map[string]bool
-		if err == nil && !seesEveryProject(viewer) {
+		every := false
+		if err == nil {
+			every, err = s.seesEveryHeldProject(r.Context(), viewer)
+		}
+		if err == nil && !every {
 			listed := make([]envoy.Session, len(result))
 			for index, entry := range result {
 				listed[index] = envoy.Session{SessionID: entry.SessionID}

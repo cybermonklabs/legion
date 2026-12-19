@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -343,6 +344,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		key := call.key
 		reached, err := s.routeReached(ctx, postWriter{author: actor, issueKey: &key}, route)
+		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
+			// The listener did not answer whose session it is, or whose agent: the route is not
+			// taken, and the writer is told so, not that the route names nobody.
+			return issueWriteResult{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
+		}
 		if err != nil {
 			return issueWriteResult{}, err
 		}

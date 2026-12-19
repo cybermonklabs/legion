@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -22,7 +23,7 @@ func writeLegionAgent(w http.ResponseWriter, sessionID, roleToken string, fail b
 	case fail:
 		WriteJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: "envoy: the legion agent registry did not answer: test"})
 	case roleToken == "":
-		WriteJSON(w, http.StatusNotFound, listenerwire.APIError{Error: "unknown legion agent " + sessionID})
+		WriteJSON(w, http.StatusNotFound, listenerwire.APIError{Error: listenerwire.UnknownLegionAgentError(sessionID)})
 	default:
 		role, _ := cutLegionRole(roleToken)
 		WriteJSON(w, http.StatusOK, listenerwire.LegionAgentAnswer{LegionAgent: listenerwire.LegionAgent{
@@ -38,7 +39,7 @@ func writeLegionAgent(w http.ResponseWriter, sessionID, roleToken string, fail b
 // records alone, whose records name no roles: priv-old-session, the reviewer of PRIV-1 that a
 // relaunch replaced, and priv-done-session, the implementer of PRIV-2, an issue that has left the
 // daemon's state, each of which the Legion agent registry names; and other-stopped-session, which
-// the registry names no entry of. No whole read of PRIV's daemon names any of them.
+// the registry names no entry of.
 func stoppedPrivateAgents(t *testing.T) *queueingListener {
 	t.Helper()
 	capabilities := []string{"aside", "btw", "steer"}
@@ -56,7 +57,7 @@ func (l *queueingListener) sendsTo(session string) int { return len(l.sentTo(ses
 // held to the rule that agent's role is held to: a restricted member reaches a stopped agent of a
 // private project she does not see by no message to its session id, whether the daemon relaunched
 // that agent's claim in another session or its issue has left the daemon's state. The registry is
-// the one source that outlives the session, and no whole read of the daemon is made here. Carol,
+// the one source that outlives the session. Carol,
 // restricted and listed on TEST alone, messages priv-old-session and priv-done-session, the stopped
 // PRIV agents. Each attempt fails with the text of a session the listener holds no record of,
 // names no session, and nothing is sent or stored. The controls, sent first: bob's message to
@@ -136,39 +137,79 @@ func TestARestrictedMembersMessageToAStoppedControllerOfAPrivateProjectReachesNo
 	}
 }
 
-// A read of the Legion agent registry that fails reaches nothing: a send to a stopped session by
-// its id is refused when the registry does not answer whose agent the session is, rather than let
-// through to what may be a private project's agent - a 503, and the router's own 404 of a
-// listener without the route, which says nothing of the session. Only the registry's `unknown
-// legion agent` 404 says the session is no agent. The control, sent first, is carol's same message
-// while the registry answers that it names no entry of the session, which is stored.
+// A read of the Legion agent registry that fails reaches nothing for a writer who does not see
+// every project: a send to a stopped session by its id is refused when the registry does not answer
+// whose agent the session is, rather than let through to what may be a private project's agent - a
+// 503, and the router's own 404 of a listener without the route, which says nothing of the
+// session. Only the registry's `unknown legion agent` 404 says the session is no agent. The refusal
+// is the listener's outage, never "no live session": the session may well exist. Bob, a full
+// member who sees every project Dispatch holds, reaches a Legion role of any of them, so no answer
+// of the registry could refuse him, and his same message is stored during either failure. The
+// control, sent first, is carol's same message while the registry answers that it names no entry
+// of the session, which is stored.
 func TestARestrictedMembersMessageToAStoppedSessionIsRefusedWhileTheAgentRegistryDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	listener := stoppedPrivateAgents(t)
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
 	seedRestrictedCarol(t, handler, database, deps)
-	message := func() model.MessageDelivery {
+	message := func(writer string) model.MessageDelivery {
 		t.Helper()
 		sent := createIssueMessage(t, handler, "TEST-1", map[string]any{
 			"body": "Read this.", "target": "session:other-stopped-session", "delivery": "aside",
-		}, restrictedCarol)
+		}, writer)
 		return sent.Deliveries[0]
 	}
 
-	if stored := message(); stored.State == model.DeliveryStateFailed {
+	if stored := message(restrictedCarol); stored.State == model.DeliveryStateFailed {
 		t.Fatalf("carol's message to session:other-stopped-session failed (%q) while the registry answers, want it stored", deref(stored.Error))
 	}
-	refused := contracts.NoLiveSession + " other-stopped-session"
 	for name, fail := range map[string]*atomic.Bool{"a 503": &listener.agentsFail, "a router 404": &listener.agentsRouteMissing} {
 		fail.Store(true)
-		if carols := message(); carols.State != model.DeliveryStateFailed || carols.SessionID != "" || deref(carols.Error) != refused {
-			t.Errorf("carol's message to session:other-stopped-session is %s (session %q, error %q) while the registry answers %s, want it failed %q",
-				carols.State, carols.SessionID, deref(carols.Error), name, refused)
+		carols := message(restrictedCarol)
+		outage := strings.HasPrefix(deref(carols.Error), listenerUnreachablePrefix) || strings.HasPrefix(deref(carols.Error), listenerAnsweredPrefix)
+		if carols.State != model.DeliveryStateFailed || carols.SessionID != "" || carols.EnvelopeID != nil || !outage {
+			t.Errorf("carol's message to session:other-stopped-session is %s (session %q, error %q, envelope %q) while the registry answers %s, want it failed with the listener's outage and no session",
+				carols.State, carols.SessionID, deref(carols.Error), deref(carols.EnvelopeID), name)
+		}
+		if bobs := message("bob"); bobs.State == model.DeliveryStateFailed {
+			t.Errorf("bob's message to session:other-stopped-session failed (%q) while the registry answers %s, want it stored", deref(bobs.Error), name)
 		}
 		fail.Store(false)
 	}
-	if sent := listener.sendsTo("other-stopped-session"); sent != 1 {
-		t.Errorf("the listener took %d sends for other-stopped-session, want the control's one", sent)
+	if sent := listener.sendsTo("other-stopped-session"); sent != 3 {
+		t.Errorf("the listener took %d sends for other-stopped-session, want the control's and bob's two", sent)
+	}
+}
+
+// An issue's route to a session is answered 503 ENVOY_UNAVAILABLE, not refused as an invalid route,
+// while the Legion agent registry does not answer whose agent the session is, for a writer who does
+// not see every project: the route is not taken, and the writer is told the listener did not
+// answer. Bob, who sees every project, routes the issue to it all the same. The control, first, is
+// carol's route while the registry answers that it names no entry of the session, which is taken.
+func TestARestrictedMembersRouteToASessionIsUnavailableWhileTheAgentRegistryDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	listener := stoppedPrivateAgents(t)
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
+	seedRestrictedCarol(t, handler, database, deps)
+	route := map[string]any{"route": "session:other-stopped-session"}
+	none := map[string]any{"route": ""}
+
+	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEST-1", route, restrictedCarol); patched.Code != http.StatusOK {
+		t.Fatalf("carol's route write to session:other-stopped-session while the registry answers: status=%d body=%s, want 200", patched.Code, patched.Body.String())
+	}
+	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEST-1", none, "bob"); patched.Code != http.StatusOK {
+		t.Fatalf("bob clears TEST-1's route: status=%d body=%s", patched.Code, patched.Body.String())
+	}
+	listener.agentsFail.Store(true)
+	patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEST-1", route, restrictedCarol)
+	if patched.Code != http.StatusServiceUnavailable || !strings.Contains(patched.Body.String(), "ENVOY_UNAVAILABLE") {
+		t.Errorf("carol's route write to session:other-stopped-session while the registry answers 503: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", patched.Code, patched.Body.String())
+	}
+	if got := issueRoute(t, handler, "TEST-1"); got != nil {
+		t.Errorf("after carol's route write TEST-1's route is %q, want none", *got)
+	}
+	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEST-1", route, "bob"); patched.Code != http.StatusOK {
+		t.Errorf("bob's route write to session:other-stopped-session while the registry answers 503: status=%d body=%s, want 200", patched.Code, patched.Body.String())
 	}
 }
 
@@ -215,11 +256,60 @@ func TestAnAnswerNamesNoStoppedAgentOfAProjectItsAnswererMayNotReach(t *testing.
 	}
 }
 
+// A broadcast names a stopped agent of a private project its sender does not see by nothing of its
+// own: carol's broadcast to priv-old-session, PRIV-1's reviewer by the Legion agent registry, and
+// to other-stopped-session leaves priv-old-session out as a session the listener holds no record
+// of, with no title and nothing stored for it, where its own record's title and the mode it does
+// not advertise would name a private issue. The control, sent first, is bob's same broadcast, which
+// leaves it out for the mode it does not advertise, by its title.
+func TestARestrictedMembersBroadcastNamesNoStoppedAgentOfAPrivateProject(t *testing.T) {
+	t.Parallel()
+	listener := newQueueingListener(t, map[string]fakeSession{
+		"priv-old-session":      {title: "reviewer of PRIV-1", capabilities: []string{"btw"}, stopped: true, agentRole: "legion-priv-priv-1-reviewer"},
+		"other-stopped-session": {title: "a stopped session", capabilities: []string{"aside", "btw", "steer"}, stopped: true},
+	})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
+	seedRestrictedCarol(t, handler, database, deps)
+	broadcast := func(sender string) (broadcastCreated, string) {
+		t.Helper()
+		sent := postBroadcast(t, handler, map[string]any{
+			"body": "Read this.", "delivery": "aside", "session_ids": []string{"priv-old-session", "other-stopped-session"},
+		}, sender)
+		if sent.Code != http.StatusCreated {
+			t.Fatalf("%s's broadcast: status=%d body=%s, want 201", sender, sent.Code, sent.Body.String())
+		}
+		body := sent.Body.String()
+		return decodeBody[broadcastCreated](t, sent), body
+	}
+	recipients := func(created broadcastCreated) []string {
+		var ids []string
+		for _, recipient := range created.Recipients {
+			ids = append(ids, recipient.SessionID)
+		}
+		return ids
+	}
+
+	bobs, _ := broadcast("bob")
+	if want := []broadcastExclusion{{SessionID: "priv-old-session", Title: "reviewer of PRIV-1", Reason: "does not advertise aside"}}; !slices.Equal(bobs.Excluded, want) || !slices.Equal(recipients(bobs), []string{"other-stopped-session"}) {
+		t.Fatalf("bob's broadcast sent to %v and left out %+v, want other-stopped-session and %+v", recipients(bobs), bobs.Excluded, want)
+	}
+	carols, body := broadcast(restrictedCarol)
+	if want := []broadcastExclusion{{SessionID: "priv-old-session", Reason: contracts.NoLiveSession}}; !slices.Equal(carols.Excluded, want) || !slices.Equal(recipients(carols), []string{"other-stopped-session"}) {
+		t.Errorf("carol's broadcast sent to %v and left out %+v, want other-stopped-session and %+v", recipients(carols), carols.Excluded, want)
+	}
+	if strings.Contains(body, "PRIV-1") {
+		t.Errorf("carol's broadcast answers %s, which names PRIV-1", body)
+	}
+}
+
 // An issue's subscriber list leaves out a stopped agent of a project the caller does not see: the
 // listener's sessions list names no stopped session, so the Legion agent registry alone tells
 // whose agent it is. priv-old-session, which the registry names PRIV-1's reviewer, and
 // other-stopped-session, which it names no entry of, both follow TEST-1. Bob's read, the control,
-// lists both; carol, restricted and listed on TEST alone, reads other-stopped-session alone.
+// lists both; carol, restricted and listed on TEST alone, reads other-stopped-session alone. While
+// the registry read of other-stopped-session answers 503, carol's list leaves it out too, and bob,
+// who sees every project Dispatch holds and so could be hidden nothing, still lists both; once the
+// registry answers again, carol reads it again.
 func TestARestrictedMembersSubscriberListLeavesOutAStoppedAgentOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	setup := newQueueingListener(t, nil)
@@ -248,6 +338,21 @@ func TestARestrictedMembersSubscriberListLeavesOutAStoppedAgentOfAPrivateProject
 	if got := subscribers(restrictedCarol); !slices.Equal(got, []string{"other-stopped-session"}) {
 		t.Errorf("carol reads TEST-1's subscribers as %v, want other-stopped-session alone", got)
 	}
+	fake.mu.Lock()
+	fake.agentsFail = map[string]bool{"other-stopped-session": true}
+	fake.mu.Unlock()
+	if got := subscribers(restrictedCarol); len(got) != 0 {
+		t.Errorf("while the registry read of other-stopped-session fails, carol reads TEST-1's subscribers as %v, want none", got)
+	}
+	if got, want := subscribers("bob"), []string{"other-stopped-session", "priv-old-session"}; !slices.Equal(got, want) {
+		t.Errorf("while the registry read of other-stopped-session fails, bob reads TEST-1's subscribers as %v, want %v", got, want)
+	}
+	fake.mu.Lock()
+	fake.agentsFail = nil
+	fake.mu.Unlock()
+	if got := subscribers(restrictedCarol); !slices.Equal(got, []string{"other-stopped-session"}) {
+		t.Errorf("once the registry answers again, carol reads TEST-1's subscribers as %v, want other-stopped-session alone", got)
+	}
 }
 
 // A write's audience (write_recipients) names a subscriber its writer may not read of no more than
@@ -255,7 +360,10 @@ func TestARestrictedMembersSubscriberListLeavesOutAStoppedAgentOfAPrivateProject
 // reviewer; priv-controller-session, a live session whose record holds PRIV's controller role, which
 // the registry holds no entry of; and other-stopped-session, which it names no entry of, all follow
 // TEST-1. Bob's comment on TEST-1, the control, names all three as subscribed; carol's, restricted
-// and listed on TEST alone, names other-stopped-session alone.
+// and listed on TEST alone, names other-stopped-session alone. While the registry read of
+// other-stopped-session answers 503, carol's comment answers an audience that is not known, since
+// a subscriber it left out may be no agent at all; bob, who sees every project Dispatch holds,
+// still reads a known audience of all three.
 func TestARestrictedMembersWriteAudienceLeavesOutAStoppedAgentOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	topics := []string{"notifications.dispatch.issue.TEST-1.>"}
@@ -270,7 +378,7 @@ func TestARestrictedMembersWriteAudienceLeavesOutAStoppedAgentOfAPrivateProject(
 	}
 	seedRestrictedCarol(t, handler, database, deps)
 	newFakeLegionDaemon(t, handler, privateTestProject).read(t, database, legionStateReporting(privateTestProject, "priv", ""))
-	audience := func(writer string) []string {
+	audience := func(writer string) (subscribed []string, known bool) {
 		t.Helper()
 		written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/TEST-1/comments", map[string]any{"body": "Who reads this?"}, writer)
 		if written.Code != http.StatusCreated {
@@ -279,22 +387,31 @@ func TestARestrictedMembersWriteAudienceLeavesOutAStoppedAgentOfAPrivateProject(
 		answer := decodeBody[struct {
 			Recipients *model.WriteRecipients `json:"write_recipients"`
 		}](t, written)
-		if answer.Recipients == nil || !answer.Recipients.Known {
-			t.Fatalf("%s's comment on TEST-1 answers the audience %+v, want a known one", writer, answer.Recipients)
+		if answer.Recipients == nil {
+			t.Fatalf("%s's comment on TEST-1 answers no audience", writer)
 		}
-		var subscribed []string
 		for _, item := range answer.Recipients.Items {
 			if item.Kind == "session" && item.State == "subscribed" {
 				subscribed = append(subscribed, item.ID)
 			}
 		}
 		slices.Sort(subscribed)
-		return subscribed
+		return subscribed, answer.Recipients.Known
 	}
-	if got, want := audience("bob"), []string{"other-stopped-session", "priv-controller-session", "priv-old-session"}; !slices.Equal(got, want) {
-		t.Fatalf("bob's comment names the subscribers %v, want %v", got, want)
+	all := []string{"other-stopped-session", "priv-controller-session", "priv-old-session"}
+	if got, known := audience("bob"); !known || !slices.Equal(got, all) {
+		t.Fatalf("bob's comment names the subscribers %v (known %v), want %v, known", got, known, all)
 	}
-	if got := audience(restrictedCarol); !slices.Equal(got, []string{"other-stopped-session"}) {
-		t.Errorf("carol's comment names the subscribers %v, want other-stopped-session alone", got)
+	if got, known := audience(restrictedCarol); !known || !slices.Equal(got, []string{"other-stopped-session"}) {
+		t.Errorf("carol's comment names the subscribers %v (known %v), want other-stopped-session alone, known", got, known)
+	}
+	fake.mu.Lock()
+	fake.agentsFail = map[string]bool{"other-stopped-session": true}
+	fake.mu.Unlock()
+	if got, known := audience(restrictedCarol); known || len(got) != 0 {
+		t.Errorf("while the registry read of other-stopped-session fails, carol's comment names the subscribers %v (known %v), want none, not known", got, known)
+	}
+	if got, known := audience("bob"); !known || !slices.Equal(got, all) {
+		t.Errorf("while the registry read of other-stopped-session fails, bob's comment names the subscribers %v (known %v), want %v, known", got, known, all)
 	}
 }

@@ -48,7 +48,9 @@ const MaxBatch = 256
 // subject bound bus.KeyValue holds a key to, so a validated entry is never refused by NATS halfway
 // through its writes: the longest key, role.<role_token>.<session_id>, stays under 280 bytes.
 const (
-	maxSessionIDBytes = 128
+	// maxSessionIDBytes is the longest session id the registry stores, as Dispatch reads it too
+	// (listenerwire.IsLegionAgentSessionID).
+	maxSessionIDBytes = listenerwire.MaxLegionAgentSessionIDBytes
 	maxProjectBytes   = 64
 	maxIssueBytes     = 32
 	// maxRoleBytes is the longest role or agent name the grammar takes (legionclaim.RolePattern).
@@ -57,10 +59,6 @@ const (
 )
 
 var (
-	// sessionIDPattern is a session id that is one KV key token: nats.go's key alphabet without
-	// the dot, which separates tokens, and the slash and equals sign, which no session id holds and
-	// a slash would split the route's path.
-	sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	// projectTokenPattern is a Legion project token (claim.ProjectToken).
 	projectTokenPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 	// issueKeyPattern is a Dispatch issue key (claim.IsIssueKey, DISPATCH_KEY_PATTERN).
@@ -124,12 +122,13 @@ func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
 }
 
-// ValidateSessionID refuses a session id that is not one key token of at most 128 bytes.
+// ValidateSessionID refuses a session id that is not one key token of at most 128 bytes
+// (listenerwire.IsLegionAgentSessionID, the one statement of that grammar, which Dispatch reads too).
 func ValidateSessionID(id string) error {
 	if len(id) > maxSessionIDBytes {
 		return invalid("session_id is %d bytes, past %d", len(id), maxSessionIDBytes)
 	}
-	if !sessionIDPattern.MatchString(id) {
+	if !listenerwire.IsLegionAgentSessionID(id) {
 		return invalid("session_id %q must be letters, digits, '-' and '_'", id)
 	}
 	return nil

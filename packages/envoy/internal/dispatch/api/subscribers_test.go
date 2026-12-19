@@ -89,6 +89,9 @@ type fakeListener struct {
 	// (GET /v1/legion/agents/sessions/<id>); every other session it answers 404 "unknown legion
 	// agent".
 	agents map[string]string
+	// agentsFail names each session whose registry read answers 503, as a registry that did not
+	// answer.
+	agentsFail map[string]bool
 }
 
 type unsubscribeCall struct {
@@ -186,9 +189,9 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 	mux.HandleFunc("/v1/legion/agents/sessions/", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/")
 		state.mu.Lock()
-		role := state.agents[id]
+		role, fail := state.agents[id], state.agentsFail[id]
 		state.mu.Unlock()
-		writeLegionAgent(w, id, role, false)
+		writeLegionAgent(w, id, role, fail)
 	})
 	server := httptest.NewServer(mux)
 	testcleanup.Add(t, server.Close)

@@ -540,16 +540,27 @@ Dispatch does not hold is no project's role, so it goes to the listener. A send 
 its id is held to the same rule by the roles the listener's record of the session names, and by
 the role the listener's Legion agent registry names it the agent of
 (`GET /v1/legion/agents/sessions/<id>`): the daemon writes that entry when the agent registers,
-the entry outlives the session, and no session credential writes it, so a stopped agent, whose
-record names no roles, is still its role's agent. A session that holds a role the writer may not
-reach, or whose registry entry names such a role, fails with `no live session <id>`, naming no
-session, and nothing is sent or queued for it. A registry read that fails refuses the send too,
-unless the writer sees every project: only the registry's own `404` `unknown legion agent <id>`
-says a session is no agent. An answer to an ask is sent to no role, and no
-session that holds one, that its text names and the answerer may not reach: the answer is taken,
-and such a party is left out of its `named_targets`. An issue's route is held to the same rule,
-the issue being the post: a route to such a role or session is refused `400 ROUTE_INVALID`, as a
-route that does not parse is, so the outbox sends no event of the issue to that agent.
+the entry outlives the session, and the first entry written for a session stands, since no later
+write moves it to another issue or role, so a stopped agent, whose record names no roles, is still
+its role's agent. The entry is only as true as its first writer: the listener refuses a registry
+write only from a secrets-broker token, so any caller of an open listener's `/v1`, and every holder
+of the daemon's Envoy bearer, which every launched agent holds, can write one, and an entry written
+before the daemon's can make a session read as another project's agent, or as a private
+project's for good. A session that holds a role the writer may not reach, or whose registry entry
+names such a role, fails with `no live session <id>`, naming no session, and nothing is sent or
+queued for it. Only the registry's own `404` `unknown legion agent <id>` says a session is no
+agent, and Dispatch asks nothing of a session id the registry can hold no entry of (letters,
+digits, `-` and `_`, at most 128 bytes). A registry read that fails refuses the send, with the
+listener's outage as its error and naming no session, unless the writer sees every project
+Dispatch holds, private ones included: such a writer reaches the role of any of them, so the
+registry's answer could not refuse it. So, while any project is private, every other person's and
+agent's send to a session by its id depends on the registry. An answer to an ask is sent to no
+role, and no session that holds one, that its text names and the answerer may not reach: the
+answer is taken, and such a party is left out of its `named_targets`. An issue's route is held to
+the same rule, the issue being the post: a route to such a role or session is refused
+`400 ROUTE_INVALID`, as a route that does not parse is, so the outbox sends no event of the issue
+to that agent, and a route whose registry read fails is answered `503 ENVOY_UNAVAILABLE` and not
+taken.
 
 The reads of the listener's sessions answer each caller with no session that holds a Legion role
 of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents`,
@@ -559,8 +570,8 @@ issue's or an ask's route reach, and a `route_status` listing in either order, r
 no holder (`route_status` `no_holder`, `route_holder` null). A subscriber list, and the audience
 a write answers (`write_recipients`), also leave out a session whose registry entry names a role
 of a project the caller does not see, a stopped agent's included, and a session whose entry
-could not be read, for a caller that does not see every project. The registry holds no entry of a
-project controller's session, so a stopped controller is not held to this rule.
+could not be read, for a caller that does not see every project Dispatch holds; a write's audience
+that left out such an unread session is not `known`.
 
 After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
 whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session

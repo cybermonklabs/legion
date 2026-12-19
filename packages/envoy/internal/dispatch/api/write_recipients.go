@@ -336,20 +336,28 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 // subscriber that writer, who made the write, may not read of (hiddenSessions): a session that
 // holds a Legion role of a project writer does not see, by the route roster's record of it, a live
 // controller among them, or that the listener's Legion agent registry names an agent of such a
-// project (readLegionAgents), a stopped agent among them. The answer names no more of that
-// project's agents than GET .../subscribers does. Every other item - a route, a mention, a person -
-// the writer named itself, and stays. known is false where what writer sees could not be read, and
-// then every subscribed session is left out. A writer that sees every project reads nothing more.
+// project (readLegionAgents), a stopped agent among them, or whose registry entry could not be
+// read. The answer names no more of that project's agents than GET .../subscribers does. Every
+// other item - a route, a mention, a person - the writer named itself, and stays. known is false
+// where what writer sees could not be read, and then every subscribed session is left out, and
+// where a subscriber's registry entry could not be read, since the session left out may be no agent
+// at all. A writer that sees every project Dispatch holds (seesEveryHeldProject) could be hidden
+// nothing, and reads nothing more.
 func (s *server) withoutHiddenSubscribers(ctx context.Context, writer model.Actor, items []model.WriteRecipient) ([]model.WriteRecipient, bool) {
 	subscribed := func(item model.WriteRecipient) bool { return item.Kind == "session" && item.State == "subscribed" }
 	if !slices.ContainsFunc(items, subscribed) {
 		return items, true
 	}
 	viewer, err := s.readerViewer(ctx, writer)
-	if err == nil && seesEveryProject(viewer) {
+	every := false
+	if err == nil {
+		every, err = s.seesEveryHeldProject(ctx, viewer)
+	}
+	if err == nil && every {
 		return items, true
 	}
 	var hidden map[string]bool
+	var agents legionAgents
 	if err == nil {
 		roster := s.routeRosterOrUnknown(ctx)
 		var listed []envoy.Session
@@ -363,13 +371,14 @@ func (s *server) withoutHiddenSubscribers(ctx context.Context, writer model.Acto
 			}
 			listed = append(listed, session)
 		}
-		hidden, err = s.hiddenSessions(ctx, viewer, listed, s.readLegionAgents(ctx, listed))
+		agents = s.readLegionAgents(ctx, listed)
+		hidden, err = s.hiddenSessions(ctx, viewer, listed, agents)
 	}
 	if err != nil {
 		slog.Warn("dispatch: read which of a write's subscribers its writer may read of", "error", err)
 		return slices.DeleteFunc(items, subscribed), false
 	}
-	return slices.DeleteFunc(items, func(item model.WriteRecipient) bool { return subscribed(item) && hidden[item.ID] }), true
+	return slices.DeleteFunc(items, func(item model.WriteRecipient) bool { return subscribed(item) && hidden[item.ID] }), len(agents.unread) == 0
 }
 
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
