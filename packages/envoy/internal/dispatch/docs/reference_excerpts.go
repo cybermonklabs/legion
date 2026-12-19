@@ -353,7 +353,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		}
 		writeExcerpts = func(b *store.WriteBatch) {
 			refs.OweExcerpts(b, artifactID, version)
-			if byRow {
+			if !byRow {
 				refs.ClearExcerpts(b, artifactID)
 			}
 		}

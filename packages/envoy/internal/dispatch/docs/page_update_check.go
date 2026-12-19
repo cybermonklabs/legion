@@ -143,7 +143,7 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 		for _, id := range won {
 			block, typ, inserted, rule := refusalLogFields(cause, uint64(id.Client))
 			s.log().Warn("dispatch: refuse a parked part of a page's document update that inserts what the Proof schema never admits",
-				"room", room, "client", uint64(id.Client), "clock", id.Clock, "block", block, "type", typ,
+				"room", room, "client", uint64(id.Client), "clock", id.Clock+1, "block", block, "type", typ,
 				"inserted", inserted, "rule", rule, "error", LoggedError(cause))
 		}
 		if s.afterGuardedRefusal != nil {
