@@ -251,3 +251,22 @@ export const ENDED_COMMAND = "call_vCGvArBTRMe34oRM15TC0Anu"
 export const ENDED_POLL = "call_75cCV4VK0CstipqJkZHBPZI8"
 export const CUT_COMMAND = "call_OXGynW24ASmD6xNOVaR70dCj"
 export const CUT_POLL = "call_VSy2cRmVByMg2wHf7fk1GtQo"
+
+/** Words close to the output Codex writes for a call a stop cut, but not those words: other
+ *  words, no decimal, a capital, and those words with more after them; each a row of a table. */
+export const NEAR_STOPPED_OUTPUTS = [
+  ["aborted by the user after 45.0s"],
+  ["aborted by user after 45s"],
+  ["Aborted by user after 45.0s"],
+  ["aborted by user after 45.0s, then resumed"],
+] as const
+
+/** `INTERRUPT` with the cut `write_stdin`'s output (line 35) written as `output`. */
+export function interruptWith(output: string): string[] {
+  return INTERRUPT.map((raw) => {
+    const line = JSON.parse(raw)
+    return line.payload.call_id === CUT_POLL && line.payload.type === "function_call_output"
+      ? JSON.stringify({ ...line, payload: { ...line.payload, output } })
+      : raw
+  })
+}

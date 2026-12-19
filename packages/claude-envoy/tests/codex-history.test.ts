@@ -23,9 +23,11 @@ import {
   callStatusIn,
   ENDED_POLL,
   INTERRUPT,
+  interruptWith,
   keepDeliveries,
   keyOf,
   kinds,
+  NEAR_STOPPED_OUTPUTS,
   NOW,
   older,
   padding,
@@ -709,3 +711,22 @@ test("reads a write_stdin whose command printed Codex's words for a stopped call
     await host.stop()
   }
 })
+
+// Codex writes those words in one exact form: an output close to them, in the turn the stop
+// ended, is the call's own and says nothing of a stop.
+test.each(NEAR_STOPPED_OUTPUTS)(
+  "reads a write_stdin whose whole output is %p, close to but not Codex's words for a stopped call, as completed",
+  async (output) => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    await writeFile(path, rollout(interruptWith(output)))
+    const host = viewer()
+    try {
+      await host.watch()
+      await host.follow(path, directory)
+      expect(resultStatusIn(rows(host.frames()), CUT_POLL)).toBe("completed")
+    } finally {
+      await host.stop()
+    }
+  },
+)

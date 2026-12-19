@@ -20,9 +20,11 @@ import {
   callStatusIn,
   FIXTURES,
   INTERRUPT,
+  interruptWith,
   keepDeliveries,
   keyOf,
   kinds,
+  NEAR_STOPPED_OUTPUTS,
   NOW,
   older,
   padding,
@@ -295,14 +297,15 @@ test.each(spawningTasks)(
   },
 )
 
-// A task's own call a person's stop cut reads incomplete on the task's card as on its page.
-test("reads a task's own write_stdin a person's stop cut as incomplete alike on its page and its card", async () => {
+/** How the `write_stdin` of `CUT_POLL` reads on the card and the page of the task the recorded
+ *  session starts, whose own rollout goes on with the interrupted turn of `interrupt`. */
+async function taskWriteStdin(interrupt: readonly string[]) {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
   await writeFile(path, rollout(TASK_SESSION.slice(0, 5)))
   await writeFile(
     join(directory, `rollout-2026-12-18T18-56-56-${TASK_THREAD}.jsonl`),
-    rollout([...TASK_ROLLOUT.slice(0, 3), ...INTERRUPT.slice(22, 38)]),
+    rollout([...TASK_ROLLOUT.slice(0, 3), ...interrupt.slice(22, 38)]),
   )
   const host = viewer()
   try {
@@ -316,14 +319,31 @@ test("reads a task's own write_stdin a person's stop cut as incomplete alike on 
         : undefined
     })
     const page = await host.ask<AgentStreamHistoryPage>(historyRequest(card.transcript ?? ""))
-    expect({
+    return {
       card: card.recentCalls?.find((call) => call.toolName === "write_stdin")?.status,
       page: resultStatusIn(rows(page.frames), CUT_POLL),
-    }).toEqual({ card: "incomplete", page: "incomplete" })
+    }
   } finally {
     await host.stop()
   }
+}
+
+// A task's own call a person's stop cut reads incomplete on the task's card as on its page.
+test("reads a task's own write_stdin a person's stop cut as incomplete alike on its page and its card", async () => {
+  expect(await taskWriteStdin(INTERRUPT)).toEqual({ card: "incomplete", page: "incomplete" })
 })
+
+// An output close to Codex's words for a stopped call is the call's own, on the task's card as
+// on its page.
+test.each(NEAR_STOPPED_OUTPUTS)(
+  "reads a task's own write_stdin whose whole output is %p, close to but not Codex's words for a stopped call, as completed alike on its page and its card",
+  async (output) => {
+    expect(await taskWriteStdin(interruptWith(output))).toEqual({
+      card: "completed",
+      page: "completed",
+    })
+  },
+)
 
 /** The subagents the newest `subagents` frame `host` published lists. */
 function lastSubagents(host: { frames(): readonly AgentStreamFrame[] }) {
