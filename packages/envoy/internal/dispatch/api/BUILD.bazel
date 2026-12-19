@@ -1046,6 +1046,7 @@ go_test(
         "artifacts_test.go",
         "as_of_answer_test.go",
         "as_of_cost_test.go",
+        "as_of_detached_writes_test.go",
         "as_of_documents_test.go",
         "as_of_equality_test.go",
         "as_of_logs_test.go",

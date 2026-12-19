@@ -508,7 +508,8 @@ func TestAReadEntrysPodNamingAnotherSessionIsRefused(t *testing.T) {
 // the person and the machine; a machine login's names its approver; and each fixed-session
 // entry's names the session it fixes. None holds a scope but the read entry's and the Legion
 // daemon's pod's, whose entry fixes legion-daemon:<its project> and whose token holds
-// legion-status alone, and each is bound to its DPoP proof's key.
+// legion-status alone, and each is bound to its DPoP proof's key and lives the provider's access
+// lifetime from its trade (lifetimeHolds).
 // TestAPodExchangesItsTokenForOneThatIntrospects holds the named pod's answer the same way. The
 // two kinds that act as their person by a credential of their own also answer what that
 // credential records (withRecordedAccount): a person sign-in's token its Google account, and a
@@ -516,7 +517,7 @@ func TestAReadEntrysPodNamingAnotherSessionIsRefused(t *testing.T) {
 // so each is read back and held to what the trade made.
 func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, func(c *oauth.Config) { c.AccessLifetime = noScopeLifetime })
 	named := oauthwire.Introspection{Active: true, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID}
 	today := map[string]oauthwire.Introspection{
 		"pod-entry":           named,
@@ -536,8 +537,11 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	for _, kind := range slices.Sorted(maps.Keys(narrowingRows)) {
 		t.Run(kind, func(t *testing.T) {
 			tr := narrowingRows[kind].trade(t, f)
+			before := time.Now()
 			status, body := f.send(t, tr, "", "")
+			after := time.Now()
 			answer := f.introspected(t, accessTokenOf(t, status, body))
+			lifetimeHolds(t, answer.ExpiresAt, before, after)
 			want := today[kind]
 			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor
 			withRecordedAccount(t, f, kind, answer, &want)
@@ -551,7 +555,8 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		claims["workflow_ref"] = repository + "/" + deployWorkflow + "@" + ref
 		claims["job_workflow_ref"] = claims["workflow_ref"]
 	}
-	for _, c := range []struct {
+	before := time.Now()
+	cases := []struct {
 		name  string
 		token string
 		want  oauthwire.Introspection
@@ -562,14 +567,35 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		{name: "a run of a fixed-session workflow",
 			token: f.exchanged(t, exchangeForm(f.workflowToken(t, "4242", deploy), oauthwire.SubjectTokenTypeGitHub, deploySession), key),
 			want:  oauthwire.Introspection{Active: true, Session: deploySession, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key)}},
-	} {
+	}
+	after := time.Now()
+	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			answer := f.introspected(t, c.token)
+			lifetimeHolds(t, answer.ExpiresAt, before, after)
 			c.want.ExpiresAt, c.want.ValidFor = answer.ExpiresAt, answer.ValidFor
 			if !reflect.DeepEqual(answer, c.want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, c.want)
 			}
 		})
+	}
+}
+
+// noScopeLifetime is the access lifetime TestATradeAskingNoScopeGetsTheTokenItGetsToday gives its
+// provider, which every trade it makes lives: none of them is narrowed, so none is held to its
+// subject's expiry, and none is a restricted member's machine login. It differs from the
+// fixture's device and refresh lifetimes, so a token minted with either of them fails.
+const noScopeLifetime = 10 * time.Minute
+
+// lifetimeHolds fails t unless exp, the introspected expiry of a token traded between before and
+// after, is noScopeLifetime from its trade, within a second each way, since exp counts whole
+// seconds.
+func lifetimeHolds(t *testing.T, exp int64, before, after time.Time) {
+	t.Helper()
+	low, high := before.Add(noScopeLifetime-time.Second).Unix(), after.Add(noScopeLifetime+time.Second).Unix()
+	if exp < low || exp > high {
+		t.Errorf("the token expires %s after its trade began, want %s: exp %d, want %d to %d",
+			time.Unix(exp, 0).Sub(before).Round(time.Second), noScopeLifetime, exp, low, high)
 	}
 }
 
