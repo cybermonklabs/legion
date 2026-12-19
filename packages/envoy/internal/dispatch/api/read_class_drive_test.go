@@ -677,7 +677,7 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 					len(statement.writes) == 1 && lastUsedUpdate.MatchString(statement.sql)) {
 					continue
 				}
-				t.Errorf("the history request ran a statement that was not a read or the credential's last-use update: %s", statement.sql)
+				t.Errorf("the history request ran a statement that was not a read or the credential's last-use update (PROBE on the request's context: %v): %s", statement.marked, statement.sql)
 			}
 		})
 	}
