@@ -88,8 +88,8 @@ func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, forcing noLea
 			return
 		default:
 		}
-		_ = msg.Respond(clusterNotAvailable(forcing.refused))
 		close(refused)
+		_ = msg.Respond(clusterNotAvailable(forcing.refused))
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -125,9 +125,14 @@ func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, forcing noLea
 	})
 	stopAnswering()
 	if result.client != nil || result.err != nil {
-		t.Fatalf("the start returned before its %s drew the answer of a cluster with no JetStream leader: %v", forcing.refused, result.err)
+		select {
+		case <-refused:
+			// The 10008 was sent as the start returned: the rows below read what it returned.
+		default:
+			t.Fatalf("the start returned before its %s drew the answer of a cluster with no JetStream leader: %v", forcing.refused, result.err)
+		}
 	}
-	if thaw {
+	if thaw && result.client == nil && result.err == nil {
 		testwait.Until(t, "the start to say it waits for a JetStream leader, or to return", func() (string, bool) {
 			select {
 			case result = <-done:
@@ -233,7 +238,8 @@ func TestAWaitOnAStreamWhoseReadDrawsNoLeaderReadsItAgain(t *testing.T) {
 	t.Parallel()
 	for _, step := range []streamStep{afterCreate, afterRaise, afterOpen} {
 		reads := &scriptedReads{script: []string{"noleader"}}
-		if err := awaitStreamLeader(t.Context(), slog.New(slog.DiscardHandler), reads, step, "KV_envoy_noleader_test"); err != nil {
+		// The reads are counted, so none is abandoned at the first read limit (countedReads).
+		if err := awaitStreamLeader(countedReads(t.Context()), slog.New(slog.DiscardHandler), reads, step, "KV_envoy_noleader_test"); err != nil {
 			t.Fatalf("after %s: the wait = %v, want nil once a read finds the stream's leader serving", step, err)
 		}
 		if got := reads.reads.Load(); got != 2 {

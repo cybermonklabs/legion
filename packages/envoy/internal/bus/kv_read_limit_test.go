@@ -406,7 +406,8 @@ func TestAStreamNotFoundIsReadAgainOnlyAfterACreate(t *testing.T) {
 		t.Run(row.step.String(), func(t *testing.T) {
 			t.Parallel()
 			reads := &scriptedReads{script: []string{"missing"}}
-			err := awaitStreamLeader(t.Context(), slog.Default(), reads, row.step, "KV_envoy_missing_test")
+			// The reads are counted, so none is abandoned at the first read limit (countedReads).
+			err := awaitStreamLeader(countedReads(t.Context()), slog.Default(), reads, row.step, "KV_envoy_missing_test")
 			switch {
 			case row.readAgain && (err != nil || reads.reads.Load() != 2):
 				t.Fatalf("after %s: the wait = %v after %d reads, want nil after 2: the member had not applied the create", row.step, err, reads.reads.Load())
