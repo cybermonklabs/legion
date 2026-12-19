@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressStated
 import Cores.Workflow.ProgressClose
+import Cores.Workflow.ProgressWrites
 
 /-!
 # The SHARED stalls of #10082's core, each refuting progress by a fact (INFRA-6532)
@@ -30,6 +31,8 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | A task on main waiting at its merge's gate for another task (`MainGateWaits`) | `mainGate_stalls` |
 | A task idle at its review whose reviewer's report was taken (`ReviewRoundOpen`) | `reviewRound_stalls` |
 | The close's settle leaves a state one more attestation settle pass would change (`SettleUnfixed`) | `settleFixpoint_stalls` |
+| A carried running task idle at a step with nothing owed after a re-admission (`Writes.ReadmitStalls`) | `readmit_stalls` |
+| A tree-cleared member left at its step, its pull request deleted, no owe and no run | ProgressProof's `treeClear_route_breaks` (`infra-6532/progress-b`) |
 -/
 
 namespace Workflow
@@ -755,6 +758,52 @@ theorem settleFixpoint_stalls :
     decide +kernel
   · exact stuck_of (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-! ## A re-admission that carries a running task (row: p-guarantee-reach PR-9) -/
+
+def testPlain : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t" }
+
+/-- Task `a` runs its test at place 1, idle; its tester's run is open in generation 3, its row not written. -/
+def carriedTask : Task := { (default : Task) with id := "a", line := [testPlain], «at» := 1, state := TaskRunning }
+
+/-- Generation 3: `a`'s tester's run of entry 1 open and standing; its report is owed (M3). -/
+def beforeReadmit : State :=
+  { (default : State) with
+    generation := 3, owner := "L-1/architect", tasks := [carriedTask], runningAgentsKnown := true,
+    runs := [ran "a" Tester "t" 1 1], entries := [{ role := Tester, entry := 1 }],
+    openRuns := [{ (default : OpenRun) with
+                   generation := 3, task := "a", place := 1, role := Tester, claim := "t", entry := 1 }] }
+
+/-- The re-admission into generation 4 (`Readmitted`): the task carried with its place and state, the runs of the old
+generation not the new one's; the record's open run, of generation 3, stays for the engine to end. -/
+def readmitted : State := { beforeReadmit with generation := 4, runs := [] }
+
+def readmitFact : List Act := [.write readmitted]
+
+/-- **Stall: a carried running task idle at a step with nothing owed after a re-admission** (`Writes.ReadmitStalls`,
+`ProgressWrites.lean`; p-guarantee-reach PR-9, the re-admission as a workflow-core event). From `beforeReadmit`, where
+`a`'s report is owed (M3), the fact's one act is the re-admission (`EngineWrite.readmit`), which on #10082 leaves no
+start to the fact: a carried running task stays idle with nothing owed until admission's next promotion pass
+(`admit/admit.go:3452-3591`), which the copy does not model. The write's result is in `ReadmitStalls`: `a` runs at its
+step waiting for nothing and carries nothing in generation 4 (its run is of generation 3). The close ends nothing the
+core owes and starts nothing: `a` has no start owed, no run of the generation (M3), and stands at a test, which no
+notice reads. -/
+theorem readmit_stalls :
+    Stalls beforeReadmit readmitFact 300 [] carriedTask ∧ NextMove (fun _ => True) beforeReadmit carriedTask ∧
+      Readmitted beforeReadmit readmitted ∧ Writes.ReadmitStalls readmitted := by
+  have hre : Readmitted beforeReadmit readmitted := by
+    refine ⟨by decide +kernel, rfl, rfl, fun k hk => ?_, rfl⟩
+    have hk1 : k = 0 := by simpa [beforeReadmit] using hk
+    subst hk1
+    exact ⟨rfl, fun h => absurd h (by decide +kernel)⟩
+  refine ⟨⟨by inv_dec (fun _ => 0), by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
+    fun _ => idle_other_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
+    NextMove.report (by decide +kernel) (by decide +kernel), hre,
+    ⟨carriedTask, by decide +kernel, rfl, by decide +kernel, Or.inl ⟨rfl, by decide +kernel⟩⟩⟩
+  refine ⟨trivial, [], [], EngineWrite.readmit _ _ hre, by contract_dec (fun _ => 0), by decide +kernel,
+    by decide +kernel, ?_⟩
+  exact ⟨rfl, by decide +kernel, rfl, by decide +kernel⟩
+
 /-! ## The axioms check: every control rests on the three standard axioms alone -/
 
 /-- info: 'Workflow.Progress.Stalls.Stalls.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -799,6 +848,8 @@ info: 'Workflow.Progress.Stalls.headsUnrecorded_stalls' depends on axioms: [prop
 info: 'Workflow.Progress.Stalls.settleFixpoint_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms settleFixpoint_stalls
+/-- info: 'Workflow.Progress.Stalls.readmit_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms readmit_stalls
 
 end Stalls
 end Progress
