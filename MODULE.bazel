@@ -11,23 +11,27 @@ bazel_dep(name = "gazelle", version = "0.54.0")
 # out of memory. The first patch has each reserve memory by its size (the patch's comments give the
 # measurements). The second names each SDK's LICENSE in its GoSDK provider, in no action's inputs,
 # so the declared go tool (bazel/tools/defs.bzl) holds it and a test that copies the standard
-# library's license (scripts/go-third-party-notices.sh) reads a declared file. The third is rules_go
-# 0.66.0's nogo_main.go call of golang.org/x/tools' internal facts.NewDecoder, which takes a package
-# lookup too in the x/tools the modules require, v0.54.0, against which go_deps builds nogo:
-# 0.65.0's call, written for its own v0.51.0, does not compile. A change of the modules'
-# golang.org/x/tools version must check this patch again, since every Go compile now runs nogo, and
-# a nogo that does not build fails them all; it also changes the analyzers' code (go vet runs the
-# SDK's vendored copy). The fourth drops nogo's //nolint comments, which go vet never honored, so no
-# comment can silence a vet analyzer. The fifth gives the analyzers what go vet gives them beside
-# the compiled files: the declared sources the build constraints exclude, whose build tags and
-# directives the buildtag and directive analyzers check (a file of another platform, such as a
-# _windows.go, that no vet variant compiles), and the non-Go sources (rules_go 0.66.0's part of it).
+# library's license (scripts/go-third-party-notices.sh) reads a declared file. The third names in
+# that provider, in no action's inputs, the files of the SDK's src/ that its srcs leave out, less
+# every testdata tree, so the declared go tool holds the _test.go files the go command opens in
+# each standard package it loads. The fourth is rules_go 0.66.0's nogo_main.go call of
+# golang.org/x/tools' internal facts.NewDecoder, which takes a package lookup too in the x/tools
+# the modules require, v0.54.0, against which go_deps builds nogo: 0.65.0's call, written for its
+# own v0.51.0, does not compile. A change of the modules' golang.org/x/tools version must check
+# this patch again, since every Go compile now runs nogo, and a nogo that does not build fails them
+# all; it also changes the analyzers' code (go vet runs the SDK's vendored copy). The fifth drops
+# nogo's //nolint comments, which go vet never honored, so no comment can silence a vet analyzer.
+# The sixth gives the analyzers what go vet gives them beside the compiled files: the declared
+# sources the build constraints exclude, whose build tags and directives the buildtag and
+# directive analyzers check (a file of another platform, such as a _windows.go, that no vet
+# variant compiles), and the non-Go sources (rules_go 0.66.0's part of it).
 single_version_override(
     module_name = "rules_go",
     patch_strip = 1,
     patches = [
         "//patches:rules_go-action-memory.patch",
         "//patches:rules_go-sdk-license.patch",
+        "//patches:rules_go-sdk-test-srcs.patch",
         "//patches:rules_go-nogo-facts-decoder.patch",
         "//patches:rules_go-nogo-no-nolint.patch",
         "//patches:rules_go-nogo-vet-files.patch",
