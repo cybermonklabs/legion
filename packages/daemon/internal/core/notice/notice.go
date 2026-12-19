@@ -1,12 +1,13 @@
 // Package notice is the notice core. It decides each notice from its recipient, the state of the
-// recipient's role holder, Envoy's answers and the clock: it delivers the notice to the recipient;
-// it sends the notice to the project's controller at once when the recipient cannot take it, at
-// Envoy's dead letter of the recipient's copy, and at its own bound (Envoy's keep plus its longest
-// expiry lag) where no dead letter comes; it ends the notice when a session took it, by Envoy's
-// answer or by its receipt that a later holder took the kept copy; it writes an upgrade notice its
-// recipient cannot take on its issue with one alert and sends the controller no copy; and it writes
-// a notice the controller cannot take into the project's outage item. A notice whose publish has no
-// answer yet stays put. The daemon holds no obligation for a notice.
+// recipient's holder, Envoy's answers and the clock. It delivers the notice to its recipient, a
+// role or the project's controller. Where Legion cannot start the recipient, where the recipient
+// refuses it, at Envoy's dead letter of the recipient's copy, and at its own bound (Envoy's keep
+// plus its longest expiry lag) where no dead letter comes, it writes the notice on its issue as a
+// Dispatch message with one alert, and holds it no more. So each notice reaches one of two
+// places: its recipient, or its issue page with one alert. No agent carries a notice for another,
+// the controller included, and the core writes nothing into the project's outage item. It ends a
+// notice when a session took it, by Envoy's receipt. A notice whose publish has no answer yet
+// stays put. The daemon holds no obligation for a notice.
 //
 // It is the Go copy of Cores/Notice/Step.lean's step, field for field and effect for effect, so it
 // keeps what Cores/Notice/Proofs.lean proves of that step. Like every core it reads no clock,
@@ -103,7 +104,7 @@ type Holder struct {
 	Eligible bool
 }
 
-// Notice is one notice the core holds: published to its current target and not yet taken there.
+// Notice is one notice the core holds: published to its recipient and not yet taken there.
 type Notice struct {
 	ID   string
 	To   Target
@@ -112,23 +113,12 @@ type Notice struct {
 	Created core.Time
 	// Attempts counts its publishes; a result names the publish it answers by this count.
 	Attempts int64
-	// Escalated says it went on to the controller.
-	Escalated bool
-	// Sent is when the publish to its current target went out; the bound there ends at
-	// Sent+Keep+Lag (Limits.Bound).
+	// Sent is when its first publish went out; its bound ends at Sent+Keep+Lag (Limits.Bound).
 	Sent core.Time
 	// Awaiting says its current publish has no answer yet: each publish sets it, and any answer to
 	// that publish clears it. A notice that awaits an answer stays put: no rule moves it until that
-	// publish is answered, so no move sends a second copy while the first may still be on its way.
+	// publish is answered, so no move happens while its copy may still be on its way.
 	Awaiting bool
-}
-
-// Target is where x waits now: its recipient, until it went on to the controller.
-func (x Notice) Target() Target {
-	if x.Escalated {
-		return ControllerTarget
-	}
-	return x.To
 }
 
 // RoleHolder is one role's holder as last told.
@@ -251,15 +241,13 @@ const (
 	Deliver EffectKind = "deliver"
 	// Start wants a session of Target for ID.
 	Start EffectKind = "start"
-	// Escalate publishes Attempt of ID to the project's controller, asking Envoy to keep it for
-	// KeepFor.
+	// Escalate publishes Attempt of ID, a notice addressed to the project's controller, to the
+	// controller, asking Envoy to keep it for KeepFor.
 	Escalate EffectKind = "escalate"
 	// Issue writes ID on its issue as a Dispatch message.
 	Issue EffectKind = "issue"
 	// Alert gives the alert route one alert of ID, or the log line where no alert topic is set.
 	Alert EffectKind = "alert"
-	// Outage writes ID into the project's outage item.
-	Outage EffectKind = "outage"
 )
 
 type Effect struct {
@@ -270,9 +258,9 @@ type Effect struct {
 	// Attempt is a deliver's or an escalate's.
 	Attempt int64
 	// KeepFor is a deliver's or an escalate's: how long Envoy is asked to keep the publish, the
-	// time left of the keep from the notice's first publish at that target (keepLeft). Each
-	// publish asks for what is left, never the whole keep again, so no copy Envoy keeps outlives
-	// the notice's bound at its target (the model's KeptWithinBound).
+	// time left of the keep from the notice's first publish (keepLeft). Each publish asks for what
+	// is left, never the whole keep again, so no copy Envoy keeps outlives the notice's bound (the
+	// model's KeptWithinBound).
 	KeepFor core.Time
 	// Target is a start's.
 	Target Target
@@ -281,11 +269,11 @@ type Effect struct {
 // Limits is the core's allowances: Keep, Envoy's keep, how long a published message waits for a
 // session of its target; Lag, Envoy's longest lag from a kept copy's keep end to its drop and its
 // dead letter; and Grain, the unit of the keep Envoy takes (keep_for is whole minutes from one
-// minute, bus.ParseKeepFor). The core sends a notice on from a target at Envoy's dead letter of that
-// target's copy, and at its own bound, Keep plus Lag, only where no dead letter comes. The runner
-// reads Keep from Envoy's own window (roleholder.KeptRoleWindow), so the core and the listener keep
-// one clock, Lag from the age at which Envoy's sweep warns of a copy no walk ended, and Grain is one
-// minute.
+// minute, bus.ParseKeepFor). The core moves a notice on from its recipient at Envoy's dead letter
+// of the recipient's copy, and at its own bound, Keep plus Lag, only where no dead letter comes.
+// The runner reads Keep from Envoy's own window (roleholder.KeptRoleWindow), so the core and the
+// listener keep one clock, Lag from the age at which Envoy's sweep warns of a copy no walk ended,
+// and Grain is one minute.
 type Limits struct{ Keep, Lag, Grain core.Time }
 
 // floor is t floored to a whole number of grains: t itself where Grain is 1, and 0 where it is 0,
@@ -297,5 +285,5 @@ func (l Limits) floor(t core.Time) core.Time {
 	return t / l.Grain * l.Grain
 }
 
-// Bound is the core's bound at t: Keep plus Lag, the same at both targets.
+// Bound is the core's bound at t: Keep plus Lag, the same at every recipient.
 func (l Limits) Bound(_ Target) core.Time { return l.Keep + l.Lag }

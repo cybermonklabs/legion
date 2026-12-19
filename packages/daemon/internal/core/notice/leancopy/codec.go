@@ -51,14 +51,13 @@ type Holder struct {
 }
 
 type Notice struct {
-	ID        int64
-	To        Target
-	Kind      notice.Kind
-	Created   int64
-	Attempts  int64
-	Escalated bool
-	Sent      int64
-	Awaiting  bool
+	ID       int64
+	To       Target
+	Kind     notice.Kind
+	Created  int64
+	Attempts int64
+	Sent     int64
+	Awaiting bool
 }
 
 type RoleHolder struct {
@@ -104,7 +103,7 @@ func holder(h notice.Holder) Holder { return Holder{State: h.State, Eligible: h.
 
 func (n *Names) Notice(x notice.Notice) Notice {
 	return Notice{ID: n.Number(x.ID), To: n.Target(x.To), Kind: x.Kind, Created: int64(x.Created), Attempts: x.Attempts,
-		Escalated: x.Escalated, Sent: int64(x.Sent), Awaiting: x.Awaiting}
+		Sent: int64(x.Sent), Awaiting: x.Awaiting}
 }
 
 func (n *Names) State(s notice.State) State {
@@ -219,7 +218,7 @@ var (
 	outcomes   = tags[notice.OutcomeKind]{notice.Stored, notice.Held, notice.Refused, notice.Failed}
 	eventKinds = tags[notice.EventKind]{notice.EventRaise, notice.EventResult, notice.EventHolder, notice.EventTick,
 		notice.EventExpired, notice.EventTaken}
-	effectKinds = tags[notice.EffectKind]{notice.Deliver, notice.Start, notice.Escalate, notice.Issue, notice.Alert, notice.Outage}
+	effectKinds = tags[notice.EffectKind]{notice.Deliver, notice.Start, notice.Escalate, notice.Issue, notice.Alert}
 )
 
 func PutLimits(w *leancodec.Writer, l notice.Limits) {
@@ -287,20 +286,18 @@ func PutNotice(w *leancodec.Writer, x Notice) {
 	kinds.put(w, x.Kind)
 	w.Nat(x.Created)
 	w.Nat(x.Attempts)
-	w.Bool(x.Escalated)
 	w.Nat(x.Sent)
 	w.Bool(x.Awaiting)
 }
 
 func GetNotice(r *leancodec.Reader) Notice {
 	return Notice{ID: r.Nat(), To: GetTarget(r), Kind: kinds.get(r, "notice kind"), Created: r.Nat(), Attempts: r.Nat(),
-		Escalated: r.Bool(), Sent: r.Nat(), Awaiting: r.Bool()}
+		Sent: r.Nat(), Awaiting: r.Bool()}
 }
 
 func MarkNotice(p int64, x Notice) Notice {
 	return Notice{ID: x.ID + p + 1, To: MarkTarget(p+2, x.To), Kind: x.Kind, Created: x.Created + p + 4,
-		Attempts: x.Attempts + p + 5, Escalated: leancodec.MarkBool(p+6, x.Escalated), Sent: x.Sent + p + 7,
-		Awaiting: leancodec.MarkBool(p+8, x.Awaiting)}
+		Attempts: x.Attempts + p + 5, Sent: x.Sent + p + 6, Awaiting: leancodec.MarkBool(p+7, x.Awaiting)}
 }
 
 func putRoleHolder(w *leancodec.Writer, h RoleHolder) {

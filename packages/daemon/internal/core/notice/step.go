@@ -27,66 +27,54 @@ func holderOf(s State, t Target) Holder {
 	return Holder{}
 }
 
-// canSend says x may go to its current target: the target takes it, and an upgrade notice never
-// goes to the controller.
+// canSend says x may go to its recipient: the recipient takes it, and an upgrade notice never goes
+// to the controller.
 func canSend(s State, x Notice) bool {
-	return holderOf(s, x.Target()).takes() && !(x.Kind == Upgrade && x.Target().controller)
+	return holderOf(s, x.To).takes() && !(x.Kind == Upgrade && x.To.controller)
 }
 
-// keepLeft is the time Envoy is asked to keep x's next publish at its current target: the time
-// left of the keep from x's first publish there, Sent plus Keep less the clock (0 once that is
-// gone, as the model's truncated subtraction of times gives), floored to Envoy's grain, since
-// Envoy takes whole minutes only (Limits.floor, bus.ParseKeepFor). The first publish at a target
-// asks for the whole keep, since Sent is that publish's time, and each later one for what is left,
-// so Envoy's copy ends by Sent plus Keep however often the core publishes again; flooring only
-// shortens it.
+// keepLeft is the time Envoy is asked to keep x's next publish: the time left of the keep from x's
+// first publish, Sent plus Keep less the clock (0 once that is gone, as the model's truncated
+// subtraction of times gives), floored to Envoy's grain, since Envoy takes whole minutes only
+// (Limits.floor, bus.ParseKeepFor). The first publish asks for the whole keep, since Sent is that
+// publish's time, and each later one for what is left, so Envoy's copy ends by Sent plus Keep
+// however often the core publishes again; flooring only shortens it.
 func keepLeft(l Limits, s State, x Notice) core.Time {
 	return l.floor(max(0, x.Sent+l.Keep-s.Now))
 }
 
-// hasKeepLeft says at least one grain of the keep at x's current target is left: the core
-// publishes x again only while it is (onResult's Failed). With less left, the notice waits at its
-// target for its bound or its dead letter, as with none left, since Envoy takes no keep under one
-// grain.
+// hasKeepLeft says at least one grain of x's keep is left: the core publishes x again only while
+// it is (onResult's Failed). With less left, the notice waits at its recipient for its bound or its
+// dead letter, as with none left, since Envoy takes no keep under one grain.
 func hasKeepLeft(l Limits, s State, x Notice) bool { return s.Now+l.Grain <= x.Sent+l.Keep }
 
-// sendTo is the publish of x's current attempt to its current target, asking for the keep left
-// there.
+// sendTo is the publish of x's current attempt to its recipient, asking for the keep left.
 func sendTo(l Limits, s State, x Notice) []Effect {
-	if t := x.Target(); !t.controller {
+	if t := x.To; !t.controller {
 		return []Effect{{Kind: Deliver, ID: x.ID, Role: t.role, Attempt: x.Attempts, KeepFor: keepLeft(l, s, x)}}
 	}
 	return []Effect{{Kind: Escalate, ID: x.ID, Attempt: x.Attempts, KeepFor: keepLeft(l, s, x)}}
 }
 
-// startFor is a start of x's target for x, where its holder is startable.
+// startFor is a start of x's recipient for x, where its holder is startable.
 func startFor(s State, x Notice) []Effect {
-	if holderOf(s, x.Target()).startable() {
-		return []Effect{{Kind: Start, ID: x.ID, Target: x.Target()}}
+	if holderOf(s, x.To).startable() {
+		return []Effect{{Kind: Start, ID: x.ID, Target: x.To}}
 	}
 	return nil
 }
 
-// moveOn is x leaving its current target: an upgrade notice onto its issue with one alert; a plain
-// notice at the controller into the outage item; a plain notice at its recipient to the controller
-// when the controller takes it, else into the outage item. A notice that goes to the controller
-// starts the controller's bound now and awaits the answer to that publish. The bool says the
-// notice stays held.
-func moveOn(l Limits, s State, x Notice) (Notice, bool, []Effect) {
-	switch {
-	case x.Kind == Upgrade:
-		return Notice{}, false, []Effect{{Kind: Issue, ID: x.ID}, {Kind: Alert, ID: x.ID}}
-	case x.Target().controller, !s.Controller.takes():
-		return Notice{}, false, []Effect{{Kind: Outage, ID: x.ID}}
-	}
-	y := x
-	y.Escalated, y.Attempts, y.Sent, y.Awaiting = true, x.Attempts+1, s.Now, true
-	return y, true, append(sendTo(l, s, y), startFor(s, y)...)
+// moveOn is x leaving its recipient: written on its issue as a Dispatch message, with one alert,
+// and held no more. No agent carries it, the controller included, so no move publishes it
+// anywhere; the issue write is the runner's, retried until Dispatch takes it. The bool says the
+// notice stays held, and it never does.
+func moveOn(_ Limits, _ State, x Notice) (Notice, bool, []Effect) {
+	return Notice{}, false, []Effect{{Kind: Issue, ID: x.ID}, {Kind: Alert, ID: x.ID}}
 }
 
-// publish is x's next publish to its current target, awaiting its answer, or its move on where the
-// target does not take it. The bound at that target stays: Sent does not move, and the publish asks
-// Envoy for the keep left (keepLeft).
+// publish is x's next publish to its recipient, awaiting its answer, or its move on where the
+// recipient does not take it. The bound stays: Sent does not move, and the publish asks Envoy for
+// the keep left (keepLeft).
 func publish(l Limits, s State, x Notice) (Notice, bool, []Effect) {
 	if !canSend(s, x) {
 		return moveOn(l, s, x)
@@ -97,10 +85,10 @@ func publish(l Limits, s State, x Notice) (Notice, bool, []Effect) {
 	return y, true, append(sendTo(l, s, y), startFor(s, y)...)
 }
 
-// mustMove says x must leave its current target: it awaits no answer, and the target does not take
-// it or its bound there ended.
+// mustMove says x must leave its recipient: it awaits no answer, and the recipient does not take it
+// or its bound ended.
 func mustMove(l Limits, s State, x Notice) bool {
-	return !x.Awaiting && (!canSend(s, x) || x.Sent+l.Bound(x.Target()) <= s.Now)
+	return !x.Awaiting && (!canSend(s, x) || x.Sent+l.Bound(x.To) <= s.Now)
 }
 
 // settle moves x on when it must, after every event, and keeps it otherwise.
@@ -114,8 +102,8 @@ func settle(l Limits, s State, x Notice) (Notice, bool, []Effect) {
 // onResult is Envoy's answer o to x's current publish, which ends its wait for that answer: a
 // stored or kept publish leaves x held, its receipt owed, since no answer says a session took it;
 // a refusal moves it on at once; a failed publish moves on where it must, goes again under the same
-// bound while the keep at its target has time left, and otherwise waits there for its bound, so no
-// publish asks Envoy to keep a copy past that bound.
+// bound while its keep has time left, and otherwise waits for its bound, so no publish asks Envoy
+// to keep a copy past that bound.
 func onResult(l Limits, s State, x Notice, o Outcome) (Notice, bool, []Effect) {
 	switch o.Kind {
 	case Refused:
@@ -135,11 +123,11 @@ func onResult(l Limits, s State, x Notice, o Outcome) (Notice, bool, []Effect) {
 	return x, true, nil
 }
 
-// expire is Envoy's dead letter of the copy of x it kept for t: x moves on from t now, where t is
-// its current target and it awaits no answer. A dead letter of a copy for a target x has left, or
-// one that comes while its publish has no answer, changes nothing.
+// expire is Envoy's dead letter of the copy of x it kept for t: x moves on now, where t is its
+// recipient and it awaits no answer. A dead letter of a copy for another target, or one that
+// comes while its publish has no answer, changes nothing.
 func expire(l Limits, s State, x Notice, t Target) (Notice, bool, []Effect) {
-	if x.Target() == t && !x.Awaiting {
+	if x.To == t && !x.Awaiting {
 		return moveOn(l, s, x)
 	}
 	return x, true, nil
@@ -200,7 +188,7 @@ func holderStarts(ns []Notice, t Target, h Holder) []Effect {
 	}
 	var effects []Effect
 	for _, x := range ns {
-		if x.Target() == t {
+		if x.To == t {
 			effects = append(effects, Effect{Kind: Start, ID: x.ID, Target: t})
 		}
 	}
