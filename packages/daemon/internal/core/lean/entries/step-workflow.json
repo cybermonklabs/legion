@@ -7389,6 +7389,31 @@
       "name": "Workflow.Faults.SignOffRefused.plant_acceptance_alone",
       "module": "Cores.Workflow.Faults.SignOffRefused",
       "test": "TestLean_Faults_SignOffRefused_plant_acceptance_alone"
+    },
+    {
+      "name": "Workflow.VersionRules.later_over_kept_starts_nothing",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_later_over_kept_starts_nothing"
+    },
+    {
+      "name": "Workflow.VersionRules.as_before_but_kept",
+      "module": "Cores.Workflow.VersionRules",
+      "test": "TestLean_VersionRules_as_before_but_kept"
+    },
+    {
+      "name": "Workflow.Faults.LaterStartsKept.later_rule",
+      "module": "Cores.Workflow.Faults.LaterStartsKept",
+      "test": "TestLean_Faults_LaterStartsKept_later_rule"
+    },
+    {
+      "name": "Workflow.Faults.LaterStartsKept.plant_starts_x",
+      "module": "Cores.Workflow.Faults.LaterStartsKept",
+      "test": "TestLean_Faults_LaterStartsKept_plant_starts_x"
+    },
+    {
+      "name": "Workflow.Faults.LaterStartsKept.probe_green",
+      "module": "Cores.Workflow.Faults.LaterStartsKept",
+      "test": "TestLean_Faults_LaterStartsKept_probe_green"
     }
   ],
   "faults": [
@@ -9745,6 +9770,16 @@
       "test": "TestLean_Faults_SignOffRefused_refutes_alone",
       "valid": "Workflow.Faults.SignOffRefused.control",
       "valid_test": "TestLean_Faults_SignOffRefused_control"
+    },
+    {
+      "id": "later-starts-kept",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LaterStartsKept",
+      "refutes": "Workflow.Faults.LaterStartsKept.later_rule",
+      "witness": "Workflow.Faults.LaterStartsKept.refutes",
+      "test": "TestLean_Faults_LaterStartsKept_refutes",
+      "valid": "Workflow.Faults.LaterStartsKept.control",
+      "valid_test": "TestLean_Faults_LaterStartsKept_control"
     }
   ]
 }

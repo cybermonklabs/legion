@@ -3859,7 +3859,9 @@ var versionRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.VersionRul
 	"Workflow.VersionRules.starts_one_change",
 	"Workflow.VersionRules.judge_as_today",
 	"Workflow.VersionRules.attested_not_carried",
-	"Workflow.VersionRules.attested_agrees_join")
+	"Workflow.VersionRules.attested_agrees_join",
+	"Workflow.VersionRules.later_over_kept_starts_nothing",
+	"Workflow.VersionRules.as_before_but_kept")
 
 func TestLean_VersionRules_identical_writes_nothing(t *testing.T) {
 	versionRules.Check(t, "Workflow.VersionRules.identical_writes_nothing")
@@ -3927,6 +3929,14 @@ func TestLean_VersionRules_attested_not_carried(t *testing.T) {
 
 func TestLean_VersionRules_attested_agrees_join(t *testing.T) {
 	versionRules.Check(t, "Workflow.VersionRules.attested_agrees_join")
+}
+
+func TestLean_VersionRules_later_over_kept_starts_nothing(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.later_over_kept_starts_nothing")
+}
+
+func TestLean_VersionRules_as_before_but_kept(t *testing.T) {
+	versionRules.Check(t, "Workflow.VersionRules.as_before_but_kept")
 }
 
 var faultsVersionStartsEnded = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.VersionStartsEnded",
@@ -4109,4 +4119,31 @@ func TestLean_Faults_SignOffRefused_refutes_alone(t *testing.T) {
 
 func TestLean_Faults_SignOffRefused_control(t *testing.T) {
 	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.control")
+}
+
+var faultsLaterStartsKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LaterStartsKept",
+	"Workflow.Faults.LaterStartsKept.later_rule",
+	"Workflow.Faults.LaterStartsKept.plant_starts_x",
+	"Workflow.Faults.LaterStartsKept.probe_green",
+	"Workflow.Faults.LaterStartsKept.refutes",
+	"Workflow.Faults.LaterStartsKept.control")
+
+func TestLean_Faults_LaterStartsKept_later_rule(t *testing.T) {
+	faultsLaterStartsKept.Check(t, "Workflow.Faults.LaterStartsKept.later_rule")
+}
+
+func TestLean_Faults_LaterStartsKept_plant_starts_x(t *testing.T) {
+	faultsLaterStartsKept.Check(t, "Workflow.Faults.LaterStartsKept.plant_starts_x")
+}
+
+func TestLean_Faults_LaterStartsKept_probe_green(t *testing.T) {
+	faultsLaterStartsKept.Check(t, "Workflow.Faults.LaterStartsKept.probe_green")
+}
+
+func TestLean_Faults_LaterStartsKept_refutes(t *testing.T) {
+	faultsLaterStartsKept.Check(t, "Workflow.Faults.LaterStartsKept.refutes")
+}
+
+func TestLean_Faults_LaterStartsKept_control(t *testing.T) {
+	faultsLaterStartsKept.Check(t, "Workflow.Faults.LaterStartsKept.control")
 }

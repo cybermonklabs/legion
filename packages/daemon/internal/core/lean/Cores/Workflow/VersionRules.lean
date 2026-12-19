@@ -147,7 +147,11 @@ inductive Taken where
   | kept (s : State)
   deriving DecidableEq, Repr
 
-/-- The engine's take under LEGION's rules (the Go note's patch of `planGiven`, `versionChange` and `afterVersion`). -/
+/-- The engine's take under LEGION's rules (the Go note's patch of `planGiven`, `versionChange` and `afterVersion`). While
+a kept request of a version stands (the issue in verifying, a task of the plan in force waiting at no act), a later
+version that adds no task is written and starts nothing (LEGION 2026-12-19 09:17:15Z, on ProgressProof's FactNext
+`KeptRequest.md`; `afterVersion` returns before its starts): the change the judge opens carries the plan then in force
+(`judgeStart`), so the later version joins it. -/
 def take (g : Given) (v : Version) : Taken :=
   if v.number = g.inForce then .same
   else if g.s.lingers then .refused
@@ -156,6 +160,7 @@ def take (g : Given) (v : Version) : Taken :=
     if g.s.outOfWorkflow then .written { g.s with tasks := w }
     else if verifying g.s && !(added g.s v).isEmpty then
       if g.inPlace then .change (openChange g.s w) else .kept { g.s with tasks := w }
+    else if verifying g.s && g.s.tasks.any unstarted then .written { g.s with tasks := w }
     else if workStarted g.s then .written (startReady { g.s with tasks := w })
     else .written { g.s with tasks := w }
 
@@ -179,6 +184,19 @@ def takeToday (g : Given) (v : Version) : Taken :=
   else
     let w := written g.s v
     if workStarted g.s then .written (startReady { g.s with tasks := w })
+    else .written { g.s with tasks := w }
+
+/-- The take as the copy read it before LEGION's ruling of 09:17:15Z (6e619847), word for word: a later version over a
+kept request, adding no task, started every ready task once the work started. -/
+def takeBefore (g : Given) (v : Version) : Taken :=
+  if v.number = g.inForce then .same
+  else if g.s.lingers then .refused
+  else
+    let w := written g.s v
+    if g.s.outOfWorkflow then .written { g.s with tasks := w }
+    else if verifying g.s && !(added g.s v).isEmpty then
+      if g.inPlace then .change (openChange g.s w) else .kept { g.s with tasks := w }
+    else if workStarted g.s then .written (startReady { g.s with tasks := w })
     else .written { g.s with tasks := w }
 
 /-- The join as the copy read it before LEGION's ruling of 06:25:46Z (1921529e), word for word: every need and
@@ -348,13 +366,52 @@ starts as today. -/
 theorem judge_as_today (k : State) (h : k.tasks.any unstarted = false) : judgeStart k = judgeToday k := by
   simp [judgeStart, h]
 
-/-- **Control: a version at the issue's work is taken and started as today**: in the workflow, not in verifying or
-adding no task, the take is today's. -/
+/-- **Control: a version at the issue's work is taken and started as today**: in the workflow, not in verifying, or adding
+no task over a plan with no kept request (no task waiting at no act), the take is today's. The case this leaves out, a
+later version over a kept request, is `later_over_kept_starts_nothing`. -/
 theorem at_work_as_today (g : Given) (v : Version) (ho : g.s.outOfWorkflow = false)
-    (h : verifying g.s = false ∨ added g.s v = []) : take g v = takeToday g v := by
+    (h : verifying g.s = false ∨ added g.s v = [] ∧ g.s.tasks.any unstarted = false) : take g v = takeToday g v := by
   have hc : (verifying g.s && !(added g.s v).isEmpty) = false := by
-    rcases h with h | h <;> simp [h]
-  simp only [take, takeToday, ho, hc, Bool.false_eq_true, ↓reduceIte]
+    rcases h with h | ⟨h, -⟩ <;> simp [h]
+  have hk : (verifying g.s && g.s.tasks.any unstarted) = false := by
+    rcases h with h | ⟨-, h⟩ <;> simp [h]
+  simp only [take, takeToday, ho, hc, hk, Bool.false_eq_true, ↓reduceIte]
+
+/-- **A later version over a kept request starts nothing** (LEGION 2026-12-19 09:17:15Z): over an issue in verifying whose
+plan in force holds a task waiting at no act, a version that adds no task is written and starts nothing; the change the
+judge opens later carries the plan then in force, the later version's among it, where a task still waits there. -/
+theorem later_over_kept_starts_nothing (g : Given) (v : Version) (hv : v.number ≠ g.inForce) (hl : g.s.lingers = false)
+    (ho : g.s.outOfWorkflow = false) (hver : verifying g.s = true) (hk : g.s.tasks.any unstarted = true)
+    (ha : added g.s v = []) :
+    take g v = .written { g.s with tasks := written g.s v } ∧
+      ((written g.s v).any unstarted = true →
+        judgeStart { g.s with tasks := written g.s v } = openChange g.s (written g.s v)) := by
+  refine ⟨by simp [take, hv, hl, ho, hver, hk, ha], fun hu => ?_⟩
+  unfold judgeStart
+  split
+  · rfl
+  · rename_i hn
+    exact absurd hu hn
+
+/-- **The amendment moves only the kept case**: every take but a later version over a kept request (in verifying, adding
+no task, a task waiting at no act) is the take as it was before LEGION's ruling of 09:17:15Z. -/
+theorem as_before_but_kept (g : Given) (v : Version)
+    (h : (verifying g.s && (added g.s v).isEmpty && g.s.tasks.any unstarted) = false) : take g v = takeBefore g v := by
+  unfold take takeBefore
+  split
+  · rfl
+  · split
+    · rfl
+    · dsimp only
+      split
+      · rfl
+      · split
+        · rfl
+        · rename_i hc
+          have hk : (verifying g.s && g.s.tasks.any unstarted) = false := by
+            cases hv : verifying g.s <;> cases he : (added g.s v).isEmpty <;> cases hu : g.s.tasks.any unstarted <;>
+              simp_all
+          simp only [hk, Bool.false_eq_true, ↓reduceIte]
 
 /-! ## The join's carried-need case -/
 
@@ -559,6 +616,10 @@ info: 'Workflow.VersionRules.out_of_workflow_starts_nothing' depends on axioms: 
 #guard_msgs in #print axioms starts_one_change
 /-- info: 'Workflow.VersionRules.judge_as_today' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms judge_as_today
+/-- info: 'Workflow.VersionRules.later_over_kept_starts_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms later_over_kept_starts_nothing
+/-- info: 'Workflow.VersionRules.as_before_but_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms as_before_but_kept
 /-- info: 'Workflow.VersionRules.in_change_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms in_change_join
 /-- info: 'Workflow.VersionRules.openChange_marks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
