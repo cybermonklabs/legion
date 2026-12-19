@@ -434,17 +434,16 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
   | readyJoin i =>
     rw [joinStart, (Writes.clearHandoff_frame _ i).2]
     exact hone i _ (by rfl)
-  | endTasks ts hlen ht =>
+  | endTasks ts leave hlen ht =>
     intro t htm
     obtain ⟨k, hk, rfl⟩ := Writes.mem_getD (show t ∈ ts from htm)
     rw [ht k (hlen ▸ hk)]
-    by_cases hf : Finished (taskAt s k) = true
-    · rw [if_pos hf]
-      exact unheld_of_state rfl (h (taskAt s k) (Writes.getD_mem (hlen ▸ hk)))
-    · rw [if_neg hf]
-      refine isDone_unheld ?_
-      show isDone { taskAt s k with state := TaskDone, wait := "" } = true
-      simp [isDone]
+    refine isDone_unheld ?_
+    unfold isDone
+    dsimp only
+    by_cases hm : leave = false ∧ merges (taskAt s k) = true
+    · rw [if_pos hm]; decide
+    · rw [if_neg hm]; decide
   | gitHub s' _ hg =>
     refine unheld_pointwise h hg.2.2.1 fun k hk => ?_
     have he := congrArg Task.state (hg.2.2.2.1 k (hg.2.2.1 ▸ hk)).1
@@ -453,7 +452,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     refine unheld_pointwise h ha.1 fun k hk => ?_
     have he := congrArg Task.state (ha.2 k hk).1
     exact he
-  | engineMove i t merger ra _ _ _ _ _ _ _ _ _ hcase =>
+  | engineMove i t merger ra _ _ _ _ _ _ _ _ _ _ hcase =>
     show ∀ u ∈ (moveWrite s i t merger).tasks, Unheld u
     rw [(Writes.moveWrite_frame s i t merger).2]
     rcases hcase with ⟨hf, _⟩ | ⟨hr, _⟩ | ⟨hp, _⟩
@@ -464,7 +463,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     refine unheld_pointwise h hlen fun k hk => ?_
     have he := congrArg Task.state (ht k (hlen ▸ hk)).1
     exact he
-  | replan tasks rows planRoles _ hstart hnew hnd =>
+  | replan tasks rows planRoles _ _ hstart hnew hnd =>
     intro t' ht'
     by_cases hex : ∃ t ∈ s.tasks, t.id = t'.id ∧ ¬ Unstarted t
     · obtain ⟨t, ht, hid, hnu⟩ := hex

@@ -34,9 +34,9 @@ pull request and whether the set holds its close), or the write gives what the t
   `keeps_closeHeld`); the wait of a merging task for its attestation and a ready task's join start leave the task
   settled (`Settled`, `ledger_waitAttest`, `ledger_readyJoin`); a retro opened changes no open run's task, place or
   generation (`ledger_retroOpens`);
-- the leave and the end change leave every task the end does not read as finished done, and every task waiting for
-  nothing: a done task carries what it must in any state, and a task left as it stood is passed, verifying or done
-  (`Finished`, `ledger_endTasks`, `passed_of_finished`);
+- the leave and the end change leave every task done, but the merging task of an ended change verifying, and every
+  task waiting for nothing; the leave also takes the issue out of the workflow, which `Ledger` does not read: a done or
+  verifying task carries what it must in any state, and none is passed (`ledger_endTasks`);
 - a new generation with no plan rows leaves its one task unstarted or done (`ledger_newRun`); the default plan at the
   close leaves one unstarted task (`ledger_defaultPlan`); a re-admission that carries its run leaves each carried task
   as it stood, a wait for an agent ended, and owes the start of each running task at a step (`ledger_readmitCarried`);
@@ -568,81 +568,35 @@ theorem ledger_defaultPlan {E : List (String × Int64)} {s : State} {line : List
   refine ledger_intro (fun u hu => passedEnd_of_ne ?_) (fun u hu _ => carried_unstarted (hc u hu))
   rw [(hc u hu).1]; decide
 
-/-- A task the engine's end leaves in the state it had (`Finished`) and is not done is passed: a finished task's
-steps passed (`inputDone`: done, or on main with its steps passed). -/
-theorem passed_of_finished {t : Task} (hf : Finished t = true) (hd : isDone t = false) : t.state = TaskPassed := by
-  unfold Finished inputDone at hf
-  rw [hd, Bool.false_or] at hf
-  unfold standsOnMain at hf
-  have hsp : stepsPassed t = true := (Bool.and_eq_true_iff.mp hf).1
-  unfold stepsPassed at hsp
-  unfold isDone at hd
-  simp only [Bool.or_eq_true, beq_iff_eq] at hsp
-  simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at hd
-  exact hsp.elim (fun h => h.elim (fun h => h) (fun h => absurd h hd.1)) (fun h => absurd h hd.2)
-
-/-- **The leave and the end change** (`EngineWrite.endTasks`): every task the end does not read as finished is done,
-and every task waits for nothing. A done task carries what it must in any state (`carried_done`); a task left in the
-state it had is passed, verifying or done, and a passed one keeps the history it carried, its line and its place kept
-(`passed_of_finished`). -/
-theorem ledger_endTasks {P : List (String × Int64)} {s : State} {ts : List Task}
+/-- **The leave and the end change** (`EngineWrite.endTasks`): every task ends done, but the merging task of an ended
+change stands verifying (`leave = false`), and every task waits for nothing; the leave also takes the issue out of the
+workflow, which `Ledger` does not read. A done or verifying task that waits for nothing carries what it must in any
+state (`carried_done`), and none is passed, so the ledger holds of any list. -/
+theorem ledger_endTasks {P : List (String × Int64)} {s : State} {ts : List Task} {leave : Bool}
     (hlen : ts.length = s.tasks.length)
     (ht : ∀ k, k < s.tasks.length → ts.getD k default =
-      { taskAt s k with state := (if Finished (taskAt s k) then (taskAt s k).state else TaskDone), wait := "" })
-    (hL : Ledger P s) :
-    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) { s with tasks := ts } := by
-  refine ledger_intro (fun u hu => ?_) (fun u hu hnot => ?_)
-  · obtain ⟨k, hk, rfl⟩ := mem_getD (show u ∈ ts from hu)
-    have he := ht k (hlen ▸ hk)
-    unfold PassedEnd
-    rw [he]
+      { taskAt s k with state := (if leave = false ∧ merges (taskAt s k) = true then TaskVerifying else TaskDone),
+                        wait := "" }) :
+    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64)))
+      { s with tasks := ts, outOfWorkflow := leave || s.outOfWorkflow } := by
+  have hc : ∀ u ∈ ts, isDone u = true ∧ u.wait = "" := by
+    intro u hu
+    obtain ⟨k, hk, rfl⟩ := mem_getD hu
+    rw [ht k (hlen ▸ hk)]
+    refine ⟨?_, rfl⟩
+    unfold isDone
     dsimp only
-    intro hst
-    by_cases hf : Finished (taskAt s k) = true
-    · rw [if_pos hf] at hst
-      exact Ledger.passed hL (getD_mem (hlen ▸ hk)) hst
-    · rw [if_neg hf] at hst
-      exact absurd hst (by decide)
-  · obtain ⟨k, hk, rfl⟩ := mem_getD (show u ∈ ts from hu)
-    have hkl : k < s.tasks.length := hlen ▸ hk
-    have he := ht k hkl
-    by_cases hd : isDone (ts.getD k default) = true
-    · exact carried_done hd (by rw [he])
-    · have hf : Finished (taskAt s k) = true := by
-        cases hF : Finished (taskAt s k) with
-        | false =>
-          refine absurd ?_ hd
-          show isDone (ts.getD k default) = true
-          rw [he]
-          unfold isDone
-          dsimp only
-          rw [if_neg (by rw [hF]; exact Bool.false_ne_true)]
-          all_goals decide
-        | true => rfl
-      have hst : (ts.getD k default).state = (taskAt s k).state := by rw [he]; dsimp only; rw [if_pos hf]
-      have hdo : isDone (taskAt s k) = false := by
-        have hiq : isDone (ts.getD k default) = isDone (taskAt s k) := by unfold isDone; rw [hst]
-        rw [← hiq]
-        simpa using hd
-      have hpass : (taskAt s k).state = TaskPassed := passed_of_finished hf hdo
-      have hnot' : ((taskAt s k).id, (taskAt s k).«at») ∉ P := by
-        have := (not_mem_append_filter hnot).1
-        rw [he] at this
-        exact this
-      obtain ⟨hLoc, -, -, -⟩ := (carried_iff s (taskAt s k)).1 (Ledger.carried hL (getD_mem hkl) hnot')
-      have hnr : (taskAt s k).state ≠ TaskRunning := by rw [hpass]; decide
-      rw [he]
-      rw [if_pos hf]
-      dsimp only
-      have hwt : ({ taskAt s k with state := (taskAt s k).state, wait := "" } : Task).wait ≠ WaitAttestation := by
-        show ("" : String) ≠ WaitAttestation
-        decide
-      have hag : ({ taskAt s k with state := (taskAt s k).state, wait := "" } : Task).wait ≠ WaitAgent := by
-        show ("" : String) ≠ WaitAgent
-        decide
-      refine (carried_iff _ _).2 ⟨⟨hLoc.1, Or.inl rfl, fun hr => absurd hr hnr, fun _ => hLoc.2.2.2.1 (Or.inl hpass),
-        fun _ => hLoc.2.2.2.2.1 hpass, fun hwa => absurd hwa hwt⟩,
-        fun hi => absurd hi.1 hnr, fun hi => absurd hi.1 hnr, fun _ ha => absurd ha hag⟩
+    by_cases hm : leave = false ∧ merges (taskAt s k) = true
+    · rw [if_pos hm]; decide
+    · rw [if_neg hm]; decide
+  have hnp : ∀ u ∈ ts, u.state ≠ TaskPassed := by
+    intro u hu hp
+    have hd := (hc u hu).1
+    unfold isDone at hd
+    rw [hp] at hd
+    exact absurd hd (by decide)
+  exact ledger_intro (fun u hu => passedEnd_of_ne (hnp u hu))
+    (fun u hu _ => carried_done (hc u hu).1 (hc u hu).2)
 
 /-- The engine's ancestry read writes each task's `passedHeadOnMain` alone. -/
 theorem keeps_ancestry {s : State} {tasks : List Task} (h : AncestryWrite s tasks) : Keeps [] s { s with tasks } := by
@@ -2374,9 +2328,9 @@ theorem writeKeeps : WriteKeeps := by
   | gitHub s' hk hgh => exact Writes.ledger_gitHub hk hgh hL
   | snapshot ra => exact hsame (Writes.keeps_snapshot s ra)
   | ancestry tasks hanc => exact hsame (Writes.keeps_ancestry hanc)
-  | engineMove i t merger ra hi ht _ _ _ _ _ _ _ hcase => exact Writes.ledger_engineMove hN hB hi ht hcase hL
+  | engineMove i t merger ra hi ht _ _ _ _ _ _ _ _ hcase => exact Writes.ledger_engineMove hN hB hi ht hcase hL
   | wanted => exact hsame (Writes.keeps_wanted s true)
-  | endTasks ts hlen ht => exact Writes.ledger_endTasks hlen ht hL
+  | endTasks ts leave hlen ht => exact Writes.ledger_endTasks hlen ht
   | reviewHandler «at» v hl =>
     exact Writes.ledger_moves hN (Writes.moves_reviewHandler hB hl) (fun _ hx => Writes.not_mem_append_filter hx) hL
   | roundSettle «at» task before said answered hl =>
@@ -2396,7 +2350,7 @@ theorem writeKeeps : WriteKeeps := by
     exact Writes.ledger_mono (fun x hx => (Writes.not_mem_append_filter hx).1)
       (Writes.ledger_retroOpens hlen (fun k hk => (hrs k hk).1) hL)
   | rowWrite rows => exact hframe (by frame_rfl) rfl
-  | replan tasks rows planRoles _ h1 h2 h3 => exact Writes.ledger_replan hN h1 h2 h3 hC'.1 hL
+  | replan tasks rows planRoles _ _ h1 h2 h3 => exact Writes.ledger_replan hN h1 h2 h3 hC'.1 hL
   | newRun s' st a line rs _ htasks hcase =>
     exact Writes.ledger_newRun htasks (hcase.imp (fun h => ⟨h.1, h.2.1⟩) (fun h => h.1))
   | readmitCarried s' rs _ _ h3 h4 _ _ _ h8 =>
