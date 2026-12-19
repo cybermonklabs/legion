@@ -25,6 +25,7 @@ go_test(
     srcs = [
         "answers_by_destination_test.go",
         "answers_fixture_test.go",
+        "base_query_test.go",
         "latency_test.go",
         "main_query_test.go",
         "parallel_rule_test.go",
