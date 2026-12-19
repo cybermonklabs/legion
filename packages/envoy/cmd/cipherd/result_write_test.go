@@ -204,7 +204,7 @@ func assertResultStored(t *testing.T, what string, answer *http.Response, body s
 // introspect is the API account's reading of token at b.
 func (e *resultsEnvironment) introspect(t *testing.T, b *resultsBroker, token string) oauthwire.Introspection {
 	t.Helper()
-	return introspected(t, newPlainBroker(b.Addr), token, e.apiToken)
+	return newPlainBroker(b.Addr).introspected(t, token, e.apiToken)
 }
 
 // staticAccount is the API account's token, presented as a Verifier's bearer.
@@ -440,9 +440,9 @@ func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
 	if received := len(e.dispatch.service.Requests()); received != 1 {
 		t.Errorf("the stand-in for Dispatch received %d writes, want the one inside the grant", received)
 	}
-	if got := e.introspect(t, b, token); got.Active {
-		t.Errorf("the token minted for the ended grant introspects as %+v, want inactive", got)
-	}
+	// e.introspect reads a live answer and refuses one whose exp is not ahead; an inactive answer
+	// carries exp 0, so the ended grant's token is read through requireActive instead.
+	newPlainBroker(b.Addr).requireActive(t, token, e.apiToken, false, "the grant the token was minted for has ended")
 }
 
 // TestTheResultsTokenIntrospectsAsResultsAlone: the token a pod minted for a run's grant, which
@@ -466,7 +466,7 @@ func TestTheResultsTokenIntrospectsAsResultsAlone(t *testing.T) {
 		t.Fatalf("introspection answered the run %+v, want %+v", got.CI, run)
 	}
 	got.CI = nil
-	want := oauthwire.Introspection{Active: true, Scope: "results", ClientID: oauthwire.ExchangeClientID, Thumbprint: b.thumbprint, Session: resultsSession, Person: person, ProjectScope: "results", Projects: []string{project}, ExpiresAt: got.ExpiresAt}
+	want := oauthwire.Introspection{Active: true, Scope: "results", ClientID: oauthwire.ExchangeClientID, Thumbprint: b.thumbprint, Session: resultsSession, Person: person, ProjectScope: "results", Projects: []string{project}, ExpiresAt: got.ExpiresAt, ValidFor: got.ValidFor}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("introspection answered %+v, want %+v: a minted results token holds the scope results and the project scope results, names the entry's person, its project and the workflow's session, and is bound to the pod's key", got, want)
 	}

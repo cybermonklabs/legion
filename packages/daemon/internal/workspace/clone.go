@@ -54,17 +54,23 @@ printf 'username=x-access-token\npassword=%s\n' "$(cat "$LEGION_PROVISIONING_TOK
 `
 
 // remote is how a clone or fetch reaches the repository: its environment, one-shot credential
-// directory and token, ordinary tmux branches, optional Kubernetes issue-pod fill state, and the
+// directory and token, ordinary tmux branches, optional Kubernetes issue-pod fill state, the
 // provision's step clock (Request.Steps), which Provision hands it once it opened the source and
-// the issue pod's fill begins each of its steps on; nil, the tmux runtime's, logs nothing.
+// the issue pod's fill begins each of its steps on, and the origin it reaches (Request.Origin),
+// whose CA pair env carries where the origin names a bundle (GitOrigin.trust).
 type remote struct {
-	env      []string
-	dir      string
-	token    string
-	branches []string
-	issue    *issuePod
-	steps    *Steps
+	env       []string
+	dir       string
+	token     string
+	branches  []string
+	issue     *issuePod
+	stepClock Steps
+	origin    GitOrigin
 }
+
+// steps is the provision's step clock, and one that times nothing where this remote carries
+// none, as a remote a test of this package builds by hand does.
+func (r remote) steps() Steps { return StepsOf(r.stepClock) }
 
 // scrub is text with the credential's token replaced by ***, so that nothing a run under the
 // credential returns carries it, wherever git echoed it. A transfer from GitHub that rewrites the
@@ -351,7 +357,7 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 	}
 	// From here the clone is made: an issue pod's fill stages it (clone-stage) and then fills it,
 	// each of its steps begun where it starts.
-	source.steps.Begin("clone-stage")
+	source.steps().Begin("clone-stage")
 	if exists {
 		if err := rolefile.RemoveTree(cloneDir); err != nil {
 			return fmt.Errorf("remove incomplete clone %s: %w", cloneDir, err)
@@ -424,7 +430,7 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 		var err error
 		stream, err = StreamCache(ctx, run, CacheStream{
 			Repo: issue.repository, URL: issue.cacheURL, Token: issue.cacheToken,
-			Log: issue.log, Clock: issue.clock, Bound: issue.bound, Steps: source.steps, Start: issue.start,
+			Log: issue.log, Clock: issue.clock, Bound: issue.bound, Steps: source.steps(), Start: issue.start,
 		}, gitDir)
 		logCacheSource(issue.log, stream)
 		if err != nil {
@@ -438,19 +444,28 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	}
 	// Cache readiness, streaming, verification and GitHub each have their own bounds.
 	// Only the Jujutsu setup below spends this clone budget.
-	source.steps.Begin("jj-init")
+	source.steps().Begin("jj-init")
 	steps.deadline = steps.clock.Now().Add(steps.bound)
+	// The clone has no files. Importing its populated HEAD before clearing the sparse patterns
+	// makes jj record a deletion of every tracked path, only for the abandon below to undo it.
+	// Keep HEAD unborn until the clone excludes every path from its working copy.
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", strings.TrimPrefix(rootHeadRef, "ref: ")); err != nil {
+		return err
+	}
 	if err := steps.run(ctx, run, []string{"jj", "git", "init", "--colocate", temporary}, nil); err != nil {
 		return err
 	}
-	source.steps.Begin("jj-clone-working-copy")
+	source.steps().Begin("jj-clone-working-copy")
 	if err := steps.runIn(ctx, run, temporary, []string{"jj", "sparse", "set", "--clear", "--color=never", "-R", temporary}, nil); err != nil {
+		return err
+	}
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", "refs/heads/"+defaults[0]); err != nil {
 		return err
 	}
 	if err := steps.runIn(ctx, run, temporary, []string{"jj", "abandon", "@", "--color=never", "-R", temporary}, nil); err != nil {
 		return err
 	}
-	source.steps.Begin("jj-track")
+	source.steps().Begin("jj-track")
 	for _, branch := range defaults {
 		track, err := onClone(temporary, "bookmark", "track", originRow(branch))
 		if err != nil {
@@ -481,8 +496,12 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 // SHA-256 the fill computed of it, which matched the manifest's, for a reader to compare with the
 // bucket's own listing; or `source=/tar reason=<why the bucket was not used>`, `/packs is not
 // served` for a cache with no bucket or of a release before it. A reason is one line, and names no
-// signed address, query, token or ref's contents (StreamReport.TarReason). A report that chose no
-// source says nothing.
+// signed address, query, token or ref's contents (StreamReport.TarReason). A fill that took the
+// history /tar vouched for adds `history=<digest> checked whole by the repository cache`, the
+// digest it held its clone to (StreamReport.VouchedHistory), since no `git fsck` ran in the pod;
+// one whose clone held another history than the one vouched for adds `history=<vouched> vouched
+// for, the clone holds <digest, or why it could not read it>: git fsck checked it`
+// (StreamReport.VouchMissed). A report that chose no source says nothing.
 func logCacheSource(log func(string), stream StreamReport) {
 	switch stream.Source {
 	case SourceBucket:
@@ -492,6 +511,12 @@ func logCacheSource(log func(string), stream StreamReport) {
 		}
 	case SourceTar:
 		log("source=/tar reason=" + strings.Join(strings.Fields(stream.TarReason), " "))
+		switch {
+		case stream.VouchedHistory != "":
+			log("history=" + stream.VouchedHistory + " checked whole by the repository cache")
+		case stream.VouchMissed != "":
+			log("history=" + strings.Join(strings.Fields(stream.VouchMissed), " ") + ": git fsck checked it")
+		}
 	}
 }
 
@@ -503,9 +528,9 @@ func logCacheSource(log func(string), stream StreamReport) {
 // the fetch, and ref-pruning, the local branches, the refs a fresh clone drops and origin/HEAD.
 func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remote, fresh bool) (int64, int, []string, error) {
 	issue := source.issue
-	source.steps.Begin("github-delta")
+	source.steps().Begin("github-delta")
 	gitDir := filepath.Join(cloneDir, ".git")
-	request := FetchRequest{Repo: issue.repository, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
+	request := FetchRequest{Repo: issue.repository, Origin: source.origin, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
 	held := newFetchCredential(source, issue.token)
 	deadline := issue.clock.Now().Add(request.bound())
 	defaults, err := issuePodDefaults(ctx, run, request, gitDir, issue.defaultRef, held, deadline)
@@ -521,7 +546,7 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	for _, branch := range defaults[1:] {
 		fetchRefs = append(fetchRefs, "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
 	}
-	if err := configureIssueOrigin(ctx, run, cloneDir, issue.repository, configured); err != nil {
+	if err := configureIssueOrigin(ctx, run, cloneDir, source.origin.URL(issue.repository), configured); err != nil {
 		return 0, 0, nil, err
 	}
 	before, err := objectsSize(gitDir)
@@ -532,7 +557,7 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", GitHubURL(issue.repository)}, fetchRefs)
+	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", source.origin.URL(issue.repository)}, fetchRefs)
 	if _, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "fetch", argv: argv, dir: cloneDir}, held, deadline); err != nil {
 		return 0, 0, nil, err
 	}
@@ -544,7 +569,7 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	source.steps.Begin("ref-pruning")
+	source.steps().Begin("ref-pruning")
 	if err := setIssueHeads(ctx, run, gitDir, defaults); err != nil {
 		return 0, 0, nil, err
 	}
@@ -617,10 +642,12 @@ func issuePodRefspecs(defaultBranch, bookmark string) []string {
 	return refspecs
 }
 
-func configureIssueOrigin(ctx context.Context, run Runner, cloneDir string, repository ghrepo.Repository, refspecs []string) error {
+// configureIssueOrigin sets the issue pod clone's origin remote: url, the repository at the
+// selected origin (GitOrigin.URL), and the persistent narrow refspecs, with no tags.
+func configureIssueOrigin(ctx context.Context, run Runner, cloneDir, url string, refspecs []string) error {
 	gitDir := filepath.Join(cloneDir, ".git")
 	commands := [][]string{
-		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.url", GitHubURL(repository)},
+		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.url", url},
 		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.fetch", refspecs[0]},
 		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.tagOpt", "--no-tags"},
 	}

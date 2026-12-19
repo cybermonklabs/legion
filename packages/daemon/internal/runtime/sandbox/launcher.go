@@ -17,10 +17,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -39,6 +39,13 @@ const (
 type LeakCheckReader interface {
 	Get(ctx context.Context, tag string) (leakguard.Served, error)
 }
+
+// LeakCheck is this runtime's reader of the shared public leak check (Options.LeakCheck), nil for a
+// deployment that names no check and for a daemon with no GitHub App to read it with. The answer
+// loop's gh tool is to install its own copy through it, held to the same manifest digest
+// (Options.LeakCheckSetting), so that copy and the one a pod's launcher is pushed at the same tag
+// are one read (leakguard.Source keeps one copy per tag).
+func (r *Runtime) LeakCheck() LeakCheckReader { return r.launchers.leakCheck }
 
 type launchers struct {
 	mu       sync.Mutex
@@ -60,20 +67,24 @@ type launchers struct {
 	// records the pod with that volume (Options.KeptPodStart). A launchers built without it records
 	// no pod.
 	keptStart runtime.KeptPodStart
-	// guardKilled takes a launcher's report of one process ended in an issue pod into the daemon's
-	// fact path (Options.MemoryGuardKilled), and controllerKilled one ended in the controller's pod
-	// (Options.ControllerMemoryGuardKilled): in a pod of either kind, one the memory guard ended in
+	// memoryKills queues a launcher's reports of processes ended in issue pods and the
+	// controller's pod for their respective receivers (Options.MemoryGuardKilled and
+	// Options.ControllerMemoryGuardKilled): in either kind, one the memory guard ended in
 	// gVisor, or one the pod's own kernel stopped in a microVM, with the report's Cause
 	// (shimwire.MemoryKillCauseKernel, or shimwire.MemoryKillCauseKernelProtected for a process
 	// that runs a role's session or the controller's). A launchers built without the one a report
 	// needs reads the frame, logs that no receiver took it, and drops it (memoryKilled).
-	guardKilled      runtime.MemoryGuardKilled
-	controllerKilled runtime.ControllerMemoryGuardKilled
+	memoryKills memoryKillQueues
 	// volume takes a cache trimmer's sweep report into the daemon's fact path
 	// (Options.VolumeReported). A launchers built without it reads the frame, logs that no
 	// receiver took it, and drops it (volumeReported).
 	volume runtime.VolumeReported
-	log    *slog.Logger
+	// reported is told the claim of each launcher whose state frame has just been read
+	// (Runtime.launcherReported), so the watch evaluates that claim at once: a frame that reports
+	// the recorded generation's exit is that claim's process gone, which the next probe would
+	// otherwise be the first to read. A launchers built without it tells no one.
+	reported func(token claim.Token)
+	log      *slog.Logger
 }
 
 type launcherSession struct {
@@ -118,7 +129,7 @@ type launcherSession struct {
 func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStart runtime.KeptPodStart, guardKilled runtime.MemoryGuardKilled,
 	controllerKilled runtime.ControllerMemoryGuardKilled, volume runtime.VolumeReported, log *slog.Logger) *launchers {
 	return &launchers{sessions: map[claim.Token]*launcherSession{}, leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound,
-		keptStart: keptStart, guardKilled: guardKilled, controllerKilled: controllerKilled, volume: volume, log: log}
+		keptStart: keptStart, memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
 }
 
 // accept registers a launcher connection of the pod of issue, whose Sandbox owns the issue's kept
@@ -169,6 +180,9 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 				close(s.ready)
 			}
 			s.mu.Unlock()
+			if s.owner.reported != nil {
+				s.owner.reported(s.token)
+			}
 		case shimwire.LauncherStartResult:
 			s.mu.Lock()
 			if value.OK && (s.state.LastExit == nil || s.state.LastExit.Generation < value.RunningGeneration) &&
@@ -777,10 +791,10 @@ func (d *launchers) earlierRestoreReport(s *launcherSession, report shimwire.Lau
 // launcher a redial a second later (ServeLauncher's `default: return`) over a frame the daemon
 // could not have used anyway, and the launcher's other frames would go with it.
 //
-// It runs on the launcher's own frame loop rather than in a goroutine of its own, under a bounded
-// context of its own (apiTimeout): two reports of one launcher reach the fact path in the order
-// the guard made them, and the cost is the launcher's other frames waiting behind one fact's
-// transaction.
+// Valid reports with a receiver enter a queue of this runtime, not of this connection. One worker
+// per launcher token applies them in receipt order, retrying failed calls under bounded contexts
+// until success, shutdown or 24 hours from arrival. Reconnects leave that queue in place, and the
+// frame loop keeps serving while a receiver waits.
 func (d *launchers) memoryKilled(s *launcherSession, report shimwire.LauncherMemoryKill) {
 	if err := report.Validate(); err != nil {
 		d.log.Warn("launcher memory guard: the pod's launcher sent a kill report the daemon cannot apply, which is dropped; the connection stays open",
@@ -788,7 +802,7 @@ func (d *launchers) memoryKilled(s *launcherSession, report shimwire.LauncherMem
 		return
 	}
 	controller := s.issue == ""
-	if (controller && d.controllerKilled == nil) || (!controller && d.guardKilled == nil) {
+	if (controller && d.memoryKills.controllerKilled == nil) || (!controller && d.memoryKills.guardKilled == nil) {
 		// A runtime built with no receiver for a pod kind drops every report of every pod of that
 		// kind, and nothing else shows it: nobody is told why the process is gone. So the drop
 		// names the line that sets the receiver.
@@ -801,18 +815,7 @@ func (d *launchers) memoryKilled(s *launcherSession, report shimwire.LauncherMem
 			"issue", s.issue, "launcher", s.token, "pod", s.podUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), apiTimeout)
-	defer cancel()
-	var err error
-	if controller {
-		err = d.controllerKilled(ctx, s.token, s.podUID, report)
-	} else {
-		err = d.guardKilled(ctx, s.issue, s.token, s.podUID, report)
-	}
-	if err != nil {
-		d.log.Warn("launcher memory guard: the pod's launcher reported a kill the daemon could not record, which is dropped",
-			"issue", s.issue, "launcher", s.token, "pod", s.podUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID, "error", err)
-	}
+	d.memoryKills.enqueue(s.issue, s.token, s.podUID, report)
 }
 
 // volumeReported hands the daemon one sweep of the pod's volume as that pod's cache trimmer
@@ -844,11 +847,10 @@ func (d *launchers) memoryKilled(s *launcherSession, report shimwire.LauncherMem
 // and it would not have the report sent again: nothing acknowledges this frame, and a launcher
 // holds a report only where its send failed (internal/launcher's deliver).
 //
-// It runs on the launcher's own frame loop rather than in a goroutine of its own, as
-// memoryKilled does and under the same bounded context: two reports of one launcher then
-// reach the fact path in the order the trimmer made them, which is what the notice bounds count
-// episodes by, and the cost is the one memoryKilled already accepts — the launcher's other
-// frames wait behind one row's write.
+// It runs on the launcher's own frame loop under a bounded context: two volume reports of one
+// launcher reach the fact path in the order the trimmer made them, which is what the notice bounds
+// count episodes by. Unlike memory kill reports, volume reports are not retried, and the
+// launcher's other frames wait behind this row's write.
 func (d *launchers) volumeReported(s *launcherSession, report shimwire.LauncherVolumeReport) {
 	if err := report.Validate(); err != nil {
 		d.log.Warn("launcher volume: the pod's cache trimmer sent a report the daemon refuses, which is dropped; the connection stays open",
@@ -941,7 +943,7 @@ func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []c
 			if err == nil {
 				break
 			}
-			if !apierrors.IsConflict(err) || retried {
+			if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
 				return fmt.Errorf("bind launcher secret %s to pod UID: %w", name, err)
 			}
 			if secret, err = read(); err != nil {
@@ -988,7 +990,7 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 		name := roleSecretName(s.Name, role)
 		secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
 		switch {
-		case apierrors.IsNotFound(err):
+		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
 			return unboundLaunchers, nil
 		case err != nil:
 			return "", fmt.Errorf("read launcher secret %s: %w", name, err)

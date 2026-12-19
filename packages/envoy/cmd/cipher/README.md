@@ -62,9 +62,10 @@ machine in
 login`), register an agent session (`agent-secrets register --exec -- <agent>`), and inspect a
 session's grants (`agent-secrets self`). People and agents manage the agent secrets themselves with
 `agent-secrets secret list|show|create|set|retag|delete|restore`, which calls the broker's own
-store (AWS Secrets Manager or GCP Secret Manager, or, on a local stack, the memory store's file the
-broker's settings name as `memory_secrets_file`) under whatever credential its environment gives
-it - the store's own IAM decides what that credential may do; the memory store takes none - and
+store (AWS Secrets Manager, GCP Secret Manager or a 1Password vault, or, on a local stack, the
+memory store's file the broker's settings name as `memory_secrets_file`) under whatever credential
+its environment gives it - the store's own permissions decide what that credential may do; the
+memory store takes none - and
 then asks the broker to reread each secret written, so the change
 is served at once; those forms need no helper and no session. On GCP, `secret create` makes the
 secret, empty and with its tags, before it asks for the value, so a store that refuses the create
@@ -117,7 +118,7 @@ final line feed, which it has always done, so `echo` and a file that ends in a n
 value without one.
 
 `--type` names what the broker mints a release from rather than releasing the stored value as it
-is: `github-app`, `github-installations`, `google-login`, `azure-login`, `google-service-account`
+is: `github-app`, `github-app-kms`, `github-installations`, `google-login`, `azure-login`, `google-service-account`
 or `anthropic-federation`, or `none` for a stored secret. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#requests-and-grants) page says
 what each type's value holds and what its release returns.
@@ -258,7 +259,8 @@ it, so a grant a person approved lasts to its own end and a request waits for it
 long the session waits between commands. It records its use, and a request it leaves waiting for a
 person, in the sign-in's renewal directory beside its record (a 0700 `<hash>.renewal` in the
 sign-in store), and starts `agent-secrets renew --sign-in` where no renewer holds that directory's
-`lock`: one renewer for each sign-in, in a session of its own, writing to `renewer.log` there. It
+`lock`: one renewer for each sign-in, in a session of its own, writing to `renewer.log` there and
+naming itself by its pid in `renewers` there while it runs. It
 renews at a third of the lease while a command used the sign-in less than one lease ago, a recorded
 request is still pending, or a grant of the enrollment that has an end is still live, and stops
 once none holds, once the record names no enrollment or is gone, once the broker refuses the
@@ -277,6 +279,18 @@ while none does; a helper that finds no record of its boxes keeps the sign-in on
 until that sign-in leaves the box.
 A command that cannot keep the sign-in renewed says so on stderr, for each enrollment it keeps,
 and goes on. The docs site's concepts page, "A sign-in's renewal", has the whole rule.
+
+Every session of a sign-in signs with its one enrollment, and the broker keeps one pending
+request for each name of an enrollment, so while one session's request waits for its person the
+broker refuses another session's ask for the same name for another `--ttl` (`REQUEST_PENDING`).
+The note a command leaves in the renewal directory's `pending/` for each request names what it
+asked for, the enrollment it signed as and a hash of the broker address it asked, and the use form
+reads the notes of its own enrollment and broker address before it asks: a pending request that
+asked for exactly its names and `--target` is waited on as its own, whatever its `--ttl`, so its
+approval runs the command with that request's grant, and if it ends expired or cancelled the
+command asks once for its own; one that holds one of its names and asked for anything else, or
+that the broker names in a `REQUEST_PENDING` refusal with no such note, is waited out with no ask,
+and the command asks for its own once it is decided. Both waits count against the one `--wait`.
 
 A process started with no environment of its own, such as a systemd unit or a cron job, reads its
 settings from `~/.config/agent-secrets/config`: `KEY=value` lines, `#` comments and blank lines,
@@ -632,9 +646,14 @@ the command finds: on AWS, the AWS SDK's own order, in the broker's account (acc
 Cloud, `CLOUDSDK_AUTH_ACCESS_TOKEN`, else the credentials file `GOOGLE_APPLICATION_CREDENTIALS`
 names, else the gcloud configuration or login `CLOUDSDK_ACTIVE_CONFIG_NAME` or
 `CLOUDSDK_CORE_ACCOUNT` names, else the well-known credentials file, else the active gcloud
-account, else the metadata server. The memory store of a local stack takes no sign-in: the forms
+account, else the metadata server; on 1Password, a service account's token in
+`OP_SERVICE_ACCOUNT_TOKEN`, through the 1Password SDK, else whatever your own `op` is signed in as
+(`OP_ACCOUNT` chooses among its accounts), every value given to `op` on its standard input and
+never among its arguments. The memory store of a local stack takes no sign-in: the forms
 write the file the broker's settings name, which names no person, so `--owner me` is refused
-there and the owner is named outright. Each store opens through the store registry, and a broker
+there and the owner is named outright. On 1Password `secret delete` moves the item to the vault's
+Archive, and `secret restore` refuses, since neither the SDK nor `op` has a call that restores an
+item: restore it from the 1Password app's Archive. Each store opens through the store registry, and a broker
 whose settings name a store this build does not hold is refused before any store is called. A
 source that is present but broken stops the command, and so
 does a profile variable that names a profile the AWS config does not hold; every form prints the

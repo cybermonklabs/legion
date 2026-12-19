@@ -21,6 +21,7 @@ type issueSummaryResponse struct {
 	PriorityFrom     *string         `json:"priority_from"`
 	Labels           []string        `json:"labels"`
 	LastSeq          int64           `json:"last_seq"`
+	RankRevision     *int64          `json:"rank_revision"`
 	ResolvedRepo     *string         `json:"resolved_repo"`
 	BlockedBy        []string        `json:"blocked_by"`
 	Claim            *claimResponse  `json:"claim"`
@@ -42,6 +43,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		Labels:            r.Labels,
 		PrimaryArtifactID: r.PrimaryArtifactID,
 		LastSeq:           r.LastSeq,
+		RankRevision:      r.RankRevision,
 		ResolvedRepo:      deref(r.ResolvedRepo),
 		BlockedBy:         r.BlockedBy,
 		ClaimedBy:         r.Claim.holder(),
@@ -63,6 +65,7 @@ type issueResponse struct {
 	PrimaryArtifactID      string          `json:"primary_artifact_id"`
 	VerificationArtifactID string          `json:"verification_artifact_id"`
 	LastSeq                int64           `json:"last_seq"`
+	RankRevision           *int64          `json:"rank_revision"`
 	ResolvedRepo           *string         `json:"resolved_repo"`
 	BlockedBy              []string        `json:"blocked_by"`
 	Claim                  *claimResponse  `json:"claim"`
@@ -89,6 +92,7 @@ func (r issueResponse) issue() Issue {
 		PrimaryArtifactID:      r.PrimaryArtifactID,
 		VerificationArtifactID: r.VerificationArtifactID,
 		LastSeq:                r.LastSeq,
+		RankRevision:           r.RankRevision,
 		ResolvedRepo:           deref(r.ResolvedRepo),
 		BlockedBy:              r.BlockedBy,
 		Claim:                  r.Claim.claim(),
@@ -199,9 +203,30 @@ type versionBlockAnswer struct {
 	From       int    `json:"from"`
 	To         int    `json:"to"`
 	Attributes []struct {
-		Name  string `json:"name"`
-		Value string `json:"value"`
+		Name  string         `json:"name"`
+		Value attributeValue `json:"value"`
 	} `json:"attributes"`
+}
+
+// attributeValue is a typed block attribute's value as Dispatch serves it: a JSON string for
+// every kind but `minutes`, whose value Dispatch serves as the JSON number of whole minutes it
+// holds (a plan task's size). The daemon holds either as text: the string itself, or the number's
+// decimal text as the plan document writes it. An absent value or a null is "", as a string field
+// reads it; any other JSON value is an error, which fails the read.
+type attributeValue string
+
+func (v *attributeValue) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*v = attributeValue(text)
+		return nil
+	}
+	var number json.Number
+	if err := json.Unmarshal(data, &number); err != nil {
+		return fmt.Errorf("attribute value %s is neither a JSON string nor a JSON number", data)
+	}
+	*v = attributeValue(number.String())
+	return nil
 }
 
 type approvalResponse struct {
@@ -347,6 +372,7 @@ type gatedStepsWrite struct {
 
 type designGatesWrite struct {
 	Gates []DesignGateDocument `json:"gates"`
+	Open  *bool                `json:"open"`
 	Actor actor                `json:"actor"`
 }
 

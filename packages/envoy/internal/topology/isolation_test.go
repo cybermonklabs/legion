@@ -130,7 +130,7 @@ func (h *isolationHub) settle(t *testing.T, stores []topology.Store) {
 	for _, store := range stores {
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
 		for _, consumer := range store.Consumers {
-			testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumer.Config.Replicas)
+			testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumerCopies(store, consumer))
 		}
 	}
 }
@@ -189,6 +189,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		inbox = natsgrant.MeasureInbox
 	case config.NATSJSRead:
 		inbox = natsgrant.JSReadInbox
+	case config.NATSProofFrontier:
+		scope, inbox = "PRIV", natsgrant.ProofFrontierInbox
 	case config.NATSStepDown:
 		inbox = natsgrant.StepDownInbox
 	case config.NATSOSSVFind:
@@ -197,6 +199,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		inbox = natsgrant.OSSVFindConsumersInbox
 	case config.NATSTopology:
 		inbox = natsgrant.TopologyInbox
+	case config.NATSConsumerAge:
+		inbox = natsgrant.ConsumerAgeInbox
 	case config.NATSOperator:
 		inbox = natsgrant.OperatorInbox
 	case config.NATSProbe:
@@ -212,8 +216,8 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox, reply: reply}
 }
 
-// Applying as the listed topology service creates all four stores and the durable. Removing
-// only the durable's creates from a static copy of the grant stops the same Apply at that publish.
+// Applying as the listed topology service creates every store and both declared durables. Removing
+// only Dispatch's durable's creates from a static copy of the grant stops the same Apply at that publish.
 func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	t.Parallel()
 	binary := isolationBinary(t)
@@ -236,6 +240,8 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_" + topology.ListenerStateBucket},
 		{Stream: topology.MeasureStream},
 		{Stream: "KV_legion_tasks"},
+		{Stream: topology.CIEventsStream},
+		{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable},
 	}, changes)
 	h.settle(t, topology.Declared())
 	differences, owed, err := reconcile.Check(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)
@@ -246,6 +252,9 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	// Leave every stream in place and only the durable absent, so the control must reach its
 	// consumer create rather than fail on a stream request or on an unreadable inbox.
 	require.NoError(t, h.admin.DeleteConsumer(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, nats.Context(testwait.Context(t))))
+	// The durable's leader answered the delete once it applied the removal; Apply's read of the
+	// durable is Apply's own, which no member answers until the meta leader has applied it too.
+	h.cluster.AwaitMetaApplied(t)
 	limited, errs := connectIsolationStatic(t, h.cluster.Servers[0].URL(), control)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
@@ -588,6 +597,9 @@ func requireFreshNameRefused(t *testing.T, h *isolationHub, services []isolation
 		t.Run("consumer delete", func(t *testing.T) {
 			remove := requestNamed(t, durableRequests(t, spare, sequences[2]), "consumer delete")
 			requireServed(t, remove, admin(t, remove), spare, 0, nil)
+			// The spare's leader answered the delete once it applied the removal, and no member
+			// answers this read until the meta leader has applied it too.
+			h.cluster.AwaitMetaApplied(t)
 			_, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, spare, nats.Context(testwait.Context(t)))
 			require.ErrorIs(t, err, nats.ErrConsumerNotFound)
 		})

@@ -54,7 +54,7 @@ import type {
 } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
+import { answeredWithErrorGuidance, keptForRoleWait, queuedWait } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import {
   DESKTOP_WIDTH,
@@ -111,6 +111,7 @@ import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
+import * as issueSubscribers from "./useIssueSubscribers";
 import { useMarginSections } from "./useMarginSections";
 
 const KEY = "CORE-1";
@@ -1053,6 +1054,35 @@ test("each following of the collaborators' address opens their list, though the 
     view.unmount();
     getIssueSubscribers.mockRestore();
     getIssueCollaborators.mockRestore();
+  }
+});
+
+// The People rows read the address only as the following of the collaborators' address
+// (`DetailsPeople`), so a press of the view row, which changes the address alone, draws them no
+// more. The case counts the rows' draws by their read of the subscribed agents
+// (`useIssueSubscribers`), which they make once in each draw and nothing else here makes. With
+// the rows reading the address themselves, the switch draws them again and the case fails.
+test("a preset switch draws the People rows no more", async () => {
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
+  const draws = spyOn(issueSubscribers, "useIssueSubscribers");
+  const client = readsHeld();
+  const view = renderAtBrowserEntry(
+    presetPath(KEY, "plan"),
+    <QueryClientProvider client={client}>
+      <DetailsPeople issue={issue} state={undefined} />
+    </QueryClientProvider>
+  );
+  try {
+    const subscribers = screen.getByRole("button", { name: SUBSCRIBERS });
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const drawn = draws.mock.calls.length;
+    view.follow(presetPath(KEY, "spec"));
+    expect(draws.mock.calls.length, "the preset switch drew the People rows again").toBe(drawn);
+  } finally {
+    view.unmount();
+    draws.mockRestore();
+    getIssueSubscribers.mockRestore();
   }
 });
 
@@ -2059,6 +2089,37 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
   }
 });
 
+// A queued mention of a role that names no session is one Dispatch kept for the role's first
+// session, so its line says it was kept for the role, naming the role by its address, and who
+// gets it within the keep window rather than calling the role a stopped session. A queued mention
+// that names the role's holder is still one stored for that stopped session.
+test("a queued mention kept for a role reads as kept for the role's next session", async () => {
+  const facts = drawCommentFacts(
+    bobsComment("comment-2", {
+      deliveries: [
+        attempt("role:legion-p-core-1-reviewer", { state: "queued" }),
+        attempt("role:legion-p-core-1-tester", { session_id: "tester-7", state: "queued" }),
+      ],
+    })
+  );
+  try {
+    await facts.landed();
+    await waitFor(() =>
+      expect(document.querySelectorAll("[data-deliveries] > li")).toHaveLength(2)
+    );
+    const [kept, stored] = [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")];
+    expect(kept?.textContent).toContain(
+      `Kept for role:legion-p-core-1-reviewer: ${keptForRoleWait}`
+    );
+    expect(kept?.textContent).not.toContain(queuedWait);
+    expect(stored?.textContent).toContain(`Queued: `);
+    expect(stored?.textContent).toContain(queuedWait);
+    expect(stored?.textContent).not.toContain(keptForRoleWait);
+  } finally {
+    facts.unmount();
+  }
+});
+
 /** A claim of the issue, which the history draws as one line, made `10 - seq` seconds ago, so a
  *  higher sequence is newer and each is today's. */
 function claim(seq: number): DispatchEvent {
@@ -2216,6 +2277,7 @@ function legionAnswer(revision: number): LegionIssueResponse {
     runs_revision: revision,
     state: {
       blocked_by: [],
+      needs: [],
       phase: "implementing",
       phase_since: "2026-11-19T10:00:00Z",
       phase_start_seen: true,
@@ -3268,13 +3330,15 @@ function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
 /** Details as the new page draws it around its People rows: a drawer, shut, fixed over the page as
  *  `Margin.tsx` fixes it, whose box scrolls what Details holds - a row above the People rows, the
  *  People rows, a row below them, and the history, which an address that opens Details waits for.
- *  `of` is the issue. */
+ *  `of` is the issue, and `elsewhere` draws a field of the page outside Details. */
 function PeopleInDrawer({
+  elsewhere,
   hold,
   of,
   peopleSection = false,
   waiting = false,
 }: {
+  elsewhere: boolean;
   hold: PeopleHold;
   of: IssueDetails;
   peopleSection?: boolean;
@@ -3310,6 +3374,7 @@ function PeopleInDrawer({
           </div>
         </div>
       </aside>
+      {elsewhere ? <input aria-label="Elsewhere" /> : null}
     </MarginSlotProvider>
   );
 }
@@ -3322,6 +3387,9 @@ interface DetailsDrawn {
   browserAnchoring?: boolean;
   /** The client the page reads through, `readsHeld()`'s unless a case gives one. */
   client?: QueryClient;
+  /** Whether a field of the page stands outside Details, which a reader can move to while a key
+   *  or an address waits for Details to draw. None unless a case asks for it. */
+  elsewhere?: boolean;
   /** Whether `performance.now`, which tells the reader's acts and scrolls from the page's
    *  (`ViewportAnchor`), stands still but where the case moves it on (`later`). */
   heldClock?: boolean;
@@ -3539,6 +3607,7 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
   const hold: PeopleHold = {};
   const content = (
     <PeopleInDrawer
+      elsewhere={drawn.elsewhere === true}
       hold={hold}
       of={drawn.issue ?? issue}
       peopleSection={drawn.peopleSection === true}
@@ -3964,6 +4033,54 @@ test("t v with the history's log read leaves the history's heading at the top of
     ).toBe(BOX_TOP);
   } finally {
     frames?.restore();
+    page.restore();
+  }
+});
+
+// `t v` puts the focus on the history a frame on, once Details draws it, looking again each frame
+// for up to 20. A reader who acts in those frames - a press in another field, and words typed
+// there - has put the focus where they want it, and a late frame that took it to the history
+// would leave the rest of their words there. Here every frame is held until the reader has typed,
+// as a loaded machine holds them.
+test("a reader who moves to another field before t v's frames keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  const page = drawPeopleInDrawer(`/issues/${KEY}`, { elsewhere: true });
+  const frames = framesByHand();
+  try {
+    await user.keyboard("tv");
+    const elsewhere = screen.getByRole<HTMLInputElement>("textbox", { name: "Elsewhere" });
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    // The key's frame finds the history, which Details drew as the key opened it.
+    for (let frame = 0; frame < 4; frame += 1) await frames.run();
+    expect(document.activeElement, "t v's frames took the focus from the other field").toBe(
+      elsewhere
+    );
+    expect(elsewhere.value).toBe("ab");
+  } finally {
+    frames.restore();
+    page.restore();
+  }
+});
+
+test("a reader who moves to another field before the collaborators address's frames keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  const frames = framesByHand();
+  const page = drawPeopleInDrawer(buildIssuePath({ key: KEY, kind: "collaborators" }), {
+    elsewhere: true,
+  });
+  try {
+    const elsewhere = screen.getByRole<HTMLInputElement>("textbox", { name: "Elsewhere" });
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    for (let frame = 0; frame < 4; frame += 1) await frames.run();
+    expect(
+      document.activeElement,
+      "the collaborators address's frames took the focus from the other field"
+    ).toBe(elsewhere);
+    expect(elsewhere.value).toBe("ab");
+  } finally {
+    frames.restore();
     page.restore();
   }
 });

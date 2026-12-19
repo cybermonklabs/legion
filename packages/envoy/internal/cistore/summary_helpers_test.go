@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -78,7 +79,7 @@ var testSummarizers = struct {
 // pass at the wall clock's moment, and on a clocktest.Fake one at the moment the test moved the fake
 // to, the moment the store stamps its records on.
 func runSummaryTick(store *Store, pub Publisher, debounce time.Duration, logger *logging.Logger) int {
-	held, _, _ := testSummarizer(store, debounce).pass(pub, logger, store.clock.Now().UnixMilli())
+	held, _, _ := testSummarizer(store, debounce).pass(context.Background(), pub, logger, store.clock.Now().UnixMilli())
 	return held
 }
 

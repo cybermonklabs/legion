@@ -1,6 +1,6 @@
 ---
 title: Envoy
 parent: legion
-depends_on: [contracts, broker-client, envoy-client, claude-envoy-bridge, daemon-api, daemon-identity, daemon-state, dispatch-app, dispatch-delivery, dispatch-web, pi-envoy, pi-legion, pi-shared, proof-editor, release-engineering, test-fixtures]
+depends_on: [contracts, broker-client, claude-envoy-bridge, clock, daemon, daemon-api, daemon-identity, daemon-state, dispatch-app, dispatch-delivery, dispatch-lib, dispatch-platform, dispatch-pmdoc, dispatch-store, dispatch-web, envoy-client, envoy-listener, pgmigrate, pi-envoy, pi-legion, pi-shared, proof-editor, release-engineering, test-fixtures, weborigin]
 paths: [packages/envoy]
 ---

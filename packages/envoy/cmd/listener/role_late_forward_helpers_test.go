@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -88,7 +87,7 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 		rig.t.Fatalf("connect listener %s: %v", machine, err)
 	}
 	rig.t.Cleanup(client.Close)
-	harness := newListenerDeliveryHarnessOn(rig.t, client, session.WithSessionClock(rig.harness.sessionClock.Now))
+	harness := newListenerDeliveryHarnessAt(rig.t, client, rig.harness.sessionClock.Now, nil)
 	cfg := harness.config
 	cfg.now = rig.clock.Now
 	cfg.machineID = machine
@@ -102,8 +101,8 @@ func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
 	cfg = wireTestRoleForwarder(rig.t, cfg)
 	rig.cleanupHandovers(cfg)
-	return &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
-		consumers: delivery, delivery: &cfg, confirmed: newConfirmedRecord(rig.t)}
+	return holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions,
+		consumers: delivery, delivery: &cfg, confirmed: newConfirmedRecord(rig.t)})
 }
 
 // routesOf is the /v1 routes of another listener over the server listenerURL names, as machine

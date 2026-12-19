@@ -61,6 +61,24 @@ export function issueBody(key = ISSUE) {
   };
 }
 
+/** The answer to a write of `needs_add` or `needs_remove` on `key` (`dispatch issue blocker add`
+ *  and `remove`), as a Dispatch that takes those members answers it: the issue, blocked by DSP-7
+ *  before an add and by DSP-2 and DSP-7 before a remove, with the write merged into its links, and
+ *  `needs_change` naming the keys the write added and removed. */
+export function needsChangeBody(
+  key: string,
+  sent: { readonly needs_add?: readonly string[]; readonly needs_remove?: readonly string[] }
+) {
+  const held = sent.needs_remove === undefined ? ["DSP-7"] : ["DSP-2", "DSP-7"];
+  const added = (sent.needs_add ?? []).filter((blocker) => !held.includes(blocker));
+  const removed = (sent.needs_remove ?? []).filter((blocker) => held.includes(blocker));
+  return {
+    ...issueBody(key),
+    blocked_by: [...held.filter((blocker) => !removed.includes(blocker)), ...added].sort(),
+    needs_change: { added, removed },
+  };
+}
+
 export function versionBody() {
   return {
     number: 1,
@@ -120,6 +138,18 @@ export function commentBody() {
     reply_to: null,
     created_at: AT,
     updated_at: AT,
+  };
+}
+
+/** `GET /api/v1/comments/{id}/followers`: the session that wrote in the thread, with its title,
+ *  and one that follows it and stamped none, so the record holds a line of each and the `-` of a
+ *  field with no value. */
+export function commentFollowersBody() {
+  return {
+    followers: [
+      { session_id: SESSION, title: "Record the command surface", how: "writer" },
+      { session_id: "session-2", title: "", how: "explicit" },
+    ],
   };
 }
 
