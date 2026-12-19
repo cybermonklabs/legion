@@ -47,12 +47,17 @@ func queuedAndRead(pr PullRequest) bool {
 // not ready by its approval, a draft and a conflicting one included, answers Unread while its
 // queue place was not read, since it may be queued.
 func Ready(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
+	return ReadyWithChecks(pr, required, required, approval)
+}
+
+// ReadyWithChecks uses the ruleset to select the approval source and checks for head readiness.
+func ReadyWithChecks(pr PullRequest, rules, checks []string, approval ApprovalCheck) Readiness {
 	if queuedAndRead(pr) {
 		return Readiness{Ready: true, Basis: "queued"}
 	}
 	var readiness Readiness
 	if !pr.Draft {
-		readiness = ApprovalReadiness(pr, required, approval)
+		readiness = ApprovalReadinessWithChecks(pr, rules, checks, approval)
 	}
 	if !readiness.Ready && readiness.Unread == "" && QueuePlaceUnread(pr) {
 		return pr.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", pr.Number))
@@ -68,6 +73,11 @@ func (pr PullRequest) unreadAs(fact, text string) Readiness {
 // the head's state and GitHub's conflict answer, the approval of the repository's mode, then
 // the checks at Head. Fact identifies an unread fact and Failed a required check that did not pass.
 func ApprovalReadiness(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
+	return ApprovalReadinessWithChecks(pr, required, required, approval)
+}
+
+// ApprovalReadinessWithChecks keeps approval-source selection tied to the ruleset.
+func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approval ApprovalCheck) Readiness {
 	short := pr.Head[:min(7, len(pr.Head))]
 	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
 		return pr.unreadAs(UnreadState, fmt.Sprintf("the state of #%d at %s", pr.Number, short))
@@ -77,7 +87,7 @@ func ApprovalReadiness(pr PullRequest, required []string, approval ApprovalCheck
 	}
 	var approved Readiness
 	approvalCheck := "" // the approval check's name in check mode, which requiredChecksRefusal skips
-	if approval.CheckMode(required) {
+	if approval.CheckMode(rules) {
 		approved, approvalCheck = checkApproval(pr, approval, short), approval.Name
 	} else {
 		approved = reviewApproval(pr)
@@ -88,7 +98,7 @@ func ApprovalReadiness(pr PullRequest, required []string, approval ApprovalCheck
 	if pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
 		return pr.unreadAs(UnreadChecks, fmt.Sprintf("the checks of #%d at %s", pr.Number, short))
 	}
-	if name, refusal := requiredChecksRefusal(pr, required, approvalCheck); refusal != "" {
+	if name, refusal := requiredChecksRefusal(pr, checks, approvalCheck); refusal != "" {
 		return Readiness{Reason: refusal + " at " + short, Failed: name}
 	}
 	return approved
