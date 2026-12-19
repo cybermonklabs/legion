@@ -196,9 +196,10 @@ A rate limit GitHub already answered still ends at its own time, whichever undo 
 
 The revocation bound for resolving a read-only broker token is documented at `ciphertoken.AffirmativeCacheTTL` (`internal/ciphertoken/brokertoken.go`).
 
-The other mounts outside the table read no broker token: `/ws/doc/{room}` answers a read-only broker token `401`, and `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics` take no broker token at all.
-`/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
-The document socket re-checks only the [browser credential](/legion/dispatch/server/identity/) it was admitted with (`api.signInStillReadsRoom`), so a read-only token sent beside a cookie cannot keep that socket open once the cookie ends.
+Two mounts outside the table read a broker token as the table's rows do, through the page's one admission (`api.pageCallerOf`), which resolves the caller as every route does: `/ws/doc/{room}` (`api.admitDocumentSocket`) and `/auth/whoami` (`api.pageLogin`).
+The document socket admits a read-only token that acts for a person read-only, answers one that acts for no person `401` and one that carries a cut `403 AS_OF_TOKEN_NOT_SERVED`, and answers a token, like a cookie, as a room no document has where the document belongs to a project it does not read; `/auth/whoami` names the person a token acts for and answers `401` to one that acts for none.
+The rest of `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics` take no broker token at all, and `/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of them makes a write for it.
+The document socket asks that admission again at each heartbeat (`api.documentSocketStillResolves`): of the token its upgrade presented, or of the [browser credential](/legion/dispatch/server/identity/) where it presented none, with its read of the document's project, so a cookie sent beside a token keeps that socket open no longer than the token resolves.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
 ## Results tokens
