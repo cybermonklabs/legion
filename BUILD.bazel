@@ -1144,6 +1144,7 @@ filegroup(
         "//packages/envoy/roleholder:all_files",
         "//packages/envoy/scripts:all_files",
         "//packages/envoy/scripts/approve:all_files",
+        "//packages/envoy/scripts/testfuncs:all_files",
         "//packages/envoy/sessiontiming:all_files",
         "//packages/envoy/steprecord:all_files",
         "//packages/envoy/subjectforms:all_files",

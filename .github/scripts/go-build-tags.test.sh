@@ -304,9 +304,10 @@ check "both tag sets are vetted" "$(is "$(grep -c '^Vetting for darwin with -tag
 check "the package whose files the tag chooses is vetted under each set" "$(is "$(vets "$root/deep/module")" 2)"
 check "the package both sets build alike is vetted once" "$(is "$(vets "$root/deep/module/plain")" 1)"
 
-# configured_tags_drift <rc file> <defs.bzl>: each tag a `build:`, `test:` or `common:` line of the rc
-# file sets through --@rules_go//go/config:tags that defs.bzl's CONFIGURED_TAGS leaves out, and each CONFIGURED_TAGS entry
-# no such line sets, one per line; UNKNOWN where either side lists none, so a read of nothing is no pass.
+# configured_tags_drift <rc file> <defs.bzl>: each tag a `build:`, `test:` or `common:` line of the
+# rc file sets through --@rules_go//go/config:tags, after any other flag, that defs.bzl's
+# CONFIGURED_TAGS leaves out, and each CONFIGURED_TAGS entry no such line sets, one per line;
+# UNKNOWN where either side lists none, so a read of nothing is no pass.
 configured_tags_drift() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$1" "$2" <<'PY'
 import ast
@@ -336,6 +337,9 @@ drift=$(fixture configured-tags)
 cp "$repo_root/.bazelrc" "$drift/added.bazelrc"
 printf 'build:newtag --@rules_go//go/config:tags=newtag\n' >> "$drift/added.bazelrc"
 check "control: a tag configured in .bazelrc alone is named" "$(is "$(configured_tags_drift "$drift/added.bazelrc" "$defs")" "missing from CONFIGURED_TAGS: newtag")"
+cp "$repo_root/.bazelrc" "$drift/test-line.bazelrc"
+printf 'test:newtag --test_env=X --@rules_go//go/config:tags=newtag\n' >> "$drift/test-line.bazelrc"
+check "control: a tag a test: line sets after another flag is named" "$(is "$(configured_tags_drift "$drift/test-line.bazelrc" "$defs")" "missing from CONFIGURED_TAGS: newtag")"
 grep -v '^build:smoke ' "$repo_root/.bazelrc" > "$drift/stale.bazelrc"
 check "control: a CONFIGURED_TAGS entry no configuration sets is named" "$(is "$(configured_tags_drift "$drift/stale.bazelrc" "$defs")" "no .bazelrc configuration: smoke")"
 check "control: an rc file with no tag configuration reads UNKNOWN, not clean" "$(contains "$(configured_tags_drift /dev/null "$defs")" '^UNKNOWN')"

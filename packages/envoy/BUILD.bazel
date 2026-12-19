@@ -486,6 +486,7 @@ filegroup(
         "//packages/envoy/roleholder:all_files",
         "//packages/envoy/scripts:all_files",
         "//packages/envoy/scripts/approve:all_files",
+        "//packages/envoy/scripts/testfuncs:all_files",
         "//packages/envoy/sessiontiming:all_files",
         "//packages/envoy/steprecord:all_files",
         "//packages/envoy/subjectforms:all_files",
@@ -923,6 +924,7 @@ filegroup(
         "//packages/envoy/roleholder:context_files",
         "//packages/envoy/scripts:context_files",
         "//packages/envoy/scripts/approve:context_files",
+        "//packages/envoy/scripts/testfuncs:context_files",
         "//packages/envoy/sessiontiming:context_files",
         "//packages/envoy/steprecord:context_files",
         "//packages/envoy/subjectforms:context_files",
@@ -1339,14 +1341,15 @@ with_tools_test(
     ],
 )
 
-# Job test-arm64: the production unit, scripts/production-unit.sh in the module's tree: every
-# top-level test only the untagged build compiles (each test of a !testhooks test file, which no
-# go_test of the module compiles, since each builds with testhooks), run untagged with the declared
-# Go SDK, each held to its own top-level pass. The named tests after the script are the
-# production-path tests both builds compile that must also pass untagged. The Postgres service
-# serves the tests that open a database, cmd/dispatch's TestTheProductionBuildServesNoHook among
-# them, which starts the untagged binary and fails on a hook path that answers other than 404; the
-# NATS the session tests use is the in-process server testnats starts.
+# Job test-arm64: the production unit, scripts/production-unit.sh in the module's tree: every test
+# of the test files only the untagged build compiles (the !testhooks files, which no go_test of the
+# module compiles, since each builds with testhooks), as scripts/testfuncs reads them with
+# go/parser, run untagged with the declared Go SDK, each held to its own top-level pass. The named
+# tests after the script are the production-path tests both builds compile that must also pass
+# untagged. The Postgres service serves the tests that open a database, cmd/dispatch's
+# TestTheProductionBuildServesNoHook among them, which starts the untagged binary and fails on a
+# hook path that answers other than 404; the NATS the session tests use is the in-process server
+# testnats starts.
 # keep
 with_tools_test(
     name = "production_unit",
@@ -2109,6 +2112,7 @@ go_srcs(
         "//packages/envoy/poolguard",
         "//packages/envoy/programfile",
         "//packages/envoy/roleholder",
+        "//packages/envoy/scripts/testfuncs",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
         "//packages/envoy/subjectforms",
@@ -2525,6 +2529,7 @@ filegroup(
         "//packages/envoy/roleholder:go_files",
         "//packages/envoy/scripts:go_files",
         "//packages/envoy/scripts/approve:go_files",
+        "//packages/envoy/scripts/testfuncs:go_files",
         "//packages/envoy/sessiontiming:go_files",
         "//packages/envoy/steprecord:go_files",
         "//packages/envoy/subjectforms:go_files",

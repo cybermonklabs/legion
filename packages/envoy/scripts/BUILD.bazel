@@ -4,7 +4,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -350,23 +350,20 @@ harness_test(
     ] + glob(["fixtures/check-logs/*.txt"]),
 )
 
-# production-unit.test.sh, the harness of production-unit.sh (//packages/envoy:production_unit),
-# which it runs over fixture modules with the declared go and jq.
-sh_binary(
-    name = "production_unit_harness",
-    srcs = ["production-unit.test.sh"],
-    data = ["production-unit.sh"],
-)
-
-# Job test-arm64: production-unit.sh over fixture modules: a same-named twin pair runs the untagged
-# twin's test, a `!(testhooks)` file is found, a failing !testhooks test fails the unit naming it,
-# a tree with no untagged-only test file reads UNKNOWN, a test file go list cannot read in the
-# tagged build fails the unit, a named test runs untagged, a named test no package declares fails
-# the unit naming it, and a malformed argument is refused.
-with_tools_test(
+# Job test-arm64: production-unit.sh (//packages/envoy:production_unit) over fixture modules, with
+# the declared go and jq: the twin, `!(testhooks)` and test-shape reads of its run list (testfuncs),
+# with a control that runs the sed read it had before, the failure, exit-status, compile-error,
+# UNKNOWN and unreadable-file paths, the Bazel test variables kept from its inner go test, and the
+# named tests: one runs untagged, one no package declares fails the unit naming it, and a malformed
+# argument is refused.
+tool_harness_test(
     name = "production_unit_test",
+    src = "production-unit.test.sh",
+    data = [
+        "production-unit.sh",
+        "//packages/envoy/scripts/testfuncs:all_files",
+    ],
     deadline = 600,
-    test = ":production_unit_harness",
     tools = [
         "go",
         "jq",
