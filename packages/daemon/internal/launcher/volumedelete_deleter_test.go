@@ -435,8 +435,7 @@ func TestARemovalNamesASiblingsErrorBeforeASubdirectoryStillFilling(t *testing.T
 			}
 			defer held.Close()
 			entry := filepath.Join(dir, "entry")
-			locked := filepath.Join(entry, "locked")
-			filling := stageListedPair(t, entry, locked, order.fillingFirst)
+			filling, locked := stageListedPair(t, entry, order.fillingFirst)
 			lockedDirHolding(t, locked, "kept")
 			if listed := listedNames(t, entry); (listed[0] == filepath.Base(filling)) != order.fillingFirst {
 				t.Fatalf("%s lists %q, which is not the order %q stages", entry, listed, order.name)
@@ -453,34 +452,39 @@ func TestARemovalNamesASiblingsErrorBeforeASubdirectoryStillFilling(t *testing.T
 	}
 }
 
-// stageListedPair makes locked and a subdirectory of a fresh name in entry, and answers that
-// subdirectory once entry's getdents lists it where fillingFirst says: before locked, or after
-// it, which is the order removeEntryAt reads them in. A directory lists its names in its
-// filesystem's own order — the order they were made in on some, an order of the names on
-// others, as this pod's /legion, a 9p mount, does (measured in an issue pod of this deployment
-// on 2026-11-15: `mkdir zz locked filling-9 aa` and then `ls -f` listed `filling-9 zz aa
-// locked`) — so the pair is made again under a fresh name, each time in the other order of
-// making, until the entry lists it as the case asks, 64 times at most.
-func stageListedPair(t *testing.T, entry, locked string, fillingFirst bool) string {
+// stageListedPair makes two directories of fresh names in entry, the one to lock and the
+// subdirectory to fill, and answers them once entry's getdents lists the subdirectory where
+// fillingFirst says: before the other, or after it, which is the order removeEntryAt reads them
+// in. A directory lists its names in its filesystem's own order: the order they were made in, an
+// order of the names, or an order of their hashes, in which one fixed name can fall after every
+// name tried beside it. So each try makes two names no try made before, in the other order of
+// making from the try before it, and every other pair of tries names the subdirectory to sort
+// after the other by name (z-filling-<n> beside locked-<n>, not filling-<n>), until the entry
+// lists it as the case asks, 64 times at most.
+func stageListedPair(t *testing.T, entry string, fillingFirst bool) (filling, locked string) {
 	t.Helper()
 	for try := range 64 {
-		candidate := filepath.Join(entry, fmt.Sprintf("filling-%d", try))
-		made := []string{candidate, locked}
+		name := fmt.Sprintf("filling-%d", try)
+		if try/2%2 == 1 {
+			name = "z-" + name
+		}
+		filling, locked = filepath.Join(entry, name), filepath.Join(entry, fmt.Sprintf("locked-%d", try))
+		made := []string{filling, locked}
 		if try%2 == 1 {
-			made = []string{locked, candidate}
+			made = []string{locked, filling}
 		}
 		for _, dir := range made {
 			mkdirFixture(t, dir)
 		}
-		if listed := listedNames(t, entry); (listed[0] == filepath.Base(candidate)) == fillingFirst {
-			return candidate
+		if listed := listedNames(t, entry); (listed[0] == filepath.Base(filling)) == fillingFirst {
+			return filling, locked
 		}
 		if err := os.RemoveAll(entry); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Fatalf("no pair of names made %s list its filling subdirectory where the case needs it (first: %t), so the case would stage nothing", entry, fillingFirst)
-	return ""
+	return "", ""
 }
 
 // listedNames is the names of dir in the order its getdents lists them.
