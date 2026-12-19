@@ -404,7 +404,7 @@ func (c *CIIntake) publishReplay(ctx context.Context, item contracts.Envelope) e
 			return err
 		}
 	}
-	_, err := c.nats.PublishAckWithin(ctx, item)
+	_, err := c.nats.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
 	return err
 }
 
@@ -444,6 +444,16 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 	c.open.fetched(inFlight)
 	if err := recordCIFetch(ctx, c.pool, c.durable, epoch, newestSeq, newest, oldest); err != nil {
 		c.tuning.log.Error("dispatch ci intake: record the fetch", "error", err)
+		for _, msg := range batch {
+			_ = msg.Nak()
+			c.open.settled(msg.StreamSeq, settledHandedBack)
+		}
+		for _, msg := range alone {
+			_ = msg.Nak()
+			c.open.settled(msg.StreamSeq, settledHandedBack)
+		}
+		c.pause(ctx)
+		return
 	}
 	if len(batch) > 0 {
 		c.apply(ctx, epoch, batch, false)

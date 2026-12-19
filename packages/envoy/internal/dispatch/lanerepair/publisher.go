@@ -168,7 +168,7 @@ func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Field
 func (p *Publisher) publishOne(ctx context.Context, subject string, in *contracts.RepairInput) (bus.StoredAck, error) {
 	item := contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
-	ack, err := p.Bus.PublishAckWithin(ctx, item)
+	ack, err := p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
 	if !errors.Is(err, bus.ErrTooLarge) {
 		return ack, err
 	}
@@ -178,5 +178,5 @@ func (p *Publisher) publishOne(ctx context.Context, subject string, in *contract
 	in.TooLarge, in.Body = true, nil
 	item = contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
-	return p.Bus.PublishAckWithin(ctx, item)
+	return p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
 }

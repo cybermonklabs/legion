@@ -22,20 +22,16 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const (
 	repairRepo = "octo-org/octo-repo"
 	repairSHA  = "6dcb09b5b57875f334f61aebed695e2e4193db5e"
 	// repairSubject is octo-org/octo-repo's repair subject.
-	repairSubject = "notifications.ci.octo-org.octo-repo.repair"
+	repairSubject = "notifications.github.octo-org.octo-repo.ci.repair"
 )
 
-// repairRig is a Publisher over a hub of the test's own, whose CI events stream is the topology
-// row changed by change, and a GitHub stand-in that answers octo-org/octo-repo's installation, a
-// token for it, and the check runs runs holds (404 for any other), calling duringRead, where it is
-// set, before it answers a check run's read.
+// repairRig is a Publisher over a test hub's notification stream and a GitHub stand-in.
 type repairRig struct {
 	publisher  *Publisher
 	js         nats.JetStreamContext
@@ -58,8 +54,8 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
 	if change != nil {
 		change(&config)
 	}
-	if _, err := rig.js.AddStream(&config, testnats.MaxWait(t)); err != nil {
-		t.Fatalf("make %s: %v", config.Name, err)
+	if _, err := rig.js.UpdateStream(&config, testnats.MaxWait(t)); err != nil {
+		t.Fatalf("configure %s: %v", config.Name, err)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
@@ -103,19 +99,12 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
 	return rig
 }
 
-// ciEventsConfig is the CI events stream as the topology row declares it, on one replica with a
-// byte limit of 1 MiB, which a single test server takes.
+// ciEventsConfig gives the notification stream a test-sized byte limit.
 func ciEventsConfig(t *testing.T) nats.StreamConfig {
 	t.Helper()
-	for _, store := range topology.Declared() {
-		if store.Name() == topology.CIEventsStream {
-			config := store.Config()
-			config.Replicas, config.MaxBytes = 1, 1<<20
-			return config
-		}
-	}
-	t.Fatalf("the topology table holds no row %s", topology.CIEventsStream)
-	return nats.StreamConfig{}
+	config := bus.StreamConfig()
+	config.Replicas, config.MaxBytes = 1, 1<<20
+	return config
 }
 
 // stored is the message the CI events stream holds at seq: its subject, its message id and its
@@ -128,13 +117,13 @@ type stored struct {
 // messages are the messages the CI events stream holds, oldest first, from the sequence from on.
 func (r *repairRig) messages(t *testing.T, from uint64) []stored {
 	t.Helper()
-	info, err := r.js.StreamInfo(topology.CIEventsStream, testnats.MaxWait(t))
+	info, err := r.js.StreamInfo(bus.Stream, testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var held []stored
 	for seq := max(from, info.State.FirstSeq); seq <= info.State.LastSeq && info.State.Msgs > 0; seq++ {
-		msg, err := r.js.GetMsg(topology.CIEventsStream, seq, testnats.MaxWait(t))
+		msg, err := r.js.GetMsg(bus.Stream, seq, testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("read the message at %d: %v", seq, err)
 		}
@@ -154,7 +143,7 @@ func (r *repairRig) messages(t *testing.T, from uint64) []stored {
 // state is the CI events stream's last sequence and its epoch (microseconds, bus.StreamEpoch).
 func (r *repairRig) state(t *testing.T) (uint64, int64) {
 	t.Helper()
-	info, err := r.js.StreamInfo(topology.CIEventsStream, testnats.MaxWait(t))
+	info, err := r.js.StreamInfo(bus.Stream, testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +154,7 @@ func (r *repairRig) state(t *testing.T) (uint64, int64) {
 func (r *repairRig) seed(t *testing.T, n int) {
 	t.Helper()
 	for i := range n {
-		if _, err := r.js.Publish("notifications.ci.octo-org.octo-repo.workflow_job", []byte(`{"seed":`+strconv.Itoa(i)+`}`)); err != nil {
+		if _, err := r.js.Publish("notifications.github.octo-org.octo-repo.ci.workflow_job.completed", []byte(`{"seed":`+strconv.Itoa(i)+`}`)); err != nil {
 			t.Fatalf("seed the stream: %v", err)
 		}
 	}
@@ -208,7 +197,7 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	fields := Fields{Reason: contracts.RepairOverdue, Need: "1"}
 	// The stand-in stores one message on the lane while it answers each read of a check run.
 	rig.duringRead = func() {
-		if _, err := rig.js.Publish("notifications.ci.octo-org.octo-repo.workflow_job", []byte(`{"during":"the read"}`)); err != nil {
+		if _, err := rig.js.Publish("notifications.github.octo-org.octo-repo.ci.workflow_job.completed", []byte(`{"during":"the read"}`)); err != nil {
 			t.Errorf("store a message during the read: %v", err)
 		}
 	}

@@ -1,8 +1,6 @@
-// Package lanerepair reads one named object of a repository's CI from GitHub and publishes each
-// answer on the CI lane's repair subject, notifications.ci.<owner>.<repo>.repair, as a repair
-// message (contracts.GithubCIRepairEnvelope). Dispatch's CI-lane intake, the only writer of its CI
-// record, applies each one as a read answer (dispatch://INFRA-3663/artifact/plan-ci-from-events-md,
-// D19). A read and its publish are two calls (Publisher.Read and Publisher.PublishRead), so a caller
+// Package lanerepair reads a repository's named CI objects from GitHub and publishes each answer
+// on notifications.github.<owner>.<repo>.ci.repair. Dispatch's CI intake applies each answer.
+// A read and its publish are two calls (Publisher.Read and Publisher.PublishRead), so a caller
 // sees the answers before the last message goes out; Publisher.Repair runs both. The package keeps
 // no store, queue or timer: a caller names each object and decides when to read it.
 //

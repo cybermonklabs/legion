@@ -152,8 +152,7 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
-	// What is open is read after the stream: a message fetched after the reading is above its first
-	// sequence, and one settled since is accounted for by the stored position or the open set.
+	// The position lock also prevents a fetch from advancing while this reading is evaluated.
 	finding := findCIGaps(stored, reading, open(), now)
 	fresh, err := storeCIGaps(ctx, tx, finding)
 	if err != nil {
@@ -167,9 +166,15 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 			finding.position.consumerCreated, finding.position.behindSince, int64(finding.position.openGapSeq))
 	} else if finding.position != stored {
 		_, err = tx.Exec(ctx, `update ci_event_positions set stream_epoch = $2, fetched_seq = $3, last_applied_seq = $4,
-			consumer_created = $5, behind_since = $6, open_gap_seq = nullif($7, 0) where durable = $1 and worker = 0`,
+			consumer_created = $5, behind_since = $6, open_gap_seq = nullif($7, 0),
+			last_applied_published_at = case when $9 then $8 else last_applied_published_at end,
+			fetched_published_at = case when $9 then $8 else fetched_published_at end,
+			oldest_open_published_at = case when $9 then null else oldest_open_published_at end,
+			last_commit_at = case when $9 then $8 else last_commit_at end
+			where durable = $1 and worker = 0`,
 			durable, finding.position.epoch, int64(finding.position.fetchedSeq), int64(finding.position.lastAppliedSeq),
-			finding.position.consumerCreated, finding.position.behindSince, int64(finding.position.openGapSeq))
+			finding.position.consumerCreated, finding.position.behindSince, int64(finding.position.openGapSeq),
+			finding.position.lastAppliedPublishedAt, finding.recreated)
 	}
 	if err != nil {
 		return ciGapFinding{}, nil, err
@@ -228,10 +233,16 @@ func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpd
 // of epoch: the fetched sequence by greatest, so a redelivered older message never moves it back.
 // The batch's commit clears the open time (cievents.RecordApplied).
 func recordCIFetch(ctx context.Context, pool *store.Pool, durable string, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
-	_, err := pool.Exec(ctx, `update ci_event_positions set
+	tag, err := pool.Exec(ctx, `update ci_event_positions set
 			fetched_seq = greatest(coalesce(fetched_seq, last_applied_seq), $3),
 			fetched_published_at = greatest(coalesce(fetched_published_at, $4), $4),
 			oldest_open_published_at = $5
 		where durable = $1 and worker = 0 and stream_epoch = $2`, durable, epoch, int64(newestSeq), newest, oldest)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("dispatch ci intake: fetch position has no row for the stream epoch")
+	}
+	return nil
 }

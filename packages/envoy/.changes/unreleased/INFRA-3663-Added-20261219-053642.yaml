@@ -1,39 +1,11 @@
 kind: Added
 body: |-
-  With `ENVOY_CI_LANE=on` the webhook listener also publishes each GitHub `check_run` delivery raw on
-  `notifications.ci.<owner>.<repo>.check_run`, after it folds the run into its CI record as before:
-  it answers `2xx` only when both succeeded and `503` when the publish failed (three tries within the
-  request's deadline), so GitHub's redelivery runs both again. Dispatch reads the CI lane through the
-  durable `dispatch-ci` and applies it in batches of up to 100 messages, one transaction a batch and a
-  savepoint a message, into its own CI record (`ci_check_runs`, with `ci_event_positions`,
-  `ci_event_projections`, `ci_event_parked` and `ci_event_gaps`), the record's one writer. A message
-  of a kind this build has no handler for is parked with its payload and replayed by the kind's first
-  handler; an undecodable or poison message is parked and acknowledged; `workflow_job` is
-  acknowledged unread. A message under a subject outside `dispatch-ci`'s filters, a JetStream API
-  answer (a direct get's `Nats-Stream`, `Nats-Sequence`, `Nats-Subject` or `Nats-Time-Stamp`
-  header, a status-only answer, which the stream stores with no body, or a body whose `type` begins
-  `io.nats.jetstream.api.v1.`), an envelope whose `Nats-Msg-Id` is not its `source_event_id` (as a
-  direct get with `no_hdr` stores one), and a message whose dedupe key is applied already, as a
-  stored lane message a pull request copies back onto the lane is, are acknowledged and refused,
-  never applied or parked.
-  Every stored stream sequence is kept with the stream's epoch, its created time in microseconds.
-  At each bind and after each fetch, never on a timer, the intake checks the stream for messages
-  that left it before Dispatch committed them whole (applied, or parked with their payload), one
-  `ci_event_gaps` row per contiguous run, merged with the rows already there (ERROR `dispatch ci
-  intake: messages left the stream before Dispatch read them`), and after a failed fetch it reads
-  the durable and the stream again before it applies anything. A held message's claim stays
-  pending (`ci_event_held`) until its work acknowledges it, so work a stop or a crash cut off runs
-  again; a holder that hands a message back releases its claim. It exports
-  `envoy_dispatch_ci_intake_lag_messages`, `…_oldest_pending_seconds`,
-  `…_gap_messages_total`, `…_parked_total`, `…_refused_total`, `…_held_messages`,
-  `…_replayed_total`, `…_apply_seconds` and `envoy_dispatch_ci_parked_retry_attempts`. One
-  envoy-dispatch process reads `dispatch-ci` at a time, under a hold that takes two more connections
-  of the lease pool: the pool is 38 connections (was 36), and a process opens at most 130 Postgres
-  connections (was 128); CI's Postgres admits 1071 connections (was 1055) and `legion-testpg`'s 1063
-  (was 1047). Dispatch's NATS user gains `ENVOY_CI_EVENTS`'s stream info and `dispatch-ci`'s info,
-  next and acknowledgement. The envelope schema's `source` gains `dispatch-repair`, the source of
-  the repair messages Dispatch publishes on `notifications.ci.<owner>.<repo>.repair`
-  (`internal/dispatch/lanerepair`).
+  Dispatch reads GitHub's CI copies from `ENVOY_NOTIFICATIONS` through the `dispatch-ci`
+  durable and applies them in batches to its own CI record. It stores check runs, acknowledges
+  workflow jobs, and parks workflow runs, check suites and statuses until their handlers are
+  available. It records uncommitted messages that may have left the stream as gaps. Repair
+  answers use `notifications.github.<owner>.<repo>.ci.repair` and the `dispatch-repair`
+  envelope source.
 time: 2026-12-19T05:36:42Z
 custom:
   Issue: INFRA-3663
