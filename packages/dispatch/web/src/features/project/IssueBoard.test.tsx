@@ -744,6 +744,218 @@ test("a refused keyboard move leaves alone a body the reader's own press left", 
   }
 });
 
+// A move's claim ends with the move. A reader who then presses a blank spot keeps the focus on
+// the body when someone else moves the card later: the draw of their making takes no focus.
+test("a refused keyboard move's claim ends with it, so a later draw of someone else's leaves a body focus alone", async () => {
+  const user = userEvent.setup();
+  const refusal = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => refusal.promise);
+  const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, keyboardIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    act(() => within(board).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus()
+    );
+    await act(async () => {
+      refusal.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
+    });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    const back = await waitFor(() => {
+      const card = within(todo).getByRole("article", { name: "CORE-2 Bravo" });
+      expect(card).toHaveFocus();
+      return card;
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await act(async () => {
+      await afterFrameAndTasks();
+    });
+    act(() => back.blur());
+    expect(document.body).toHaveFocus();
+    // Someone else moves the card to In progress, and the board reads it.
+    listIssues.mockImplementation(async () =>
+      keyboardIssues.map((entry) =>
+        entry.key === "CORE-2" ? { ...entry, status: "in_progress" as const } : entry
+      )
+    );
+    await act(async () => {
+      await queryClient.invalidateQueries();
+      await afterFrameAndTasks();
+    });
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toBeTruthy()
+    );
+    await afterFrameAndTasks();
+    expect(document.body).toHaveFocus();
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
+test("a landed keyboard move's claim ends with it, so a later draw of someone else's leaves a body focus alone", async () => {
+  const user = userEvent.setup();
+  const patchIssue = answerIssuePatches();
+  const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, keyboardIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    // The read after the move answers the card where the move put it, at the rank Dispatch gave.
+    listIssues.mockImplementation(async () =>
+      keyboardIssues.map((entry) =>
+        entry.key === "CORE-2" ? { ...entry, status: "in_progress" as const, rank: "Z" } : entry
+      )
+    );
+    act(() => within(board).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    const landed = await waitFor(() => {
+      const card = within(inProgress).getByRole("article", { name: "CORE-2 Bravo" });
+      expect(card).toHaveFocus();
+      return card;
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await act(async () => {
+      await afterFrameAndTasks();
+    });
+    act(() => landed.blur());
+    expect(document.body).toHaveFocus();
+    // Someone else moves the card back to Todo, and the board reads it.
+    listIssues.mockImplementation(async () => keyboardIssues);
+    await act(async () => {
+      await queryClient.invalidateQueries();
+      await afterFrameAndTasks();
+    });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    await waitFor(() =>
+      expect(within(todo).getByRole("article", { name: "CORE-2 Bravo" })).toBeTruthy()
+    );
+    await afterFrameAndTasks();
+    expect(document.body).toHaveFocus();
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
+// A move the rule's dry run checks first reads the list again inside the board's scope once its
+// PATCH is refused, and that read can answer the list the board already draws: it then draws
+// nothing, and the claim ends as the read does.
+test("a refused checked keyboard move's claim ends with its read, so a later draw of someone else's leaves a body focus alone", async () => {
+  const user = userEvent.setup();
+  const statusChanges = answerStatusChanges().mockImplementation(async () =>
+    fixtureAnswer("dry-run")
+  );
+  const refusal = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => refusal.promise);
+  const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    act(() => within(board).getByRole("article", { name: "CORE-1 Parent" }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toHaveFocus()
+    );
+    await act(async () => {
+      refusal.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
+    });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    const back = await waitFor(() => {
+      const card = within(todo).getByRole("article", { name: "CORE-1 Parent" });
+      expect(card).toHaveFocus();
+      return card;
+    });
+    await waitFor(() => expect(queryClient.isMutating() + queryClient.isFetching()).toBe(0));
+    await act(async () => {
+      await afterFrameAndTasks();
+    });
+    act(() => back.blur());
+    expect(document.body).toHaveFocus();
+    // Someone else moves the card to In progress, and the board reads it.
+    listIssues.mockImplementation(async () =>
+      parentIssues.map((entry) =>
+        entry.key === "CORE-1" ? { ...entry, status: "in_progress" as const } : entry
+      )
+    );
+    await act(async () => {
+      await queryClient.invalidateQueries();
+      await afterFrameAndTasks();
+    });
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toBeTruthy()
+    );
+    await afterFrameAndTasks();
+    expect(document.body).toHaveFocus();
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// The focus a refusal gives back asks for no scroll where the reader scrolled while the PATCH was
+// out, as the focus that follows a placed card does. The board's own hand-off to the placed card
+// can scroll the page, as a browser's focus does: that scroll is not the reader's, so the focus
+// given back then scrolls as the browser's own does.
+const refusalScrolls = [
+  ["the reader scrolls the window while the PATCH is out", { preventScroll: true }],
+  ["nothing scrolls", "none"],
+  ["the board's hand-off to the placed card scrolls the window", "none"],
+] as const;
+for (const [what, asked] of refusalScrolls) {
+  test(`the focus a refused keyboard move gives back asks for no scroll where the reader scrolled while the PATCH was out (${what})`, async () => {
+    const user = userEvent.setup();
+    const refusal = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockImplementation(() => refusal.promise);
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    const moves = watchMoves();
+    // A focus that lands on a card in In progress scrolls the window, as a browser's focus brings
+    // the card into view.
+    const intoView = (event: FocusEvent) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest('[data-board-column="in_progress"]')) {
+        window.scrollTo(0, 240);
+      }
+    };
+    if (what === "the board's hand-off to the placed card scrolls the window") {
+      document.addEventListener("focusin", intoView);
+    }
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      act(() => within(board).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+      await user.keyboard("{Shift>}L{/Shift}");
+      const inProgress = within(board).getByRole("region", { name: "In progress" });
+      await waitFor(() =>
+        expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus()
+      );
+      if (what === "the reader scrolls the window while the PATCH is out") {
+        act(() => window.scrollTo(0, 240));
+      }
+      const before = moves.focused.length;
+      await act(async () => {
+        refusal.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
+      });
+      const todo = within(board).getByRole("region", { name: "Todo" });
+      await waitFor(() =>
+        expect(within(todo).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus()
+      );
+      const givenBack = moves.focused
+        .slice(before)
+        .filter(({ target }) => target.dataset.boardCard === "CORE-2")
+        .map(({ options }) => options ?? "none");
+      expect(givenBack).toEqual([asked]);
+    } finally {
+      document.removeEventListener("focusin", intoView);
+      moves.restore();
+      window.scrollTo(0, 0);
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+}
+
 // Two moves can be out at once: the second takes its turn behind the first (`useBoardMoves`), and
 // the reader's focus is on the card of the second. A refusal of the first leaves it there.
 test("a refusal of an earlier keyboard move leaves the focus on the card a later one moved", async () => {
@@ -2523,6 +2735,59 @@ for (const reader of [
   });
 }
 
+// A second Shift+L while the first move's dry run is out takes its turn behind the first
+// (`useBoardMoves`). Pressed on the same card, the focus belongs to that card, so it follows the
+// card as the first move places it; pressed on another card, it stays on that other card.
+for (const second of ["the same card", "another card"] as const) {
+  test(`board: checking - a second Shift+L on ${second} while the first move's dry run is out leaves the focus on the card pressed last`, async () => {
+    const user = userEvent.setup();
+    const dryRun = Promise.withResolvers<StatusChangeAnswer>();
+    const statusChanges = answerStatusChanges()
+      .mockImplementationOnce(() => dryRun.promise)
+      .mockImplementation(async () => fixtureAnswer("dry-run"));
+    const patchIssue = answerIssuePatches();
+    const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      // The reads after the moves answer each moved card where its move put it.
+      listIssues.mockImplementation(async () =>
+        parentIssues.map((entry) =>
+          entry.key === "CORE-1" || (second === "another card" && entry.key === "CORE-2")
+            ? { ...entry, status: "in_progress" as const }
+            : entry
+        )
+      );
+      act(() => within(board).getByRole("article", { name: "CORE-1 Parent" }).focus());
+      await user.keyboard("{Shift>}L{/Shift}");
+      await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
+      if (second === "another card") await user.keyboard("j");
+      await user.keyboard("{Shift>}L{/Shift}");
+      await act(async () => {
+        dryRun.resolve(fixtureAnswer("dry-run"));
+        await settle();
+      });
+      const inProgress = within(board).getByRole("region", { name: "In progress" });
+      await waitFor(() =>
+        expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+      );
+      await afterFrameAndTasks();
+      const pressedLast =
+        second === "the same card" ? "CORE-1 Parent in in_progress" : "CORE-2 Bravo in in_progress";
+      expect(boardFocus()).toBe(pressedLast);
+      // Both moves end, and the reads after them: the focus stays.
+      await waitFor(() => expect(queryClient.isMutating() + queryClient.isFetching()).toBe(0));
+      await act(async () => {
+        await afterFrameAndTasks();
+      });
+      expect(boardFocus()).toBe(pressedLast);
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+      statusChanges.mockRestore();
+    }
+  });
+}
+
 /** What holds the focus, as a string a failed assertion prints whole: the page's body, else the
  *  name of what holds it, with the Board column it stands in. */
 function boardFocus(): string {
@@ -2605,7 +2870,7 @@ function outsideTheBoard(move: CheckedMove): { button: HTMLElement; unmount: () 
 // The Board draws no selection bar, so the bar's hand-off has no case here: its keyboard move has
 // a hand-off of its own, and two of its rules are of the bar's kind. The body counts as the place
 // the press left only where the press's own card went away, and a focus the reader put elsewhere
-// is theirs (`focusAfterMove`). Each is read here for each kind of act a reader makes while a
+// is theirs (`moveFocus`). Each is read here for each kind of act a reader makes while a
 // checked keyboard move's dry run is out, each sent as an engine sends it.
 describe("the Board's hand-off after a checked keyboard move, for each kind of the reader's act", () => {
   /** Shift+L on CORE-1 of `parentIssues`, whose open child sends the move to the rule's dry run
