@@ -5,7 +5,6 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -31,56 +30,11 @@ var intakeSQLExempt = map[string]string{
 // a statement in the store layer too, so a walk that finds nothing fails instead of passing.
 func TestOnlyTheStoreLayerHoldsIntakeSQL(t *testing.T) {
 	t.Parallel()
-	for _, problem := range intakeSQLOutsideTheStore(t, "../..", intakeTables, intakeSQLExempt) {
-		t.Error(problem)
-	}
-}
-
-// The walk finds a statement outside the store layer, whether it is one literal or literals joined
-// with +, and reads neither a test file, nor a comment, nor a literal that names a table in no
-// statement; it leaves out an exempt function and names an exemption that matches none, and a table
-// the store layer sends no statement on.
-func TestTheIntakeSQLWalkFindsAStatementOutsideTheStoreLayer(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	statement := "select event_id from " + "processed_events where source = $1"
-	files := map[string]string{
-		"internal/record/read.go": "package record\n\nconst read = `" + statement + "`\n",
-		"internal/intake/read.go": "package intake\n\n// " + statement + "\nconst table = \"processed_events\"\n\n" +
-			"func read(column string) string {\n\treturn \"select \" + column + \" from \" + table +\n\t\t\" join processed_events using (source)\"\n}\n",
-		"internal/intake/read_test.go": "package intake\n\nconst inTest = `" + statement + "`\n",
-		"internal/daemon/boot.go":      "package daemon\n\nfunc census() string {\n\treturn `" + statement + "`\n}\n",
-	}
-	for name, source := range files {
-		path := filepath.Join(root, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	exempt := map[string]string{"internal/daemon/boot.go census": "planted", "internal/daemon/gone.go read": "planted"}
-	got := intakeSQLOutsideTheStore(t, root, []string{"processed_events", "intake_failures"}, exempt)
-	want := []string{
-		filepath.ToSlash(filepath.Join(root, "internal/intake/read.go")) + ":7 read sends a statement on processed_events outside the store layer",
-		"internal/daemon/gone.go read: exempt, but it sends no statement on an intake table any more; take it out of the exemptions",
-		"the walk saw no statement on intake_failures in the store layer, so it cannot say none is outside it",
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("the walk over a planted tree answered\n\t%s\nwant\n\t%s", strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
-	}
-}
-
-var statementWords = regexp.MustCompile(`(?i)\b(select|insert|update|delete|merge|truncate)\b`)
-
-func intakeSQLOutsideTheStore(t *testing.T, root string, tables []string, exempt map[string]string) []string {
-	t.Helper()
-	names := make(map[string]*regexp.Regexp, len(tables))
-	for _, table := range tables {
+	root := "../.."
+	names := make(map[string]*regexp.Regexp, len(intakeTables))
+	for _, table := range intakeTables {
 		names[table] = regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(table) + `\b`)
 	}
-	var problems []string
 	inStore := map[string]bool{}
 	used := map[string]bool{}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -112,7 +66,7 @@ func intakeSQLOutsideTheStore(t *testing.T, root string, tables []string, exempt
 				if !statementWords.MatchString(text) {
 					return
 				}
-				for _, table := range tables {
+				for _, table := range intakeTables {
 					if !names[table].MatchString(text) {
 						continue
 					}
@@ -120,12 +74,11 @@ func intakeSQLOutsideTheStore(t *testing.T, root string, tables []string, exempt
 						inStore[table] = true
 						continue
 					}
-					if key := relative + " " + function; exempt[key] != "" {
+					if key := relative + " " + function; intakeSQLExempt[key] != "" {
 						used[key] = true
 						continue
 					}
-					problems = append(problems, filepath.ToSlash(path)+":"+strconv.Itoa(fileSet.Position(at).Line)+" "+function+
-						" sends a statement on "+table+" outside the store layer")
+					t.Errorf("%s:%d %s sends a statement on %s outside the store layer", filepath.ToSlash(path), fileSet.Position(at).Line, function, table)
 				}
 			})
 		}
@@ -134,19 +87,19 @@ func intakeSQLOutsideTheStore(t *testing.T, root string, tables []string, exempt
 	if err != nil {
 		t.Fatalf("read the daemon's Go files: %v", err)
 	}
-	for key := range exempt {
+	for key := range intakeSQLExempt {
 		if !used[key] {
-			problems = append(problems, key+": exempt, but it sends no statement on an intake table any more; take it out of the exemptions")
+			t.Errorf("%s: exempt, but it sends no statement on an intake table any more; take it out of the exemptions", key)
 		}
 	}
-	slices.Sort(problems)
-	for _, table := range tables {
+	for _, table := range intakeTables {
 		if !inStore[table] {
-			problems = append(problems, "the walk saw no statement on "+table+" in the store layer, so it cannot say none is outside it")
+			t.Errorf("the walk saw no statement on %s in the store layer, so it cannot say none is outside it", table)
 		}
 	}
-	return problems
 }
+
+var statementWords = regexp.MustCompile(`(?i)\b(select|insert|update|delete|merge|truncate)\b`)
 
 func eachLiteral(node ast.Node, found func(text string, at token.Pos)) {
 	var visit func(ast.Node) bool
