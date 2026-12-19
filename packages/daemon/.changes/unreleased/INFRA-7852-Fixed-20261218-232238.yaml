@@ -7,10 +7,11 @@ body: |-
   was read on the entry before the task's, the completion route refused the worker's completion
   `HANDOFF_STALE_ENTRY` and told it to wait for a task the daemon would send, and the turn's result
   then retired that task, so the issue stood still. Now a turn that starts after a prompt of the
-  held task was written and never answered, until the next send of the task, is taken for that
-  task's in doubt, as the question a restart leaves takes one: the claim is read on the task's own
-  entry through it, the task's own result settles it, and the task goes out again if no result
-  comes within the bound.
+  held task was written and never answered is taken for that task's in doubt, as the question a
+  restart leaves takes one, and a turn that took the task while the send was still out keeps it in
+  doubt rather than losing it at the send's outcome: the claim is read on the task's own entry
+  through the turn, the task's own result settles it, and the task goes out again if no result
+  comes within the bound. The doubt line names it `event=unanswered prompt`.
 time: 2026-12-18T23:22:38Z
 custom:
     Issue: INFRA-7852

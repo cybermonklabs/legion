@@ -2572,7 +2572,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		m.agentCopy = ""
 	}
 	send := &sending{id: d.ID, generation: generation, copy: at}
-	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.unansweredPrompt, m.replaced = send, send, false, "", "", ""
+	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced = send, send, false, "", ""
 	m.shimCopy.wrote(d.ID, generation, d.News)
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
@@ -2954,9 +2954,10 @@ func (m *Machine) tellStartRefused(ctx context.Context, p *Delivery, err error) 
 //
 // A confirmation ends what was in doubt of an earlier one (clearRestoredDoubt): it rests on a
 // send or a prompt of this machine's own, whose answer settles it, or on a prompt's own result.
-// The one confirmation that rests on neither, the question a restart leaves, records its own doubt
-// once this has run (confirmByQuestion), and waits for the task's own result as a confirmation a
-// build from the store finds with no result recorded does.
+// The two confirmations that rest on neither, the question a restart leaves and a turn taken for a
+// prompt whose frame was written and never answered, record their own doubt once this has run
+// (confirmInDoubt), and wait for the task's own result as a confirmation a build from the store
+// finds with no result recorded does.
 //
 // News of the approved design is told the same way, by the copy this write makes the delivery's
 // credit (Delivery.Carried): news, as its caller took it from the one rule (creditNews) — the news
@@ -3040,11 +3041,13 @@ const (
 //     send carried to the agent, the copy of the shim's record of the pending id (creditNews). A
 //     turn of another input's that starts while the send is still adopting the working copy or
 //     minting its identity is taken the same way, and the send's own outcome takes it back with
-//     its credit wherever the prompt does not then run: a refused or lost send, a busy answer or a
-//     result that ran no turn, a let-go while the send or its prompt is outstanding
-//     (untellInFlight), and, after a build from the store forgot the send, the bound that ends the
-//     wait for the task's own result (restoredResultDue, takeBackPending). Where the prompt does
-//     run, its news was read, so the credit stands.
+//     its credit wherever the prompt does not then run: a refused send, a send lost before its
+//     prompt was written, a busy answer or a result that ran no turn, a let-go while the send or
+//     its prompt is outstanding (untellInFlight), and, after a build from the store forgot the
+//     send, the bound that ends the wait for the task's own result (restoredResultDue,
+//     takeBackPending). Where the prompt does run, its news was read, so the credit stands. A send
+//     whose prompt was written and never answered keeps the confirmation, in doubt (refused,
+//     doubtEventUnanswered): the turn is likely that prompt's, and the task's own result settles it.
 //   - A send in flight under another id, its answer still to come, carried another delivery's
 //     news — a retired task that a newer one replaced while its send was out — so the turn is
 //     taken for the task's (turnBySend), and credits nothing of it: told twice, never credited for
@@ -4061,7 +4064,9 @@ func (m *Machine) restoredDoubtStands() bool {
 // doubtConfirmation records the pending delivery id's confirmation in doubt with nothing of the
 // machine's own to settle it, left so by event (Machine.restoredDoubt), and logs that once at Info
 // (AwaitsResultLine): a build from the store that finds the delivery confirmed with no result
-// recorded (build), and a confirmation the question a restart leaves makes (confirmByQuestion).
+// recorded (build), a confirmation the question a restart leaves makes (confirmByQuestion), and a
+// confirmation a turn takes, or a send's outcome keeps, for a prompt whose frame was written and
+// never answered (confirmInDoubt, refused).
 // The bound is armed at the end of the decision where it waits (armRestoredResult).
 func (m *Machine) doubtConfirmation(id, event string) {
 	m.restoredDoubt = restoredDoubt{delivery: id, event: event}

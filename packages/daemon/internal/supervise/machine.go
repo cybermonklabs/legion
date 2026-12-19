@@ -2240,13 +2240,14 @@ type Machine struct {
 	// the prompt still on its way to its turn. Its outcome reads the mark (refused) and clears it,
 	// and so do a new send and a let-go (startSend, forgetSend). It is memory only.
 	heldSend string
-	// unansweredPrompt is the delivery id of the pending task whose last send wrote its prompt's
-	// frame and had no answer within its wait (runtime.ErrPromptUnanswered, refused): the frame
-	// went out, so Oh My Pi may have taken it and be about to run its turn, which starts naming no
-	// prompt. A turn that starts while it stands is taken for that task's, in doubt
-	// (turnByUnansweredPrompt, confirmInDoubt), so the claim is read on the task's own entry
-	// through that turn and the task's own result settles it. A new send, an acknowledgement, a
-	// let-go, a turn taken for the task and the task's result clear it (startSend, takeAck,
+	// unansweredPrompt is the delivery id of the pending task whose send wrote its prompt's frame
+	// and had no answer within its wait (runtime.ErrPromptUnanswered, refused): the frame went out,
+	// so Oh My Pi may have taken it and be about to run its turn, which starts naming no prompt. A
+	// turn that starts while it stands is taken for that task's, in doubt (turnByUnansweredPrompt,
+	// confirmInDoubt), so the claim is read on the task's own entry through that turn and the
+	// task's own result settles it. A re-send leaves it standing until that send's own outcome: a
+	// re-send that fails before its prompt is written says nothing of the first prompt. An
+	// acknowledgement, a let-go, a turn taken for the task and the task's result clear it (takeAck,
 	// forgetSend, beginTurn, promptResulted). It is memory only.
 	unansweredPrompt string
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
@@ -2493,17 +2494,19 @@ type Machine struct {
 	// workAdvance retains uncommitted invalidations through claim writes and rereads.
 	workAdvance WorkAdvance
 	// restoredDoubt is the pending delivery whose confirmation is in doubt where this machine holds
-	// no send or prompt of its own whose answer could settle it, and the event that left it so. Two
-	// things leave such a confirmation. One is a build from the store over a row whose delivery is
-	// confirmed with no successful result recorded (Delivery.Ran): a daemon start's (NewMachine,
-	// event "daemon restart") and the read after a refused claim write's (reread, event "refused
-	// claim write"), since the send, the prompts outstanding and ranTask, which said whether a
-	// result came, were memory and are gone (build). The other is the question a restart leaves
-	// (askFirst), which confirms on the agent's word alone (confirmByQuestion; event "restart
-	// question"). Such a confirmation waits for the task's own result (confirmationInDoubt,
-	// resultPending), and the task goes out again when none comes within the bound
-	// (TimerRestoredResult, whose due it keeps once armed). Each reader also compares its delivery
-	// with the pending id and reads ranTask, which ends it at the task's successful result
+	// no send or prompt of its own whose answer could settle it, and the event that left it so.
+	// Three things leave such a confirmation. One is a build from the store over a row whose
+	// delivery is confirmed with no successful result recorded (Delivery.Ran): a daemon start's
+	// (NewMachine, event "daemon restart") and the read after a refused claim write's (reread,
+	// event "refused claim write"), since the send, the prompts outstanding and ranTask, which said
+	// whether a result came, were memory and are gone (build). Another is the question a restart
+	// leaves (askFirst), which confirms on the agent's word alone (confirmByQuestion; event
+	// "restart question"). The third is a turn taken for a prompt whose frame was written and whose
+	// answer never came (unansweredPrompt; event "unanswered prompt"), confirmed by the turn's start
+	// or kept by the send's outcome (refused). Such a confirmation waits for the task's own result
+	// (confirmationInDoubt, resultPending), and the task goes out again when none comes within the
+	// bound (TimerRestoredResult, whose due it keeps once armed). Each reader also compares its
+	// delivery with the pending id and reads ranTask, which ends it at the task's successful result
 	// (restoredDoubtStands). Every change of the confirmation this machine makes clears it
 	// (clearRestoredDoubt), and a take-back that keeps the confirmation for a prompt still
 	// outstanding keeps it (takeBackPending). It is memory only, and each build from the store
@@ -7227,8 +7230,9 @@ const (
 // is fenced out (fenceOutcome), so a
 // confirmation left standing would be retired as served by the settle after the let-go, and a
 // suspension that keeps the task — an operator's, a release's — would resume with nothing to send.
-// So is a confirmation in doubt that a build from the store or a restart's question left
-// (Machine.restoredDoubt) with no acknowledged prompt of the task outstanding: only the task's own
+// So is a confirmation in doubt that a build from the store, a restart's question or an unanswered
+// prompt's turn left (Machine.restoredDoubt) with no acknowledged prompt of the task outstanding:
+// only the task's own
 // result could settle it, and the process that would send that result is going. The doubt goes with
 // the let-go either way, since what it waits on goes with the process: a confirmation an
 // acknowledged prompt backs stands, as it does with no doubt.

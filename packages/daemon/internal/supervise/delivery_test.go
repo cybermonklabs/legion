@@ -2177,10 +2177,8 @@ func adoptionGatedReady(t *testing.T) (*harness, *gatedAdoption, func(Event)) {
 // start names no delivery, and it is taken for the task's in doubt (turnByUnansweredPrompt): the
 // frame went out and no send of the task has been made since. So the worker's calls in that turn
 // are weighed on the task's own entry, the turn's end neither retires the task nor sends it again,
-// and the prompt's result retires it, with the task prompted once. Taken for a turn of the agent's
-// own, as it was, the turn's end sent the task again, and only the result's arrival while that
-// send adopted kept its prompt from going out; the window that answer guards is still reached by
-// the road of the test below.
+// and the prompt's result retires it, with the task prompted once. The window a result guards
+// when it answers a re-send still adopting is reached by the road of the test below.
 func TestAnUnansweredPromptsLateTurnHoldsItsTaskUntilItsResult(t *testing.T) {
 	t.Parallel()
 	h, gated, handle := adoptionGatedReady(t)
@@ -2200,15 +2198,17 @@ func TestAnUnansweredPromptsLateTurnHoldsItsTaskUntilItsResult(t *testing.T) {
 	if p := h.pending(); p.ID != id || p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending in the late turn = %+v, want %s confirmed: the turn is its unanswered prompt's", p, id)
 	}
-	if lines := h.logs.lines(AwaitsResultLine, id, doubtEventUnanswered); len(lines) != 1 {
+	if lines := h.logs.lines(AwaitsResultLine, id, "unanswered prompt"); len(lines) != 1 {
 		t.Fatalf("lines of the confirmation in doubt = %v, want one naming the unanswered prompt", lines)
 	}
 	handle(StreamTurnEnd{Claim: testToken})
-	h.m.Wait()
-	select {
-	case <-gated.entered:
+	// A send the turn's end started would hold at the adoption gate, so the check reads the send
+	// the decision left rather than waiting for it.
+	h.m.mu.Lock()
+	resent := h.m.send != nil
+	h.m.mu.Unlock()
+	if resent {
 		t.Fatal("the turn's end sent the task again, before its prompt's result")
-	default:
 	}
 	handle(StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: true})
 	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {

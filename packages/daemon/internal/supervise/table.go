@@ -268,8 +268,9 @@ const (
 	TimerWindowEnd TimerKind = "window_end"
 	// TimerRestoredResult is the bound of a confirmation in doubt that no send or prompt of this
 	// machine's own can settle (Machine.restoredDoubt): a confirmation the machine was built over
-	// from the store with no result of its prompt recorded, or one the question a restart leaves
-	// made on the agent's word (confirmByQuestion). It is armed on that delivery's id at the
+	// from the store with no result of its prompt recorded, one the question a restart leaves made
+	// on the agent's word (confirmByQuestion), or one a turn took for a prompt whose frame was
+	// written and never answered (turnByUnansweredPrompt). It is armed on that delivery's id at the
 	// end of a decision that leaves the claim ready or idle with a shim connected
 	// (armRestoredResult), due the later of Timeouts.RPC after the first such decision and the end
 	// of the write window (Machine.writesWaitUntil), and a turn that starts counts it again from
@@ -2354,12 +2355,13 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // Any other send whose prompt frame was written and whose answer did not come within its wait is
 // a transport loss as above, charged nothing and sent again, and it also marks the task's prompt
 // unanswered (Machine.unansweredPrompt): the write proves the frame went out, and a slow agent
-// takes it after the wait and runs its turn, whose start names no prompt. Until the next send of
-// the task, that turn is taken for the task's, in doubt (turnByUnansweredPrompt), so the worker's
-// calls inside it are weighed on the task's own entry. Taken for a turn of the agent's own instead,
-// it left the claim read on the entry before, every completion of the task refused as behind its
-// entry, and the result that came at the turn's end retired the task the refusal had told the
-// worker the daemon would send.
+// takes it after the wait and runs its turn, whose start names no prompt. That turn is taken for
+// the task's, in doubt (turnByUnansweredPrompt), so the worker's calls inside it are weighed on
+// the task's own entry, which the completion route reads: weighed on the entry before, a
+// completion of the task is refused as behind its entry, and the worker is told to wait for a task
+// the turn's result then retires. A turn that took the task for its own while the send was still
+// out (turnBySend), its start read before this outcome, keeps that confirmation in doubt for the
+// same reason, rather than having it taken back in the middle of the prompt's own turn.
 func refused(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(PromptRefused)
 	held := m.heldSend == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
@@ -2371,11 +2373,15 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	resend := m.helloDuringSend
 	m.helloDuringSend = false
 	p := m.claim.Pending
-	if p.ID == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered) {
+	unanswered := p.ID == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
+	if unanswered {
 		m.unansweredPrompt = r.DeliveryID
 	}
 	untold, cleared, handshakeMoved := false, false, false
-	if !m.awaitsResult() {
+	switch {
+	case unanswered && !p.ConfirmedAt.IsZero() && !m.awaitsResult():
+		m.doubtConfirmation(p.ID, doubtEventUnanswered)
+	case !m.awaitsResult():
 		// No prompt of the task is outstanding, acknowledged or held, so no copy of its news
 		// stands, and the write below ends the credit of a confirmation it takes back
 		// (Delivery.Carried, takeBackConfirmation).
@@ -3532,8 +3538,9 @@ func (m *Machine) waitedOutAnswer(ctx context.Context, id string, read bool, o r
 //     (awaitedPrompt), and its result is still to come (Machine.outstanding); and
 //   - the restored window: the task's confirmation is one no send or prompt of this machine's own
 //     can settle, a confirmation the machine was built over from the store with no result of its
-//     prompt recorded, or one the question a restart leaves made on the agent's word, and no
-//     successful result of the task has come since (Machine.restoredDoubt). Its result can still
+//     prompt recorded, one the question a restart leaves made on the agent's word, or one a turn
+//     took for a prompt whose frame was written and never answered, and no successful result of
+//     the task has come since (Machine.restoredDoubt). Its result can still
 //     come — the shim replays what it held while no daemon was attached, and a live turn's result
 //     follows its agent_end — and the bound ends the wait for it (TimerRestoredResult).
 //

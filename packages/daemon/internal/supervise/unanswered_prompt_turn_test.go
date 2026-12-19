@@ -10,39 +10,47 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
+// unansweredFrame is how the stream reports a prompt whose frame it wrote and whose answer did not
+// come within the send's wait.
+var unansweredFrame = fmt.Errorf("%w: worker-stream: legion-implementer prompt: %w", runtime.ErrPromptUnanswered, context.DeadlineExceeded)
+
+// servingEntryOne walks h's claim through entry 1's task to its turn's end, so the claim serves
+// entry 1 when entry 2's task comes.
+func servingEntryOne(t *testing.T, h *harness) {
+	t.Helper()
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1})
+	h.must(StreamTurnStart{Claim: testToken, DeliveryID: h.pending().ID})
+	h.must(StreamTurnEnd{Claim: testToken})
+	if got := h.claim().ServingEntry(""); got != 1 {
+		t.Fatalf("after entry 1's turn the claim serves entry %d, want 1", got)
+	}
+}
+
 // A send whose prompt frame was written and whose answer did not come within its wait reaches a
 // slow agent all the same, which takes the prompt after the wait and runs its turn. The sweep's
 // re-send then finds the agent in a turn the daemon has not seen start, and that turn's own start
 // names no prompt. Through that turn the claim is read on the entry ServingAt answers, which is
 // the entry the completion route weighs every completion of the turn against
 // (intake.EntryFence): read on the entry before the task's, the worker's completion of the task
-// is refused HANDOFF_STALE_ENTRY and the worker is told to wait for a task the daemon then retires
-// at the turn's result, which is the stall a step-models chain run met under load.
+// is refused HANDOFF_STALE_ENTRY and the worker is told to wait for a task the turn's result then
+// retires.
 //
 // The control is a send that failed before its prompt was written: no prompt of the task can be
 // running, so the turn is the agent's own and the claim stays on the entry it served.
 func TestATurnTheDaemonInfersAfterAPromptWrittenWithNoAnswerIsThatTasksTurn(t *testing.T) {
 	t.Parallel()
-	unanswered := fmt.Errorf("%w: worker-stream: legion-implementer prompt: %w", runtime.ErrPromptUnanswered, context.DeadlineExceeded)
 	for _, tc := range []struct {
 		name  string
 		fail  error
 		entry int64
 	}{
-		{name: "the prompt was written and no answer came", fail: unanswered, entry: 2},
+		{name: "the prompt was written and no answer came", fail: unansweredFrame, entry: 2},
 		{name: "the send failed before its prompt was written", fail: errBoom, entry: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := adoptingHarness(t)
-
-			// Entry 1's task: sent, taken, run and retired, so the claim serves entry 1.
-			h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1})
-			h.must(StreamTurnStart{Claim: testToken, DeliveryID: h.pending().ID})
-			h.must(StreamTurnEnd{Claim: testToken})
-			if got := h.claim().ServingEntry(""); got != 1 {
-				t.Fatalf("after entry 1's turn the claim serves entry %d, want 1", got)
-			}
+			servingEntryOne(t, h)
 
 			// Entry 2's send fails.
 			h.conn.FailPrompt(tc.fail)
@@ -69,9 +77,12 @@ func TestATurnTheDaemonInfersAfterAPromptWrittenWithNoAnswerIsThatTasksTurn(t *t
 			if tc.entry != 2 {
 				return
 			}
+			if lines := h.logs.lines(AwaitsResultLine, task.ID, "unanswered prompt"); len(lines) != 1 {
+				t.Fatalf("lines of the confirmation in doubt = %v, want one naming the unanswered prompt", lines)
+			}
 
-			// The turn ends and its result comes, as the chain's did: the task is served, and no
-			// prompt of it is sent again.
+			// The turn ends and its result comes: the task is served, and no prompt of it is sent
+			// again.
 			h.conn.SetStreaming(false)
 			h.mustQuiet(StreamTurnEnd{Claim: testToken})
 			h.mustQuiet(StreamPromptResult{Claim: testToken, DeliveryID: task.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
@@ -81,5 +92,73 @@ func TestATurnTheDaemonInfersAfterAPromptWrittenWithNoAnswerIsThatTasksTurn(t *t
 			}
 			h.wantPrompts(2)
 		})
+	}
+}
+
+// The same prompt's turn can start while its send is still out, its start read before the send's
+// unanswered outcome: the stream reader posts the start and the send's goroutine posts the outcome
+// apart. The start takes the task for its own (turnBySend), and the outcome keeps that
+// confirmation, in doubt, so the claim stays on the task's own entry through the turn.
+func TestAnUnansweredSendKeepsTheConfirmationATurnTookWhileItWasOut(t *testing.T) {
+	t.Parallel()
+	h, gated, handle := adoptionGatedReady(t)
+
+	// Entry 1's task, through the adoption gate, served.
+	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1})
+	waitFor(t, "entry 1's adoption", gated.entered)
+	gated.release <- struct{}{}
+	h.m.Wait()
+	handle(StreamTurnStart{Claim: testToken, DeliveryID: h.pending().ID})
+	handle(StreamTurnEnd{Claim: testToken})
+	h.m.Wait()
+
+	// Entry 2's send is out, its prompt written with no answer to come; the turn starts first.
+	h.conn.FailPrompt(unansweredFrame)
+	handle(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
+	waitFor(t, "entry 2's adoption", gated.entered)
+	task := h.pending()
+	handle(StreamTurnStart{Claim: testToken})
+	gated.release <- struct{}{}
+	h.m.Wait()
+	h.conn.FailPrompt(nil)
+
+	if p := h.pending(); p.ID != task.ID || p.ConfirmedAt.IsZero() {
+		t.Fatalf("after the unanswered outcome the claim holds %+v, want %s still confirmed", p, task.ID)
+	}
+	if _, entry := h.claim().ServingAt(7, phase.Implementing, ""); entry != 2 {
+		t.Fatalf("in the turn the claim serves entry %d, want 2: it is the entry a completion of the turn is weighed against", entry)
+	}
+	if lines := h.logs.lines(AwaitsResultLine, task.ID, "unanswered prompt"); len(lines) != 1 {
+		t.Fatalf("lines of the confirmation in doubt = %v, want one naming the unanswered prompt", lines)
+	}
+}
+
+// A turn taken for an unanswered prompt's may be another input's, an Envoy notice's say, with the
+// prompt never run. No result of the task then comes, and once the bound of a confirmation in
+// doubt passes the task goes out again, so a wrong guess costs the bound and never the task.
+func TestAnUnansweredPromptsTurnThatWasNotItsOwnSendsTheTaskAgainAfterTheBound(t *testing.T) {
+	t.Parallel()
+	h := adoptingHarness(t)
+	servingEntryOne(t, h)
+
+	h.conn.FailPrompt(unansweredFrame)
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
+	h.conn.FailPrompt(nil)
+	task := h.pending()
+	sent := len(h.prompts())
+
+	h.mustQuiet(StreamTurnStart{Claim: testToken})
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	if p := h.pending(); p.ID != task.ID || p.ConfirmedAt.IsZero() || len(h.prompts()) != sent {
+		t.Fatalf("after the turn the claim holds %+v with %d prompts, want %s kept confirmed and unsent while its result may come",
+			p, len(h.prompts()), task.ID)
+	}
+
+	h.advance(testRPC)
+	if lines := h.logs.lines(ResentInDoubtLine, task.ID, "unanswered prompt"); len(lines) != 1 {
+		t.Fatalf("lines of the task sent again = %v, want one naming the unanswered prompt", lines)
+	}
+	if prompts := h.prompts(); len(prompts) != sent+1 || prompts[sent].DeliveryID != task.ID {
+		t.Fatalf("prompts after the bound = %+v, want the task sent once more under its id", prompts)
 	}
 }
