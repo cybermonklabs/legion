@@ -647,16 +647,17 @@ test("a subagent call's header counts its children by state, and marks one that 
 
 // Until a child of a subagent call is known, what it asked for draws as task cards with no state
 // of their own: the call's own status says nothing of its children's, on a server that relays no
-// `subagents` frame no child is ever known, and a call that starts none (a message to a child, a
-// start that failed or was interrupted) never gets one.
-test("a subagent call's requested tasks are task cards with no state while no child of it is known, whether the call runs, ended, failed or was interrupted, with the tasks left out counted", async () => {
+// `subagents` frame no child is ever known, and a call that starts none (a message to a child)
+// never gets one. A call that failed or ended incomplete starts none of its tasks, though a child
+// the slot names for it still draws.
+test("a subagent call's requested tasks are task cards with no state while no child of it is known, with the tasks left out counted, and none where the call failed or ended incomplete", async () => {
   const user = userEvent.setup();
   const view = {
     kind: "subagent",
     omitted: 2,
     tasks: [{ agent: "explore", title: "Read the logs" }, { title: "Count the files" }],
   } as const;
-  const call = (id: string, toolName: string, status?: "in_progress") =>
+  const call = (id: string, toolName: string, status?: "in_progress" | "incomplete") =>
     callPart(id, { kind: "subagent", toolName, view, ...(status === undefined ? {} : { status }) });
   render(
     <Harness
@@ -666,22 +667,21 @@ test("a subagent call's requested tasks are task cards with no state while no ch
           call("sent", "send_message_to_thread"),
           call("failed", "create_thread"),
           call("interrupted", "create_thread"),
+          call("unanswered", "create_thread", "incomplete"),
           call("running", "create_thread", "in_progress"),
+          call("named", "create_thread", "incomplete"),
         ]),
         resultFrame(2, "ended", "Spawned 2 agents"),
         resultFrame(3, "sent", "Delivered"),
         resultFrame(4, "failed", "No such model", { isError: true }),
         resultFrame(5, "interrupted", "Interrupted", { status: "incomplete" }),
+        { kind: "subagents", seq: 6, subagents: [subagent("Child", "named")], v: 1 },
       ])}
     />
   );
-  const stopped = {
-    ended: "completed",
-    failed: "failed",
-    interrupted: "incomplete",
-    sent: "completed",
-  };
-  for (const [id, words] of Object.entries({ ...stopped, running: "in progress" })) {
+  const drawn = { ended: "completed", running: "in progress", sent: "completed" };
+  const dropped = { failed: "failed", interrupted: "incomplete", unanswered: "incomplete" };
+  for (const [id, words] of Object.entries(drawn)) {
     expect(within(headerOf(id)).getByText(words)).toBeTruthy();
     await user.click(headerOf(id));
     const cards = within(callOf(id)).getAllByTestId("agent-task-card");
@@ -693,7 +693,23 @@ test("a subagent call's requested tasks are task cards with no state while no ch
     ]);
     expect(callOf(id)).toHaveTextContent("2 more tasks left out");
   }
-  for (const id of Object.keys(stopped)) expect(callOf(id)).not.toHaveTextContent("pending");
+  for (const [id, words] of Object.entries(dropped)) {
+    expect(within(headerOf(id)).getByText(words)).toBeTruthy();
+    await user.click(headerOf(id));
+    expect(within(callOf(id)).queryByTestId("agent-task-card")).toBeNull();
+    expect(callOf(id)).not.toHaveTextContent("left out");
+  }
+  expect(within(callOf("failed")).getByTestId("agent-tool-result")).toHaveTextContent(
+    "No such model"
+  );
+  expect(
+    within(callOf("named"))
+      .getAllByTestId("agent-task-card")
+      .map((card) => card.getAttribute("data-subagent-id"))
+  ).toEqual(["Child"]);
+  for (const id of ["ended", "sent", ...Object.keys(dropped)]) {
+    expect(callOf(id)).not.toHaveTextContent("pending");
+  }
 });
 
 // A session that sends no `subagents` slot never says how a child stands, so a call that started
@@ -1288,11 +1304,15 @@ test("an image past the most the view shows is drawn as its type and size, on a 
 
 test("a result's SVG picture is drawn as its type and size and never read, and its PNG picture still draws", async () => {
   const user = userEvent.setup();
-  const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const pixel =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
   const read = spyOn(api, "getAgentStreamHistory").mockImplementation(
-    async () => imagePiece(png) as never
+    async () => imagePiece(Uint8Array.from(atob(pixel), (char) => char.charCodeAt(0))) as never
   );
-  const made = spyOn(URL, "createObjectURL").mockReturnValue("blob:png");
+  // happy-dom loads no picture from a blob URL, so the preview would turn to its failed state as
+  // soon as it mounts; the view is handed a URL that happy-dom decodes instead.
+  const shown = `data:image/png;base64,${pixel}`;
+  const made = spyOn(URL, "createObjectURL").mockReturnValue(shown);
   const revoked = spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
   try {
     render(
@@ -1313,7 +1333,7 @@ test("a result's SVG picture is drawn as its type and size and never read, and i
     if (svg === undefined || drawn === undefined) throw new Error("the result drew no two images");
     expect(svg).toHaveTextContent("image/svg+xml · 2.0 KB");
     expect(within(svg).queryByRole("img")).toBeNull();
-    expect(await within(drawn).findByRole("img")).toHaveAttribute("src", "blob:png");
+    expect(await within(drawn).findByRole("img")).toHaveAttribute("src", shown);
     expect(read.mock.calls.map(([, cursor]) => cursor)).toEqual(["image:shot:1"]);
     expect((made.mock.calls as unknown as [Blob][]).map(([blob]) => blob.type)).toEqual([
       "image/png",

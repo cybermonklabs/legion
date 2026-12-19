@@ -229,12 +229,16 @@ function EditBody({ artifact }: { artifact: AgentToolArtifact }): ReactNode {
 }
 
 /** What a subagent call asked for, where no subagent of it is known, each task in a task card
- *  with no state: the call's own status says nothing of its children's, and a page whose server
- *  relays no `subagents` frame never learns one. Then how many tasks its publisher left out, and
- *  what it answered. */
+ *  with no state, then how many tasks its publisher left out: the call's own status says nothing
+ *  of its children's, and a page whose server relays no `subagents` frame never learns one. A call
+ *  that failed or ended incomplete draws neither, since none of its tasks will start. Then what
+ *  it answered. */
 function SubagentBody({ artifact }: { artifact: AgentToolArtifact }): ReactNode {
   const view =
-    artifact.subagents === undefined && artifact.view?.kind === "subagent"
+    artifact.subagents === undefined &&
+    artifact.view?.kind === "subagent" &&
+    artifact.status !== "failed" &&
+    artifact.status !== "incomplete"
       ? artifact.view
       : undefined;
   return (
