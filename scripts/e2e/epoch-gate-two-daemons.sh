@@ -12,11 +12,14 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 if [ -z "$base" ]; then
-  (cd "$root" && bash .github/scripts/fetch-depth-if-shallow.sh --depth=500 --no-tags --filter=blob:none origin main)
-  main=$(git -C "$root" rev-parse FETCH_HEAD)
+  # A shallow checkout (actions/checkout's) fetches its own history too, so the merge base is there;
+  # a complete one, whose head may not be pushed, fetches main alone.
+  fetch=(--quiet --no-tags --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main')
   if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
-    git -C "$root" fetch --no-tags --filter=blob:none --deepen=500 origin "$(git -C "$root" rev-parse HEAD)"
+    fetch=(--unshallow "${fetch[@]}" "$(git -C "$root" rev-parse HEAD)")
   fi
+  git -C "$root" fetch "${fetch[@]}"
+  main=$(git -C "$root" rev-parse refs/remotes/origin/main)
   base=$(git -C "$root" merge-base HEAD "$main") || { echo 'UNKNOWN: no merge base with main' >&2; exit 1; }
 fi
 base=$(git -C "$root" rev-parse --verify "$base^{commit}") || { echo 'UNKNOWN: base commit unavailable' >&2; exit 1; }
