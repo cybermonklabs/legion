@@ -1,11 +1,14 @@
 package delivery
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -96,21 +99,33 @@ func TestAQuietCheckSeparatesTwoTimeBasedGaps(t *testing.T) {
 // the intake never becomes quiet. Mutant: advance behind_since only when quiet.
 func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 	counts := &heldCalls{}
-	r := newCIRig(t, holdingRegistry("held", counts, func(h cievents.HeldMessage) {
-		time.Sleep(400 * time.Millisecond)
-		_ = h.Ack()
-	}), ciRigOptions{maxAge: 2*time.Second})
-	r.rowsTable(); r.start(); r.awaitBound()
+	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_traffic", &recordingCI{},
+		func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
+			if !strings.HasPrefix(msg.ID, "held-") {
+				return nil
+			}
+			msg.AfterCommit(func(h cievents.HeldMessage) {
+				counts.started.Add(1)
+				time.Sleep(time.Second)
+				if err := h.Ack(); err != nil { t.Errorf("acknowledge held traffic: %v", err) }
+			})
+			return cievents.Held
+		}))
+	r := newCIRig(t, registry, ciRigOptions{maxAge: 2*time.Second})
+	r.start(); r.awaitBound()
 	end := time.Now().Add(6*time.Second)
 	var last uint64
 	for i := 0; time.Now().Before(end); i++ {
 		id := fmt.Sprintf("traffic-%d", i)
-		if i == 0 { id = "held" }
+		if i%10 == 0 { id = fmt.Sprintf("held-%d", i) }
 		last = r.publishDelivery(ciTestKind, id, `{}`)
+		if i > 50 && i%10 == 0 && r.consumer().NumAckPending == 0 {
+			t.Error("the durable became quiet during overlapping holds")
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	r.awaitAckFloor(last)
-	if counts.started.Load() != 1 { t.Errorf("held work started %d times", counts.started.Load()) }
+	if counts.started.Load() < 2 { t.Errorf("held work started %d times, want overlapping holds", counts.started.Load()) }
 	if gaps := r.gapRows(); len(gaps) != 0 { t.Errorf("continuous traffic produced gaps %+v", gaps) }
 }
 
