@@ -230,7 +230,7 @@ progress_store() {
       fi
       printf -v name '%s/%s/%012d-%012d' "$prefix" "${names[i]}" "$first" "$end"
       if dd if="${files[i]}" of="$dir/piece" bs=64K iflag=skip_bytes,count_bytes skip="$first" count="$((end - first))" status=none &&
-        "$store" put "$dir/piece" "$name"; then
+        env -i PATH="$PATH" TMPDIR="$TMPDIR" "$store" put "$dir/piece" "$name"; then
         stored[i]=$end pending[i]=""
       else
         pending[i]=$end
