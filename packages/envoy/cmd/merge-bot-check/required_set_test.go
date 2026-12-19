@@ -18,11 +18,23 @@ import (
 // ciWithoutMergeGroup names merge_group only in a job's condition, which is not a trigger.
 const ciWithoutMergeGroup = "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\n  workflow_dispatch:\njobs:\n  ci-ok:\n    # A condition that names merge_group is not a trigger.\n    if: github.event_name != 'merge_group'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
 
-func runRequiredSet(t *testing.T, r requiredSetRecord) (int, string) {
+// runRequiredSet replays r. A non-nil raw edits the record's JSON before the replay, for a key the
+// record must lack, since a typed edit can only write null.
+func runRequiredSet(t *testing.T, r requiredSetRecord, raw func(map[string]any)) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(r)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if raw != nil {
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		raw(m)
+		if b, err = json.Marshal(m); err != nil {
+			t.Fatal(err)
+		}
 	}
 	path := filepath.Join(t.TempDir(), "record.json")
 	if err := os.WriteFile(path, b, 0o600); err != nil {
@@ -119,6 +131,21 @@ func appendJSON[E any](list []E, raw string) []E {
 	return append(list, element)
 }
 
+func withoutRulesetKey(key string) func(map[string]any) {
+	return func(m map[string]any) { delete(m["ruleset"].(map[string]any), key) }
+}
+
+// withoutParameter deletes key from the parameters of the ruleset's rule of type kind.
+func withoutParameter(kind, key string) func(map[string]any) {
+	return func(m map[string]any) {
+		for _, rule := range m["ruleset"].(map[string]any)["rules"].([]any) {
+			if rule := rule.(map[string]any); rule["type"] == kind {
+				delete(rule["parameters"].(map[string]any), key)
+			}
+		}
+	}
+}
+
 func TestRequiredSetFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -137,7 +164,6 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ruleset-empty", "cutover", func(r *requiredSetRecord) { r.Ruleset.Rules, r.MainRules = nil, &[]branchRule{} }, 3, "enumerated no rules"},
 		{"ruleset-no-required-checks", "cutover", withoutRule("required_status_checks"), 3, "enumerated no required checks"},
 		{"bypass-null", "cutover", func(r *requiredSetRecord) { r.Ruleset.BypassActors = nil }, 3, "ruleset bypass_actors is unreadable"},
-		{"bypass-missing", "cutover", func(r *requiredSetRecord) { r.Ruleset.BypassActors = nil }, 3, "ruleset bypass_actors is unreadable"},
 		{"bypass-admin-pull-request", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "pull_request"}), 0, ""},
 		{"bypass-admin-always", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "always"}), 1, `ruleset bypass actor RepositoryRole 5 in mode "always" is not RepositoryRole 5 in mode "pull_request"`},
 		{"bypass-admin-exempt", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "exempt"}), 1, `ruleset bypass actor RepositoryRole 5 in mode "exempt" is not`},
@@ -184,7 +210,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ruleset-strict", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "required_status_checks")].Parameters.StrictPolicy = new(true)
 		}, 1, "ruleset 12331919's strict_required_status_checks_policy is true"},
-		{"ruleset-strict-unrecorded", "cutover", func(r *requiredSetRecord) {
+		{"ruleset-strict-null", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "required_status_checks")].Parameters.StrictPolicy = nil
 		}, 3, "ruleset 12331919 records no strict_required_status_checks_policy"},
 		{"ruleset-no-linear-history", "cutover", withoutRule("required_linear_history"), 1, "ruleset 12331919 has no required_linear_history rule"},
@@ -192,13 +218,13 @@ func TestRequiredSetFromFile(t *testing.T) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.AllowedMergeMethods = []string{"merge", "squash"}
 		}, 1, "ruleset 12331919 allows merge method merge, not squash alone"},
 		{"ruleset-no-pull-request", "cutover", withoutRule("pull_request"), 1, "ruleset 12331919 has no pull_request rule"},
-		{"ruleset-merge-methods-unrecorded", "cutover", func(r *requiredSetRecord) {
+		{"ruleset-merge-methods-null", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.AllowedMergeMethods = nil
 		}, 3, "ruleset 12331919's pull_request rule records no allowed_merge_methods"},
 		{"ruleset-no-approving-review", "cutover-base", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
 		}, 1, "ruleset 12331919's pull_request rule requires 0 approving reviews while Legion verification is not required"},
-		{"ruleset-approving-review-unrecorded", "cutover", func(r *requiredSetRecord) {
+		{"ruleset-approving-review-null", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = nil
 		}, 3, "ruleset 12331919's pull_request rule records no required_approving_review_count"},
 		{"ruleset-no-approving-review-legion-verification", "cutover", func(r *requiredSetRecord) {
@@ -247,8 +273,30 @@ func TestRequiredSetFromFile(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(&r)
 			}
-			code, text := runRequiredSet(t, r)
+			code, text := runRequiredSet(t, r, nil)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+		})
+	}
+}
+
+// TestRequiredSetReadsAnAbsentKeyAsUnknown holds records that lack a key: an absent key must read
+// UNKNOWN as null does, never as a default that passes.
+func TestRequiredSetReadsAnAbsentKeyAsUnknown(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		raw   func(map[string]any)
+		fault string
+	}{
+		{"bypass-missing", withoutRulesetKey("bypass_actors"), "ruleset bypass_actors is unreadable"},
+		{"ruleset-strict-unrecorded", withoutParameter("required_status_checks", "strict_required_status_checks_policy"), "ruleset 12331919 records no strict_required_status_checks_policy"},
+		{"ruleset-merge-methods-unrecorded", withoutParameter("pull_request", "allowed_merge_methods"), "ruleset 12331919's pull_request rule records no allowed_merge_methods"},
+		{"ruleset-approving-review-unrecorded", withoutParameter("pull_request", "required_approving_review_count"), "ruleset 12331919's pull_request rule records no required_approving_review_count"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			code, text := runRequiredSet(t, readFixture[requiredSetRecord](t, "required-set", "cutover"), tc.raw)
+			checkResult(t, fixtureCase{tc.name, 3, tc.fault}, code, text)
 		})
 	}
 }
