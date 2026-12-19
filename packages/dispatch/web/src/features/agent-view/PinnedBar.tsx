@@ -8,6 +8,7 @@ import {
   borderDefault,
   dangerText,
   disclosureButtonText,
+  secondaryButtonCompact,
   surfaceBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -253,11 +254,7 @@ export function PinnedBar({
             <p className={`min-w-0 flex-1 text-xs ${textMutedOnCanvas}`}>
               No turn this session can send holds the call that started {opened.title}.
             </p>
-            <button
-              className={`h-7 shrink-0 text-xs ${textSecondaryOnCanvas}`}
-              onClick={onCloseTranscript}
-              type="button"
-            >
+            <button className={secondaryButtonCompact} onClick={onCloseTranscript} type="button">
               Close
             </button>
           </div>

@@ -48,12 +48,7 @@ import { type ReactNode, useMemo, useRef } from "react";
 import { useNamedScrollers } from "../../../components/scroll-box-names";
 
 import { textMutedOnCanvas } from "../../../theme/classes";
-import {
-  dangerText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../../theme/shell-classes";
+import { dangerText, secondaryButtonCompact } from "../../../theme/shell-classes";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "../conversation";
 import { readAgentHistoryPage } from "../stream-reads";
 import { SessionTurnParts } from "./turn-parts";
@@ -133,7 +128,7 @@ export function SubagentTranscript({
     >
       {pages.hasNextPage ? (
         <button
-          className={`h-7 self-start rounded-md border px-3 ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
+          className={`self-start ${secondaryButtonCompact}`}
           disabled={pages.isFetchingNextPage}
           onClick={() => void pages.fetchNextPage()}
           type="button"

@@ -18,6 +18,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 
+import { SIZE_CSS, sizeUnder } from "../../__tests__/control-size";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
@@ -32,6 +33,10 @@ import { TOOL_TEXT_NAMES } from "./parts/tool-fallback";
 import type { EarlierTurns } from "./useAgentStream";
 
 const SESSION = "session-1";
+
+/** Tailwind's definition of a compact control's 28 px height from `sm` (640 px) up, read after
+ *  `SIZE_CSS`, as Tailwind orders it. */
+const FROM_SM_CSS = String.raw`.sm\:min-h-7{min-height:1.75rem}`;
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1356,7 +1361,7 @@ function childRow(id: string, at: number, role: "user" | "assistant", text: stri
   } satisfies AgentStreamFrame;
 }
 
-test("a task card opens its subagent's own rows through its transcript cursor, a page at a time, oldest first, drawn read-only in the card", async () => {
+test("a task card opens its subagent's own rows through its transcript cursor, a page at a time, oldest first, drawn read-only in the card, behind a Load earlier rows 44 px tall on a phone and 28 px from sm", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getAgentStreamHistory").mockImplementation(
     async (_session, before) =>
@@ -1397,7 +1402,10 @@ test("a task card opens its subagent's own rows through its transcript cursor, a
     // The child's rows are none of the thread's turns, which the follow hook finds by this key.
     expect(rows.querySelector("[data-message-id]")).toBeNull();
 
-    await user.click(within(rows).getByRole("button", { name: "Load earlier rows" }));
+    const earlier = within(rows).getByRole("button", { name: "Load earlier rows" });
+    expect(sizeUnder(earlier, SIZE_CSS).minHeight).toBe("44px");
+    expect(sizeUnder(earlier, `${SIZE_CSS}${FROM_SM_CSS}`).minHeight).toBe("28px");
+    await user.click(earlier);
     expect(await within(rows).findByText("Print the hostname using bash.")).toBeTruthy();
     const drawn = [...rows.querySelectorAll('[data-slot="task-transcript-message"]')];
     expect(drawn.map((row) => row.getAttribute("data-role"))).toEqual(["user", "assistant"]);
@@ -1490,7 +1498,7 @@ test("selecting a subagent in the bar whose starting call a loaded turn holds br
   }
 });
 
-test("selecting a subagent whose starting call no loaded turn holds loads earlier turns one page at a time, and opens its own rows once the history ends without the call", async () => {
+test("selecting a subagent whose starting call no loaded turn holds loads earlier turns one page at a time, and opens its own rows once the history ends without the call, beside a Close 44 px tall on a phone and 28 px from sm", async () => {
   const user = userEvent.setup();
   const load = mock(async (_keepPlace: () => void) => {});
   const page: EarlierTurns = { disabled: false, error: false, kind: "page", load };
@@ -1519,6 +1527,9 @@ test("selecting a subagent whose starting call no loaded turn holds loads earlie
     const bar = screen.getByTestId("agent-pinned-bar");
     const rows = await within(bar).findByTestId("agent-subagent-transcript");
     expect(await within(rows).findByText("Reading report.md first.")).toBeTruthy();
+    const close = within(bar).getByRole("button", { name: "Close" });
+    expect(sizeUnder(close, SIZE_CSS).minHeight).toBe("44px");
+    expect(sizeUnder(close, `${SIZE_CSS}${FROM_SM_CSS}`).minHeight).toBe("28px");
     expect(entry).not.toHaveTextContent("Loading earlier turns…");
     expect(read.mock.calls.map(([, before]) => before)).toEqual(["child:latest"]);
     expect(load).toHaveBeenCalledTimes(2);
