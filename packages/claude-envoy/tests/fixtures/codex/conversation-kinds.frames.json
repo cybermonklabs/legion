@@ -1690,7 +1690,7 @@
           "toolName": "image_generation",
           "type": "tool-call",
           "kind": "other",
-          "title": "image_generation",
+          "title": "A tiny blue square",
           "status": "in_progress",
           "startedAt": 1794614358866
         }

@@ -773,7 +773,7 @@ const ROWS: readonly Expected[] = [
     tools: [
       {
         args: '{\n  "revised_prompt": "A tiny blue square"\n}',
-        header: "Tool image_generation completed <run time>",
+        header: "Tool A tiny blue square completed <run time>",
         output: "[image]",
         printed: null,
       },

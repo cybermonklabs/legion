@@ -21,12 +21,8 @@ import {
   type AgentStreamToolResultFields,
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
-import {
-  type CodexFileChange,
-  type CodexImage,
-  type CodexToolItem,
-  commandLine,
-} from "./codex-transcript"
+import type { CodexImage } from "./codex-pictures"
+import { type CodexFileChange, type CodexToolItem, commandLine } from "./codex-tool-items"
 
 /**
  * Codex's tools to the contract's kinds. Codex 0.171.0's default tools; the multi-agent tools, as
@@ -65,12 +61,16 @@ export const CODEX_TASKS_NAMESPACE = "codex_tui"
  *  (codex-mcp/src/tools.rs:268-274). */
 const MCP_NAMESPACE = "mcp__"
 
-/** The task tools that start another Codex task, fork one, give it more work, or wait for it. */
-const TASK_KINDS: Readonly<Record<string, AgentStreamToolKind>> = {
-  create_thread: "subagent",
-  fork_thread: "subagent",
-  send_message_to_thread: "subagent",
-  wait_threads: "subagent",
+/** What a task tool a Codex terminal serves does to a task: starts one, forks one, gives one a
+ *  later prompt, or waits for some (tui/src/dynamic_tools.rs:160-264 at rust-v0.171.0). Its other
+ *  tools, such as `list_threads` or `set_thread_title`, touch no task's work. */
+export type CodexTaskTool = "create" | "fork" | "message" | "wait"
+
+const TASK_TOOLS: Readonly<Record<string, CodexTaskTool>> = {
+  create_thread: "create",
+  fork_thread: "fork",
+  send_message_to_thread: "message",
+  wait_threads: "wait",
 }
 
 /** Whether `namespace` is the task tools' own, as a client's tools or as an MCP server's. */
@@ -80,15 +80,23 @@ export function codexTasksNamespace(namespace: string | undefined): boolean {
   )
 }
 
-/** The kind of the tool `name` in `namespace`: a task tool's by its own table, an MCP server's
- *  other tool `other`, whatever it is called, and every other by Codex's tools. */
+/** What the tool `name` in `namespace` does to a task, where it is a task tool that does one. */
+export function codexTaskTool(
+  name: string,
+  namespace: string | undefined,
+): CodexTaskTool | undefined {
+  return codexTasksNamespace(namespace) && Object.hasOwn(TASK_TOOLS, name)
+    ? TASK_TOOLS[name]
+    : undefined
+}
+
+/** The kind of the tool `name` in `namespace`: a task tool that does a task's work is a subagent
+ *  call, an MCP server's other tool `other`, whatever it is called, and every other by Codex's
+ *  tools. */
 export function codexToolKind(name: string, namespace?: string): AgentStreamToolKind {
-  const table = codexTasksNamespace(namespace)
-    ? TASK_KINDS
-    : namespace?.startsWith(MCP_NAMESPACE)
-      ? {}
-      : KINDS
-  return (Object.hasOwn(table, name) && table[name]) || "other"
+  if (codexTaskTool(name, namespace) !== undefined) return "subagent"
+  if (codexTasksNamespace(namespace) || namespace?.startsWith(MCP_NAMESPACE)) return "other"
+  return (Object.hasOwn(KINDS, name) && KINDS[name]) || "other"
 }
 
 /** A record Codex completed for a call: every record but a subagent's activity, which a
@@ -97,6 +105,12 @@ export type CodexCallItem = Exclude<CodexToolItem, { readonly type: "subagent" }
 
 export function isCodexCallItem(item: CodexToolItem): item is CodexCallItem {
   return item.type !== "subagent"
+}
+
+/** Whether `item` is the record of a hosted call the model made, which that call's own response
+ *  item follows under the record's id, so it is no call of its own (`hosted`). */
+export function isHostedItem(item: CodexToolItem): boolean {
+  return (item.type === "web-search" || item.type === "image-generation") && item.hosted === true
 }
 
 /** The tool a record Codex completed is the call of, as its model names that tool: a code-mode
@@ -143,6 +157,40 @@ export interface CodexResultFacts {
   readonly item?: CodexToolItem
   readonly images?: readonly CodexImage[]
   readonly status?: "in_progress" | "incomplete"
+}
+
+/** The line of an `exec_command` output's header, above its line `Output:`, while the command's
+ *  process runs on (core/src/tools/context.rs:555-577 at rust-v0.171.0). */
+const PROCESS_RUNNING = "Process running with session ID "
+
+/** Whether the header of `output`, an `exec_command` call's output, says its process runs on. */
+function processRuns(output: string): boolean {
+  let running = false
+  for (const line of output.split("\n", 8)) {
+    if (line === "Output:") return running
+    if (line.startsWith(PROCESS_RUNNING)) running = true
+  }
+  return false
+}
+
+/**
+ * The status of a call's result drawn before Codex completed the call's record, for the parent's
+ * rows, a subagent's rows and a subagent's card alike. Only an `exec_command` whose output's own
+ * header says its process runs on is running, in a rollout that keeps every command's record
+ * (`paginated`), which comes once the process exits; one written before this process began to
+ * follow the session (`since`) is incomplete, as the process that ran it has ended. Any other
+ * output is final: Codex refuses a command it cannot parse or prepare before it starts it, so such
+ * a call has no record and no such header (core/src/tools/handlers/unified_exec/exec_command.rs:
+ * 160-172, :208-215 at rust-v0.171.0).
+ */
+export function codexCommandStatus(
+  call: { readonly toolName: string | undefined; readonly output: string; readonly at: number },
+  rollout: { readonly paginated: boolean; readonly since: number },
+): CodexResultFacts["status"] {
+  if (call.toolName !== "exec_command" || !rollout.paginated || !processRuns(call.output)) {
+    return undefined
+  }
+  return call.at >= rollout.since ? "in_progress" : "incomplete"
 }
 
 /** A cursor this session mints for a page it answers itself: a page of a subagent's own rows, the
@@ -210,15 +258,24 @@ function words(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined
 }
 
-/** A value the Responses API returns encrypted, as a Fernet token (`gAAAA…`): Codex 0.171.0 has
- *  it encrypt the `message` of the multi-agent V2 tools `spawn_agent`, `send_message` and
- *  `followup_task` (core/src/tools/handlers/multi_agents_spec.rs:217, :250, :656). */
+/** The token form of a value the Responses API encrypted (a Fernet token, `gAAAA…`). */
 const CIPHERTEXT = /^gAAAA[A-Za-z0-9_-]+=*$/
 
-/** `value` as words, where it holds words and is no ciphertext. */
-export function codexClearWords(value: unknown): string | undefined {
-  const said = words(value)
-  return said === undefined || CIPHERTEXT.test(said.trim()) ? undefined : said
+/**
+ * The words of the `message` of the call `name` with the arguments `args`, or none where Codex
+ * marks that field encrypted and the value is ciphertext. Codex 0.171.0 marks it on multi-agent
+ * V2's `send_message`, `followup_task` and `spawn_agent` (core/src/tools/handlers/
+ * multi_agents_spec.rs:213-218, :246-251, :648-655), whose V2 form requires a `task_name` (:157)
+ * that V1's does not have. The mark says where the Responses API may encrypt a value, not that it
+ * did: a provider that encrypts nothing returns the words, so the value's own form tells which.
+ */
+function messageWords(name: string, args: Json): string | undefined {
+  const said = words(args["message"])
+  const marked =
+    name === "send_message" ||
+    name === "followup_task" ||
+    (name === "spawn_agent" && args["task_name"] !== undefined)
+  return said !== undefined && marked && CIPHERTEXT.test(said.trim()) ? undefined : said
 }
 
 function capLine(value: string): string {
@@ -422,35 +479,36 @@ export function codexPlan(args: unknown): AgentStreamPlan | undefined {
   }
 }
 
-/** A task tool's call from its arguments (tui/src/dynamic_tools.rs:110-131 at rust-v0.171.0):
- *  a new task's or a follow-up's prompt as its task, titled by the new task's own title, and a
- *  fork titled by the task it forks, where it names one rather than the task that calls it. */
-function taskDescribed(name: string, args: Json): Described {
-  if (name === "fork_thread") {
-    const source = words(args["threadId"])
-    return source === undefined ? {} : { title: firstLine(source) }
-  }
+/** A task tool's call from its arguments: only `create_thread` hands a task a prompt, titled by
+ *  the task's own title (tui/src/dynamic_tools.rs:110-116 at rust-v0.171.0). A fork, a later prompt
+ *  to a task and a wait start no task, so each is titled by its tool's name. */
+function taskDescribed(task: CodexTaskTool, args: Json): Described {
   const prompt = words(args["prompt"])
-  if (prompt === undefined || (name !== "create_thread" && name !== "send_message_to_thread")) {
-    return {}
-  }
-  return subagentTask(prompt, words(args["title"]))
+  return task === "create" && prompt !== undefined ? subagentTask(prompt, words(args["title"])) : {}
+}
+
+/** The title a call of the tool `name` in `namespace` takes from its name alone: an MCP server's
+ *  tool as Codex's terminal names it, its server and then the tool (tui/src/history_cell/
+ *  mcp_preview.rs:30 at rust-v0.171.0). Any other call goes out titled by its tool's name
+ *  (`AgentStreamPublisher`). */
+function namedTitle(name: string, namespace: string | undefined): Described {
+  return namespace?.startsWith(MCP_NAMESPACE)
+    ? { title: `${namespace.slice(MCP_NAMESPACE.length)}.${name}` }
+    : {}
 }
 
 /** A call's title and view from its arguments, as Codex holds them for the tool `name` in
  *  `namespace`. */
 function fromArguments(name: string, namespace: string | undefined, raw: unknown): Described {
   const args = fields(raw)
-  if (codexTasksNamespace(namespace) && args !== undefined) {
-    const task = taskDescribed(name, args)
-    if (task.title !== undefined) return task
+  const task = codexTaskTool(name, namespace)
+  if (task !== undefined && args !== undefined) {
+    const described = taskDescribed(task, args)
+    if (described.title !== undefined) return described
   }
-  // An MCP server's tool is named as Codex's terminal names it (tui/src/history_cell/
-  // mcp_preview.rs:30 at rust-v0.171.0): its server, then the tool.
-  if (namespace?.startsWith(MCP_NAMESPACE)) {
-    return { title: `${namespace.slice(MCP_NAMESPACE.length)}.${name}` }
+  if (namespace?.startsWith(MCP_NAMESPACE) || codexTasksNamespace(namespace)) {
+    return namedTitle(name, namespace)
   }
-  if (codexTasksNamespace(namespace)) return {}
   if (name === "apply_patch") {
     const patch = typeof raw === "string" ? raw : words(args?.["input"])
     return patch === undefined ? {} : patchDescribed(patch)
@@ -485,19 +543,25 @@ function fromArguments(name: string, namespace: string | undefined, raw: unknown
     }
     // A task a subagent is handed: a new one's (`spawn_agent`, either version) or a later one's
     // (`followup_task`), each in its `message` (core/src/tools/handlers/multi_agents_spec.rs at
-    // rust-v0.171.0). A multi-agent V2 tool's message is ciphertext, so a V2 call is named by what
-    // it holds in the clear: a new subagent's `task_name`, else the `target` it writes to.
+    // rust-v0.171.0). A V2 call whose message is ciphertext is named by what it holds in the
+    // clear: a new subagent's `task_name`, else the `target` it writes to.
     case "spawn_agent":
     case "followup_task": {
-      const task = codexClearWords(args["message"]) ?? words(args["task_name"])
+      const task = messageWords(name, args) ?? words(args["task_name"])
       if (task !== undefined) return subagentTask(task)
       const target = words(args["target"])
       return target === undefined ? {} : { title: firstLine(target) }
     }
     case "send_message":
     case "send_input": {
-      const said = codexClearWords(args["message"]) ?? words(args["target"]) ?? words(args["id"])
+      const said = messageWords(name, args) ?? words(args["target"]) ?? words(args["id"])
       return said === undefined ? {} : { title: firstLine(said) }
+    }
+    // A hosted picture's call holds the prompt Codex revised the model's request to
+    // (protocol/src/models.rs:1370-1395 at rust-v0.171.0).
+    case "image_generation": {
+      const prompt = words(args["revised_prompt"])
+      return prompt === undefined ? {} : { title: firstLine(prompt) }
     }
     case "interrupt_agent":
     case "close_agent":
@@ -542,15 +606,16 @@ function fromItem(item: CodexToolItem): Described {
     case "image-view":
       return { title: item.path, view: { kind: "read", path: capLine(item.path) } }
     case "collab": {
-      const prompt = codexClearWords(item.prompt)
+      const prompt = words(item.prompt)
       return item.tool === "spawn_agent" && prompt !== undefined ? subagentTask(prompt) : {}
     }
     case "mcp":
     case "dynamic": {
       const args = fields(item.arguments)
-      if (codexTasksNamespace(item.server) && args !== undefined) {
-        const task = taskDescribed(item.tool, args)
-        if (task.title !== undefined) return task
+      const task = codexTaskTool(item.tool, item.server)
+      if (task !== undefined && args !== undefined) {
+        const described = taskDescribed(task, args)
+        if (described.title !== undefined) return described
       }
       return item.type === "mcp" && item.server !== undefined
         ? { title: `${item.server}.${item.tool}` }
@@ -609,24 +674,52 @@ export function codexItemFailed(item: CodexToolItem): boolean {
   return itemStatus(item) === "failed"
 }
 
-/** The task a task tool's record says it created or forked (`{"threadId": …}`,
- *  tui/src/dynamic_tools.rs:515-656 and :657-741 at rust-v0.171.0), where it is one that did. */
-export function codexCreatedTask(item: CodexToolItem): string | undefined {
-  if (
-    (item.type !== "mcp" && item.type !== "dynamic") ||
-    (item.tool !== "create_thread" && item.tool !== "fork_thread") ||
-    !codexTasksNamespace(item.server) ||
-    item.failed
-  ) {
-    return undefined
-  }
-  let parsed: unknown
+/** The answer a task tool's record holds, as JSON, where it holds one. */
+function taskAnswer(item: CodexToolItem): Json | undefined {
+  if ((item.type !== "mcp" && item.type !== "dynamic") || item.failed) return undefined
   try {
-    parsed = JSON.parse(item.output)
+    return fields(JSON.parse(item.output))
   } catch {
     return undefined
   }
-  return words(fields(parsed)?.["threadId"])
+}
+
+/** The task a task tool's record says it created or forked (`{"threadId": …}`,
+ *  tui/src/dynamic_tools.rs:515-656 and :657-741 at rust-v0.171.0), where it is one that did. */
+export function codexCreatedTask(item: CodexToolItem): string | undefined {
+  if (item.type !== "mcp" && item.type !== "dynamic") return undefined
+  const task = codexTaskTool(item.tool, item.server)
+  return task === "create" || task === "fork" ? words(taskAnswer(item)?.["threadId"]) : undefined
+}
+
+/**
+ * The tasks the record of a task tool's call that starts none ties to the call: the task a
+ * `send_message_to_thread` gave a later prompt, where its answer names the task its arguments name
+ * (tui/src/dynamic_tools.rs:124-130, :743-794 at rust-v0.171.0); and each task a `wait_threads`
+ * waited for, from its arguments' `targets`, where its answer reads that task, as the one that woke
+ * it or one it polled (:146-159, :872-876, :993-1022, :1096-1102).
+ */
+function linkedTasks(item: CodexToolItem): string[] {
+  if (item.type !== "mcp" && item.type !== "dynamic") return []
+  const task = codexTaskTool(item.tool, item.server)
+  const args = fields(item.arguments)
+  const answer = taskAnswer(item)
+  if (args === undefined || answer === undefined) return []
+  if (task === "message") {
+    const target = words(args["threadId"])
+    return target !== undefined && target === words(answer["threadId"]) ? [target] : []
+  }
+  if (task !== "wait") return []
+  const read = new Set<string>()
+  const woke = words(fields(answer["wake"])?.["threadId"])
+  if (woke !== undefined) read.add(woke)
+  for (const poll of Array.isArray(answer["polls"]) ? answer["polls"] : []) {
+    const polled = words(fields(fields(poll)?.["thread"])?.["id"])
+    if (polled !== undefined) read.add(polled)
+  }
+  const targets = Array.isArray(args["targets"]) ? args["targets"] : []
+  const waited = targets.flatMap((target) => words(fields(target)?.["threadId"]) ?? [])
+  return [...new Set(waited)].filter((thread) => read.has(thread))
 }
 
 /** A subagent call's result: the children it started, the first `subagentTasks` of them with the
@@ -658,7 +751,8 @@ function resultView(item: CodexToolItem): AgentStreamToolResultView | undefined 
     case "mcp":
     case "dynamic": {
       const created = codexCreatedTask(item)
-      return created === undefined ? undefined : childrenView([created])
+      const tied = created === undefined ? linkedTasks(item) : [created]
+      return tied.length === 0 ? undefined : childrenView(tied)
     }
     default:
       return undefined
@@ -673,7 +767,8 @@ function dated(at: number | undefined): number | undefined {
 /** A call's fields: its kind by its name and namespace, its title and view from the record Codex
  *  completed for it where its row is drawn from that record, else from its arguments, its status,
  *  and when it started. A call this describes no title of goes out titled by its tool's name
- *  (`AgentStreamPublisher`). */
+ *  (`AgentStreamPublisher`). A subagent call that failed, or whose turn ended with no result,
+ *  started no task its records name, so it asks for none and is titled by its tool's name. */
 export function codexCallFields(
   name: string,
   args: unknown,
@@ -686,15 +781,20 @@ export function codexCallFields(
       : item?.type === "dynamic"
         ? item.server
         : facts?.namespace
-  const { title, view } = item === undefined ? fromArguments(name, namespace, args) : fromItem(item)
+  const kind = codexToolKind(name, namespace)
   const status: AgentStreamToolStatus = facts?.incomplete
     ? "incomplete"
     : item === undefined
       ? "in_progress"
       : (itemStatus(item) ?? "completed")
+  const described = item === undefined ? fromArguments(name, namespace, args) : fromItem(item)
+  const { title, view } =
+    described.view?.kind === "subagent" && (status === "failed" || status === "incomplete")
+      ? namedTitle(name, namespace)
+      : described
   const startedAt = item?.startedAt ?? dated(facts?.at)
   return {
-    kind: codexToolKind(name, namespace),
+    kind,
     status,
     ...(title && { title }),
     ...(startedAt !== undefined && { startedAt }),

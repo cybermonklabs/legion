@@ -335,7 +335,12 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     { tool: "web_search", call: "web-search", output: "completed" },
   ],
   "image-generation": [
-    { role: "assistant", tool: "image_generation", call: "image-generation" },
+    {
+      role: "assistant",
+      tool: "image_generation",
+      call: "image-generation",
+      fields: { kind: "other", title: "A tiny blue square" },
+    },
     { tool: "image_generation", call: "image-generation", output: PICTURE_PLACEHOLDER },
   ],
   "reasoning-summary": [{ role: "assistant", reasoning: "Check the result before replying." }],
@@ -968,8 +973,6 @@ beforeAll(async () => {
     if (transcript !== undefined) {
       childPage = JSON.parse(await ask(historyRequest(transcript), "_INBOX.kinds-child"))
     }
-    if (process.env["UPDATE_CODEX_FRAMES"] === "1")
-      writeFileSync(FRAMES, `${JSON.stringify(minted(live), null, 2)}\n`)
     // Before any case reads them, so a host that fails cases still leaves what it published.
     if (evidence !== undefined) writeEvidence(evidence, live, restarted)
   } finally {
@@ -1090,11 +1093,10 @@ test("reloading the plugin replays the same messages, ids, order and senders, th
   }
 })
 
-test("publishes the committed browser frames without writing a fixture during a normal run", () => {
-  expect(
-    minted(live),
-    "UPDATE_CODEX_FRAMES=1 bun test tests/codex-conversation-kinds.test.ts rewrites fixtures/codex/conversation-kinds.frames.json",
-  ).toEqual(JSON.parse(readFileSync(FRAMES, "utf8")))
+// The committed frames are what the browser case draws, and no run writes them: a change to what
+// the host publishes changes that file by hand, where its review reads each frame that moved.
+test("publishes the committed browser frames", () => {
+  expect(minted(live)).toEqual(JSON.parse(readFileSync(FRAMES, "utf8")))
 })
 
 type SubagentsFrame = Extract<AgentStreamFrame, { kind: "subagents" }>
@@ -1322,6 +1324,17 @@ const paginatedRollout = {
   payload: { cwd: "/work/new-project", history_mode: "paginated" },
 }
 
+/** The output Codex gives `exec_command` while its process runs on: its header, with the process's
+ *  session id above `Output:`, and what the process wrote so far (core/src/tools/context.rs:
+ *  555-577 at rust-v0.171.0). */
+const RUNNING_OUTPUT =
+  "Chunk ID: 7c1e2a\nWall time: 10.0012 seconds\nProcess running with session ID 7\nOriginal token count: 4\nOutput:\nrunning 12 tests\n"
+
+/** What Codex answers an `exec_command` it refuses before it starts it, as it refuses `tty`
+ *  where the config turns it off (core/src/tools/handlers/unified_exec/preparation.rs:185-189 at
+ *  rust-v0.171.0): no record, and no header. */
+const REFUSED_OUTPUT = "TTY execution is disabled by config; omit `tty` or set it to false."
+
 /** A command `make test` whose output says it still runs, and, with `record`, the record Codex
  *  completed for it once it exited, after that output. */
 const runningCommand = (record: boolean): object[] => [
@@ -1331,7 +1344,7 @@ const runningCommand = (record: boolean): object[] => [
     payload: {
       call_id: "call_late",
       id: "fco_late",
-      output: "Process running with session ID 7\n",
+      output: RUNNING_OUTPUT,
       type: "function_call_output",
     },
   },
@@ -1369,7 +1382,7 @@ test("draws a command's result as running until the record Codex completed after
   expect(results).toHaveLength(2)
   expect(results[0]).toMatchObject({
     isError: false,
-    output: "Process running with session ID 7\n",
+    output: RUNNING_OUTPUT,
     status: "in_progress",
   })
   expect(results[0]?.endedAt).toBeUndefined()
@@ -3360,7 +3373,6 @@ test.each(v2Activities)(
     try {
       await host.watch()
       const read = transcriptReader(NO_DELIVERIES)
-      const sealed = "gAAAAABrJc8LoCXMFlMs12PKQRf2CCI-_OPmHUqphwc0KcFOecnWSAW6ORdmk5_1lP7dXAA="
       const v2Call = (id: string, name: string, args: object): object => ({
         type: "response_item",
         payload: {
@@ -3373,11 +3385,11 @@ test.each(v2Activities)(
         },
       })
       for (const line of [
-        v2Call("spawn", "spawn_agent", { message: sealed, task_name: "worker" }),
+        v2Call("spawn", "spawn_agent", { message: SEALED_MESSAGE, task_name: "worker" }),
         activity("call_spawn", "started"),
-        v2Call("followup", "followup_task", { message: sealed, target: "/root/worker" }),
+        v2Call("followup", "followup_task", { message: SEALED_MESSAGE, target: "/root/worker" }),
         activity("call_followup", "interacted"),
-        v2Call("message", "send_message", { message: sealed, target: "/root/worker" }),
+        v2Call("message", "send_message", { message: SEALED_MESSAGE, target: "/root/worker" }),
         v2Call("interrupt", "interrupt_agent", { target: "/root/worker" }),
         activity("call_interrupt", "interrupted"),
         v2Call("list", "list_agents", {}),
@@ -3404,6 +3416,26 @@ test.each(v2Activities)(
       host.stream.stop()
       await host.nats.close()
     }
+  },
+)
+
+/** A `message` as the Responses API returns one it encrypted: a Fernet token. */
+const SEALED_MESSAGE = "gAAAAABrJc8LoCXMFlMs12PKQRf2CCI-_OPmHUqphwc0KcFOecnWSAW6ORdmk5_1lP7dXAA="
+
+// Codex 0.171.0 marks the `message` of V2's `send_message`, `followup_task` and `spawn_agent`
+// encrypted (core/src/tools/handlers/multi_agents_spec.rs:213-218, :246-251, :648-655), and the
+// Responses API may then return ciphertext there. V1's `send_input` marks nothing, so its message
+// is words whatever they look like, and a V2 message a provider left plain is words too.
+const messageForms = [
+  ["V2's send_message holds ciphertext", "send_message", SEALED_MESSAGE, "/root/worker"],
+  ["V2's send_message holds words", "send_message", "Check the logs.", "Check the logs."],
+  ["V1's send_input holds a token's look", "send_input", SEALED_MESSAGE, SEALED_MESSAGE],
+] as const
+test.each(messageForms)(
+  "titles a call whose message %s by what Codex marks encrypted and the value says",
+  async (_label, name, message, title) => {
+    const frames = await rowsFor([functionCall("said", name, { message, target: "/root/worker" })])
+    expect(lastCalls(frames).get(name)).toMatchObject({ kind: "subagent", title })
   },
 )
 
@@ -3453,7 +3485,7 @@ const TASK_TURN = fixtureLines("rollout-0.171.0-tasks.jsonl")
 const TASK_ROLLOUT = fixtureLines("rollout-0.171.0-tasks-child.jsonl")
 const TASK_THREAD = "01a28a83-b04b-7210-9c04-b4432377099b"
 
-test("draws a task a recorded session started with create_thread as a subagent, linked to the call by the thread its record names and run by its own rollout, and wait_threads as a subagent call", async () => {
+test("draws a task a recorded session started with create_thread as a subagent, linked to the call by the thread its record names and run by its own rollout, and wait_threads as a subagent call linked to the task it waited for", async () => {
   const host = await hostFor(
     TASK_TURN,
     3,
@@ -3482,6 +3514,11 @@ test("draws a task a recorded session started with create_thread as a subagent, 
     })
     expect(
       resultsOf(frames).find((result) => result.toolCallId === "call_esNz9FCBRj24ZQCPCtarxDJ6"),
+    ).toMatchObject({ status: "completed", view: { kind: "subagent", children: [TASK_THREAD] } })
+    // `wait_threads` names the tasks it waits for in its `targets`, and its answer reads them
+    // (tui/src/dynamic_tools.rs:146-159, :872-876, :993-1022 at rust-v0.171.0).
+    expect(
+      resultsOf(frames).find((result) => result.toolCallId === "call_E1tl5qTnxWRjX339o3372eI9"),
     ).toMatchObject({ status: "completed", view: { kind: "subagent", children: [TASK_THREAD] } })
     const lists = subagentLists(host.frames())
     expect(stateRuns(lists)).toEqual(["pending", "running", "completed"])
@@ -3512,13 +3549,179 @@ test("draws a task a recorded session started with create_thread as a subagent, 
   }
 })
 
+/** A directory of its own for each test's subagent rollout. */
+const childRollouts = temporaryDirectories("codex-kinds-child-rollout")
+
+/** Writes `lines` as a subagent's rollout, one line each, and gives its path. */
+function writeChildRollout(lines: readonly (string | object)[]): string {
+  const file = join(childRollouts(), "rollout.jsonl")
+  const text = lines.map((line) => (typeof line === "string" ? line : JSON.stringify(line)))
+  writeFileSync(file, `${text.join("\n")}\n`)
+  return file
+}
+
+/** The call id of the recorded task's one command, `wc -l < notes.txt` (`TASK_ROLLOUT` line 4). */
+const TASK_COMMAND = "call_DVvzE6m1YqnS7V6FYHkVhghW"
+
+/** The recorded task's rollout through its command's call, the call asking for `tty` where `tty`
+ *  is set, then the command's output line with `output` (line 6 of `TASK_ROLLOUT`). */
+function taskCommandRollout(output: string, tty = false): object[] {
+  const [call, , outputLine] = TASK_ROLLOUT.slice(3, 6).map((raw) => JSON.parse(raw))
+  const args = { ...JSON.parse(call.payload.arguments), ...(tty && { tty: true }) }
+  return [
+    ...TASK_ROLLOUT.slice(0, 3).map((raw) => JSON.parse(raw)),
+    { ...call, payload: { ...call.payload, arguments: JSON.stringify(args) } },
+    { ...outputLine, payload: { ...outputLine.payload, output } },
+  ]
+}
+
+/** The record Codex completed for the recorded task's command (line 5 of `TASK_ROLLOUT`), as Codex
+ *  writes it once the process exits, at `at`, after an output that said it ran on. */
+function taskCommandRecord(at: string): object {
+  const line = JSON.parse(TASK_ROLLOUT[4] ?? "{}")
+  return { ...line, timestamp: at, payload: { ...line.payload, completed_at_ms: Date.parse(at) } }
+}
+
+/** The status the task's command reads in the task's own page, asked of the session on `nats` on
+ *  `inbox` through the cursor of the task's card, and in that card, the last `frames` sent. */
+async function taskCommandStatuses(
+  nats: FakeNats,
+  frames: readonly AgentStreamFrame[],
+  inbox: string,
+): Promise<{ readonly page: string | undefined; readonly card: string | undefined }> {
+  const [card] = subagentLists(frames).at(-1) ?? []
+  const page = await childPageOf(nats, card?.transcript, inbox)
+  return {
+    card: card?.recentCalls?.find((call) => call.toolName === "exec_command")?.status,
+    page: resultsOf(rowFrames(page.frames)).find((result) => result.toolCallId === TASK_COMMAND)
+      ?.status,
+  }
+}
+
+// Codex refuses a command it cannot parse or prepare before it starts it, here a `tty` its config
+// turns off, so it writes no record of it and its output holds no process header
+// (core/src/tools/handlers/unified_exec/exec_command.rs:160-172, :208-215 at rust-v0.171.0).
+test("reads a command Codex refused before it started as final in the session's rows, a subagent's rows and its card", async () => {
+  const parent = await rowsFor([
+    paginatedRollout,
+    functionCall("refused", "exec_command", { cmd: "wc -l < notes.txt", tty: true }),
+    {
+      type: "response_item",
+      payload: {
+        call_id: "call_refused",
+        id: "fco_refused",
+        output: REFUSED_OUTPUT,
+        type: "function_call_output",
+      },
+    },
+  ])
+  expect(resultsOf(parent).map((result) => result.status)).toEqual(["completed"])
+  const child = writeChildRollout(taskCommandRollout(REFUSED_OUTPUT, true))
+  const host = await hostFor(TASK_TURN.slice(0, 5), 3, child, TASK_THREAD)
+  try {
+    expect(await taskCommandStatuses(host.nats, host.frames(), "_INBOX.refused")).toEqual({
+      card: "completed",
+      page: "completed",
+    })
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+// A command whose output says its process runs on gets its record once the process exits; the
+// process that ran it ends it, so one an earlier process ran, whose record never came, is
+// incomplete (the session's own rows: the tests of `runningCommand` above).
+test("reads a task's command whose output says its process runs on as running in the task's rows and card until its record, and as incomplete where an earlier process ran it", async () => {
+  const lines = taskCommandRollout(RUNNING_OUTPUT)
+  const child = writeChildRollout(lines)
+  const host = await hostFor(TASK_TURN.slice(0, 5), 3, child, TASK_THREAD)
+  const later = await hostFor(TASK_TURN.slice(0, 5), 3, child, TASK_THREAD, 1_800_000_000_000)
+  try {
+    expect(await taskCommandStatuses(host.nats, host.frames(), "_INBOX.running")).toEqual({
+      card: "in_progress",
+      page: "in_progress",
+    })
+    expect(await taskCommandStatuses(later.nats, later.frames(), "_INBOX.earlier")).toEqual({
+      card: "incomplete",
+      page: "incomplete",
+    })
+    const record = taskCommandRecord("2026-12-18T18:57:12.000Z")
+    const recorded = writeChildRollout([...lines, record])
+    for (const event of transcriptReader(NO_DELIVERIES)(JSON.stringify(record))) {
+      host.stream.childEvent?.(TASK_THREAD, recorded, event)
+    }
+    expect(await taskCommandStatuses(host.nats, host.frames(), "_INBOX.recorded")).toEqual({
+      card: "completed",
+      page: "completed",
+    })
+  } finally {
+    for (const each of [host, later]) {
+      each.stream.stop()
+      await each.nats.close()
+    }
+  }
+})
+
+/** The error a turn completed with when its model was at capacity, as Codex writes it in its
+ *  `task_complete` (protocol/src/protocol.rs:2474-2501, :2364-2367; the message,
+ *  protocol/src/error.rs:203 at rust-v0.171.0). */
+const MODEL_ERROR = {
+  message: "Selected model is at capacity. Please try a different model.",
+  codex_error_info: "server_overloaded",
+}
+
+/** `raw`, a rollout's `task_complete` line, as Codex writes it for a turn that failed with
+ *  `MODEL_ERROR`, which leaves no last message. */
+function failedTurn(raw: string | undefined): object {
+  const line = JSON.parse(raw ?? "{}")
+  return {
+    ...line,
+    payload: { ...line.payload, error: MODEL_ERROR, last_agent_message: null },
+  }
+}
+
+// Codex reads a turn that completed with an error as its agent erring (core/src/agent/status.rs:9-12
+// at rust-v0.171.0), and a V2 child that did gets no `completed` activity in its parent
+// (core/src/agent/control/completion.rs:51-52), so the parent's records end it nowhere.
+test("reads a task a create_thread started, and a V2 subagent, whose turn failed on a model error as failed, with the error as its outcome", async () => {
+  const task = writeChildRollout([...TASK_ROLLOUT.slice(0, 6), failedTurn(TASK_ROLLOUT.at(-1))])
+  const v2 = writeChildRollout([
+    ...fixtureLines("rollout-0.171.0-v2-child.jsonl").slice(0, -1),
+    failedTurn(fixtureLines("rollout-0.171.0-v2-child.jsonl").at(-1)),
+  ])
+  const hosts = [
+    await hostFor(TASK_TURN.slice(0, 5), 3, task, TASK_THREAD),
+    await hostFor(V2_SESSION.slice(0, 19), 12, v2, V2_THREAD),
+  ]
+  try {
+    for (const host of hosts) {
+      expect(subagentLists(host.frames()).at(-1)).toEqual([
+        expect.objectContaining({ outcome: MODEL_ERROR.message, state: "failed" }),
+      ])
+    }
+  } finally {
+    for (const host of hosts) {
+      host.stream.stop()
+      await host.nats.close()
+    }
+  }
+})
+
 /** The lines of a model's call of the task tool `tool` that Codex 0.171.0's terminal serves as
- *  the MCP server `codex_tui`, answered with `answer`, built from its source, as no recorded
- *  session made the calls built with it (tui/src/dynamic_tools.rs:77, :160-264), in the order and
- *  shape a recorded `create_thread` call's lines take (`rollout-0.171.0-tasks.jsonl`, lines 3-5):
- *  the model's call, under the namespace the terminal's MCP server gives it, the record Codex
- *  completed for it, and its output. */
-function taskToolLines(tool: string, callId: string, args: object, answer: string): object[] {
+ *  the MCP server `codex_tui`, answered with `answer`, as an error where `refused` is set
+ *  (tui/src/dynamic_tools_mcp.rs:352-356), built from its source, as no recorded session made the
+ *  calls built with it (tui/src/dynamic_tools.rs:77, :160-264), in the order and shape a recorded
+ *  `create_thread` call's lines take (`rollout-0.171.0-tasks.jsonl`, lines 3-5): the model's call,
+ *  under the namespace the terminal's MCP server gives it, the record Codex completed for it, and
+ *  its output. */
+function taskToolLines(
+  tool: string,
+  callId: string,
+  args: object,
+  answer: string,
+  refused = false,
+): object[] {
   return [
     {
       type: "response_item",
@@ -3537,7 +3740,7 @@ function taskToolLines(tool: string, callId: string, args: object, answer: strin
         item: {
           arguments: args,
           id: callId,
-          result: { content: [{ text: answer, type: "text" }], isError: false },
+          result: { content: [{ text: answer, type: "text" }], isError: refused },
           server: "codex_tui",
           status: "completed",
           tool,
@@ -3562,8 +3765,9 @@ function taskToolLines(tool: string, callId: string, args: object, answer: strin
 }
 
 // A `fork_thread` call forks the task its `threadId` names, else the calling one, and answers the
-// fork (tui/src/dynamic_tools.rs:118-122, :224-228, :657-741 at rust-v0.171.0).
-test("draws a task tool's fork_thread call as a subagent call, titled by the task it forks, else by its tool's name, and linked to the fork its answer names", async () => {
+// fork (tui/src/dynamic_tools.rs:118-122, :224-228, :657-741 at rust-v0.171.0). Its arguments
+// name no new task, so it is titled by its tool's name, not by a bare thread id.
+test("draws a task tool's fork_thread call as a subagent call titled by its tool's name, linked to the fork its answer names, and one that forked nothing as such a call alone", async () => {
   const fork = "01a28a83-f0f0-7210-9c04-b4432377099b"
   const answer = JSON.stringify({
     environment: { type: "same-directory" },
@@ -3581,7 +3785,7 @@ test("draws a task tool's fork_thread call as a subagent call, titled by the tas
     const frames = rowFrames(host.frames())
     expect(lastCalls(frames).get("fork_thread")).toMatchObject({
       kind: "subagent",
-      title: TASK_THREAD,
+      title: "codex_tui.fork_thread",
     })
     expect(resultsOf(frames).find((result) => result.toolCallId === "call_fork")).toMatchObject({
       status: "completed",
@@ -3594,18 +3798,57 @@ test("draws a task tool's fork_thread call as a subagent call, titled by the tas
     host.stream.stop()
     await host.nats.close()
   }
-  // With no `threadId` it forks the task that calls it, which its call does not name.
-  expect(
-    lastCalls(await rowsFor(taskToolLines("fork_thread", "call_fork_self", {}, answer))).get(
-      "fork_thread",
+  const refused = await rowsFor(
+    taskToolLines("fork_thread", "call_fork_refused", {}, "thread not found", true),
+  )
+  expect(lastCalls(refused).get("fork_thread")).toMatchObject({
+    kind: "subagent",
+    title: "codex_tui.fork_thread",
+  })
+  const result = resultsOf(refused).find((each) => each.toolCallId === "call_fork_refused")
+  expect(result).toMatchObject({ status: "failed" })
+  expect(result?.view).toBeUndefined()
+})
+
+// A `create_thread` that Codex refused, or whose turn ended before it answered, made no task: its
+// call asks for none and shows its tool's name, so no task card waits for a task that never ran.
+test("draws a create_thread call that failed, or whose turn ended with no result, as a call titled by its tool's name that asks for no task", async () => {
+  const args = { prompt: "Count the words of notes.txt.", title: "Count words" }
+  const failed = await rowsFor(
+    taskToolLines(
+      "create_thread",
+      "call_create_refused",
+      args,
+      "prompt exceeded the maximum context budget",
+      true,
     ),
-  ).toMatchObject({ kind: "subagent", title: "codex_tui.fork_thread" })
+  )
+  const interrupted = await rowsFor([
+    turnStarted("turn-create"),
+    taskToolLines("create_thread", "call_create_stopped", args, "")[0] ?? {},
+    {
+      type: "event_msg",
+      payload: { reason: "interrupted", turn_id: "turn-create", type: "turn_aborted" },
+    },
+  ])
+  for (const [frames, status] of [
+    [failed, "failed"],
+    [interrupted, "incomplete"],
+  ] as const) {
+    const call = lastCalls(frames).get("create_thread")
+    expect(call).toMatchObject({ kind: "subagent", status, title: "codex_tui.create_thread" })
+    expect(call?.view).toBeUndefined()
+  }
+  expect(
+    resultsOf(failed).find((result) => result.toolCallId === "call_create_refused")?.view,
+  ).toBeUndefined()
 })
 
 // `send_message_to_thread` hands a task the session made a later prompt (tui/src/dynamic_tools.rs:
-// 124-130, :208-213 at rust-v0.171.0) and answers that task's own `threadId` (:743-794): the call
-// is that task's follow-up, so it starts no subagent of its own.
-test("draws a task tool's send_message_to_thread call as a subagent call titled by its prompt, which starts no subagent of its own", async () => {
+// 124-130, :208-213 at rust-v0.171.0) and answers that task's own `threadId` (:743-794). It starts
+// no task, so it is titled by its tool's name and asks for none, and where its answer names the
+// task its arguments name, the record ties the call to that task.
+test("draws a task tool's send_message_to_thread call as a call titled by its tool's name that asks for no task, linked to the task its arguments and answer name", async () => {
   const prompt = "Now count the words of notes.txt too.\nReport only the number."
   const host = await viewer()
   try {
@@ -3621,14 +3864,13 @@ test("draws a task tool's send_message_to_thread call as a subagent call titled 
       for (const event of read(JSON.stringify({ timestamp: "2026-12-18T18:57:10.000Z", ...line })))
         host.stream.event(event)
     const frames = rowFrames(host.frames())
-    expect(lastCalls(frames).get("send_message_to_thread")).toMatchObject({
-      kind: "subagent",
-      title: "Now count the words of notes.txt too.",
-      view: { kind: "subagent", tasks: [{ title: "Now count the words of notes.txt too." }] },
+    const call = lastCalls(frames).get("send_message_to_thread")
+    expect(call).toMatchObject({ kind: "subagent", title: "codex_tui.send_message_to_thread" })
+    expect(call?.view).toBeUndefined()
+    expect(resultsOf(frames).find((result) => result.toolCallId === "call_send")).toMatchObject({
+      status: "completed",
+      view: { kind: "subagent", children: [TASK_THREAD] },
     })
-    const sent = resultsOf(frames).find((result) => result.toolCallId === "call_send")
-    expect(sent).toMatchObject({ status: "completed" })
-    expect(sent?.view).toBeUndefined()
     expect(subagentLists(host.frames()).at(-1)).toEqual([
       expect.objectContaining({
         id: TASK_THREAD,
@@ -3772,15 +4014,11 @@ const nestedRecord = (item: object): object => ({
   payload: { type: "item_completed", item },
 })
 
-/** A picture's bytes as Codex records them in an `ImageGeneration` record: a one-pixel PNG, in
- *  base64. */
-const GENERATED_PICTURE =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
-
 // Each record as Codex 0.171.0 writes it, built from its source as no recorded session holds
-// them: `McpToolCall` and `DynamicToolCall` (protocol/src/items.rs:315-345, :500-534), `WebSearch`
-// (:403-416), Codex's own picture record `ImageGeneration` with the picture's bytes in `result`
-// (:428-438), and the extensions' web search, sleep and picture (ext/items/src/lib.rs:35-45).
+// them: `McpToolCall` and `DynamicToolCall` (protocol/src/items.rs:315-345, :500-534), and the
+// extensions' web search, sleep and picture (ext/items/src/lib.rs:35-45). A code-mode script's
+// search or picture is an extension's: Codex's own `WebSearch` and `ImageGeneration` records are
+// those of the model's hosted calls (the case after this one).
 test("shows a code-mode script's nested MCP, client tool, web search, sleep and picture calls, each with its kind and title", async () => {
   const frames = await rowsFor([
     nestedRecord({
@@ -3805,12 +4043,6 @@ test("shows a code-mode script's nested MCP, client tool, web search, sleep and 
       type: "DynamicToolCall",
     }),
     nestedRecord({
-      action: { query: "codex rollout format", type: "search" },
-      id: "nested-search",
-      query: "codex rollout format",
-      type: "WebSearch",
-    }),
-    nestedRecord({
       action: { type: "openPage", url: "https://example.com/docs" },
       id: "nested-page",
       kind: "web.search",
@@ -3824,13 +4056,6 @@ test("shows a code-mode script's nested MCP, client tool, web search, sleep and 
       revisedPrompt: "A red circle.",
       status: "completed",
       type: "Extension",
-    }),
-    nestedRecord({
-      id: "nested-generated",
-      result: GENERATED_PICTURE,
-      revised_prompt: "A blue square on white.",
-      status: "completed",
-      type: "ImageGeneration",
     }),
   ])
   const calls = new Map(
@@ -3853,11 +4078,6 @@ test("shows a code-mode script's nested MCP, client tool, web search, sleep and 
     title: "Count words",
     toolName: "create_thread",
   })
-  expect(calls.get("nested-search")).toMatchObject({
-    kind: "fetch",
-    title: "codex rollout format",
-    toolName: "web_search",
-  })
   expect(calls.get("nested-page")).toMatchObject({
     kind: "fetch",
     title: "codex docs",
@@ -3869,21 +4089,93 @@ test("shows a code-mode script's nested MCP, client tool, web search, sleep and 
     title: "A red circle.",
     toolName: "image_generation",
   })
-  expect(calls.get("nested-generated")).toMatchObject({
-    kind: "other",
-    status: "completed",
-    title: "A blue square on white.",
-    toolName: "image_generation",
-  })
-  expect(
-    resultsOf(frames).find((result) => result.toolCallId === "nested-generated"),
-  ).toMatchObject({ status: "completed", toolName: "image_generation" })
-  expect(JSON.stringify(frames)).not.toContain(GENERATED_PICTURE)
   expect(resultsOf(frames).find((result) => result.toolCallId === "nested-mcp")).toMatchObject({
     output: "No results.",
     status: "completed",
   })
 })
+
+/** A picture's bytes as Codex records them for a hosted picture: a one-pixel PNG, in base64. */
+const GENERATED_PICTURE =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+/** The record Codex completed for the model's hosted call, `item`, as an `item_completed` line of
+ *  its turn (protocol/src/protocol.rs:2228-2244 at rust-v0.171.0). */
+const hostedRecord = (item: object): object => ({
+  type: "event_msg",
+  payload: {
+    type: "item_completed",
+    thread_id: "01a1d759-d095-7453-9f17-07e18e58c9be",
+    turn_id: "turn-hosted",
+    item,
+    started_at_ms: 1_794_614_400_000,
+    completed_at_ms: 1_794_614_400_000,
+  },
+})
+
+// Codex makes a `WebSearch` or an `ImageGeneration` record only of the model's hosted call
+// (core/src/event_mapping.rs:232-258; the records, protocol/src/items.rs:404-416, :428-438; the
+// calls, protocol/src/models.rs:1352-1395 at rust-v0.171.0), and a paginated rollout writes the
+// record first and then the call's own response item, under one id
+// (core/src/stream_events_utils.rs:429-466). Built from that source: no recorded session made one.
+const hostedCalls = [
+  [
+    "a hosted picture",
+    {
+      type: "ImageGeneration",
+      id: "ig_hosted",
+      status: "completed",
+      revised_prompt: "A blue square on white.",
+      result: GENERATED_PICTURE,
+    },
+    {
+      type: "image_generation_call",
+      id: "ig_hosted",
+      status: "completed",
+      revised_prompt: "A blue square on white.",
+      result: GENERATED_PICTURE,
+    },
+    { title: "A blue square on white.", toolName: "image_generation" },
+    PICTURE_PLACEHOLDER,
+  ],
+  [
+    "a hosted web search",
+    {
+      type: "WebSearch",
+      id: "ws_hosted",
+      query: "codex rollout format",
+      action: { type: "search", query: "codex rollout format" },
+    },
+    {
+      type: "web_search_call",
+      id: "ws_hosted",
+      status: "completed",
+      action: { type: "search", query: "codex rollout format" },
+    },
+    { kind: "fetch", title: "codex rollout format", toolName: "web_search" },
+    "completed",
+  ],
+] as const
+test.each(hostedCalls)(
+  "draws %s, whose record a paginated rollout writes before the call, as the one call titled by its words, with no empty result before its own",
+  async (_label, record, call, fields, output) => {
+    const frames = await rowsFor([
+      paginatedRollout,
+      hostedRecord(record),
+      { type: "response_item", payload: call },
+    ])
+    const calls = frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.filter((part) => part.type === "tool-call")
+        : [],
+    )
+    expect(calls).toEqual([expect.objectContaining(fields)])
+    expect(resultsOf(frames).map((result) => [result.output, result.status])).toEqual([
+      [output, "completed"],
+    ])
+    expect(JSON.stringify(frames)).not.toContain(GENERATED_PICTURE)
+  },
+)
 
 // Codex's terminal names an MCP call by its server and its tool (tui/src/history_cell/
 // mcp_preview.rs:30 at rust-v0.171.0); Codex names the server's tools `mcp__<server>`.

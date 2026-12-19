@@ -29,9 +29,6 @@
  * runs no server, so the inbox's records reach none of that host: each read that is handed them
  * says so on stderr, in the log of the case or hook that reads.
  *
- * `UPDATE_CODEX_FRAMES=1` beside `CODEX_KIND_BASELINE_ROOT` is refused, since it would write that
- * checkout's frames over this checkout's fixture.
- *
  * `producer` names the host under test, for the evidence `CODEX_KIND_FRAME_EVIDENCE` writes of
  * what it published: its checkout, its reader and, for a chosen checkout, the modules it loads.
  */
@@ -173,10 +170,6 @@ function readerOf(
 
 /** The host of the checkout at `root`, every module of it loaded from that checkout. */
 async function checkoutAt(root: string): Promise<CodexKindsHost> {
-  if (process.env["UPDATE_CODEX_FRAMES"] === "1")
-    throw new Error(
-      `${BASELINE_ROOT} runs another checkout's host, whose frames UPDATE_CODEX_FRAMES=1 would write over this checkout's fixture: set one of them`,
-    )
   if (!isAbsolute(root))
     throw new Error(
       `${BASELINE_ROOT} is ${JSON.stringify(root)}, not the absolute path of a checkout`,

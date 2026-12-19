@@ -8,25 +8,30 @@ import {
   capAgentStreamText,
 } from "@legion/contracts"
 import type { AgentStreamToolCallFields } from "@legion/pi-shared/agent-stream"
+import type { CodexAgentRecord } from "./codex-tool-items"
 import {
   codexCallFields,
-  codexClearWords,
+  codexCommandStatus,
   codexCreatedTask,
   codexCursorBody,
   codexItemFailed,
   codexItemTool,
+  codexTaskTool,
   firstLine,
   isCodexCallItem,
+  isHostedItem,
 } from "./codex-tool-kinds"
-import type { CodexAgentRecord, CodexTranscriptEvent } from "./codex-transcript"
+import type { CodexTranscriptEvent } from "./codex-transcript"
 
 type ToolItemEvent = Extract<CodexTranscriptEvent, { kind: "tool-item" }>
 type ToolCallEvent = Extract<CodexTranscriptEvent, { kind: "tool-call" }>
 
-/** One of a child's last calls, by its id, which its result finds it by. */
+/** One of a child's last calls, by its id, which its result finds it by; `recorded` once the record
+ *  Codex completed for it gave its status. */
 interface RecentCall {
   readonly id: string
   call: AgentStreamSubagentCall
+  recorded?: true
 }
 
 interface Child {
@@ -45,6 +50,8 @@ interface Child {
   endedAt: number | undefined
   /** The child's own rollout, once it is followed (`CodexSubagents.childEvent`). */
   path: string | undefined
+  /** That rollout keeps the record of every call Codex completes (`history`). */
+  paginated: boolean
   toolCount: number
   activity: string | undefined
   recentCalls: RecentCall[]
@@ -89,12 +96,13 @@ function callTask(call: ToolCallEvent | undefined): string | undefined {
  * `wait` or `close_agent` call's record and a `wait_agent` call's output, which report each child's
  * state and the words it ended with; a V2 activity that its turn completed or was interrupted; and
  * the child's own history in its rollout (`transcriptReader`, which reads no line of the parent's
- * history a forked child copies), which says when each of its turns starts and ends and gives its
- * calls, its latest words and its count of calls. A record older than the one that gave a child
- * its state changes nothing. A linked child with none of those yet is pending. A child takes a
- * later task in a turn of its own, so a turn that starts again reads running again. A child no
- * record of which was written since this process began to follow the session (`since`), and that
- * no record ended, ran in a process that has ended, so it reads incomplete.
+ * history a forked child copies), which says when each of its turns starts and ends, and whether it
+ * failed, and gives its calls, read by the session's own rule for a command that runs on
+ * (`codexCommandStatus`), its latest words and its count of calls. A record older than the one that
+ * gave a child its state changes nothing. A linked child with none of those yet is pending. A child
+ * takes a later task in a turn of its own, so a turn that starts again reads running again. A
+ * child no record of which was written since this process began to follow the session (`since`),
+ * and that no record ended, ran in a process that has ended, so it reads incomplete.
  */
 export class CodexSubagents {
   readonly #since: number
@@ -153,7 +161,8 @@ export class CodexSubagents {
       if (this.#children.get(created) !== undefined) return false
       // A fork carries no task of its own; its call names only the task it forks.
       const task =
-        (item.type === "mcp" || item.type === "dynamic") && item.tool === "create_thread"
+        (item.type === "mcp" || item.type === "dynamic") &&
+        codexTaskTool(item.tool, item.server) === "create"
           ? codexCallFields(codexItemTool(item), undefined, { at: event.at, item }).title
           : undefined
       return this.#start(created, event.id, task ?? created, at) !== undefined
@@ -164,12 +173,8 @@ export class CodexSubagents {
     for (const agent of item.agents) {
       let child = this.#children.get(agent.thread)
       if (child === undefined && item.tool === "spawn_agent") {
-        child = this.#start(
-          agent.thread,
-          event.id,
-          codexClearWords(item.prompt) ?? agent.thread,
-          at,
-        )
+        const task = codexCallFields(codexItemTool(item), undefined, { at: event.at, item }).title
+        child = this.#start(agent.thread, event.id, task ?? agent.thread, at)
         changed = child !== undefined || changed
       }
       if (child === undefined) continue
@@ -231,6 +236,9 @@ export class CodexSubagents {
     if ("at" in event) this.#touch(child, dated(event.at))
     const touched = following || child.live !== wasLive
     switch (event.kind) {
+      case "history":
+        child.paginated = event.paginated
+        return touched
       case "agent":
         if (child.agent !== undefined) return touched
         child.agent = capLine(event.nickname)
@@ -239,7 +247,9 @@ export class CodexSubagents {
         return this.#become(child, "running", dated(event.at)) || touched
       case "turn-ended":
         return (
-          this.#become(child, event.aborted ? "incomplete" : "completed", dated(event.at)) ||
+          (event.failure !== undefined
+            ? this.#become(child, "failed", dated(event.at), event.failure)
+            : this.#become(child, event.aborted ? "incomplete" : "completed", dated(event.at))) ||
           touched
         )
       case "assistant": {
@@ -271,11 +281,12 @@ export class CodexSubagents {
         const { item } = event
         if (child.calls.has(event.id)) {
           return (
-            this.#settled(child, event.id, codexItemFailed(item) ? "failed" : "completed") ||
+            this.#settled(child, event.id, codexItemFailed(item) ? "failed" : "completed", true) ||
             touched
           )
         }
-        if (!isCodexCallItem(item)) return touched
+        // A hosted call's record comes before the call, which counts it.
+        if (!isCodexCallItem(item) || isHostedItem(item)) return touched
         const name = codexItemTool(item)
         this.#called(
           child,
@@ -285,8 +296,17 @@ export class CodexSubagents {
         )
         return true
       }
-      case "tool-result":
-        return this.#settled(child, event.callId, "completed") || touched
+      case "tool-result": {
+        const status = codexCommandStatus(
+          { ...event, toolName: child.calls.get(event.callId) },
+          { paginated: child.paginated, since: this.#since },
+        )
+        return (
+          (status !== "in_progress" &&
+            this.#settled(child, event.callId, status ?? "completed", false)) ||
+          touched
+        )
+      }
       default:
         return touched
     }
@@ -350,6 +370,7 @@ export class CodexSubagents {
         id: capLine(thread),
         live: false,
         outcome: undefined,
+        paginated: false,
         path: undefined,
         recentCalls: [],
         startedAt: undefined,
@@ -424,11 +445,19 @@ export class CodexSubagents {
     )
   }
 
-  /** The end of the child's call `id`, where it is among its last calls; whether it was. */
-  #settled(child: Child, id: string, status: "completed" | "failed"): boolean {
+  /** The end of the child's call `id`, where it is among its last calls, as its record says
+   *  (`recorded`) or as its output does; an output says nothing of a call its record ended.
+   *  Whether the call changed. */
+  #settled(
+    child: Child,
+    id: string,
+    status: "completed" | "failed" | "incomplete",
+    recorded: boolean,
+  ): boolean {
     const recent = child.recentCalls.find((entry) => entry.id === id)
-    if (recent === undefined || recent.call.status === "failed") return false
+    if (recent === undefined || recent.recorded || recent.call.status === "failed") return false
     recent.call = { ...recent.call, status }
+    if (recorded) recent.recorded = true
     return true
   }
 }

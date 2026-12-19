@@ -5,9 +5,12 @@ body: |-
   place in the agent tree and its nickname, never by the task Codex keeps encrypted, and a forked
   subagent is read from its own history, not the parent's turns its file copies. It titles MCP and
   task-tool calls, draws `update_plan` as the session's to-do list where Codex has it on, and shows
-  nested MCP, client tool, web search, picture and sleep calls. A running command stays in
-  progress until Codex records its end, and a new turn marks the earlier turn's open calls
-  incomplete. A queued line is named only when its words match the record kept for its client id,
+  nested MCP, client tool, web search, picture and sleep calls; a hosted web search or picture
+  is one call, titled by its words. A command stays in progress only while Codex's output says its
+  process runs, so a command Codex refused reads final, in the session's rows, a subagent's rows
+  and its card alike, and a new turn marks the earlier turn's open calls incomplete. A subagent
+  whose turn failed reads failed, and a `send_message_to_thread`, a `wait_threads`, a `fork_thread`
+  or a failed `create_thread` is a call titled by its tool's name that asks for no task. A queued line is named only when its words match the record kept for its client id,
   a spill file's path is hidden only once the plugin's own file confirms it, and a SessionStart
   line whose queueing fails waits to be queued again. A hook context's record names only the
   context it was written for, so a context with the same words that an older plugin wrote earlier

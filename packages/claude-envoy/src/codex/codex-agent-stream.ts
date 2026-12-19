@@ -9,12 +9,16 @@ import type { ChannelConnection } from "../channel-topics"
 import { redactFields } from "../claude-transcript-events"
 import { controlSubscription } from "../control-subscription"
 import type { CodexRollout, CodexRowSource, RolloutRead, RowPick } from "./codex-history"
+import { lineImage } from "./codex-pictures"
 import { CodexSubagents } from "./codex-subagents"
+import type { CodexToolItem } from "./codex-tool-items"
 import {
   type CodexCallFacts,
   type CodexCallItem,
   type CodexCursor,
   type CodexResultFacts,
+  codexCallFields,
+  codexCommandStatus,
   codexCursorBody,
   codexItemFailed,
   codexItemTool,
@@ -22,15 +26,14 @@ import {
   codexToolDescriber,
   codexToolKind,
   isCodexCallItem,
+  isHostedItem,
   readCodexCursor,
   readCodexImageLocator,
 } from "./codex-tool-kinds"
 import {
   attachmentNote,
   type CodexAttachmentNote,
-  type CodexToolItem,
   type CodexTranscriptEvent,
-  lineImage,
   transcriptReader,
 } from "./codex-transcript"
 
@@ -50,13 +53,14 @@ import {
  * Each call carries its kind, title, status, times and view from the table of kinds
  * (`./codex-tool-kinds`), read from the call's arguments and the record Codex completes for it;
  * a code-mode script's nested call, which Codex records only as such a record, is a call row and
- * a result row of its own at the record's place, keyed by the record's id. A command whose output
- * came before its record, in a rollout that records every command's end, runs on until that
- * record. The session's to-do list goes out in the `plan` state frame, from its `update_plan`
- * calls, and the subagents it starts in the `subagents` state frame (`./codex-subagents`), each
- * with a cursor for a page of its own rows, read from its rollout by the same reader and
- * projection. A picture a row holds is listed by its row and part, and its bytes are read again
- * from the row's line when a viewer asks (`imageData`).
+ * a result row of its own at the record's place, keyed by the record's id, and a hosted call's
+ * record, which comes first, is read by the hosted call's own rows. A command whose output says
+ * its process runs on, in a rollout that records every command's end, runs until that record
+ * (`codexCommandStatus`). The session's to-do list goes out in the `plan` state frame, from its
+ * `update_plan` calls, and the subagents it starts in the `subagents` state frame
+ * (`./codex-subagents`), each with a cursor for a page of its own rows, read from its rollout by
+ * the same reader and projection. A picture a row holds is listed by its row and part, and its
+ * bytes are read again from the row's line when a viewer asks (`imageData`).
  */
 export interface CodexAgentStream {
   /** Takes the session's next event, in rollout order, with where the rollout's reader read it
@@ -194,6 +198,15 @@ function nestedArguments(item: CodexCallItem): unknown {
   }
 }
 
+/** A call's arguments as Codex records them: JSON where they parse, else the text they are. */
+function callArguments(raw: string): unknown {
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return raw
+  }
+}
+
 /**
  * The row `event` draws at `timestamp`, its place, with what the session knew then (`context`)
  * and of the row's call (`facts`). This is the one projection of a rollout's rows: the live view
@@ -282,21 +295,23 @@ export function codexRow(
         },
       }
     case "tool-call": {
-      let args: unknown = event.arguments
-      try {
-        args = JSON.parse(event.arguments)
-      } catch {
-        // Arguments that are not JSON are shown as the text they are.
-      }
       const tool: CodexCallFacts = {
         at: event.at,
         ...(event.namespace !== undefined && { namespace: event.namespace }),
+        ...(facts.item !== undefined && { item: facts.item }),
         ...(facts.incomplete && { incomplete: true }),
       }
       return {
         dispatchMessageId: undefined,
         message: {
-          content: [{ arguments: args, id: event.callId, name: event.name, type: "toolCall" }],
+          content: [
+            {
+              arguments: callArguments(event.arguments),
+              id: event.callId,
+              name: event.name,
+              type: "toolCall",
+            },
+          ],
           role: "assistant",
           streamId: event.id,
           timestamp,
@@ -381,10 +396,12 @@ function withoutImages<T extends { readonly images?: unknown }>(event: T): Omit<
 /**
  * The rows of a subagent's rollout `raw`, oldest first, read by the session's reader and drawn by
  * its projection, each at its own time or a millisecond after the row before it. A call's record
- * reaches its result as it does live, and a command whose record has yet to come runs; a nested
- * call is a call and a result of its own. Its pictures are left out (`withoutImages`).
+ * reaches its result as it does live, and a command whose record has yet to come runs as the live
+ * view reads it, by the session's own rule (`codexCommandStatus`, with `since`, when this process
+ * began to follow the session); a nested call is a call and a result of its own. Its pictures are
+ * left out (`withoutImages`).
  */
-export function codexChildRows(raw: string): CodexRowMessage[] {
+export function codexChildRows(raw: string, since: number): CodexRowMessage[] {
   const read = transcriptReader()
   const events = raw
     .split("\n")
@@ -441,12 +458,14 @@ export function codexChildRows(raw: string): CodexRowMessage[] {
       case "tool-result": {
         const toolName = names.get(event.callId)
         const item = items.get(event.callId)
+        const status =
+          item === undefined
+            ? codexCommandStatus({ ...event, toolName }, { paginated, since })
+            : undefined
         const facts: CodexRowFacts = {
           ...(toolName !== undefined && { toolName }),
           ...(item !== undefined && { item }),
-          ...(toolName === "exec_command" &&
-            item === undefined &&
-            paginated && { status: "in_progress" as const }),
+          ...(status !== undefined && { status }),
         }
         rows.push(codexRow(withoutImages(event), place(event.at), context, facts).message)
         break
@@ -646,7 +665,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     } catch {
       return undefined
     }
-    const rows = codexChildRows(raw)
+    const rows = codexChildRows(raw, since)
     return publisher.adapterPage(
       sessionID,
       cursor.end === undefined ? rows : rows.slice(0, cursor.end),
@@ -675,14 +694,15 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }
 
   /** Takes the record Codex completed for a call: a nested call's rows, or the record of a call
-   *  of the model's own, which its result reads, or draws a command's result again with. A
-   *  subagent's activity is the record of the call it names, where that call has no result yet,
-   *  and draws nothing of its own. */
+   *  of the model's own, which its result reads, or draws a command's result again with. A hosted
+   *  call's record comes before the call's own response item, which reads it in turn. A subagent's
+   *  activity is the record of the call it names, where that call has no result yet, and draws
+   *  nothing of its own. */
   const recorded = (taken: Taken<CodexToolItemEvent>): void => {
     const { event } = taken
     const { item } = event
     const changed = subagents.item(event, open.get(event.id)?.taken.event)
-    if (isCodexCallItem(item) && !toolNames.has(event.id)) {
+    if (isCodexCallItem(item) && !toolNames.has(event.id) && !isHostedItem(item)) {
       nested({ event: { ...event, item }, read: taken.read })
     } else {
       const late = running.get(event.id)
@@ -696,27 +716,28 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           }),
           sourceOf(late.taken.read, late.context, { id: event.id, kind: "tool-result" }, facts),
         )
-      } else if (open.has(event.id)) {
+      } else if (open.has(event.id) || isHostedItem(item)) {
         items.set(event.id, taken)
       }
     }
     if (changed) publishSubagents()
   }
 
-  /** Draws a call's result with the record Codex completed for the call, where it did. A command
-   *  whose output came first, in a rollout that keeps every command's record, runs until that
-   *  record comes; one an earlier process ran never gets one, so it is incomplete. */
+  /** Draws a call's result with the record Codex completed for the call, where it did, and the
+   *  call again with that record where it says a call that asked for tasks failed, so that it asks
+   *  for none (`codexCallFields`). A command whose output says its process runs on, in a rollout
+   *  that keeps every command's record, runs until that record comes; one an earlier process ran
+   *  never gets one, so it is incomplete (`codexCommandStatus`). */
   const result = ({ event, read }: Taken<ToolResultEvent>): void => {
     const toolName = toolNames.get(event.callId)
+    const call = open.get(event.callId)
     open.delete(event.callId)
     const item = items.get(event.callId)
     items.delete(event.callId)
     const place = at(event.at)
     const status =
-      toolName === "exec_command" && item === undefined && paginated
-        ? event.at >= since
-          ? ("in_progress" as const)
-          : ("incomplete" as const)
+      item === undefined
+        ? codexCommandStatus({ ...event, toolName }, { paginated, since })
         : undefined
     draw(
       codexRow(event, place, context, {
@@ -731,6 +752,19 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         { item, status, toolName },
       ),
     )
+    if (call !== undefined && item !== undefined && codexItemFailed(item.event.item)) {
+      const { taken } = call
+      const asked = codexCallFields(taken.event.name, callArguments(taken.event.arguments), {
+        at: taken.event.at,
+        ...(taken.event.namespace !== undefined && { namespace: taken.event.namespace }),
+      })
+      if (asked.view?.kind === "subagent") {
+        draw(
+          codexRow(taken.event, call.place, call.context, { item: item.event.item }),
+          sourceOf(taken.read, call.context, { id: taken.event.id, kind: "tool-call" }, { item }),
+        )
+      }
+    }
     if (toolName === undefined) return
     if (status !== undefined) {
       running.set(event.callId, {

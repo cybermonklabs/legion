@@ -2,7 +2,6 @@ import { createHash } from "node:crypto"
 import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
 import {
   type AgentStreamDeliveredMessage,
   agentStreamCardOrigin,
@@ -18,8 +17,11 @@ import {
   QUEUED_UNDER_REUSED_ID,
   uuidV7Time,
 } from "./codex-inbox"
+import { contentText, finite, type Json, record, text } from "./codex-json"
+import { type CodexImage, dataImage, outputImages } from "./codex-pictures"
 import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-spill"
 import { threadIdShape } from "./codex-thread-id"
+import { type CodexToolItem, subagentActivity, toolItem } from "./codex-tool-items"
 
 /**
  * What a Codex session's transcript says, one line at a time.
@@ -43,10 +45,11 @@ import { threadIdShape } from "./codex-thread-id"
  * an item of the person's message, which that UserMessage tells apart (`attachmentNote`). A call
  * Codex ran is its tool call, the record Codex completes for it (`item_completed`: a command, a
  * file change, an image view, a subagent call, an MCP or a client's tool call, a web search, a
- * picture's generation, a sleep, a multi-agent V2 tool's subagent activity) and its output; a
- * code-mode script's nested calls have only that record. An output Codex writes with no call,
- * such as the thread goal's objective, shows as Codex's own. Turn boundaries and settings update
- * session state; bookkeeping and the system prompt never become rows.
+ * picture's generation, a sleep, a multi-agent V2 tool's subagent activity; `./codex-tool-items`)
+ * and its output; a code-mode script's nested calls have only that record, and a hosted call's
+ * record comes before the call. An output Codex writes with no call, such as the thread goal's
+ * objective, shows as Codex's own. Turn boundaries and settings update session state; bookkeeping
+ * and the system prompt never become rows.
  * Unknown response kinds are ignored. Measured on Codex CLI 0.154.0 and 0.171.0.
  */
 export type CodexTranscriptEvent =
@@ -57,6 +60,9 @@ export type CodexTranscriptEvent =
       readonly at: number
       /** The turn was stopped (`turn_aborted`) rather than completed. */
       readonly aborted?: true
+      /** Why the turn failed, where Codex reads its end as its agent erring: the error a turn
+       *  completed with, or the reason it was stopped for (`turnFailure`). */
+      readonly failure?: string
     }
   | { readonly kind: "paths"; readonly values: readonly unknown[] }
   | {
@@ -154,92 +160,6 @@ export type CodexTranscriptEvent =
       readonly at: number
     }
 
-/** A call as Codex records it once run (`item_completed`, protocol/src/items.rs), with when it
- *  ran where the record says. */
-export type CodexToolItem = {
-  readonly startedAt?: number
-  readonly endedAt?: number
-} & (
-  | {
-      readonly type: "command"
-      /** The script of a shell's `-c` or `-lc` argument vector, else the vector joined. */
-      readonly command: string
-      readonly cwd?: string
-      readonly output: string
-      readonly exitCode?: number
-      readonly status?: string
-    }
-  | {
-      readonly type: "file-change"
-      readonly changes: readonly CodexFileChange[]
-      readonly status?: string
-    }
-  | { readonly type: "image-view"; readonly path: string }
-  | {
-      readonly type: "collab"
-      /** `spawn_agent`, `wait`, `close_agent` or another of Codex's multi-agent tools. */
-      readonly tool: string
-      readonly status?: string
-      readonly prompt?: string
-      readonly agents: readonly CodexAgentRecord[]
-    }
-  | {
-      /** A call of an MCP server's tool (`McpToolCall`), or of a tool a client of the app server
-       *  declared (`DynamicToolCall`), with the texts of its result joined. */
-      readonly type: "mcp" | "dynamic"
-      /** The MCP server, or the client's namespace where it names one. */
-      readonly server?: string
-      readonly tool: string
-      readonly arguments: unknown
-      readonly status?: string
-      readonly output: string
-      /** The result says the call failed (`isError`, `success: false` or an error). */
-      readonly failed?: true
-    }
-  | { readonly type: "web-search"; readonly query?: string; readonly url?: string }
-  | { readonly type: "image-generation"; readonly status?: string; readonly prompt?: string }
-  | { readonly type: "sleep" }
-  | {
-      /** What a multi-agent V2 tool did to the subagent `thread` (`SubAgentActivity`, at
-       *  rust-v0.171.0): `started` by `spawn_agent`, `interacted` by `followup_task` or
-       *  `send_message` and `interrupted` by `interrupt_agent`, each under its call's id
-       *  (core/src/tools/handlers/multi_agents_v2/spawn.rs:162-174, message_tool.rs:86-98,
-       *  interrupt_agent.rs:62-74); `completed` once the subagent's turn completed, under an id of
-       *  its own (core/src/agent/control/completion.rs:51-83). `path` is the subagent's place in
-       *  the session's tree of agents (`/root/<task>`). */
-      readonly type: "subagent"
-      readonly activity: "started" | "interacted" | "interrupted" | "completed"
-      readonly thread: string
-      readonly path?: string
-    }
-)
-
-/** One file a patch changed, as Codex records it (`FileChange`, protocol/src/protocol.rs). */
-export interface CodexFileChange {
-  readonly path: string
-  readonly change: "add" | "delete" | "update"
-  /** The file's content for an added or deleted file, its unified diff for an updated one. */
-  readonly text: string
-}
-
-/** A subagent a multi-agent call names: its thread, its nickname and, where the call reports it,
- *  its state (`AgentStatus`: `pending_init`, `running`, `completed`, `errored`, `shutdown`,
- *  `not_found`) with the words a finished one ended with. */
-export interface CodexAgentRecord {
-  readonly thread: string
-  readonly nickname?: string
-  readonly status?: string
-  readonly message?: string
-}
-
-/** A picture a record holds inline as a data URL: its type, its size in bytes and the place of
- *  its part in the record, where a read of the line finds its bytes again (`lineImage`). */
-export interface CodexImage {
-  readonly mimeType: string
-  readonly bytes: number
-  readonly part: number
-}
-
 /** A local file a person's message attaches, by the media Codex reads it as: a completed
  *  UserMessage's `local_image` or `local_audio` item (protocol/src/user_input.rs:34-43). */
 export interface CodexLocalAttachment {
@@ -267,326 +187,12 @@ export interface CodexAttachmentNote {
   readonly closing: string
 }
 
-type Json = Record<string, unknown>
-
-function record(value: unknown): Json | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Json)
-    : undefined
-}
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined
-}
-
-function contentText(content: unknown): string {
-  if (typeof content === "string") return content
-  if (!Array.isArray(content)) return ""
-  const pieces: string[] = []
-  for (const part of content) {
-    const piece = text(record(part)?.["text"])
-    if (piece !== undefined) pieces.push(piece)
-  }
-  return pieces.join("\n")
-}
-
 /** A tool call's output as text: Codex writes a string, or a list of content parts. */
 function outputText(output: unknown): string {
   if (typeof output === "string") return output
   const asRecord = record(output)
   if (asRecord !== undefined) return contentText(asRecord["content"] ?? asRecord["body"])
   return contentText(output)
-}
-
-/** A tool call's output as its list of content parts, where Codex wrote one. */
-function outputParts(output: unknown): readonly unknown[] | undefined {
-  if (Array.isArray(output)) return output
-  const asRecord = record(output)
-  const parts = asRecord?.["content"] ?? asRecord?.["body"]
-  return Array.isArray(parts) ? parts : undefined
-}
-
-const DATA_URL = "data:"
-const BASE64_MARK = ";base64,"
-
-/** A picture Codex inlines as a data URL of base64 bytes (`data:<type>;base64,<bytes>`): its
- *  type, its bytes as base64, and their size once decoded. */
-function dataImage(
-  url: unknown,
-): { readonly mimeType: string; readonly data: string; readonly bytes: number } | undefined {
-  if (typeof url !== "string" || !url.startsWith(DATA_URL)) return undefined
-  const mark = url.indexOf(BASE64_MARK)
-  if (mark <= DATA_URL.length) return undefined
-  const data = url.slice(mark + BASE64_MARK.length)
-  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0
-  return {
-    bytes: Math.max(0, Math.floor((data.length * 3) / 4) - padding),
-    data,
-    mimeType: url.slice(DATA_URL.length, mark),
-  }
-}
-
-/** The pictures an output's parts hold inline (`input_image`), each by its part's place. */
-function outputImages(output: unknown): CodexImage[] | undefined {
-  const images: CodexImage[] = []
-  for (const [part, value] of (outputParts(output) ?? []).entries()) {
-    const item = record(value)
-    const image = item?.["type"] === "input_image" ? dataImage(item["image_url"]) : undefined
-    if (image !== undefined) images.push({ bytes: image.bytes, mimeType: image.mimeType, part })
-  }
-  return images.length === 0 ? undefined : images
-}
-
-/** The type and base64 bytes of the picture at `part` of the rollout line `raw`: of a tool
- *  output's parts, or of a completed UserMessage's input (`CodexImage.part`). */
-export function lineImage(
-  raw: string,
-  part: number,
-): { readonly mimeType: string; readonly data: string } | undefined {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return undefined
-  }
-  const line = record(parsed)
-  const payload = record(line?.["payload"])
-  const item = record(payload?.["item"])
-  const parts =
-    line?.["type"] === "event_msg" && item?.["type"] === "UserMessage"
-      ? item["content"]
-      : outputParts(payload?.["output"])
-  const found = Array.isArray(parts) ? record(parts[part]) : undefined
-  const type = found?.["type"]
-  const image =
-    type === "input_image" || type === "image" ? dataImage(found?.["image_url"]) : undefined
-  return image === undefined ? undefined : { data: image.data, mimeType: image.mimeType }
-}
-
-function finite(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined
-}
-
-/** A Rust `Duration` as Codex writes it (`{secs, nanos}`), in milliseconds. */
-function durationMs(value: unknown): number | undefined {
-  const duration = record(value)
-  const secs = finite(duration?.["secs"])
-  const nanos = finite(duration?.["nanos"])
-  return secs === undefined || nanos === undefined ? undefined : secs * 1000 + nanos / 1e6
-}
-
-/** The command a command record ran: the script of a shell's `-c` or `-lc` argument vector, as
- *  Codex runs each model command (`/bin/bash -lc <script>`), else the vector joined. */
-export function commandLine(argv: unknown): string | undefined {
-  if (typeof argv === "string") return argv
-  if (!Array.isArray(argv) || argv.length === 0 || !argv.every((arg) => typeof arg === "string")) {
-    return undefined
-  }
-  const [, flag, script] = argv as string[]
-  if (argv.length === 3 && (flag === "-c" || flag === "-lc") && script !== undefined) return script
-  return argv.join(" ")
-}
-
-/** A directory as a command record names it: a `file://` URL in 0.171.0, a path before. */
-function localPath(value: unknown): string | undefined {
-  const written = text(value)
-  if (written === undefined || !written.startsWith("file://")) return written
-  try {
-    return fileURLToPath(written)
-  } catch {
-    return written
-  }
-}
-
-/** The files a file-change record lists, by path: an added or deleted file with its content,
- *  an updated one with its unified diff (`FileChange`, protocol/src/protocol.rs). */
-function fileChanges(value: unknown): CodexFileChange[] {
-  const changes: CodexFileChange[] = []
-  for (const [path, raw] of Object.entries(record(value) ?? {})) {
-    const change = record(raw)
-    const type = change?.["type"]
-    const written = text(type === "update" ? change?.["unified_diff"] : change?.["content"])
-    if ((type === "add" || type === "delete" || type === "update") && written !== undefined) {
-      changes.push({ change: type, path, text: written })
-    }
-  }
-  return changes
-}
-
-/** The subagents a multi-agent record names, each once, in the order it names them, with the
- *  nickname and the state the record gives. A state is a word (`running`) or an object of one
- *  word that holds the words a finished subagent ended with (`{"completed": …}`). */
-function agentRecords(item: Json): CodexAgentRecord[] {
-  const nicknames = new Map<string, string>()
-  for (const raw of Array.isArray(item["receiver_agents"]) ? item["receiver_agents"] : []) {
-    const agent = record(raw)
-    const thread = text(agent?.["thread_id"])
-    const nickname = text(agent?.["agent_nickname"])
-    if (thread !== undefined && nickname !== undefined) nicknames.set(thread, nickname)
-  }
-  const states = record(item["agents_states"]) ?? {}
-  const threads = new Set<string>()
-  for (const raw of Array.isArray(item["receiver_thread_ids"]) ? item["receiver_thread_ids"] : []) {
-    if (typeof raw === "string") threads.add(raw)
-  }
-  for (const thread of [...nicknames.keys(), ...Object.keys(states)]) threads.add(thread)
-  return [...threads].map((thread) => {
-    const state = states[thread]
-    const nickname = nicknames.get(thread)
-    const [status, words] =
-      typeof state === "string"
-        ? [state, undefined]
-        : (Object.entries(record(state) ?? {})[0] ?? [undefined, undefined])
-    const message = text(words)
-    return {
-      thread,
-      ...(nickname !== undefined && { nickname }),
-      ...(status !== undefined && { status }),
-      ...(message !== undefined && { message }),
-    }
-  })
-}
-
-/** The record of a call Codex ran that an `item_completed` holds, read at `at`, or undefined for
- *  a kind of record that is no call this reader shows. Its times are the record's own, else its
- *  end at the line's time and its start its duration before. */
-function toolItem(item: Json, payload: Json, at: number): CodexToolItem | undefined {
-  const endedAt = finite(payload["completed_at_ms"]) ?? (at === UNDATED_LINE_AT ? undefined : at)
-  const ran = durationMs(item["duration"])
-  const startedAt =
-    finite(payload["started_at_ms"]) ??
-    (endedAt === undefined || ran === undefined ? undefined : endedAt - ran)
-  const times = {
-    ...(startedAt !== undefined && { startedAt }),
-    ...(endedAt !== undefined && { endedAt }),
-  }
-  const status = text(item["status"])
-  switch (item["type"]) {
-    case "CommandExecution": {
-      const command = commandLine(item["command"])
-      if (command === undefined) return undefined
-      const cwd = localPath(item["cwd"])
-      const exitCode = item["exit_code"]
-      return {
-        ...times,
-        command,
-        output: text(item["aggregated_output"]) ?? "",
-        type: "command",
-        ...(cwd !== undefined && { cwd }),
-        ...(typeof exitCode === "number" && Number.isSafeInteger(exitCode) && { exitCode }),
-        ...(status !== undefined && { status }),
-      }
-    }
-    case "FileChange":
-      return {
-        ...times,
-        changes: fileChanges(item["changes"]),
-        type: "file-change",
-        ...(status !== undefined && { status }),
-      }
-    case "ImageView": {
-      const path = text(item["path"])
-      return path === undefined ? undefined : { ...times, path, type: "image-view" }
-    }
-    case "CollabAgentToolCall": {
-      const tool = text(item["tool"])
-      if (tool === undefined) return undefined
-      const prompt = text(item["prompt"])
-      return {
-        ...times,
-        agents: agentRecords(item),
-        tool,
-        type: "collab",
-        ...(prompt !== undefined && { prompt }),
-        ...(status !== undefined && { status }),
-      }
-    }
-    case "McpToolCall":
-    case "DynamicToolCall": {
-      const tool = text(item["tool"])
-      if (tool === undefined) return undefined
-      const mcp = item["type"] === "McpToolCall"
-      const server = text(mcp ? item["server"] : item["namespace"])
-      const result = record(item["result"])
-      const parts = mcp ? result?.["content"] : item["content_items"]
-      const error = mcp ? text(record(item["error"])?.["message"]) : text(item["error"])
-      const failed =
-        status === "failed" ||
-        error !== undefined ||
-        (mcp ? result?.["isError"] === true : item["success"] === false)
-      return {
-        ...times,
-        arguments: item["arguments"],
-        output: error ?? contentText(parts),
-        tool,
-        type: mcp ? "mcp" : "dynamic",
-        ...(server !== undefined && { server }),
-        ...(status !== undefined && { status }),
-        ...(failed && { failed: true as const }),
-      }
-    }
-    case "WebSearch":
-      return { ...times, ...webSearch(item), type: "web-search" }
-    case "ImageGeneration":
-      return imageGeneration(item, text(item["revised_prompt"]), times)
-    case "SubAgentActivity":
-      return subagentActivity(item, times)
-    case "Extension":
-      switch (item["kind"]) {
-        case "web.search":
-          return { ...times, ...webSearch(item), type: "web-search" }
-        case "image_gen.generation":
-          return imageGeneration(item, text(item["revisedPrompt"]), times)
-        case "clock.sleep":
-          return { ...times, type: "sleep" }
-        default:
-          return undefined
-      }
-    default:
-      return undefined
-  }
-}
-
-/** A web search's words and the page it opened, as Codex records them in its own record
- *  (`WebSearch`, protocol/src/items.rs:403-416) or in the web search extension's
- *  (ext/items/src/web_search.rs:13-46 at rust-v0.171.0). */
-function webSearch(item: Json): { readonly query?: string; readonly url?: string } {
-  const query = text(item["query"])
-  const url = text(record(item["action"])?.["url"])
-  return {
-    ...(query !== undefined && query.trim() !== "" && { query }),
-    ...(url !== undefined && url !== "" && { url }),
-  }
-}
-
-function imageGeneration(
-  item: Json,
-  prompt: string | undefined,
-  times: { readonly startedAt?: number; readonly endedAt?: number },
-): CodexToolItem {
-  const status = text(item["status"])
-  return {
-    ...times,
-    type: "image-generation",
-    ...(status !== undefined && { status }),
-    ...(prompt !== undefined && prompt.trim() !== "" && { prompt }),
-  }
-}
-
-const SUBAGENT_ACTIVITIES = ["started", "interacted", "interrupted", "completed"] as const
-
-/** A `SubAgentActivity` record, of a paginated rollout's `item_completed` or of a legacy
- *  rollout's own event (protocol/src/legacy_events.rs:451-463 at rust-v0.171.0). */
-function subagentActivity(
-  fields: Json,
-  times: { readonly startedAt?: number; readonly endedAt?: number },
-): CodexToolItem | undefined {
-  const activity = SUBAGENT_ACTIVITIES.find((name) => name === fields["kind"])
-  const thread = text(fields["agent_thread_id"])
-  const path = text(fields["agent_path"])
-  return activity === undefined || thread === undefined
-    ? undefined
-    : { ...times, activity, thread, type: "subagent", ...(path !== undefined && { path }) }
 }
 
 /** The time the reader gives a line that holds no timestamp of its own: the epoch, so its row
@@ -1360,6 +966,20 @@ function parsedLine(raw: string): Json | undefined {
   }
 }
 
+/** Why the turn a `task_complete` or `turn_aborted` event ends failed, where Codex reads that end
+ *  as its agent erring (core/src/agent/status.rs:9-19 at rust-v0.171.0): the error a turn
+ *  completed with, and a turn stopped for a reason other than an interrupt or its budget
+ *  (`replaced`, `review_ended`; protocol/src/protocol.rs:4713-4720), with its error's words where
+ *  it holds one, else that reason. */
+function turnFailure(kind: "task_complete" | "turn_aborted", payload: Json): string | undefined {
+  const error = text(record(payload["error"])?.["message"])
+  if (kind === "task_complete") return error
+  const reason = text(payload["reason"])
+  return reason === undefined || reason === "interrupted" || reason === "budget_limited"
+    ? undefined
+    : (error ?? reason)
+}
+
 function lineEvents(
   raw: string,
   line: Json,
@@ -1419,8 +1039,15 @@ function lineEvents(
       }
       if (kind === "task_complete" || kind === "turn_aborted") {
         const turnId = text(payload["turn_id"])
+        const failure = turnFailure(kind, payload)
         return [
-          { at, kind: "turn-ended", turnId, ...(kind === "turn_aborted" && { aborted: true }) },
+          {
+            at,
+            kind: "turn-ended",
+            turnId,
+            ...(kind === "turn_aborted" && { aborted: true }),
+            ...(failure !== undefined && { failure }),
+          },
         ]
       }
       if (kind === "item_completed") {
@@ -1428,7 +1055,10 @@ function lineEvents(
         if (item === undefined) return []
         if (item["type"] !== "UserMessage") {
           const itemId = text(item["id"])
-          const tool = itemId === undefined ? undefined : toolItem(item, payload, at)
+          const tool =
+            itemId === undefined
+              ? undefined
+              : toolItem(item, payload, at === UNDATED_LINE_AT ? undefined : at)
           return itemId === undefined || tool === undefined
             ? []
             : [{ at, id: itemId, item: tool, kind: "tool-item" }]

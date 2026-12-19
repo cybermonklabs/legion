@@ -531,7 +531,6 @@ modules or changing the expected rows or fixture.
 An older `transcriptEvents` reader reads each line independently; it has no reader-side inbox API.
 The harness reports that limitation for each inbox-fed read and does not simulate the old server's
 `expect` and `delivered` callbacks, so those failures alone do not prove an old server's sender tags.
-The selector refuses a simultaneous `UPDATE_CODEX_FRAMES=1`, which would overwrite the head fixture.
 
 `CODEX_KIND_FRAME_EVIDENCE=<absolute path>`, with or without the selector, writes what the host under test published, from the run's own live and restarted hosts, before any case runs, so a host that fails cases still leaves all of its output:
 
