@@ -55,7 +55,7 @@ func envelopeRaw(t *testing.T, item contracts.Envelope, epoch int64, seq uint64)
 	}
 	return Raw{
 		Subject: item.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: published(seq),
-		CanHold: func() bool { return true }, AfterCommit: func(func(HeldMessage)) {},
+		CanHold: func() bool { return true }, Hold: func(string, string, func(HeldMessage)) {},
 	}
 }
 

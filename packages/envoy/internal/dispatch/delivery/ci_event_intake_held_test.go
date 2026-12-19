@@ -260,3 +260,47 @@ func TestTheStopWaitsForHeldWorkWithinItsBudget(t *testing.T) {
 		}
 	})
 }
+
+// A held message its holder hands back with NakWithDelay is worked again: the hand-back first drops
+// the claim of the holding handler's effect, so the copy the server delivers again reaches the
+// handler, which holds it again, and the second work runs to completion and acknowledges it; the
+// claim is written again. Mutant: the hand-back keeps the claim (the copy is found claimed and
+// acknowledged unread, and the work runs once; fails).
+func TestAHeldMessageHandedBackIsWorkedAgain(t *testing.T) {
+	t.Parallel()
+	var applies, works atomic.Int64
+	var r *ciRig
+	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_handed_back", &recordingCI{},
+		func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
+			applies.Add(1)
+			msg.AfterCommit(func(h cievents.HeldMessage) {
+				if works.Add(1) == 1 {
+					if err := h.NakWithDelay(200 * time.Millisecond); err != nil {
+						t.Errorf("hand the held message back: %v", err)
+					}
+					return
+				}
+				if _, err := r.pool.Exec(context.Background(), `insert into ci_rig_rows (delivery, stream_epoch, stream_seq, published_at)
+					values ('completed', 0, $1, now())`, int64(h.StreamSeq)); err != nil {
+					t.Errorf("complete the work: %v", err)
+				}
+				_ = h.Ack()
+			})
+			return cievents.Held
+		}))
+	r = newCIRig(t, registry, ciRigOptions{})
+	r.rowsTable()
+	seq := r.publishDelivery(ciTestKind, "handed-back", `{}`)
+	r.start()
+	r.awaitAckFloor(seq)
+	var claims int
+	if err := r.pool.QueryRow(context.Background(), `select count(*) from applied_deliveries
+		where delivery_id = 'handed-back' and effect = 'ci_rig_handed_back'`).Scan(&claims); err != nil {
+		t.Fatal(err)
+	}
+	rows := r.rows()
+	if applies.Load() != 2 || works.Load() != 2 || len(rows) != 1 || rows[0].delivery != "completed" || claims != 1 {
+		t.Errorf("the handed-back message was applied %d times, its work ran %d times, it left rows %+v and %d claims; "+
+			"want applied and worked twice, one completed row and one claim", applies.Load(), works.Load(), rows, claims)
+	}
+}

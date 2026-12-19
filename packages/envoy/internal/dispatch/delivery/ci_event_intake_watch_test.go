@@ -387,7 +387,7 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 		}
 		return reading, nil
 	}
-	finding, _, err := watchCIPosition(t.Context(), pool, durable, read, time.Now())
+	finding, _, err := watchCIPosition(t.Context(), pool, durable, read, func() ciOpenReading { return ciOpenReading{} }, time.Now())
 	if err != nil {
 		t.Fatalf("watch: %v", err)
 	}
@@ -400,8 +400,8 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 		from ci_event_positions where durable = $1 and worker = 0`, durable).Scan(&gaps, &fetched, &applied, &storedEpoch); err != nil {
 		t.Fatal(err)
 	}
-	if finding.gap != nil || gaps != 0 || fetched != 15 || applied != 10 || storedEpoch != epoch {
-		t.Errorf("a fetch recorded during the watch left gap %+v, %d gap rows, fetched %d, applied %d, epoch %d; "+
-			"want no gap, fetched 15, applied 10 and epoch %d", finding.gap, gaps, fetched, applied, storedEpoch, epoch)
+	if finding.recreated || len(finding.gaps) != 0 || gaps != 0 || fetched != 15 || applied != 10 || storedEpoch != epoch {
+		t.Errorf("a fetch recorded during the watch left gaps %+v (re-creation %t), %d gap rows, fetched %d, applied %d, epoch %d; "+
+			"want no gap, fetched 15, applied 10 and epoch %d", finding.gaps, finding.recreated, gaps, fetched, applied, storedEpoch, epoch)
 	}
 }

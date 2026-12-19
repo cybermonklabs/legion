@@ -351,7 +351,7 @@ func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now 
 	if err != nil {
 		return false, err
 	}
-	_, _, applyErr := applyHandlers(ctx, savepoint, r.registry.Handlers(row.kind), msg)
+	_, _, applyErr := applyHandlers(ctx, savepoint, r.registry.Handlers(row.kind), msg, nil)
 	if applyErr == nil {
 		if err := savepoint.Commit(ctx); err != nil {
 			return false, err

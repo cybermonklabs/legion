@@ -16,9 +16,10 @@ import (
 
 // Raw is one CI-lane message as the stream holds it: its subject, its data (the envelope, as the
 // publisher encoded it), the stream's epoch at the fetch and the message's stream sequence, and its
-// publish time. CanHold and AfterCommit are the intake's for a live message, which a handler that
-// holds it calls (Message); a message with none of them, one the intake read from a parked row,
-// cannot be held.
+// publish time. CanHold and Hold are the intake's for a live message: a handler that holds it calls
+// its Message's AfterCommit, which registers the work through Hold with the message's id and the
+// handler's effect, so the work's NakWithDelay can drop that claim. A message with neither, one the
+// intake read from a parked row, cannot be held.
 type Raw struct {
 	Subject     string
 	Data        []byte
@@ -26,7 +27,7 @@ type Raw struct {
 	StreamSeq   uint64
 	PublishedAt time.Time
 	CanHold     func() bool
-	AfterCommit func(func(HeldMessage))
+	Hold        func(id, effect string, work func(HeldMessage))
 }
 
 // The reasons a message is parked in ci_event_parked (D6): undecodable, no handler in this build
@@ -78,7 +79,7 @@ type Result struct {
 func Decode(raw Raw) (Message, error) {
 	msg := Message{
 		Subject: raw.Subject, Kind: subjectKind(raw.Subject), StreamEpoch: raw.StreamEpoch, StreamSeq: raw.StreamSeq,
-		PublishedAt: raw.PublishedAt, CanHold: raw.CanHold, AfterCommit: raw.AfterCommit,
+		PublishedAt: raw.PublishedAt, CanHold: raw.CanHold,
 	}
 	if msg.CanHold == nil {
 		msg.CanHold = func() bool { return false }
@@ -183,7 +184,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw, parkA
 	if err != nil {
 		return result, err
 	}
-	applied, outcome, applyErr := applyHandlers(ctx, savepoint, handlers, msg)
+	applied, outcome, applyErr := applyHandlers(ctx, savepoint, handlers, msg, raw.Hold)
 	if errors.Is(applyErr, NeedsMessage) {
 		// A live message is the hold NeedsMessage asks for: a handler that answers it for one is
 		// wrong, and no retry changes that.
@@ -215,9 +216,10 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw, parkA
 }
 
 // applyHandlers claims msg's apply for each handler's effect in tx and applies each handler whose
-// claim is new, in the order they registered; a claim held already skips its handler. It answers
-// Hold where a handler held the message.
-func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Message) ([]Applied, Outcome, error) {
+// claim is new, in the order they registered; a claim held already skips its handler. Where hold is
+// set, the message is live: each handler's AfterCommit registers its work through hold with the
+// message's id and the handler's effect. It answers Hold where a handler held the message.
+func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Message, hold func(id, effect string, work func(HeldMessage))) ([]Applied, Outcome, error) {
 	outcome := Acknowledge
 	var applied []Applied
 	for _, handler := range handlers {
@@ -228,10 +230,15 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 		if !claimed {
 			continue
 		}
+		msg.AfterCommit = nil
+		if hold != nil {
+			id, effect := msg.ID, handler.Effect
+			msg.AfterCommit = func(work func(HeldMessage)) { hold(id, effect, work) }
+		}
 		changed, err := handler.Apply(ctx, tx, msg)
 		switch {
 		case err == nil:
-		case errors.Is(err, Held) && msg.AfterCommit != nil:
+		case errors.Is(err, Held) && hold != nil:
 			outcome = Hold
 		case errors.Is(err, Held):
 			return nil, outcome, fmt.Errorf("%w: handler %s held a message that cannot be held", ErrPoison, handler.Effect)

@@ -94,6 +94,9 @@ type CIIntake struct {
 	backoff time.Duration
 	// working counts the held work the intake started and that has not returned (awaitHeldWork).
 	working sync.WaitGroup
+	// open are the messages fetched and not settled, which the watch reads for the ones that left the
+	// stream without being worked (lostCIRanges).
+	open ciOpenMessages
 
 	heldMu sync.Mutex
 	// held are the stream sequences of the messages a handler holds; pending the work of the holds
@@ -130,6 +133,8 @@ func (c *CIIntake) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			c.awaitHeldWork()
 		}
+		// Whoever holds the durable next works the messages this process left open.
+		c.open.clear()
 		releaseCtx, cancel := context.WithTimeout(context.Background(), intakeHoldRenew)
 		if err := hold.Release(releaseCtx); err != nil {
 			c.tuning.log.Error("dispatch ci intake: release the hold", "error", err)
@@ -350,6 +355,11 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 	if newestSeq == 0 {
 		return
 	}
+	inFlight := make(map[uint64]time.Time, len(batch)+len(alone))
+	for _, msg := range append(batch[:len(batch):len(batch)], alone...) {
+		inFlight[msg.StreamSeq] = msg.Published
+	}
+	c.open.fetched(inFlight)
 	if err := recordCIFetch(ctx, c.pool, c.durable, epoch, newestSeq, newest, oldest); err != nil {
 		c.tuning.log.Error("dispatch ci intake: record the fetch", "error", err)
 	}
@@ -373,8 +383,10 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 		seq := msg.StreamSeq
 		raws[i] = cievents.Raw{
 			Subject: msg.Subject, Data: msg.Data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: msg.Published,
-			CanHold:     c.canHold,
-			AfterCommit: func(work func(cievents.HeldMessage)) { c.registerHold(seq, work) },
+			CanHold: c.canHold,
+			Hold: func(id, effect string, work func(cievents.HeldMessage)) {
+				c.registerHold(seq, func(h cievents.HeldMessage) { work(c.claimDroppedOnHandBack(h, id, effect)) })
+			},
 		}
 		newestSeq = max(newestSeq, seq)
 		if msg.Published.After(newest) {
@@ -389,6 +401,7 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 		}
 		for _, msg := range messages {
 			_ = msg.Nak()
+			c.open.settled(msg.StreamSeq, settledHandedBack)
 		}
 		c.pause(ctx)
 		return
@@ -441,13 +454,16 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result) {
 	}
 	switch result.Outcome {
 	case cievents.Hold:
+		c.open.settled(msg.StreamSeq, settledHeld)
 		c.startHold(msg)
 	case cievents.HandBackLater:
 		c.forgetPending(msg.StreamSeq)
 		_ = msg.NakWithDelay(c.tuning.retryLaterDelay)
+		c.open.settled(msg.StreamSeq, settledHandedBack)
 	default:
 		c.forgetPending(msg.StreamSeq)
 		_ = msg.Ack()
+		c.open.settled(msg.StreamSeq, settledAcknowledged)
 	}
 }
 
@@ -483,15 +499,41 @@ func (c *CIIntake) startHold(msg bus.CIMessage) {
 		})
 	}
 	handle := cievents.HeldMessage{
-		Ack:          func() error { defer end(); return msg.Ack() },
-		NakWithDelay: func(delay time.Duration) error { defer end(); return msg.NakWithDelay(delay) },
-		InProgress:   msg.InProgress,
-		StreamSeq:    msg.StreamSeq,
-		StreamTime:   msg.Published,
+		Ack: func() error {
+			defer end()
+			c.open.released(msg.StreamSeq, false)
+			return msg.Ack()
+		},
+		NakWithDelay: func(delay time.Duration) error {
+			defer end()
+			c.open.released(msg.StreamSeq, true)
+			return msg.NakWithDelay(delay)
+		},
+		InProgress: msg.InProgress,
+		StreamSeq:  msg.StreamSeq,
+		StreamTime: msg.Published,
 	}
 	for _, work := range works {
 		c.working.Go(func() { work(handle) })
 	}
+}
+
+// claimDroppedOnHandBack is held's handle for the work of the handler whose effect claimed the
+// message id: its NakWithDelay first deletes that claim from applied_deliveries in a short
+// transaction of its own, so the copy the server delivers again is worked again, not found claimed
+// and acknowledged unread. A delete that fails hands nothing back and answers its error: the work
+// still holds the message and may hand it back again.
+func (c *CIIntake) claimDroppedOnHandBack(held cievents.HeldMessage, id, effect string) cievents.HeldMessage {
+	nak := held.NakWithDelay
+	held.NakWithDelay = func(delay time.Duration) error {
+		ctx, cancel := context.WithTimeout(context.Background(), intakeHoldRenew)
+		defer cancel()
+		if _, err := c.pool.Exec(ctx, `delete from applied_deliveries where delivery_id = $1 and effect = $2`, id, effect); err != nil {
+			return fmt.Errorf("dispatch ci intake: drop the claim of %s's %s before handing it back: %w", id, effect, err)
+		}
+		return nak(delay)
+	}
+	return held
 }
 
 // forgetPending drops the work a message's handlers registered, for a message that is not held.
@@ -545,9 +587,10 @@ func (c *CIIntake) watchEvery(ctx context.Context) {
 	}
 }
 
-// watch reads the stream and the durable with the stored position locked, records a gap the
-// position shows (findCIGap), stores the epoch, and sets the lag and the oldest pending age. A
-// durable the hub no longer holds ends the delivery, and the next bind waits for it.
+// watch reads the stream and the durable with the stored position locked, then what the intake
+// holds open, records the gaps they show (findCIGaps), stores the epoch, and sets the lag and the
+// oldest pending age. A durable the hub no longer holds ends the delivery, and the next bind waits
+// for it.
 func (c *CIIntake) watch(ctx context.Context) error {
 	defer func() {
 		if hook := c.tuning.watched.Load(); hook != nil {
@@ -555,6 +598,7 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		}
 	}()
 	var consumer bus.CIConsumerState
+	var firstSeq uint64
 	read := func(ctx context.Context) (ciStreamReading, error) {
 		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 		defer cancel()
@@ -568,12 +612,17 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		if !consumer.Exists {
 			return ciStreamReading{}, errCIDurableGone
 		}
+		firstSeq = stream.FirstSeq
 		return ciStreamReading{
 			firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
 			epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq,
 		}, nil
 	}
-	finding, recorded, err := watchCIPosition(ctx, c.pool, c.durable, read, time.Now())
+	open := func() ciOpenReading {
+		inFlight, waiting := c.open.snapshot()
+		return ciOpenReading{inFlight: inFlight, waiting: waiting}
+	}
+	finding, recorded, err := watchCIPosition(ctx, c.pool, c.durable, read, open, time.Now())
 	if errors.Is(err, errCIDurableGone) {
 		c.gone.Store(true)
 		return err
@@ -582,11 +631,17 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		return fmt.Errorf("watch the position: %w", err)
 	}
 	c.epoch.Store(finding.position.epoch)
-	if finding.gap != nil && recorded {
-		c.metrics.gapMessages.Add(int64(finding.gap.count))
-		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", finding.gap.epoch,
-			"first_seq", finding.gap.firstSeq, "last_seq", finding.gap.lastSeq, "messages", finding.gap.count,
-			"gap_from", finding.gap.from, "gap_to", finding.gap.to)
+	if finding.recreated {
+		// The messages left open belong to the stream that is gone.
+		c.open.clear()
+	} else {
+		c.open.forgetBelow(firstSeq)
+	}
+	for _, gap := range recorded {
+		c.metrics.gapMessages.Add(int64(gap.count))
+		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", gap.epoch,
+			"first_seq", gap.firstSeq, "last_seq", gap.lastSeq, "messages", gap.count,
+			"gap_from", gap.from, "gap_to", gap.to)
 	}
 	c.metrics.lag.Set(int64(consumer.NumPending))
 	oldest := int64(0)
