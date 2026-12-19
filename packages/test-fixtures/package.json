@@ -53,6 +53,11 @@
       "types": "./src/loopback-host.ts",
       "bun": "./src/loopback-host.ts"
     },
+    "./memory-root": {
+      "types": "./src/memory-root.ts",
+      "bun": "./src/memory-root.ts",
+      "default": "./src/memory-root.ts"
+    },
     "./mise-environment": {
       "types": "./src/mise-environment.ts",
       "bun": "./src/mise-environment.ts"
