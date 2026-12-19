@@ -791,6 +791,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_bench_test",
+    timeout = "long",  # holds the deadline of 600 s below and the 420 s measured above; short's 60 s cut it (run 50538808887)
     of = "docs_test",
     args = BENCH_ONCE,
     deadline = 600,
