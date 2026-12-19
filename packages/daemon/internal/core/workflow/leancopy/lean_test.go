@@ -104,7 +104,63 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.enters", "Workflow.start_point", "Workflow.agent_available",
 	"Workflow.start_point_coverage", "Workflow.stale_reads_the_first_task", "Workflow.inputReturn_step",
 	"Workflow.inputReturns_trace",
+	"Workflow.Leaves_owed", "Workflow.moveOn_leaves_place", "Workflow.returnWork_leaves_place",
+	"Workflow.returnInput_leaves_place", "Workflow.clause4a",
 )
+
+// The lost-role fixes of LEGION's decision of 2026-12-19 04:37:14Z (#10082 design row 3): a task that leaves a place
+// moots each start still owed to it there, and a report read against a superseded run is refused.
+var supersedingRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SupersedingRules",
+	"Workflow.supersedingEntry_eq_iff", "Workflow.supersedingEntry_gt_iff", "Workflow.runsStep_iff")
+
+var proofsBase = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsBase", "Workflow.report_superseded")
+
+var oweLeavesPlace = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OweLeavesPlace",
+	"Workflow.Faults.OweLeavesPlace.fires_a", "Workflow.Faults.OweLeavesPlace.refutes_a",
+	"Workflow.Faults.OweLeavesPlace.control_owe_stays", "Workflow.Faults.OweLeavesPlace.control_current_a",
+	"Workflow.Faults.OweLeavesPlace.fires_b", "Workflow.Faults.OweLeavesPlace.refutes_b",
+	"Workflow.Faults.OweLeavesPlace.control_current_b")
+
+func TestLean_Leaves_owed(t *testing.T) { proofs.Check(t, "Workflow.Leaves_owed") }
+func TestLean_moveOn_leaves_place(t *testing.T) {
+	proofs.Check(t, "Workflow.moveOn_leaves_place")
+}
+func TestLean_returnWork_leaves_place(t *testing.T) {
+	proofs.Check(t, "Workflow.returnWork_leaves_place")
+}
+func TestLean_returnInput_leaves_place(t *testing.T) {
+	proofs.Check(t, "Workflow.returnInput_leaves_place")
+}
+func TestLean_clause4a(t *testing.T)          { proofs.Check(t, "Workflow.clause4a") }
+func TestLean_report_superseded(t *testing.T) { proofsBase.Check(t, "Workflow.report_superseded") }
+func TestLean_supersedingEntry_eq_iff(t *testing.T) {
+	supersedingRules.Check(t, "Workflow.supersedingEntry_eq_iff")
+}
+func TestLean_supersedingEntry_gt_iff(t *testing.T) {
+	supersedingRules.Check(t, "Workflow.supersedingEntry_gt_iff")
+}
+func TestLean_runsStep_iff(t *testing.T) { supersedingRules.Check(t, "Workflow.runsStep_iff") }
+func TestLean_Faults_OweLeavesPlace_fires_a(t *testing.T) {
+	oweLeavesPlace.Check(t, "Workflow.Faults.OweLeavesPlace.fires_a")
+}
+func TestLean_Faults_OweLeavesPlace_refutes_a(t *testing.T) {
+	oweLeavesPlace.Check(t, "Workflow.Faults.OweLeavesPlace.refutes_a")
+}
+func TestLean_Faults_OweLeavesPlace_control_owe_stays(t *testing.T) {
+	oweLeavesPlace.Check(t, "Workflow.Faults.OweLeavesPlace.control_owe_stays")
+}
+func TestLean_Faults_OweLeavesPlace_control_current_a(t *testing.T) {
+	oweLeavesPlace.Check(t, "Workflow.Faults.OweLeavesPlace.control_current_a")
+}
+func TestLean_Faults_OweLeavesPlace_fires_b(t *testing.T) {
+	oweLeavesPlace.Check(t, "Workflow.Faults.OweLeavesPlace.fires_b")
+}
+func TestLean_Faults_OweLeavesPlace_refutes_b(t *testing.T) {
+	oweLeavesPlace.Check(t, "Workflow.Faults.OweLeavesPlace.refutes_b")
+}
+func TestLean_Faults_OweLeavesPlace_control_current_b(t *testing.T) {
+	oweLeavesPlace.Check(t, "Workflow.Faults.OweLeavesPlace.control_current_b")
+}
 
 func TestLean_start_point_coverage(t *testing.T) { proofs.Check(t, "Workflow.start_point_coverage") }
 func TestLean_stale_reads_the_first_task(t *testing.T) {
