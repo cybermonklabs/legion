@@ -8,6 +8,7 @@ package machine
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,7 +133,9 @@ func TestAPersonsPodTokenLogsInAsItsOwner(t *testing.T) {
 }
 
 // TestAPersonsPodTokenIsRefused: each token that names no person whom the pod's namespace's roster
-// lists now is refused at the login, with the error that says why, and writes nothing.
+// lists now is refused at the login, with the error that says why, and writes nothing. A refusal of
+// an account that is no person's pod's says which rule it fails (says), so the three such rows read
+// apart.
 func TestAPersonsPodTokenIsRefused(t *testing.T) {
 	for _, row := range []struct {
 		name            string
@@ -140,26 +143,27 @@ func TestAPersonsPodTokenIsRefused(t *testing.T) {
 		uid             string
 		change          func(c *podpersontest.Cluster, g *groupstest.Directory)
 		want            error
+		says            string
 	}{
-		{"an account of a namespace no roster names", podIssuer, "system:serviceaccount:legion:agent-session", podUID, nil, ErrAccountNotListed},
-		{"another account of engineering", podIssuer, "system:serviceaccount:engineering:fans", podUID, nil, ErrAccountNotListed},
-		{"engineering's account in a token of another cluster", podOtherIssuer, podAccount, podUID, nil, ErrAccountNotListed},
-		{"a token bound to no pod", podIssuer, podAccount, "", nil, ErrAccountNotListed},
+		{"an account of a namespace no roster names", podIssuer, "system:serviceaccount:legion:agent-session", podUID, nil, ErrAccountNotListed, `its namespace "legion" is no role namespace`},
+		{"another account of engineering", podIssuer, "system:serviceaccount:engineering:fans", podUID, nil, ErrAccountNotListed, "runs as agent-session, and this token is of system:serviceaccount:engineering:fans"},
+		{"engineering's account in a token of another cluster", podOtherIssuer, podAccount, podUID, nil, ErrAccountNotListed, `its token is of the issuer "elsewhere"`},
+		{"a token bound to no pod", podIssuer, podAccount, "", nil, ErrAccountNotListed, "bound to no pod"},
 		{"a deleted pod's token", podIssuer, podAccount, podUID, func(c *podpersontest.Cluster, _ *groupstest.Directory) {
 			c.DeletePod("engineering", podName)
-		}, ErrTokenInvalid},
+		}, ErrTokenInvalid, ""},
 		{"an unlabelled pod", podIssuer, podAccount, podUID, func(c *podpersontest.Cluster, _ *groupstest.Directory) {
 			c.Label("engineering", podName, podperson.OwnerLabel, "")
-		}, podperson.ErrPodUnowned},
+		}, podperson.ErrPodUnowned, ""},
 		{"a pod labelled as a person of another role", podIssuer, podAccount, podUID, func(c *podpersontest.Cluster, _ *groupstest.Directory) {
 			c.Label("engineering", podName, podperson.OwnerLabel, "grace")
-		}, podperson.ErrNotEntitled},
+		}, podperson.ErrNotEntitled, ""},
 		{"an owner whose roster has no fresh read", podIssuer, podAccount, podUID, func(_ *podpersontest.Cluster, g *groupstest.Directory) {
 			g.MarkStale("engineering@example.com")
-		}, podperson.ErrNotEntitled},
+		}, podperson.ErrNotEntitled, ""},
 		{"a cluster that does not answer", podIssuer, podAccount, podUID, func(c *podpersontest.Cluster, _ *groupstest.Directory) {
 			c.Down(errors.New("connection refused"))
-		}, podperson.ErrClusterUnavailable},
+		}, podperson.ErrClusterUnavailable, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			svc, cluster, directory := podPersonFixture(t)
@@ -169,6 +173,9 @@ func TestAPersonsPodTokenIsRefused(t *testing.T) {
 			verified, err := podTokenVerified(t, svc, row.issuer, row.account, row.uid)
 			if !errors.Is(err, row.want) || verified.Person != "" {
 				t.Fatalf("VerifyServiceToken(%s) = %+v, %v; want no person and %v", row.name, verified, err, row.want)
+			}
+			if row.says != "" && !strings.Contains(err.Error(), row.says) {
+				t.Errorf("VerifyServiceToken(%s) = %q, want it to say %q", row.name, err, row.says)
 			}
 			if count := liveLogins(t, svc, row.account); count != 0 {
 				t.Fatalf("%d live logins of %s after the refusal, want none", count, row.account)

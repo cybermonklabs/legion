@@ -52,7 +52,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
@@ -1860,16 +1859,11 @@ func newPersons(cfg config.Config, iamURL string, own oauth2.TokenSource, reader
 	if len(cfg.PersonRosters) == 0 {
 		return nil
 	}
-	pods, _ := identityboot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
-	audiences := slices.Clone(pods.Audiences)
-	if pods.ExchangeAudience != "" && !slices.Contains(audiences, pods.ExchangeAudience) {
-		audiences = append(audiences, pods.ExchangeAudience)
-	}
 	return &podperson.Persons{
-		Issuer: cfg.PersonPodIssuer, Rosters: cfg.PersonRosters, Domain: cfg.PersonDomain, Audiences: audiences, Groups: reader,
+		Issuer: cfg.PersonPodIssuer, Rosters: cfg.PersonRosters, Domain: cfg.PersonDomain, Audiences: cfg.Identity.PodAudiences(), Groups: reader,
 		Cluster: &podperson.APIServer{
 			URL: cfg.PersonPodAPI, HTTP: &http.Client{Timeout: personPodCallTimeout},
-			Source: groups.NewTokenSource(groups.TokenOptions{Account: cfg.PersonPodAccount, Scope: podperson.Scope, IAMCredentialsURL: iamURL, Default: own}),
+			Source: groups.NewTokenSource(groups.TokenOptions{Account: cfg.PersonPodAccount, Scopes: podperson.Scopes, IAMCredentialsURL: iamURL, Default: own}),
 		},
 	}
 }

@@ -135,6 +135,28 @@ func (p *Persons) Rostered(issuer, subject string) bool {
 	return rostered && subject == oauthwire.AccountSubjectPrefix+namespace+":"+SessionAccount
 }
 
+// NotRostered is why subject, the account of a token of the issuer named issuer, is no person's
+// pod's account: the one rule of Rostered it fails, in words an operator reads in a refused login.
+// It is "" for an account Rostered admits.
+func (p *Persons) NotRostered(issuer, subject string) string {
+	namespace := Namespace(subject)
+	switch {
+	case p == nil || len(p.Rosters) == 0:
+		return RosterSetting + " names no namespace, so no pod acts for a person"
+	case issuer == "" || issuer != p.Issuer:
+		return fmt.Sprintf("its token is of the issuer %q, and a person's pods run on the cluster %q (BROKER_PERSON_POD_ISSUER)", issuer, p.Issuer)
+	case namespace == "":
+		return fmt.Sprintf("%s is no Kubernetes ServiceAccount", subject)
+	}
+	if _, rostered := p.Rosters[namespace]; !rostered {
+		return fmt.Sprintf("its namespace %q is no role namespace of %s", namespace, RosterSetting)
+	}
+	if want := oauthwire.AccountSubjectPrefix + namespace + ":" + SessionAccount; subject != want {
+		return fmt.Sprintf("a person's pod of the namespace %q runs as %s, and this token is of %s", namespace, SessionAccount, subject)
+	}
+	return ""
+}
+
 // Admits reports whether person acts for themself as a pod of subject's now: subject is Rostered,
 // and the last good read of its namespace's roster group lists person and is two hours old or
 // newer (record.GroupAdmits); the reader reads nested members too. Every decision after the
@@ -145,6 +167,26 @@ func (p *Persons) Admits(issuer, subject, person string) bool {
 		return false
 	}
 	return record.GroupAdmits(p.Groups, record.GroupPrefix+p.Rosters[Namespace(subject)], person)
+}
+
+// Refusal is why the roster refuses person as a pod of subject's now, naming the roster group,
+// the namespace and the person: the group has no read two hours old or newer, or it does not list
+// the person, or subject is no person's pod's (NotRostered). It is "" where Admits admits the
+// person. A decision that turns a person's pod away by the roster logs it, since the pod's answer
+// says only that its enrollment is not live.
+func (p *Persons) Refusal(issuer, subject, person string) string {
+	if reason := p.NotRostered(issuer, subject); reason != "" {
+		return reason
+	}
+	namespace := Namespace(subject)
+	group := p.Rosters[namespace]
+	switch _, listed, fresh, _ := record.GroupStanding(p.Groups, record.GroupPrefix+group, person); {
+	case !fresh:
+		return fmt.Sprintf("the roster group %s of the namespace %q has no fresh read, so it admits nobody, %s among them", group, namespace, person)
+	case !listed:
+		return fmt.Sprintf("the roster group %s of the namespace %q does not list %s", group, namespace, person)
+	}
+	return ""
 }
 
 // SessionName is the session name the broker gives the enrollment of a person's pod: pod/<UID>,

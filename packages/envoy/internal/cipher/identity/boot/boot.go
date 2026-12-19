@@ -228,6 +228,29 @@ func (s Settings) PodsServed(setting string) error {
 	return fmt.Errorf("%s names a pod's account, and this build of cipherd holds no identity provider that verifies a pod's token", setting)
 }
 
+// PodAudiences is every audience the pod provider takes a pod's token for
+// (identity.PodAudiencesConfig), nil in a build with no pod provider.
+func (s Settings) PodAudiences() []string {
+	for _, e := range entries {
+		if pods, ok := s.configOf(e.kind).(identity.PodAudiencesConfig); ok {
+			return pods.PodAudiences()
+		}
+	}
+	return nil
+}
+
+// PodEntryIssuers is EntryIssuers for the pod provider's accounts: the issuers of names, a
+// setting's field naming the issuers a pod's token may come from. A build with no pod provider
+// refuses it.
+func (s Settings) PodEntryIssuers(setting, text, names string) ([]string, error) {
+	for _, e := range entries {
+		if e.parsePodAccount != nil {
+			return s.EntryIssuers(identity.Account{Kind: e.kind}, setting, text, names)
+		}
+	}
+	return nil, fmt.Errorf("%s names a pod's issuer, and this build of cipherd holds no identity provider that verifies a pod's token", setting)
+}
+
 // Check is each provider's own rule against what config owns, in rank order. A provider reads
 // what config owns from its own configuration (WithShared), so this passes nothing.
 func (s Settings) Check() error {

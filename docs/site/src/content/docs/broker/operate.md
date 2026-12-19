@@ -1191,8 +1191,8 @@ setting says. A roll serves the previous release beside this one against one dat
 
 `BROKER_PERSON_ROSTER_GROUPS` serves people's pods with no setting that names any person or any
 person's account ([Concepts](/legion/broker/concepts/#a-persons-pod)). Such pods run in role
-namespaces of one cluster, each pod as its namespace's one ServiceAccount, such as
-`system:serviceaccount:engineering:session`, and each names its person on the pod label
+namespaces of one cluster, each pod as its namespace's one ServiceAccount, `agent-session`
+(`system:serviceaccount:engineering:agent-session`), and each names its person on the pod label
 `agent-session/owner`: the part of the person's email before its @, which the broker joins with
 `BROKER_PERSON_DOMAIN` and lowercases. The setting takes whitespace-separated
 `<namespace>=<group address>` entries, each a role namespace and the Google group of that role's
@@ -1213,9 +1213,12 @@ issuer, since the same namespace in another cluster is another namespace. `BROKE
 the base URL of that cluster's API server, https with no path, or http to a loopback host for a run
 on one machine, since the reader account's token goes to it. `BROKER_PERSON_POD_ACCOUNT` is the
 user-managed Google service account the broker reads that cluster as. The broker mints its access
-token, with the one scope `https://www.googleapis.com/auth/cloud-platform`, at IAM Service Account
-Credentials' `generateAccessToken` with its own credential, as it mints the directory reader's, and
-sends it to that API server alone. The account is held to the rule `BROKER_DIRECTORY_ACCOUNT` is
+token, with the scopes `https://www.googleapis.com/auth/cloud-platform` and
+`https://www.googleapis.com/auth/userinfo.email`, at IAM Service Account Credentials'
+`generateAccessToken` with its own credential, as it mints the directory reader's, and sends it to
+that API server alone. GKE names a Google service account by its email only for a token that
+carries `userinfo.email`, and by its numeric id otherwise, so RBAC bound to the account's email
+admits it only with both. The account is held to the rule `BROKER_DIRECTORY_ACCOUNT` is
 held to: no `BROKER_SERVICE_ACCOUNT_SECRETS` entry may bind it, since a grant of that secret would
 release the token the broker reads every person's pod with, and it is no Google-managed service
 agent. The deployment must grant:
@@ -1227,11 +1230,13 @@ agent. The deployment must grant:
   server at all: on GKE, `container.clusters.get`, which `roles/container.clusterViewer` holds,
   for example.
 
-A pod of a roster namespace whose account no `BROKER_SERVICE_LOGINS`, `BROKER_SERVICES` or
-`BROKER_POD_OPERATORS` entry names is a person's pod. An account one of those settings names is
-that setting's, whatever its namespace. A person's pod logs in with its own projected token, with no
-`BROKER_SERVICE_LOGINS` entry, under the one login service `person`, which no setting may name, and
-enrols with `agent-secrets enroll --pod` and no `--service`. At the login the broker verifies the
+A pod of a roster namespace that runs as that namespace's `agent-session` account is a person's
+pod, unless a `BROKER_SERVICE_LOGINS`, `BROKER_SERVICES` or `BROKER_POD_OPERATORS` entry names that
+account: an account one of those settings names is that setting's, whatever its namespace. Every
+other account of a roster namespace is no person's pod's. A person's pod logs in with its own
+projected token, with no `BROKER_SERVICE_LOGINS` entry, under the one login service `person`, which
+no setting may name, and enrols with `agent-secrets enroll --pod` and no `--service`. At the login
+the broker verifies the
 token and asks the cluster about it: it creates a TokenReview of the token, for each audience it
 takes a pod's token for (`BROKER_K8S_OIDC_AUDIENCE` and `BROKER_EXCHANGE_K8S_AUDIENCE`), so the
 token of a deleted pod stops working at once, and it gets the pod the review names, whose UID must
@@ -3035,6 +3040,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: pod enrollment renewal refused: projected token required enrollment=…` | At WARN: a pod enrollment renewed without its token after an enrollment naming the same pod UID, this one or another, had renewed with one, and was refused. One cause is someone holding its key, possibly enrolled under another machine login with a token copied out of the pod, renewing outside the cluster. The other is an old-image pod refused because someone else marked its UID first: whoever holds an unexpired copy of an old-image pod's token and a launcher credential that enrolls pods can enroll a key of their own on that UID and renew it with the copy, which marks the UID, and from then on the real old-image pod, whose renewer sends no token, is refused here until its lease lapses. That is weaker than what the copy already allowed, which was to enroll and renew as the pod. The refused enrollment's pod UID names the pod: list pod images (below). If that pod runs an older image, the copy's rows are the marked rows of that pod UID: end each one's login once its `subject` shows whether it is a Legion daemon's ([the renew token check](#the-renew-token-check)), never picking a machine-login row by its machine name, and replace the pod with a current image. Otherwise the copy is the line's own enrollment, as that section says. A current-image renewer that cannot read its token file sends nothing at all, so the broker logs nothing for it; `agent-secrets renew` prints `ERROR: enrollment <id> cannot read its pod token` instead, which the worker shim relays into the pod's log. Its lease and grants end one `BROKER_LEASE_SECONDS` after its last valid renewal. |
 | `broker: machine session renewal refused: its machine login has ended enrollment=…` | At WARN: a machine's own session asked to renew while the launcher credential its Google identity token minted was no longer live — revoked, past the hour's expiry that token gave it, or its account no longer listed for its service in `BROKER_VM_SERVICES`. The renewal is answered `401 ENROLLMENT_NOT_LIVE` and the session lapses within one `BROKER_LEASE_SECONDS`. It is expected after a fleet is taken out of the settings and after a machine stops trading. A line for a machine that is still running and still listed means something holding that session's key is renewing after its box's login has ended, which is what this refusal is for: see [a copied machine token](#a-copied-machine-token). |
 | `broker: sign-in session renewal refused: its sign-in credential has ended enrollment=…` | At WARN: a session enrolled under a person's sign-in on a machine asked to renew while the launcher credential that sign-in holds there was no longer live — revoked, past the expiry the person's last traded Google identity token gave it, or the machine's account no longer listed for its service in `BROKER_VM_SERVICES`. The renewal is answered `401 ENROLLMENT_NOT_LIVE` ("the sign-in that enrolled this session has ended") and the session lapses within one `BROKER_LEASE_SECONDS`. It is expected for a person who can no longer be traded (a suspended or deleted Google account, a grant revoked at Google), after a fleet is taken out of the settings, and on a machine whose sign-in client is not set. For a person still employed on a machine still listed, it means that machine stopped trading the sign-in. An `agent-secrets-helper` from before this rule trades only when it enrols. A plain `agent-secrets renew` (without `--sign-in` or `--pod-token-file`) renews the enrollment and never trades when the sign-in is the first source of its chain, in every release before the first one that holds its refusal; from that release on, it refuses the sign-in. A client that cannot reach the broker or Google also cannot trade ([Holding a sign-in's sessions to its credential](#holding-a-sign-ins-sessions-to-its-credential)). |
+| `broker: a person's pod acts for nobody now; its calls are refused as not live enrollment=… person=… namespace=… reason=…` | At WARN, at each signed call of a person's pod of a role namespace that its namespace's roster group no longer admits: its renewal is answered `401 ENROLLMENT_NOT_LIVE` and any other call `PROOF_INVALID`, both of which say only that the enrollment is not live. `reason` says why, naming the group, the namespace and the person: the roster group has no read two hours old or newer, so it admits nobody, or it does not list the person. The pod's grants are not ended, and the airlock carries none of them meanwhile; once the roster lists the person again, the same enrollment is live again within its lease. `agent-secrets renew` stops on `ENROLLMENT_NOT_LIVE`, so a refusal that outlasts the lease ends the enrollment, and the pod enrols again with its own token. |
 | `broker draining drain=<drain>` | SIGTERM or SIGINT: from here on `GET /healthz` answers `503 SHUTTING_DOWN` while every other route is served and the listener stays open, for `BROKER_DRAIN_SECONDS`. A second signal ends the wait at once, logged as `broker: a second signal ended the drain early`. |
 | `broker shutting down` | The drain is over: the broker stops accepting, and the requests still in flight get 60 seconds to finish. That is the server's own `WriteTimeout` — the 45-second request deadline plus the 15 seconds a handler needs to write its answer — because it is the longest exchange the broker allows a request past its headers: one admitted in the drain's last instant still gets its whole deadline. Shutdown closes idle connections at once, and one that has gone five seconds without sending its headers counts as idle, so the budget covers the requests in flight rather than every connection open. |
 | `broker: listening for the other pods' secret rereads channel=…` | The reread fan-out's receiving half has its `LISTEN` connection. The boot waits up to five seconds for this line before it binds, so on a healthy pod it comes just before `broker listening`; after that it reappears on every redial. |

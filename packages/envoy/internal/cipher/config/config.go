@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -2118,14 +2117,10 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 			return fmt.Errorf("%s needs %s: the broker reads a person's pod from its cluster's API server as its own account, at the issuer that cluster signs with, and admits its person only through the roster group the directory account reads", podperson.RosterSetting, need.name)
 		}
 	}
-	pods, held := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
-	if !held {
-		return fmt.Errorf("%s needs the Kubernetes identity provider, which this build of cipherd does not hold", podperson.RosterSetting)
-	}
 	if strings.Contains(issuer, ",") {
 		return fmt.Errorf("%s must name one issuer of BROKER_K8S_OIDC_ISSUER, got %q", issuerSetting, issuer)
 	}
-	if _, err := pods.EntryIssuers(issuerSetting, issuer, issuer); err != nil {
+	if _, err := cfg.Identity.PodEntryIssuers(issuerSetting, issuer, issuer); err != nil {
 		return err
 	}
 	if parsed, err := url.Parse(api); err != nil || !signInIssuerOK(api) || strings.TrimRight(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "" {

@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -737,6 +738,9 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 	if restricted {
 		return AirlockConnection{}, m.endGrant(ctx, conn.GrantID, restrictedMember())
 	}
+	if m.rolePodActsForNobody(enr) {
+		return AirlockConnection{}, personPodActsForNobody()
+	}
 	conn.Issue = record.IssueKeyInReason(reason)
 	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
 	if err != nil {
@@ -880,6 +884,9 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 		}
 		return nil, restrictedMember()
 	}
+	if m.rolePodActsForNobody(enr) {
+		return nil, personPodActsForNobody()
+	}
 	withheld, err := m.withheldOf(ctx, enrollmentID)
 	if err != nil {
 		return nil, err
@@ -899,6 +906,16 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 		}
 	}
 	return answered, nil
+}
+
+// rolePodActsForNobody reports whether enr is a person's pod of a role namespace (its login under
+// podperson.LoginService) that acts for no person now (unmappedPersonPod: its namespace's roster
+// group no longer admits its person). Every person's pod of the namespace runs as its one account,
+// which no setting gives a right of its own, so such a pod holds nothing the airlock may carry. A
+// pod of an account BROKER_POD_OPERATORS maps keeps its account's own grants once unmapped, as its
+// release paths keep them.
+func (m *Machine) rolePodActsForNobody(enr enrollmentRow) bool {
+	return deref(enr.Service) == podperson.LoginService && m.unmappedPersonPod(enr)
 }
 
 // ProxyPlaceholderGrant is the grant the broker minted the placeholder presented for, and "" when

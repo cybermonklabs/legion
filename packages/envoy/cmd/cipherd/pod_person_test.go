@@ -14,7 +14,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/podperson/podpersontest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
@@ -174,9 +173,12 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 			t.Fatalf("the broker minted at %v, want %s among them", google.mints(), want)
 		}
 	}
+	// cloud-platform for the API server's IAM check, and userinfo.email, without which GKE names a
+	// Google account by its numeric id and the RBAC bound to its email admits nothing.
+	wantScopes := []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
 	for _, mint := range google.mintRequests() {
-		if mint.path == wantMints[0] && !slices.Equal(mint.scopes, []string{podperson.Scope}) {
-			t.Fatalf("the cluster account's mint asked for scopes %v, want exactly [%s]", mint.scopes, podperson.Scope)
+		if mint.path == wantMints[0] && !slices.Equal(mint.scopes, wantScopes) {
+			t.Fatalf("the cluster account's mint asked for scopes %v, want exactly %v", mint.scopes, wantScopes)
 		}
 	}
 

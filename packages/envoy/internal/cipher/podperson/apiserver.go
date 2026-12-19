@@ -16,9 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// Scope is the OAuth scope of the token the broker reads the cluster with: GKE takes a Google
-// access token of cloud-platform, and authorizes its account by IAM and RBAC alone.
-const Scope = "https://www.googleapis.com/auth/cloud-platform"
+// Scopes are the OAuth scopes of the token the broker reads the cluster with: cloud-platform,
+// which GKE's IAM check of container.clusters.connect takes, and userinfo.email, without which GKE
+// names a Google service account by its numeric id rather than its email, so RBAC bound to the
+// account's email (the deployment's grants) would admit nothing.
+var Scopes = []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
 
 // answerLimit is the most of an answer a call reads: a TokenReview or a pod is a few kilobytes.
 const answerLimit = 1 << 20

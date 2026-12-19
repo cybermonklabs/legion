@@ -2411,6 +2411,23 @@ func (s *Service) PodPersonAccount(issuer, subject string) bool {
 	return !mapped && !logsIn && !bound && s.Persons.Rostered(issuer, subject)
 }
 
+// NotAPersonPod is why subject, the account of a token of the issuer named issuer, is no person's
+// pod's (PodPersonAccount): the setting that names it, or the rule of the rosters it fails
+// (podperson.Persons.NotRostered). It is "" for a person's pod's account. A refused login quotes
+// it, so an operator reads which rule turned the account away.
+func (s *Service) NotAPersonPod(issuer, subject string) string {
+	if _, mapped := s.PodOperators[subject]; mapped {
+		return "BROKER_POD_OPERATORS maps it to a person, and such an account logs in only through its BROKER_SERVICE_LOGINS entry"
+	}
+	if _, logsIn := s.ServiceLogins[subject]; logsIn {
+		return "BROKER_SERVICE_LOGINS names it, as a service's account"
+	}
+	if service, bound := s.ServicesByAccount[subject]; bound {
+		return fmt.Sprintf("BROKER_SERVICES binds it to the service %s", service)
+	}
+	return s.Persons.NotRostered(issuer, subject)
+}
+
 // authorized reports whether cred may act on an enrollment of the given kind and operator. It is
 // the trust boundary that both Create (when it creates an enrollment) and Revoke (when it ends
 // one) enforce. A credential is of one of three kinds:
@@ -3288,7 +3305,15 @@ func (s *Service) Lookup(ctx context.Context, id string) (string, bool, error) {
 		return "", false, err
 	}
 	if live && loginOperator(service) == podperson.LoginService && subject != nil && operator != nil {
-		live = s.ActingPerson(s.issuerName(issuer), podperson.LoginService, *subject, *operator) == record.CanonicalLogin(*operator)
+		issuerName := s.issuerName(issuer)
+		if s.ActingPerson(issuerName, podperson.LoginService, *subject, *operator) != record.CanonicalLogin(*operator) {
+			// The pod's answer says only that its enrollment is not live, so the log says why: the
+			// roster group, the namespace and the person.
+			slog.Warn("broker: a person's pod acts for nobody now; its calls are refused as not live",
+				"enrollment", id, "person", *operator, "namespace", podperson.Namespace(*subject),
+				"reason", s.Persons.Refusal(issuerName, *subject, record.CanonicalLogin(*operator)))
+			live = false
+		}
 	}
 	return thumbprint, live, nil
 }

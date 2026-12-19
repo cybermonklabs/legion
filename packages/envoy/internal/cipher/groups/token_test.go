@@ -162,17 +162,18 @@ func TestTheTokenIsTheReaderAccountsWithTheMemberReadScope(t *testing.T) {
 	}
 }
 
-// TestTheTokenCarriesTheScopeItIsGiven: a token source given a scope, as the broker's account for a
-// person's pods' cluster is, mints the account's token with that one scope and no other.
-func TestTheTokenCarriesTheScopeItIsGiven(t *testing.T) {
-	const scope = "https://www.googleapis.com/auth/cloud-platform"
+// TestTheTokenCarriesTheScopesItIsGiven: a token source given scopes, as the broker's account for a
+// person's pods' cluster is (cloud-platform, and userinfo.email so GKE names the account by its
+// email), mints the account's token with those scopes, in that order, and no other.
+func TestTheTokenCarriesTheScopesItIsGiven(t *testing.T) {
+	scopes := []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
 	g := newIAM(t)
-	source := groups.NewTokenSource(groups.TokenOptions{Account: readerAccount, Scope: scope, IAMCredentialsURL: g.server.URL, HTTP: g.server.Client(), Default: podToken()})
+	source := groups.NewTokenSource(groups.TokenOptions{Account: readerAccount, Scopes: scopes, IAMCredentialsURL: g.server.URL, HTTP: g.server.Client(), Default: podToken()})
 	if _, err := source.Token(); err != nil {
 		t.Fatalf("Token: %v", err)
 	}
-	if mints := g.minted(); len(mints) != 1 || !slices.Equal(mints[0].scope, []string{scope}) {
-		t.Fatalf("IAM was asked %+v, want one mint of exactly [%s]", mints, scope)
+	if mints := g.minted(); len(mints) != 1 || !slices.Equal(mints[0].scope, scopes) {
+		t.Fatalf("IAM was asked %+v, want one mint of exactly %v", mints, scopes)
 	}
 }
 

@@ -164,8 +164,8 @@ func (s *Service) verifyKubernetes(ctx context.Context, token string, claims ide
 	namespace, name, _ := strings.Cut(strings.TrimPrefix(claims.Subject, oauthwire.AccountSubjectPrefix), ":")
 	login, listed := s.Enroll.ServiceLogins[claims.Subject]
 	if !listed {
-		if !s.Enroll.PodPersonAccount(claims.Issuer, claims.Subject) {
-			return ServiceAccount{}, fmt.Errorf("%w: %s is not in BROKER_SERVICE_LOGINS, and is no person's pod: no namespace of %s on the issuer %q holds it", ErrAccountNotListed, claims.Subject, podperson.RosterSetting, claims.Issuer)
+		if reason := s.Enroll.NotAPersonPod(claims.Issuer, claims.Subject); reason != "" {
+			return ServiceAccount{}, fmt.Errorf("%w: %s is not in BROKER_SERVICE_LOGINS, and is no person's pod's account: %s", ErrAccountNotListed, claims.Subject, reason)
 		}
 		person, err := s.Enroll.Persons.PersonOfPod(ctx, token, identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID, Issuer: claims.Issuer})
 		switch {

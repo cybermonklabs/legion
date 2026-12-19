@@ -762,6 +762,15 @@ func restrictedMember() error {
 	return fmt.Errorf("%w: %w: this grant is released to no restricted member's session", ErrGrantNotLive, errRestrictedMember)
 }
 
+// personPodActsForNobody is the refusal of a grant held by a person's pod of a role namespace that
+// acts for no person now (rolePodActsForNobody: its namespace's roster group no longer admits its
+// person), at an airlock connection (AirlockConnection) and the proxy's read of the enrollment's
+// grants (ProxyGrantsOfEnrollment). It leaves the grant live: a roster read that went stale
+// recovers, and the pod's own calls are refused meanwhile (enroll.Service.Lookup).
+func personPodActsForNobody() error {
+	return fmt.Errorf("%w: %w: this grant's session is a person's pod that acts for no person now", ErrGrantNotLive, errPersonPodActsForNobody)
+}
+
 // judgedAdminSecret is the refusal of a granted name the live policy tags as an administrator's
 // (policy.TagAdmin) on a grant the model judge decided, which ends the grant for good
 // (errJudgedAdminSecret).
@@ -1309,6 +1318,9 @@ var errRequesterNotListed = errors.New("requester not listed")
 // reuse and an airlock connection end it for good (endGrant), so nothing that person's agents
 // hold is released again.
 var errRestrictedMember = errors.New("restricted member")
+
+// errPersonPodActsForNobody marks personPodActsForNobody's refusal, which ends no grant.
+var errPersonPodActsForNobody = errors.New("a person's pod that acts for nobody")
 
 // errJudgedAdminSecret is judgeStillDecides's refusal of a judged grant of a secret a person now
 // approves every release of under the live policy (policy.Secret.PersonApprovesEveryRelease): one

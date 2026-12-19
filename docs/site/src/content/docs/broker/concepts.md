@@ -1335,12 +1335,14 @@ enrolls nothing.
 
 A deployment can also serve people's pods with no setting that names any person or account
 ([Operate](/legion/broker/operate/#what-to-run)). Their pods run in role namespaces of one cluster,
-such as `engineering` and `research`, each pod as its namespace's one ServiceAccount, and each
-carries its person on the label `agent-session/owner`: the part of the person's email before its @,
-in `BROKER_PERSON_DOMAIN`. `BROKER_PERSON_ROSTER_GROUPS` names each role namespace with the Google
-group whose members are that role's people. A pod of such a namespace whose account no setting
-names logs in under the one login service `person`, which no setting names, and enrolls with
-`agent-secrets enroll --pod` and no `--service`. At its login the broker asks the cluster's API
+such as `engineering` and `research`, each pod as its namespace's one ServiceAccount,
+`agent-session`, and each carries its person on the label `agent-session/owner`: the part of the
+person's email before its @, in `BROKER_PERSON_DOMAIN`. `BROKER_PERSON_ROSTER_GROUPS` names each
+role namespace with the Google group whose members are that role's people. A pod of such a
+namespace that runs as its `agent-session` account, which no setting names, logs in under the one
+login service `person`, which no setting names either, and enrolls with `agent-secrets enroll
+--pod` and no `--service`; any other account of the namespace is no person's pod's. At its login
+the broker asks the cluster's API
 server whether it still accepts the pod's token, so a deleted pod's token stops working, and reads
 the pod the token is bound to: the person its owner label names, whom the namespace's roster group
 must list, is the login's operator. Its enrollment and each renewal ask the cluster again, and each

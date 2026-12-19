@@ -7,12 +7,74 @@
 package requests
 
 import (
+	"errors"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
+
+// TestTheAirlockCarriesNoGrantOfAPersonsPodTheRosterRefuses: the airlock proxy reads a grant's
+// enrollment again at each connection, and a person's pod's grants are carried only while the
+// pod acts for its person. A pod of engineering's account, enrolled for fixtureOperator, holds a
+// grant the proxy carries; once engineering's roster drops fixtureOperator, a connection on the
+// grant's placeholder and the read of the enrollment's grants are both refused, ErrGrantNotLive
+// for a pod that acts for nobody, and the grant is left live, so it is carried again once the
+// roster lists the person again (a stale read recovers).
+func TestTheAirlockCarriesNoGrantOfAPersonsPodTheRosterRefuses(t *testing.T) {
+	t.Parallel()
+	const roster = "engineering@example.com"
+	ctx := t.Context()
+	m, _, _, _ := newPlaceholderFixture(t, bound(rule("AWS_KEY", "aws")))
+	retag(t, m, policytest.Secret("AWS_KEY", policy.OwnerShared, policy.TierAgent, `{"acc`+`ess_key_id":"AKI`+`AONE","sec`+`ret_acc`+`ess_key":"real-secret"}`))
+	m.Issuers = []oidc.NamedIssuer{{Name: "central", URL: "https://central.issuer.example"}}
+	directory := groupstest.New()
+	directory.Set(roster, fixtureOperator)
+	m.Persons.Persons = &podperson.Persons{
+		Issuer: "central", Rosters: map[string]string{"engineering": roster}, Domain: "example.com", Groups: directory,
+	}
+	pod := personPod{person: fixtureOperator, service: podperson.LoginService, account: "system:serviceaccount:engineering:agent-session"}
+	enr, key := pod.enroll(t, m.Store, "pod-"+t.Name())
+	_, grantID := grantOf(t, m, enr, key, "carried by the airlock", "AWS_KEY")
+	release, err := m.Values(ctx, grantID, enr, ReleaseCall{})
+	if err != nil || release.Airlock == nil || release.Airlock.ProxyPassword == "" {
+		t.Fatalf("Values(AWS_KEY) = %+v, %v; want a placeholder release", release, err)
+	}
+	placeholder := release.Airlock.ProxyPassword
+	carried := func() bool {
+		t.Helper()
+		conn, err := m.AirlockConnection(ctx, placeholder)
+		grants, listErr := m.ProxyGrantsOfEnrollment(ctx, enr, "", []string{"AWS_KEY"})
+		switch {
+		case err == nil && listErr == nil && conn.GrantID == grantID && slices.Equal(grantIDs(grants), []string{grantID}):
+			return true
+		case errors.Is(err, ErrGrantNotLive) && errors.Is(err, errPersonPodActsForNobody) &&
+			errors.Is(listErr, ErrGrantNotLive) && errors.Is(listErr, errPersonPodActsForNobody) && len(grants) == 0:
+			return false
+		}
+		t.Fatalf("AirlockConnection = %+v, %v; ProxyGrantsOfEnrollment = %v, %v; want both carried, or both refused for a pod that acts for nobody", conn, err, grantIDs(grants), listErr)
+		return false
+	}
+	if !carried() {
+		t.Fatal("the airlock refused the grant while engineering's roster lists its person; want it carried")
+	}
+	directory.Drop(roster, fixtureOperator)
+	if carried() {
+		t.Fatal("the airlock carried the grant after engineering's roster dropped its person; want it refused")
+	}
+	var revoked bool
+	if err := m.Store.Pool.QueryRow(ctx, `select revoked_at is not null from grants where id=$1`, grantID).Scan(&revoked); err != nil || revoked {
+		t.Fatalf("grant %s revoked = %t, %v after the roster refused its person; want it left live", grantID, revoked, err)
+	}
+	directory.Set(roster, fixtureOperator)
+	if !carried() {
+		t.Fatal("the airlock refused the grant once engineering's roster listed its person again; want it carried")
+	}
+}
 
 // TestAPersonsPodActsForItsOwnerOnlyWhileTheRosterListsThem: two pods of engineering's one
 // account, one fixtureOperator's and one otherPerson's, enrolled under the person login service.
