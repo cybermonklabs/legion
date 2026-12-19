@@ -4,6 +4,16 @@ export { Checkbox, type CheckboxProps } from "./Checkbox";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export { Count } from "./Count";
 export { CONTROL_ROW } from "./control-size";
+export {
+  Description,
+  ErrorText,
+  Field,
+  Input,
+  type InputProps,
+  Label,
+  Textarea,
+  type TextareaProps,
+} from "./Field";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";
 export { ICON_NAMES, type IconName } from "./icons";
