@@ -1168,21 +1168,22 @@ test("a terminal session's row of a Send shows it delivered, after a restart too
   }
 })
 
-// Two Sends of the same words in a terminal session: the mod answers the first one's write with
-// its row, and takes the second as a prompt, which answers no row. The first Send waits for no
-// row of its words once the mod has named its row, and that row, recorded by identity, is no
-// other Send's: its append, which comes after the answer, links it to neither Send by its words,
-// and the second Send's own row is the second Send's. Controls: a first Send still awaited after
-// the answer takes the second Send's row by its words; a recorded row the words can match again
-// is relinked by its words to the second Send, which unmarks it.
-test("in a terminal session, a row the mod answered a Send's write with stays that Send's, marked, and another Send of the same words takes only its own row", async () => {
-  const second = "44444444-4444-4444-8444-444444444444"
+/** The second message of the terminal rows below, whose words are the first's. */
+const SAME_WORDS_SECOND = "44444444-4444-4444-8444-444444444444"
+
+/** A terminal session whose mod answers each Send's write as `answers` gives, in order, accepting
+ *  each message with the words "ship it"; `append` reports a user row of those words. */
+async function sameWordsSession(answers: readonly Answer<"session.message">[]): Promise<{
+  readonly session: Harness
+  readonly mod: FakeMod
+  readonly append: (uuid: string) => void
+}> {
   let writes = 0
+  const mod = fakeMod({
+    "session.message": (args) => answers[writes++]?.(args) ?? { as: "prompt" },
+  })
   const session = await harness({
-    link: fakeMod({
-      "session.message": () =>
-        ++writes === 1 ? { as: "row", uuid: "row-first" } : { as: "prompt" },
-    }).link,
+    link: mod.link,
     accept: (id) => ({ message_id: id, body: "ship it", delivery: "steer" }),
   })
   const append = (uuid: string): void =>
@@ -1193,24 +1194,77 @@ test("in a terminal session, a row the mod answered a Send's write with stays th
       origin: { kind: "sdk" },
       message: { type: "user", content: [{ type: "text", text: "ship it" }] },
     })
+  return { session, mod, append }
+}
+
+// Two Sends of the same words in a terminal session: the mod answers the first one's write with
+// its row, and takes the second as a prompt, which answers no row. The first Send waits for no
+// row of its words once the mod has named its row, and that row, recorded by identity, is no
+// other Send's: its append, which comes after the answer, links it to neither Send by its words,
+// and the second Send's own row is the second Send's, in either order of the two appends.
+// Controls: a first Send still awaited after the answer takes the second Send's row by its words,
+// in either order; a recorded row the words can match again is relinked by its words to the second
+// Send, which unmarks it, where its append comes first.
+test.each([
+  ["the first row's append comes first", ["row-first", "row-second"]],
+  ["the second row's append comes first", ["row-second", "row-first"]],
+] as const)(
+  "in a terminal session, a row the mod answered a Send's write with stays that Send's, marked, and another Send of the same words takes only its own row, where %s",
+  async (_name, appends) => {
+    const { session, append } = await sameWordsSession([() => ({ as: "row", uuid: "row-first" })])
+    try {
+      expect(await session.router.route(frame(personSends("ship it")))).toBe(true)
+      expect(
+        await session.router.route(
+          frame(personSends("ship it", { messageId: SAME_WORDS_SECOND, eventId: "evt-second" })),
+        ),
+      ).toBe(true)
+      for (const row of appends) append(row)
+      await session.router.idle()
+      expect(session.state.messageOf("row-first")).toBe(MESSAGE)
+      expect(session.state.messageOf("row-second")).toBe(SAME_WORDS_SECOND)
+      expect(session.state.deliveredRowLink(MESSAGE)).toBe("identity")
+      expect(session.state.deliveredRowLink(SAME_WORDS_SECOND)).toBe("words")
+      const rows = (await readUserTurnState(session.stateFile)).rows
+      expect([...rows].sort((a, b) => a.row.localeCompare(b.row))).toEqual([
+        { row: "row-first", message_id: MESSAGE, exact: true },
+        { row: "row-second", message_id: SAME_WORDS_SECOND },
+      ])
+    } finally {
+      await session.close()
+    }
+  },
+)
+
+// In a terminal session the mod takes a Send as a prompt, which answers no row, so the Send waits
+// for a row of its words. A second Send of the same words follows, and its row's append comes
+// before the mod's answer to its write: the waiting Send takes that row by its words, and the
+// answer then names it as the second Send's. The waiting Send waits for its own row again, so its
+// row, when it comes, is recorded and tagged as its message. Control: a Send whose row the answer
+// takes back stays unwaited, so its own row goes unrecorded and the live view draws it untagged.
+test("in a terminal session, a Send that took another Send's row by its words before the mod named that row waits for its own row again", async () => {
+  let answer: (result: ModCallResults["session.message"]) => void = () => undefined
+  const named = new Promise<ModCallResults["session.message"]>((resolve) => {
+    answer = resolve
+  })
+  const { session, mod, append } = await sameWordsSession([() => ({ as: "prompt" }), () => named])
   try {
     expect(await session.router.route(frame(personSends("ship it")))).toBe(true)
-    expect(
-      await session.router.route(
-        frame(personSends("ship it", { messageId: second, eventId: "evt-second" })),
-      ),
-    ).toBe(true)
-    append("row-first")
+    const routing = session.router.route(
+      frame(personSends("ship it", { messageId: SAME_WORDS_SECOND, eventId: "evt-second" })),
+    )
+    await waitFor(async () => mod.madeOf("session.message").length === 2, "the second Send's write")
     append("row-second")
     await session.router.idle()
+    expect(session.state.messageOf("row-second")).toBe(MESSAGE)
+    answer({ as: "row", uuid: "row-second" })
+    expect(await routing).toBe(true)
+    append("row-first")
+    await session.router.idle()
+    expect(session.state.messageOf("row-second")).toBe(SAME_WORDS_SECOND)
     expect(session.state.messageOf("row-first")).toBe(MESSAGE)
-    expect(session.state.messageOf("row-second")).toBe(second)
-    expect(session.state.deliveredRowLink(MESSAGE)).toBe("identity")
-    expect(session.state.deliveredRowLink(second)).toBe("words")
-    expect((await readUserTurnState(session.stateFile)).rows).toEqual([
-      { row: "row-first", message_id: MESSAGE, exact: true },
-      { row: "row-second", message_id: second },
-    ])
+    expect(session.state.deliveredRowLink(SAME_WORDS_SECOND)).toBe("identity")
+    expect(session.state.deliveredRowLink(MESSAGE)).toBe("words")
   } finally {
     await session.close()
   }

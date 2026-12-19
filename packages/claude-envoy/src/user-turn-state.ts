@@ -1634,10 +1634,10 @@ export function userTurnState(
           recoveryKeys.has(key) && (status === "queued" || status === "interrupted"),
       ),
     delivered(row, messageId, link) {
-      // The router records the same pair twice by design - the append event the session reported
-      // and the call that delivered it, whichever wins - and the second call has nothing to add
-      // unless it carries the identity the first lacked. Both callers see the actual write result,
-      // including a failure to persist the row.
+      // The router can record a pair twice: a row it took by its words before the mod named it as
+      // the same message, and a recovered prompt's row, which the recovery and the write's answer
+      // both name. The second call has nothing to add unless it carries the identity the first
+      // lacked. Both callers see the actual write result, including a failure to persist the row.
       const exact = link === "identity" && !rowNamesMessage(row, messageId)
       const recorded = rows.get(row)
       if (recorded?.messageId === messageId && (recorded.exact || !exact)) return lastWrite

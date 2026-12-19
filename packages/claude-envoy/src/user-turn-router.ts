@@ -958,6 +958,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** The pictures this session has been shown, so one is sent once (`withDeliveredPictures`). */
   const shownPictures = new Set<string>()
   const awaited: AwaitedRow[] = []
+  /** The awaited Sends that took a row by its words alone, by that row, newest kept
+   *  (`AWAITED_ROWS_MAX`): where the mod then names the row as another Send's, the Send that
+   *  took it waits for its own row again (`giveBackWordsTake`). */
+  const wordsTakes = new Map<string, AwaitedRow>()
   /** The user rows this session saw that matched no message, each with when it came, oldest first
    *  (`UNMATCHED_ROWS_MAX`, `UNMATCHED_ROW_MS`). */
   const unmatched = new Map<string, number>()
@@ -1334,10 +1338,20 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const takeAwaited = (index: number, row: string): void => {
     const [taken] = awaited.splice(index, 1)
     if (taken === undefined) return
+    if (taken.uuid === undefined) rememberBoundedEntry(wordsTakes, row, taken, AWAITED_ROWS_MAX)
     record(row, taken.messageId, taken.uuid === undefined ? "words" : "identity")
     void taken
       .written?.()
       .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
+  }
+
+  /** Gives the row `row`, which the mod named as the message `messageId`'s, to that message
+   *  alone: an awaited Send of another message that took the row by its words before the mod's
+   *  answer waits for its own row again, so that row is recorded and tagged when it comes. */
+  const giveBackWordsTake = (row: string, messageId: string): void => {
+    const taken = wordsTakes.get(row)
+    wordsTakes.delete(row)
+    if (taken !== undefined && taken.messageId !== messageId) awaited.unshift(taken)
   }
 
   /** Remembers the user row `row`, which matched no message, for a line that may name it later
@@ -1654,10 +1668,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  a message of neither words nor a picture's link nothing ever (`unmatchable`). A row this
    *  session recorded delivered as the message by identity (`deliveredRowLink`) is the message's
    *  own, so the Send reached Claude Code (`delivered`), whatever the words: a frame that comes
-   *  back after its turn ran neither runs it again nor posts the cannot-tell reply. A row an
-   *  earlier release linked to the message by its words alone is no such row, since it may be
-   *  another input that said the same, and it shows that such a row reached Claude Code, which
-   *  the transcript may no longer hold: whether the Send reached Claude Code cannot be told
+   *  back after its turn ran neither runs it again nor posts the cannot-tell reply. A row linked
+   *  to the message by its words alone, as an earlier release linked each of its rows and as this
+   *  release links the prompt row of a Send an idle terminal session took, is no such row, since
+   *  it may be another input that said the same, and it shows that such a row reached Claude Code,
+   *  which the transcript may no longer hold: whether the Send reached Claude Code cannot be told
    *  (`row`), whatever the transcript holds now. */
   const sendWords = async (
     body: string,
@@ -1909,6 +1924,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             text: turn.body,
             recordRecovered: async (uuid) => {
               forgetRow(expected)
+              giveBackWordsTake(uuid, turn.messageId)
               recovered = true
               const landed = state.delivered(uuid, turn.messageId, "identity")
               // The record and the take after it are one write the router keeps (`idle`).
@@ -1936,9 +1952,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           await post(delivery, { error: error.message })
           return "refused"
         }
-        // The mod named the Send's row, so the Send waits for no row of its words any more.
+        // The mod named the Send's row, so the Send waits for no row of its words any more, and
+        // no other Send keeps that row.
         if (row !== undefined) {
           forgetRow(started.expected)
+          giveBackWordsTake(row, turn.messageId)
           record(row, turn.messageId, "identity")
         }
         // A recovered composer prompt is a native row too, recorded by its own uuid.
