@@ -585,7 +585,7 @@ func (d *fleetHandoffs) PutStepExperiment(context.Context, string, string, dispa
 func (d *fleetHandoffs) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *fleetHandoffs) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *fleetHandoffs) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 func (d *fleetHandoffs) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {

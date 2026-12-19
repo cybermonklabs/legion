@@ -47,6 +47,17 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
 	return issues, nil
 }
 
+// PublicationIssues is every issue of project that Dispatch does not show as done, with each done
+// root that an unfinished issue of its tree still names: the issues the daemon's boot publishes
+// a design-gate verdict for, and the roots whose rows that verdict reads.
+func (s *Postgres) PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	issues, err := queryIssues(ctx, tx, string(publicationIssuesSQL), project)
+	if err != nil {
+		return nil, fmt.Errorf("list gate publication issues of project %s: %w", project, err)
+	}
+	return issues, nil
+}
+
 // IssuesOf is the record of each of keys that is an issue of project, by key; a key with no record
 // is left out. No keys read nothing.
 func (s *Postgres) IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error) {
