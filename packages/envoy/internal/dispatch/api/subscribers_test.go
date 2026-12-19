@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -86,6 +85,13 @@ type fakeListener struct {
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	// place of the rows when it returns true.
 	refuseList func(w http.ResponseWriter, path string) bool
+	// agents is the role token the Legion agent registry holds for each session it names
+	// (GET /v1/legion/agents/sessions/<id>); every other session it answers 404 "unknown legion
+	// agent".
+	agents map[string]string
+	// agentsFail names each session whose registry read answers 503, as a registry that did not
+	// answer.
+	agentsFail map[string]bool
 }
 
 type unsubscribeCall struct {
@@ -179,6 +185,13 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			return
 		}
 		WriteJSON(w, http.StatusOK, state.sessions)
+	})
+	mux.HandleFunc("/v1/legion/agents/sessions/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/")
+		state.mu.Lock()
+		role, fail := state.agents[id], state.agentsFail[id]
+		state.mu.Unlock()
+		writeLegionAgent(w, id, role, fail)
 	})
 	server := httptest.NewServer(mux)
 	testcleanup.Add(t, server.Close)
@@ -387,10 +400,12 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 		{"session_id": "live", "title": "planner", "last_seen": 1800000000000},
 	})
 	listener.lastSeen = map[string]int64{"live": 1700000100000, "known_dead": 1700000200000}
-	s := &server{deps: Deps{Envoy: envoy.New(envoyURL)}}
+	_, _, _, s := newRegisteredTestServer(t, testServerOptions{envoyURL: envoyURL})
 
 	response := httptest.NewRecorder()
-	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	s.writeSubscribers(response, request, issueSubscriberBase("TEST-1"))
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}

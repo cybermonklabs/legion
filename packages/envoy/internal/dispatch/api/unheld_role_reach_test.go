@@ -76,7 +76,8 @@ func messageRole(t *testing.T, handler http.Handler, issue, role, writer string)
 // lookup's 404 for a holder whose claim lapsed (roleholder.HolderLapsed) and whose record the
 // registry no longer has, in the listener's own words. Where holderState is empty it passes that
 // lookup on too, so the stand-in answers it with no holder. It counts each lookup of the role. A
-// live or unresponsive holder's own record, which a session route reads, names it the role's holder.
+// live or unresponsive holder's own record, which a session route reads, names it the role's holder,
+// and the Legion agent registry names holder the agent of role and no other session an agent.
 type roleHolderFront struct {
 	*httptest.Server
 	reads atomic.Int64
@@ -97,6 +98,15 @@ func newRoleHolderFront(t *testing.T, listener *stoppedAgentListener, role, hold
 				"capabilities": []string{"aside", "btw", "steer"}, "topics": []string{}, "roles": []string{role},
 				"last_seen": 1, "state": holderState,
 			})
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/legion/agents/sessions/") {
+			id := strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/")
+			agent := ""
+			if id == holder && holder != "" {
+				agent = role
+			}
+			writeLegionAgent(w, id, agent, false)
 			return
 		}
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/roles/"+role {

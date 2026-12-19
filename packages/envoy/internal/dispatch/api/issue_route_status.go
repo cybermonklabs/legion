@@ -282,7 +282,7 @@ func (s *server) rosterSeenBy(ctx context.Context, viewer model.Viewer, roster r
 	if !roster.answered {
 		return roster, nil
 	}
-	hidden, err := s.hiddenSessions(ctx, viewer, roster.sessions)
+	hidden, err := s.hiddenSessions(ctx, viewer, roster.sessions, legionAgents{})
 	if err != nil || len(hidden) == 0 {
 		return roster, err
 	}

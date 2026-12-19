@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -206,6 +208,15 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	// selection is the sender's, not a set the list has to be scanned for, so there is nothing
 	// a single list read buys that is worth that.
 	sessions, err := s.resolveBroadcastSessions(r.Context(), requested)
+	// A selected session the sender may not read of - an agent of a project it does not see, by
+	// its record's roles or by the listener's Legion agent registry, a stopped agent among them - is
+	// left out as a session the listener holds no record of (hiddenBroadcastSessions), with no
+	// title and no mode, which would name the project's agent, and nothing is stored for it. Its
+	// delivery would fail at its resolve all the same (sessionReach).
+	var hidden map[string]bool
+	if err == nil {
+		hidden, err = s.hiddenBroadcastSessions(r.Context(), actor, sessions)
+	}
 	if err != nil {
 		// Nothing is written when a read did not answer, or the budget ended before every
 		// selected session was read, not even the recipients whose reads answered:
@@ -213,13 +224,12 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		// exclusions and answers every repeat of that key with them, so a transient refusal
 		// turned into a recipient's absence would be frozen into that key forever - the sender's
 		// retry would be told the session was left out on purpose, and no retry of theirs could
-		// ever reach it.
-		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			writeError(w, r, apicode.EnvoyUnavailable, err.Error())
-			return
-		}
-		s.writeHandlerError(w, r, err)
+		// ever reach it. A read of the Legion agent registry that failed is refused the same way.
+		s.writeEnvoyError(w, r, err)
 		return
+	}
+	for sessionID := range hidden {
+		delete(sessions, sessionID)
 	}
 	targets := resolveBroadcastTargets(requested, delivery, sessions)
 	recipients := make([]broadcastTarget, 0, len(targets))
@@ -419,6 +429,36 @@ func (s *server) resolveBroadcastSessions(
 		)
 	}
 	return live, nil
+}
+
+// hiddenBroadcastSessions is the ids of sessions, the selected sessions a broadcast resolved, that
+// actor, its sender, may not read of (hiddenSessions): nil for a sender that sees every project
+// Dispatch holds (seesEveryHeldProject), with no read of the registry made. A session whose
+// registry entry could not be read is err (dispatchenvoy.ErrUnavailable), not hidden: the send
+// commits its exclusions under its idempotency key, so an outage turned into a left-out recipient
+// would answer every retry of that key with it, as resolveBroadcastSessions says. Its registry
+// reads run under a budget of their own (readLegionAgents), after resolveBroadcastSessions' budget,
+// so for such a sender a send waits at most two budgets of broadcastResolveTimeout, not one.
+func (s *server) hiddenBroadcastSessions(
+	ctx context.Context, actor model.Actor, sessions map[string]dispatchenvoy.Session,
+) (map[string]bool, error) {
+	if len(sessions) == 0 {
+		return nil, nil
+	}
+	viewer, err := s.readerViewer(ctx, actor)
+	if err != nil {
+		return nil, err
+	}
+	if every, err := s.seesEveryHeldProject(ctx, viewer); err != nil || every {
+		return nil, err
+	}
+	listed := slices.Collect(maps.Values(sessions))
+	agents := s.readLegionAgents(ctx, listed)
+	if len(agents.unread) > 0 {
+		return nil, fmt.Errorf("%w: the Legion agent registry did not answer whose agent %d of the selected sessions are",
+			dispatchenvoy.ErrUnavailable, len(agents.unread))
+	}
+	return s.hiddenSessions(ctx, viewer, listed, agents)
 }
 
 // resolveBroadcastTargets judges each selected session against the record the session store

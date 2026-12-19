@@ -22,11 +22,13 @@ import (
 // legionAgentRegistry is the Legion agent registry the /v1/legion/agents routes serve: its store
 // once the legion_agents bucket opened, or the reason it did not. A listener that cannot open the
 // bucket, its NATS grant lacking it being the usual cause, serves every other route and answers
-// these 503 naming that reason, since no other route depends on the registry (Dispatch reads an
-// issue's Legion agents from its own role-holder records). While it has no store it opens the
-// bucket again in the background (retry), after a backoff and at once after every NATS connection
-// event, so a JetStream timeout, a slow first create, or a grant applied by a configuration reload
-// with no reconnect each serves once the open succeeds.
+// these 503 naming that reason. No other route of the listener's depends on the registry, but
+// Dispatch reads GET /v1/legion/agents/sessions/<id> (dispatch/envoy.Client.LegionAgentRole) to
+// decide whose agent a session is, so while these answer 503 Dispatch refuses or hides what it
+// could not clear. While it has no store it opens the bucket again in the background
+// (retry), after a backoff and at once after every NATS connection event, so a JetStream timeout, a
+// slow first create, or a grant applied by a configuration reload with no reconnect each serves
+// once the open succeeds.
 type legionAgentRegistry struct {
 	logger *logging.Logger
 	// openBucket opens the bucket on a connection, under the retry's context: legionagents.Open
@@ -363,7 +365,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 				}
 			}
 			if errors.Is(err, legionagents.ErrNotFound) {
-				writeJSONError(w, http.StatusNotFound, "unknown legion agent "+sessionID)
+				writeJSONError(w, http.StatusNotFound, listenerwire.UnknownLegionAgentError(sessionID))
 				return
 			}
 			var answering bool

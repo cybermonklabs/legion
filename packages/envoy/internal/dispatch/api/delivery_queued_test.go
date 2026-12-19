@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -33,11 +34,15 @@ import (
 // the registry reads it live, and the send's probe finds nobody, so the send answers it stopped.
 // hold, where set, keeps every send to the session unanswered until the test releases it, so the
 // attempt that send carries stays pending for as long as the test reads it. roles is every role
-// token the registry answers the session holds; none where unset.
+// token the registry answers the session holds; none where unset. agentRole is the role token the
+// listener's Legion agent registry holds for the session (GET /v1/legion/agents/sessions/<id>),
+// which names the Legion agent the session was, running or stopped; none where unset, which that
+// route answers 404 "unknown legion agent".
 type fakeSession struct {
 	title        string
 	capabilities []string
 	roles        []string
+	agentRole    string
 	stopped      bool
 	crashed      bool
 	hold         *sendHold
@@ -78,6 +83,11 @@ type queueingListener struct {
 	stoppedReads int
 	// registryOnlyReads counts the registry reads that did not.
 	registryOnlyReads int
+	// agentsFail, while set, answers every read of the Legion agent registry 503.
+	agentsFail atomic.Bool
+	// agentsRouteMissing, while set, answers every read of the Legion agent registry with the
+	// router's own 404, as a listener without the route does.
+	agentsRouteMissing atomic.Bool
 }
 
 const stoppedLastSeen = 1762000000000
@@ -91,6 +101,16 @@ func newQueueingListener(t *testing.T, sessions map[string]fakeSession) *queuein
 			listener.writeSessions(w)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			listener.writeRegistry(w, r)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/legion/agents/sessions/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/")
+			listener.mu.Lock()
+			role := listener.sessions[id].agentRole
+			listener.mu.Unlock()
+			if listener.agentsRouteMissing.Load() {
+				http.NotFound(w, r)
+				break
+			}
+			writeLegionAgent(w, id, role, listener.agentsFail.Load())
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			listener.writeSend(t, w, r)
 		default:

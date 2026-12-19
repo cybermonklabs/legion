@@ -4,8 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
 // A session that follows an issue in the form naming the issue's project
@@ -37,10 +35,12 @@ func TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable(t *testing.T) {
 		{"session_id": "old-form", "last_seen": 1800000000000},
 		{"session_id": "new-form", "last_seen": 1800000000001},
 	})
-	s := &server{deps: Deps{Envoy: envoy.New(envoyURL)}}
+	_, _, _, s := newRegisteredTestServer(t, testServerOptions{envoyURL: envoyURL})
 
 	response := httptest.NewRecorder()
-	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	s.writeSubscribers(response, request, issueSubscriberBase("TEST-1"))
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}

@@ -158,6 +158,14 @@ var Allowed = []Exception{
 	// next, and an admission deletes the rows of every process that is no member, so a count a
 	// crash left behind is cleared rather than replayed.
 	{Function: Function{"internal/dispatch/docs/conditional_edit_queue.go", "Service.releaseConditionalEdit"}, Reason: "writes the queue's own count after the edit, which no key marks"},
+	// The listener's answer of who is running, stored for every process by the one fetch every
+	// waiting read shares (fetchRouteRoster), on the server's lifetime rather than the request's: a
+	// write's audience reads the route roster for the roles of the sessions it names
+	// (withoutHiddenSubscribers), which may start that fetch. It is a cache of the listener's
+	// answer, never the request's own work, stored only over an older answer (sent_at moves
+	// forward alone), so a repeat after a takeover writes nothing the key would mark; a failure is
+	// only logged, and this process serves its own answer.
+	{Function: Function{"internal/dispatch/api/issue_route_status.go", "server.storeRouteRoster"}, Reason: "stores the listener's answer the route roster caches, on the server's lifetime, which no key marks"},
 }
 
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations

@@ -873,6 +873,39 @@ func NoRoleHolderError(role string) string {
 	return "no holder for role " + role
 }
 
+// UnknownLegionAgentError is the error text of the listener's 404 for a session the Legion agent
+// registry holds no entry of (GET /v1/legion/agents/sessions/<id>): `unknown legion agent <id>`.
+// Dispatch reads this answer, and no other 404, as "the session is no Legion agent"
+// (dispatch/envoy.Client.LegionAgentRole).
+func UnknownLegionAgentError(sessionID string) string {
+	return "unknown legion agent " + sessionID
+}
+
+// MaxLegionAgentSessionIDBytes is the most bytes of a session id the Legion agent registry holds an
+// entry of (IsLegionAgentSessionID).
+const MaxLegionAgentSessionIDBytes = 128
+
+// IsLegionAgentSessionID is whether id is a session id the Legion agent registry can hold an entry
+// of: one key token of its bucket - letters, digits, '-' and '_', so nats.go's key alphabet without
+// the dot, which separates tokens, and without the slash, which would split the registry route's
+// path, and the equals sign - of at most MaxLegionAgentSessionIDBytes bytes. The registry refuses
+// every other id (legionagents.ValidateSessionID), so it holds no entry of one. The listener still
+// registers a session under such an id and lets it claim a Legion role, so Dispatch reads such a
+// session as one the registry cannot clear, without asking (dispatch/envoy.Client.LegionAgentRole).
+func IsLegionAgentSessionID(id string) bool {
+	if id == "" || len(id) > MaxLegionAgentSessionIDBytes {
+		return false
+	}
+	for index := range len(id) {
+		switch c := id[index]; {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // RoleRefusal is the 404 of a role with no live holder, which GET /v1/roles/<role> answers, a
 // role send through POST /v1/messages/publish that kept nothing answers - one with keep false, one
 // that names no source session and delivers no Dispatch post (its Error says so), or one whose keep

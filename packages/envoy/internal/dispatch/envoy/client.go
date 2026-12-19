@@ -1038,6 +1038,53 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	return c.readSession(ctx, sessionID, includeUnresponsiveAndStopped)
 }
 
+// LegionAgentRole reads the role token the listener's Legion agent registry holds for sessionID
+// (GET /v1/legion/agents/sessions/<id>, cmd/listener's legionAgentSessionHandler): the Legion
+// agent the session is or was, `legion-<project>-<issue>-<role>`. The daemon writes the entry when
+// the agent registers, the entry outlives the session, and the first entry written for a session
+// stands, since the registry moves no recorded session to another issue or role, so it names a
+// stopped agent as well as a running one. The entry is only as true as its first writer: the
+// listener refuses a registry write only from a secrets-broker token, so any caller of an open
+// listener's /v1 and every holder of the daemon's Envoy bearer can write one. The listener's own
+// 404, `unknown legion agent <id>` (listenerwire.UnknownLegionAgentError), is ErrNotFound: the
+// session is no Legion agent. Every other answer is ErrUnavailable, a 404 with another body and a
+// 400 among them - a listener without the route answers its router's 404 - so a caller never takes
+// a read it could not make for "not an agent". So is a session id the registry can hold no entry
+// of (listenerwire.IsLegionAgentSessionID), which is asked nothing: the listener registers a
+// session under any id of nats.go's key alphabet, '=' and '/' among them, and lets it claim a Legion
+// role, so the registry's silence on such an id clears nothing.
+func (c *Client) LegionAgentRole(ctx context.Context, sessionID string) (string, error) {
+	if !listenerwire.IsLegionAgentSessionID(sessionID) {
+		return "", fmt.Errorf("%w: the Legion agent registry can hold no entry of session id %q, so it cannot say whose agent the session is",
+			ErrUnavailable, sessionID)
+	}
+	route := "/v1/legion/agents/sessions/" + url.PathEscape(sessionID)
+	response, err := c.get(ctx, route, "")
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		var refusal listenerwire.APIError
+		if err := json.NewDecoder(response.Body).Decode(&refusal); err == nil && refusal.Error == listenerwire.UnknownLegionAgentError(sessionID) {
+			return "", ErrNotFound
+		}
+		return "", fmt.Errorf("%w: GET %s returned 404 that names no unknown agent", ErrUnavailable, route)
+	default:
+		return "", unavailableGetStatus(response, route)
+	}
+	var agent listenerwire.LegionAgentAnswer
+	if err := json.NewDecoder(response.Body).Decode(&agent); err != nil {
+		return "", fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+	}
+	if agent.RoleToken == "" {
+		return "", fmt.Errorf("%w: GET %s answered an entry with no role token", ErrUnavailable, route)
+	}
+	return agent.RoleToken, nil
+}
+
 // SessionPlugin reads plugin telemetry without adding fields to the session roster.
 func (c *Client) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
 	info, err := c.readSessionInfo(ctx, sessionID, includeUnresponsive)

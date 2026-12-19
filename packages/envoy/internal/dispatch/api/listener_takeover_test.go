@@ -72,6 +72,13 @@ const takeOverSession = `{"session_id":"s1","title":"planner","roles":[],"capabi
 
 func (l *takeOverListener) serve(w http.ResponseWriter, r *http.Request) {
 	defer l.calls.took()()
+	// The registry names s1 no agent, as the listener answers a session it holds no entry of. A
+	// session's reach reads it after the session's own read (sessionReach); it is no try of the
+	// sender's, so no script answers it and no observation reads the attempt at it.
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/legion/agents/sessions/") {
+		writeLegionAgent(w, strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/"), "", false)
+		return
+	}
 	body, _ := io.ReadAll(r.Body)
 	route := takeOverRoute("")
 	var send resumeSend

@@ -64,6 +64,8 @@ func newBroadcastListener(
 			})
 			state.Unlock()
 			_, _ = w.Write([]byte(`{"event_id":"envelope-` + request.TargetSession + `","recipient":"` + request.TargetSession + `"}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/legion/agents/sessions/"):
+			writeLegionAgent(w, strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/"), "", false)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

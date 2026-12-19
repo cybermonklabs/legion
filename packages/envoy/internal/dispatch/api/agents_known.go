@@ -219,7 +219,7 @@ func (s *server) knownTitlesSeenBy(r *http.Request, sessions []knownSession) err
 	if err != nil {
 		return err
 	}
-	hidden, err := s.hiddenSessions(r.Context(), viewer, listed)
+	hidden, err := s.hiddenSessions(r.Context(), viewer, listed, legionAgents{})
 	if err != nil {
 		return err
 	}

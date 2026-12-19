@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+    A session that the listener's Legion agent registry names an agent of a role
+    (`GET /v1/legion/agents/sessions/<id>`), running or stopped, is held to the writer's reach of
+    that role's project: a message to it by its id fails `no live session <id>` with nothing sent
+    or stored, an ask's answer leaves it out of `named_targets`, and an issue's route to it is
+    refused `400 ROUTE_INVALID`, as for a session that holds the role. An issue's or a document's
+    subscriber list, and a write's `write_recipients`, leave it out for a reader who does not see
+    the project, and a broadcast leaves it out as `no live session`, with no title and nothing
+    stored for it. A registry read that fails refuses the send, with the listener's outage as its
+    error, answers an issue's route and a broadcast `503 ENVOY_UNAVAILABLE`, hides the session
+    from a list and makes a write's audience not `known`, except for a writer or reader that sees
+    every project Dispatch holds, private ones included; only the registry's own `unknown legion
+    agent` answer says a session is no agent, and a session id the registry can hold no entry of is
+    asked nothing and read as a registry read that failed, since the listener lets a session of
+    such an id claim a Legion role. Dispatch now reads the registry, where it read none before.
+    The registry is only as true as the first entry written for a session: the listener refuses a
+    registry write only from a secrets-broker token, so any caller of an open listener's `/v1` and
+    every holder of the daemon's Envoy bearer, which every launched agent holds, can write one.
+time: 2026-12-18T19:33:52Z
+custom:
+    Issue: INFRA-6630

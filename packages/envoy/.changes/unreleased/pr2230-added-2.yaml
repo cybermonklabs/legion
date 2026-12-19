@@ -7,8 +7,8 @@ body: |-
   Dispatch first checks the writer's view of the project. If the role lookup's 404 says
   `answering: true` (`GET /v1/roles/{role}`), Dispatch publishes for the role. Otherwise,
   Dispatch keeps a legitimate Legion role for its next holder after its role-name, issue and
-  project-part checks. Dispatch reads no Legion agent registry and chooses no stopped
-  session itself. A session whose lookup says `handoff` is the
+  project-part checks. Dispatch chooses no stopped session itself. A session whose lookup says
+  `handoff` is the
   attempt's session whatever the delivery mode (the capability check is skipped), the send goes
   to it through the listener, which hands it to the agent's daemon, so the attempt is `sent`,
   and the reply the daemon posts as that session on that attempt is accepted. That send carries

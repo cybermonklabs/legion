@@ -43,8 +43,9 @@ const (
 // read of any other session, such as gone (unknownSession), answers no handoff. While notAnswering
 // is set the project does not answer - its daemon runs without `answers` - and its reads leave both
 // fields out, as a listener that hands nothing off or predates them does; with writesFalse set too
-// they write each out false. A request to any of the listener's Legion routes fails the test:
-// Dispatch makes none.
+// they write each out false. Its Legion agent registry names stopped-1 and stopped-2 the agents of
+// handedOffRole (GET /v1/legion/agents/sessions/<id>) and no other session an agent; any other of
+// the listener's Legion routes fails the test: Dispatch reads none of them.
 //
 // It takes every send, as its hand-off does, and records the session each one is for and the
 // hand-off subject it publishes it on (listenerwire.LegionHandoffSubject). While refuseSends is set
@@ -81,8 +82,15 @@ func newStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 	listener := &stoppedAgentListener{}
 	listener.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/legion/agents/sessions/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/")
+			agent := ""
+			if id == stoppedAgent || id == stoppedNewest {
+				agent = handedOffRole
+			}
+			writeLegionAgent(w, id, agent, false)
 		case strings.HasPrefix(r.URL.Path, "/v1/legion/"):
-			t.Errorf("Dispatch asked the listener %s %s: it reads none of the listener's Legion routes", r.Method, r.URL.Path)
+			t.Errorf("Dispatch asked the listener %s %s: it reads none of the listener's Legion routes but a session's registry entry", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(`[]`))
