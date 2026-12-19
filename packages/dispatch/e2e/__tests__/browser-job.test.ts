@@ -25,7 +25,19 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const tools = fileURLToPath(new URL("../tools/", import.meta.url));
 const fixtures = fileURLToPath(new URL("./fixtures/browser-job/", import.meta.url));
-const anchorReader = join(tools, "job", "ci-anchor.sh");
+/** browser-job.sh and each file of job/ that it runs, sources or reads, as paths from this file. A
+ *  repository of the test's own holds each where the real one sits. They are named one by one, and
+ *  job/ is not copied whole, so that the structure census (web/scripts/census/groups/scripts.ts)
+ *  finds the test that runs each of them. */
+const copiedTools = [
+  "../tools/browser-job.sh",
+  "../tools/job/catalog.sh",
+  "../tools/job/ci-anchor.sh",
+  "../tools/job/job.template.yaml",
+  "../tools/job/pod.sh",
+  "../tools/job/render.sh",
+];
+const anchorReader = fileURLToPath(new URL("../tools/job/ci-anchor.sh", import.meta.url));
 const fixture = (name: string) => readFileSync(join(fixtures, name), "utf8");
 
 const root = mkdtempSync(join(tmpdir(), "browser-job-test-"));
@@ -60,7 +72,7 @@ function trapped(): { bin: string; called: string } {
   return { bin, called };
 }
 
-/** A repository of the test's own holding browser-job.sh and job/ where the real ones sit, and one
+/** A repository of the test's own holding each of `copiedTools` where the real one sits, and one
  *  commit for each ci.yaml text, in order; answers the repository and the commits. */
 function repository(...ciTexts: readonly string[]): {
   env: Record<string, string>;
@@ -69,10 +81,11 @@ function repository(...ciTexts: readonly string[]): {
 } {
   const dir = scratch();
   const repo = join(dir, "repo");
-  const toolsCopy = join(repo, "packages", "dispatch", "e2e", "tools");
-  mkdirSync(toolsCopy, { recursive: true });
-  cpSync(join(tools, "browser-job.sh"), join(toolsCopy, "browser-job.sh"));
-  cpSync(join(tools, "job"), join(toolsCopy, "job"), { recursive: true });
+  const e2eCopy = join(repo, "packages", "dispatch", "e2e");
+  mkdirSync(join(e2eCopy, "tools", "job"), { recursive: true });
+  for (const tool of copiedTools) {
+    cpSync(fileURLToPath(new URL(tool, import.meta.url)), join(e2eCopy, tool.slice("../".length)));
+  }
   const env = { PATH: process.env.PATH ?? "", ...versionControlEnvironment(join(dir, "home")) };
   const git = (...args: string[]) => {
     const ran = Bun.spawnSync(["git", ...args], { cwd: repo, env, stderr: "pipe", stdout: "pipe" });
