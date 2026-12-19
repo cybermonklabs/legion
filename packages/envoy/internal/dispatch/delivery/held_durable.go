@@ -529,8 +529,8 @@ func (d *heldDurable) withinHold(parent context.Context, within time.Duration) (
 const heldElsewhere = "dispatch delivery: NATS consumer held by another process; standing by"
 
 // holdChangedSinceRead is the standby line of an intake whose take of a hold its read found free
-// took nothing: between the two, another process took the hold, or recorded another token in it.
-// The next try reads the hold again.
+// took nothing: between the two, another process took the hold, or the holder the row names, which
+// can be this intake, recorded another token in it. The next try reads the hold again.
 const holdChangedSinceRead = "dispatch delivery: the NATS consumer's hold changed between this intake's read and its take; standing by"
 
 // takeHold takes the durable's hold when no holder holds it live, keeping the token its row

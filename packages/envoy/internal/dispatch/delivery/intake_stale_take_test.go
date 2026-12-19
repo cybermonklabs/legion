@@ -32,9 +32,8 @@ import (
 // its statements, in the order heldDurable.takeOver and heldDurable.stop send them: it takes the
 // hold, records the start its take-over would create the durable at (the stream sequence after
 // the floor, takeOverStart's), deletes the durable and lapses the hold. Its hold renews at no
-// moment of the test: an intake's renewal that its stop abandoned can still land after the lapse
-// and revive the row (duty.Hold), which would leave the standby's take nothing to replace. The
-// row then lets the take go and moves the standby through its tries until one delivers.
+// moment of the test, so its row stays as its lapse left it until the standby's take. The row
+// then lets the take go and moves the standby through its tries until one delivers.
 func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

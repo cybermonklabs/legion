@@ -258,7 +258,8 @@ func Expiry(ctx context.Context, db Holds, name string) (remaining time.Duration
 // arm one timer to its lapse, as with Expiry, from the same read. A lapsed row that nobody has
 // taken over or released answers its token with remaining zero or negative; no row answers "" and
 // zero. TryHold records its own token as it takes a lapsed hold, so a holder that needs the token
-// the lapsed hold recorded reads it here first.
+// the lapsed hold recorded reads it here first, and passes it to TryHold as HoldOptions.Token with
+// CompareToken set, so a token recorded after this read is not replaced.
 func HoldToken(ctx context.Context, db Holds, name string) (token string, remaining time.Duration, err error) {
 	var micros int64
 	err = db.QueryRow(ctx, holdToken, name).Scan(&token, &micros)
