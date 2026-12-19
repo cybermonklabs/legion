@@ -45,6 +45,25 @@ def Idle (t : Task) : Prop := t.state = TaskRunning ∧ t.wait = ""
 
 instance (t : Task) : Decidable (Idle t) := by unfold Idle; infer_instance
 
+/-- Where a task's passed head has been recorded: its steps passed, or its line has a place whose pass records the
+head and it stands past every such place (`passAttested`: a step of the type implementation where the task implements,
+else a step place, neither the retro nor the merge). -/
+def HeadRecordedAt (t : Task) : Prop :=
+  let R (j : Nat) : Prop :=
+    (implements t = true → (t.line.getD j default).implements = true) ∧
+      (implements t = false → ((t.line.getD j default).phase != Retro &&
+        (t.line.getD j default).phase != Merging) = true)
+  stepsPassed t = true ∨ ((∃ j < t.line.length, R j) ∧ ∀ j < t.line.length, R j → j + 1 < t.«at».toNatClampNeg)
+
+/-- A running task at place 1 has recorded no head. -/
+theorem not_headRecordedAt_one (t : Task) (hs : t.state = TaskRunning) (h1 : t.«at» = 1) : ¬ HeadRecordedAt t := by
+  rintro (h | ⟨⟨j, hj, hr⟩, hall⟩)
+  · simp [stepsPassed, hs, TaskRunning, TaskPassed, TaskVerifying, TaskDone] at h
+  · have h2 := hall j hj hr
+    have h3 : (1 : Int64).toNatClampNeg = 1 := by decide
+    rw [h1, h3] at h2
+    omega
+
 /-- The phase of the step a task stands at. -/
 def phaseAt (t : Task) : Phase := (stepAt t t.«at»).1.phase
 
@@ -160,14 +179,17 @@ def mergeTakes (s : State) (pr : PullRequest) : List (String × Int64) :=
 task's last passed head is an ancestor of the head of the issue's base branch (LEGION 2026-12-18 00:51Z; the loader's
 line in `local/on-main-for-go.md` §3, `corerun/workflowcore/load.go:217-223` at daemon-cutover 8ddf85a2). A person's
 merge outside Legion's merge sets it; the base branch only moves forward, so a head on main stays on main. Nothing else
-of a task changes. -/
+of a task changes. A task with no passed head keeps the flag it had (loader contract: the flag is computed from the
+passed head, `local/on-main-for-go.md` §3, and a task with no passed head loads it unchanged; Go test
+`TestATaskWithNoPassedHeadLoadsNotOnMain`, named in `local/progress-for-go.md`). -/
 def AncestryWrite (s : State) (tasks : List Task) : Prop :=
   tasks.length = s.tasks.length ∧
     ∀ k, k < tasks.length →
       let t := s.tasks.getD k default
       let t' := tasks.getD k default
       t' = { t with passedHeadOnMain := t'.passedHeadOnMain } ∧
-        (t.passedHeadOnMain = true → t'.passedHeadOnMain = true)
+        (t.passedHeadOnMain = true → t'.passedHeadOnMain = true) ∧
+        (t.passedHead = "" → t'.passedHeadOnMain = t.passedHeadOnMain)
 
 /-- The engine's settle of task `task`'s review round on the row the record holds, with no new decision
 (`settleRound`, `workflow/review.go:1733-1734`, its body `settleReview` at `:1737-1809`, at daemon-cutover 1f57adef),
@@ -640,6 +662,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       (t.passedHead = (taskAt s i).passedHead ∨ t.passedHead ≠ "" ∧
         ((taskAt s i).«at» = lastImplementation (taskAt s i) ∨ implements (taskAt s i) = false)) →
       EngineMoveAhead (taskAt s i) t →
+      (s.attests = true → HeadRecordedAt t → t.passedHead ≠ "") →
       (t.state = TaskPassed → (stepAt t t.«at»).1.attests = true → ¬ t.«at» < lastImplementation t →
         implements t = true → (evidenceOf s.evidence t.id t.id t.«at»).2 = true ∧
           (evidenceOf s.evidence t.id t.id t.«at»).1.sourceHead = t.passedHead ∧
@@ -659,6 +682,16 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `record/plan.go:1554-1556`, `engine_children.go:133-158`, `next_change.go:101-146`), which `newRun` and
   `readmitCarried` are (copy fidelity, decided 2026-12-18; the over-wide return is `LeftNeed.wanted_route`). -/
   | wanted (s : State) : EngineWrite s { s with outOfWorkflow := true } [] []
+  /-- The end of every task of the issue where it stands, in one transaction: the leave (`endTaskWithLeave` →
+  `endTasks`, `workflow/linger.go:438-468`: each task moved where it stands to record `done` or `left`, `leaveState`
+  `:414-427`, both loaded as done, `corerun/workflowcore/line.go:211-219`) and the end of a next change with no pull
+  request (`endChange` → `endTasks`, `workflow/next_change.go:593-605`). Each task's passed head is kept. A done or
+  left task never moves again (`FinishedTask`, `intake/facts.go:3453-3472`); only a new generation replaces the tasks.
+  Modelled as one write, since Go makes it one transaction (fidelity, decided 2026-12-19). -/
+  | endTasks (s : State) (ts : List Task) : ts.length = s.tasks.length →
+      (∀ k < s.tasks.length, ts.getD k default =
+        { taskAt s k with state := (if Finished (taskAt s k) then (taskAt s k).state else TaskDone), wait := "" }) →
+      EngineWrite s { s with tasks := ts } [] []
   /-- The engine's review handler on a deciding GitHub review of a task's own pull request (`Engine.review`,
   `workflow/engine.go:429-430`, `workflow/review.go:1049-1196` at daemon-cutover 1f57adef; `ReviewHandler.lean` at
   `origin/infra-6532/review-handler` 7cdf8a76, which reads the engine's standing, `enginePhaseAt` = `record.PhaseAt`, so
@@ -697,11 +730,15 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | tell (s : State) (m : Told) : m.kind = ToldInputHead →
       (∃ rest, m.key = s.issue ++ ":" ++ toString s.generation ++ ":" ++ rest) →
       EngineWrite s { s with told := putTold s.told m } [] []
-  /-- G6. A task waits for its attestation (`waitAttestation`, `workflow/attestation.go:339-353`:
-  `SetStepWait(attestation)`, `record/plan_tasks.go:268-288`, refused unless running; nothing where it already
-  waits, `:340-342`): from `returnAttested` (`:265`, a task that implements nothing, `engine_transition.go:103`) or at
-  the merge's gate (`engine_transition.go:164-171`: a task that merges, moving to the place after its steps, so it
-  stands at its last step place, as the copy's merge gate reads it, `WaitsAtMergeGate`). The gate is reached from the
+  /-- G6. A task waits for its attestation at the merge's gate (`waitAttestation`, `workflow/attestation.go:339-353`:
+  `SetStepWait(attestation)`, `record/plan_tasks.go:268-288`, refused unless running; nothing where it already waits,
+  `:340-342`; from `engine_transition.go:164-171`: a task that merges, moving to the place after its steps, so it
+  stands at its last step place, as the copy's merge gate reads it, `WaitsAtMergeGate`). The gate runs after the
+  transition's head block in the same call (`:136-162`, its guard holds when the gate fires, `:139`), whose
+  `SetPassedHead` refuses an empty head and rolls the fact back (`record/attestations.go:247-250`), so the task carries
+  a passed head. The other wait Go makes, `returnAttested`'s (`attestation.go:224-267`), is reached only by a
+  work-returning trigger (`line.go:717-719`) from the review's rejection or the join's return (`review.go:1764-1766`,
+  `join.go:420-432`), so it is part of `reviewHandler` and `roundSettle`, not this write. The gate is reached from the
   transition the round's approval triggers (`workflow/review.go:1775`), after `approveAttestation`
   (`attestation.go:165-211`) wrote the task's own pass at that place in the same fact: where the task implements and its
   attestation reads the step it waits at, its own evidence there is a pass at its passed head. `putScope` (`:351`)
@@ -709,8 +746,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | waitAttest (s : State) (i : Nat) (ra : List AgentOccupant) : i < s.tasks.length → s.attests = true →
       (taskAt s i).state = TaskRunning → (taskAt s i).wait ≠ WaitAttestation →
       (stepAt (taskAt s i) (taskAt s i).«at»).2 = true →
-      (implements (taskAt s i) = false ∨ merges (taskAt s i) = true ∧
-        (isStepPlace (taskAt s i) (taskAt s i).«at» && !isStepPlace (taskAt s i) ((taskAt s i).«at» + 1)) = true) →
+      merges (taskAt s i) = true →
+      (isStepPlace (taskAt s i) (taskAt s i).«at» && !isStepPlace (taskAt s i) ((taskAt s i).«at» + 1)) = true →
+      (taskAt s i).passedHead ≠ "" →
       ((stepAt (taskAt s i) (taskAt s i).«at»).1.attests = true →
         ¬ (taskAt s i).«at» < lastImplementation (taskAt s i) → implements (taskAt s i) = true →
         (evidenceOf s.evidence (taskAt s i).id (taskAt s i).id (taskAt s i).«at»).2 = true ∧
@@ -748,15 +786,19 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `corerun/workflowcore/line.go:39-42`). The issue and each issue above it are written. The line and rules change only
   where the run has no row (`record/run_retro.go:131-157`); a retro step's start writes the row first
   (`workflow/steps.go:382-387`, `markRunStartedAtRetro`, `engine_phase_start.go:258-280`), so with no row every task
-  stands at place 0, or the task that just moved stands at its first step, a working step (`plan/validate.go:827`;
-  `line.go:30-46`). A run started under the earlier release has its row: migration `20261126164240_run_retros` wrote
+  stands at no act unstarted (record `waiting`, loaded running at place 0 waiting for nothing, `line.go:191-224`; a
+  task stopped there is held, `:209-210`, which `NoHolds` excludes), or the task that just moved stands at its first
+  step, a working step, running and waiting for nothing or its join (`plan/validate.go:827`; `line.go:30-46, 532-546,
+  617-619`), so none passed and none waits for its attestation. A run started under the earlier release has its row:
+  migration `20261126164240_run_retros` wrote
   one for every started run and its ancestors, and later migrations (`20261201090000`, `20261206214137`) keep existing
   rows' lines. **Named deploy-time gap**: a database where a daemon older than that migration starts runs after it, or
   rolled back past it, which the migration's header forbids. -/
   | runStarted (s : State) (tasks : List Task) : s.attests = false → tasks.length = s.tasks.length →
       (∀ k, k < s.tasks.length → tasks.getD k default = { taskAt s k with line := (tasks.getD k default).line } ∧
         ((tasks.getD k default).line = (taskAt s k).line ∨ (tasks.getD k default).line = besideMerge (taskAt s k).line)) →
-      (∀ t ∈ s.tasks, t.«at» = 0 ∨ t.«at» = 1 ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging) →
+      (∀ t ∈ s.tasks, Unstarted t ∨
+        (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging)) →
       EngineWrite s { s with attests := true, tasks } [] []
   /-- G11. The owner's sign-off (`signOff`, `workflow/engine_acceptance.go:279-321`, past `signOffRefusal`
   `:384-409`, the task standing at its acceptance, `actScope`): `MarkSignedOff` (`:316-319`,
@@ -828,8 +870,10 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `admit/admit.go:2242-2485`, only where its old tree is unrecorded or neither live nor lingering, `:2126-2141`):
   `CarryPlan(..., true)` (`record/plan.go:1538-1602`) copies each task where it stood, its evidence and its join
   waits, and ends a wait for an agent (`:1579-1583`); the run record is carried (`admit.go:2424`, so `attests` stays);
-  the told marks are keyed by the new generation (`load.go:399`); its pull requests are written again
-  (`admit.go:2397-2409`); it roots its own tree (`:2273`), with no children wait (`:2283-2284`), owing no merger
+  the told marks are keyed by the new generation (`load.go:399`); its pull requests are written again unchanged but
+  for their head run (`pr.Run = nil; PutPullRequest(pr)`, `admit.go:2397-2409`: state, base and merge into the issue's
+  base kept, so each task's pull request state and its merge stay); it roots its own tree (`:2273`), with no children
+  wait (`:2283-2284`), owing no merger
   (`:2318`). The old generation's open runs and owes move into the new generation where it carries their task at their
   place, and end or are withdrawn where it does not (`carriedRuns`, `carriedOwes`; LEGION 2026-12-18 22:40Z, OwesApart
   (a), remap form, its 08:34Z item 10): the task keeps its next move, and no run or owe of an old generation stays
@@ -846,9 +890,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
         taskAt s' k = { taskAt s k with
           wait := (if (taskAt s k).wait = WaitAgent then "" else (taskAt s k).wait),
           retroHeldTold := (taskAt s' k).retroHeldTold, joinUnqueued := (taskAt s' k).joinUnqueued,
-          agentHeldByChildren := false, pullState := (taskAt s' k).pullState, pullHead := (taskAt s' k).pullHead,
-          pullMergeForward := (taskAt s' k).pullMergeForward,
-          pullMergedIntoIssueBase := (taskAt s' k).pullMergedIntoIssueBase }) →
+          agentHeldByChildren := false, pullHead := (taskAt s' k).pullHead,
+          pullMergeForward := (taskAt s' k).pullMergeForward }) →
       RowsCarried s.rows s'.rows → OpenRunsRemapped s.openRuns rs → s.movedAt ≤ s'.movedAt →
       s' = { s with
         generation := s'.generation, runs := [], tasks := s'.tasks, told := [], tree := s.issue,
@@ -964,7 +1007,8 @@ inductive CloseAct : State → Act → Prop
   | runStarted (s : State) (tasks : List Task) : s.attests = false → tasks.length = s.tasks.length →
       (∀ k, k < s.tasks.length → tasks.getD k default = { taskAt s k with line := (tasks.getD k default).line } ∧
         ((tasks.getD k default).line = (taskAt s k).line ∨ (tasks.getD k default).line = besideMerge (taskAt s k).line)) →
-      (∀ t ∈ s.tasks, t.«at» = 0 ∨ t.«at» = 1 ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging) →
+      (∀ t ∈ s.tasks, Unstarted t ∨
+        (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging)) →
       CloseAct s (.write { s with attests := true, tasks })
   /-- The hand-off of a ready task's start to the core where its agent is busy (`Events.AwaitAgent`,
   `corerun/workflowcore/events.go:180-203`). -/
@@ -985,7 +1029,9 @@ theorem readyWrite_engineMove (s : State) (i : Nat) (hi : i < s.tasks.length)
       rw [hU.2.2]; decide
     · rw [hU.2.2]; simp [stepAt] <;> rfl
   have h := EngineWrite.engineMove s i { taskAt s i with «at» := 1, joinUnqueued := false } false s.runningAgents hi
-    rfl (Or.inl rfl) (Or.inl rfl) hA (fun h => absurd (hU.1.symm.trans h) (by decide))
+    rfl (Or.inl rfl) (Or.inl rfl) hA
+    (fun _ hR => (not_headRecordedAt_one { taskAt s i with «at» := 1, joinUnqueued := false } hU.1 rfl hR).elim)
+    (fun h => absurd (hU.1.symm.trans h) (by decide))
     (Or.inr (Or.inl ⟨hU.1, hU.2.1, h1⟩)) (fun h => by simp at h) (Or.inl rfl)
   have hr : ({ taskAt s i with «at» := 1, joinUnqueued := false } : Task).state = TaskRunning := hU.1
   have c2 : ¬ (isDone { taskAt s i with «at» := 1, joinUnqueued := false } = true) := by
