@@ -3,35 +3,116 @@ its base, each with its harnesses.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls tree_checks_targets()."""
 
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # Checks that read only the files of the tree.
 _TREE_CHECKS = {
-    # "Check every Bun install reads .bun-version"
-    "check_bun_version": ["check-bun-version.sh"],
     # "Check the browser image's Playwright is the one bun.lock resolves"
     "check_playwright_version": ["check-playwright-version.sh"],
-    # "Check frozen Bun installs copy every workspace manifest"
-    "check_bun_workspace_manifests": ["check-bun-workspace-manifests.sh"],
     # "Check every manifest names the one exact zod"
     "check_zod_version": ["check-zod-version.sh"],
     # "Check the saved gh help is the worker image's gh"
     "check_gh_version": ["check-gh-version.sh"],
     # "Check the gitleaks the release lane fetches is the one the daemon links"
     "check_gitleaks_version": ["check-gitleaks-version.sh"],
-    # "Check every tool asset of .github/ci-tools.yaml agrees with its pin"
-    "check_ci_tools": ["check-ci-tools.sh"],
-    # "Check every remote action is pinned to a commit SHA, every setup-go step reads Go from
-    # go.dev, and every buildx step skips the builder's teardown"
-    "check_action_pins": ["check-action-pins.sh"],
     # "Check every fireEvent call of the Dispatch suite carries its own reason"
     "check_fireevent_reasons": ["check-fireevent-reasons.sh"],
     # "Check every reading of a reader's place and every scroll write goes through one module"
     "check_readers_place": ["check-readers-place.sh"],
     # "Check the release workflows keep credentials out of jobs that run dependency code"
     "check_release_credentials": ["check-release-credentials.sh"],
+}
+
+# Checks that walk the tree for the files of their kind, wherever they are. The data of each is the
+# files of //:tree that its script's walk keeps, by name or directory, and the files it opens by
+# path (bazel/tree_files.bzl: `files` holds tree_files' attributes), with the scripts it imports.
+# A change to any other file of the tree leaves its result cached, and a file of its kind that a
+# change adds anywhere joins its data through //:tree.
+_WALK_CHECKS = {
+    # "Check every Bun install reads .bun-version": every workflow and action file, Dockerfile and
+    # tool-manager manifest (check-bun-version.sh, the lists its walk() feeds), the pin,
+    # .github/ci-images.yaml, whose rows say which Bun a base image carries, and MODULE.bazel; and
+    # ci_images.py, whose reference grammar it imports.
+    "check_bun_version": {
+        "data": ["ci_images.py"],
+        "files": {
+            "directories": [
+                ".config/mise",
+                ".github/workflows",
+                ".mise",
+            ],
+            "name_prefixes": ["Dockerfile."],
+            "name_suffixes": [".Dockerfile"],
+            "names": [
+                ".mise.local.toml",
+                ".mise.toml",
+                ".tool-versions",
+                "Dockerfile",
+                "action.yaml",
+                "action.yml",
+                "mise.local.toml",
+                "mise.toml",
+            ],
+            "paths": [
+                ".bun-version",
+                ".github/ci-images.yaml",
+                "MODULE.bazel",
+            ],
+        },
+        "src": "check-bun-version.sh",
+    },
+    # "Check frozen Bun installs copy every workspace manifest": every Dockerfile, and the root
+    # package.json and each workspace manifest it lists, which are package.json files too
+    # (check-bun-workspace-manifests.sh).
+    "check_bun_workspace_manifests": {
+        "data": [],
+        "files": {
+            "name_prefixes": ["Dockerfile."],
+            "name_suffixes": [".Dockerfile"],
+            "names": [
+                "Dockerfile",
+                "package.json",
+            ],
+        },
+        "src": "check-bun-workspace-manifests.sh",
+    },
+    # "Check every tool asset of .github/ci-tools.yaml agrees with its pin": every file under
+    # .github/, which rules 3 and 4 sweep and where the manifest, its helper ci-tools.sh and
+    # repo-paths.sh are, and the pins outside it that a row answers to (check-ci-tools.sh, its
+    # data section). The file a no_second_source entry names in pinned_in outside .github/ is
+    # among those pins (packages/daemon/docker/worker.Dockerfile today): the check refuses an entry
+    # whose file it cannot read, so an entry that names another one adds that path here.
+    "check_ci_tools": {
+        "data": [],
+        "files": {
+            "directories": [".github"],
+            "paths": [
+                ".bazelversion",
+                ".bun-version",
+                "packages/daemon/docker/worker.Dockerfile",
+                "packages/envoy/infra/internal/pulumitest/pulumitest.go",
+                "packages/envoy/loadtest/cluster/render-nats.sh",
+            ],
+        },
+        "src": "check-ci-tools.sh",
+    },
+    # "Check every remote action is pinned to a commit SHA, every setup-go step reads Go from
+    # go.dev, and every buildx step skips the builder's teardown": every workflow and every action
+    # file (check-action-pins.sh, its walk()).
+    "check_action_pins": {
+        "data": [],
+        "files": {
+            "directories": [".github/workflows"],
+            "names": [
+                "action.yaml",
+                "action.yml",
+            ],
+        },
+        "src": "check-action-pins.sh",
+    },
 }
 
 # Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
@@ -239,6 +320,19 @@ def tree_checks_targets():
             src = command[0],
             args = command[1:],
             data = ["//:tree"],
+            tools = ["pyyaml"],
+        )
+
+    for name, check in _WALK_CHECKS.items():
+        tree_files(
+            name = name + "_files",
+            srcs = ["//:tree"],
+            **check["files"]
+        )
+        tool_harness_test(
+            name = name,
+            src = check["src"],
+            data = check["data"] + [":%s_files" % name],
             tools = ["pyyaml"],
         )
 
