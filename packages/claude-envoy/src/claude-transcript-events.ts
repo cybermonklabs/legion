@@ -738,8 +738,9 @@ function listed(table: Readonly<Record<string, true>>, value: unknown): boolean 
  * call a stop cut short included, so neither stands between a call and its result. No prompt,
  * delivery, queued command, meta row or task notification ends a turn: each can come while a call
  * runs. A prompt a person types or a program puts in carries the source Claude Code took it from
- * (`promptSource`), which the interrupt row never does (2.1.310 writes it with none, binary byte
- * 251725180), so a prompt of the interrupt's very words ends no turn.
+ * (`promptSource`, written by 2.1.310's user-row builder at binary byte 251725032), which the
+ * interrupt row never does (built with none at byte 251725307), so a prompt of the interrupt's
+ * very words ends no turn.
  */
 export function claudeTurnEnds(row: Record<string, unknown>): boolean {
   const message = fields(row["message"])
