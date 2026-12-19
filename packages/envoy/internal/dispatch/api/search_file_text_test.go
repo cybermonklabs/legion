@@ -65,8 +65,21 @@ func TestSearchFindsAnUploadedTextFile(t *testing.T) {
 		}
 	}
 
-	words := strings.Fields(distinctSearchWords(90000))
+	// Words of 4 to 7 bytes, most of them 7, cut at the first word past 900 KB, within the 1 MiB
+	// search reads of a file.
+	var words []string
+	size := 0
+	for _, word := range strings.Fields(distinctSearchWords(120000)) {
+		if size >= 900_000 {
+			break
+		}
+		words = append(words, word)
+		size += len(word) + 1
+	}
 	body := strings.Join(words, " ") + "\n"
+	if len(body) < 900_000 {
+		t.Fatalf("the words come to %d bytes, want 900 KB", len(body))
+	}
 	asFile, _ := uploadFileVersion(t, handler, issue, "words.txt", "text/plain", []byte(body))
 	asDocument := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{
 		"name": "words.md", "content": body,
@@ -86,7 +99,8 @@ func TestSearchFindsAnUploadedTextFile(t *testing.T) {
 	}
 }
 
-// distinctSearchWords is n words that no stemmer folds together, about ten bytes each.
+// distinctSearchWords is n words that no stemmer folds together: "zq", one to four letters and
+// "x", so 4 to 7 bytes each for n up to 26^4.
 func distinctSearchWords(n int) string {
 	var text strings.Builder
 	for i := range n {

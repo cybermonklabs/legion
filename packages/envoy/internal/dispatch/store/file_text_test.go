@@ -25,7 +25,8 @@ const (
 	fileTextTableVersion   = 20261218080734
 	fileTextTriggerVersion = 20261218080735
 	// fileTextSearchQueueVersion is the migration that queues a file's search item when its file
-	// text changes, and queues the item of each file whose text was written before it.
+	// text changes, and owes the item of each file whose text was written before it in
+	// file_text_search_owed, which the backlog lane queues one at a time.
 	fileTextSearchQueueVersion = 20261218181249
 )
 

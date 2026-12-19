@@ -331,11 +331,12 @@ func TestTheBacklogLaneWaitsForItsOwnItemAndPausesByItsText(t *testing.T) {
 }
 
 // TestTheBacklogLaneStartsOnceTheRollEnds: while a process of another build serves, the extractor
-// (RunFileTextExtractor) reads no backlog row and owes no search item, though its fresh lane reads
-// a version owed since it started; once that process is gone it owes the item of each text file
-// the search table lacks, such as an upload whose queue row the release before's worker took
-// without writing its item, so that file's item comes back, and it reads the backlog. The search
-// items worker runs beside it, as the boot runs both.
+// (RunFileTextExtractor) leaves the backlog alone - no backlog row read, no item owed, no write of
+// the backlog's turn - though its fresh lane reads a version owed since it started; and once that
+// process is gone it owes the item of each text file the search table lacks, so the items the
+// release before's worker deleted during the roll come back: one whose queue row it took before
+// the extractor started, and one it deleted after, which only an owing after the roll can see. The
+// search items worker runs beside it, as the boot runs both.
 func TestTheBacklogLaneStartsOnceTheRollEnds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -349,17 +350,31 @@ func TestTheBacklogLaneStartsOnceTheRollEnds(t *testing.T) {
 	}
 	backlog, _ := uploadFileVersion(t, handler, issue, "backlog.log", "text/plain", []byte("version one\n"))
 	insertFileVersionAsThePreviousBuild(t, database, nil, backlog, 2, []byte("a version owed before the extractor starts\n"))
-	lost, _ := uploadFileVersion(t, handler, issue, "lost.log", "text/plain", []byte("an upload whose item the release before deleted\n"))
+	taken, _ := uploadFileVersion(t, handler, issue, "taken.log", "text/plain", []byte("an upload whose queue row the release before took\n"))
 	// The release before's worker took these rows and, reading no file, wrote no file's item.
 	if _, err := database.Pool.Exec(ctx, `delete from search_items_queue`); err != nil {
 		t.Fatal(err)
 	}
-	lostItem := func() bool {
+	hasItem := func(id string) bool {
 		t.Helper()
-		_, held := storedSearchItems(t, database, `where id = any($1)`, []string{lost})[searchItemKey{"document", lost}]
+		_, held := storedSearchItems(t, database, `where id = any($1)`, []string{id})[searchItemKey{"document", id}]
 		return held
 	}
+	turnVersion := func() string {
+		t.Helper()
+		var xmin string
+		if err := database.Pool.QueryRow(ctx, `select xmin::text from file_text_backlog_turn`).Scan(&xmin); err != nil {
+			t.Fatal(err)
+		}
+		return xmin
+	}
 	startSearchItemsWorker(t, database)
+	deleted, _ := uploadFileVersion(t, handler, issue, "deleted.log", "text/plain", []byte("an upload whose item the release before deletes during the roll\n"))
+	testwait.Until(t, "the item of the upload stored before the extractor starts", func() (bool, bool) {
+		held := hasItem(deleted)
+		return held, held
+	})
+	turnBefore := turnVersion()
 
 	ctx, cancel := context.WithCancel(ctx)
 	stopped := make(chan struct{})
@@ -381,22 +396,40 @@ func TestTheBacklogLaneStartsOnceTheRollEnds(t *testing.T) {
 		row, _ := readFileTextState(t, database, fresh)
 		return row, row.number == 2 && row.state == "text"
 	})
-	requireFileTextState(t, database, "the backlog row during the roll", backlog, 2, "pending", "")
-	var owed int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from file_text_search_owed`).Scan(&owed); err != nil || owed != 0 {
-		t.Fatalf("during the roll the extractor owed %d items (%v), want none", owed, err)
+	// For 3 s, twelve of the lanes' quarter seconds and three of the worker's seconds, the backlog
+	// stays as it is: a backlog lane that did not wait would claim the backlog row, take the turn,
+	// and owe the taken upload's item, which the worker would then write.
+	for until := time.Now().Add(3 * time.Second); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+		row, _ := readFileTextState(t, database, backlog)
+		var owed int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from file_text_search_owed`).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case row.state != "pending":
+			t.Fatalf("during the roll the backlog row is %+v, want version 2 pending", row)
+		case owed != 0:
+			t.Fatalf("during the roll the extractor owed %d items, want none", owed)
+		case turnVersion() != turnBefore:
+			t.Fatal("during the roll a backlog lane wrote the backlog's turn, want no write")
+		case hasItem(taken):
+			t.Fatal("during the roll the taken upload's item came back, want it back only once the roll ends")
+		}
 	}
-	if lostItem() {
-		t.Fatal("the lost upload has a search item during the roll, so the test cannot show the extractor bringing it back")
+	// The release before's worker deletes another file's item while it still serves.
+	if _, err := database.Pool.Exec(ctx, `delete from search_items where kind = 'document' and id = $1`, deleted); err != nil {
+		t.Fatal(err)
 	}
 
 	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, other); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "the lost upload's item once the roll ended", func() (bool, bool) {
-		held := lostItem()
-		return held, held
-	})
+	for _, id := range []string{taken, deleted} {
+		testwait.Until(t, "the item of "+id+" once the roll ended", func() (bool, bool) {
+			held := hasItem(id)
+			return held, held
+		})
+	}
 	testwait.Until(t, "the backlog lane's write once the roll ended", func() (fileTextState, bool) {
 		row, _ := readFileTextState(t, database, backlog)
 		return row, row.number == 2 && row.state == "text"
