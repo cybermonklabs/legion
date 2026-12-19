@@ -3,12 +3,13 @@
 #
 # Drives telemetry-rig.sh over recorded `go test -v` outputs through a stub `go` on PATH, so it
 # starts no container. The stub answers each test the rig runs by its name: TestOneRecord, the
-# direct sender's, and TestOneRecordThroughTheListener, the listener's. A run whose tests passed is
-# a pass and prints the tests' lines, counting each top-level test once and no subtest; a run
-# where either test failed is not, and prints the failed check; a run that reported a test not at
-# all, as a build failure does, says UNKNOWN; the case reaches go test as an absolute path in
-# TELEMETRY_RIG_EVENTS, with each test selected by name in its package; and a command line with no
-# case, or a case that is no directory, is refused before go runs.
+# direct sender's, TestOneRecordThroughTheListener, the listener's, and
+# TestGithubUseViewsGiveTheHandCount, c-github-use's. A run whose tests passed is a pass and prints
+# the tests' lines, counting each top-level test once and no subtest; a run where any test failed
+# is not, and prints the failed check; a run that reported a test not at all, as a build failure
+# does, says UNKNOWN; the case reaches go test as an absolute path in TELEMETRY_RIG_EVENTS, with
+# each test selected by name in its package; and a command line with no case, or a case that is no
+# directory, is refused before go runs.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -116,18 +117,29 @@ listener_passed='=== RUN   TestOneRecordThroughTheListener
 PASS
 ok  	github.com/sjawhar/envoy/cmd/listener	35.222s'
 
+# c-github-use's test as a run of it logs: the views give the hand count, and a wrong copy fails.
+github_use_passed='=== RUN   TestGithubUseViewsGiveTheHandCount
+    github_use_test.go:181: c-github-use: 662 messages published; R37'"'"'s views give the hand count: 32 rows of calls, 9 quota readings, 3 holds
+    github_use_test.go:213: control: the wrong copy "sequence gaps ignored" fails the comparison:
+--- PASS: TestGithubUseViewsGiveTheHandCount (61.20s)
+PASS
+ok  	github.com/sjawhar/envoy/internal/dispatch/telemetry	61.300s'
+
 record
 record TestOneRecord "$passed" 0
 record TestOneRecordThroughTheListener "$listener_passed" 0
+record TestGithubUseViewsGiveTheHandCount "$github_use_passed" 0
 run_rig --events case
-check_row "a run whose two tests passed" 0 "passed=2 failed=0"
+check_row "a run whose three tests passed" 0 "passed=3 failed=0"
 check_row "a passing run prints the test's lines" 0 "first way: the message on notifications.legion.lg.state is 3 copies"
 check_row "a passing run prints the listener test's lines" 0 "daemon-state/01-three-events.json: listener-publish answered 200, duplicate false"
 check_row "a passing run prints the CI lane's lines" 0 "ci-job/01-queued.json: github-workflow-job answered 200, duplicate false"
+check_row "a passing run prints c-github-use's lines" 0 "c-github-use: 662 messages published; R37's views give the hand count"
 check_row "a passing run names where go test's output is kept" 0 "output: $WORK/output.txt"
 check_fact "each test gets the case as an absolute path" test "$(sort -u "$WORK/go-events")" = "$WORK/case"
 check_fact "the rig runs TestOneRecord of the event store's package by name" grep -qxF -- "test -v -count=1 -timeout 30m -run ^TestOneRecord\$ ./internal/dispatch/telemetry/" "$WORK/go-args"
 check_fact "the rig runs TestOneRecordThroughTheListener of the listener's package by name" grep -qxF -- "test -v -count=1 -timeout 30m -run ^TestOneRecordThroughTheListener\$ ./cmd/listener/" "$WORK/go-args"
+check_fact "the rig runs TestGithubUseViewsGiveTheHandCount of the event store's package by name" grep -qxF -- "test -v -count=1 -timeout 30m -run ^TestGithubUseViewsGiveTheHandCount\$ ./internal/dispatch/telemetry/" "$WORK/go-args"
 
 record
 record TestOneRecord "$passed" 0
@@ -136,9 +148,23 @@ record TestOneRecordThroughTheListener '=== RUN   TestOneRecordThroughTheListene
 --- FAIL: TestOneRecordThroughTheListener (30.00s)
 FAIL
 FAIL	github.com/sjawhar/envoy/cmd/listener	30.100s' 1
+record TestGithubUseViewsGiveTheHandCount "$github_use_passed" 0
 run_rig --events case
-check_row "a run whose listener test failed" 1 "passed=1 failed=1"
+check_row "a run whose listener test failed" 1 "passed=2 failed=1"
 check_row "a run whose listener test failed prints its failed check" 1 "control: under one idempotency_key the sends answered duplicate false then false"
+
+record
+record TestOneRecord "$passed" 0
+record TestOneRecordThroughTheListener "$listener_passed" 0
+record TestGithubUseViewsGiveTheHandCount '=== RUN   TestGithubUseViewsGiveTheHandCount
+    github_use_test.go:177: R37'"'"'s views differ from the hand count:
+        calls: the views give, the hand count does not: 2026-12-18 11:00:00	installation	171974194	broker	airlock:default	core	2xx	118	collected
+--- FAIL: TestGithubUseViewsGiveTheHandCount (40.00s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/telemetry	40.100s' 1
+run_rig --events case
+check_row "a run whose c-github-use test failed" 1 "passed=2 failed=1"
+check_row "a run whose c-github-use test failed prints its differing figure" 1 "R37's views differ from the hand count:"
 
 record
 record TestOneRecord '=== RUN   TestOneRecord
@@ -149,19 +175,22 @@ record TestOneRecord '=== RUN   TestOneRecord
 FAIL
 FAIL	github.com/sjawhar/envoy/internal/dispatch/telemetry	30.100s' 1
 record TestOneRecordThroughTheListener "$listener_passed" 0
+record TestGithubUseViewsGiveTheHandCount "$github_use_passed" 0
 run_rig --events case
-check_row "a run whose TestOneRecord failed" 1 "passed=1 failed=1"
+check_row "a run whose TestOneRecord failed" 1 "passed=2 failed=1"
 check_row "a failed run prints the failed check" 1 "daemon-state/rows answered after the stream delivered each message again:"
 
 record
 record TestOneRecord '# github.com/sjawhar/envoy/internal/dispatch/telemetry
 internal/dispatch/telemetry/migrate.go:1:1: syntax error' 1
 record TestOneRecordThroughTheListener "$listener_passed" 0
+record TestGithubUseViewsGiveTheHandCount "$github_use_passed" 0
 run_rig --events case
 check_row "a run that reported no test" 1 "UNKNOWN: go test reported no run of TestOneRecord (exit 1)"
 
 record
 record TestOneRecordThroughTheListener "$listener_passed" 0
+record TestGithubUseViewsGiveTheHandCount "$github_use_passed" 0
 run_rig --events case
 check_row "a run of a test that matches no test" 1 "UNKNOWN: go test reported no run of TestOneRecord (exit 0)"
 
