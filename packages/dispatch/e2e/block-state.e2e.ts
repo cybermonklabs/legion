@@ -111,6 +111,13 @@ async function coverage(): Promise<{ readonly total: number; readonly issue: num
   return { issue: kinds.issue, total };
 }
 
+/** Bob's replies list, without `as_of`, the moment the server read it, which differs on every
+ *  read whatever the rows hold. */
+async function bobReplies(): Promise<string> {
+  const { as_of: _readAt, ...replies } = await listMyReplies({}, { login: "bob" });
+  return JSON.stringify(replies);
+}
+
 /** What the first row read, which the rows after it compare. */
 const first: {
   coverage?: { readonly total: number; readonly issue: number };
@@ -173,7 +180,7 @@ test("the first row seeds the block, and the kept tables' classes are the catalo
 
   // What the snapshot holds, read through the product API before this row writes.
   first.ask = JSON.stringify(await getAsk(ask));
-  first.replies = JSON.stringify(await listMyReplies({}, { login: "bob" }));
+  first.replies = await bobReplies();
   first.coverage = await coverage();
 
   // The coverage counts: a write that moves no count shows nothing.
@@ -190,10 +197,7 @@ test("the first row seeds the block, and the kept tables' classes are the catalo
 
   // Bob reads his thread, which changes his user_threads row.
   await markThreadRead(ask, new Date().toISOString(), { login: "bob" });
-  expect(
-    JSON.stringify(await listMyReplies({}, { login: "bob" })),
-    "bob's read changed nothing his replies show"
-  ).not.toBe(first.replies);
+  expect(await bobReplies(), "bob's read changed nothing his replies show").not.toBe(first.replies);
 
   // A keyed status change of the row's own records one more step.
   await changeIssueStatus(
@@ -219,7 +223,7 @@ test("the next row reads the seed as the snapshot holds it, with the server's ke
 
   // The handed-back ask and its reply, and bob's unread thread, as the snapshot holds them.
   expect(JSON.stringify(await getAsk(ask))).toBe(first.ask);
-  expect(JSON.stringify(await listMyReplies({}, { login: "bob" }))).toBe(first.replies);
+  expect(await bobReplies(), "bob's replies are not the snapshot's").toBe(first.replies);
 
   // The same write as the first row's: the same last_seq and, with the snapshot's created_at, the
   // same feed key. The feed shows this row's change, and its first event takes the first row's id.
