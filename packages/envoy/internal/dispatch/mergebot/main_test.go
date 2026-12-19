@@ -17,12 +17,12 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Run(func() int { return mergewindowtest.Main(m) }))
 }
 
-// requireDatabaseInCI uses storetest's direct or indirect database setting. It
-// skips a missing database locally and fails in CI, where a skip would hide it.
+// requireDatabaseInCI uses the test server testdb.Server answers, set directly or through the
+// variable DISPATCH_TEST_DATABASE_URL_FROM names. It skips a missing database locally and fails in
+// CI, where a skip would hide it.
 func requireDatabaseInCI(t *testing.T) {
 	t.Helper()
-	from := os.Getenv(storetest.DatabaseURLFromEnv)
-	if (from == "" || os.Getenv(from) == "") && os.Getenv(storetest.DatabaseURLEnv) == "" {
-		testdb.SkipOutsideCI(t, "set %s or a populated variable named by %s to run this test", storetest.DatabaseURLEnv, storetest.DatabaseURLFromEnv)
+	if _, set, _ := testdb.Server(); !set {
+		testdb.SkipOutsideCI(t, "set %s or a populated variable named by %s to run this test", testdb.DatabaseURLEnv, testdb.DatabaseURLFromEnv)
 	}
 }
