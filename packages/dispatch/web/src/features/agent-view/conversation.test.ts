@@ -1603,6 +1603,28 @@ describe("a tool call as the thread hands it to its renderers", () => {
     expect(artifactOf(state, "a30-call")).toMatchObject({ status: "incomplete" });
   });
 
+  // Pages are read newest first, so the result can come before its call; the page that holds the
+  // call holds no result of it, so its publisher sends the call `incomplete`.
+  test("a result a newer page held wins over the incomplete its call says on the older page read after it", () => {
+    const newer = mergeHistory(EMPTY_CONVERSATION, [
+      {
+        kind: "tool-result",
+        result: {
+          at: 50,
+          isError: false,
+          output: "hello",
+          status: "completed",
+          toolCallId: "a10-call",
+          toolName: "read",
+        },
+        seq: 2,
+        v: 1,
+      },
+    ]);
+    const both = mergeHistory(newer, [call(1, "a10", 10, { status: "incomplete" })]);
+    expect(artifactOf(both, "a10-call")).toMatchObject({ output: "hello", status: "completed" });
+  });
+
   // The publisher writes a placeholder line into a result's output for each image of the result,
   // for viewers older than its `images`; one past the cap is counted, not listed.
   test("a result's output drops one image placeholder for each image the result lists, and keeps every other line", () => {
