@@ -259,6 +259,7 @@ export function DrawnTurns({
   // element it drew every other card with, which React goes past without drawing its wrapper or
   // comparing its props, so a step allocates for its own cards alone. A render of the tab hands
   // a new `turnProps`, and every card's element is drawn anew from it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `cards`, `shown` and `turnProps` are what the kept elements are drawn from, so a new one of them starts the map afresh; the map reads none of them
   const elements = useMemo(() => new Map<string, ReactNode>(), [cards, shown, turnProps]);
   return shown.slice(0, drawnCount).map((item, index) => {
     const kept = elements.get(item.id);
