@@ -162,4 +162,12 @@ func TestTheRecordsKeepOnlyWordsThePersonWrote(t *testing.T) {
 			t.Errorf("an agent text holding %s: kept words = %q, want [shard]", forged, got)
 		}
 	}
+	// A text Clip cut ends in its cut line, Dispatch's words, which are no words of the person's.
+	cut := Input(Text{}, "", Text{Kind: "comment", Text: "What is a shard? " + strings.Repeat("z", PersonChars)})
+	if !strings.Contains(cut, "[cut here: ") {
+		t.Fatalf("the person text was not cut: %.80q", cut)
+	}
+	if got := KeptWords([]string{"shard", "cut", "here", "more", "characters"}, cut); !slices.Equal(got, []string{"shard"}) {
+		t.Errorf("a cut person text: kept words = %q, want [shard]", got)
+	}
 }

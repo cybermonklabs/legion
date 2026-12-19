@@ -192,11 +192,15 @@ func personWords(input string) string {
 			text = text[begins+len("\">\n"):]
 		}
 		if ends := strings.Index(text, part.closing); ends >= 0 {
-			said = append(said, messageTags.Unescape(text[:ends]))
+			// A part Clip cut ends in its cut line, which is Dispatch's words, not the person's.
+			said = append(said, messageTags.Unescape(clipLine.ReplaceAllString(text[:ends], "")))
 		}
 	}
 	return strings.Join(said, "\n")
 }
+
+// clipLine is the line Clip ends a cut part with.
+var clipLine = regexp.MustCompile(`\n\[cut here: \d+ more characters\]$`)
 
 // KeptWords is the words of a verdict that the person wrote in the message the model read
 // (personWords), in any case, each at most MaxWordRunes, in the verdict's order. A word the model
