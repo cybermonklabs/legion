@@ -683,7 +683,7 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 			// The issue closed longer ago than closeMargin before the writer's edit, and no room
 			// sync runs here, so nothing tells the room: the gate refuses the edit, the room's
 			// persistence drops it and marks the instance, and the close that starts waits. The
-			// store hold keeps the edit's SyncStatus back for good and the close drops it (R6), so
+			// store hold keeps the edit's SyncStatus back for good and the close drops it, so
 			// the writer's Ping is answered with no SyncStatus 1 before it.
 			writeIssueClosedAgo(t, database, "DOC-1", closeMargin+30*time.Second)
 			sendUpdate(t, writer, artifactID, typedParagraph(t, "Typed after the issue closed."))

@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// An earlier page names its build and not the capability; a page of S1 or later names the
+// An earlier page names its build and not the capability; a page of this build or later names the
 // capability, in any place of a comma-separated list and in any value of a repeated header; a
 // caller that names no build, an agent or the command line, is no earlier page. The document socket
 // names no build, so there the capability alone decides.

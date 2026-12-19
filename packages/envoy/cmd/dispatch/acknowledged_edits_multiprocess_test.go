@@ -14,7 +14,7 @@
 // Two more tests read the answer itself: a browser's edit is answered 1 only once a committed
 // transaction holds what the room integrated of it, whichever writer's commit that is, and an edit
 // the server drops is never answered 1. The bytes a frame parks are outside that answer: such a
-// frame is answered 0 (ygo's AnswerParkedNotApplied, INFRA-9179), and its page's rows go on the 1
+// frame is answered 0 (ygo's AnswerParkedNotApplied), and its page's rows go on the 1
 // to its state once those bytes land. The browser of every test here is a
 // statusPeer, which reads the room's SyncStatus frames (Hocuspocus message type 8) that
 // docstest.Peer drops, through the pure functions of status_frames_test.go.

@@ -285,9 +285,9 @@ func TestTheSummaryPairsEachMarkersDeliveryWithItsOwnStoreWait(t *testing.T) {
 // neither stored nor delivered); marker 3 not received before its receiver's connection ended
 // without the room's close frame (unknown); marker 4 sent with no other editor relaying (unknown);
 // marker 5 received 50 ms after its send, after its sender had left (delivered, never found: the
-// case that breaks R4); marker 6 whose frame could not be written (no record). Control: let leave
-// drop the other editors' cursors on the editor that left, as it did, and marker 5 reads "not
-// delivered".
+// case where an editor reads an edit no store held); marker 6 whose frame could not be written
+// (no record). Control: let leave drop the other editors' cursors on the editor that left, as it
+// did, and marker 5 reads "not delivered".
 func TestEachMarkersDeliveryIsToldByTheStepsEnd(t *testing.T) {
 	t.Parallel()
 	seeded := crdt.EncodeStateAsUpdateV1(seededDocument(t), nil)

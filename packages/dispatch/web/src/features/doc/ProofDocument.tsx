@@ -1290,7 +1290,7 @@ export function ProofDocument({
             // browser kept of it (`admit`).
             onDeletedSinceOpened: () => readAfterRefusal(sync),
             // The editor takes its unread input before the refusal is judged, so that input is a
-            // row the refusal keeps or parks (R2), not an update the stopped recording ignores.
+            // row the refusal keeps or parks, not an update the stopped recording ignores.
             readUnreadInput: () => {
               if (mounted && document === connection) session.takeUnreadInput();
             },

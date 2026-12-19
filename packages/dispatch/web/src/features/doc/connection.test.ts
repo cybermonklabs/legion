@@ -1455,8 +1455,8 @@ test("a refused update stops the connection, which parks the refused row, its pa
   });
 });
 
-// R2: the editor can hold input it has not read yet when the server refuses an update and closes
-// the socket (#8370). The connection has the host read that input before the pending sync stops
+// The editor can hold input it has not read yet when the server refuses an update and closes
+// the socket. The connection has the host read that input before the pending sync stops
 // recording local edits, so the input is a row the refusal judges - kept, or parked as work the
 // page cannot send - and never an update the page ignores.
 test("a refused update has the host read the editor's unread input first, so that input is a row the refusal judges", async () => {
@@ -1597,7 +1597,7 @@ test("a page that restores another tab's refused row sends it once, parks it at 
   });
 });
 
-// INFRA-9179 R1/R3 (the decision is recorded on LINUX-3245): a refusal that commits while a
+// A refusal that commits while a
 // frame's append waits for the document's lock cuts the frame's guarded bytes to nothing. The
 // server then closes the sender with the refused-update close and drops the SyncStatus it held
 // for the frame (`storeParkedEntry`, ygo's `ClosePeer`), so the page gets no 1 and no refusal

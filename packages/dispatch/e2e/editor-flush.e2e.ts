@@ -2,7 +2,7 @@
  *  browser's saved edits: input a page holds as its document's socket closes
  *  with 4409 or 4410, as it switches to the deleted-document page, as IndexedDB refuses its
  *  write, and as the page reloads, navigates away or its tab closes, each ending in a saved row,
- *  the document, or input the page shows as not saved (verification c-flush) */
+ *  the document, or input the page shows as not saved */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";

@@ -49,7 +49,7 @@ func readTransactionRuleRows(t *testing.T, database *store.Store, issueKey, arti
 	return rows
 }
 
-// transactionRuleWrites are the calls R10 of dispatch://INFRA-9179/spec bounds, each sent for the
+// transactionRuleWrites are the calls the server transaction bound covers, each sent for the
 // document artifactID through handler.
 var transactionRuleWrites = []struct {
 	name string
@@ -58,7 +58,7 @@ var transactionRuleWrites = []struct {
 	{name: "a delete", send: removeDocument},
 }
 
-// R10 of dispatch://INFRA-9179/spec: a delete of a document runs under the bound of one server
+// A delete of a document runs under the bound of one server
 // transaction (serverTransactionBound), counted from before the issue's owner lock, with
 // Postgres's own limits set before that lock. The call reaches Postgres through a proxy that
 // refuses every cancel request (postgresProxy), so only those limits can end its transaction on

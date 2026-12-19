@@ -5,8 +5,8 @@
  *  tab; a row shown to the login that typed it whatever the read of its document answers; the
  *  safe delete's rows ("safe delete: rows: ..."), each a saved row Postgres does not hold that
  *  the page keeps until Discard, a receipt for a frame that carried it or a new saved row of the
- *  same edits, with S1's delete as its test hook's mark; and the fresh copy a page opens after
- *  4410 ("safe delete: fresh copy after 4410") */
+ *  same edits, with this build's delete as its test hook's mark; and the fresh copy a page opens
+ *  after 4410 ("safe delete: fresh copy after 4410") */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
@@ -588,10 +588,10 @@ test("residual R-2: a writable restore drops a saved row whose text the document
   test.skip(dropped === 0, "no row was dropped: this pass read nothing of R-2");
 });
 
-// The safe delete's rows (verification c-rows): a page holds a saved row whose edit Postgres does
-// not hold, and keeps it through each case. S1 serves no delete of a written document, so each
-// row deletes with S1's test hook (`deleteDocument`, `restoreDocument` of e2e/safe-delete.ts),
-// which writes the mark and closes the room as a delete does.
+// The safe delete's rows: a page holds a saved row whose edit Postgres does not hold, and keeps it
+// through each case. This build serves no delete of a written document, so each row deletes with
+// the test hook (`deleteDocument`, `restoreDocument` of e2e/safe-delete.ts), which writes the mark
+// and closes the room as a delete does.
 
 /** A tab of `alice` types `text` into `document` offline and closes: the rows it saved, whose edit
  *  Postgres does not hold. */
@@ -836,7 +836,7 @@ async function unsentRows(
 }
 
 /**
- * The start both rows of "Adds nothing" share (verification c-rows, R1 apart from R4): the hold of
+ * The start both rows of "Adds nothing" share: the hold of
  * the document's messages is off while each SyncStatus still waits for the store
  * (`hold_off_artifact`), and the store is held: the document's lock, which every append of its
  * history takes, a settlement's included, is held on a session of the row's own
@@ -998,7 +998,7 @@ test("safe delete: rows: adds nothing: a failed store closes the socket with 441
   }
 });
 
-// The replay writes no copy of another tab's rows (#8370's restore, merged into S1): each row is
+// The replay writes no copy of another tab's rows: each row is
 // applied as the server's, sent as the bytes it was stored as, and goes only on the server's
 // receipt for a frame that carried it (`pending-sync.ts`, `restoredRows`). So IndexedDB refusing
 // every new row this tab writes loses nothing: no row of Y goes before doc_updates holds its edit,
@@ -1140,10 +1140,10 @@ function refusedSendRows(
   };
 }
 
-// A replay sends each row it restores as the bytes it was stored as (#8370's restore). The server
-// refuses a row's frame with its refusal message, SyncStatus 0 and the refused-update close: the
-// page then keeps the refused row and the rows built on it as work it cannot send (spec R3), and
-// every other row still goes only on a receipt for a frame that carried it (R1).
+// A replay sends each row it restores as the bytes it was stored as. The server refuses a row's
+// frame with its refusal message, SyncStatus 0 and the refused-update close: the page then keeps
+// the refused row and the rows built on it as work it cannot send, and every other row still goes
+// only on a receipt for a frame that carried it.
 // SLOW(>=2s): tab X restores the rows of earlier tabs while Postgres's store is held for WATCH_MS,
 // the server refuses one row's frame, and the rows are read until the row it takes has gone.
 test("safe delete: rows: a replay whose send the server refuses keeps the refused row and the row built on it, kept and never sent, and drops the other row only once doc_updates holds its edit", async ({

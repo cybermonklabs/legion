@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The delete check of a document socket (c-sockets): the socket's count of deletes against the
+// The delete check of a document socket: the socket's count of deletes against the
 // document's, at its upgrade, at its token and in the room it joins. Each delete here is the mark
 // and the clear a delete and a restore of a written document write (markDocumentDeleted,
 // restoreDocument), with no close of the room, so the socket's own checks are the only ones that
@@ -52,8 +52,7 @@ func capablePage(count string) url.Values {
 }
 
 // earlierPage is the query of an earlier page's document socket: no capability, and count as
-// delete_count where count is not "", as an F0 page sends it; a page of legion-envoy-v37.0.0
-// sends none.
+// delete_count where count is not "", as one earlier build's page sends it; another sends none.
 func earlierPage(count string) url.Values {
 	query := page(pmdoc.SchemaVersion(), -1)
 	if count != "" {
@@ -507,7 +506,7 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 	// room's sockets itself (refuseDeletedDocumentAppend). It closes each with the delete's own
 	// code, as the delete's close does (closeSocketsForDelete): 4410 for a page with the
 	// capability, which then opens the fresh copy, and 4412 for an earlier page, or 4410 under
-	// earlier_page_close_4410 (INFRA-9179 R6, R8). A socket's first close stands, so the store
+	// earlier_page_close_4410. A socket's first close stands, so the store
 	// hold's 4412 here would leave a page with the capability on 4412: it reconnects to the deleted
 	// document, is refused, and never opens the fresh copy.
 	for _, row := range []struct {

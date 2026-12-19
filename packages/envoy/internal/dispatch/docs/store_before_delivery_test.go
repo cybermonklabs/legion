@@ -1296,8 +1296,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 	// close, once let go, closes its sockets with a close frame before it closes the room; the row
 	// holds the close back to see the failure come first. The closed issue's refusal closes each
 	// socket with the store hold's 4412; the delete's with the delete's own code, 4410 for a page
-	// with the capability and 4412 for an earlier page (INFRA-9179 R6, R8;
-	// refuseDeletedDocumentAppend).
+	// with the capability and 4412 for an earlier page (refuseDeletedDocumentAppend).
 	for _, refusal := range []struct {
 		name   string
 		refuse func(service *Service, room string, instance *roomInstance)
@@ -1708,7 +1707,7 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 	// (failDeliveryForDelete), before the refusal's close closes the sockets that joined already. A
 	// socket that joins the instance after that, as one authorized before the failure can, is closed
 	// with the delete's own code, not the store hold's 4412: a page with the capability gets 4410,
-	// on which it opens the fresh copy (INFRA-9179 R6, R8).
+	// on which it opens the fresh copy.
 	t.Run("a socket that joins an instance whose append the delete refused is closed with the delete's code", func(t *testing.T) {
 		t.Parallel()
 		instance := &roomInstance{}

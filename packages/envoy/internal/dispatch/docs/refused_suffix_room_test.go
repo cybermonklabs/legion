@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// INFRA-9179 R1, R3 (the decision is recorded on LINUX-3245): a refusal another process committed
+// A refusal another process committed
 // reaches this process's room only through the store, and the room's instance loaded before it, so
 // it does not know the refused suffix. A page's later frame of the refused client is then guarded,
 // and its append cuts it under the document's lock (cutRefusedGuards). The cut tells the instance
@@ -21,7 +21,7 @@ import (
 // gets the refused-update close and no 1, and its next connection's resend is refused at once with
 // the refusal message (refuseRefusedSuffixes), so the page parks the row. With the refusal committed
 // before the room loads, the load reads it, and both connections are refused at once with the
-// message. Review probe E1.
+// message.
 func TestALaterFrameOfASuffixAnotherProcessRefusedIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, before := range []bool{true, false} {
@@ -48,12 +48,12 @@ func TestALaterFrameOfASuffixAnotherProcessRefusedIsRefused(t *testing.T) {
 	}
 }
 
-// INFRA-9179 R1, R3 (the decision is recorded on LINUX-3245): a refusal this process wins while
+// A refusal this process wins while
 // the room is resident tells the room's instance the refused suffix (refuseGuardedLater), so a
 // later frame of that client on a new connection, which carries only the later structs, is refused
 // at once with the refusal message (refuseRefusedSuffixes). Page a's U waits for P; page b's P
 // lands, and the landing refuses U's client here. Without the instance's add, the frame would be
-// guarded and cut at its append, and its page closed with no message. Review probe E4.
+// guarded and cut at its append, and its page closed with no message.
 func TestALaterFrameAfterThisProcessWinsTheRefusalIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	f := makeGuardedHistory(t, true)
