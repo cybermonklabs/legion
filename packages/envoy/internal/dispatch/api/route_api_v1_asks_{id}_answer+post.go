@@ -60,4 +60,5 @@ var _ = declareRoute(routeDecl{
 		Status: http.StatusOK, Response: shapedAsk{}, Request: answerAskInput{},
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 	},
+	DecisionBlockExempt: "refusing a person's answer text would stop the one act this issue exists to protect; the text is held to contracts.DispatchEventBodyMax (ask_transitions.go)",
 })

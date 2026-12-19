@@ -554,6 +554,8 @@ type routeRow struct {
 	// Freshness and Deadline are the route's freshness and deadline classes.
 	Freshness Freshness
 	Deadline  Deadline
+	// DecisionBlockExempt is why the route leaves an ask block in its body unrefused (routeDecl).
+	DecisionBlockExempt string
 }
 
 // bodyLimit is the bound the row's body is held to: the one it names, or else an upload's for an

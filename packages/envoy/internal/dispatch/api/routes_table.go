@@ -425,6 +425,11 @@ type routeDecl struct {
 	// Freshness and Deadline are the route's freshness and deadline classes.
 	Freshness Freshness
 	Deadline  Deadline
+	// DecisionBlockExempt is why a keyed route whose request carries a person's prose leaves an ask
+	// block in it unrefused, where its handler runs no blockBoundError(itemblocks.Check(...)); empty
+	// on every other route. The code-rule analyzer decisionblock reads it, and reports it where the
+	// route reaches the check after all.
+	DecisionBlockExempt string
 }
 
 var routeDescriptionNumbers = message.NewPrinter(language.English)

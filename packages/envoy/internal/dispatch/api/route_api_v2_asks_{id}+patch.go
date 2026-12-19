@@ -34,5 +34,6 @@ var routePatchAsksId = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed},
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},
 		),
+		DecisionBlockExempt: askEditExemption,
 	}
 })

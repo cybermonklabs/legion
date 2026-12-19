@@ -24,4 +24,7 @@ var _ = declareRoute(routeDecl{
 		Status: http.StatusCreated, Response: model.ArtifactReview{}, Request: createArtifactReviewInput{},
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 	},
+	// It answers an open approval request as POST /api/v1/artifacts/{id}/reviews does, so it is
+	// left alone for the same reason.
+	DecisionBlockExempt: reviewExemption,
 })
