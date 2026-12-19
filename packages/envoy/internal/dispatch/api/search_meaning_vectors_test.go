@@ -124,7 +124,14 @@ func (w *vectorArmWorld) meaningHits(t *testing.T, target string) (comments, doc
 // meaningMarked is meaningHits with the answer's degraded mark, "" or meaning_partial.
 func (w *vectorArmWorld) meaningMarked(t *testing.T, target string) (comments, documents []string, shape, degraded string) {
 	t.Helper()
-	answer := searchUnindexedKinds(t, w.handler, target)
+	return w.markedAnswer(t, target, searchUnindexedKinds(t, w.handler, target))
+}
+
+// markedAnswer is target's answer as meaningMarked reads it: its comments and documents, the
+// shape its record names and its degraded mark, "" or meaning_partial; any other mark fails t. It
+// waits for the search's detached work first, so the record is written.
+func (w *vectorArmWorld) markedAnswer(t *testing.T, target string, answer unindexedKindsAnswer) (comments, documents []string, shape, degraded string) {
+	t.Helper()
 	if answer.degraded != "" && answer.degraded != contracts.SearchDegradedMeaningPartial {
 		t.Fatalf("%s answered degraded %q: its meaning statement did not answer", target, answer.degraded)
 	}

@@ -125,17 +125,11 @@ func (r rebuild) wait(t *testing.T, what string) error {
 	return *r.err
 }
 
-// searchAnswerOf reads the held search's answer once it is let go: its comments and documents,
-// the shape its record names and its degraded mark, "" or meaning_partial; any other mark fails t.
+// searchAnswerOf reads the held search's answer once it is let go, as markedAnswer reads one.
 func (w *vectorArmWorld) searchAnswerOf(t *testing.T, target string, held heldSearch) (comments, documents []string, shape, degraded string) {
 	t.Helper()
 	held.release()
-	answer := unindexedKindsAnswerOf(t, target, testwait.Receive(t, "the held search's answer", held.answer))
-	if answer.degraded != "" && answer.degraded != contracts.SearchDegradedMeaningPartial {
-		t.Fatalf("%s answered degraded %q: its meaning statement did not answer", target, answer.degraded)
-	}
-	w.served.detached.Wait()
-	return answer.hits["comment"], answer.hits["document"], oneSearchRecord(t, w.database, "id = $1::uuid", answer.record).Shape, answer.degraded
+	return w.markedAnswer(t, target, unindexedKindsAnswerOf(t, target, testwait.Receive(t, "the held search's answer", held.answer)))
 }
 
 // TestARebuildInPlaceWaitsForASearchThatReadItsGraph holds a search that has read which graphs it
