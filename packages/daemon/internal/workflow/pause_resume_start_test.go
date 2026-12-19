@@ -67,7 +67,7 @@ func TestTheResumeStartsEachQueuedPhaseOwnerOnItsPhasesWork(t *testing.T) {
 			seedGivenEntry(t, pool, token, tc.given)
 
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			if _, err := intake.ApplyFact(ctx, pool, "pause", "project-resumed:LEGION:1", intake.ProjectResumed{Pause: pauseID}, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "pause", "project-resumed:LEGION:1", intake.ProjectResumed{Pause: pauseID}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the resume: %v", err)
 			}
 

@@ -28,7 +28,7 @@ func TestAFollowedTopicReportForAnUnclaimedSessionLeavesNoProcessedEvent(t *test
 	t.Parallel()
 	rig := newWakeRig(t)
 	const id = "unclaimed-followed-topic"
-	_, err := intake.ApplyFact(context.Background(), rig.pool, "api", id, intake.ListenerWake{Kind: intake.ListenerWakeFollowed,
+	_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "api", id, intake.ListenerWake{Kind: intake.ListenerWakeFollowed,
 		Session: "unclaimed-session", Topic: "notifications.team.x", At: wakeAt, Report: id}, rig.engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply the followed-topic report: %v", err)

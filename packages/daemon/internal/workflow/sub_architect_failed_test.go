@@ -164,7 +164,7 @@ func TestTheWorkerDiedNoticeTellsRepeatedDeathsFromFailedLaunches(t *testing.T) 
 			pool := migratedPool(t)
 			seedAt(t, pool, liveRoot, phase.Implementing)
 			seedAt(t, pool, child, phase.Testing)
-			if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "failed-"+string(tc.failed.Cause), tc.failed,
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "failed-"+string(tc.failed.Cause), tc.failed,
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the child architect's failed claim: %v", err)
 			}
