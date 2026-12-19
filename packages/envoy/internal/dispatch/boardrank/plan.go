@@ -2,12 +2,12 @@
 // order, then created_at, then key in byte order. A project's board is that order over its own
 // issues.
 //
-// It works on its caller's transaction and never owns one. The PATCH writer keeps its lock order,
-// which every writer of issues keeps (the dependency locks, then the board rank lock, then one call
-// for every owner lock): a plan read before any lock (PlanMove), the rank lock of an ordinary move
-// (Lock), the rank keys of a move between equal neighbours tried after the owner locks
-// (TryRankKeys) and waited for in a transaction of their own (WaitKey), and the allocation under
-// them (Allocate).
+// It works on its caller's transaction and never owns one but WaitKey's, which waits with no
+// transaction of the caller's open. The PATCH writer keeps its lock order, which every writer of
+// issues keeps (the dependency locks, then the board rank lock, then one call for every owner
+// lock): a plan read before any lock (PlanMove), the rank lock of an ordinary move (Lock), the rank
+// keys of a move between equal neighbours tried after the owner locks (TryRankKeys) and waited for
+// outside any transaction (WaitKey), and the allocation under them (Allocate).
 package boardrank
 
 import (

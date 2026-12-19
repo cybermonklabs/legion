@@ -1,0 +1,32 @@
+-- pgmigrate:non-transactional
+-- 20261217081055_issues_project_keys.up.sql — the keys of each project's issues, read from an
+-- index alone, for the read of a project's repositories.
+--
+-- issues_project_keys on issues (project_key) include (key) holds every issue's key under its
+-- project. The read of a project's repositories (refs.ProjectRepositories, behind GET
+-- /api/v2/access/projects/{key}/repositories) starts from the keys of the project's issues, of
+-- every status, and reads them from this index alone, an index-only scan of the project's range:
+-- on the corpus of production's counts the largest project's 7,621 keys are some 30 pages of it,
+-- where the heap of issues, which the read otherwise scans or visits row by row, is 3,962 pages.
+-- issues_project_rank (0015, project_key and rank) holds the same rows by project but not their
+-- keys, so a read of the keys through it visits the heap for each row. The read then reads each
+-- other table it reads only at those keys, each through a covering index of its own.
+--
+-- Its columns, project_key and key, are each a column of an index the table already has
+-- (issues_project_rank and the primary key), so it makes no update of the table that Postgres
+-- could make in place (a HOT update), an event append's update of its issue's row among them, one
+-- it cannot.
+--
+-- It is built `concurrently`, outside the runner's transaction, because issues is written by every
+-- event append (store/README.md, "An index on a large table can be built concurrently"). A plain
+-- build holds SHARE on it for one read of the table, which blocks every one of those writes until
+-- it ends. A concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits
+-- on, at the cost of two passes over the table and a wait for the transactions already open. A
+-- failed build leaves an INVALID index of this name on issues, which the runner drops with DROP
+-- INDEX CONCURRENTLY and builds again on its next attempt or boot.
+--
+-- It is a performance index: no constraint depends on it, and the release before this one, whose
+-- read of a project's repositories walks the issues from their table, neither reads nor needs it,
+-- so the two builds share the database through a roll with it in place. Its way back is
+-- 20261217081055_issues_project_keys.down.sql, which an operator runs by hand.
+create index concurrently if not exists issues_project_keys on issues (project_key) include (key);

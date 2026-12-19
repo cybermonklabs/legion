@@ -22,7 +22,7 @@ import (
 //     node; with the store-only lines of copied_from and moved_to, which no table projects,
 //     refusing a far end of either that does not resolve; with the dangling-citation counter's
 //     line and the collision census over the restore's work (graphcensus.StoreReport's Dangling,
-//     CollisionsOf); and with what the decisions step's third phase still owes
+//     CollisionsOf); and with what the decisions step's second phase still owes
 //     (graphcensus.DecisionsCensus:
 //     the decisions documents, their unconverted sections and the specs whose answered asks left
 //     them), none of which refuses. `--verbose` adds one line for each citation the counter
@@ -79,7 +79,7 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 // read-only snapshot of its own. verbose prints each citation the dangling-citation counter counted,
 // whose returning set holds the returns the restore makes, judged by the restore's own test of a
 // person's removal (docs.ReturnDeclined), which graphcensus cannot read itself.
-// Beside the store's lines it prints what the decisions step's third phase still owes
+// Beside the store's lines it prints what the decisions step's second phase still owes
 // (graphcensus.DecisionsCensus), which docs reads in a read-only snapshot of its own, since only
 // docs reads a decisions document's sections; it refuses nothing.
 func storeCensus(ctx context.Context, databaseURL string, sizing, verbose bool, out, errOut io.Writer) int {
@@ -132,7 +132,7 @@ func versions(ctx context.Context, databaseURL string, out, errOut io.Writer) in
 	return 0
 }
 
-// readDecisionsCensus reads what the decisions step's third phase still owes
+// readDecisionsCensus reads what the decisions step's second phase still owes
 // (docs.ReadDecisionsCensus) in a read-only snapshot on a connection of its own.
 //
 // kept for one release: decisions-documents-fn

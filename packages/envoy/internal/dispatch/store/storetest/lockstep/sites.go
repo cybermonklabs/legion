@@ -39,7 +39,7 @@ var storeWriteCallSites = map[string]string{
 	"asks/followers.go#queueFollow":    "asks#TestAFollowTakesTheStoreLockOrder",
 	"asks/followers.go#Queue":          "asks#TestAFollowTakesTheStoreLockOrder",
 	"api/server.go#appendCausingEvent": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/asks.go#openAsk":              "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/asks.go#openAskPrepared":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/reviews.go#renewApprovalAsk":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/settlement.go#appendEvents":  "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The block index's cause: each site that appends what a version's index pass stated under
@@ -48,7 +48,7 @@ var storeWriteCallSites = map[string]string{
 	// event, an issue's spec, the block-index tick, the decisions step's restore and the seed's
 	// documents. A settlement's version states it right after its event (appendEvents, above).
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/artifacts.go#storeArtifactIn":              "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
@@ -103,8 +103,8 @@ var storeWriteCallSites = map[string]string{
 	// carries a run alone, its node as PlanChangedForRun plans it (QueueNodes), its own event, and
 	// what the node states with its changed_by_run under that event (QueueCaused). api's
 	// TestEveryApiStoreWriterTakesTheStoreLockOrder holds each to those steps.
-	"api/asks.go#writeAskEdit":             "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/comment_actions.go#editCommentAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/asks.go#writeAskEdit":                   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_actions.go#editCommentPrepared": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// An edit or a delete of an issue message and a delete of a comment made for a run
 	// (api/message_corrections.go, api/comment_delete.go), which names the message or the comment
 	// changed, in the same steps: the owner lock of the message's issue, or of the comment - its
@@ -113,9 +113,9 @@ var storeWriteCallSites = map[string]string{
 	// context that carries a run alone, its node as PlanChangedForRun plans it (QueueNodes), its
 	// own event, and what the node states with its changed_by_run under that event (QueueCaused).
 	// api's TestEveryApiStoreWriterTakesTheStoreLockOrder holds each to those steps.
-	"api/comment_delete.go#deleteCommentAs":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/message_corrections.go#editMessageAs":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/message_corrections.go#deleteMessageAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_delete.go#deleteCommentPrepared":     "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/message_corrections.go#editMessageAs":        "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/message_corrections.go#deleteMessageAttempt": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// A run of the command bar (api/going.go), which takes no owner lock: its record writes the
 	// interaction node, its author's node and their tuples in one Write before the going_requests
 	// row, and each frame, in a transaction of its own, takes the run's interaction node row
@@ -158,16 +158,18 @@ var storeWriteCallSites = map[string]string{
 	"graphcensus/backfill.go#writeEndedPreventions": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The node of every issue, document, ask and message a request creates, in the project or
 	// between the parties it belongs to: written before its row, and caused by the event the
-	// create appends after it. createIssueFrom, storeArtifact with docs' QueueNewArtifact, and openAsk
-	// are listed above for their block index and follow, and their drivers hold the node step too;
-	// these are the others. Their order - the owner lock their path already takes, the node before
-	// the row, the event before the tuples - is the order of the write they share (QueueNodes, then
-	// QueueCaused; a route that appends its event at once queues the cause in the event's own
-	// batch, appendCausingEvent), and api's TestEveryObjectNodeWriterTakesTheStoreLockOrder drives
-	// each of them through it.
+	// create appends after it. createIssueFrom, storeArtifactIn with docs' QueueNewArtifact, and
+	// openAskPrepared are listed above for their block index and follow, and their drivers hold the
+	// node step too; these are the others. A message's is storeMessage's, one attempt of
+	// createStoredMessage's transaction, which createStoredMessage runs again through
+	// store.RetryHeld when it meets an owner row an earlier build holds. Their order - the owner
+	// lock their path already takes, the node before the row, the event before the tuples - is the
+	// order of the write they share (QueueNodes, then QueueCaused; a route that appends its event at
+	// once queues the cause in the event's own batch, appendCausingEvent), and api's
+	// TestEveryObjectNodeWriterTakesTheStoreLockOrder drives each of them through it.
 	"api/broadcasts.go#writeBroadcast":           "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/message_delivery.go#insertSessionReply": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	"api/messages.go#storeMessage":               "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// The removal of an untouched document, under the issue's owner lock it holds from the start:
@@ -182,7 +184,7 @@ var storeWriteCallSites = map[string]string{
 	// (appendCausingEvent). Its driver removes a document no lens stands on, and a document a lens
 	// with a finding stands on too, holding each step that run takes in turn, the lens's and the
 	// finding's node rows and their state tuples among them.
-	"api/artifact_removal.go#removeArtifact": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	"api/artifact_removal.go#removeArtifactOnce": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// A document's retirement, in the same order under the document's
 	// owner row: its artifact node stated gone, then the artifact_retirements row that retires it, then
 	// document.retired and the node's facts under it.
@@ -236,8 +238,11 @@ var storeWriteCallSites = map[string]string{
 	"graphcensus/projects_backfill.go#writeScopeBatch":  "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The block-index tick's sweep of the documents a build before this one removed, which states
 	// each orphaned node gone as a release whose removal states the node gone states it: the
-	// issue's owner lock, then the node's row, then the state tuple, under the removal's own event.
-	"graphcensus/orphans.go#StateOrphanedGone": "graphcensus#TestTheOrphanSweepTakesTheStoreLockOrder",
+	// issue's owner lock, held before the transaction begins, then the node's row, then the state
+	// tuple, under the removal's own event. stateOrphanedGoneOnce is one attempt of that
+	// transaction, which StateOrphanedGone runs again through store.RetryHeld when it meets an
+	// owner row an earlier build holds.
+	"graphcensus/orphans.go#stateOrphanedGoneOnce": "graphcensus#TestTheOrphanSweepTakesTheStoreLockOrder",
 	// The block-index tick's sweep of every stale lens, after its orphan sweep, in a transaction of
 	// its own: a read of the stale lenses with no lock, then the owner lock of each issue a stale
 	// lens's document names, then the read again under those locks, and one Write of the lenses it
@@ -270,7 +275,7 @@ var storeWriteCallSites = map[string]string{
 	"graphstore/lens_catalogue.go#AddLensKind": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// The one writer of an ask's answer state: asks.Settled.Queue states the answer on the ask's
 	// node, appended under the event it is given or held for the caller's, and then writes the
-	// row; the catch-up of a follow another build recorded states it on the node. Each site that
+	// row; the answer route drives it under the ask's owner lock and then its row. Each site that
 	// appends what a transition held under the event it appends after it, through QueueCaused:
 	// the answer, resolve and decline routes' transition, an issue's close and reopen, the approval
 	// carry's answer, and a settlement's retractions and restorations (appendEvents, above). The
@@ -280,13 +285,11 @@ var storeWriteCallSites = map[string]string{
 	// value (PlanInvalidReasons), and the retraction of each removed_by such a node holds
 	// (planRemovalRetractions); and the backfill of the boot step's first phase states the asks
 	// and the followers written before this release, each batch under its owners' locks first.
-	// The decisions step's catch-up drives Settle, under the ask's owner lock and then its row.
 	"api/ask_transitions.go#closeAskTx":                  "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
 	"api/issue_ask_lifecycle.go#queueRestoredAskEvents":  "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
 	"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx":   "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
-	"asks/followers.go#CatchUpFollower":                  "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 	"asks/invalid.go#PlanInvalidReasons":                 "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
-	"asks/settle.go#Queue":                               "docs#TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow",
+	"asks/settle.go#Queue":                               "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
 	"docs/approval_carry.go#answerApprovalAsk":           "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 	"docs/ask_blocks.go#claimCopies":                     "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 	"docs/ask_blocks.go#planRemovalRetractions":          "docs#TestEverySettlementWriterTakesTheStoreLockOrder",

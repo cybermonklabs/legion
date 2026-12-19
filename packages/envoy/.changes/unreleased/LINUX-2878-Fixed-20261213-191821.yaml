@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Two reads of the Inbox no longer hold a transaction open for up to 45 s on a cold cache under
+  load. Its walk of each card's reply chain reads the replies of each comment it holds through the
+  reply index, rather than every replying comment's row. Its asks' citation counts run after its
+  batch, five asks a statement, each statement its own transaction, so a cold index costs each
+  statement under a second. Each ask still gets the count one statement over all of them gives,
+  though two slices can read moments a few seconds apart.
+time: 2026-12-13T19:18:21Z
+custom:
+    Issue: LINUX-2878

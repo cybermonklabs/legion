@@ -206,11 +206,11 @@ func TestRemovingADocumentTakesEveryLensOnItGone(t *testing.T) {
 // A removal of an untouched document that holds embedded windows leaves no window of it and no
 // meaning_vectors copy of one. A document made by typing a title holds no block, so its windows
 // are written here as the embedding queue writes a document's: two document_block rows keyed by
-// the document's id, each with a vector, which the store's own triggers copy into meaning_vectors.
-// The removal clears the document's windows in its transaction, and the statement-level delete
-// trigger of embeddings (meaning_vectors_delete) takes each copy with its window. The control runs
-// the same removal with that trigger disabled: the windows go and their copies stay, so a copy the
-// trigger did not take would fail the first case.
+// the document's id, each with a vector, which the store's own triggers copy into meaning_vectors
+// once the project's partition is attached. The removal clears the document's windows in its
+// transaction, and the statement-level delete trigger of embeddings (meaning_vectors_delete) takes
+// each copy with its window. The control runs the same removal with that trigger disabled: the
+// windows go and their copies stay, so a copy the trigger did not take would fail the first case.
 func TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -226,6 +226,12 @@ func TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows(t *testing.T) {
 			ctx := context.Background()
 			handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
 			issue := createInteractionIssue(t, handler, "MEAN", "Windows of a removed document", "# Spec\n")
+			// No writer copies a vector of a project with no partition of its own (migration
+			// 20261216010614): the meaning vector index pass attaches it (RunMeaningVectorIndexBuild),
+			// which a test server does not run.
+			if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+				t.Fatalf("attach the project's meaning vector partition: %v", err)
+			}
 			document := emptyDocument(t, handler, issue.Key, "Windowed notes")
 			seedExec(t, database, "two embedded windows of the document", `
 				insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)

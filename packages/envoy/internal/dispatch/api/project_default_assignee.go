@@ -107,7 +107,7 @@ func (s *server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), projectOwner(key).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

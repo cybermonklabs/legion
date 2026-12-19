@@ -82,3 +82,41 @@ func TestReadSideBySideLogsEachRefusingCaller(t *testing.T) {
 		t.Fatalf("got %d refusal lines, want 2: %s", n, out.String())
 	}
 }
+
+func TestEachMarkKeepsItsOwnValues(t *testing.T) {
+	t.Parallel()
+	type key struct{}
+	fresh := func() any { return new(int) }
+	if Keep(context.Background(), key{}, fresh) != nil || Kept(context.Background(), key{}) != nil {
+		t.Fatal("a context with no mark kept a value")
+	}
+	ctx := WithTransactionTracking(context.Background())
+	if Kept(ctx, key{}) != nil {
+		t.Fatal("a mark kept a value before any Keep")
+	}
+	kept := Keep(ctx, key{}, fresh)
+	if again := Keep(ctx, key{}, fresh); again != kept || Kept(ctx, key{}) != kept {
+		t.Fatal("the same mark answered a value other than the one its first Keep kept")
+	}
+	if Kept(WithTransactionTracking(ctx), key{}) != kept {
+		t.Fatal("a context that keeps its parent's mark lost the mark's value")
+	}
+	Hold(ctx)()
+	if Kept(ctx, key{}) != kept {
+		t.Fatal("a hold's release cleared a kept value")
+	}
+	worker := ForConcurrentWorker(ctx)
+	if Kept(worker, key{}) != nil {
+		t.Fatal("a worker's fresh mark kept its starter's value")
+	}
+	if Keep(worker, key{}, fresh) == kept || Kept(ctx, key{}) != kept {
+		t.Fatal("a worker's Keep shared or replaced its starter's value")
+	}
+	read, err := ForConcurrentRead(ctx)
+	if err != nil {
+		t.Fatalf("concurrent read beside no held connection: %v", err)
+	}
+	if Kept(read, key{}) != nil {
+		t.Fatal("a concurrent read's fresh mark kept its caller's value")
+	}
+}

@@ -1,0 +1,11 @@
+-- 20261217081055_issues_project_keys.down.sql
+--
+-- The rollback an operator runs by hand, outside a transaction: DROP INDEX CONCURRENTLY refuses to
+-- run inside one, and no runner applies a rollback script. No constraint depends on the index, so
+-- it can be dropped with any release serving: a release that carries 20261217081055 answers the
+-- same repositories of a project without it, reading the keys of its issues from their heap, more
+-- slowly (refs.ProjectRepositories). The drop takes SHARE UPDATE EXCLUSIVE on issues, which no read
+-- or write of the table waits on, and waits for every transaction that holds a lock on the table.
+-- It leaves the migration's version row, so no boot builds the index again;
+-- 20261217081055_issues_project_keys.up.sql's statement, run by hand, does.
+drop index concurrently if exists issues_project_keys;

@@ -99,38 +99,47 @@ func scanGitHubConnection(row pgx.Row, principal auth.Principal, extra ...any) (
 // after the transaction commits, so GitHub's answer holds no database connection. A revocation
 // that fails, and a token no signing key of the set opens any more, are logged without the token
 // and change nothing of the answer: the connection is ended in Dispatch either way.
+//
+// Each of its writes is a try (TryWrite): a row a link, a refresh, an authority event or a snippet
+// publication holds is waited for outside the transaction, in tries that roll back, and the
+// transaction is made again (Pool.RunHolding).
 func (s *GitHubConnections) Unlink(ctx context.Context, principal auth.Principal, provider GitHubProvider) (GitHubConnection, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return GitHubConnection{}, fmt.Errorf("begin GitHub disconnect: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	// The link flows go before the connection row, in the order CompleteLink takes the two (its
-	// pending row, then the connection row): two transactions that lock them in opposite orders
-	// could each hold the row the other waits for, and deadlock.
-	if _, err := tx.Exec(ctx, `delete from github_pending_links where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
-		return GitHubConnection{}, fmt.Errorf("end the principal's pending GitHub link flows: %w", err)
-	}
 	var sealed *string
 	var githubUserID *int64
-	err = tx.QueryRow(ctx, `select access_token, github_user_id from github_connections
-		where issuer = $1 and subject = $2 and state <> 'unlinked' for update`, principal.Issuer, principal.Subject).Scan(&sealed, &githubUserID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return GitHubConnection{}, fmt.Errorf("read the GitHub connection of the principal: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `update github_connections set state = 'unlinked', github_user_id = null, github_login = null,
-		access_token = null, refresh_token = null, access_expires_at = null, refresh_expires_at = null,
-		refresh_claimant = null, refresh_claim_until = null,
-		connection_generation = connection_generation + 1, updated_at = clock_timestamp()
-		where issuer = $1 and subject = $2 and state <> 'unlinked'`, principal.Issuer, principal.Subject); err != nil {
-		return GitHubConnection{}, fmt.Errorf("end the GitHub connection of the principal: %w", err)
-	}
-	// A separate statement sees proofs a publisher committed before the update obtained its lock.
-	if _, err := tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
-		return GitHubConnection{}, fmt.Errorf("delete the principal's GitHub reader proofs: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return GitHubConnection{}, fmt.Errorf("commit GitHub disconnect: %w", err)
+	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		sealed, githubUserID = nil, nil
+		// The link flows go before the connection row, in the order CompleteLink takes the two (its
+		// pending row, then the connection row): two transactions that lock them in opposite orders
+		// could each hold the row the other waits for, and deadlock.
+		if _, err := TryWrite(ctx, tx, `delete from github_pending_links where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
+			return fmt.Errorf("end the principal's pending GitHub link flows: %w", err)
+		}
+		if err := TryWriteRows(ctx, tx, func(rows pgx.Rows) error {
+			for rows.Next() {
+				if err := rows.Scan(&sealed, &githubUserID); err != nil {
+					return err
+				}
+			}
+			return rows.Err()
+		}, `select access_token, github_user_id from github_connections
+			where issuer = $1 and subject = $2 and state <> 'unlinked' for update`, principal.Issuer, principal.Subject); err != nil {
+			return fmt.Errorf("read the GitHub connection of the principal: %w", err)
+		}
+		if _, err := TryWrite(ctx, tx, `update github_connections set state = 'unlinked', github_user_id = null, github_login = null,
+			access_token = null, refresh_token = null, access_expires_at = null, refresh_expires_at = null,
+			refresh_claimant = null, refresh_claim_until = null,
+			connection_generation = connection_generation + 1, updated_at = clock_timestamp()
+			where issuer = $1 and subject = $2 and state <> 'unlinked'`, principal.Issuer, principal.Subject); err != nil {
+			return fmt.Errorf("end the GitHub connection of the principal: %w", err)
+		}
+		// A separate statement sees proofs a publisher committed before the update obtained its lock.
+		if _, err := TryWrite(ctx, tx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
+			return fmt.Errorf("delete the principal's GitHub reader proofs: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return GitHubConnection{}, fmt.Errorf("GitHub disconnect: %w", err)
 	}
 	s.revoke(ctx, provider, principal, githubUserID, sealed, "an unlinked GitHub account's token")
 	return s.Get(ctx, principal)

@@ -80,27 +80,41 @@ func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int,
 	return nil
 }
 
+// mergedHeadKey is the lock that orders the writes of the kept CI runs of repo at sha, under any
+// spelling of repo. A write waits for it before its transaction begins (store.Pool.BeginHolding), in
+// session-level tries on the connection that then runs the transaction, which takes it again at
+// once in its first round trip, as the build before this one takes it inside its transaction, so a
+// write of either build waits for the other's.
+func mergedHeadKey(repo, sha string) store.AdvisoryKey {
+	const lock = `hashtext('ci-merged-head:' || lower($1) || ':' || $2)`
+	return store.AdvisoryKey{
+		What:    "the kept CI runs of " + repo + " at " + sha,
+		Session: `select pg_advisory_lock(` + lock + `)`,
+		Xact:    `select pg_advisory_xact_lock(` + lock + `)`,
+		Unlock:  `select pg_advisory_unlock(` + lock + `)`,
+		Args:    []any{repo, sha},
+	}
+}
+
 // RecordMergedHeadCI keeps the runs of record, the listener's record of pull request number of repo
 // at sha, in ci_merged_head_runs, in one transaction of its own, and keeps nothing unless
 // pull_request_heads holds the pull request merged at sha under any spelling of repo. source is the
 // writer, which the rows it changes record.
 //
-// Under an advisory lock of the head it reads the head's kept runs and folds record into them by
-// the settler's rule (cistore.MergeStates), and upserts each row the fold changed and deletes none.
+// Under the head's lock (mergedHeadKey), held before the transaction begins, it reads the head's
+// kept runs and folds record into them by the settler's rule (cistore.MergeStates), and upserts
+// each row the fold changed and deletes none.
 // So a run kept moves only to one that ranks higher, a write of what the rows hold already writes
 // nothing, and two writers of one head, the merge and a settlement, or either and a backfill, keep
 // what either alone would in any order. That fold is the write's idempotency: it takes no claim of
 // the delivery (claimEffect), so a delivery seen again folds in the record of its time, and a
 // writer with no delivery folds in the same way.
 func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, number int, sha string, record cistore.State, source string) error {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, store.HoldKeys(mergedHeadKey(repo, sha)))
 	if err != nil {
 		return fmt.Errorf("open the write of the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`, repo, sha); err != nil {
-		return fmt.Errorf("lock the kept CI runs of %s at %s: %w", repo, sha, err)
-	}
 	merged, err := mergedHeadHeld(ctx, tx, repo, number, sha)
 	if err != nil {
 		return fmt.Errorf("read whether %s#%d merged at %s: %w", repo, number, sha, err)

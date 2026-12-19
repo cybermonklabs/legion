@@ -22,11 +22,21 @@ import (
 // removal appended names them.
 var SweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 
+// orphanSliceNodes is how many document nodes one statement of OrphanedDocumentNodes reads. The
+// statement reads the heap row of each node it reads, to test its state, which graph_nodes_pkey
+// does not hold: on a cold heap that is about one page a node, so a slice reads about a thousand
+// pages, near 0.7 s at production's 0.687 ms a block read.
+const orphanSliceNodes = 1000
+
 // OrphanedDocumentNodes answers, in address order, at most limit of the document nodes the
 // project census reads as orphaned at an issue's address: a node at any state but gone at an
-// address no artifacts row holds, whose address names an issue. It reads through the artifacts
-// table's unique index on ref_key and the issues table's key, so a read with nothing to find costs
-// an index scan of the document nodes alone (README's cost of the pass).
+// address no artifacts row holds, whose address names an issue. It reads the document nodes in
+// slices of orphanSliceNodes in address order, each in a statement of its own that starts after
+// the last address the slice before it read (orphanedDocumentSlice), until it holds limit nodes or
+// has read every document node. A read with nothing to find reads every document node's heap row,
+// which in one statement would hold its snapshot for as long as a cold heap takes to read: minutes
+// for a hundred thousand documents. Each statement reads its slice's rows through the artifacts
+// table's unique index on ref_key and the issues table's key.
 //
 // A document is the one kind of the four whose row a build deletes: no build deletes an issue, an
 // ask or a message, and none of the four tables cascades a delete from another. Only an issue's
@@ -38,18 +48,37 @@ var SweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 // row, which is all this read can find. No writer of this build commits a node before its row:
 // each writes it in the transaction that writes its row.
 func OrphanedDocumentNodes(ctx context.Context, q store.Queryer, limit int) ([]string, error) {
-	rows, err := q.Query(ctx, `
-		select n.id from graph_nodes n
-		where n.kind = '`+graphstore.KindArtifact+`' and `+orphanedDocumentNode("n")+`
+	return orphanedDocumentNodes(ctx, q, limit, orphanSliceNodes)
+}
+
+// orphanedDocumentSlice reads at most $2 document nodes in address order after the address $1,
+// and answers how many it read, the last address it read (null where it read none) and, in address
+// order, at most $3 of them that stand orphaned.
+var orphanedDocumentSlice = `
+	with slice as materialized (
+		select n.id, n.state from graph_nodes n
+		where n.kind = '` + graphstore.KindArtifact + `' and n.id > $1
 		order by n.id
-		limit $1
-	`, limit)
-	if err != nil {
-		return nil, fmt.Errorf("read the orphaned document nodes: %w", err)
-	}
-	orphaned, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the orphaned document nodes: %w", err)
+		limit $2
+	)
+	select (select count(*) from slice), (select max(id) from slice),
+	       array(select n.id from slice n where ` + orphanedDocumentNode("n") + ` order by n.id limit $3)`
+
+func orphanedDocumentNodes(ctx context.Context, q store.Queryer, limit, slice int) ([]string, error) {
+	var orphaned []string
+	after := ""
+	for len(orphaned) < limit {
+		var read int
+		var last *string
+		var found []string
+		if err := q.QueryRow(ctx, orphanedDocumentSlice, after, slice, limit-len(orphaned)).Scan(&read, &last, &found); err != nil {
+			return nil, fmt.Errorf("read the orphaned document nodes after %q: %w", after, err)
+		}
+		orphaned = append(orphaned, found...)
+		if read < slice {
+			break
+		}
+		after = *last
 	}
 	return orphaned, nil
 }
@@ -81,21 +110,32 @@ var ErrNotOrphaned = errors.New("the node is not an orphaned document's")
 // own address names and stays as it is.
 //
 // It takes the store's lock order: the issue's owner lock first (events.LockOwnerRows), as the
-// removal and every create of a document of that issue take it, then the node's row `for
-// update`, and only under that lock reads whether a row stands at the address. A create of this
-// build writes the node and then the row in one transaction under that owner lock, so a create
-// that got there first has committed its row when the read runs, and the node is left: the answer
-// is ErrNotOrphaned, as it is for every node it leaves. An address that names no issue is no
-// removable document's, which only an issue's are, and is left too.
+// removal and every create of a document of that issue take it, held before the transaction
+// begins since the address names the issue (holding), then the node's row `for update`, and only
+// under that lock reads whether a row stands at the address. A create of this build writes the
+// node and then the row in one transaction under that owner lock, so a create that got there first
+// has committed its row when the read runs, and the node is left: the answer is ErrNotOrphaned, as
+// it is for every node it leaves. An address that names no issue is no removable document's, which
+// only an issue's are, and is left too.
 //
 // It stays for good: a rollback to any earlier release, and a write an older build makes in any
 // later roll, still reach it.
 func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) error {
+	_, err := store.RetryHeld(ctx, database.Pool, func() (struct{}, error) {
+		return struct{}{}, stateOrphanedGoneOnce(ctx, database, ref)
+	})
+	return err
+}
+
+// stateOrphanedGoneOnce releases its whole transaction before RetryHeld waits for a legacy row.
+func stateOrphanedGoneOnce(ctx context.Context, database *store.Store, ref string) error {
 	issue, _, found := strings.Cut(ref, "/")
 	if !found {
 		return fmt.Errorf("%w: %s holds no issue key", ErrNotOrphaned, ref)
 	}
-	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+	owners := events.OwnerRows{}
+	owners.Add(issue, "")
+	return pgx.BeginFunc(ctx, holding{database.Pool, owners.Hold()}, func(tx pgx.Tx) error {
 		var isIssue bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&isIssue); err != nil {
 			return fmt.Errorf("read the issue of %s: %w", ref, err)
@@ -103,8 +143,6 @@ func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) e
 		if !isIssue {
 			return fmt.Errorf("%w: %s is no issue's document", ErrNotOrphaned, ref)
 		}
-		owners := events.OwnerRows{}
-		owners.Add(issue, "")
 		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
 			return err
 		}
@@ -172,8 +210,8 @@ var staleLenses = `
 
 // readStaleLenses answers the row of each stale lens staleLenses reads, each with the issue its
 // document's address names.
-func readStaleLenses(ctx context.Context, tx pgx.Tx) (lenses []graphstore.Node, issues []string, err error) {
-	rows, err := tx.Query(ctx, staleLenses)
+func readStaleLenses(ctx context.Context, q store.Queryer) (lenses []graphstore.Node, issues []string, err error) {
+	rows, err := q.Query(ctx, staleLenses)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the stale lenses: %w", err)
 	}
@@ -209,26 +247,43 @@ func readStaleLenses(ctx context.Context, tx pgx.Tx) (lenses []graphstore.Node, 
 // It runs in a transaction of its own, as StateOrphanedGone does, and takes the store's lock order.
 // It reads the stale lenses with no lock, and where there are none it takes no lock and writes
 // nothing. Otherwise it takes the owner lock of each issue those lenses' documents name
-// (events.LockOwnerRows). The api's reasoning and node-state writes take the same lock first
-// (lockIssueOwner, or lockReasoningOwners for a write that asserts a prevented_by and for
-// the pre-mortem conversion). The sweep reads the stale lenses again under those locks,
-// keeping those of an issue it locked. Each read answers the row of each stale lens, so no lens is
-// read again. It then reads the database's clock, reads what stands beneath each lens it kept, and
-// writes the nodes, in ascending (kind, id), and their state tuples, in one graphstore.Write.
+// (events.LockOwnerRows), held before its transaction begins from the same read on the pool
+// (beginHeldBatch), so it waits for no writer of those issues inside it. The api's reasoning and
+// node-state writes take the same lock first (lockIssueOwner, or lockReasoningOwners for a write
+// that asserts a prevented_by and for the pre-mortem conversion). The sweep reads the stale lenses
+// again under those locks, keeping those of an issue it locked. Each read answers the row of each
+// stale lens, so no lens is read again. It then reads the database's clock, reads what stands
+// beneath each lens it kept, and writes the nodes, in ascending (kind, id), and their state
+// tuples, in one graphstore.Write.
 func StateStaleLensesGone(ctx context.Context, database *store.Store) (int, error) {
 	var stated int
-	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		_, issues, err := readStaleLenses(ctx, tx)
-		if err != nil || len(issues) == 0 {
-			return err
+	// locked is the issues of the stale lenses the transaction's own read before its locks named,
+	// the owners it locked: each read of the lenses' issues leaves its own here, and the
+	// transaction's comes last (beginHeldBatch runs read on the pool, then lock in the transaction).
+	var locked map[string]bool
+	read := func(ctx context.Context, q store.Queryer) (events.OwnerRows, error) {
+		_, issues, err := readStaleLenses(ctx, q)
+		if err != nil {
+			return nil, err
 		}
-		owners, locked := events.OwnerRows{}, map[string]bool{}
+		owners := events.OwnerRows{}
+		locked = make(map[string]bool, len(issues))
 		for _, issue := range issues {
 			owners.Add(issue, "")
 			locked[issue] = true
 		}
-		if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+		return owners, nil
+	}
+	lock := func(ctx context.Context, tx pgx.Tx, held events.OwnerRows) error {
+		owners, err := read(ctx, tx)
+		if err != nil {
 			return err
+		}
+		return lockHeld(ctx, tx, held, owners)
+	}
+	err := inHeldBatch(ctx, database, read, lock, func(tx pgx.Tx) error {
+		if len(locked) == 0 {
+			return nil
 		}
 		lenses, issues, err := readStaleLenses(ctx, tx)
 		if err != nil {

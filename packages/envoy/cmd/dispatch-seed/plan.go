@@ -402,7 +402,7 @@ func (p *seedPlan) planComponents() {
 // block_id), each owned by that document's issue, or by the document where it has none. That
 // document is one planDocuments lays out after the issues' primary specs, a project's brief or an
 // issue's notes, and never a spec. The decisions step's
-// restore (docs.DecisionStep's third phase, whose work graphcensus.ReadRestoreWork reads) writes
+// restore (docs.DecisionStep's second phase, whose work graphcensus.ReadRestoreWork reads) writes
 // back into its spec every answered ask whose row names its own issue's spec and whose block id
 // the spec does not hold as an ask block, and the seed's documents hold no ask block. So an
 // answered block ask on its issue's spec would be work the server's step takes up on its ticks,

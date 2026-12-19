@@ -99,9 +99,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// relation's lock modes in ascending alphabetical order. The two concurrent builds of the
 	// write advice's indexes hold events to SHARE UPDATE EXCLUSIVE, which no read or write of an
 	// event waits on, and the concurrent build of check_results_id_text holds check_results to the
-	// same lock. The last three hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
+	// same lock. The three after those hold issues to SHARE UPDATE EXCLUSIVE, which no read or write
 	// of an issue waits on: the fillfactor change, the concurrent build of
-	// issues_in_flight_projects, and the concurrent drop of issues_in_flight.
+	// issues_in_flight_projects, and the concurrent drop of issues_in_flight. The four concurrent
+	// builds of the read of a project's repositories hold issues, pull_request_heads,
+	// delivery_pull_requests and issue_resolved to the same lock, each its own table.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -172,6 +174,18 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261212070554_delivery_rank_setting_trigger": {},
 		"20261212092902_delivery_rank_visibility_trigger": {
 			"projects": {"ShareRowExclusiveLock"},
+		},
+		"20261217081055_issues_project_keys": {
+			"issues": {"ShareUpdateExclusiveLock"},
+		},
+		"20261217081056_pull_request_heads_issue_repo": {
+			"pull_request_heads": {"ShareUpdateExclusiveLock"},
+		},
+		"20261217081057_delivery_pull_requests_issue_repo": {
+			"delivery_pull_requests": {"ShareUpdateExclusiveLock"},
+		},
+		"20261217091456_issue_resolved_repo": {
+			"issue_resolved": {"ShareUpdateExclusiveLock"},
 		},
 	}
 

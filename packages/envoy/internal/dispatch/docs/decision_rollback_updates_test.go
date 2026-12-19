@@ -323,7 +323,7 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 			t.Fatalf("mark every document owed a block index (RebuildMarkStatement): %v", err)
 		}
 	}
-	// restoreWithin runs the third phase over DOC for at most passes passes, each after three
+	// restoreWithin runs the second phase over DOC for at most passes passes, each after three
 	// ticks of the block index, until it restores issue, whose retired decisions document
 	// decisions a rollback edit made owed again, with its block index owed where indexOwed.
 	restoreWithin := func(t *testing.T, issue *restoreIssue, decisions string, indexOwed bool) {
@@ -353,7 +353,7 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 			step.UseDocuments(issue.service)
 			result, err := step.RestoreAndConvert(ctx, "DOC", true, false)
 			if err != nil || len(result.Failed) > 0 {
-				t.Fatalf("pass %d of the third phase answered %v with failures %+v", pass, err, result.Failed)
+				t.Fatalf("pass %d of the second phase answered %v with failures %+v", pass, err, result.Failed)
 			}
 			for _, done := range result.Done {
 				if done.Issue != issue.key {
@@ -476,7 +476,7 @@ func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *te
 		step.UseDocuments(issue.service)
 		result, err := step.RestoreAndConvert(ctx, "DOC", true, false)
 		if err != nil {
-			t.Fatalf("the third phase answered %v", err)
+			t.Fatalf("the second phase answered %v", err)
 		}
 		failed := slices.IndexFunc(result.Failed, func(failure DecisionIssueFailure) bool { return failure.Issue == issue.key })
 		if failed < 0 || !errors.Is(result.Failed[failed].Err, ErrDocNewerContent) {

@@ -19,6 +19,8 @@ var ErrNestedAcquire = errors.New("this caller already holds a connection of the
 type holding struct {
 	connection atomic.Bool
 	wrote      atomic.Bool
+	mu         sync.Mutex
+	kept       map[any]any
 }
 type holdingKey struct{}
 
@@ -89,6 +91,38 @@ func OpenXidWindow(ctx context.Context) bool {
 	}
 	state.wrote.Store(true)
 	return true
+}
+
+// Keep returns the value a pool keeps on ctx's mark under key, keeping fresh's first where the
+// mark keeps none, and nil for a context with no mark. Each mark keeps its own values, so a fresh
+// mark (ForConcurrentRead, ForConcurrentWorker) starts with none; Hold's release clears none.
+func Keep(ctx context.Context, key any, fresh func() any) any {
+	state, ok := ctx.Value(holdingKey{}).(*holding)
+	if !ok {
+		return nil
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if value, ok := state.kept[key]; ok {
+		return value
+	}
+	if state.kept == nil {
+		state.kept = make(map[any]any, 1)
+	}
+	value := fresh()
+	state.kept[key] = value
+	return value
+}
+
+// Kept returns the value kept on ctx's mark under key (Keep), or nil where it keeps none.
+func Kept(ctx context.Context, key any) any {
+	state, ok := ctx.Value(holdingKey{}).(*holding)
+	if !ok {
+		return nil
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.kept[key]
 }
 
 var loggedSites sync.Map

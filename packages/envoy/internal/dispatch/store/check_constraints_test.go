@@ -192,6 +192,8 @@ var checkKinds = map[string]checkClass{
 
 	// Database invariants are grouped by the reason they have no Go mirror.
 	"embedder_active.embedder_active_one_check":                                       singleton,
+	"cache_replay.cache_replay_one_check":                                             singleton,
+	"embeddings_pending_head.embeddings_pending_head_one_check":                       singleton,
 	"access_group_members.access_group_members_person_check":                          canonicalText,
 	"access_groups.access_groups_owner_check":                                         canonicalText,
 	"agent_tokens.agent_tokens_projects_check":                                        onlySQL("the mint route does not write this legacy project list or apply its cardinality limit"),

@@ -1,0 +1,1149 @@
+{
+  "paths": [
+    {
+      "id": "recount",
+      "title": "coverage counts recount (embedqueue.recountGroups: windowClasses, and the window parts)",
+      "role": "r1",
+      "kinds": [],
+      "statements": [
+        "with\\s+counted\\s*\\(\\s*kind\\s*,\\s*model\\s*,\\s*matched\\s*,\\s*dead\\s*,\\s*items\\s*\\)(?=[\\s\\S]*\\bwindows\\s*\\.\\s*position\\b)",
+        "\\bsearch[-_]coverage[-_]window[-_]parts\\b"
+      ],
+      "frames": [
+        "embedqueue.CountsDeps.fill",
+        "embedqueue.CountsDeps.recount",
+        "embedqueue.CountsDeps.recountGroups",
+        "embedqueue.CountsDeps.repairParts"
+      ]
+    },
+    {
+      "id": "window-write",
+      "title": "block index window write (refs.WriteDocumentWindows, windowsStatement)",
+      "role": "r1",
+      "kinds": ["edit", "upload"],
+      "statements": [
+        "embeddings_enqueue_window\\s*\\(",
+        "insert\\s+into\\s+embedding_window_states\\b"
+      ],
+      "frames": [
+        "docs.Service.windowDocument",
+        "docs.Service.writeWindowSet",
+        "refs.WriteDocumentWindows"
+      ]
+    },
+    {
+      "id": "embedding-commit",
+      "title": "embedding commit (embedqueue.commitEmbeddings)",
+      "role": "r1",
+      "kinds": [],
+      "statements": [
+        "update\\s+embeddings\\s+e\\s+set\\s+embedding\\s*=\\s*v\\.embedding",
+        "update\\s+embeddings\\s+e\\s+set\\s+text_snapshot\\s*=\\s*v\\.text\\b[\\s\\S]*?\\bembedding\\s*=\\s*v\\.embedding"
+      ],
+      "frames": ["embedqueue.commitEmbeddings"]
+    },
+    {
+      "id": "version-insert",
+      "title": "edit or upload version insert (POST .../edits, POST /api/v1/issues/{key}/artifacts)",
+      "role": "r1",
+      "kinds": ["edit", "upload"],
+      "statements": ["insert\\s+into\\s+artifact_versions\\b"],
+      "frames": [
+        "api.applyEdits",
+        "api.applyEditsIn",
+        "api.editArtifact",
+        "api.editArtifactV2",
+        "api.storeArtifactIn"
+      ]
+    },
+    {
+      "id": "object-pass-read",
+      "title": "object pass read of documents (graphcensus.readObjectNodes, artifacts)",
+      "role": "r1",
+      "kinds": [],
+      "statements": ["from\\s+artifacts\\s+a\\s+where\\s+a\\.ref_key\\s*>\\s*\\$1"],
+      "frames": ["graphcensus.readObjectNodes"]
+    },
+    {
+      "id": "owner-lock",
+      "title": "owner lock (store.LockOwner: public.owner_lock, the head's store.BeginHolding)",
+      "role": "moved-wait",
+      "wait": "owner",
+      "kinds": [],
+      "statements": ["\\bowner_lock(?:_hold)?\\b"],
+      "frames": [
+        "access.TransferProject",
+        "api.MergeBotTeller.Tell",
+        "api.addLensFinding",
+        "api.answerCommentDelivery",
+        "api.answerMessageDelivery",
+        "api.applyEditsIn",
+        "api.askProjectHold",
+        "api.awaitMentionRoleHolder",
+        "api.beginAnswerAgreement",
+        "api.beginArtifactHolding",
+        "api.beginAskHolding",
+        "api.beginCommentHolding",
+        "api.beginCommentWrite",
+        "api.beginMessageHolding",
+        "api.claimCommentDeliveryAttempt",
+        "api.claimQueuedMention",
+        "api.claimWrite",
+        "api.completeSubscriptionRemoval",
+        "api.convertPremortemRoute",
+        "api.createIssueFrom",
+        "api.createStoredMessage",
+        "api.deleteAskSnooze",
+        "api.holdCommentDeliveryClaim",
+        "api.invokeLensFrom",
+        "api.issueProjectHold",
+        "api.nameVersionIn",
+        "api.openAskPrepared",
+        "api.patchProjectV2",
+        "api.planParentStatusFixUnderLocks",
+        "api.planStatusChangeUnderLocks",
+        "api.putAskSnooze",
+        "api.putIssueDesignGates",
+        "api.putIssuePlanFrom",
+        "api.putIssueRoleHoldersFrom",
+        "api.putProjectDefaultAssignee",
+        "api.putProjectDefaultRepository",
+        "api.putProjectGatedSteps",
+        "api.putProjectProvenSessions",
+        "api.putThreadRead",
+        "api.rebuildDocument",
+        "api.recordCommentDeliveryResolution",
+        "api.recordHandoff",
+        "api.checkStatesSettler.publishHeld",
+        "api.recordPendingMessageDelivery",
+        "api.recordPlanReview",
+        "api.recordResultUnderOwnerLocks",
+        "api.recordWithdrawals",
+        "api.refreshMentionClaims",
+        "api.releaseMentionClaims",
+        "api.repairIssueAsksOf",
+        "api.respondWithExistingExternalIssue",
+        "api.retractCheckResultAs",
+        "api.settleDeliveryAttempt",
+        "api.settleUndeliverableMention",
+        "api.startAskRewrite",
+        "api.storeArtifactIn",
+        "api.storeProjectController",
+        "api.sweepClosedIssueAsksPrepared",
+        "api.sweepClosedIssueAsksTx",
+        "api.threadOwnerHold",
+        "api.writeAskRewriteFailure",
+        "api.writeConstraint",
+        "api.writeDecisionKeep",
+        "api.writeHoldingCommentOwners",
+        "api.writeIssue",
+        "api.writeIssueAttempt",
+        "api.writeIssueStep",
+        "api.writeNodeStateAs",
+        "api.writePointer",
+        "api.writeRisk",
+        "api.writeRunRewritePrepared",
+        "api.writeUserIssueState",
+        "delivery.UpsertPullRequestHead",
+        "delivery.fanOutBatch",
+        "delivery.recordDeployedEvent",
+        "delivery.upsertPullRequestHead",
+        "docs.DecisionStep.restoreIssue",
+        "docs.Service.backfillAnchorBlockOnce",
+        "docs.Service.inTransaction",
+        "docs.Service.indexOwedDocument",
+        "docs.Service.indexOwedDocumentOnce",
+        "docs.Service.readEventsAfterCursor",
+        "docs.Service.recordReconciledExcerpts",
+        "docs.Service.recordReconciledExcerptsOnce",
+        "docs.Service.sendEditNotice",
+        "docs.Service.sendEditNoticeOnce",
+        "docs.Service.windowDrift",
+        "docs.Service.windowItem",
+        "docs.lockArtifactOwner",
+        "docs.settleRoomWithin",
+        "graphcensus.BackfillAsks",
+        "graphcensus.StateOrphanedGone",
+        "graphcensus.StateStaleLensesGone",
+        "graphcensus.writeCommentBatch",
+        "graphcensus.writeObjectBatch",
+        "outbox.mentionComment.settleAbandoned",
+        "outbox.recordCannotKeep",
+        "outbox.recordKeptExpiry",
+        "prclose.Closer.recordClose",
+        "refs.IndexOwedItemBlocks",
+        "refs.ReindexOwed",
+        "refs.ReindexScopeSource",
+        "refs.markStaleExcerptsBatch"
+      ]
+    },
+    {
+      "id": "owner-row-lock",
+      "title": "an earlier build's issue owner row",
+      "role": "moved-wait",
+      "wait": "owner-row",
+      "kinds": [],
+      "statements": [
+        "from\\s+issues\\s+where\\s+key\\s*=\\s*any\\([\\s\\S]*?for\\s+no\\s+key\\s+update"
+      ],
+      "frames": ["api.writeIssueAgainOnStale", "docs.Service.publishTaskProgress", "store.WaitForOwnerRows", "store.lockOwnerRows"]
+    },
+    {
+      "id": "room-lock",
+      "title": "document room lock (docs.lockDocumentRoom, the head's store.RoomKey)",
+      "role": "moved-wait",
+      "wait": "room",
+      "kinds": [],
+      "statements": [
+        "\\bpg_(?:try_)?advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*\\$1(?:::text)?\\s*\\)\\s*\\)"
+      ],
+      "frames": [
+        "api.applyEditsIn",
+        "api.beginAskClosing",
+        "api.beginCommentWrite",
+        "api.removeArtifact",
+        "api.removeArtifactOnce",
+        "api.repairIssueAsksOf",
+        "api.sweepClosedIssueAsksPrepared",
+        "api.sweepClosedIssueAsksTx",
+        "api.writeIssue",
+        "api.writeIssueAttempt",
+        "docs.LiveWriteReservation",
+        "docs.PgVersioned.moveLandedBatch",
+        "docs.PgVersioned.refuseClients",
+        "docs.backfillBlockIDs",
+        "docs.forgetCompactionCandidate",
+        "docs.historyReplacedUnderLock",
+        "docs.persistLastActor",
+        "docs.refusalBatch",
+        "docs.settleRoomWithin"
+      ]
+    },
+    {
+      "id": "project-dependencies-lock",
+      "title": "a project's issue dependency lock (api.lockProjectIssueDependencies)",
+      "role": "moved-wait",
+      "wait": "project-dependencies",
+      "kinds": [],
+      "statements": ["hashtext\\s*\\(\\s*'dispatch-issue-dependencies'\\s*\\)"],
+      "frames": ["api.beginCreate", "api.createHold", "api.createIssueFrom", "api.writeIssue", "api.writeIssueAttempt"]
+    },
+    {
+      "id": "deployment-dependencies-lock",
+      "title": "the deployment's issue dependency lock (api.lockDeploymentIssueDependencies)",
+      "role": "moved-wait",
+      "wait": "deployment-dependencies",
+      "kinds": [],
+      "statements": ["hashtext\\s*\\(\\s*'dispatch-issue-dependencies-deployment'\\s*\\)"],
+      "frames": ["api.beginCreate", "api.createHold", "api.writeIssue", "api.writeIssueAttempt"]
+    },
+    {
+      "id": "rank-lock",
+      "title": "a project's board rank lock (boardrank.Lock, store.IssueRankKey), and a move's wait for a board rank key outside its transaction (boardrank.WaitKey)",
+      "role": "moved-wait",
+      "wait": "rank",
+      "kinds": [],
+      "statements": ["hashtext\\s*\\(\\s*'issue-rank:'"],
+      "frames": ["api.createIssueFrom", "api.writeIssue", "api.writeIssueAttempt", "boardrank.WaitKey"]
+    },
+    {
+      "id": "marks-lock",
+      "title": "a person's marks lock (api.lockPersonMarks, the head's store.PersonMarksKey)",
+      "role": "moved-wait",
+      "wait": "marks",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock(?:_shared)?\\s*\\(\\s*\\$1\\s*,\\s*hashtext\\s*\\(\\s*\\$2::text\\s*\\)\\s*\\)(?!\\s*as\\s+owner_lock)"
+      ],
+      "frames": [
+        "api.dismissInboxThreads",
+        "api.markInboxReadThreads",
+        "api.writeMarksIn",
+        "api.writeUserAgentState"
+      ]
+    },
+    {
+      "id": "project-documents-lock",
+      "title": "a project's document upload lock (docs.LockProjectArtifacts)",
+      "role": "moved-wait",
+      "wait": "project-documents",
+      "kinds": [],
+      "statements": ["hashtext\\s*\\(\\s*'project-artifacts:'"],
+      "frames": ["api.beginArtifactWrite", "api.openArtifactWrite", "api.storeArtifactIn"]
+    },
+    {
+      "id": "agent-documents-lock",
+      "title": "a conversation's file upload lock (api.lockAgentArtifacts)",
+      "role": "moved-wait",
+      "wait": "agent-documents",
+      "kinds": [],
+      "statements": ["hashtext\\s*\\(\\s*'agent-artifacts:'"],
+      "frames": ["api.storeArtifactIn"]
+    },
+    {
+      "id": "counts-wait",
+      "title": "the search coverage counts lock as the fold waits for it (embedqueue.countsLock, the head's countsKey)",
+      "role": "moved-wait",
+      "wait": "counts",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*'search-coverage-counts'\\s*\\)\\s*\\)"
+      ],
+      "frames": ["embedqueue.CountsDeps.fold", "embedqueue.CountsDeps.recountGroups"]
+    },
+    {
+      "id": "counts-part-lock",
+      "title": "a search coverage ledger part's lock (embedqueue.partKey), which a part repair takes",
+      "role": "moved-wait",
+      "wait": "counts-part",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*\\$1::text\\s*\\)\\s*,\\s*\\$2::int\\s*\\)"
+      ],
+      "frames": ["embedqueue.CountsDeps.repairParts"]
+    },
+    {
+      "id": "registry-lock",
+      "title": "the server process registry lock (processes.registryLock, the head's registry_hold)",
+      "role": "moved-wait",
+      "wait": "registry",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*\\)(?:\\s+as\\s+registry_hold)?\\s*$"
+      ],
+      "frames": ["processes.Registration.renew", "processes.Register"]
+    },
+    {
+      "id": "search-items-lock",
+      "title": "the search items lock (store's lockSearchItemsQuery, the head's searchItemsKey)",
+      "role": "moved-wait",
+      "wait": "search-items",
+      "kinds": [],
+      "statements": ["hashtext\\s*\\(\\s*'dispatch-search-items'\\s*\\)\\s*,\\s*0\\s*\\)"],
+      "frames": ["store.DrainSearchItemsQueue", "store.FillSearchItems", "store.drainSearchItemsQueue"]
+    },
+    {
+      "id": "deploy-program-lock",
+      "title": "a program's deploy lock (delivery.lockDeployProgram, the head's deployProgramKey)",
+      "role": "moved-wait",
+      "wait": "deploy-program",
+      "kinds": [],
+      "statements": ["hashtextextended\\s*\\(\\s*'deploy:'"],
+      "frames": ["delivery.RecordDeploy", "delivery.RecordProductionDeploys"]
+    },
+    {
+      "id": "ci-merged-head-lock",
+      "title": "a merged head's kept CI runs lock (delivery.RecordMergedHeadCI, the head's mergedHeadKey)",
+      "role": "moved-wait",
+      "wait": "ci-merged-head",
+      "kinds": [],
+      "statements": ["hashtext\\s*\\(\\s*'ci-merged-head:'"],
+      "frames": ["delivery.RecordMergedHeadCI"]
+    },
+    {
+      "id": "session-groups-lock",
+      "title": "the delivery session groups' lock (delivery.lockSessionGroups, the head's sessionGroupsKey)",
+      "role": "moved-wait",
+      "wait": "session-groups",
+      "kinds": [],
+      "statements": ["hashtext\\s*\\(\\s*'delivery-session-groups'\\s*\\)"],
+      "frames": [
+        "delivery.CreateSessionGroup",
+        "delivery.UpdateSessionGroup",
+        "delivery.DeleteSessionGroup"
+      ]
+    },
+    {
+      "id": "lens-kind-lock",
+      "title": "a lens kind's lock (graphstore.LensKindKey), which lens-kind-add takes",
+      "role": "moved-wait",
+      "wait": "lens-kind",
+      "kinds": [],
+      "statements": ["hashtext\\s*\\(\\s*'lens-kind:'"],
+      "frames": ["graphstore.AddLensKind"]
+    },
+    {
+      "id": "priority-rank-lock",
+      "title": "the priorities' rank allocation lock (prioritystore.lockRankAllocation, the head's RankAllocationKey)",
+      "role": "moved-wait",
+      "wait": "priority-rank",
+      "kinds": [],
+      "statements": ["hashtext\\s*\\(\\s*'priority-rank'\\s*\\)"],
+      "frames": ["api.createPriorityFrom", "api.patchPriorityAttempt", "prioritystore.Move"]
+    },
+    {
+      "id": "session-owners-lock",
+      "title": "a person's sessions lock (accessrule.SessionOwnerLock: RecordReachedProjects, the head's access.sessionOwnerKey)",
+      "role": "moved-wait",
+      "wait": "session-owners",
+      "kinds": [],
+      "statements": ["hashtext\\s*\\(\\s*'dispatch-session-owner'\\s*\\)"],
+      "frames": ["access.TransferProject"]
+    },
+    {
+      "id": "delivery-claim",
+      "title": "a delivery's claim of an effect (delivery.claimEffect: insert into applied_deliveries, waiting for an older claim's transaction)",
+      "role": "moved-wait",
+      "wait": "claim",
+      "kinds": [],
+      "statements": ["\\binsert\\s+into\\s+applied_deliveries\\b"],
+      "frames": [
+        "delivery.RecordProductionDeploys",
+        "delivery.UpsertPullRequestHead",
+        "delivery.appliedOnce",
+        "delivery.recordDeployedEvent",
+        "delivery.upsertPullRequestHead"
+      ]
+    },
+    {
+      "id": "change-log-lock",
+      "title": "the delivery change log's lock (6900, 0): delivery_change_log's insert at the base, the change outbox's drain (delivery_changes_drain) at the head",
+      "role": "moved-wait",
+      "wait": "change-log",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*6900\\s*,\\s*0\\s*\\)",
+        "\\bdelivery_changes_drain\\s*\\("
+      ],
+      "frames": ["delivery.PutSettings"]
+    },
+    {
+      "id": "conditional-edit-queue-lock",
+      "title": "a document's conditional edit queue lock (docs.conditionalEditQueueKey, the head's conditional_edit_queue_hold)",
+      "role": "moved-wait",
+      "wait": "queue",
+      "kinds": [],
+      "statements": [
+        "\\bas\\s+conditional_edit_queue_hold\\b",
+        "\\bselect\\s+pg_advisory_xact_lock\\s*\\(\\s*\\$1\\s*,\\s*hashtext\\s*\\(\\s*\\$2\\s*\\)\\s*\\)\\s*$"
+      ],
+      "frames": ["docs.Service.admitConditionalEdit"],
+      "note": "The base takes the queue lock and the copy lock in the same spelling, ($1, hashtext($2)), which this path's base pattern names; their first keys tell them apart in pg_locks."
+    },
+    {
+      "id": "copy-lock",
+      "title": "a project's copy lock (docs.ProjectCopiesKey, the head's copy_lock_hold)",
+      "role": "moved-wait",
+      "wait": "copy",
+      "kinds": [],
+      "statements": [
+        "\\bas\\s+copy_lock_hold\\b",
+        "\\bpg_try_advisory_xact_lock\\s*\\(\\s*\\$1\\s*,\\s*hashtext\\s*\\(\\s*\\$2\\s*\\)\\s*\\)"
+      ],
+      "frames": ["api.beginAskClosing", "docs.Service.settleRoomWithin"]
+    },
+    {
+      "id": "spec-terms-lock",
+      "title": "the lock of a root's list of terms (api.lockSpecTerms, the head's specTermsKey), which an approval and its carry take",
+      "role": "moved-wait",
+      "wait": "spec-terms",
+      "kinds": [],
+      "statements": ["hashtext\\s*\\(\\s*'spec-terms:'"],
+      "frames": [
+        "api.beginCommentWrite",
+        "api.lockSpecTerms",
+        "api.retryingSpecTerms",
+        "api.writeIssueAgainOnStale",
+        "docs.DecisionStep.restoreIssue",
+        "docs.Service",
+        "docs.Service.inTransaction"
+      ]
+    },
+    {
+      "id": "legion-observations-lock",
+      "title": "the Legion observations' lock (legion.ObservationsLockKey: QueueLockObservations inside the record at the base, the head's ObservationsKey hold)",
+      "role": "moved-wait",
+      "wait": "observations",
+      "kinds": [],
+      "statements": ["\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*,\\s*0\\s*\\)"],
+      "frames": ["legion.applyBatch"],
+      "note": "The statement, ($1, 0), names no lock by its text; the first key, 6901, tells it apart in pg_locks, and the lock-wait phase's waiters take this path by the lock their holder held."
+    },
+    {
+      "id": "legion-position",
+      "title": "a Legion project's position, its setting row for share and its cursor row for update (legion.readPosition at the base, the head's awaitPosition)",
+      "role": "moved-wait",
+      "wait": "legion-position",
+      "kinds": [],
+      "statements": [
+        "\\bfrom\\s+legion_event_cursors\\s+where\\s+project\\s*=\\s*\\$1\\s+for\\s+update\\b",
+        "\\bfrom\\s+legion_settings\\s+where\\s+project\\s*=\\s*\\$1\\s+for\\s+share\\b"
+      ],
+      "frames": ["legion.Intake.judgeCrowded", "legion.applyBatch"]
+    },
+    {
+      "id": "legion-setting",
+      "title": "a Legion project's setting row for update (legion.writeSetting at the base, the head's awaitPosition of settingReadiness)",
+      "role": "moved-wait",
+      "wait": "legion-setting",
+      "kinds": [],
+      "statements": [
+        "\\bfrom\\s+legion_settings\\s+where\\s+project\\s*=\\s*\\$1\\s+for\\s+update\\b"
+      ],
+      "frames": ["legion.DeleteSettings", "legion.PutSettings", "legion.writeSettingRows"]
+    },
+    {
+      "id": "head-link-read-lock",
+      "title": "a pull request's head link read lock (refs.PullRequestHeadLockKey: lockParkableLinkReads inside the park at the base, and main's CI reconcile write of what GitHub answered, head write with its drop of a second spelling's row, walk of the stored pull requests and store of a completed pull request inside their transactions; the head's refs.PullRequestHeadKey hold, at session level with no transaction open for the reconcile's write, and its tries (refs.TryPullRequestHeadLock, pg_try_advisory_xact_lock) in the head write and the completion, which wait for a held lock outside (passHeld), and in the walk, which leaves a pull request whose lock is held for a later pass)",
+      "role": "moved-wait",
+      "wait": "head-link-read",
+      "kinds": [],
+      "statements": ["hashtextextended\\s*\\(\\s*'pull-request-link-read:'"],
+      "frames": ["delivery.WindowReconcile.parkLinkReads", "mergebotstore.Store.RetireStagingHalf", "cireconcile.Reconciler.writeUnderHeadLock", "delivery.writeStoredSlice", "delivery.Attributor.storeCompletedPullRequestOnce", "delivery.upsertPullRequestHeadOnce"]
+    },
+    {
+      "id": "post-budget-lock",
+      "title": "an installation's check-write budget lock (mergewindow.postBudgetKey: inside the reservation at the base, the head's hold in reserveCheckWrite for the window's posts and the merge bot's)",
+      "role": "moved-wait",
+      "wait": "merge-window",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*,\\s*hashtext\\s*\\(\\s*\\$2\\s*\\)\\s*\\)"
+      ],
+      "frames": ["mergewindow.Evaluator.reservePost", "mergewindow.reserveCheckWrite"],
+      "note": "Spelled as the queue and copy locks are in the base, ($1, hashtext($2)), whose paths take the statement first by its text; the first key, \"MWRT\", tells them apart in pg_locks, and the lock-wait phase's waiters take this path by the lock their holder held."
+    },
+    {
+      "id": "window-facts-row",
+      "title": "a merge window pull request's facts row",
+      "role": "moved-wait",
+      "wait": "window-facts-row",
+      "kinds": [],
+      "statements": ["\\b(?:from|into|update)\\s+pull_request_window_facts\\b"],
+      "frames": [
+        "delivery.writeWindowFacts",
+        "delivery.WindowReconcile.readQueue",
+        "delivery.WindowReconcile.writePull",
+        "delivery.WindowReconcile.writeMergeableTarget",
+        "delivery.WindowReconcile.markUnread",
+        "delivery.WindowReconcile.answerApprovalCheckAsks",
+        "delivery.WindowReconcile.markApprovalsUnread",
+        "delivery.WindowReconcile.markReviewsUnread"
+      ]
+    },
+    {
+      "id": "window-checks-row",
+      "title": "a merge window pull request head's checks row",
+      "role": "moved-wait",
+      "wait": "window-checks-row",
+      "kinds": [],
+      "statements": ["\\b(?:from|into|update)\\s+pull_request_window_checks\\b"],
+      "frames": ["delivery.recordWindowObservation", "delivery.WindowReconcile.readChecks"]
+    },
+    {
+      "id": "window-group-row",
+      "title": "a merge window merge group's row",
+      "role": "moved-wait",
+      "wait": "window-group-row",
+      "kinds": [],
+      "statements": ["\\b(?:from|into|update)\\s+merge_window_merge_groups\\b"],
+      "frames": ["delivery.recordWindowMergeGroup"]
+    },
+    {
+      "id": "merge-bot-judgement-row",
+      "title": "a merge bot repository's judgement marker row",
+      "role": "moved-wait",
+      "wait": "merge-bot-judgement-row",
+      "kinds": [],
+      "statements": ["\\bfrom\\s+merge_bot_judgements\\b[\\s\\S]*?\\bfor\\s+update\\b"],
+      "frames": ["mergebotstore.Store.RecordGroup"]
+    },
+    {
+      "id": "merge-bot-outcome-claim-lock",
+      "title": "a merge bot repository's outcome claim key (mergebotstore.outcomeClaimKey, held before the claim's transaction)",
+      "role": "moved-wait",
+      "wait": "merge-bot-outcome-claim",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*'merge_bot_outcome_claims:'"
+      ],
+      "frames": ["mergebotstore.Store.ClaimOutcomeStep"]
+    },
+    {
+      "id": "merge-bot-staging-lock",
+      "title": "a repository's merge bot staging key and its stagings rows (mergebotstore.StagingKey, hashtextextended(repo, 0): inside StartStaging, and each staging row inside its writer's transaction, at the base; the head's hold of the key before every writer of a staging, which waits for its rows before BEGIN)",
+      "role": "moved-wait",
+      "wait": "merge-bot-staging",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtextextended\\s*\\(\\s*\\$1\\s*,\\s*0\\s*\\)\\s*\\)",
+        "\\bfrom\\s+merge_bot_stagings\\b[\\s\\S]*?\\bfor\\s+update\\b"
+      ],
+      "frames": [
+        "mergebotstore.Store.StartStaging",
+        "mergebotstore.Store.transition",
+        "mergebotstore.Store.runStaging",
+        "mergebotstore.Store.RetireStagingHalf",
+        "mergebotstore.Store.ConsumeStagingHalf",
+        "mergebotstore.Store.RecordStagingRefsDeleted",
+        "api.MergeBotTeller.Tell"
+      ]
+    },
+    {
+      "id": "merge-bot-tell-row",
+      "title": "a merge bot departure's tell and the rows its trigger marks told (merge_bot_tells, merge_bot_mark_notice_told: inside the teller's transaction at the base; the head's teller holds the staging key before BEGIN and waits there for the departure's and the staging's rows)",
+      "role": "moved-wait",
+      "wait": "merge-bot-staging",
+      "kinds": [],
+      "statements": [
+        "\\binsert\\s+into\\s+merge_bot_tells\\b",
+        "\\bfrom\\s+merge_bot_staging_left\\b[\\s\\S]*?\\bfor\\s+update\\b"
+      ],
+      "frames": ["api.MergeBotTeller.Tell"]
+    },
+    {
+      "id": "merge-bot-staging-claim-lock",
+      "title": "a merge bot repository's staging claim row and its key (mergebotstore.stagingClaimKey, held before the staging claim's and the half cursor's transactions; the claim row a try)",
+      "role": "moved-wait",
+      "wait": "merge-bot-staging-claim",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*'merge_bot_staging_claims:'",
+        "\\binsert\\s+into\\s+merge_bot_staging_claims\\b"
+      ],
+      "frames": ["mergebotstore.Store.ClaimStagingStep", "mergebotstore.Store.saveHalfCursor"]
+    },
+    {
+      "id": "merge-bot-tree-claim-lock",
+      "title": "a merge bot repository's tree claim row and its key (mergebotstore.treeClaimKey, held before the tree claim's transaction; the claim row a try)",
+      "role": "moved-wait",
+      "wait": "merge-bot-tree-claim",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*'merge_bot_tree_claims:'",
+        "\\binsert\\s+into\\s+merge_bot_tree_claims\\b"
+      ],
+      "frames": ["mergebotstore.Store.ClaimTreeStep"]
+    },
+    {
+      "id": "merge-bot-tree-check-row",
+      "title": "a merge bot tree check's row or key (merge_bot_tree_checks: a statement of its own at the base; the head's write a try, a busy row waited for in tries that roll back)",
+      "role": "moved-wait",
+      "wait": "merge-bot-tree-check-row",
+      "kinds": [],
+      "statements": ["\\b(?:into|update)\\s+merge_bot_tree_checks\\b"],
+      "frames": ["mergebotstore.Store.StartTreeCheck", "mergebotstore.Store.AdvanceTreeCheck", "mergebotstore.Store.RecordTreeReconciled"]
+    },
+    {
+      "id": "window-attempt-row",
+      "title": "a merge window check-write attempt's row (merge_window_post_attempts: inside the lost-create recovery's transaction and post's hold of a lost create at the base; the head's writes are tries, and a busy row leaves the head unread)",
+      "role": "moved-wait",
+      "wait": "window-attempt-row",
+      "kinds": [],
+      "statements": ["\\bupdate\\s+merge_window_post_attempts\\b"],
+      "frames": ["mergewindow.Evaluator.recoverLostCreates", "mergewindow.holdLostCreate"]
+    },
+    {
+      "id": "comment-watermark-row",
+      "title": "a comment list's watermark row (comment_watermarks), which a write of its comments, mentions or deliveries raises at its commit (comment_list_mark, a deferred trigger's upsert): the head takes the list owner's lock before BEGIN instead (writeHoldingCommentOwners)",
+      "role": "moved-wait",
+      "wait": "watermark-row",
+      "kinds": [],
+      "statements": ["\\binsert\\s+into\\s+public\\.comment_watermarks\\b"],
+      "frames": [
+        "api.awaitMentionRoleHolder",
+        "api.claimQueuedMention",
+        "api.holdCommentDeliveryClaim",
+        "api.recordCommentDeliveryResolution",
+        "api.refreshMentionClaims",
+        "api.releaseMentionClaims",
+        "api.writeHoldingCommentOwners"
+      ]
+    },
+    {
+      "id": "suggestion-cursor",
+      "title": "suggestion outcome cursor (suggestion_outcome_cursor), which the sweep's pass waits for",
+      "role": "moved-wait",
+      "wait": "cursor",
+      "kinds": [],
+      "statements": ["\\bfrom\\s+suggestion_outcome_cursor\\s+for\\s+(?:no\\s+key\\s+)?update\\b"],
+      "frames": ["api.judgeSuggestionPage"]
+    },
+    {
+      "id": "comment-attempt-row",
+      "title": "a comment's delivery attempt row, which a mention sender that holds no owner holds (api.writeHoldingCommentOwners, commentAttemptWait)",
+      "role": "moved-wait",
+      "wait": "comment-attempt-row",
+      "kinds": [],
+      "statements": ["\\bfrom\\s+comment_deliveries\\s+where\\s+comment_id\\s*=\\s*\\$1\\s+and\\s+target\\s*=\\s*\\$2\\s+and\\s+attempt\\s*=\\s*\\$3\\s+for\\s+no\\s+key\\s+update\\b"],
+      "frames": [
+        "api.awaitMentionRoleHolder",
+        "api.claimQueuedMention",
+        "api.holdCommentDeliveryClaim",
+        "api.recordCommentDeliveryResolution",
+        "api.refreshMentionClaims",
+        "api.releaseMentionClaims"
+      ]
+    },
+    {
+      "id": "comment-watermark-unowned",
+      "title": "a comment list's watermark row, which a mention sender that holds no owner holds at its commit, or inserts there uncommitted where none stood (api.writeHoldingCommentOwners, commentWatermarkMade, commentWatermarkWait)",
+      "role": "moved-wait",
+      "wait": "comment-watermark-unowned",
+      "kinds": [],
+      "statements": [
+        "\\binsert\\s+into\\s+comment_watermarks\\s+\\(issue_key,\\s*artifact_id,\\s*seq\\)\\s+values\\s+\\(\\$1,\\s*\\$2,\\s*0\\)\\s+on\\s+conflict\\s+do\\s+nothing\\b",
+        "\\bfrom\\s+comment_watermarks\\s+where\\s+issue_key\\s*=\\s*\\$1\\s+or\\s+artifact_id\\s*=\\s*\\$2\\s+for\\s+update\\b"
+      ],
+      "frames": [
+        "api.awaitMentionRoleHolder",
+        "api.claimQueuedMention",
+        "api.holdCommentDeliveryClaim",
+        "api.recordCommentDeliveryResolution",
+        "api.refreshMentionClaims",
+        "api.releaseMentionClaims"
+      ]
+    },
+    {
+      "id": "publisher-hold-row",
+      "title": "the publisher hold's row, which a statement of duty's holds (outbox.waitForPublisherHoldRow)",
+      "role": "moved-wait",
+      "wait": "publisher-hold-row",
+      "kinds": [],
+      "statements": ["\\bfrom\\s+duty_holds\\s+where\\s+name\\s*=\\s*\\$1\\s+for\\s+share\\b"],
+      "frames": ["outbox.recordCannotKeep", "outbox.recordKeptExpiry"]
+    },
+    {
+      "id": "meaning-owner-key",
+      "role": "moved-wait",
+      "wait": "meaning-owner",
+      "title": "a meaning vector owner's key (store.MeaningVectorOwnerKey: the vector triggers' pg_advisory_xact_lock_shared, migration 20261212052520), which the fill and the owner repair try exclusively; a request holds it last before BEGIN, every other writer tries it in its statement",
+      "kinds": [],
+      "statements": ["\\bhashtextextended\\s*\\(\\s*'meaning_vectors:'"],
+      "frames": [
+        "api.beginOwnerReadHolding",
+        "api.writeIssue",
+        "api.writeIssueAttempt",
+        "docs.Service.windowTransactionOnce",
+        "embedqueue.claimSome",
+        "embedqueue.commitEmbeddings",
+        "embedqueue.coverStatement.apply",
+        "embedqueue.retryOwed",
+        "embedqueue.retryPending",
+        "embedqueue.writeOwed",
+        "store.Store.FillMeaningVectorsBatch",
+        "store.Store.fillEmbeddingProjectKeysBatch",
+        "store.repairMeaningVectorOwnerBatch",
+        "store.repairOneMeaningVectorOwner"
+      ]
+    },
+    {
+      "id": "meaning-default-lock",
+      "role": "moved-wait",
+      "wait": "meaning-default",
+      "title": "the meaning vectors' default partition, which a partition attach takes in access exclusive mode NOWAIT (store.attachMeaningVectorPartitionInTx); no write of a project without a partition of its own copies into it (migration 20261216010614); the vector trigger's delete for a source that lost its owner, through the queue's writes, and the owner repair's delete phase for an owner that is gone read it under a 1 ms lock_timeout; the index pass's drain of a default partition past an attach's size (store.drainMeaningVectorsDefault) takes it in share update exclusive mode under a 2 s lock_timeout, which no read or write waits behind, and then in share mode NOWAIT to mark its walk, so no write whose plan keeps the partition waits behind a waiting share request, reads it under a 1 ms lock_timeout in each batch of its walk, and takes it in access exclusive mode NOWAIT to truncate it",
+      "kinds": [],
+      "statements": [
+        "\\block\\s+table\\s+(?:only\\s+)?public\\.meaning_vectors_default\\b",
+        "\\bmeaning_vectors_default\\b"
+      ],
+      "frames": [
+        "embedqueue.claimSome",
+        "embedqueue.commitEmbeddings",
+        "embedqueue.coverStatement.apply",
+        "embedqueue.retryPending",
+        "store.Store.BuildMeaningVectorIndexes",
+        "store.Store.attachMeaningVectorPartition",
+        "store.Store.markMeaningVectorsDefaultWalk",
+        "store.Store.queueMeaningVectorsDefaultOwners",
+        "store.Store.truncateMeaningVectorsDefault",
+        "store.repairMeaningVectorOwnerBatch"
+      ]
+    },
+    {
+      "id": "meaning-fill-row",
+      "role": "moved-wait",
+      "wait": "meaning-fill-row",
+      "title": "the meaning vector fill's progress row, which a batch takes FOR UPDATE NOWAIT (meaning_vectors_fill_batch, migration 20261215120225)",
+      "kinds": [],
+      "statements": ["\\bmeaning_vectors_fill_batch\\s*\\("],
+      "frames": ["store.Store.FillMeaningVectorsBatch"]
+    },
+    {
+      "id": "meaning-vector-row",
+      "role": "moved-wait",
+      "wait": "meaning-vector-row",
+      "title": "a meaning vector copy's row, which the fill's insert and the owner repair's take under lock_timeout 1 ms",
+      "kinds": [],
+      "statements": ["\\binsert\\s+into\\s+public\\.meaning_vectors\\b"],
+      "frames": ["store.Store.FillMeaningVectorsBatch", "store.repairMeaningVectorOwnerBatch"]
+    },
+    {
+      "id": "ci-expiry-head-row",
+      "role": "moved-wait",
+      "wait": "head-row",
+      "title": "a pull request's head row (pull_request_heads), which main's CI expiry writes wait for in their statement or transaction: the CI reconcile's stamps and the record watch's write, tries at the head (lock_timeout 1 ms) that leave a held row for the next pass, the check states settler's expiry write, a try waited for in rolled-back tries outside it, delivery's stamps and unread marks of head rows, tries that leave a held row for the next pass or event, and the head write, which waits for a held row outside its transaction",
+      "kinds": [],
+      "statements": ["\\bupdate\\s+pull_request_heads\\s+(?:h\\s+)?set\\s+(?:ci_|checked_at\\b)"],
+      "frames": [
+        "api.checkStatesSettler.recordCIExpiry",
+        "cireconcile.Reconciler.stampRead",
+        "cireconcile.Reconciler.keepExpiry",
+        "cireconcile.Reconciler.clearExpiry",
+        "cireconcile.Reconciler.advanceExpiry",
+        "cireconcile.Reconciler.leaveExpired",
+        "cireconcile.Reconciler.leaveUnread",
+        "cireconcile.Reconciler.stampGivenUp",
+        "cireconcile.Reconciler.markDueWithoutBucket",
+        "delivery.recordWatch.writeRecord",
+        "delivery.MarkPullRequestHeadChecked",
+        "delivery.stampRefusedWindowHead",
+        "delivery.Attributor.LeaveLinkedHeadsUnread",
+        "delivery.Attributor.tryOweWindowReads",
+        "delivery.Attributor.LeaveClosedHeadsUnread",
+        "delivery.upsertPullRequestHeadOnce"
+      ]
+    },
+    {
+      "id": "issue-link-read-row",
+      "role": "moved-wait",
+      "wait": "link-read-row",
+      "title": "a pull request's owed merge window read (pull_request_link_reads), which an issue write that changes its links upserts last in its transaction: a try at the head (lock_timeout 1 ms) whose refusal rolls the write back, which waits for the row outside it (store.Pool.WaitForRefusedTry) and writes again; and the owe after a refresh a link change overtook, a try that leaves a held row for the pull request's next event",
+      "kinds": [],
+      "statements": ["\\binsert\\s+into\\s+pull_request_link_reads\\b"],
+      "frames": ["api.writeIssue", "api.writeIssueAttempt", "delivery.Attributor.tryOweWindowReads"]
+    },
+    {
+      "id": "delivery-row",
+      "role": "moved-wait",
+      "wait": "delivery-row",
+      "title": "a merged pull request's delivery row (delivery_pull_requests), which main's head write copies its issue to in the last statement of its transaction (followHeadIssue), waiting for a row the issue.deployed marker, the intake's upsert or the backfill's store holds: at the head that statement is a try (store.TryWrite, lock_timeout 1 ms) whose refusal rolls the head write back, which waits for the row outside it (store.Pool.WaitForRefusedTry) and writes again",
+      "kinds": [],
+      "statements": ["\\bupdate\\s+delivery_pull_requests\\s+pr\\s+set\\s+issue_key\\s*=\\s*\\$3::text\\s*,\\s*attribution_inputs_stale\\s*=\\s*true\\b"],
+      "frames": ["delivery.upsertPullRequestHeadOnce"]
+    },
+    {
+      "id": "document-removal-row",
+      "role": "moved-wait",
+      "wait": "document-removal-row",
+      "title": "a row of what an untouched document leaves, which its removal deletes (api.removeArtifactOnce): its versions, stored updates, snapshots, checkpoints, search rows, owed compaction and search terms, Inbox threads, embedding rows and reference rows (refs.ForgetDocument), and its artifact row with the cascades and foreign key checks that delete runs. Inside the removal's transaction under a lock_timeout of 5 s at main; at the head each delete is a try (store.TryWrite, lock_timeout 1 ms) whose refusal rolls the removal back, which waits for the row outside it (store.Pool.WaitForRefusedTry) and removes again, within the same 5 s all told",
+      "kinds": [],
+      "statements": ["\\bdelete\\s+from\\s+artifacts\\s+where\\s+id\\s*=\\s*\\$1\\b"],
+      "frames": ["api.removeArtifactOnce"]
+    },
+    {
+      "id": "architecture-source-row",
+      "role": "moved-wait",
+      "wait": "architecture-source-row",
+      "title": "an architecture source's row, which an import's write holds from its start (lockSourceRow, lockProjectSources) and which the mark of a push no import covered clears for the next import (architecture.Importer.readAtNextPass): a statement alone on the pool at main, which waits inside its own transaction; at the head a try (store.TryWrite, lock_timeout 1 ms) in a transaction of its own (markDue) whose refusal rolls it back, which waits for the row outside it (store.Pool.WaitForRefusedTry) and writes again",
+      "kinds": [],
+      "statements": ["\\bupdate\\s+architecture_sources\\s+set\\s+succeeded_at\\s*=\\s*null\\b"],
+      "frames": ["architecture.Importer.markDue"]
+    },
+    {
+      "id": "github-snippet-cache",
+      "role": "moved-wait",
+      "wait": "github-snippet-cache",
+      "title": "the GitHub snippets' cache lock (store.GitHubSnippetCacheKey: inside the publication's transaction at main; held before BEGIN at the head)",
+      "kinds": [],
+      "statements": ["pg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*'dispatch-github-snippet-cache'"],
+      "frames": ["store.GitHubSnippets.Publish"]
+    },
+    {
+      "id": "github-snippet-row",
+      "role": "moved-wait",
+      "wait": "github-snippet-row",
+      "title": "a GitHub snippet publication's, claim's, cache hit's or authority event's row (github_read_claims, github_repository_generations, github_reader_proofs, github_snippet_files: inside their transactions or statements at main; held before BEGIN, or tries waited for outside, at the head, and a cache hit reads a held file unmarked)",
+      "kinds": [],
+      "statements": ["\\b(?:github_read_claims|github_repository_generations|github_reader_proofs|github_snippet_files)\\b"],
+      "frames": [
+        "store.GitHubSnippets.Publish",
+        "store.GitHubSnippets.Claim",
+        "store.GitHubSnippets.Release",
+        "store.GitHubSnippets.File",
+        "delivery.Intake.endGitHubAuthority"
+      ]
+    },
+    {
+      "id": "github-account-row",
+      "role": "moved-wait",
+      "wait": "github-account-row",
+      "title": "a GitHub account link's pending row or connection row (github_pending_links, github_connections: inside the link, unlink and refresh writes' transactions or statements at main; tries waited for outside them at the head, and the reads that settle a lost COMMIT wait outside too)",
+      "kinds": [],
+      "statements": ["\\b(?:github_pending_links|github_connections)\\b"],
+      "frames": [
+        "store.GitHubConnections.StartLink",
+        "store.GitHubConnections.ClaimLink",
+        "store.GitHubConnections.CompleteLink",
+        "store.GitHubConnections.completionStands",
+        "store.GitHubConnections.Unlink",
+        "store.GitHubConnections.Refresh",
+        "store.GitHubConnections.writeRefresh",
+        "store.GitHubConnections.refreshStands",
+        "store.GitHubConnections.endRefresh",
+        "store.GitHubConnections.releaseRefresh"
+      ]
+    },
+    {
+      "id": "meaning-fill",
+      "title": "the meaning vector fill's batch (store.FillMeaningVectorsBatch, 3.5 s statement bound)",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bmeaning_vectors_fill_batch\\s*\\("],
+      "frames": []
+    },
+    {
+      "id": "meaning-attach",
+      "title": "a meaning vector partition attach (store.attachMeaningVectorPartitionInTx)",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\battach\\s+partition\\b"],
+      "frames": []
+    },
+    {
+      "id": "meaning-repair",
+      "title": "a meaning vector owner repair's batch (store.repairMeaningVectorOwnerBatch), or a whole repair of a build before 20261215130306",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bmeaning_vectors_repair_owner(?:_batch)?\\s*\\("],
+      "frames": []
+    },
+    {
+      "id": "counts-lock",
+      "title": "coverage counts advisory lock (embedqueue.countsLock)",
+      "role": "census",
+      "kinds": [],
+      "statements": [
+        "pg_advisory_xact_lock\\s*\\(\\s*hashtext\\s*\\(\\s*'search-coverage-counts'\\s*\\)\\s*\\)"
+      ],
+      "frames": []
+    },
+    {
+      "id": "meaning-search",
+      "title": "meaning search (GET /api/v1/search, 4.5 s statement bound)",
+      "role": "census",
+      "kinds": ["search"],
+      "statements": ["<=>"],
+      "frames": ["api.beginMeaningScan", "api.beginMeaningRead"]
+    },
+    {
+      "id": "keyword-search",
+      "title": "keyword search (GET /api/v1/search, 4.5 s statement bound, 3 s exact bm25 read, then a capped read in a second transaction)",
+      "role": "census",
+      "kinds": ["search"],
+      "statements": ["websearch_to_tsquery"],
+      "frames": ["api.beginSearchScan"]
+    },
+    {
+      "id": "search-coverage",
+      "title": "search coverage (GET /api/v1/search/coverage, 10 s statement bound)",
+      "role": "census",
+      "kinds": ["coverage"],
+      "statements": ["\\bsearch_coverage_(?:counts|deltas|issues|filled)\\b"],
+      "frames": ["api.searchCoverage"]
+    },
+    {
+      "id": "text-tree-retention",
+      "title": "display tree retention (texttreefill.retain: the record of the fleet's builds of unknown version, the build-aware bound from text_tree_builds with the two max(version) probes as its fallback, each batch delete of text_trees and the cursors' delete, a statement a transaction)",
+      "role": "census",
+      "kinds": [],
+      "statements": [
+        "\\binsert\\s+into\\s+text_tree_builds\\s*\\(\\s*build_commit\\s*,\\s*version\\s*,\\s*last_started\\b",
+        "\\bmax\\s*\\(\\s*version\\s*\\)\\s+(?:as\\s+version\\s+)?from\\s+text_trees\\b",
+        "\\bdelete\\s+from\\s+text_tree(?:s|_rebuild)\\b"
+      ],
+      "frames": ["texttreefill.retain"]
+    },
+    {
+      "id": "publication-write-row",
+      "title": "a merge window publication's journal writes (mergewindow.beginPublication, refusePublication, confirmPublication), which wait for a lost session's receipt (publicationReceipt) with no bound of their own: the receipt's one-statement transaction is their bound",
+      "role": "census",
+      "kinds": [],
+      "statements": [],
+      "frames": ["mergewindow.beginPublication", "mergewindow.refusePublication", "mergewindow.confirmPublication"]
+    },
+    {
+      "id": "bm25-compaction",
+      "title": "the bm25 compaction (api.RunBM25Compaction): its read of the search indexes built, each index's read of its levels and its step (bm25_compact_step), the read and the write of the rebuilds' record (search_index_rebuilds), each a transaction of its own under a 2 s statement_timeout and a 100 ms lock_timeout (store.Store.inBM25Pass), the read of a cut-off rebuild's copies, and a concurrent rebuild's key, session settings and catalog read (store.Store.rebuildSearchIndex), whose REINDEX INDEX CONCURRENTLY and leftovers' DROP INDEX CONCURRENTLY the log leaves out as a concurrent index build",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bbm25_(?:compact_step|level_counts)\\b"],
+      "frames": [
+        "store.Store.inBM25Pass",
+        "store.Store.SearchIndexRebuildLeftovers",
+        "store.Store.rebuildSearchIndex",
+        "api.bm25Compaction.tick"
+      ]
+    },
+    {
+      "id": "check-states-marks",
+      "title": "the check states' marks (check_states_owed, check_states_owe, check_states_owe_pull_request): inserts with no unique key, which wait for no other writer",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bcheck_states_owe(?:d|_pull_request)?\\b"],
+      "frames": []
+    },
+    {
+      "id": "embedding-claims",
+      "title": "the embedding queue's claim renewal (embedqueue.extendClaim), which writes the claims of embeddings_claims alone (migration 20261217104500) and no row of embeddings, each statement its own transaction under the claim statement's bounds",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bupdate\\s+embeddings_claims\\b"],
+      "frames": ["embedqueue.extendClaim"]
+    },
+    {
+      "id": "other",
+      "title": "every other transaction of the server",
+      "role": "census",
+      "kinds": [],
+      "statements": [],
+      "frames": []
+    }
+  ],
+  "held": {
+    "id": "held",
+    "role": "moved-wait",
+    "title": "any other transaction that opens holding its first locks, which it waited for before it began (store.Pool.BeginHolding)",
+    "frames": [
+      "access.transferProjectOnce",
+      "access.waitForSessionOwners",
+      "api.checkStatesSettler.publishHeld",
+      "api.checkStatesSettler.recordCIExpiry",
+      "api.MergeBotTeller.Tell",
+      "api.addLensFinding",
+      "api.applyEditsIn",
+      "api.beginAnswerAgreement",
+      "api.beginArtifactWrite",
+      "api.beginAskClosing",
+      "api.beginAskStatesWrite",
+      "api.beginCommentWrite",
+      "api.beginCreate",
+      "api.beginHolding",
+      "api.beginHoldingAndLock",
+      "api.beginOwnerReadHolding",
+      "api.beginReasoningWrite",
+      "api.beginUploadHolding",
+      "api.claimCommentDeliveryAttemptOnce",
+      "api.claimWrite",
+      "api.completeSubscriptionRemovalOnce",
+      "api.createIssueFrom",
+      "api.createPriorityFrom",
+      "api.deleteAskSnooze",
+      "api.dismissInboxThreads",
+      "api.invokeLensFrom",
+      "api.markInboxReadThreads",
+      "api.nameVersionIn",
+      "api.openArtifactWrite",
+      "api.openAskPrepared",
+      "api.patchPriorityAttempt",
+      "api.patchProjectV2",
+      "api.planParentStatusFixUnderLocks",
+      "api.planStatusChangeUnderLocks",
+      "api.putAskSnooze",
+      "api.putIssueDesignGates",
+      "api.putIssuePlanFrom",
+      "api.putIssueRoleHoldersFrom",
+      "api.putProjectDefaultAssignee",
+      "api.putProjectDefaultRepository",
+      "api.putProjectGatedSteps",
+      "api.putThreadRead",
+      "api.rebuildDocumentIn",
+      "api.recordHandoff",
+      "api.recordPendingMessageDelivery",
+      "api.recordResultUnderOwnerLocks",
+      "api.recordWithdrawalsHeld",
+      "api.requestApproval",
+      "api.respondWithExistingExternalIssue",
+      "api.settleDeliveryAttemptOnce",
+      "api.settleUndeliverableMentionOnce",
+      "api.statusChangeRun.finishOnce",
+      "api.storeMessage",
+      "api.storeProjectController",
+      "api.storeProjectProvenSessions",
+      "api.unsubscribeSession",
+      "api.waitForSpecTerms",
+      "api.writeConstraint",
+      "api.writeDecisionKeep",
+      "api.writeHoldingCommentOwners",
+      "api.writeIssue",
+      "api.writeIssueAttempt",
+      "api.writeIssueStep",
+      "api.writeMarksIn",
+      "api.writeNodeStateAs",
+      "api.writePointer",
+      "api.writeRisk",
+      "api.writeUserAgentState",
+      "api.writeUserIssueState",
+      "delivery.RecordDeploy",
+      "delivery.RecordMergedHeadCI",
+      "delivery.WindowReconcile.answerApprovalCheckAsks",
+      "delivery.WindowReconcile.markApprovalsUnread",
+      "delivery.WindowReconcile.markReviewsUnread",
+      "delivery.WindowReconcile.markUnread",
+      "delivery.WindowReconcile.parkHolding",
+      "delivery.WindowReconcile.readChecks",
+      "delivery.WindowReconcile.readQueue",
+      "delivery.WindowReconcile.repository",
+      "delivery.WindowReconcile.writeMergeableTarget",
+      "delivery.WindowReconcile.writePull",
+      "delivery.beginSessionGroupWrite",
+      "delivery.drainOneBatch",
+      "delivery.fanOutBatchHolding",
+      "delivery.passHeld",
+      "delivery.recordDeployedEventOnce",
+      "delivery.recordProductionDeploysOnce",
+      "delivery.recordWindowMergeGroup",
+      "delivery.recordWindowObservation",
+      "delivery.runWindowWrite",
+      "delivery.writeWindowFacts",
+      "delivery.Intake.endGitHubAuthority",
+      "docs.DecisionStep.beginRestore",
+      "docs.Service.admitConditionalEdit",
+      "docs.Service.backfillBlockIDs",
+      "docs.Service.historyReplacedUnderLock",
+      "docs.Service.indexOwedDocumentOnce",
+      "docs.Service.persistLastActor",
+      "docs.Service.readEventsHoldingOnce",
+      "docs.Service.recordReconciledExcerptsOnce",
+      "docs.Service.restoreDecidedWordingsOnce",
+      "docs.Service.sendEditNoticeOnce",
+      "docs.Service.waitForCarryHold",
+      "docs.Service.windowTransactionOnce",
+      "docs.forgetCompactionCandidate",
+      "docs.settlement.inTransaction",
+      "embedqueue.countsTransaction",
+      "embedqueue.waitForCountsKey",
+      "graphcensus.beginHeldBatch",
+      "graphcensus.holding.Begin",
+      "legion.beginObservations",
+      "mergebotstore.Store.AdvanceTreeCheck",
+      "mergebotstore.Store.ClaimOutcomeStep",
+      "mergebotstore.Store.ClaimStagingStep",
+      "mergebotstore.Store.ClaimTreeStep",
+      "mergebotstore.Store.RecordGroup",
+      "mergebotstore.Store.RecordOutcomes",
+      "mergebotstore.Store.RecordRunCause",
+      "mergebotstore.Store.RecordTreeReconciled",
+      "mergebotstore.Store.RetireStagingHalf",
+      "mergebotstore.Store.StartTreeCheck",
+      "mergebotstore.Store.runStaging",
+      "mergebotstore.Store.saveHalfCursor",
+      "mergewindow.reserveCheckWrite",
+      "outbox.inHolderTransactionOnce",
+      "outbox.mentionComment.settleAbandonedOnce",
+      "prclose.Closer.recordCloseOnce",
+      "processes.Registration.renew",
+      "processes.RunPrune",
+      "processes.tryRegister",
+      "refs.BeginUnderSourceOwner",
+      "refs.markStaleExcerptsBatchOnce",
+      "store.Store.DrainSearchItemsQueue",
+      "store.Store.drainSearchItemsQueue",
+      "store.Store.fillSearchItemsBatch",
+      "projectowners.giveOnce",
+      "store.GitHubSnippets.Publish",
+      "store.GitHubSnippets.Claim",
+      "store.GitHubSnippets.Release",
+      "store.GitHubConnections.StartLink",
+      "store.GitHubConnections.ClaimLink",
+      "store.GitHubConnections.CompleteLink",
+      "store.GitHubConnections.completionStands",
+      "store.GitHubConnections.Unlink",
+      "store.GitHubConnections.Refresh",
+      "store.GitHubConnections.writeRefresh",
+      "store.GitHubConnections.refreshStands",
+      "store.GitHubConnections.endRefresh",
+      "store.GitHubConnections.releaseRefresh"
+    ]
+  }
+}

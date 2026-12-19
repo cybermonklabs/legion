@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"maps"
@@ -392,16 +393,21 @@ func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *t
 // connectionRelay forwards the database connections dialed through its url to the test's Postgres,
 // one Dispatch process's and the harness's own reads for it, and counts the connections it holds
 // open there (held), so a row whose processes share one database counts each process's
-// connections by the relay they pass through.
+// connections by the relay they pass through. It also keeps the process id of the backend of each
+// connection it holds open (backends), read from that connection's startup, so a row tells one
+// process's backends in pg_stat_activity from another's, which neither a backend's client_port nor
+// its application_name tells (TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget).
 type connectionRelay struct {
-	url  string
-	held atomic.Int64
+	url      string
+	held     atomic.Int64
+	backends sync.Map
 }
 
 // startConnectionRelay starts a relay to the server databaseURL names, until the test ends, and
 // returns it with url, the same URL through the relay. A connection is counted in held from the
 // moment the relay's dial to the server succeeds, before the first byte reaches Postgres, until
-// both its directions have closed.
+// both its directions have closed. databaseURL asks for no TLS (sslmode=disable, as databaseURLOf
+// writes it), so the relay reads each startup's answer (relayStartup).
 func startConnectionRelay(t *testing.T, databaseURL string) *connectionRelay {
 	t.Helper()
 	target, err := url.Parse(databaseURL)
@@ -444,7 +450,14 @@ func startConnectionRelay(t *testing.T, databaseURL string) *connectionRelay {
 					_ = server.(*net.TCPConn).CloseWrite()
 				})
 				both.Go(func() {
-					_, _ = io.Copy(client, server)
+					pid, err := relayStartup(client, server)
+					if err == nil {
+						if pid != 0 {
+							relay.backends.Store(pid, true)
+							defer relay.backends.Delete(pid)
+						}
+						_, _ = io.Copy(client, server)
+					}
 					_ = client.(*net.TCPConn).CloseWrite()
 				})
 				both.Wait()
@@ -457,6 +470,38 @@ func startConnectionRelay(t *testing.T, databaseURL string) *connectionRelay {
 		}
 	}()
 	return relay
+}
+
+// relayStartup forwards server's messages to client up to the end of the connection's startup,
+// its ReadyForQuery or an ErrorResponse, and answers the process id of the connection's backend,
+// which the server sends in its BackendKeyData before the startup ends; 0 where it sent none, as
+// for a CancelRequest, which the server answers by closing.
+func relayStartup(client io.Writer, server io.Reader) (int32, error) {
+	var pid int32
+	for {
+		var header [5]byte
+		if _, err := io.ReadFull(server, header[:]); err != nil {
+			return pid, err
+		}
+		size := binary.BigEndian.Uint32(header[1:])
+		if size < 4 {
+			return pid, fmt.Errorf("a startup message of type %q states its length as %d", header[0], size)
+		}
+		message := make([]byte, len(header)+int(size)-4)
+		copy(message, header[:])
+		if _, err := io.ReadFull(server, message[len(header):]); err != nil {
+			return pid, err
+		}
+		if header[0] == 'K' && len(message) >= len(header)+4 {
+			pid = int32(binary.BigEndian.Uint32(message[len(header):]))
+		}
+		if _, err := client.Write(message); err != nil {
+			return pid, err
+		}
+		if header[0] == 'Z' || header[0] == 'E' {
+			return pid, nil
+		}
+	}
 }
 
 // sampleConnections reads, every budgetSampleEvery until the returned stop is called, how many

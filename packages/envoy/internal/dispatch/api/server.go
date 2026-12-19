@@ -242,6 +242,12 @@ type Deps struct {
 	// row either way (files.BackfillRows moves them).
 	Files            files.Store
 	TestHooksEnabled bool
+	// TestBootID is the <boot> of the test hooks' application names (store.TestHookName); empty
+	// means the process's pid. cmd/dispatch sets it from DISPATCH_TEST_BOOT_ID.
+	TestBootID string
+	// TestRegistryConnection takes the existing registry connection for the transaction fixture.
+	// It is populated and read only with TestHooksEnabled.
+	TestRegistryConnection TestRegistryConnection
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
 	// pings its page and sends it a heartbeat frame.
@@ -550,6 +556,10 @@ type DepsInput struct {
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
+	// TestBootID is the test hooks' boot id; see Deps.
+	TestBootID string
+	// TestRegistryConnection is the transaction fixture's registry connection; see Deps.
+	TestRegistryConnection TestRegistryConnection
 	// StreamHeartbeat replaces the heartbeat of the document and live sockets
 	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds; a test proving a connection closes
 	// sets a short one.
@@ -705,6 +715,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
 		TestHooksEnabled:         input.TestHooksEnabled,
+		TestBootID:               input.TestBootID,
 		StreamHeartbeat:          heartbeat,
 		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
@@ -725,6 +736,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Logger:                   input.Logger,
 
 		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
+	}
+	if input.TestHooksEnabled {
+		deps.TestRegistryConnection = input.TestRegistryConnection
 	}
 	if input.Store != nil {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
@@ -1344,7 +1358,12 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, route.Handler)
+	// Innermost, so a round the replay runs again beside an earlier build's busy owner row
+	// (replayHeldBusy) is the handler alone: every layer outside it, the document check, the write
+	// recipients' capture and the keyed layer's claim and answer among them, runs once for the
+	// request.
+	handler := s.replayHeldBusy(route, route.Handler)
+	handler = s.withinSeenDocument(route, handler)
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}
@@ -3095,6 +3114,30 @@ func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
 	return tx, nil
 }
 
+func (s *server) beginHolding(ctx context.Context, steps ...store.HoldStep) (pgx.Tx, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, steps...)
+	if err != nil {
+		return nil, fmt.Errorf("begin transaction holding its first locks: %w", err)
+	}
+	return tx, nil
+}
+
+// beginHoldingAndLock begins a transaction holding the steps hold reads and runs lock in it, the
+// transaction's own first lock calls, reading and taking the hold again where the owners lock reads
+// changed after the hold's read (store.Pool.BeginHoldingAndLock). lock's own errors come back as
+// they are, for the route to answer as it did.
+func (s *server) beginHoldingAndLock(ctx context.Context, hold func(context.Context) []store.HoldStep, lock func(context.Context, pgx.Tx) error) (pgx.Tx, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	return pool.BeginHoldingAndLock(ctx, pgx.TxOptions{}, hold, lock)
+}
+
 // readyPool is the pool a route reads through before it opens its transaction, with the
 // refusal begin would make when there is no database.
 func (s *server) readyPool() (*store.Pool, error) {
@@ -3102,6 +3145,21 @@ func (s *server) readyPool() (*store.Pool, error) {
 		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
 	return s.deps.Store.Pool, nil
+}
+
+// timeBeforeOwnerWait reads the database's time through the pool, outside any transaction: the
+// read mark of a close that waits for its ask's owner before its transaction begins
+// (beginAskClosing), so a reply that committed while it waited stays unread.
+func (s *server) timeBeforeOwnerWait(ctx context.Context) (time.Time, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return time.Time{}, err
+	}
+	var at time.Time
+	if err := pool.QueryRow(ctx, `select now()`).Scan(&at); err != nil {
+		return time.Time{}, err
+	}
+	return at, nil
 }
 
 // lockIssue takes the issue's owner lock and returns its lifecycle status, closed or not. It is

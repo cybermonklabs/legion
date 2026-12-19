@@ -125,15 +125,18 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("begin the read of the store's types and the lens catalogue: %w", err))
-		return
-	}
-	// The transaction reads only, so its end is a rollback whatever happened.
-	defer tx.Rollback(ctx)
-	types, err := schemanodes.StoreTypesIn(ctx, tx)
-	if err != nil {
+	var types []schemanodes.StoreType
+	var catalogue []refs.CatalogueKind
+	// The reader reads the table and stores what it did not hold on connections of its own, which
+	// the pool refuses a caller still holding the transaction's, so the transaction ends first.
+	if err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		var err error
+		if types, err = schemanodes.StoreTypesIn(ctx, tx); err != nil {
+			return err
+		}
+		catalogue, err = refs.LensCatalogue(ctx, tx, model.Actor{})
+		return err
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -145,19 +148,10 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 		}
 		answer.StoreTypes[index] = read
 	}
-	catalogue, err := refs.LensCatalogue(ctx, tx, model.Actor{})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	// Each kind's words and each source's texts are registered with the request's reader against
 	// the fields of the answer itself, whose lists nothing appends to afterwards.
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	answer.LensKinds = readLensKinds(catalogue, reader)
-	// The reader reads the table and stores what it did not hold on connections of its own, which
-	// the pool refuses a caller still holding the transaction's, so the read ends here, ahead of
-	// the deferred rollback.
-	_ = tx.Rollback(ctx)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }

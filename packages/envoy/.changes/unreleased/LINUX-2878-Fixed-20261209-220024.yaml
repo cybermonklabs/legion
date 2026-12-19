@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The delivery timeline's `issue.deployed` write, the record of a stale pull request's close and
+  the outbox's settle of an abandoned comment mention wait for their issue's or document's owner
+  lock before their transaction begins, in tries of at most 2 s on the connection that then runs
+  the transaction, and the transaction takes the lock again at its start and waits for none of it:
+  a deploy pass, a close pass or an outbox scan behind a busy issue no longer holds a transaction
+  open for the wait. Each still writes its row and appends its event in one commit, once, and
+  publishes the event after that commit; the outbox's settle still runs inside its scan's
+  one-statement-at-a-time gate.
+time: 2026-12-09T22:00:24Z
+custom:
+    Issue: LINUX-2878

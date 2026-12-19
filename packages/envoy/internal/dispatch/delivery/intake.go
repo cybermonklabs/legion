@@ -37,6 +37,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -920,35 +921,80 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 
 // markOpenHeadsOwed marks owed the check states of every issue that holds an open pull request,
 // attributed (its head row's issue) or linked (a link of the issue names it, in any case of its
-// repository's name), once each, in one statement: the backfill migration's
+// repository's name), once each: the backfill migration's set
 // (20261206090025_check_states_backfill). Each take-over of the delivery durable runs it before it
 // changes the durable (heldDurable.beforeTakeOver), and the CI record watch at each attach, after
 // its watch has started (recordWatch.watch). Either covers the writes of the CI record no watch
 // and no intake of this process read: a settlement a holder before acknowledged with no mark, as a
 // build before these marks does, and a write of the record made while no watch ran. Its cost is
 // one settle of each such issue; a settle that finds a state unchanged publishes nothing.
+//
+// It walks the open heads in key order, openHeadsSlice of them to a statement (markOpenHeadsSlice),
+// so no statement grows with the census: one statement over every open head and every link read
+// each link through a regular expression and took about 2 s at 10,000 open heads and 100,000
+// links. A head written behind the walk marks its own issues (check_states_owe_pull_request).
 func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
-	if _, err := pool.Exec(ctx, `
-		select check_states_owe(owed.issue_key)
-		from (
-		  select h.issue_key from pull_request_heads h
-		  where h.state = 'open' and h.issue_key is not null
-		  union
-		  select l.issue_key
-		  from (
-		    select issue_key, regexp_match(url, '`+pullRequestURLPattern+`') as part
-		    from issue_external_links
-		  ) l
-		  join pull_request_heads h
-		    on lower(h.repo) = any(check_states_repo_spellings(lower(l.part[1] || '/' || l.part[2])))
-		   and h.number = l.part[3]::integer and h.state = 'open'
-		  where l.part is not null and l.part[2] not in ('.', '..')
-		) owed
-		order by owed.issue_key`); err != nil {
-		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)
-	}
-	return nil
+	return markOpenHeadsOwedBy(ctx, pool, openHeadsSlice)
 }
+
+// openHeadsSlice is how many open heads one statement of markOpenHeadsOwed reads, with the links
+// that name them, through indexes. A slice of 50 touches at most about 800 pages, its marks
+// included: under 0.6 s even where each is a cold read at the 0.687 ms the transaction recipe
+// charges one (TestEachSliceOfTheOpenHeadsMarkStaysWithinItsBound).
+const openHeadsSlice = 50
+
+// markOpenHeadsOwedBy is markOpenHeadsOwed with slice open heads to a statement. Each statement
+// marks only the issues no slice before it marked, so the walk marks each issue once, as one
+// statement over every head would.
+func markOpenHeadsOwedBy(ctx context.Context, pool *store.Pool, slice int) error {
+	afterRepo, afterNumber := "", 0
+	marked := []string{}
+	for {
+		var lastRepo string
+		var lastNumber int
+		var issues []string
+		err := pool.QueryRow(ctx, markOpenHeadsSlice, afterRepo, afterNumber, slice, marked).Scan(&lastRepo, &lastNumber, &issues)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("mark the check states of the issues holding open pull requests past %s#%d owed: %w", afterRepo, afterNumber, err)
+		}
+		marked = append(marked, issues...)
+		afterRepo, afterNumber = lastRepo, lastNumber
+	}
+}
+
+// markOpenHeadsSlice marks owed, in issue key order, the issues that hold the open heads past
+// ($1, $2) in key order, $3 of them at most, attributed or linked, except those in $4, and answers
+// the last of those heads and the issues it marked; it answers no row past the last open head. A
+// link names a head where its address in lower case is the head's (issue_external_links_url_lower)
+// and it reads as a pull request's address (pullRequestURLPattern), which is the backfill's match:
+// that address's repository is the head's in lower case (check_states_repo_spellings) and its
+// number the head's.
+const markOpenHeadsSlice = `
+	with slice as (
+	  select h.repo, h.number, h.issue_key from pull_request_heads h
+	  where h.state = 'open' and (h.repo, h.number) > ($1::text, $2::integer)
+	  order by h.repo, h.number
+	  limit $3
+	),
+	owed as (
+	  select s.issue_key from slice s where s.issue_key is not null
+	  union
+	  select l.issue_key
+	  from slice s
+	  join issue_external_links l on lower(l.url) = 'https://github.com/' || lower(s.repo) || '/pull/' || s.number
+	  where (regexp_match(l.url, '` + pullRequestURLPattern + `'))[2] not in ('.', '..')
+	),
+	marked as (
+	  select o.issue_key, check_states_owe(o.issue_key)
+	  from owed o
+	  where not exists (select 1 from unnest($4::text[]) earlier (issue_key) where earlier.issue_key = o.issue_key)
+	  order by o.issue_key
+	)
+	select final_head.repo, final_head.number, coalesce((select array_agg(m.issue_key order by m.issue_key) from marked m), '{}')
+	from (select repo, number from slice order by repo desc, number desc limit 1) final_head`
 
 // handlePullRequestEnvelope processes one `kind:"pr"` envelope. Every action — opened,
 // synchronize, reopened, edited and closed — records the pull request's head first

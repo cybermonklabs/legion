@@ -17,6 +17,7 @@ func TestMeaningVectorIndexPrunesOtherProjects(t *testing.T) {
 		}
 	}
 	exec(`insert into projects (key,name,default_assignee) values ('OTHR','Other','alice@example.test')`)
+	attachMeaningVectorPartitions(t, db)
 	exec(`insert into issues (key,project_key,number,title,created_by,rank) values ('OTHR-1','OTHR',1,'Other','{"kind":"user","id":"alice"}','A')`)
 	exec(`insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 		values ('issue','LABL-1','test','v1','v1', ('[0,1,' || array_to_string(array_fill(0::real,array[1534]),',') || ']')::vector,'test',now())`)

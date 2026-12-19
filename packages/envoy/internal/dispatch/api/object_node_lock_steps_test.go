@@ -46,12 +46,13 @@ import (
 // reply's node write moved after its row (api/message_delivery.go insertSessionReply): held at the
 // reply's node, the path then already holds the lock its row takes, and held at its row, it holds
 // no lock of its node; the removal's gone statement moved after the row's delete
-// (api/artifact_removal.go), which fails the same two ways; the removal's lens cascade moved
-// before the row's delete, where it reads no stale lens and writes nothing, so held at the
-// finding's node row the path never waits there; and the cascade run in a transaction of its own
-// after the removal commits, which held at either node row of the cascade holds no lock of the
-// document's row, held at the cascade's state tuples waits at the gone statement's append
-// instead, and held at the event holds no lock of graph_tuples.
+// (api/artifact_removal.go), which held at the document's node then already holds the lock its row
+// takes (held at its row, a try, it waits outside its transaction holding nothing of either); the
+// removal's lens cascade moved before the row's delete, where it reads no stale lens and writes
+// nothing, so held at the finding's node row the path never waits there; and the cascade run in a
+// transaction of its own after the removal commits, which held at either node row of the cascade
+// holds no lock of the document's row, held at the cascade's state tuples waits at the gone
+// statement's append instead, and held at the event holds no lock of graph_tuples.
 func TestEveryObjectNodeWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -259,9 +260,8 @@ func (r *storeWriterRig) sessionReply() storeWriter {
 // artifacts, so each is held as its table, and so are the event and the tuples it causes.
 func (r *storeWriterRig) documentRemoval() storeWriter {
 	return storeWriter{
-		name: "removeArtifact",
-		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
-			objectNodeSteps("the document", "artifacts", "delete from artifacts where id = $1")...),
+		name:  "removeArtifact",
+		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))}, removalSteps()...),
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			document := emptyDocument(t, r.handler, r.issue, r.fresh("Lock steps removal")+".md")
 			return storeWriterRun{write: func() error {
@@ -270,6 +270,15 @@ func (r *storeWriterRig) documentRemoval() storeWriter {
 			}}
 		},
 	}
+}
+
+// removalSteps are a removal's steps after its owner lock (objectNodeSteps): the document's node,
+// its row, the event and the tuples. The row's delete is a try (removeArtifactRow, store.TryWrite),
+// which a held row refuses and the removal waits for outside its transaction.
+func removalSteps() []storeStep {
+	steps := objectNodeSteps("the document", "artifacts", removeArtifactRow)
+	steps[1].tried = true
+	return steps
 }
 
 // keptCauseMoveStatement is graphstore's node move of a write that keeps its nodes' cause
@@ -297,7 +306,7 @@ func (r *storeWriterRig) lensedDocumentRemoval() storeWriter {
 	// refKey, lens and finding are the document the run under way removes, the lens on it and the
 	// lens's finding, which the run's ready makes and the holds of its steps name.
 	var refKey, lens, finding string
-	removal := objectNodeSteps("the document", "artifacts", "delete from artifacts where id = $1")
+	removal := removalSteps()
 	node, row, event, gone := removal[0], removal[1], removal[2], removal[3]
 	gone.hold = holdGoneTupleUnderTheNextEvents(&refKey)
 	return storeWriter{

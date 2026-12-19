@@ -98,7 +98,9 @@ var projectRepositoryReaderRefusal = apicode.Refusal{Condition: apicode.CallerRe
 // resolves to anything but a listed reader 403 PROJECT_REPOSITORY_READER_REQUIRED; neither refusal
 // reads anything, and neither names the project. A listed reader is answered 404
 // PROJECT_NOT_FOUND for a key no project has, else the list, read in the snapshot that found the
-// project.
+// project, under the read's bound (refs.ProjectRepositoriesBound): from issue_resolved once the
+// server reads its fill done (issueResolvedFilled), read before the transaction begins, and by
+// the walk of each issue's chain until then.
 func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -116,6 +118,7 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
+	filled := s.issueResolvedFilled(ctx)
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -132,7 +135,7 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
-	repositories, err := refs.ProjectRepositories(ctx, tx, key)
+	repositories, err := refs.ProjectRepositories(ctx, tx, key, filled)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -345,10 +345,29 @@ func ownRead(reason string, readMade bool) string {
 // with the bytes of every message of the transaction; the cursor moved to the message's sequence
 // and run, and to the schema version of a boot among the events; the parts deleted; and the
 // batch's announcement on StateChannel, which Postgres sends at the commit.
+//
+// The transaction takes the observations' lock where it inserts the events' rows, and never waits
+// for it there: writeObservations makes it again holding that lock from before it begins where
+// another transaction holds it (applyBatchAttempt). An attempt that rolls back has written nothing
+// and set nothing on attempt that the next attempt does not set again.
 func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outcome, *owedRead, error) {
+	type applied struct {
+		result outcome
+		read   *owedRead
+	}
+	answer, err := writeObservations(ctx, in.pool, attempt.message.Project, func(ctx context.Context, held bool) (applied, error) {
+		result, read, err := in.applyBatchAttempt(ctx, attempt, held)
+		return applied{result, read}, err
+	})
+	return answer.result, answer.read, err
+}
+
+// applyBatchAttempt is one attempt of applyBatch's transaction (writeObservations), begun holding
+// the observations' lock where holding is set; it takes the project's position without waiting.
+func (in *Intake) applyBatchAttempt(ctx context.Context, attempt *messageAttempt, holding bool) (outcome, *owedRead, error) {
 	message := attempt.message
 	project := message.Project
-	tx, err := in.pool.Begin(ctx)
+	tx, err := beginObservations(ctx, in.pool, holding)
 	if err != nil {
 		return outcomeDone, nil, fmt.Errorf("open the transaction of the Legion state events of %s: %w", project, err)
 	}

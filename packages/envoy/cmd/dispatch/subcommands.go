@@ -109,6 +109,10 @@ var subcommands = []subcommand{
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{"merge-window-tail", mergeWindowTail},
+	{"long-transactions", longTransactions},
+	{"production-hour", productionHour},
+	{"serving-processes", servingProcesses},
+	{"cause-paths", causePaths},
 	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)
@@ -332,12 +336,19 @@ func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer)
 // and neither parses a document, so the store's types are nothing they read, and a store whose
 // types this build cannot install is no reason for them to refuse. It reports each failure on out
 // under the subcommand's label. The caller closes the returned store's pool.
+//
+// The store is the serving process's (store.OpenServer at production's pool sizes): every command
+// that opens its database here, or through openMigrated, writes through it, so the transaction
+// watch follows each of its transactions and its observer writes the transaction log's lifecycle
+// to the default logger, as a server's does. The observer's stop record is written when the caller
+// closes the pool, after the command's last transaction; the migration run stays out of the log
+// (store.Migrate).
 func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.OpenServer(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
@@ -354,7 +365,9 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 // binary's migrations are not all applied (store.CheckVersions, which migrates nothing and reads
 // in a read-only transaction), it refuses on out under the subcommand's label, since applying
 // them is a write; otherwise it opens the store and installs its block schema, as openMigrated
-// does after its migration run. The caller closes the returned store's pool.
+// does after its migration run. The caller closes the returned store's pool. The store is
+// store.Open's, which no transaction watch follows and which starts no observer: a dry run writes
+// nothing, rolling back each transaction it opens.
 //
 // kept for one release: decisions-step
 func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
@@ -489,9 +502,9 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 // convert false) and `envoy-dispatch convert-decisions --project <KEY> [--dry-run]` (convert
 // true): the decisions step by hand (docs.DecisionStep.RunByHand) over the issues of one project.
 // Each migrates the database as every database subcommand does (openMigrated), waits for the
-// step's lock, runs the step's first two phases - the backfill of the rows the release before
-// wrote and the catch-up of what another build appended - and then its third phase for the
-// project, whatever DISPATCH_TEST_HOLD_DECISIONS_STEP says, and only on a fleet of this binary's
+// step's lock, runs the step's first phase - the backfill of the rows the release before wrote -
+// and then its second phase for the project, whatever DISPATCH_TEST_HOLD_DECISIONS_STEP says, and
+// only on a fleet of this binary's
 // own build (buildCommit), as a server's step compares its own commit: the restore of every
 // answered ask that left an issue's spec alone, or, for convert-decisions, the rewrite of the
 // project's gated steps without `decisions`, that restore, and the conversion of each issue's
@@ -502,8 +515,8 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 //
 // --dry-run writes nothing: it applies no migration and refuses, with exit 1, a database that
 // has one of this build's migrations still to apply (openUnmigrated), refuses one whose rows the
-// step's first phase has still to state (docs.ErrDryRunOwesBackfill), runs no catch-up, runs the
-// third phase with the rewrite of the gated steps and each issue's transaction rolled back, and
+// step's first phase has still to state (docs.ErrDryRunOwesBackfill), runs the second phase with
+// the rewrite of the gated steps and each issue's transaction rolled back, and
 // writes through a document service that schedules no compaction of the documents the phase reads
 // (gatedDocumentService's dryRun).
 //

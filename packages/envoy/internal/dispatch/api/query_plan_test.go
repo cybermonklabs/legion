@@ -139,6 +139,41 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	}
 }
 
+// TestTheInboxReplyChainsProbeTheRepliesOfEachHeldComment holds inboxAskReplyChainsQuery's
+// recursive step to a probe of comments_reply_to keyed on the comment the walk holds, whichever
+// join the planner prefers. Its plan is read with nested loops off, as well as sequential scans,
+// which leaves the planner every join that reads the whole index, as production's chose. The
+// control is the step as a join, as it stood before: there it reads comments_reply_to under no
+// index condition.
+func TestTheInboxReplyChainsProbeTheRepliesOfEachHeldComment(t *testing.T) {
+	t.Parallel()
+	_, database := newTestHandlerWithStore(t)
+	keys := explaintest.NewIndexKeys(database.Pool)
+	asks := []string{"20000000-0000-0000-0000-000000000002"}
+	plan := func(statement string) json.RawMessage {
+		return explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, statement,
+			[]string{"set local enable_seqscan = off", "set local enable_nestloop = off"}, asks)
+	}
+	check := func(plan json.RawMessage) func(testing.TB) {
+		return func(t testing.TB) {
+			if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, "comments"); len(unkeyed) != 0 {
+				t.Errorf("the Inbox's reply chains read comments by %v, under no index condition:\n%s", unkeyed, plan)
+			}
+			keys.RequireIndexKeyed(t, plan, "comments_reply_to", "the walk's recursive step", explaintest.CondRequired)
+		}
+	}
+	check(plan(inboxAskReplyChainsQuery))(t)
+	control := explaintest.Spliced(t, inboxAskReplyChainsQuery, explaintest.Part{
+		Name:   "the recursive step as a join",
+		Opens:  "select r.thread_id, reply.*",
+		Closes: "\n\t\t)\n",
+		Text:   "select r.thread_id, " + commentThreadColumns + "\n\t\t\tfrom comments c join replies r on c.reply_to = r.id",
+	})
+	controlPlan := plan(control)
+	explaintest.RequireControlFails(t, "the step as a join", "the control",
+		"a probe of each held comment's replies from a read of every replying comment", controlPlan, check(controlPlan))
+}
+
 func assertPlanAvoidsSequentialRelation(t *testing.T, ctx context.Context, tx queryer, query, relation string, args ...any) {
 	t.Helper()
 	var planJSON []byte

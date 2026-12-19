@@ -59,10 +59,15 @@ type GitHubAuthorityEnded struct {
 // that started before the end can write over it. It also deletes that user's reader proofs. It
 // changes no connection of another GitHub user and no repository generation, so the proofs of
 // every other reader of the same repository stand.
+//
+// Each write is a try (TryWrite): a generation row a publication or a claim holds, and a
+// connection or a proof row a link, a refresh, an unlink or a publication holds, end it with
+// ErrRowsBusy, waiting for none, for a caller under Pool.RunHolding to wait for outside tx and
+// write again.
 func EndGitHubAuthority(ctx context.Context, tx pgx.Tx, change GitHubAuthorityChange) (GitHubAuthorityEnded, error) {
 	var ended GitHubAuthorityEnded
 	if change.EveryRepository || len(change.RepositoryIDs) > 0 || len(change.Repositories) > 0 {
-		tag, err := tx.Exec(ctx, `update github_repository_generations set generation = generation + 1
+		tag, err := TryWrite(ctx, tx, `update github_repository_generations set generation = generation + 1
 			where $3 or repository_id = any($1::bigint[]) or repository = any($2::text[])
 			or (repository_id is null and cardinality($1::bigint[]) > 0)`,
 			change.RepositoryIDs, change.Repositories, change.EveryRepository)
@@ -77,14 +82,14 @@ func EndGitHubAuthority(ctx context.Context, tx pgx.Tx, change GitHubAuthorityCh
 		}
 	}
 	if change.GitHubUserID > 0 {
-		tag, err := tx.Exec(ctx, `update github_connections set state = 'reconnect_required', access_token = null,
+		tag, err := TryWrite(ctx, tx, `update github_connections set state = 'reconnect_required', access_token = null,
 			refresh_token = null, connection_generation = connection_generation + 1, updated_at = clock_timestamp()
 			where github_user_id = $1 and state <> 'unlinked'`, change.GitHubUserID)
 		if err != nil {
 			return ended, fmt.Errorf("end the GitHub connections of user %d: %w", change.GitHubUserID, err)
 		}
 		ended.Connections = tag.RowsAffected()
-		if _, err := tx.Exec(ctx, `delete from github_reader_proofs where github_user_id = $1`, change.GitHubUserID); err != nil {
+		if _, err := TryWrite(ctx, tx, `delete from github_reader_proofs where github_user_id = $1`, change.GitHubUserID); err != nil {
 			return ended, fmt.Errorf("delete the reader proofs of user %d: %w", change.GitHubUserID, err)
 		}
 	}

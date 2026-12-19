@@ -2,14 +2,29 @@ package refs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+// projectRepositoryForms are the two forms of the read (ProjectRepositories): from the rows of
+// issue_resolved the triggers keep, the form a server reads once the fill is done, and by the walk
+// of each issue's chain, its form until then. Every test of the read holds both to one answer.
+var projectRepositoryForms = []struct {
+	name   string
+	filled bool
+}{
+	{"from issue_resolved", true},
+	{"by the walk", false},
+}
 
 // A project's repositories are the repositories its issues resolve to, each by IssueRepository's
 // rule, every status alike: WID-1's own acme/gadgets, which WID-2 under it inherits and WID-6
@@ -33,13 +48,15 @@ func TestProjectRepositoriesAreTheRepositoriesItsIssuesResolveTo(t *testing.T) {
 			('WID-7', 'WID', 7, 'A hyphen', 'todo', null, 'acme/web-ui', '{"kind":"user","id":"alice"}', '00000007', null),
 			('WID-8', 'WID', 8, 'No hyphen', 'todo', null, 'acme/webapp', '{"kind":"user","id":"alice"}', '00000008', null)`)
 
-	got, err := ProjectRepositories(context.Background(), database.Pool, "WID")
-	if err != nil {
-		t.Fatalf("read WID's repositories: %v", err)
-	}
 	want := []string{"acme/gadgets", "acme/web-ui", "acme/webapp", "acme/widgets", "other/thing"}
-	if !slices.Equal(got, want) {
-		t.Errorf("WID's repositories are %q, want %q", got, want)
+	for _, form := range projectRepositoryForms {
+		got, err := ProjectRepositories(context.Background(), database.Pool, "WID", form.filled)
+		if err != nil {
+			t.Fatalf("read WID's repositories %s: %v", form.name, err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("WID's repositories %s are %q, want %q", form.name, got, want)
+		}
 	}
 }
 
@@ -71,13 +88,15 @@ func TestProjectRepositoriesHoldTheRepositoriesOfTheirIssuesPullRequests(t *test
 			('WID-1', 'https://github.com/acme/../pull/11', 'url'),
 			('OTH-1', 'https://github.com/other/linked/pull/10', 'url')`)
 
-	got, err := ProjectRepositories(context.Background(), database.Pool, "WID")
-	if err != nil {
-		t.Fatalf("read WID's repositories: %v", err)
-	}
 	want := []string{"acme/heads", "acme/linked", "acme/merged", "acme/widgets"}
-	if !slices.Equal(got, want) {
-		t.Errorf("WID's repositories are %q, want %q", got, want)
+	for _, form := range projectRepositoryForms {
+		got, err := ProjectRepositories(context.Background(), database.Pool, "WID", form.filled)
+		if err != nil {
+			t.Fatalf("read WID's repositories %s: %v", form.name, err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("WID's repositories %s are %q, want %q", form.name, got, want)
+		}
 	}
 }
 
@@ -91,44 +110,100 @@ func TestProjectRepositoriesOfAProjectWhoseIssuesResolveToNoneAreEmpty(t *testin
 		`insert into projects (key, name, default_assignee) values ('BARE', 'BARE project', 'alice'), ('NONE', 'NONE project', 'alice')`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank) values
 			('BARE-1', 'BARE', 1, 'Names nothing', 'todo', '{"kind":"user","id":"alice"}', '00000001')`)
-	for _, project := range []string{"BARE", "NONE", "NOT-HELD"} {
-		got, err := ProjectRepositories(context.Background(), database.Pool, project)
-		if err != nil {
-			t.Fatalf("read %s's repositories: %v", project, err)
-		}
-		if got == nil || len(got) != 0 {
-			t.Errorf("%s's repositories are %#v, want an empty list that is not nil", project, got)
+	for _, form := range projectRepositoryForms {
+		for _, project := range []string{"BARE", "NONE", "NOT-HELD"} {
+			got, err := ProjectRepositories(context.Background(), database.Pool, project, form.filled)
+			if err != nil {
+				t.Fatalf("read %s's repositories %s: %v", project, form.name, err)
+			}
+			if got == nil || len(got) != 0 {
+				t.Errorf("%s's repositories %s are %#v, want an empty list that is not nil", project, form.name, got)
+			}
 		}
 	}
 }
 
 // One issue whose parent chain the walk cannot finish makes the whole read an error, never a
 // shorter list: a chain one link past the cap, and a loop. The chain at the cap still answers the
-// project's default, so the refusal is the cap's.
+// project's default, so the refusal is the cap's. issue_resolved holds the walk's too_deep for the
+// issue past the cap and for both issues of the loop, so its form refuses them alike.
 func TestProjectRepositoriesRefuseAProjectWithAChainTheWalkCannotFinish(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	atCap := newIssueRepoChain(t, issueRepoCap+1)
-	if got, err := ProjectRepositories(ctx, atCap.Pool, "CORE"); err != nil || !slices.Equal(got, []string{issueRepoChainDefault}) {
-		t.Fatalf("a chain of %d links: %q, %v; want [%s]", issueRepoCap, got, err, issueRepoChainDefault)
-	}
-
 	pastCap := newIssueRepoChain(t, issueRepoCap+2)
-	got, err := ProjectRepositories(ctx, pastCap.Pool, "CORE")
-	if err == nil || got != nil {
-		t.Fatalf("a chain of %d links: %q, %v; want an error and no list", issueRepoCap+1, got, err)
-	}
-	pastKey := fmt.Sprintf("CORE-%d", issueRepoCap+2)
-	if !strings.Contains(err.Error(), pastKey) || !strings.Contains(err.Error(), "its parent chain is deeper than") {
-		t.Errorf("the refusal %q names neither %s nor the chain's depth", err, pastKey)
-	}
-
 	looped := newIssueRepoChain(t, 2)
 	if _, err := looped.Pool.Exec(ctx, `update issues set parent_key = 'CORE-2' where key = 'CORE-1'`); err != nil {
 		t.Fatalf("loop the chain: %v", err)
 	}
-	if got, err := ProjectRepositories(ctx, looped.Pool, "CORE"); err == nil || got != nil {
-		t.Errorf("a looped chain: %q, %v; want an error and no list", got, err)
+	pastKey := fmt.Sprintf("CORE-%d", issueRepoCap+2)
+	for _, form := range projectRepositoryForms {
+		if got, err := ProjectRepositories(ctx, atCap.Pool, "CORE", form.filled); err != nil || !slices.Equal(got, []string{issueRepoChainDefault}) {
+			t.Fatalf("a chain of %d links %s: %q, %v; want [%s]", issueRepoCap, form.name, got, err, issueRepoChainDefault)
+		}
+
+		got, err := ProjectRepositories(ctx, pastCap.Pool, "CORE", form.filled)
+		if err == nil || got != nil {
+			t.Fatalf("a chain of %d links %s: %q, %v; want an error and no list", issueRepoCap+1, form.name, got, err)
+		}
+		if !strings.Contains(err.Error(), pastKey) || !strings.Contains(err.Error(), "its parent chain is deeper than") {
+			t.Errorf("the refusal %s %q names neither %s nor the chain's depth", form.name, err, pastKey)
+		}
+
+		if got, err := ProjectRepositories(ctx, looped.Pool, "CORE", form.filled); err == nil || got != nil {
+			t.Errorf("a looped chain %s: %q, %v; want an error and no list", form.name, got, err)
+		}
+	}
+}
+
+// The read ends at its own bound (ProjectRepositoriesBound): while another transaction holds
+// issues ACCESS EXCLUSIVE, the read's statement waits for the table as it binds, and PostgreSQL
+// ends it at its statement_timeout with SQLSTATE 57014 before the client's deadline
+// (projectRepositoriesDeadline). Each form reads in a transaction, as its route does, on one
+// connection that has read in that form before, so its statements are prepared there and the wait
+// is the bound statement's own. The caller's context gives up at 6 s, past both, so a read with no
+// bound of its own answers its client's end instead.
+func TestProjectRepositoriesEndsAtItsBound(t *testing.T) {
+	t.Parallel()
+	database := newProjectRepositoriesGround(t,
+		`insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('WID-1', 'WID', 1, 'Takes the default', 'todo', '{"kind":"user","id":"alice"}', '00000001')`)
+	ctx := context.Background()
+	reader := storetest.SingleConnection(t, database)
+	read := func(ctx context.Context, filled bool) error {
+		tx, err := reader.Pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(context.WithoutCancel(ctx))
+		_, err = ProjectRepositories(ctx, tx, "WID", filled)
+		return err
+	}
+	for _, form := range projectRepositoryForms {
+		if err := read(ctx, form.filled); err != nil {
+			t.Fatalf("read WID's repositories %s before the table is held: %v", form.name, err)
+		}
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `lock table issues in access exclusive mode`); err != nil {
+		t.Fatalf("hold issues: %v", err)
+	}
+	for _, form := range projectRepositoryForms {
+		caller, cancel := context.WithTimeout(ctx, 6*time.Second)
+		started := time.Now()
+		err := read(caller, form.filled)
+		elapsed := time.Since(started)
+		cancel()
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || elapsed >= projectRepositoriesDeadline {
+			t.Fatalf("the read %s beside the held table answered after %s with %v; want PostgreSQL to end it at its %s bound with 57014, before the client's %s deadline",
+				form.name, elapsed, err, ProjectRepositoriesBound, projectRepositoriesDeadline)
+		}
+		t.Logf("the read %s ended after %s with %v", form.name, elapsed, err)
 	}
 }
 

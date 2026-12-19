@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -508,6 +510,14 @@ var commentSeedScope = `(` + commentOwnScope + ` = $1
 // scope of the ask it replies to, which is a scoped_asks row - and is written out so that each
 // read is keyed.
 //
+// scoped_asks is likewise one arm per way an ask names the document, each an equality one index of
+// asks serves: asks_anchor_artifact (its anchored term), asks_artifact_id
+// (store/migrations/0032_refs_provenance.up.sql:45) and asks_issue_key
+// (store/migrations/20261101182426_asks_issue_key.up.sql:16) for the asks of the spec's issue, each
+// carrying the whole of the scope test, so their union is the one select's set. Written as one
+// select, the spec's issue is a sublink inside the `or`, which keeps every term from being an
+// index condition, and the planner reads asks whole for every document.
+//
 // Nothing is answered twice. The arms and the recursive term are joined by `union`, not
 // `union all`, so a comment two arms match - anchored to the document and in its issue - enters
 // the working table once, and a recursive union drops a row already in the result rather than
@@ -521,10 +531,14 @@ var scopeSourcesQuery = `
 	),
 	scoped_asks as (
 		select k.id from asks k ` + askScopeJoin + `
-		where (coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = $1
-		       or k.artifact_id = $1
-		       or k.issue_key in (select issue_key from spec))
-		  and ` + askScope + ` = $1
+		where coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = $1 and ` + askScope + ` = $1
+		union
+		select k.id from asks k ` + askScopeJoin + `
+		where k.artifact_id = $1 and ` + askScope + ` = $1
+		union
+		select k.id from spec
+		join asks k on k.issue_key = spec.issue_key ` + askScopeJoin + `
+		where ` + askScope + ` = $1
 	),
 	scoped_comments(id) as (
 		select c.id from comments c ` + commentSeedJoins + `
@@ -556,12 +570,51 @@ var scopeSourcesQuery = `
 	) sources
 	order by kind, id`
 
-func ScopeSources(ctx context.Context, q store.Queryer, doc string) ([]Target, error) {
+// The bound of the scope read (ScopeSources), one implicit transaction under the 5 s every
+// transaction of the server keeps: scopeSourcesBound is its statement_timeout, which PostgreSQL
+// ends it at (SQLSTATE 57014), and scopeSourcesDeadline the client's deadline, past it, so
+// PostgreSQL's answer comes first. Read through its indexes, a document's scope reads only the rows
+// that name it: on the recipe's fixture with the shared buffers emptied, 1,923 pages (1.35 s at
+// 0.687 ms a page) for a document of 2,230 sources. One of thousands more can read past the bound
+// on a cold cache (6,889 sources read 14,466 pages, 10 s, and 88 ms warm). The bound ends such a
+// read, the source stays owed for the block index's next tick, and that tick's read finds in memory
+// the pages this one read.
+const (
+	scopeSourcesBound    = 3500 * time.Millisecond
+	scopeSourcesDeadline = 5 * time.Second
+)
+
+// scopeSourcesBoundSetting is what the scope read sends before its statement, in one batch: its
+// statement_timeout, local to the batch's implicit transaction.
+const scopeSourcesBoundSetting = `select set_config('statement_timeout', $1, true)`
+
+// batchSender is what the scope read sends its batch on: the store's pool, or a transaction a
+// test holds.
+type batchSender interface {
+	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+}
+
+// ScopeSources lists every reference source whose ScopeOf is the document doc
+// (scopeSourcesQuery), under its bound (scopeSourcesBound).
+func ScopeSources(ctx context.Context, q batchSender, doc string) ([]Target, error) {
 	doc, ok := canonicalUUID(doc)
 	if !ok {
 		return []Target{}, nil
 	}
-	sources, err := scanTargets(q.Query(ctx, scopeSourcesQuery, doc))
+	ctx, cancel := context.WithTimeout(ctx, scopeSourcesDeadline)
+	defer cancel()
+	batch := &pgx.Batch{}
+	batch.Queue(scopeSourcesBoundSetting, strconv.FormatInt(scopeSourcesBound.Milliseconds(), 10))
+	batch.Queue(scopeSourcesQuery, doc)
+	results := q.SendBatch(ctx, batch)
+	_, err := results.Exec()
+	var sources []Target
+	if err == nil {
+		sources, err = scanTargets(results.Query())
+	}
+	if closed := results.Close(); err == nil {
+		err = closed
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list the sources in the scope of document %s: %w", doc, err)
 	}

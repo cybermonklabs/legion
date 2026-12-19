@@ -68,25 +68,20 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	// Resolve visibility and read the binding from the same fresh snapshot.
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
 	key := r.PathValue("key")
-	viewer, err := access.Resolve(ctx, tx, actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !slices.Contains(viewer.Sees, key) {
-		s.writeHandlerError(w, r, errProjectNotFound())
-		return
-	}
-	state, err := readProjectController(ctx, tx, key)
-	if err != nil {
+	// Resolve visibility and read the binding from the same fresh snapshot.
+	var state projectControllerState
+	if err := pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		viewer, err := access.Resolve(ctx, tx, actor)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(viewer.Sees, key) {
+			return errProjectNotFound()
+		}
+		state, err = readProjectController(ctx, tx, key)
+		return err
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -150,7 +145,7 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) storeProjectController(ctx context.Context, key string, writer issueWriter, session *string, revision *int64) (projectControllerRecord, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.beginHolding(ctx, projectOwner(key).hold())
 	if err != nil {
 		return projectControllerRecord{}, err
 	}

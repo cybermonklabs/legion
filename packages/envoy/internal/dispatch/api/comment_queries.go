@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -90,6 +91,8 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // (writePastListAnswer). An issue's list at a cut answers no page of threads
 // (refuseThreadPageAtCut).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter, name string) {
+	ctx, unsettled := withUnsettledMark(r.Context())
+	r = r.WithContext(ctx)
 	var page *threadPage
 	if owner.IssueKey != nil {
 		// Only the issue route accepts paging parameters, and only at the present.
@@ -128,7 +131,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			s.writeCommentListAnswer(w, key, answer, basis.keeps())
+			s.writeCommentListAnswer(w, key, answer, settledKeeps(w, unsettled, basis))
 			return
 		}
 	}
@@ -166,7 +169,18 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	s.writeListAnswer(w, key, encoded, basis.keeps())
+	s.writeListAnswer(w, key, encoded, settledKeeps(w, unsettled, basis))
+}
+
+// settledKeeps is whether a list answer at the present may be kept (commentListBasis.keeps), and
+// takes its validator off where a read of it was unsettled (withUnsettledMark): such an answer is
+// no state its stamp names, so nothing keeps it and no later request is answered 304 from it.
+func settledKeeps(w http.ResponseWriter, unsettled *atomic.Bool, basis commentListBasis) bool {
+	if unsettled.Load() {
+		w.Header().Del("ETag")
+		return false
+	}
+	return basis.keeps()
 }
 
 // commentListBasis is what a comment list's validator is built on (commentListETag), with whether
@@ -451,7 +465,7 @@ func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Acto
 	var comment model.Comment
 	var replies []model.Comment
 	var blocks model.ItemBlocks
-	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		var err error
 		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {
 			return err
@@ -562,15 +576,23 @@ const focusedReplyChainQuery = `
 
 // inboxAskReplyChainsQuery hydrates every Inbox card's thread in one walk: the same recursion
 // as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
-// comment under two asks yields one row per ask. Planned by query_plan_test.go too.
+// comment under two asks yields one row per ask. Its recursive step reads the replies of each
+// comment it holds by a probe of comments_reply_to: the lateral subquery is kept from being
+// pulled up into a join by its `offset 0`. As a join, the planner, which guesses a walk ten times
+// its seed, chose a merge join that read the whole index and every replying comment's row: 31,596
+// rows for 653 replies, 45 s cold under load. Planned by query_plan_test.go too.
 const inboxAskReplyChainsQuery = `
 		with recursive replies as (
 			select c.ask_id as thread_id, ` + commentThreadColumns + `
 			from comments c
 			where c.ask_id = any($1::uuid[])
 			union
-			select r.thread_id, ` + commentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			select r.thread_id, reply.*
+			from replies r cross join lateral (
+				select ` + commentThreadColumns + `
+				from comments c where c.reply_to = r.id
+				offset 0
+			) reply
 		)
 		select ` + commentColumns + `, thread_id::text
 		from replies

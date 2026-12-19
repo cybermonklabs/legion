@@ -16,7 +16,7 @@ func TestSeedPlacesMeaningVectorsBeforeTheFirstAttach(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	if _, err := seed(ctx, database, newSizes(minScale), io.Discard); err != nil {
+	if _, err := seed(ctx, database, newSizes(minScale), embeddingShare{}, defaultEmbeddingModel, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var sources, copies, defaults int
@@ -68,7 +68,7 @@ func TestSeedSkipsMeaningPartitionsOnAnOlderSchema(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.meaning_vectors') is null`).Scan(&absent); err != nil || !absent {
 		t.Fatalf("older schema has no meaning_vectors: %t (%v)", absent, err)
 	}
-	if _, err := seed(ctx, database, newSizes(minScale), io.Discard); err != nil {
+	if _, err := seed(ctx, database, newSizes(minScale), embeddingShare{}, defaultEmbeddingModel, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var sources int

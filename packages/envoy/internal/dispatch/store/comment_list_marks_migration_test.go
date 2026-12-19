@@ -25,7 +25,7 @@ const commentListMarksVersion = 20261213074229
 //     than the migration's: the migration holds comments and waits for comment_mentions while the
 //     edit waits for comments. The migration gives up first, applying nothing, before Postgres's
 //     deadlock check runs on either side; the write commits, and the runner's next attempt applies
-//     the migration. Under the runner's five-second bound the cycle aborts one side with 40P01,
+//     the migration. Under pgmigrate.LockTimeout's five seconds the cycle aborts one side with 40P01,
 //     which the runner does not retry.
 //
 // In both, the write commits and the runner applies the migration. The store runs under

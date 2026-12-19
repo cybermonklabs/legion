@@ -66,45 +66,63 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// write stores its display trees on its request: the server's background work stores them
 	// (storeTreesDetached), on a context this trace does not count. The answers to the ask block
 	// take the document's owner from the ask's row too, take the document owner's lock with its
-	// closed and retired read once, and send the read of the block's copies, the live processes
-	// and the room's members in one batch after it (docs' SettleCopiesOf, blockWriteReads); the
-	// write's fork read takes the issue's state from that lock's read (allowWriteInject). That read
-	// takes the document's lock once, reads the head as the append gate reads it, and keeps both
-	// for the write's append (docs' headUnderDocumentLock, appendUpdatesTx); the write reads the
+	// closed and retired read once, and send the read of the block's copies and the live processes
+	// in one batch after it (docs' SettleCopiesOf, blockWriteReads); the write's fork read takes the
+	// issue's state from that lock's read (allowWriteInject). That read reads the head as the append
+	// gate reads it under the document's lock, which the transaction holds from its hold, and keeps
+	// both for the write's append (docs' headUnderDocumentLock, appendUpdatesTx); the write reads the
 	// document's open anchored asks and comments in one batch (openAnchoredMarks); and the
 	// change's load reads the document's stamp with the count and bytes of its stored updates,
 	// then reads those updates to fold them (docs' loadStored, foldRead).
 	// An answer whose question still cites what it cited queues no reconciliation of the
 	// question's references, and settles what the ask owes the reference queues in the statement
 	// that ends its parts' index (docs' planAskPartsCounted).
+	// Every write but the Send holds its owner before its transaction begins: it sets the hold's
+	// lock timeout and takes its session lock in one batch, then, its transaction begun, takes the
+	// lock over at transaction level and unlocks the session in another (store.Pool.BeginHolding),
+	// and the answers look up their ask's owner on the pool before that hold (beginAskClosing). An
+	// answer also reads the database's time before its owner wait, for its answerer's read mark,
+	// which the read of the ask's row names as that read mark in the statement that reads the
+	// transaction's now() (readTransitionAsk). The answers to the ask block also hold the block's
+	// document before the transaction begins (beginAskClosing, docs.LiveWriteReservation): on the
+	// held connection the flush reads the document's stored head and the room's members, the room's
+	// session lock takes a batch of its own after it, and the transaction takes the room over with
+	// the owner, so neither the fork read nor the append sends the room's lock. The document is
+	// prepared before the first attempt (withPreparedWrite), so the change of the block's answer,
+	// which finds no room of the document, writes in its first attempt; the preparation weighs the
+	// document's stored history, loads it in the read-only transaction above and weighs it again
+	// (docs.Preparation.Again), and the attempt checks the prepared read against the stored head
+	// under the document's lock before it writes (docs' currentPrepared).
 	// The ask GET reads its inbound count and its parts' ids in one batch, after the setting that
 	// takes the count's generic plan (attachAskReadFields).
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
+	// A read of stored display trees sends its statement_timeout and its statement in one batch, one
+	// round trip of two statements (texttrees.Table.ReadKeys).
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             12,
+		"cookie-get-ask":             13,
 		"bearer-get-ask":             10,
-		expertPressColdComments:      5,
-		expertPressKeptComments:      8,
-		"cookie-post-answer":         35,
-		"cookie-post-comment":        34,
+		expertPressColdComments:      6,
+		expertPressKeptComments:      9,
+		"cookie-post-answer":         41,
+		"cookie-post-comment":        38,
 		expertPressSendName:          36,
-		expertPressBlockAnswer:       49,
-		expertPressBlockAnswerChange: 54,
-		expertPressAskReply:          36,
+		expertPressBlockAnswer:       59,
+		expertPressBlockAnswerChange: 66,
+		expertPressAskReply:          40,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             10,
 		"bearer-get-ask":             8,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         11,
-		"cookie-post-comment":        10,
+		"cookie-post-answer":         15,
+		"cookie-post-comment":        12,
 		expertPressSendName:          21,
-		expertPressBlockAnswer:       16,
-		expertPressBlockAnswerChange: 20,
-		expertPressAskReply:          11,
+		expertPressBlockAnswer:       22,
+		expertPressBlockAnswerChange: 28,
+		expertPressAskReply:          13,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
@@ -145,10 +163,10 @@ const documentLockStatement = "select pg_advisory_xact_lock(hashtext($1))"
 
 // The answer to an ask block in a spec whose room is loaded writes the answer into the block
 // through the room, and takes the advisory lock of the block's document for that write once,
-// keyed by the document's id: the fork read takes it before it reads the head (docs'
-// headUnderDocumentLock), and the append of the write's update, in the same transaction, finds it
-// held there (docs' appendUpdatesTx), where a second statement would grant only what the
-// transaction already holds.
+// keyed by the document's id: its transaction takes the lock over from the hold it begins with
+// (beginAskClosing, docs.LiveWriteReservation), so neither the fork read of the head (docs'
+// headUnderDocumentLock) nor the append of the write's update (docs' appendUpdatesTx) sends it
+// again, where a second statement would grant only what the transaction already holds.
 func TestABlockAnswerTakesItsDocumentsLockOnce(t *testing.T) {
 	t.Parallel()
 	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)

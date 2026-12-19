@@ -303,10 +303,11 @@ const (
 // through these terms (api's issue reads), the listing through IssueRepoTermsOn, the same answer
 // read from the one walk its other values share, whose repo_open flag takes this walk's steps
 // (IssueParentInProject, issueRowNoRepo), IssueRepository resolves one key through them,
-// ProjectRepositories every issue of one project, and delivery's attribution splices them over the
-// candidate keys of a pull request to hold its issue to the repository it is in, so the results
-// read, the pull-request head attribution and the repositories a project's credentials may name
-// can never disagree with the issue page.
+// ProjectRepositories every issue of one project (from the rows of issue_resolved this rule wrote,
+// once their fill is done), and delivery's attribution splices them over the candidate keys of a
+// pull request to hold its issue to the repository it is in, so the results read, the pull-request
+// head attribution and the repositories a project's credentials may name can never disagree with
+// the issue page.
 var IssueRepoTerms = `repo_chain as (
 		select s.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
 		from subjects s join issues i on i.key = s.key

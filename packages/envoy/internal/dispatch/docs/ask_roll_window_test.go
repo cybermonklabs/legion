@@ -186,19 +186,18 @@ func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 	}
 }
 
-// The window before the decisions step's catch-up, on a fleet of one build. A process of the
+// An answer the release before wrote into the row alone, on a fleet of one build. A process of the
 // release before answered the ask ship, which writes its row alone and settles its block with the
-// answer's state, answerer, time, options and words, and then left the fleet; the decisions step
-// has not yet stated the answer on the ask's node. The ask is one that release made, whose row
-// names no node and whose answer no tuple states; one this build opened, whose node holds no
-// answer state; one the step's backfill stated open on its node at this build's boot; or one this
-// build answered, whose answer that release then changed - the ask stays answered, with another
-// answerer and time in its row, and its node holds the answer it changed. A change of the
-// document's prose settles into a version whose opener of ship keeps the state, the answerer and
-// the time of the row, which that release's CLI and pages read off the version (R5), and neither
-// the options nor the words; and the write states nothing on the node, which only the catch-up
-// brings up to the row (R3).
-func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoTheRow(t *testing.T) {
+// answer's state, answerer, time, options and words, and then left the fleet; nothing stated the
+// answer on the ask's node. The ask is one that release made, whose row names no node and whose
+// answer no tuple states; one this build opened, whose node holds no answer state; one the step's
+// backfill stated open on its node at this build's boot; or one this build answered, whose answer
+// that release then changed - the ask stays answered, with another answerer and time in its row,
+// and its node holds the answer it changed. A change of the document's prose settles into a
+// version whose opener of ship keeps the state, the answerer and the time of the row, which that
+// release's CLI and pages read off the version (R5), and neither the options nor the words; and
+// the write states nothing on the node (R3).
+func TestAVersionKeepsTheAnswerTheReleaseBeforeWroteIntoTheRow(t *testing.T) {
 	t.Parallel()
 	words := "Ship it on Monday."
 	answer := model.AskAnswer{User: "bob", Selected: []string{"Yes"}, Text: &words, At: time.Date(2026, 11, 20, 9, 0, 0, 123456000, time.UTC)}
@@ -284,9 +283,9 @@ func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoT
 			}
 			switch held, want := nodes[ask.ID], test.node; {
 			case want == nil && held.State == asks.StateAnswered:
-				t.Errorf("the ask's node holds it answered by %q after the write, want it as the window left it, for the catch-up to state", held.AnsweredBy)
+				t.Errorf("the ask's node holds it answered by %q after the write, want it as the window left it", held.AnsweredBy)
 			case want != nil && (held.State != asks.StateAnswered || held.AnsweredBy != want.User || held.AnsweredAt == nil || !held.AnsweredAt.Equal(want.At)):
-				t.Errorf("the ask's node holds it %s by %q at %v after the write, want it as the window left it, answered by %q at %s, for the catch-up to state",
+				t.Errorf("the ask's node holds it %s by %q at %v after the write, want it as the window left it, answered by %q at %s",
 					held.State, held.AnsweredBy, held.AnsweredAt, want.User, want.At)
 			}
 		})

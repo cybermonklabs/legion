@@ -115,21 +115,49 @@ func dayBounds(day time.Time) (start, end time.Time) {
 // RecordGroup serializes each repository's judgement marker and group decision.
 // A stale judgement records nothing; an unchanged group advances the marker
 // without inserting a row. Rechecks of the current judgement remain eligible.
+// Records of one repository are admitted in turn by its judgement key, held before the
+// transaction and across any wait for a marker an earlier build's record holds, so a record that
+// queued later is not admitted before one that queued first, and no transaction waits inside.
 func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error) {
 	if g.Judgement <= 0 {
 		return false, fmt.Errorf("record group of %s: judgement %d is not database-issued", g.Repo, g.Judgement)
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, err
+	var inserted bool
+	hold := store.HoldKeys(judgementKey(g.Repo)).AwaitingRows(judgementMarkerWait, judgementMarkerTake, g.Repo)
+	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, []store.HoldStep{hold}, func(tx pgx.Tx) error {
+		var err error
+		inserted, err = recordGroupIn(ctx, tx, g)
+		return err
+	})
+	return inserted && err == nil, err
+}
+
+// judgementKey admits one repository's records of a group (RecordGroup). It names the marker's
+// table, so a record queued on it reads as one queued on the marker.
+func judgementKey(repo string) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "the merge bot judgement of " + repo,
+		Session: `select pg_advisory_lock(hashtext('merge_bot_judgements:' || $1))`,
+		Xact:    `select pg_advisory_xact_lock(hashtext('merge_bot_judgements:' || $1))`,
+		Unlock:  `select pg_advisory_unlock(hashtext('merge_bot_judgements:' || $1))`,
+		Args:    []any{repo},
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `insert into merge_bot_judgements (repo, judgement) values ($1, 0)
-		on conflict (repo) do nothing`, g.Repo); err != nil {
-		return false, err
-	}
+}
+
+// judgementMarkerWait makes the repository's marker where none stands and waits for a record of an
+// earlier build, which takes the marker's row without the judgement key; judgementMarkerTake takes
+// that row in the record's transaction without waiting.
+const (
+	judgementMarkerWait = `with made as (
+		insert into merge_bot_judgements (repo, judgement) values ($1, 0) on conflict (repo) do nothing)
+		select 1 from merge_bot_judgements where repo = $1 for update`
+	judgementMarkerTake = `select 1 from merge_bot_judgements where repo = $1 for update nowait`
+)
+
+// recordGroupIn is RecordGroup's transaction, which holds the repository's marker row.
+func recordGroupIn(ctx context.Context, tx pgx.Tx, g mergebot.Group) (bool, error) {
 	var latest int64
-	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`, g.Repo).Scan(&latest); err != nil {
+	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1`, g.Repo).Scan(&latest); err != nil {
 		return false, err
 	}
 	if latest > g.Judgement {
@@ -154,7 +182,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, err
 	}
 	if len(groups) != 0 && mergebot.SameGroup(groups[0], g) {
-		return false, tx.Commit(ctx)
+		return false, nil
 	}
 	if !isJudgedPass {
 		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&g.PassAt); err != nil {
@@ -172,9 +200,6 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		on conflict (repo, id) do nothing`,
 		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement)
 	if err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
@@ -257,7 +282,8 @@ func (s *Store) DayGroups(ctx context.Context, repo string, day time.Time) ([]me
 
 // RecordOutcomes inserts each outcome on its repository, number and head, in one statement: an
 // outcome already recorded for them, or one earlier in outcomes, stays as it was. Its empty
-// GroupSHA, nil GroupID, zero Run and empty Test are stored as null.
+// GroupSHA, nil GroupID, zero Run and empty Test are stored as null. The insert waits for no other
+// transaction's uncommitted insert of the same outcome (store.TryWrite), as RecordRunCause does.
 func (s *Store) RecordOutcomes(ctx context.Context, outcomes []mergebot.Outcome) error {
 	if len(outcomes) == 0 {
 		return nil
@@ -277,15 +303,17 @@ func (s *Store) RecordOutcomes(ctx context.Context, outcomes []mergebot.Outcome)
 		ended, groupSHAs, groupIDs = append(ended, o.At), append(groupSHAs, o.GroupSHA), append(groupIDs, groupID)
 		runs, tests = append(runs, o.Run), append(tests, o.Test)
 	}
-	_, err := s.pool.Exec(ctx, `
-		insert into merge_bot_outcomes (repo, number, head, kind, ended_at, group_sha, group_id, run, test)
-		select repo, number, head, kind, ended_at, nullif(group_sha, ''), nullif(group_id, '')::uuid, nullif(run, 0), nullif(test, '')
-		from unnest($1::text[], $2::integer[], $3::text[], $4::text[], $5::timestamptz[], $6::text[], $7::text[], $8::bigint[], $9::text[])
-			with ordinality as o(repo, number, head, kind, ended_at, group_sha, group_id, run, test, k)
-		order by k
-		on conflict (repo, number, head) do nothing`,
-		repos, numbers, heads, kinds, ended, groupSHAs, groupIDs, runs, tests)
-	return err
+	return s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		_, err := store.TryWrite(ctx, tx, `
+			insert into merge_bot_outcomes (repo, number, head, kind, ended_at, group_sha, group_id, run, test)
+			select repo, number, head, kind, ended_at, nullif(group_sha, ''), nullif(group_id, '')::uuid, nullif(run, 0), nullif(test, '')
+			from unnest($1::text[], $2::integer[], $3::text[], $4::text[], $5::timestamptz[], $6::text[], $7::text[], $8::bigint[], $9::text[])
+				with ordinality as o(repo, number, head, kind, ended_at, group_sha, group_id, run, test, k)
+			order by k
+			on conflict (repo, number, head) do nothing`,
+			repos, numbers, heads, kinds, ended, groupSHAs, groupIDs, runs, tests)
+		return err
+	})
 }
 
 // outcomeSelect reads the columns collectOutcomes scans, each null column as its empty value.

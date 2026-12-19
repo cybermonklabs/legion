@@ -29,10 +29,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// IssuePatchApplicationName is the application_name each transaction of writeIssue, the PATCH's
-// write core, shows under the test hooks. This includes a PATCH, a status change's step
-// (status_change.go) and the parent status fix's write (parent_status_fix.go). The connection's own
-// name returns when the transaction ends.
+// IssuePatchApplicationName is the prefix of the application_name each invocation of writeIssue,
+// the PATCH's write core, shows under the test hooks, as <prefix>:<boot>:<seq>
+// (store.TestHookName): on each wait of the hold before its transaction (patchHold, through
+// store.WithHoldApplicationName) and on the transaction. This includes a PATCH, a status change's
+// step (status_change.go) and the parent status fix's write (parent_status_fix.go). The
+// connection's own name returns when each wait of the hold ends and when the transaction ends.
 const IssuePatchApplicationName = "dispatch-issue-patch"
 
 // issueUpdatedNow is the value every write that stamps an issue's updated_at itself sets it to:
@@ -122,7 +124,7 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 	}
 	call.writer, call.key = writer, r.PathValue("key")
 	call.outliving, call.adviceRoute = outlivingTheClient(r), routeName(r.Context())
-	written, err := s.writeIssue(r.Context(), call)
+	written, err := s.writeIssueAgainOnStale(r.Context(), call)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -274,6 +276,96 @@ type issueWriteResult struct {
 	// blocked-by links (mergeNeeds), which its answer carries (issuePatchAnswer), also where it
 	// changed none. It is nil for every other write.
 	needsChange *issueNeedsChange
+}
+
+// writeIssueAgainOnStale is writeIssue, written again while its transaction finds the documents
+// it prepared before it stale (docs.ErrPreparationStale): each write prepares them afresh, outside
+// its transaction, and one that runs again has rolled its transaction back and answered nothing.
+// Only a change of a document between a write's preparation and its transaction's read of it makes
+// another, so ctx's end is the one bound. Every caller of writeIssue writes through this. The
+// documents a close or a reopen writes are prepared before the first write (statusDocuments).
+//
+// It writes again too where the transaction finds its hold no longer whole (patchHold): a key the
+// write names became an issue (errDependencyHoldMoved), or an issue under the written one that the
+// hold did not hold now takes its priority from it (store.ErrHoldIncomplete). Each such attempt
+// rolled back before any wait, and it answers the last of dependencyHoldAttempts. A write of the
+// title that found the issue's embeddings row held (issueVectorRowTake, store.ErrRowsBusy) rolled
+// back too, and it writes again with no attempt counted, its hold waiting for the row outside any
+// transaction first (issueVectorHold); each such rewrite logs rowsHeldRewrite, with writer
+// issue-title-patch and the issue key as owner. A write of the links whose owed merge window read
+// found its row held (delivery.Attributor.QueueLinkedReads, a try) rolled back too: it logs
+// rowsHeldRewrite with writer issue-link-reads, waits for that row outside any transaction
+// (store.Pool.WaitForRefusedTry), and writes again with no attempt counted.
+//
+// A reopen's follow of the versions a settlement wrote while the issue was closed can carry an
+// approval (docs.FollowClosedIssueVersions), which takes the lock of a root's list of terms: each
+// attempt runs under withPreparedWrite (writeIssuePrepared), so that lock is only tried inside the
+// transaction, and a held lock is waited for with no transaction open before the attempt runs
+// again.
+func (s *server) writeIssueAgainOnStale(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	return store.RetryHeld(ctx, pool, func() (issueWriteResult, error) {
+		for attempt := 1; ; {
+			written, err := s.writeIssuePrepared(ctx, call)
+			if refused, waitErr := pool.WaitForRefusedTry(ctx, err); refused {
+				s.log().Info(rowsHeldRewrite, "writer", "issue-link-reads", "owner", call.key, "error", err)
+				if waitErr != nil {
+					return written, waitErr
+				}
+				continue
+			}
+			if errors.Is(err, store.ErrRowsBusy) {
+				s.log().Info(rowsHeldRewrite, "writer", "issue-title-patch", "owner", call.key, "error", err)
+				continue
+			}
+			if attempt == dependencyHoldAttempts || !(errors.Is(err, errDependencyHoldMoved) || errors.Is(err, store.ErrHoldIncomplete)) {
+				return written, err
+			}
+			attempt++
+		}
+	})
+}
+
+// writeIssuePrepared is one attempt of writeIssueAgainOnStale: writeIssue on the documents its
+// write prepares before its transaction (statusDocuments), under withPreparedWrite, which prepares
+// them again where the transaction finds them stale and waits, with no transaction open, for the
+// lock of a root's list of terms that the transaction found held, before it writes again. Every
+// transaction it begins has committed or rolled back when it returns.
+func (s *server) writeIssuePrepared(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	var written issueWriteResult
+	err := s.withPreparedWrite(ctx, s.statusDocuments(ctx, call), func(ctx context.Context) error {
+		var err error
+		written, err = s.writeIssue(ctx, call)
+		return err
+	})
+	return written, err
+}
+
+// statusDocuments is the documents call's write prepares before its transaction: the issue's
+// (issueDocuments) where the write may close or reopen it, whose transaction then writes the
+// issue's ask states into them (prepareWithdrawal, prepareRestoration), and none for any other
+// write. Which it is waits for the owner's lock; read here on the pool, the write may close it
+// where it asks for done, and may reopen it where it asks for any other status of an issue the
+// pool finds closed. A read that fails prepares nothing, and the transaction prepares what it
+// finds for the attempt after.
+func (s *server) statusDocuments(ctx context.Context, call issueWriteCall) []string {
+	if call.fields.Status == nil {
+		return nil
+	}
+	if strings.TrimSpace(*call.fields.Status) != "done" {
+		pool, err := s.readyPool()
+		if err != nil {
+			return nil
+		}
+		var closed bool
+		if err := pool.QueryRow(ctx, issueClosedRead, call.key).Scan(&closed); err != nil || !closed {
+			return nil
+		}
+	}
+	return s.issueDocuments(ctx, call.key)
 }
 
 // writeIssueAttempt is one attempt of the PATCH's write core (writeIssue). It parses the call's
@@ -454,13 +546,57 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
-	}
-	defer tx.Rollback(ctx)
+	// A write that asks for the open-child check of an acceptance is a dependency write too: the
+	// check and the status it guards run under the deployment dependency lock that every create
+	// with a parent and every reparent takes, so no child is filed between the two. So is a write
+	// of the issue's own priority, a clear included: the priority an issue resolves to is read from
+	// the priorities and the parents above it (refs.IssuePriorityTerms), so the p0 check of a move
+	// or a clear below, and what each issue under the written one resolves to after the write, hold
+	// only while no other write of a priority or a parent runs beside this one. Every such write
+	// takes this one lock first, before any owner lock, so two of them run one after the other: a
+	// create under a parent (createIssue), and each step of a status change or of R25's fix that
+	// unlinks a child, which comes through here with a parent of null. Blocker deltas take the
+	// same locks so each merges into the links the preceding write committed.
+	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	// The write's first locks are held before its transaction begins (patchHold), so it waits for
+	// none of them inside. A parent that moved between the read of it and its hold is read and held
+	// again, as lockPatchOwnersAndParent reads it again inside a transaction that waited for it, at
+	// most parentLockAttempts times in all; any other read of the hold that moved meanwhile is read
+	// and held again, at most dependencyHoldAttempts times. Under the test hooks the hold's waits
+	// carry the invocation's name (store.TestHookName), as its transaction does below.
+	holdCtx, name := ctx, ""
 	if s.deps.TestHooksEnabled {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
+		name = store.TestHookName(IssuePatchApplicationName, s.deps.TestBootID)
+		holdCtx = store.WithHoldApplicationName(ctx, name)
+	}
+	var tx pgx.Tx
+	var hold patchHolding
+	for parentMoves, moves := 0, 0; ; {
+		if hold, err = s.patchHold(ctx, pool, call, targets, parentKey, p0, dependencyWrite); err != nil {
+			return issueWriteResult{}, err
+		}
+		tx, err = pool.BeginHolding(holdCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, hold.steps...)
+		if err == nil {
+			break
+		}
+		hold.reserved.Release()
+		switch {
+		case errors.Is(err, errPatchParentMoved):
+			if parentMoves++; parentMoves == parentLockAttempts {
+				return issueWriteResult{}, parentContended(key)
+			}
+		case errors.Is(err, store.ErrHoldStale):
+			if moves++; moves == dependencyHoldAttempts {
+				return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
+			}
+		default:
+			return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
+		}
+	}
+	defer hold.reserved.Release()
+	defer tx.Rollback(ctx)
+	if name != "" {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, name); err != nil {
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
 		}
 	}
@@ -471,28 +607,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// order made, after the patch's own row writes, which stay off the ledger because their results
 	// steer it (a component or blocker refusal, a URL another issue took after the read phase read
 	// the links' owners) or the issue it reads back before the commit holds them (its external
-	// links, one batch of their own: writeExternalLinks).
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	// links, one batch of their own: writeExternalLinks). The documents' writer slots and rooms
+	// are the hold's (patchHold), which their operations find on the context.
+	documentCtx, ledger := s.deps.Docs.Join(hold.reserved.Context(ctx), tx)
 	defer ledger.Discard()
 	rankPlan, err := planBoardMove(ctx, tx, call) // before any lock
 	if err != nil {
 		return issueWriteResult{}, err
 	}
 
-	// A write that asks for the open-child check of an acceptance is a dependency write too: the
-	// check and the status it guards run under the deployment dependency lock that every create
-	// with a parent and every reparent takes, so no child is filed between the two. So is a write
-	// of the issue's own priority, a clear included: the priority an issue resolves to is read from
-	// the priorities and the parents above it (refs.IssuePriorityTerms), so the p0 check of a move
-	// or a clear below, and what each issue under the written one resolves to after the write, hold
-	// only while no other write of a priority or a parent runs beside this one. Every such write
-	// takes this one lock first, before any owner lock, so two of them run one after the other: a
-	// create under a parent (createIssue), and each step of a status change or of R25's fix that
-	// unlinks a child, which comes through here with a parent of null. So is a write of needs_add
-	// or needs_remove: it reads the links it merges into under these locks, which every write of
-	// an issue's links takes, so two such writes of one issue merge one after the other and each
-	// keeps the change of the other.
-	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
@@ -502,13 +625,19 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 		if dependencyWrite {
-			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
+			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey, hold.dependencies); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
 		// A move between equal neighbours takes no rank lock here: it tries its rank keys only
-		// after the owner locks below (boardrank.TryRankKeys).
+		// after the owner locks below (boardrank.TryRankKeys). An ordinary move's rank lock is
+		// granted at once from the hold, which takes it only where the plan it read was ordinary
+		// (patchHold): a move whose plan turned ordinary since plans again rather than wait for the
+		// lock here.
 		if input.Rank != nil && !rankPlan.Equal {
+			if !hold.rankKey {
+				return issueWriteResult{}, boardrank.ErrPlanChanged
+			}
 			if err := boardrank.Lock(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
 			}
@@ -892,7 +1021,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	if changed {
 		sets = append(sets, "updated_at = "+issueUpdatedNow)
-		if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {
+		if err := writeIssueRow(ctx, tx, key, input.Title != nil, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -1279,6 +1408,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err := ledger.Commit(ctx); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
+	// A retired document may have reserved a slot but taken no write. Release unused slots
+	// before the post-commit sweep reserves the issue's documents again.
+	hold.reserved.Release()
 	after.LastSeq = appendedIssueLastSeq(key, appended)
 	// A change of closed_at reaches the document rooms of every process, this one's included, from
 	// the commit itself: migration 20261101181500's trigger notifies, and each process closes its

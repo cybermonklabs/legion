@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The embedding queue keeps model batches and token pacing unchanged, but splits database
+  commits into implicit transactions of one row holding a vector each, an issue, ask-window or
+  message-window row with its two vector indexes included. Each committed chunk
+  leaves the claim-renewal set before any renewal can touch its new vector. The queue renews
+  between chunks when due, and a later chunk's failure keeps the earlier chunks committed.
+  Claims, renewals and retries write one row holding a retained stale vector a statement too.
+  Each such statement runs under a 3.5-second server statement_timeout and a 5-second client
+  deadline.
+time: 2026-12-09T04:12:40Z
+custom:
+    Issue: LINUX-2878

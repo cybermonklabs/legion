@@ -18,8 +18,14 @@ import (
 type seedRun struct {
 	database *store.Store
 	sizes    sizes
-	out      io.Writer
-	started  time.Time
+	// embedded is which rows get a vector: the seed's own rule, or a share --embedded-fraction
+	// named (embeddingShare).
+	embedded embeddingShare
+	// model is the `model` every vector the run writes carries: defaultEmbeddingModel, or the
+	// identity --embedding-model named (writeEmbeddings).
+	model   string
+	out     io.Writer
+	started time.Time
 
 	plan   *seedPlan
 	random *rand.Rand
@@ -64,6 +70,14 @@ type seedRun struct {
 	// statement of the releases before it, which writes the three count columns alone, at the
 	// document's latest version (writeDocument, recordTaskProgressBeforeRules).
 	searchItems, excerptFreshness, excerptOwed, taskProgressRules bool
+
+	// issueOwed is whether the schema carries embeddings_issue_owed (20261209213003), read with the
+	// three above: on such a schema a version of an issue's spec can owe the issue its embedding
+	// text rather than write it to the issue's embeddings row - every version before
+	// 20261211140312, and from it a version whose row is missing, held by another session or holds
+	// a vector - and the settle step writes it there (settleOwedIssueTexts). On a schema without it
+	// the version's trigger wrote the text itself.
+	issueOwed bool
 
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
@@ -111,6 +125,9 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	if r.excerptOwed, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_owed"); err != nil {
+		return err
+	}
+	if r.issueOwed, err = schemaCarriesTable(ctx, r.database, "embeddings_issue_owed"); err != nil {
 		return err
 	}
 	if r.taskProgressRules, err = schemaCarriesTable(ctx, r.database, "issue_task_progress_rules"); err != nil {

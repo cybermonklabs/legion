@@ -120,12 +120,15 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 }
 
 // planCorpusStatement is one statement the plan check reads, with the arguments its caller binds
-// and the settings its caller's transaction adds to searchMeaningScan's (scan).
+// and the settings its caller's transaction adds to searchMeaningScan's (scan). walks is whether
+// the server runs it under the walk's settings (searchMeaningWalkScan), as beginMeaningRead does a
+// meaning statement of the present.
 type planCorpusStatement struct {
 	name, sql string
 	arguments []any
 	bm25Read  bool
 	scan      []string
+	walks     bool
 }
 
 // planCorpusStatements is every statement search, the related-item check and the cross-project
@@ -151,7 +154,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if present {
 			arguments = presentSearchArguments(t, t.Context(), f.database, parameters, arguments)
 		}
-		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
+		return planCorpusStatement{name: name, sql: sql, arguments: arguments, walks: meaning && present}
 	}
 	one := func(p *searchParameters) { p.project = "OPEN" }
 	several := func(p *searchParameters) { p.projects = severalProjects }
@@ -189,6 +192,14 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		}
 		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25CountArguments(p, engine), scan: p.countScan()}
 	}
+	// own is a count of the read's own candidates (countBM25), bound to the read's values and to the
+	// keys of two of the corpus' issues as the read's candidates.
+	own := func(name, sql string, scope func(*searchParameters)) planCorpusStatement {
+		statement := count(name, sql, scope)
+		statement.arguments = append(statement.arguments, []string{"issue", "issue"}, []string{"OPEN-2", "OPEN-3"})
+		statement.scan = nil
+		return statement
+	}
 	whole := func(p *searchParameters) { p.status = "triage" }
 	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
 		arguments := []any{"'" + projectAccessWord + "'", project, suggestionSearchDepth, projectAccessWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
@@ -219,6 +230,11 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		count("bm25CountSeveral", statements.bm25CountSeveral, several),
 		count("bm25CountUntil", statements.bm25CountUntil, until),
 		count("bm25CountSeveralUntil", statements.bm25CountSeveralUntil, severalUntil),
+		own("bm25Own", statements.bm25Own, nil),
+		own("bm25OwnOne", statements.bm25Own, one),
+		own("bm25OwnSeveral", statements.bm25OwnSeveral, several),
+		own("bm25OwnUntil", statements.bm25OwnUntil, until),
+		own("bm25OwnSeveralUntil", statements.bm25OwnSeveralUntil, severalUntil),
 		search("keyword", statements.keyword, nil, false, true),
 		search("keywordOne", statements.keyword, one, false, true),
 		search("keywordSeveral", statements.keywordSeveral, several, false, true),
@@ -280,12 +296,12 @@ type planCorpusNodeRead struct {
 }
 
 // readPlanCorpusStatement runs statement under EXPLAIN (ANALYZE, BUFFERS) on connection, on the
-// settings every meaning statement runs on (searchMeaningScan) with JIT off and the ones its
-// caller's transaction adds (statement.scan), and answers what it read. A search statement runs
-// prepared, in its generic plan or its custom one (mode), with no planner method turned off. A
-// BM25 read runs unprepared with its arguments, under the read's own plan settings
-// (searchBM25ReadPlanSettings, in its scan), which turn sequential scans, bitmap scans and sorts
-// off; mode changes nothing there.
+// settings its transaction runs on (searchMeaningScan, and searchMeaningWalkScan where it walks)
+// with JIT off and the ones its caller's transaction adds (statement.scan), and answers what it
+// read. A search statement runs prepared, in its generic plan or its custom one (mode), with no
+// planner method turned off. A BM25 read runs unprepared with its arguments, under the read's own
+// plan settings (searchBM25ReadPlanSettings, in its scan), which turn sequential scans, bitmap
+// scans and sorts off; mode changes nothing there.
 func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string, statement planCorpusStatement, sql, mode string) planCorpusReads {
 	t.Helper()
 	ctx := context.Background()
@@ -298,7 +314,11 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 		t.Fatalf("begin the read of %s: %v", name, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, setting := range append(append([]string{}, searchMeaningScan...), "set local jit = off", "set local plan_cache_mode = force_"+mode+"_plan") {
+	scan := searchMeaningScan
+	if statement.walks {
+		scan = append(slices.Clone(scan), searchMeaningWalkScan...)
+	}
+	for _, setting := range append(append([]string{}, scan...), "set local jit = off", "set local plan_cache_mode = force_"+mode+"_plan") {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}

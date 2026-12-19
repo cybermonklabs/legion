@@ -43,18 +43,18 @@ func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 	}
 }
 
-// drainSearchItemsQueue runs the worker's batches until one takes fewer than a full batch
-// (store.SearchItemsQueueBatch), fails, or ctx ends.
+// drainSearchItemsQueue runs the worker's batches until one leaves no queue rows for a batch at
+// once (store.DrainSearchItemsQueue), fails, or ctx ends.
 func drainSearchItemsQueue(ctx context.Context, database *store.Store) {
 	for ctx.Err() == nil {
-		taken, err := database.DrainSearchItemsQueue(ctx)
+		_, more, err := database.DrainSearchItemsQueue(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("dispatch: a search items worker batch failed; its queue rows wait for the next tick", "error", err)
 			}
 			return
 		}
-		if taken < store.SearchItemsQueueBatch {
+		if !more {
 			return
 		}
 	}

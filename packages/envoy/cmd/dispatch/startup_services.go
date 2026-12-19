@@ -71,7 +71,7 @@ func (startup *startupState) prepareServices() {
 		os.Exit(1)
 	}
 	publishRoomFigures(documentService)
-	// The decisions step's third phase writes the issues' documents through this service: the
+	// The decisions step's second phase writes the issues' documents through this service: the
 	// restore of the answered asks that left their specs and the conversion of the decisions
 	// documents, on the step's tick, which startStoreLoops starts.
 	// kept for one release: decisions-step
@@ -265,6 +265,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
 	built.TestHooks = boot.TestHooksEnabled
+	built.TestBootID = boot.TestBootID
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
 }
@@ -384,6 +385,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
+	built.TestBootID = boot.TestBootID
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound

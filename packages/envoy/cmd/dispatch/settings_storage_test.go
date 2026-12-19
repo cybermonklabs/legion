@@ -19,6 +19,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("versions with an unreachable DATABASE_URL: exit %d, stderr %q, want a connect failure", code, stderr.String())
 		}
 	},
+	"DISPATCH_CACHE_REPLAY": func(t *testing.T) {
+		for value, off := range map[string]bool{"": false, "on": false, "off": true} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_CACHE_REPLAY": value}); boot.CacheReplayOff != off {
+				t.Errorf("DISPATCH_CACHE_REPLAY=%q: CacheReplayOff = %v, want %v", value, boot.CacheReplayOff, off)
+			}
+		}
+		for _, value := range []string{"OFF", "Off", " off", "0", "false", "no", "yes", "1"} {
+			refusedWith(t, map[string]string{"DISPATCH_CACHE_REPLAY": value}, `DISPATCH_CACHE_REPLAY="`+value+`" (expected on or off)`)
+		}
+	},
 	"DISPATCH_FILE_STORE_BUCKET": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_FILE_STORE_BUCKET": " example-files-bucket "}); boot.FileStoreBucket != "example-files-bucket" {
 			t.Errorf("FileStoreBucket = %q, want the trimmed bucket name", boot.FileStoreBucket)

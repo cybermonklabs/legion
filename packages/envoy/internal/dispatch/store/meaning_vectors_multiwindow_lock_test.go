@@ -22,6 +22,7 @@ func TestMeaningVectorOwnerSyncDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 			if _, err := db.Pool.Exec(ctx, `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`); err != nil {
 				t.Fatal(err)
 			}
+			attachMeaningVectorPartitions(t, db)
 			if _, err := db.Pool.Exec(ctx, `insert into artifacts(id,project_key,slug,name,kind,created_by)
 				values ($1::uuid,'LABL','doc','Document','doc','{"kind":"user","id":"alice"}')`, artifact); err != nil {
 				t.Fatal(err)
@@ -106,7 +107,7 @@ func TestMeaningVectorOwnerSyncDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 				if err := writer.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+				if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 					t.Fatal(err)
 				}
 				return
@@ -217,7 +218,7 @@ func TestMeaningVectorRepairDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 	if err := probe.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 0 {
+	if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil || n != 0 {
 		t.Fatalf("busy owner: repaired=%d error=%v", n, err)
 	}
 	if _, err := writer.Exec(ctx, `update embeddings set model='second' where kind='document_block' and id=$1`, artifact+"#b1"); err != nil {
@@ -226,7 +227,7 @@ func TestMeaningVectorRepairDoesNotDeadlockMultiWindowWriter(t *testing.T) {
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 1 {
+	if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil || n != 1 {
 		t.Fatalf("released owner: repaired=%d error=%v", n, err)
 	}
 	var mismatches int

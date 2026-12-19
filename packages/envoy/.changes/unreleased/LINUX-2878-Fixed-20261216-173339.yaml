@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  Two of Dispatch's transactions that ran past 5 s on a cold cache now end well within it. A read
+  of stored display trees looks up at most 1,000 trees a statement, each statement its own
+  transaction under a 4 s statement_timeout. A comment list's warm-up read the 2,481 trees of one
+  issue in one statement, which ran 5.5 s cold until the 5 s transaction rule ended it. On the
+  recipe's fixture with the shared buffers emptied and each page read charged at production's
+  0.687 ms, one statement over the largest issue's 2,114 trees read 3,940 pages (2.7 s); a statement
+  of 1,000 reads about 2,000 (1.4 s). The embedding queue's claim renewal no longer rewrites a
+  claimed row that holds the vector of an earlier text. That rewrite inserted the unchanged vector
+  into the row's HNSW indexes again, which no timer ends: 1,522 pages a row on average through a
+  cold window (1.0 s), one transaction a row, and two such renewals ran 3.8 s and 4.6 s. The
+  renewal now writes the claims alone, in a table of their own (the claim table entry of this
+  release), one statement for the claimed rows and another for the owed issues, and writes no row
+  of embeddings. The commit logs `dispatch embedqueue: a commit wrote a row after its claim lapsed`
+  for each row it wrote once its claimer no longer held its claim, and `dispatch embedqueue: a
+  commit wrote a row another claim had already embedded at its text` for each second embedding.
+time: 2026-12-16T17:33:39Z
+custom:
+  Issue: LINUX-2878

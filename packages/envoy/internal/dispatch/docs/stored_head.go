@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,25 +31,28 @@ import (
 // edit whose target a person on another process has just deleted fails as it would on one process
 // (ErrQuoteNotFound), rather than writing into a paragraph that is gone.
 //
-// What the wait holds, and why it cannot deadlock: the calling transaction's own connection
-// (ledger.tx, through which it reads the members, so it takes no second connection of the pool),
-// and no lock of this document - not its owner row, not its writer slot, not its advisory lock.
-// The query goes through the process's NOTIFY sender, its own connection, and is delivered at
-// once, not at the transaction's commit. What a member's flush waits on is its room's appends,
-// which take this document's advisory lock and a key-share lock on its artifact row, neither of
-// which the caller holds. A caller holding the advisory lock is a mistake in the lock order the
-// flush depends on; the query reads that from the database and skips the flush rather than wait
-// out every member (roomQueries.ask). The members, and that read, are the ones the transaction's
-// copies read read ahead of the write where it did (blockWriteReads), which this takes rather
-// than reading them again.
-func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) error {
+// What the wait holds, and why it cannot deadlock: the caller's own connection (q, through which
+// it reads the members, so it takes no second connection of the pool: the transaction's, or the
+// held connection of a reservation that flushes before its transaction begins,
+// LiveWriteReservation), and no lock of this document - not its owner row, not its writer slot,
+// not its advisory lock. The query goes through the process's NOTIFY sender, its own connection,
+// and is delivered at once, not at the transaction's commit. What a member's flush waits on is its
+// room's appends, which take this document's advisory lock and a key-share lock on its artifact
+// row, neither of which the caller holds. A caller holding the advisory lock is a mistake in the
+// lock order the flush depends on; the query reads that from the database and skips the flush
+// rather than wait out every member (roomQueries.ask). Where the transaction's copies read already
+// read the members and that read ahead of the write (blockWriteReads, kept by the ledger queueFor
+// gives the transaction), this takes them rather than reading them again.
+func (s *Service) flushOtherRooms(ctx context.Context, q store.Queryer, artifactID string) error {
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
-	if read, ahead := ledger.takeMembersAhead(artifactID); ahead {
-		_, _, _, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
-		return err
+	if tx, inTransaction := q.(pgx.Tx); inTransaction {
+		if read, ahead := queueFor(ctx, tx).takeMembersAhead(artifactID); ahead {
+			_, _, _, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)
+			return err
+		}
 	}
-	_, _, err := s.roomQueries.ask(ctx, ledger.tx, artifactID, roomQueryFlush)
+	_, _, err := s.roomQueries.ask(ctx, q, artifactID, roomQueryFlush)
 	return err
 }
 
@@ -141,6 +145,10 @@ const publishedLossTimeout = 10 * time.Second
 // of the live document through its cached fragment (readLive) rather than copying the whole
 // document. It takes no Yjs transaction of its own, which would hold the room's write lock, and so
 // every browser's update to the room, for the whole walk.
+//
+// The write still holds its writer slot (publishLiveWrite releases it once this returns), so no
+// later write of this process to the document commits before the verdict's read, and none is
+// ever reported as what took this write's text away.
 func (s *Service) recordPublishedLoss(write *liveWrite) {
 	if write.loss == nil {
 		write.lost, write.lostVerdict = nil, true

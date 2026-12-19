@@ -360,7 +360,7 @@ type testServerOptions struct {
 	// busySlotWait, which it holds every slot through.
 	slotWait time.Duration
 	// cutStatementBound overrides the whole bound a search at a cut splits between its meaning
-	// statement and keyword fallback (server.cutStatementBound); zero keeps searchStatementBound.
+	// statement and keyword fallback (server.cutStatementBound); zero keeps searchCutBound.
 	// Only a test sets it.
 	cutStatementBound time.Duration
 	// claimWalkStatement is the statement the claim's Legion-managed walk runs
@@ -388,6 +388,10 @@ type testServerOptions struct {
 	// issue's owner lock (server.afterIssueLoad); nil holds nothing, as every server the
 	// deployment builds does.
 	afterIssueLoad func(ctx context.Context, key string)
+	// beforePatchHold runs in writeIssue's patchHold between its pool read of a status change's
+	// parent and its hold of that parent (server.beforePatchHold); nil runs nothing, as every
+	// server the deployment builds does.
+	beforePatchHold func(ctx context.Context, key string)
 	// relatedBound is the related-item check's meaning allowance and its wait for the
 	// cross-project leg, with the check's own allowance past them (server.withRelatedBound);
 	// zero keeps production's. A case whose verdict is what the check's meaning stage found
@@ -566,6 +570,11 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 // testcleanup.Add on t for newRegisteredTestServer, whose cleanups run last first.
 func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
+	if heldCensusServer != nil {
+		// A row of the held-route census builds its fixture's every server on a database of its
+		// own beside an earlier build and on its statement tracer (heldCensusRun).
+		heldCensusServer(t, &options)
+	}
 	if options.documentClock != nil && options.settle != 0 {
 		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
 	}
@@ -725,6 +734,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	served.beforePatchHold = options.beforePatchHold
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"math"
 	"os"
 	"slices"
@@ -15,12 +16,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -133,10 +138,10 @@ func seedIssue(t *testing.T, database *store.Store, projectKey, issueKey, title 
 	}
 }
 
-// contentHashOf reads a row's real content_hash: claimRenewal.renew matches on it (Rev's own
-// should: a renewal must never touch a row a concurrent write already changed), so a test
-// constructing a pendingRow by hand for renewal, rather than through scanPending, needs the real
-// value - the zero-value empty string never matches what embeddings_enqueue's trigger wrote.
+// contentHashOf reads a row's real content_hash: a retry's death matches on it (a write that
+// changed the row since is not this retry's to judge), so a test constructing a pendingRow by
+// hand, rather than through scanPending, needs the real value - the zero-value empty string never
+// matches what embeddings_enqueue's trigger wrote.
 func contentHashOf(t *testing.T, database *store.Store, kind, id string) string {
 	t.Helper()
 	var hash string
@@ -159,17 +164,59 @@ func pendingCount(t *testing.T, database *store.Store) int {
 	return count
 }
 
+// forceEligible brings the row of kind and id due without waiting out its claim: its
+// next_attempt_at, and the claim or the retry its row of embeddings_claims holds, a second behind
+// the database's now().
 func forceEligible(t *testing.T, database *store.Store, kind, id string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
+		with lapsed as (
+			update embeddings_claims set claimed_until = now() - interval '1 second' where kind = $1 and id = $2
+		)
 		update embeddings set next_attempt_at = now() - interval '1 second' where kind = $1 and id = $2
 	`, kind, id); err != nil {
 		t.Fatalf("force %s/%s eligible: %v", kind, id, err)
 	}
 }
 
+// lowerPendingHead moves the pending head (pendingHeadBound) back to -infinity, where the migration
+// leaves it. A test that stamps a pending row with a next_attempt_at already past, as no writer of
+// Dispatch does (each stamps its own now()), calls it after, so the queue's reads start below the
+// row as they would had the row been written at that moment.
+func lowerPendingHead(t *testing.T, database *store.Store) {
+	t.Helper()
+	mustExec(t, database.Pool, `update embeddings_pending_head set next_attempt_at = '-infinity'`)
+}
+
+// heldClaim is the claim embeddings_claims holds on a row at its current text (claimOf): until
+// when, the retry counts it carries, and whether it holds the row now, its claimed_until still to
+// come on the database's clock.
+type heldClaim struct {
+	until                       time.Time
+	attempts, confirmedFailures int
+	live                        bool
+}
+
+// claimOf is the claim on the row of kind and id at the row's current text, and false where no
+// claim names the row at that text.
+func claimOf(t *testing.T, database *store.Store, kind, id string) (heldClaim, bool) {
+	t.Helper()
+	var claim heldClaim
+	err := database.Pool.QueryRow(context.Background(), `
+		select c.claimed_until, c.attempt_count, c.confirmed_failures, c.claimed_until > now()
+		from embeddings_claims c join embeddings e on e.kind = c.kind and e.id = c.id and e.content_hash = c.content_hash
+		where c.kind = $1 and c.id = $2`, kind, id).Scan(&claim.until, &claim.attempts, &claim.confirmedFailures, &claim.live)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return heldClaim{}, false
+	}
+	if err != nil {
+		t.Fatalf("read the claim on %s/%s: %v", kind, id, err)
+	}
+	return claim, true
+}
+
 // databaseNow is the database's clock_timestamp(): the clock the queue's own stamps (a claim's
-// next_attempt_at, pending_since, embedded_at) are read on.
+// claimed_until, pending_since, embedded_at) are read on.
 func databaseNow(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	var now time.Time
@@ -180,8 +227,8 @@ func databaseNow(t *testing.T, database *store.Store) time.Time {
 }
 
 // newQueueClock is a fake for the queue's clock (Deps.Clock) that stands at the database's clock
-// now until the test moves it, so a moment the queue stamps from it (retryRows' next_attempt_at)
-// reads beside the database's own.
+// now until the test moves it, so a moment the queue stamps from it (retryRows' due time) reads
+// beside the database's own.
 func newQueueClock(t *testing.T, database *store.Store) *clocktest.Fake {
 	t.Helper()
 	return clocktest.New(databaseNow(t, database))
@@ -254,7 +301,7 @@ func stageDueRow(t *testing.T, database *store.Store, id string, in time.Duratio
 // requireNotTakenEarly fails t if a scan took either row before it fell due, or if later is not
 // still pending and untaken, and returns how many of the two a scan has taken. Untaken is checked
 // beside the lapse because a take's stamp is the take's moment only until a later write: a retry
-// of a claimed row restamps next_attempt_at on the queue's clock, a day ahead in some tests.
+// of a claimed row restamps its claim on the queue's clock, a day ahead in some tests.
 func (r dueRows) requireNotTakenEarly(t *testing.T, database *store.Store) (taken int) {
 	t.Helper()
 	soonTaken, _ := r.soon.requireNotTakenEarly(t, database)
@@ -275,24 +322,24 @@ func (r dueRows) requireNotTakenEarly(t *testing.T, database *store.Store) (take
 // requireNotTakenEarly fails t if a scan took r before r fell due, and reports whether a scan has
 // taken it and whether it is pending. The moment a scan took it is read from what the row holds,
 // on the database's clock: a settle's embedded_at, the settling statement's now() (or a commit's,
-// later than the claim before it); else a claim's next_attempt_at, the claiming statement's now()
-// plus claimWindow. A row that still holds lapses is one no scan has taken.
+// later than the claim before it); else its claim's claimed_until, the claiming statement's now()
+// plus claimWindow. A row with neither is one no scan has taken.
 func (r dueRow) requireNotTakenEarly(t *testing.T, database *store.Store) (taken, pending bool) {
 	t.Helper()
-	var nextAttempt time.Time
-	var embeddedAt *time.Time
+	var claimedUntil, embeddedAt *time.Time
 	if err := database.Pool.QueryRow(context.Background(), `
-		select next_attempt_at, embedded_at, embedded_hash is distinct from content_hash and not dead
-		from embeddings where kind = 'comment' and id = $1`, r.id,
-	).Scan(&nextAttempt, &embeddedAt, &pending); err != nil {
+		select (select c.claimed_until from embeddings_claims c where c.kind = e.kind and c.id = e.id), e.embedded_at,
+		       e.embedded_hash is distinct from e.content_hash and not e.dead
+		from embeddings e where e.kind = 'comment' and e.id = $1`, r.id,
+	).Scan(&claimedUntil, &embeddedAt, &pending); err != nil {
 		t.Fatalf("read the row %s: %v", r.id, err)
 	}
 	var at time.Time
 	switch {
 	case embeddedAt != nil:
 		at = *embeddedAt
-	case !nextAttempt.Equal(r.lapses):
-		at = nextAttempt.Add(-claimWindow)
+	case claimedUntil != nil:
+		at = claimedUntil.Add(-claimWindow)
 	default:
 		return false, pending
 	}
@@ -346,13 +393,15 @@ func TestProcessBatchEmbedsAPendingRowTheWriteTimeTriggerEnqueued(t *testing.T) 
 // pending, retried later rather than lost.
 //
 // The backoff is counted from the queue's clock (Deps.Clock, retryRows), a fake that stands
-// stagedAhead past the database's clock: the row's next_attempt_at is then exactly retry.Delay(1)
-// past the fake's moment, and still ahead of the database's now() when the database reads it and
-// when the second batch runs, however slow the row is, where a second's backoff on the wall clock
-// could pass before either. The two rows stageDueRows stages before the second batch, due-later an
-// hour on and due-soon seconds on, hold the boundary that backoff no longer does: the second batch
-// takes no row before it falls due. They are staged once the first batch's counts are read, which
-// they would otherwise join, and ProcessBatch reads no due time, so no other check meets them.
+// stagedAhead past the database's clock: the row's claim then holds it until exactly
+// retry.Delay(1) past the fake's moment, still ahead of the database's now() when the database
+// reads it and when the second batch runs, however slow the row is, where a second's backoff on
+// the wall clock could pass before either. The retry is the claim's alone: the row of embeddings
+// keeps its next_attempt_at and its counts. The two rows stageDueRows stages before the second
+// batch, due-later an hour on and due-soon seconds on, hold the boundary that backoff no longer
+// does: the second batch takes no row before it falls due. They are staged once the first batch's
+// counts are read, which they would otherwise join, and ProcessBatch reads no due time, so no
+// other check meets them.
 func TestProcessBatchRetriesWithBackoffOnEmbedFailure(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -370,23 +419,16 @@ func TestProcessBatchRetriesWithBackoffOnEmbedFailure(t *testing.T) {
 	if got := pendingCount(t, database); got != 1 {
 		t.Fatalf("pending after a failed attempt = %d, want 1 (still pending, not lost)", got)
 	}
-	var attempts int
-	var nextAttemptAt time.Time
-	var backedOff bool
-	// next_attempt_at is judged on the database's clock, so the database is what judges it.
-	if err := database.Pool.QueryRow(context.Background(), `
-		select attempt_count, next_attempt_at, next_attempt_at > now() from embeddings where kind = 'issue' and id = 'RETR-1'
-	`).Scan(&attempts, &nextAttemptAt, &backedOff); err != nil {
-		t.Fatalf("read retry state: %v", err)
+	// The claim's lapse is judged on the database's clock, so the database is what judges it.
+	claim, found := claimOf(t, database, "issue", "RETR-1")
+	if !found || claim.attempts != 1 {
+		t.Errorf("the retry's claim is %+v (found %t), want attempt 1", claim, found)
 	}
-	if attempts != 1 {
-		t.Errorf("attempt_count = %d, want 1", attempts)
+	if want := fake.Now().Add(retry.Delay(1)); !claim.until.Equal(want) {
+		t.Errorf("the claim holds RETR-1 until %v, want %v: retry.Delay(1) (%v) past the queue's clock as the batch read it", claim.until, want, retry.Delay(1))
 	}
-	if want := fake.Now().Add(retry.Delay(1)); !nextAttemptAt.Equal(want) {
-		t.Errorf("next_attempt_at = %v, want %v: retry.Delay(1) (%v) past the queue's clock as the batch read it", nextAttemptAt, want, retry.Delay(1))
-	}
-	if !backedOff {
-		t.Errorf("next_attempt_at = %v is not past the database's now(), want it backed off into the future", nextAttemptAt)
+	if !claim.live {
+		t.Errorf("the claim holds RETR-1 until %v, which is not past the database's now(), want it backed off into the future", claim.until)
 	}
 	// Immediately re-processing finds nothing: the row is backed off, not eligible yet. Nor does it
 	// take a staged row before it falls due: never due-later, and due-soon only if it comes once
@@ -460,7 +502,7 @@ func TestProcessBatchRefusesToMarkStaleContentEmbedded(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update issues set title = $1 where key = 'STAL-1'`, "Changed title"); err != nil {
 		t.Fatalf("update title: %v", err)
 	}
-	succeeded, permanent, err := commitEmbeddings(ctx, deps, []pendingRow{stale}, [][]float32{oneVector()})
+	succeeded, permanent, err := commitEmbeddings(ctx, deps, []pendingRow{stale}, [][]float32{oneVector()}, nil)
 	if err != nil {
 		t.Fatalf("commitEmbeddings: %v", err)
 	}
@@ -600,15 +642,14 @@ func TestProcessBatchBisectsANonThrottledFailureToIsolateTheOffendingRow(t *test
 		}
 	}
 
-	var attempts int
 	var dead bool
 	if err := database.Pool.QueryRow(context.Background(),
-		`select attempt_count, dead from embeddings where kind = 'issue' and id = 'BSCT-2'`,
-	).Scan(&attempts, &dead); err != nil {
+		`select dead from embeddings where kind = 'issue' and id = 'BSCT-2'`,
+	).Scan(&dead); err != nil {
 		t.Fatalf("read BSCT-2: %v", err)
 	}
-	if attempts != 1 {
-		t.Errorf("BSCT-2 attempt_count = %d, want 1 after a single ProcessBatch call", attempts)
+	if claim, found := claimOf(t, database, "issue", "BSCT-2"); !found || claim.attempts != 1 {
+		t.Errorf("BSCT-2's claim is %+v (found %t), want attempt 1 after a single ProcessBatch call", claim, found)
 	}
 	if dead {
 		t.Error("BSCT-2 dead = true after only 1 attempt, want false - dead-lettering still takes retry.DeadLetterAttempts")
@@ -778,30 +819,29 @@ func TestProcessBatchNeverMarksARowPermanentWhenItsContextEndsMidBisection(t *te
 	}
 }
 
-// TestClaimRenewalExtendsNextAttemptAtPastClaimWindow proves a renewal due (its own last renewal
-// older than renewClaimInterval) pushes next_attempt_at at least claimWindow past the moment it
-// runs - needed since bisecting a batch every one of whose rows fails can itself take minutes,
-// longer than claimWindow. The claim's age is read on the queue's clock (Deps.Clock), a fake the
-// test moves past the interval; the renewal stamps the row on the database's clock (now() +
+// TestClaimRenewalExtendsTheClaimPastClaimWindow proves a renewal due (its own last renewal older
+// than renewClaimInterval) pushes the row's claim at least claimWindow past the moment it runs -
+// needed since bisecting a batch every one of whose rows fails can itself take minutes, longer
+// than claimWindow. The claim's age is read on the queue's clock (Deps.Clock), a fake the test
+// moves past the interval; the renewal stamps the claim on the database's clock (now() +
 // claimWindow), so the moment it is judged against is that clock's, read before the renewal ran.
-func TestClaimRenewalExtendsNextAttemptAtPastClaimWindow(t *testing.T) {
+func TestClaimRenewalExtendsTheClaimPastClaimWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "RNWL", "RNWL-1", "A title")
 	ctx := context.Background()
 	fake := clocktest.Held()
-	renewal := newClaimRenewal(Deps{Store: database, Clock: fake}, []pendingRow{{kind: "issue", id: "RNWL-1", contentHash: contentHashOf(t, database, "issue", "RNWL-1")}}, fake.Now())
+	deps := Deps{Store: database, Embedder: &fakeEmbedder{}, Clock: fake}
+	claimed, _, err := scanPending(ctx, deps)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("scanPending = %v, %v; want RNWL-1", claimed, err)
+	}
+	renewal := newClaimRenewal(deps, claimed, fake.Now())
 	fake.Advance(renewClaimInterval + time.Second)
 	before := databaseNow(t, database)
 	renewal.renew(ctx, 0)
-	var nextAttempt time.Time
-	if err := database.Pool.QueryRow(ctx,
-		`select next_attempt_at from embeddings where kind = 'issue' and id = 'RNWL-1'`,
-	).Scan(&nextAttempt); err != nil {
-		t.Fatalf("read next_attempt_at: %v", err)
-	}
-	if nextAttempt.Before(before.Add(claimWindow)) {
-		t.Errorf("next_attempt_at = %v, want at least claimWindow (%v) past %v, the database's clock before the renewal", nextAttempt, claimWindow, before)
+	if claim, _ := claimOf(t, database, "issue", "RNWL-1"); claim.until.Before(before.Add(claimWindow)) {
+		t.Errorf("the claim holds RNWL-1 until %v, want at least claimWindow (%v) past %v, the database's clock before the renewal", claim.until, claimWindow, before)
 	}
 }
 
@@ -893,7 +933,7 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 // the test moves one slice at a time once the loop has armed it, so the wait of four
 // renewClaimInterval takes no real time while exercising the identical loop: a claim renewed just
 // before the wait is renewed again inside it, before the wait ends, and that renewal reaches the
-// database. The renewals are read on the fake; the row's stamp on the database's clock, against
+// database. The renewals are read on the fake; the claim's stamp on the database's clock, against
 // a reading of that clock taken before the wait.
 func TestWaitOutDebtRenewsTheClaimMidWaitSoNoSecondWorkerClaimsIt(t *testing.T) {
 	t.Parallel()
@@ -901,7 +941,12 @@ func TestWaitOutDebtRenewsTheClaimMidWaitSoNoSecondWorkerClaimsIt(t *testing.T) 
 	seedIssue(t, database, "LONG", "LONG-1", "A title")
 	ctx := context.Background()
 	fake := newQueueClock(t, database)
-	renewal := newClaimRenewal(Deps{Store: database, Clock: fake}, []pendingRow{{kind: "issue", id: "LONG-1", contentHash: contentHashOf(t, database, "issue", "LONG-1")}}, fake.Now())
+	deps := Deps{Store: database, Embedder: &fakeEmbedder{}, Clock: fake}
+	claimed, _, err := scanPending(ctx, deps)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("scanPending = %v, %v; want LONG-1", claimed, err)
+	}
+	renewal := newClaimRenewal(deps, claimed, fake.Now())
 	var renewed []time.Duration
 	write := renewal.extend
 	before := fake.Now()
@@ -926,20 +971,14 @@ func TestWaitOutDebtRenewsTheClaimMidWaitSoNoSecondWorkerClaimsIt(t *testing.T) 
 	if len(renewed) == 0 || renewed[0] >= ended-renewClaimInterval {
 		t.Errorf("renewals at %v in a wait that ended at %v; want one inside the wait, an interval or more before its end", renewed, ended)
 	}
-	var nextAttempt time.Time
-	if err := database.Pool.QueryRow(ctx,
-		`select next_attempt_at from embeddings where kind = 'issue' and id = 'LONG-1'`,
-	).Scan(&nextAttempt); err != nil {
-		t.Fatalf("read next_attempt_at: %v", err)
-	}
-	if nextAttempt.Before(databaseBefore.Add(claimWindow)) {
-		t.Errorf("next_attempt_at = %v, want at least claimWindow (%v) past %v, the database's clock before the wait - the mid-wait renewal should have pushed it out, so a concurrent scanner never reclaims LONG-1 while this reservation is still waiting", nextAttempt, claimWindow, databaseBefore)
+	if claim, _ := claimOf(t, database, "issue", "LONG-1"); claim.until.Before(databaseBefore.Add(claimWindow)) {
+		t.Errorf("the claim holds LONG-1 until %v, want at least claimWindow (%v) past %v, the database's clock before the wait - the mid-wait renewal should have pushed it out, so a concurrent scanner never reclaims LONG-1 while this reservation is still waiting", claim.until, claimWindow, databaseBefore)
 	}
 }
 
 // TestClaimRenewalResolveStopsRenewingACommittedRow proves resolve removes a row from the set a
-// claimRenewal still protects: a resolved row's next_attempt_at is untouched by a later renewal,
-// while an unresolved sibling's is still pushed out. The claim's age is read on the queue's clock
+// claimRenewal still protects: a resolved row's claim is untouched by a later renewal, while an
+// unresolved sibling's is still pushed out. The claim's age is read on the queue's clock
 // (Deps.Clock), a fake the test moves past renewClaimInterval; the sibling's stamp is the
 // database's (now() + claimWindow), judged against that clock read before the renewal.
 func TestClaimRenewalResolveStopsRenewingACommittedRow(t *testing.T) {
@@ -948,40 +987,28 @@ func TestClaimRenewalResolveStopsRenewingACommittedRow(t *testing.T) {
 	seedIssue(t, database, "RSLV", "RSLV-1", "A good title")
 	seedIssue(t, database, "RSLV", "RSLV-2", "A pending title")
 	ctx := context.Background()
-
+	fake := clocktest.Held()
+	deps := Deps{Store: database, Embedder: &fakeEmbedder{}, Clock: fake}
+	claimed, _, err := scanPending(ctx, deps)
+	if err != nil || len(claimed) != 2 {
+		t.Fatalf("scanPending = %v, %v; want RSLV-1 and RSLV-2", claimed, err)
+	}
 	sentinel := time.Now().Add(-time.Hour).Truncate(time.Microsecond)
 	if _, err := database.Pool.Exec(ctx,
-		`update embeddings set next_attempt_at = $1 where kind = 'issue' and id = 'RSLV-1'`, sentinel,
+		`update embeddings_claims set claimed_until = $1 where kind = 'issue' and id = 'RSLV-1'`, sentinel,
 	); err != nil {
-		t.Fatalf("seed a stale sentinel on RSLV-1: %v", err)
+		t.Fatalf("seed a stale sentinel on RSLV-1's claim: %v", err)
 	}
-
-	fake := clocktest.Held()
-	renewal := newClaimRenewal(Deps{Store: database, Clock: fake}, []pendingRow{
-		{kind: "issue", id: "RSLV-1", contentHash: contentHashOf(t, database, "issue", "RSLV-1")},
-		{kind: "issue", id: "RSLV-2", contentHash: contentHashOf(t, database, "issue", "RSLV-2")},
-	}, fake.Now())
+	renewal := newClaimRenewal(deps, claimed, fake.Now())
 	renewal.resolve([]pendingRow{{kind: "issue", id: "RSLV-1"}})
 	fake.Advance(renewClaimInterval + time.Second)
 	before := databaseNow(t, database)
 	renewal.renew(ctx, 0)
-
-	var rslv1Next, rslv2Next time.Time
-	if err := database.Pool.QueryRow(ctx,
-		`select next_attempt_at from embeddings where kind = 'issue' and id = 'RSLV-1'`,
-	).Scan(&rslv1Next); err != nil {
-		t.Fatalf("read RSLV-1: %v", err)
+	if claim, _ := claimOf(t, database, "issue", "RSLV-1"); !claim.until.Equal(sentinel) {
+		t.Errorf("RSLV-1's claim holds it until %v, want unchanged (%v) - it was resolved, so this renewal should never have touched it", claim.until, sentinel)
 	}
-	if err := database.Pool.QueryRow(ctx,
-		`select next_attempt_at from embeddings where kind = 'issue' and id = 'RSLV-2'`,
-	).Scan(&rslv2Next); err != nil {
-		t.Fatalf("read RSLV-2: %v", err)
-	}
-	if !rslv1Next.Equal(sentinel) {
-		t.Errorf("RSLV-1 next_attempt_at = %v, want unchanged (%v) - it was resolved, so this renewal should never have touched it", rslv1Next, sentinel)
-	}
-	if rslv2Next.Before(before.Add(claimWindow)) {
-		t.Errorf("RSLV-2 next_attempt_at = %v, want at least claimWindow (%v) past %v, the database's clock before the renewal - it was never resolved, so this renewal should still protect it", rslv2Next, claimWindow, before)
+	if claim, _ := claimOf(t, database, "issue", "RSLV-2"); claim.until.Before(before.Add(claimWindow)) {
+		t.Errorf("RSLV-2's claim holds it until %v, want at least claimWindow (%v) past %v, the database's clock before the renewal - it was never resolved, so this renewal should still protect it", claim.until, claimWindow, before)
 	}
 }
 
@@ -1068,6 +1095,12 @@ func TestChunkForBudgetSplitsAnOverCeilingBatchAndEmbedRowsCommitsEachGroupOnlyO
 		}
 		return healthyTitle
 	})
+	// The claim answers its rows in no order of its own, and chunkForBudget groups them in the order
+	// it is given: the rows are made due in the issues' order, so the poisoned row is the last both
+	// by its key and by when it was written, and starts the second group whatever plan the claim
+	// runs.
+	mustExec(t, database.Pool, `update embeddings set next_attempt_at = '2020-01-01'::timestamptz + make_interval(secs => split_part(id, '-', 2)::int)
+		where kind = 'issue' and starts_with(id, 'CHNK-')`)
 	embedder := &countingGroupEmbedder{poison: poisonTitle}
 	deps := Deps{Store: database, Embedder: embedder}
 
@@ -1542,11 +1575,11 @@ func (canaryThrottledEmbedder) Embed(_ context.Context, texts []string, _ embed.
 // which the fake embedder moves on between its two calls, where a real embedder's own network
 // latency would be, so the claim is old enough on that clock for the renewal before the second
 // call to be due. The first call reads the claim the scan wrote and the second requires it raised
-// since - the one signal that survives retryRows' own final overwrite of next_attempt_at at the
-// end of the call, which would otherwise hide an intermediate renewal from a check made after
-// ProcessBatch returns. The scan's own claim is no renewal: it already sets next_attempt_at
-// claimWindow on, so only a later claim than the scan's proves one. The token budget is checked
-// the ordinary way: it must be measurably drawn down.
+// since - the one signal that survives retryRows' own final overwrite of the claim at the end of
+// the call, which would otherwise hide an intermediate renewal from a check made after
+// ProcessBatch returns. The scan's own claim is no renewal: it already holds the rows claimWindow
+// on, so only a later claim than the scan's proves one. The token budget is checked the ordinary
+// way: it must be measurably drawn down.
 type wiringCheckEmbedder struct {
 	bedrockShaped
 	t          *testing.T
@@ -1562,9 +1595,9 @@ func (e *wiringCheckEmbedder) Embed(ctx context.Context, texts []string, _ embed
 	e.calls++
 	var minNext time.Time
 	if err := e.database.Pool.QueryRow(ctx,
-		`select min(next_attempt_at) from embeddings where kind = 'issue' and id = any($1::text[])`, e.ids,
+		`select min(claimed_until) from embeddings_claims where kind = 'issue' and id = any($1::text[])`, e.ids,
 	).Scan(&minNext); err != nil {
-		e.t.Fatalf("read next_attempt_at mid-call: %v", err)
+		e.t.Fatalf("read the claim mid-call: %v", err)
 	}
 	if e.calls == 1 {
 		e.claimed = minNext
@@ -1616,7 +1649,7 @@ func TestProcessBatchActuallyCallsRenewalAndReservesTokens(t *testing.T) {
 }
 
 // claimLeftEmbedder embeds every call, and at the first reads until when the claim on ids holds:
-// the earliest next_attempt_at, a moment of the database's own clock.
+// the earliest claimed_until, a moment of the database's own clock.
 type claimLeftEmbedder struct {
 	bedrockShaped
 	database *store.Store
@@ -1630,7 +1663,7 @@ func (e *claimLeftEmbedder) Embed(ctx context.Context, texts []string, _ embed.I
 	e.calls++
 	if e.calls == 1 {
 		e.err = e.database.Pool.QueryRow(ctx, `
-			select min(next_attempt_at) from embeddings
+			select min(claimed_until) from embeddings_claims
 			where kind = 'issue' and id = any($1::text[])`, e.ids,
 		).Scan(&e.until)
 	}
@@ -1640,13 +1673,16 @@ func (e *claimLeftEmbedder) Embed(ctx context.Context, texts []string, _ embed.I
 // The claim scanPending makes is dated before the scan's statement (ProcessBatch reads claimed
 // first), so a scan slow to return leaves the claim reading no younger than it is. The database
 // dates the claim by its now(), the scan's transaction's start; here the statement then waits on a
-// lock the test holds, which a trigger on the claim's column takes, while the test moves the
+// lock the test holds, which a trigger on the claim's insert takes, while the test moves the
 // queue's clock (Deps.Clock), on which ProcessBatch dates the claim and the renewal reads its age,
 // by scanHeld, 5/4 of renewClaimInterval. So the claim is due when the first call goes out and is
 // renewed first: the call reads the claim pushed out claimWindow from the renewal's now(), later
 // than the held scan's start. Dated after the scan, the claim read scanHeld younger, was not
 // renewed, and the call read the scan's own claim: claimWindow past the held scan's start,
-// exactly. The held scan's start is read from pg_stat_activity while it waits.
+// exactly. The held scan's start is read from pg_stat_activity while it waits. The trigger's
+// function waits with no lock_timeout of its own: it stands for a slow scan, which waits for no
+// lock, where the statement's 1 ms lock try (writeBoundSetting) ends every heavyweight lock wait,
+// pgvector's HNSW update page lock included, and would refuse it and claim nothing.
 func TestAClaimIsDatedBeforeTheScanThatMadeIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1655,9 +1691,9 @@ func TestAClaimIsDatedBeforeTheScanThatMadeIt(t *testing.T) {
 		seedIssue(t, database, "SCAN", id, fmt.Sprintf("Title %d", i))
 	}
 	const scanHeld = 5 * renewClaimInterval / 4
-	mustExec(t, database.Pool, `create function hold_claim() returns trigger language plpgsql as $$
+	mustExec(t, database.Pool, `create function hold_claim() returns trigger language plpgsql set lock_timeout = 0 as $$
 		begin perform pg_advisory_xact_lock(1); return new; end $$`)
-	mustExec(t, database.Pool, `create trigger hold_claim before update of next_attempt_at on embeddings
+	mustExec(t, database.Pool, `create trigger hold_claim before insert on embeddings_claims
 		for each row execute function hold_claim()`)
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -1707,7 +1743,8 @@ func TestAClaimIsDatedBeforeTheScanThatMadeIt(t *testing.T) {
 // spare capacity through the rest of a larger backing array; appending onto it in place would
 // write into backing[1], which belongs to neither left's nor right's result (right's own slice is
 // backing[2:3]) - detectable only by reading the shared backing array again afterward, exactly
-// what claimRenewal.rows does for as long as a bisection runs.
+// what the top-level batch's later slices (bisectSplit's rows[mid:]) do for as long as a
+// bisection runs.
 func TestMergeBisectResultsCopiesIntoFreshSlicesNotTheSharedBackingArray(t *testing.T) {
 	t.Parallel()
 	backing := make([]pendingRow, 4, 8)
@@ -2388,8 +2425,8 @@ func TestAClaimLeftByAnotherProcessIsTakenWhenItLapses(t *testing.T) {
 	}
 	var lapses time.Time
 	if err := database.Pool.QueryRow(ctx, `
-		update embeddings set next_attempt_at = now() + make_interval(secs => $1) where id = 'CLAM-1'
-		returning next_attempt_at`, stagedAhead.Seconds()).Scan(&lapses); err != nil {
+		update embeddings_claims set claimed_until = now() + make_interval(secs => $1) where id = 'CLAM-1'
+		returning claimed_until`, stagedAhead.Seconds()).Scan(&lapses); err != nil {
 		t.Fatalf("stage the claim's lapse: %v", err)
 	}
 	// As if most of claimWindow had already passed since that claim.
@@ -2406,7 +2443,7 @@ func TestAClaimLeftByAnotherProcessIsTakenWhenItLapses(t *testing.T) {
 	if got := pendingCount(t, database); got != 1 {
 		t.Fatalf("pending before the claim lapsed = %d, want CLAM-1 left to the process that claimed it", got)
 	}
-	mustExec(t, database.Pool, `update embeddings set next_attempt_at = now() where id = 'CLAM-1'`)
+	mustExec(t, database.Pool, `update embeddings_claims set claimed_until = now() where id = 'CLAM-1'`)
 	loop.fire(due)
 	if rest := loop.next(t, "the scan loop's wait after the pass its timer started at the lapse"); rest.armed {
 		t.Fatalf("after the pass at the lapse the scan loop armed its timer for %v, want a rest: CLAM-1 embedded and nothing pending", rest.at)
@@ -2458,7 +2495,7 @@ func TestScanPassReturnsWhenThePendingRowsFallDue(t *testing.T) {
 	// The other process's claim, held stagedAhead past the database's clock.
 	var lapses time.Time
 	if err := database.Pool.QueryRow(ctx, `
-		update embeddings set next_attempt_at = now() + make_interval(secs => $1) where id = 'DUE-2' returning next_attempt_at
+		update embeddings_claims set claimed_until = now() + make_interval(secs => $1) where id = 'DUE-2' returning claimed_until
 	`, stagedAhead.Seconds()).Scan(&lapses); err != nil {
 		t.Fatalf("hold the claim stagedAhead on: %v", err)
 	}
@@ -2477,7 +2514,7 @@ func TestScanPassReturnsWhenThePendingRowsFallDue(t *testing.T) {
 	}
 	requireFloor("a claim lapsing in a second", lapses.Add(-time.Second))
 
-	mustExec(t, database.Pool, `update embeddings set next_attempt_at = now() - interval '1 second' where id = 'DUE-2'`)
+	mustExec(t, database.Pool, `update embeddings_claims set claimed_until = now() - interval '1 second' where id = 'DUE-2'`)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holding transaction: %v", err)
@@ -2572,5 +2609,124 @@ func TestEnqueueNotifiesOnlyWhenItWritesARow(t *testing.T) {
 	mustExec(t, database.Pool, `select embeddings_enqueue('issue', 'NOTE-1', $1)`, "Changed text")
 	if payload := nextPayload(); payload != "" {
 		t.Errorf("the changed text's notification carries %q, want the enqueue's own empty payload", payload)
+	}
+}
+
+// dueReadHold traces a pool and, once armed, as the scan loop's due-time read (nextPendingDue) is
+// about to be sent, alone or in a batch, runs take once: a test's holder locks a table the read
+// reads, so the read waits for that lock as a read over a head of dead index entries waits on
+// storage.
+type dueReadHold struct {
+	armed atomic.Bool
+	once  sync.Once
+	take  func()
+}
+
+func (h *dueReadHold) meet(sql string) {
+	if h.armed.Load() && sql == nextPendingDue {
+		h.once.Do(h.take)
+	}
+}
+
+func (h *dueReadHold) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	h.meet(data.SQL)
+	return ctx
+}
+
+func (*dueReadHold) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (h *dueReadHold) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		h.meet(query.SQL)
+	}
+	return ctx
+}
+
+func (*dueReadHold) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*dueReadHold) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// A slow due-time read ends within its client's deadline (statementDeadline, 5 s) and costs no row
+// its scan. A pending row falls due a
+// minute on, and a first pass returns its due time. The next pass's due-time read waits for
+// embeddings_issue_owed, which a holder locks as the read goes out; the pass returns retryInterval
+// on, the floor it returns for a failed read, within 5 s of the lock, and warns once, writing no
+// error. Once the holder ends, the next pass reads the row's due time again, and the pass after
+// the row falls due embeds it.
+//
+// The passes run on one connection, and the first pass prepares the read there, so the holder's
+// lock meets the read as it runs: pgx prepares a statement new to a connection in a round trip of
+// its own, before the batch whose statement_timeout bounds the read, and the prepare takes the
+// table's lock too.
+func TestASlowDueTimeReadEndsAtItsBoundAndARowDueLaterIsScannedOnTime(t *testing.T) {
+	// Not parallel: it checks a 5 s bound of real time, which the parallel tests' load could make
+	// a correct read miss, and it reads the pass's warning through the default logger.
+	database := storetest.Open(t)
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	seedIssue(t, database, "LATE", "LATE-1", "Due a minute after the pass")
+	var rowDue time.Time
+	if err := database.Pool.QueryRow(ctx, `update embeddings set next_attempt_at = now() + interval '1 minute'
+		where kind = 'issue' and id = 'LATE-1' returning next_attempt_at`).Scan(&rowDue); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	held := make(chan error, 1)
+	hold := &dueReadHold{take: func() {
+		_, err := holder.Exec(context.Background(), `lock table embeddings_issue_owed in access exclusive mode`)
+		held <- err
+	}}
+	passes := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = hold
+	})
+	fake := newQueueClock(t, database)
+	deps := Deps{Store: passes, Embedder: newPlaceEmbedder(configuredIdentity), Clock: fake}
+	if next := scanPass(ctx, deps); !next.Equal(rowDue) {
+		t.Fatalf("the first pass returned %v, want LATE-1's due time %v", next, rowDue)
+	}
+	hold.armed.Store(true)
+	floor := fake.Now().Add(retryInterval)
+	done := make(chan time.Time, 1)
+	go func() { done <- scanPass(ctx, deps) }()
+	if err := testwait.Receive(t, "the holder to lock embeddings_issue_owed as the due-time read goes out", held); err != nil {
+		t.Fatalf("lock embeddings_issue_owed: %v", err)
+	}
+	const readBound = statementDeadline
+	var next time.Time
+	select {
+	case next = <-done:
+	case <-time.After(readBound):
+		if err := holder.Rollback(ctx); err != nil {
+			t.Errorf("end the holder: %v", err)
+		}
+		next = testwait.Receive(t, "the pass once the holder ended", done)
+		t.Fatalf("the pass still waited on its due-time read %v after the read went out, want it ended within %v (it then returned %v)", readBound, readBound, next)
+	}
+	if !next.Equal(floor) {
+		t.Errorf("the pass whose due-time read passed its bound returned %v, want its floor %v, retryInterval on", next, floor)
+	}
+	warned := passRecords(records, slog.LevelWarn, "dispatch embedqueue: the read of when the next pending embedding is due passed its bound; the scan loop scans again after retryInterval")
+	failed := passRecords(records, slog.LevelError, "dispatch embedqueue: read when the next pending embedding is due")
+	if len(warned) != 1 || len(failed) != 0 {
+		t.Errorf("the pass wrote %d warnings and %d errors of its due-time read, want one warning and no error", len(warned), len(failed))
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if next := scanPass(ctx, deps); !next.Equal(rowDue) {
+		t.Errorf("the pass once the holder ended returned %v, want LATE-1's due time %v", next, rowDue)
+	}
+	mustExec(t, database.Pool, `update embeddings set next_attempt_at = now() where kind = 'issue' and id = 'LATE-1'`)
+	if next := scanPass(ctx, deps); !next.IsZero() {
+		t.Errorf("the pass once LATE-1 fell due returned %v, want no due time, nothing pending", next)
+	}
+	if pending := pendingCount(t, database); pending != 0 {
+		t.Errorf("%d rows pending after the pass once LATE-1 fell due, want none", pending)
 	}
 }

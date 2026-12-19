@@ -9,12 +9,15 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // MergeBotTeller leaves one system comment per pull request, staging and head.
@@ -30,39 +33,80 @@ func NewMergeBotTeller(deps Deps) *MergeBotTeller {
 
 // Tell records a departure even when it has no issue. A failed comment leaves
 // neither the record nor the comment, so the next staging step can try again.
+//
+// Its transaction holds, from before it begins, the issue's owner lock where the departure names an
+// issue, and then the repository's staging key with the departure's row and the staging's, which
+// the tell's insert runs a trigger to mark told (mergebotstore.TellHold): every staging writer of
+// this build holds that key, and a writer of an earlier build that holds one of those rows is waited
+// for before BEGIN, the rows then taken NOWAIT as it begins (store.Pool.RunHolding). The comment is
+// the owner's write. No holder of the staging key waits for an owner, so the order adds no cycle. A
+// busy legacy owner row an earlier build holds is waited for outside the transaction
+// (store.RetryHeld), as the bot's context is no request's and the call tracks its transactions
+// itself.
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
-	s := t.s
-	tx, err := s.begin(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
+	pool, err := t.s.readyPool()
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	hold := []store.HoldStep{mergebotstore.TellHold(left)}
+	if left.IssueKey != "" {
+		hold = append([]store.HoldStep{issueOwner(left.IssueKey).hold()}, hold...)
+	}
+	return store.RetryHeld(ctx, pool, func() (bool, error) {
+		var told toldDeparture
+		err := pool.RunHolding(ctx, pgx.TxOptions{}, hold, func(tx pgx.Tx) error {
+			var err error
+			told, err = t.tellIn(ctx, tx, left)
+			return err
+		})
+		if err != nil || !told.inserted {
+			return false, err
+		}
+		if told.comment != nil {
+			t.s.publish(ctx, appendedEvents(told.comment)...)
+			t.s.storeBodyDisplayTrees(ctx, told.commentID, told.body)
+		}
+		return true, nil
+	})
+}
+
+// toldDeparture is what tellIn wrote: whether it recorded the tell, and the comment it committed
+// with it, which Tell publishes once its hold has ended.
+type toldDeparture struct {
+	inserted  bool
+	comment   *model.Event
+	commentID string
+	body      string
+}
+
+// tellIn writes left's tell in tx, the transaction of one attempt of Tell: its record, and where
+// left names an issue its comment, which it commits with the record. A tell recorded already
+// writes nothing.
+func (t *MergeBotTeller) tellIn(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (toldDeparture, error) {
+	s := t.s
 	if left.IssueKey != "" {
 		if err := lockPatchOwners(ctx, tx, left.IssueKey); err != nil {
-			return false, err
+			return toldDeparture{}, err
 		}
 	}
 	inserted, err := mergebotstore.InsertTellTx(ctx, tx, left, "")
-	if err != nil || !inserted {
-		return false, err
-	}
-	if left.IssueKey == "" {
-		err := tx.Commit(ctx)
-		return err == nil, err
+	if err != nil || !inserted || left.IssueKey == "" {
+		return toldDeparture{inserted: inserted}, err
 	}
 	mode, err := mergebotstore.StagingModeTx(ctx, tx, left)
 	if err != nil {
-		return false, err
+		return toldDeparture{}, err
 	}
 	body, err := mergeBotTellBody(left, mode)
 	if err != nil {
-		return false, err
+		return toldDeparture{}, err
 	}
 	_, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	created, stored, err := s.queueIssueComment(ctx, tx, ledger, left.IssueKey, model.Actor{Kind: "system", ID: "merge-bot"}, body)
 	if err != nil {
-		return false, err
+		return toldDeparture{}, err
 	}
 	var commentID string
 	// The queued event is populated only after the comment batch has run.
@@ -75,14 +119,12 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 		b.Queue("", `update merge_bot_tells set comment_id=$5 where repo=$1 and number=$2 and head=$3 and staging=$4`, left.Repo, left.Number, left.Head, left.Staging, commentID)
 		return nil
 	}); err != nil {
-		return false, err
+		return toldDeparture{}, err
 	}
 	if err := ledger.Commit(ctx); err != nil {
-		return false, err
+		return toldDeparture{}, err
 	}
-	s.publish(ctx, appendedEvents(created)...)
-	s.storeBodyDisplayTrees(ctx, commentID, stored)
-	return true, nil
+	return toldDeparture{inserted: true, comment: created, commentID: commentID, body: stored}, nil
 }
 
 func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {

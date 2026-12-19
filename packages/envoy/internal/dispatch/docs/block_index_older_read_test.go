@@ -442,7 +442,7 @@ func windowAfterARead(t *testing.T, olderText string, control bool) {
 	if indexed, _, err := c.writer.indexOwedDocument(ctx, owedDocument{id: c.document, version: 2}, nil); err != nil || !indexed {
 		t.Fatalf("the writer's index of version 2: indexed=%v (%v), want indexed", indexed, err)
 	}
-	if _, err := c.reader.windowDocument(ctx, c.document); err != nil {
+	if _, err := c.reader.windowDocument(ctx, c.document, wholeTickBudget()); err != nil {
 		t.Fatalf("window the document from the captured read: %v", err)
 	}
 	if reads := c.loads.documentLoads(); reads != 1 {
@@ -451,7 +451,7 @@ func windowAfterARead(t *testing.T, olderText string, control bool) {
 	gotCovers := windowsOf(t, c.database, refs.DocumentWindowKind, c.document)
 	gotTexts := windowTextsOf(t, c.database, refs.DocumentWindowKind, c.document)
 	// The windows version 2 holds: the writer's own pass, from its read of version 2.
-	if _, err := c.writer.windowDocument(ctx, c.document); err != nil {
+	if _, err := c.writer.windowDocument(ctx, c.document, wholeTickBudget()); err != nil {
 		t.Fatalf("window the document from version 2: %v", err)
 	}
 	wantCovers := windowsOf(t, c.database, refs.DocumentWindowKind, c.document)
@@ -475,6 +475,12 @@ func derefOrNil[T any](v *T) any {
 		return nil
 	}
 	return *v
+}
+
+// wholeTickBudget is the prewrite budget of a whole block-index tick (windowPrewriteChunksPerTick),
+// for a window pass (windowDocument) a test runs on its own.
+func wholeTickBudget() *windowPrewriteBudget {
+	return &windowPrewriteBudget{left: windowPrewriteChunksPerTick}
 }
 
 // A retired document is left out of the block index's owed-document pass, which writes nothing for
@@ -558,7 +564,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 
 	windowed := writeIndexedDocument(t, database, service, "retired-typing", first)
 	settle(t, database, windowed)
-	if _, err := service.windowDocument(ctx, windowed); err != nil {
+	if _, err := service.windowDocument(ctx, windowed, wholeTickBudget()); err != nil {
 		t.Fatalf("window the first document's version 1: %v", err)
 	}
 	if windows := windowTextsOf(t, database, refs.DocumentWindowKind, windowed); len(windows) == 0 {
@@ -680,7 +686,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		t.Fatalf("before the window pass %s is listed owed windows %t, marked %t, and holds %d block rows at version %v; want it listed and marked, with no block row and no indexed version: this test proves nothing of its marker",
 			blockless.name, blocklessWindows.listed, blocklessWindows.marked, len(blockless.held.blocks), derefOrNil(blockless.held.at))
 	}
-	if windowed, err := service.windowDocument(ctx, blockless.id); err != nil || windowed {
+	if windowed, err := service.windowDocument(ctx, blockless.id, wholeTickBudget()); err != nil || windowed {
 		t.Errorf("the window pass over %s answered windowed=%t (%v), want nothing windowed and no error", blockless.name, windowed, err)
 	}
 	blockless.assertWindowSettled(t, database, blocklessWindows, "the window pass", false)
@@ -748,7 +754,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 			tick.OwedDocuments, refs.OwedTimeText(tick.OldestOwedDocumentAt), tick.LiveAhead, debts)
 	}
 	for _, document := range documents {
-		if _, err := service.windowDocument(ctx, document.id); err != nil {
+		if _, err := service.windowDocument(ctx, document.id, wholeTickBudget()); err != nil {
 			t.Fatalf("window %s: %v", document.name, err)
 		}
 	}
@@ -789,7 +795,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 	ctx := context.Background()
 	windowAsItStands := func(document, name string) {
 		t.Helper()
-		if windowed, err := service.windowDocument(ctx, document); err != nil || !windowed {
+		if windowed, err := service.windowDocument(ctx, document, wholeTickBudget()); err != nil || !windowed {
 			t.Fatalf("the window pass over %s as it stands answered windowed=%t (%v), want its windows written", name, windowed, err)
 		}
 	}
@@ -908,7 +914,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 						d.name, markdown, len(blocks), hasState, err, outcome.name)
 				}
 				made := reads.readsOf(d.id)
-				if windowed, err := reader.windowDocument(ctx, d.id); err != nil || windowed {
+				if windowed, err := reader.windowDocument(ctx, d.id, wholeTickBudget()); err != nil || windowed {
 					t.Errorf("the window pass over %s answered windowed=%t (%v), want nothing windowed and no error: no read of its text keeps its marker",
 						d.name, windowed, err)
 				}
@@ -923,7 +929,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 	t.Run("B, its latest version not indexed, holding version 1's block rows", func(t *testing.T) {
 		t.Run("newer content", func(t *testing.T) {
 			made := reads.readsOf(b.id)
-			if windowed, err := reader.windowDocument(ctx, b.id); windowed || !errors.Is(err, ErrDocNewerContent) {
+			if windowed, err := reader.windowDocument(ctx, b.id, wholeTickBudget()); windowed || !errors.Is(err, ErrDocNewerContent) {
 				t.Errorf("the window pass over %s, read as newer content, answered windowed=%t (%v), want nothing windowed and ErrDocNewerContent",
 					b.name, windowed, err)
 			}
@@ -933,7 +939,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 			b.assertWindowsKept(t, database, bBefore, "the window pass on newer content")
 		})
 		t.Run("the latest version's text", func(t *testing.T) {
-			if windowed, err := service.windowDocument(ctx, b.id); err != nil || !windowed {
+			if windowed, err := service.windowDocument(ctx, b.id, wholeTickBudget()); err != nil || !windowed {
 				t.Fatalf("the window pass over %s answered windowed=%t (%v), want its latest version's windows written", b.name, windowed, err)
 			}
 			b.assertWindowedByTheRule(t, database, bBefore, "the window pass", "")
@@ -968,7 +974,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 	t.Run("C, indexed at a version holding no block", func(t *testing.T) {
 		t.Run("any other error", func(t *testing.T) {
 			made := reads.readsOf(c.id)
-			if windowed, err := reader.windowDocument(ctx, c.id); windowed || !errors.Is(err, storeFailure) {
+			if windowed, err := reader.windowDocument(ctx, c.id, wholeTickBudget()); windowed || !errors.Is(err, storeFailure) {
 				t.Errorf("the window pass over %s, whose read fails, answered windowed=%t (%v), want nothing windowed and the read's error %q",
 					c.name, windowed, err, storeFailure)
 			}
@@ -978,7 +984,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 			c.assertWindowsKept(t, database, cBefore, "the window pass on a failed read")
 		})
 		t.Run("the latest version's text", func(t *testing.T) {
-			if windowed, err := service.windowDocument(ctx, c.id); err != nil || !windowed {
+			if windowed, err := service.windowDocument(ctx, c.id, wholeTickBudget()); err != nil || !windowed {
 				t.Fatalf("the window pass over %s answered windowed=%t (%v), want its latest version's windows written", c.name, windowed, err)
 			}
 			c.assertWindowedByTheRule(t, database, cBefore, "the window pass", "2")

@@ -316,11 +316,7 @@ func (r *seedRun) drawAsk(index int) (askRow, error) {
 // graphstore.QueueCaused), and the boot step's backfill states a row's create facts under its
 // ask.opened and its answer state under the newest event that wrote it (graphcensus.BackfillAsks'
 // writeAskBatch), which for a seeded ask is its opening: the seed writes no other event of an ask
-// it writes answered or resolved. The decisions step's catch-up (docs.DecisionStep: caughtUpRead,
-// applyCaughtUpEvent) settles an ask to the state each of its events records where no tuple of its
-// node names that event as its source_event, unless the node's newest answer_state names a newer
-// one. An ask.opened records the ask open, so facts at the sentinel would have a server's first
-// tick reopen every ask the seed writes answered or resolved.
+// it writes answered or resolved.
 //
 // The person who asked and the person who answered are one node, the seed's author's, which every
 // batch writes again: it goes among the batch's nodes once, under the opening event of the first
@@ -418,11 +414,11 @@ func (r *seedRun) askOwner(ask askPlan) *store.Owner {
 // node of the store from the write that adds it (asks.Follow), and the batch's copy of the
 // follower rows reaches no asks.Follow: so the batch writes each follower's node and the relation
 // its row projects before that copy, at the sentinel, as graphcensus' follower pass states a row
-// it finds no event for (backfillAskFollowers): the seed writes no follower event, which is all
-// the decisions step's catch-up reads of a follower (applyCaughtUpEvent). A follower an earlier
-// batch wrote is written again, so each node restates its session (graphstore.Node's Restates):
-// the seed owns no session's state or visibility, so a node written again keeps the ones the store
-// holds, and a node the store does not hold yet is made as graphstore.SessionNode states it.
+// it finds no event for (backfillAskFollowers): the seed writes no follower event. A follower an
+// earlier batch wrote is written again, so each node restates its session (graphstore.Node's
+// Restates): the seed owns no session's state or visibility, so a node written again keeps the
+// ones the store holds, and a node the store does not hold yet is made as graphstore.SessionNode
+// states it.
 // Without it a seeded ask's followed_by edges would answer no node in any read, and the census
 // would report every follower. The nodes and the relations go in one graphstore.Write, which takes
 // the node rows in ascending (kind, id) and appends their base attributes and the relations after

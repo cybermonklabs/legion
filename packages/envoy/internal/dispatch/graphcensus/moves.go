@@ -361,7 +361,7 @@ func writeMoves(w io.Writer, dangling DanglingReport, collisions []Collision, ve
 	}
 }
 
-// DecisionsCensus is what the census prints of the decisions step's third phase: the decisions
+// DecisionsCensus is what the census prints of the decisions step's second phase: the decisions
 // documents that stand (decisions_documents()), the
 // sections they still hold, each one no rule has converted yet, and each spec the restore owes an
 // ask - an answered ask that left it, or an ask block of the decisions document, which moves into

@@ -60,7 +60,6 @@ go_library(
         "decision_restore_plan.go",
         "decision_sections.go",
         "decision_step.go",
-        "decision_step_catch_up.go",
         "decision_step_restore.go",
         "decision_writes.go",
         "decisions_part.go",
@@ -69,10 +68,13 @@ go_library(
         "edits.go",
         "flush.go",
         "fold.go",
+        "fold_spool.go",
         "growth.go",
         "guarded_blob.go",
         "guarded_markers.go",
+        "guarded_moves.go",
         "ledger.go",
+        "live_reservation.go",
         "livewrite.go",
         "logged_fault.go",
         "lostedit.go",
@@ -161,6 +163,7 @@ go_library(
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_pmezard_go_difflib//difflib",
         "@com_github_reearth_ygo//awareness",
@@ -169,6 +172,7 @@ go_library(
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//provider/websocket",
+        "@org_golang_x_sync//semaphore",
         "@org_golang_x_sync//singleflight",
     ],
 )
@@ -206,6 +210,7 @@ go_test(
         "answer_parties_test.go",
         "append_author_overlays_test.go",
         "append_gate_test.go",
+        "append_history_check_test.go",
         "append_round_trips_test.go",
         "apply_operations_test.go",
         "approval_ask_test.go",
@@ -263,6 +268,7 @@ go_test(
         "closed_settlement_test.go",
         "closed_version_blocks_test.go",
         "cold_edit_test.go",
+        "cold_preparation_test.go",
         "cold_read_bench_test.go",
         "commit_classification_test.go",
         "compaction_backoff_test.go",
@@ -285,9 +291,9 @@ go_test(
         "decision_restore_test.go",
         "decision_retirement_probe_test.go",
         "decision_rollback_updates_test.go",
-        "decision_step_catch_up_test.go",
         "decision_step_interrupted_test.go",
         "decision_step_lock_steps_test.go",
+        "decision_step_previous_build_test.go",
         "decision_step_test.go",
         "decision_unplaced_test.go",
         "decode_reason_test.go",
@@ -332,7 +338,14 @@ go_test(
         "graph_previous_release_unseen_test.go",
         "graph_previous_release_version_test.go",
         "growth_test.go",
+        "guarded_holds_test.go",
         "guarded_markers_test.go",
+        "guarded_moves_cold_head_test.go",
+        "guarded_moves_cold_test.go",
+        "guarded_moves_test.go",
+        "held_carry_gate_test.go",
+        "held_copy_queue_waits_test.go",
+        "held_owner_protocol_test.go",
         "historical_identity_test.go",
         "history_fold_test.go",
         "insert_into_test.go",
@@ -349,6 +362,7 @@ go_test(
         "list_anchor_test.go",
         "live_read_bench_test.go",
         "live_read_race_test.go",
+        "live_reservation_test.go",
         "livewrite_test.go",
         "load_fold_test.go",
         "lock_order_test.go",
@@ -506,6 +520,7 @@ go_test(
         "touched_blocks_test.go",
         "typed_block_delete_test.go",
         "typed_block_insert_test.go",
+        "undriven_wait_test.go",
         "upload_anchors_test.go",
         "upload_container_id_test.go",
         "upload_memory_test.go",
@@ -515,6 +530,8 @@ go_test(
         "version_line_feeds_test.go",
         "waits_on_person_test.go",
         "websocket_test.go",
+        "window_chunks_test.go",
+        "window_owner_wait_test.go",
         "write_corpus_reads_test.go",
         "write_corpus_test.go",
         "write_hold_test.go",
@@ -755,6 +772,14 @@ go_test_part(
     # ran past its deadline beside eight race runs of docs_test on 16 CPUs (Job
     # infra-legion-envoygo-proof-d6bg8).
     tags = ["cpu:4"],
+)
+
+# The source that spells the settlement's writer name, which the transaction recipe's Bun test
+# (//packages/envoy/scripts:bun_test) reads by relative path beside the API's.
+# keep
+exports_files(
+    ["testhooks.go"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // unreadHead is one open pull request's head the pass takes up, as pull_request_heads stores it:
@@ -141,10 +142,11 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 // checkExpired takes the head up again once that deadline passes. Beside a listener that marks
 // records (marks) the pass forgets any wait of the head; beside the older listener, whose round
 // reads stamped heads too, it remembers when it took the head up (headStamped), so the round
-// reads it again only after every head read before it. A stamp that fails is logged, and the
-// head comes back unstamped: beside a listener that marks records at the next pass, which takes
-// it up again and stamps it then, and beside the older listener in its round, after every head
-// read before it.
+// reads it again only after every head read before it. The stamp is a try of the row
+// (headWriteTry): a row another transaction holds is left as it is, and like a stamp that fails it
+// is logged and the head comes back unstamped: beside a listener that marks records at the next
+// pass, which takes it up again and stamps it then, and beside the older listener in its round,
+// after every head read before it.
 func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHead, marks bool, created time.Time) {
 	if marks {
 		delete(r.headWaits, head.key())
@@ -153,31 +155,48 @@ func (r *Reconciler) stampRead(ctx context.Context, writer Writer, head unreadHe
 	}
 	// greatest leaves out a null, so an unknown deadline ($4 null) keeps the row's, and a row
 	// with none takes the record's.
-	if _, err := r.Pool.Exec(ctx, `
+	if _, err := r.Pool.TryExec(ctx, `
 		update pull_request_heads set ci_read_sha = $3, ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
 		where repo = $1 and number = $2 and head_sha = $3
 		  and (ci_read_sha is distinct from $3 or ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz))
 	`, head.repo, head.number, head.sha, r.recordExpiry(writer, created)); err != nil {
-		r.Logger.Warn("ci reconcile did not stamp a head it took up", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		r.noteHeadWrite(head, "ci reconcile did not stamp a head it took up", err)
 	}
 }
 
 // keepExpiry moves the deadline of head's row to when its record, put at created, leaves the
 // bucket (recordExpiry), and never back, without stamping it: a head whose record carries nothing
 // is read again on the pass's wait, and the deadline is what says, once it passes, that a state
-// computed from that record no longer stands (checkExpired). A write that fails is logged, and
-// the record's own writes keep the deadline too (delivery's record watch).
+// computed from that record no longer stands (checkExpired). The write is a try of the row
+// (headWriteTry); a held row, and a write that fails, are logged, and the record's own writes keep
+// the deadline too (delivery's record watch).
 func (r *Reconciler) keepExpiry(ctx context.Context, writer Writer, head unreadHead, created time.Time) {
 	expires := r.recordExpiry(writer, created)
 	if !expires.Valid {
 		return
 	}
-	if _, err := r.Pool.Exec(ctx, `
+	if _, err := r.Pool.TryExec(ctx, `
 		update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
 		where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz)
 	`, head.repo, head.number, head.sha, expires); err != nil {
-		r.Logger.Warn("ci reconcile did not keep when a head's CI record expires", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		r.noteHeadWrite(head, "ci reconcile did not keep when a head's CI record expires", err)
 	}
+}
+
+// headWriteTry is how each write of a head row the pass makes meets a row another transaction
+// holds (a head write, the merge window's park, the record watch or the check states settler):
+// as a try (store.Pool.TryExec, store.TryWrite), which leaves the row as it was rather than wait
+// for it, and the next pass, which reads the row again, writes it then.
+const headWriteTry = "ci reconcile left a head row another transaction holds for its next pass"
+
+// noteHeadWrite logs a write of head's row that did not land: at INFO as headWriteTry where its
+// try found the row held, with failed naming the write, and else at WARN as failed.
+func (r *Reconciler) noteHeadWrite(head unreadHead, failed string, err error) {
+	if store.IsLockNotAvailable(err) {
+		r.Logger.Info(headWriteTry, "write", failed, "repository", head.repo, "pr", head.number, "sha", head.sha)
+		return
+	}
+	r.Logger.Warn(failed, "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 }
 
 // giveUp stamps head given up for good, for a failure no later read of it mends: its row's
@@ -221,11 +240,12 @@ func (r *Reconciler) giveUp(ctx context.Context, writer Writer, head unreadHead)
 }
 
 // stampGivenUp writes giveUp's stamp of head and its mark of the issues that hold head's pull
-// request (markHead) in one transaction, and reports whether both committed. A write that fails
-// is logged, and the transaction is rolled back, so neither stands.
+// request (markHead) in one transaction, and reports whether both committed. The stamp is a try
+// of the row (headWriteTry). A held row, and a write that fails, are logged, and the transaction
+// is rolled back, so neither stands, and the next pass gives the head up again (givenUp).
 func (r *Reconciler) stampGivenUp(ctx context.Context, head unreadHead) bool {
 	failed := func(err error) bool {
-		r.Logger.Warn("ci reconcile did not stamp a head it gave up", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		r.noteHeadWrite(head, "ci reconcile did not stamp a head it gave up", err)
 		return false
 	}
 	tx, err := r.Pool.Begin(ctx)
@@ -233,7 +253,7 @@ func (r *Reconciler) stampGivenUp(ctx context.Context, head unreadHead) bool {
 		return failed(err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, `
+	if _, err := store.TryWrite(ctx, tx, `
 		update pull_request_heads set ci_read_sha = $3, ci_gave_up_sha = $3
 		where repo = $1 and number = $2 and head_sha = $3
 	`, head.repo, head.number, head.sha); err != nil {
@@ -299,18 +319,18 @@ func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unre
 // clearExpiry clears the deadline of head's row once a mark of its pull request's issues is made
 // (markHead), and with unstamp its stamp too, only where the row still holds head and the deadline
 // the pass read (unreadHead.expiresAt): a record that landed again meanwhile, whose later deadline
-// a writer has put on the row, keeps it. A clear that fails is logged; the deadline stays, and a
-// later pass marks the head again.
+// a writer has put on the row, keeps it. The clear is a try of the row (headWriteTry); a held row,
+// and a clear that fails, are logged; the deadline stays, and a later pass marks the head again.
 func (r *Reconciler) clearExpiry(ctx context.Context, head unreadHead, unstamp bool) {
 	if hooks := r.hooks; hooks != nil && hooks.beforeClear != nil {
 		hooks.beforeClear(head)
 	}
-	if _, err := r.Pool.Exec(ctx, `
+	if _, err := r.Pool.TryExec(ctx, `
 		update pull_request_heads set ci_record_expires_at = null,
 		  ci_read_sha = case when $5::boolean then null else ci_read_sha end
 		where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is not distinct from $4::timestamptz
 	`, head.repo, head.number, head.sha, head.expiresAt, unstamp); err != nil {
-		r.Logger.Warn("ci reconcile did not clear when a head's CI record expires", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		r.noteHeadWrite(head, "ci reconcile did not clear when a head's CI record expires", err)
 	}
 }
 
@@ -421,27 +441,27 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 }
 
 // writeUnderHeadLock runs write while it holds the lock every write of pull request number's
-// head row takes (delivery.LockPullRequestHead, under repo, the name of its repository, which the
+// head row takes (delivery.HoldPullRequestHead, under repo, the name of its repository, which the
 // lock keys in lower case), once check, the final check of whether the head sha is still one to
-// write, read in the lock's own transaction, answers true; and answers whether write ran. So a
-// head move and the write of a read of the head it moved from come one after the other: either the
-// write ends while the head is still current, before the move can commit, or the move commits
+// write, read through the lock's own connection, answers true; and answers whether write ran. So
+// a head move and the write of a read of the head it moved from come one after the other: either
+// the write ends while the head is still current, before the move can commit, or the move commits
 // first and nothing is written. That holds for a check that reads the rows; the verify loop's
 // check answers true with no read where it could read the rows neither before GitHub was asked nor
-// under the lock (Verify), as a process with no rows writes. The lock is let go once write
-// returns; a write the caller gave up on that still lands on the NATS server after it returned is
-// the one write it does not order (the accepted boundary of this serialization: such a write lands
-// on the former head as a late webhook does). No GitHub request is made while it is held.
-func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func()) (bool, error) {
-	tx, err := r.Pool.Begin(ctx)
+// under the lock (Verify), as a process with no rows writes. The lock is held at session level and
+// waited for outside any transaction, and the check is a statement of its own, so no transaction
+// is open while it waits nor while write makes its writes to the NATS server. The lock is let go
+// once write returns; a write the caller gave up on that still lands on the NATS server after it
+// returned is the one write it does not order (the accepted boundary of this serialization: such a
+// write lands on the former head as a late webhook does). No GitHub request is made while it is
+// held.
+func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(rowQuerier) (bool, error), write func()) (bool, error) {
+	conn, release, err := delivery.HoldPullRequestHead(ctx, r.Pool, repo, number)
 	if err != nil {
 		return false, err
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
-		return false, err
-	}
-	current, err := check(tx)
+	defer release()
+	current, err := check(conn)
 	if err != nil || !current {
 		return false, err
 	}
@@ -452,15 +472,15 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	return true, nil
 }
 
-// headLockRelease bounds the rollback that lets a head's lock go (rollbackOnItsOwnContext): the
-// transaction holds the lock and a read, so ending it is one round trip.
-const headLockRelease = 2 * time.Second
+// givenUpRollback bounds the rollback of a give-up's stamp (rollbackOnItsOwnContext): the
+// transaction holds a row and a mark, so ending it is one round trip.
+const givenUpRollback = 2 * time.Second
 
-// rollbackOnItsOwnContext ends tx on a context of its own, so the lock it holds is let go even
+// rollbackOnItsOwnContext ends tx on a context of its own, so the row it holds is let go even
 // where the caller's context has ended, which is when pgx would otherwise destroy the connection
 // rather than end the transaction on it.
 func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), headLockRelease)
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), givenUpRollback)
 	defer cancel()
 	_ = tx.Rollback(rollback)
 }
@@ -518,14 +538,16 @@ type passHooks struct {
 // only where the row still holds that head and that stamp, so the head ends unread as a head the
 // pass read and left unread does: beside a listener that marks records, a pass reads it again on
 // its doubling wait, or at the next pass after a refused verify-stop clear (headRetryNextPass).
-// The record the pass has just read decides it, for that one head. A clear that fails is logged;
-// the head stays stamped, and the round beside the older listener reads it again.
+// The record the pass has just read decides it, for that one head. The clear is a try of the row
+// (headWriteTry); a held row, and a clear that fails, are logged; the head stays stamped, the
+// round beside the older listener reads it again, and checkExpired takes it up once its record's
+// deadline passes.
 func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
-	if _, err := r.Pool.Exec(ctx, `
+	if _, err := r.Pool.TryExec(ctx, `
 		update pull_request_heads set ci_read_sha = null
 		where repo = $1 and number = $2 and head_sha = $3 and ci_read_sha = $3
 	`, head.repo, head.number, head.sha); err != nil {
-		r.Logger.Warn("ci reconcile did not leave unread a head whose record carries nothing", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		r.noteHeadWrite(head, "ci reconcile did not leave unread a head whose record carries nothing", err)
 	}
 }
 
@@ -917,8 +939,8 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	c.heads++
 	c.mark(pull)
 	var changed, landed bool
-	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
-		return r.stillCurrent(ctx, tx, head)
+	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(q rowQuerier) (bool, error) {
+		return r.stillCurrent(ctx, q, head)
 	}, func() {
 		changed, landed = r.record(ctx, writer, pull, answer)
 	})
@@ -1118,14 +1140,16 @@ func (r *Reconciler) recordName(head unreadHead) (owner, name string, ok bool) {
 
 // advanceExpiry moves the deadline of head's row to expires, and at least Interval on from now,
 // and never back: a deadline checkExpired found passed whose record is still there, or whose
-// bucket it could not read, which a later pass checks again. A write that fails is logged.
+// bucket it could not read, which a later pass checks again. The write is a try of the row
+// (headWriteTry); a held row, and a write that fails, are logged, and the deadline stays passed
+// for the next pass's checkExpired.
 func (r *Reconciler) advanceExpiry(ctx context.Context, head unreadHead, expires pgtype.Timestamptz) {
-	if _, err := r.Pool.Exec(ctx, `
+	if _, err := r.Pool.TryExec(ctx, `
 		update pull_request_heads
 		set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz, now() + make_interval(secs => $5::float8))
 		where repo = $1 and number = $2 and head_sha = $3
 	`, head.repo, head.number, head.sha, expires, Interval.Seconds()); err != nil {
-		r.Logger.Warn("ci reconcile did not move on when a head's CI record expires", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		r.noteHeadWrite(head, "ci reconcile did not move on when a head's CI record expires", err)
 	}
 }
 
@@ -1135,20 +1159,21 @@ func (r *Reconciler) advanceExpiry(ctx context.Context, head unreadHead, expires
 // meanwhile, whose writer moved the deadline on, leaves the row as it is. The deadline is never
 // cleared here, so the head stays one checkExpired finds until a read lands a record or a mark is
 // made (leftUnstamped). It answers the head as left, with the deadline the row now holds, and
-// false where no row was written; a write that fails is logged.
+// false where no row was written. The write is a try of the row (headWriteTry); a held row, and a
+// write that fails, are logged, and the head waits for the next pass's checkExpired.
 func (r *Reconciler) leaveExpired(ctx context.Context, head unreadHead) (unreadHead, bool) {
 	left := head
 	left.stamped = false
-	err := r.Pool.QueryRow(ctx, `
+	err := r.Pool.TryQueryRow(ctx, func(row pgx.Row) error { return row.Scan(&left.expiresAt) }, `
 		update pull_request_heads set ci_read_sha = null, ci_record_expires_at = coalesce(ci_record_expires_at, now())
 		where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is not distinct from $4::timestamptz
 		returning ci_record_expires_at
-	`, head.repo, head.number, head.sha, head.expiresAt).Scan(&left.expiresAt)
+	`, head.repo, head.number, head.sha, head.expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return unreadHead{}, false
 	}
 	if err != nil {
-		r.Logger.Warn("ci reconcile did not leave unread a head whose CI record is gone", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		r.noteHeadWrite(head, "ci reconcile did not leave unread a head whose CI record is gone", err)
 		return unreadHead{}, false
 	}
 	return left, true
@@ -1159,9 +1184,11 @@ func (r *Reconciler) leaveExpired(ctx context.Context, head unreadHead) (unreadH
 // deadline longest passed first), never one whose deadline has not and never a stamp kept with
 // none, has its deadline moved Interval on and the issues that hold its pull request marked, in
 // one statement, so the check states settler withdraws a state it computed from a record it cannot
-// read while the bucket stays down, and marks it again each Interval until it can.
+// read while the bucket stays down, and marks it again each Interval until it can. A row another
+// transaction holds is passed over (skip locked) and the statement is a try (headWriteTry), so a
+// held row is left, deadline passed, for the next pass, and the rest are written now.
 func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
-	if _, err := r.Pool.Exec(ctx, `
+	if _, err := r.Pool.TryExec(ctx, `
 		with due as (
 		  select h.repo, h.number, h.head_sha, h.ci_record_expires_at as observed
 		  from pull_request_heads h
@@ -1170,6 +1197,7 @@ func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 		    and `+authoritativeRow+`
 		  order by h.ci_record_expires_at, h.repo, h.number
 		  limit $1
+		  for update of h skip locked
 		), advanced as (
 		  update pull_request_heads h
 		  set ci_record_expires_at = greatest(h.ci_record_expires_at, now() + make_interval(secs => $2::float8))
@@ -1180,7 +1208,11 @@ func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 		)
 		select check_states_owe_pull_request(advanced.repo, advanced.number) from advanced
 	`, UnreadPerPass, Interval.Seconds()); err != nil {
-		if !r.cutShort(ctx, c) {
+		switch {
+		case r.cutShort(ctx, c):
+		case store.IsLockNotAvailable(err):
+			r.Logger.Info(headWriteTry, "write", "ci reconcile did not mark the heads whose CI record is due to have expired")
+		default:
 			r.Logger.Warn("ci reconcile did not mark the heads whose CI record is due to have expired", "error", err)
 		}
 	}

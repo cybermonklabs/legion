@@ -53,6 +53,18 @@ func (s *server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
 // has read its body: the work of POST /api/v1/artifacts/{id}/rebuild (rebuildArtifact) and POST
 // /api/v2/artifacts/{id}/rebuilds (rebuildArtifactV2). It answers the rebuild's report 200.
 func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor model.Actor, input rebuildArtifactInput) {
+	if err := s.retryingSpecTerms(r.Context(), func(ctx context.Context) error {
+		return s.rebuildDocumentIn(w, r.WithContext(ctx), actor, input)
+	}); err != nil {
+		s.writeRebuildError(w, r, err)
+	}
+}
+
+// rebuildDocumentIn is one rebuild attempt. It answers the request, or, where the carry of the
+// document's approval found the lock of its root's list of terms held (documentWriteRetry),
+// returns that error without answering once its preparation, ledger and transaction have been
+// released, for retryingSpecTerms to wait for the lock and run it again.
+func (s *server) rebuildDocumentIn(w http.ResponseWriter, r *http.Request, actor model.Actor, input rebuildArtifactInput) (retry error) {
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -62,25 +74,29 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	tx, err := s.begin(r.Context())
+	// The refusals that take no lock, among them the load of the history, come first
+	// (docs.PrepareRebuild); then the document's owner, waited for before the transaction begins,
+	// as the rebuild takes it after the load.
+	prepared, err := s.deps.Docs.PrepareRebuild(r.Context(), artifact.ID)
+	if err != nil {
+		s.writeRebuildError(w, r, err)
+		return
+	}
+	defer prepared.Release()
+	tx, err := s.beginHolding(r.Context(), ownerForArtifact(artifact).hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	documentCtx, ledger := s.deps.Docs.Join(prepared.Context(r.Context()), tx)
 	defer ledger.Discard()
 	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor)
-	if errors.Is(err, docs.ErrDocumentLive) {
-		writeError(w, r, apicode.DocumentLive, err.Error())
-		return
-	}
-	if errors.Is(err, docs.ErrDocumentLoads) {
-		writeError(w, r, apicode.DocumentLoads, err.Error())
-		return
-	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		if documentWriteRetry(err) {
+			return err
+		}
+		s.writeRebuildError(w, r, err)
 		return
 	}
 	var published []*model.Event
@@ -98,6 +114,21 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	}
 	s.publish(r.Context(), appendedEvents(published...)...)
 	WriteJSON(w, http.StatusOK, report)
+	return nil
+}
+
+// writeRebuildError answers a refused or failed rebuild: 409 DOCUMENT_LIVE for a room that may
+// serve the document, 409 DOCUMENT_LOADS for a history that loads, and otherwise as every
+// handler's error.
+func (s *server) writeRebuildError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, docs.ErrDocumentLive):
+		writeError(w, r, apicode.DocumentLive, err.Error())
+	case errors.Is(err, docs.ErrDocumentLoads):
+		writeError(w, r, apicode.DocumentLoads, err.Error())
+	default:
+		s.writeHandlerError(w, r, err)
+	}
 }
 
 func (s *server) injectArtifactSchemaFailure(w http.ResponseWriter, r *http.Request) {

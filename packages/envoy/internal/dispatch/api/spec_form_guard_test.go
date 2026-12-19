@@ -160,7 +160,7 @@ func moduleRelative(source string) string {
 var askOpeningWriterCensus = map[string]string{
 	"openApprovalAsk": "internal/dispatch/api/reviews.go",
 	"Queue":           "internal/dispatch/asks/settle.go",
-	"openAsk":         "internal/dispatch/api/asks.go",
+	"openAskPrepared": "internal/dispatch/api/asks.go",
 	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
 	"writeAsks":       "cmd/dispatch-seed/write_items.go",
 }
@@ -169,15 +169,11 @@ var askOpeningWriterCensus = map[string]string{
 // leave the ask open, for the one writer (Queue in askOpeningWriterCensus) to write, by the
 // change's constructor and the function, mapped to its module-relative file: an issue's reopen
 // writes a withdrawn ask open again (asks.Reopened, in docs.WriteRestoredAsks, which only
-// prepareRestoration and openRestoredRequests call), settlement restores a retracted ask to the
-// state it held before
-// (asks.Restored, in restoreRetractedAsk), and the decisions step's catch-up states on an ask's
-// node the state that a process of the release before recorded in the ask's event
-// (asks.Recorded, in applyCaughtUpEvent).
+// prepareRestoration and openRestoredRequests call), and settlement restores a retracted ask to the
+// state it held before (asks.Restored, in restoreRetractedAsk).
 var askOpeningChangeCensus = map[string]string{
 	"asks.Reopened: WriteRestoredAsks":   "internal/dispatch/docs/ask_row.go",
 	"asks.Restored: restoreRetractedAsk": "internal/dispatch/docs/ask_blocks.go",
-	"asks.Recorded: applyCaughtUpEvent":  "internal/dispatch/docs/decision_step_catch_up.go",
 }
 
 // askOpeningChanges names each function of sources outside the asks package that builds a change
@@ -339,17 +335,20 @@ func isQueueReviewWriter(function *ast.FuncDecl) bool {
 // docsApprovalCallee is the entry of approvalCallers that call, in the docs package, makes, or "":
 // a write of a review whose kind can be a person's (personsReview), through QueueReview, a ledger's
 // QueueReview (Ledger.QueueReview), or the queueReview both hand on to, which a carry calls with
-// its service's logger, and a call of the form gate a carry holds (gate).
+// its service's logger, and a call of the form gate a carry holds (gate.Breaks, FormGate.Breaks).
 func docsApprovalCallee(call *ast.CallExpr) string {
 	var name string
 	switch function := call.Fun.(type) {
 	case *ast.Ident:
 		name = function.Name
 	case *ast.SelectorExpr:
-		// A ledger's QueueReview: the docs package holds no other method of the name, so the
-		// receiver need not be read.
-		if function.Sel.Name == "QueueReview" {
+		// A ledger's QueueReview, and the gate's Breaks: the docs package holds no other method
+		// or field of either name, so the receiver need not be read.
+		switch function.Sel.Name {
+		case "QueueReview":
 			name = function.Sel.Name
+		case "Breaks":
+			name = "gate"
 		}
 	}
 	switch name {

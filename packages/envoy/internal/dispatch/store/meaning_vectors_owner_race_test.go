@@ -21,6 +21,7 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 				}
 			}
 			exec(`insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@d.example')`)
+			attachMeaningVectorPartitions(t, db)
 			exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 				values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, id)
 			exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
@@ -132,7 +133,7 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 				if err := writer.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+				if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 					t.Fatal(err)
 				}
 			}

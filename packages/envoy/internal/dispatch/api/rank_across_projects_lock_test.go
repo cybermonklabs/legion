@@ -342,8 +342,8 @@ func testCrossRankContention(t *testing.T) {
 		answer := r.send(ctx, "cancelled wait", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, b))
 		waiter := r.rankKeyWaiter("BB", "cancelled wait", answer)
 		var traced uint32
-		for _, s := range trace.of("cancelled wait") {
-			if strings.Contains(s.SQL, "pg_advisory_xact_lock($1::bigint)") {
+		for _, s := range trace.waitsOf("cancelled wait") {
+			if s.SQL == store.IssueRankKey("BB").Session {
 				traced = s.PID
 			}
 		}
@@ -365,10 +365,13 @@ func testCrossRankContention(t *testing.T) {
 
 // An equal move rewriting an issue of project Q and an ordinary move inside Q, at once, with
 // the ordinary move holding Q's rank lock while it waits for an owner the equal move holds:
-// both finish, with no deadlock, and both placements hold.
+// both finish, with no deadlock, and both placements hold. The ordinary move holds Q's rank lock
+// and then its owners before its transaction begins (patchHold); the equal move, held in its
+// transaction with the owners its own hold took, tries Q's key once let go, rolls back, which frees
+// the owner, and waits for that key alone outside any transaction (boardrank.WaitKey).
 func testCrossRankEqualVersusOrdinary(t *testing.T) {
 	trace := newCrossRankTrace(func(s crossRankStatement) bool {
-		return s.Request == "same-project move" && strings.Contains(s.SQL, "pg_advisory_xact_lock(hashtext('issue-rank:'")
+		return s.Request == "equal move" && strings.Contains(s.SQL, "server_process_rank_lock_order")
 	})
 	defer trace.Release()
 	r := newCrossRankRig(t, trace)
@@ -377,13 +380,36 @@ func testCrossRankEqualVersusOrdinary(t *testing.T) {
 	moved := r.issue("PP", "z", 5)
 	ctx, cancel := crossRankContext(t)
 	defer cancel()
-	ordinary := r.send(ctx, "same-project move", http.MethodPatch, "/api/v1/issues/"+q3, crossRankPlace(q1, q2))
-	testwait.Receive(t, "the same-project move to take Q's rank lock", trace.arrived)
 	equal := r.send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, q1))
-	r.rankKeyWaiter("QQ", "equal move", equal)
+	testwait.Receive(t, "the equal move to read its rollout refusal in its transaction, holding its owners", trace.arrived)
+	holder := trace.waitBackend("equal move")
+	ordinary := r.send(ctx, "same-project move", http.MethodPatch, "/api/v1/issues/"+q3, crossRankPlace(q1, q2))
+	pid := testwait.Until(t, "the same-project move to wait for an owner the equal move holds", func() (uint32, bool) {
+		select {
+		case early := <-ordinary:
+			t.Fatalf("the same-project move answered %d %s while the equal move held %s", early.Code, early.Body, q1)
+		default:
+		}
+		pid := trace.waitBackend("same-project move")
+		var blocked bool
+		if err := r.db.Pool.QueryRow(context.Background(), `select $1::int = any(pg_blocking_pids($2::int))`, holder, pid).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return pid, pid != 0 && blocked
+	})
+	if held := r.heldRankProjects(pid, "AA", "QQ", "PP"); !slices.Equal(held, []string{"QQ"}) {
+		t.Fatalf("the same-project move holds the board rank keys of %v while it waits for %s, want QQ's alone", held, q1)
+	}
 	trace.Release()
 	requireCrossRank(t, "same-project move", ordinary, http.StatusOK)
 	requireCrossRank(t, "equal move", equal, http.StatusOK)
+	waited := false
+	for _, s := range trace.waitsOf("equal move") {
+		waited = waited || s.SQL == store.IssueRankKey("QQ").Session
+	}
+	if !waited {
+		t.Fatal("the equal move never waited for Q's rank key alone, though the same-project move held it until the equal move gave its owners back")
+	}
 	r.between(moved, a, q1, true)
 	r.between(q3, q1, q2, false)
 }
@@ -407,7 +433,7 @@ func testCrossRankLoneNeighbourVersusEqualRun(t *testing.T) {
 	defer cancel()
 	equal := r.send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+equalMoved, crossRankPlace(a, b))
 	testwait.Receive(t, "the equal move to write its run", trace.arrived)
-	holder := trace.txBackend("equal move")
+	holder := trace.waitBackend("equal move")
 	lone := r.send(ctx, "lone move", http.MethodPatch, "/api/v1/issues/"+loneMoved, crossRankPlace("", d))
 	testwait.Until(t, "the move before "+d+" to wait for the equal move", func() (uint32, bool) {
 		select {
@@ -415,7 +441,7 @@ func testCrossRankLoneNeighbourVersusEqualRun(t *testing.T) {
 			t.Fatalf("the move before %s answered %d %s while the equal move held %s, the issue on its neighbour's other side", d, early.Code, early.Body, c)
 		default:
 		}
-		pid := trace.txBackend("lone move")
+		pid := trace.waitBackend("lone move")
 		var blocked bool
 		if err := r.db.Pool.QueryRow(context.Background(), `select $1::int = any(pg_blocking_pids($2::int))`, holder, pid).Scan(&blocked); err != nil {
 			t.Fatal(err)
@@ -460,7 +486,7 @@ func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 			t.Fatalf("the combined move answered %d %s before it waited for PP's dependency lock", early.Code, early.Body)
 		default:
 		}
-		pid := r.trace.txBackend("combined move")
+		pid := r.trace.waitBackend("combined move")
 		var waiting bool
 		if err := r.db.Pool.QueryRow(context.Background(), `select exists (select from pg_locks where not granted and pid = $1
 			and locktype = 'advisory' and objsubid = 2

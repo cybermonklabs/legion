@@ -93,9 +93,9 @@ func everyArtifactKey(t *testing.T, database *store.Store) []artifactColumn {
 	`)
 }
 
-// removalIndexedLockTimeout is the lock_timeout a document's delete sets once it holds the owner's
-// lock: artifactRemovalLockTimeout, 5 s. removalIndexedSlack is what the test allows past it for
-// the refusal to reach its answer.
+// removalIndexedLockTimeout is how long a removal waits, outside its transaction, for a lock one of
+// its tries was refused (artifactRemovalLockWait), 5 s. removalIndexedSlack is what the test allows
+// past it for the refusal to reach its answer.
 const (
 	removalIndexedLockTimeout = 5 * time.Second
 	removalIndexedSlack       = 5 * time.Second
@@ -172,8 +172,8 @@ func requireRemovalIndexMigrations(t *testing.T) {
 	}
 }
 
-// Each foreign-key check of a document's removal probes an index, and the removal's transaction
-// sets a lock_timeout.
+// Each foreign-key check of a document's removal probes an index, and the removal waits for no
+// held lock inside its transaction.
 //
 // On a migrated database, every foreign key that references artifacts (id) is read from the
 // catalogue (everyArtifactKey), the four of removalIndexedColumns among them. For each key the
@@ -188,7 +188,8 @@ func requireRemovalIndexMigrations(t *testing.T) {
 //
 // Then a document made by typing a title (POST /api/v1/issues/{key}/artifacts) is removed
 // (DELETE /api/v1/artifacts/{id}) while a second transaction holds user_document_reads in access
-// exclusive mode: the removal answers a status other than 204 within its lock_timeout and
+// exclusive mode: the removal's try that reads the table is refused, and the removal answers a
+// status other than 204 within its wait outside its transaction (artifactRemovalLockWait) and
 // removalIndexedSlack more, and the document's row stands. The second transaction ends once that
 // time has passed, whatever the removal answered, and the removal sent again answers 204 and the
 // row is gone.
@@ -273,9 +274,9 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 	if refused == nil {
 		select {
 		case late := <-answered:
-			t.Fatalf("the removal waited %.1f s on a held lock, past its lock_timeout of %s", late.after.Seconds(), removalIndexedLockTimeout)
+			t.Fatalf("the removal waited %.1f s on a held lock, past its wait of %s", late.after.Seconds(), removalIndexedLockTimeout)
 		case <-time.After(testwait.Remaining(t, 30*time.Second)):
-			t.Fatalf("the removal waited %.1f s on a held lock, past its lock_timeout of %s", time.Since(sent).Seconds(), removalIndexedLockTimeout)
+			t.Fatalf("the removal waited %.1f s on a held lock, past its wait of %s", time.Since(sent).Seconds(), removalIndexedLockTimeout)
 		}
 	}
 	if refused.response.Code == http.StatusNoContent {

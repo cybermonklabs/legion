@@ -1,0 +1,36 @@
+-- pgmigrate:non-transactional
+-- 20261217091456_issue_resolved_repo.up.sql — the repository each issue resolves to, read from an
+-- index alone, for the read of a project's repositories.
+--
+-- issue_resolved_repo on issue_resolved (issue_key) include (repo, repo_too_deep) holds, under each
+-- issue's key, the two columns of its row the read of a project's repositories
+-- (refs.ProjectRepositories, behind GET /api/v2/access/projects/{key}/repositories) reads once the
+-- fill of issue_resolved is done: the nearest repository its chain names and whether its walk ran
+-- out of depth. The read takes them at the keys of the project's issues, one array of them, by an
+-- index-only scan of this index, which walks the index's leaves through the project's keys rather
+-- than descending once for each issue. issue_resolved's primary key (20261205103100) holds the
+-- same keys but not those columns, so a read through it visits the heap for each issue, and in an
+-- order the heap does not keep, a page for each.
+--
+-- Its included columns are columns issue_resolved_recompute rewrites, so an update of a row that
+-- changes the issue's repository or its depth flag is no longer one Postgres can make in place (a
+-- HOT update); a recompute changes them only where a write changed the repository an issue
+-- resolves to, its chain or its project, and an update of a row's priority or component owner
+-- alone stays one.
+--
+-- It is built `concurrently`, outside the runner's transaction, because issue_resolved is written
+-- by the commit of every write that changes an issue's parent, project, priority or repository
+-- and of every write of a component attachment (store/README.md, "An index on a large table can be
+-- built concurrently"): a concurrent build takes SHARE UPDATE EXCLUSIVE on issue_resolved, which no
+-- ordinary read or write of the table waits on, where a plain build's SHARE blocks every one of
+-- those writes until it ends; what it costs instead is two passes over the table and a wait for
+-- every older snapshot between them. A failed build leaves an INVALID index of this name on
+-- issue_resolved, which the runner drops with DROP INDEX CONCURRENTLY and builds again on its next
+-- attempt or boot.
+--
+-- It is a performance index: no constraint depends on it, and the release before this one, whose
+-- read of a project's repositories walks each issue's chain, neither reads nor needs it, so the two
+-- builds share the database through a roll with it in place. Its way back is
+-- 20261217091456_issue_resolved_repo.down.sql, which an operator runs by hand.
+create index concurrently if not exists issue_resolved_repo
+    on issue_resolved (issue_key) include (repo, repo_too_deep);

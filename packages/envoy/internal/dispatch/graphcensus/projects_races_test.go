@@ -21,7 +21,7 @@ func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testi
 	first := insertIdentityDocument(t, database, "alice", at)
 	insertCreateEvent(t, database, 1, first)
 	kind := objectKindOf(t, graphstore.KindArtifact)
-	batch, err := readObjectNodes(ctx, database, kind.kind, kind.read, kind.start, backfillBatch)
+	batch, _, _, err := readObjectNodes(ctx, database, kind, kind.start, backfillBatch)
 	if err != nil || len(batch) != 1 {
 		t.Fatalf("read the first row: %d node(s), %v; want 1", len(batch), err)
 	}

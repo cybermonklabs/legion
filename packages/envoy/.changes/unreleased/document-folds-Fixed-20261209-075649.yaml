@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Document loads, cold reads and compactions end their read transaction before they fold or
+  reconstruct stored updates. Histories larger than the 32 MiB memory budget use temporary
+  replay files. A caller waiting for a fold slot releases its read transaction and connection
+  first. Each successful read retains one snapshot, including its compaction row identities.
+time: 2026-12-09T07:56:49Z
+custom:
+    Issue: LINUX-2878

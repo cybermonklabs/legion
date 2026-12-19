@@ -223,7 +223,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 	ids := []string{"first", "second", "third"}
 	for _, id := range ids {
 		writeOnce(t, pool, func(tx pgx.Tx) error {
-			key, err := RankAt(ctx, tx, id, "", "")
+			key, err := RankAt(ctx, tx, id)
 			if err != nil {
 				return err
 			}
@@ -260,7 +260,7 @@ func TestThePrioritiesListInRankOrderAndAMoveWritesTheKeyBetweenTwoOfThem(t *tes
 	// answers the live priorities alone, and a move against a gone one would place this
 	// priority against a key nobody reads.
 	writeOnce(t, pool, func(tx pgx.Tx) error {
-		key, err := RankAt(ctx, tx, "retired", "", "")
+		key, err := RankAt(ctx, tx, "retired")
 		if err != nil {
 			return err
 		}
@@ -330,7 +330,7 @@ func TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt(t *testing
 		id := fmt.Sprintf("priority-%03d", index+1)
 		ids[index] = id
 		writeOnce(t, pool, func(tx pgx.Tx) error {
-			key, err := RankAt(ctx, tx, id, "", "")
+			key, err := RankAt(ctx, tx, id)
 			if err != nil {
 				return err
 			}

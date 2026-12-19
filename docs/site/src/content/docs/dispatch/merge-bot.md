@@ -167,10 +167,22 @@ failures also leave the half pending while the latest group's ready members can 
 A half whose heads are proven changed or closed is retired under version-fenced publication
 locks.
 
+Every write of a repository's stagings as a staging moves (a start, each later step, a half's
+consumption or retirement, the record of its refs' deletion and a departure's comment) takes the
+repository's staging lock before its database transaction begins, and waits there for the rows it
+writes that an earlier build's writer holds, a departure's row among them, so none of them waits for
+another process inside its transaction. The tree step's discovery of a landed staging's heads marks
+the staging without the lock and waits for nothing: it takes only rows no other transaction holds.
+The lock keeps the value earlier builds took inside their start, so the two builds of a rolling
+release do not start two stagings of one repository at once. The staging and tree steps' rate
+claims take a claim lock of their own the same way, and each tree-check write is a try that waits
+outside its transaction.
+
 See [splitStaging and startStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 [ReadStagingSelection and SelectStagingCandidates](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_selection.go),
 [NextHalf and ConsumeStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_halves.go),
-and [RetireStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_half_facts.go).
+[RetireStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_half_facts.go),
+and [StagingKey](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging.go).
 
 ## Failure, retry and cause-finding
 

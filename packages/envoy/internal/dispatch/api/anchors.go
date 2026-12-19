@@ -101,12 +101,12 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 // mark, so the delete mark read here is the one the anchor's write would land beside; the read
 // takes no row lock, since no write changes the document's key, and the only other update an
 // artifact row takes, its event sequence, moves nothing read here.
-func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
+func (s *server) loadAnchorArtifact(ctx context.Context, tx queryer, owner owner, artifactRef string) (model.Artifact, error) {
 	return liveArtifact(s.readAnchorArtifact(ctx, tx, owner, artifactRef))
 }
 
 // readAnchorArtifact is loadAnchorArtifact's read of the document, a deleted one among them.
-func (s *server) readAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
+func (s *server) readAnchorArtifact(ctx context.Context, tx queryer, owner owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {
 		return docs.ScanArtifact(tx.QueryRow(ctx, `
 			select `+docs.ArtifactColumns+`

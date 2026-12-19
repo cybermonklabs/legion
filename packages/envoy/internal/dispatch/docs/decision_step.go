@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -28,11 +31,7 @@ import (
 //  1. The backfill (graphcensus.BackfillAsks): the object nodes of every row written before its
 //     kind's writer wrote one, then every asks and ask_followers row that names no node, stated on
 //     the ask's node and marked, in committed batches.
-//  2. The catch-up of the events a process of another build appended on a row this build marked
-//     (catchUp): its ask.answered, ask.resolved, ask.opened, ask.follower_added and
-//     ask.follower_removed, each stated on the ask's node under its own event, from its payload,
-//     and never from the row.
-//  3. The restore and the conversion (RestoreAndConvert): the gated steps rewritten without
+//  2. The restore and the conversion (RestoreAndConvert): the gated steps rewritten without
 //     `decisions`, then, for each issue that still holds a decisions document or an answered ask
 //     whose block left its spec, oldest first and in one transaction each, the restore of those
 //     asks into the spec, the conversion of every section of the decisions document, and the
@@ -55,14 +54,10 @@ import (
 // runs on a tick of its own (Run) every BlockIndexReconcileInterval for as long as the process
 // runs: a process of another build can go live after a tick found nothing to do - a rollback, or a
 // process of the release before that starts late - so the tick never stops for want of work.
-// Phase 1 has work while an unmarked row stands (graphcensus.AsksOwed). Phase 2 has work on each
-// tick while processes.Live lists a process of another build, once more on the first tick that
-// finds the fleet one build, which is also a process's first tick - the window it reads opens
-// before this process started, so a restart of a process on a fleet that stood whole never misses
-// a write - and again after any pass on which an ask failed. Each tick answers what the restore and
-// the conversion owe (DecisionStepOwed), which /healthz answers (Owed). The boot counts none of it,
-// since that count reads document_block_versions, which phase 1 never reads: the count stands
-// absent until the process's first tick has run.
+// Phase 1 has work while an unmarked row stands (graphcensus.AsksOwed). Each tick answers what the
+// restore and the conversion owe (DecisionStepOwed), which /healthz answers (Owed). The boot counts
+// none of it, since that count reads document_block_versions, which phase 1 never reads: the count
+// stands absent until the process's first tick has run.
 //
 // A tick with no work reads no table whole (probe): it reads the live processes, the newest event
 // and whether any document that is not retired owes its block index, each through an index, and
@@ -70,61 +65,39 @@ import (
 // is of a write that can move the count of what the restore and the conversion owe (recountOwed),
 // which reads those events through their primary key, and the document each version among them
 // names by its key. graphcensus.AsksOwed reads its kinds' tables to the end when nothing is owed,
-// so it runs at boot, on a tick that owes a catch-up, and after a tick that saw another build
-// live, until it finds nothing: this build's own create sites write their nodes and markers, so
-// only another build writes a row it finds. The count reads whole tables too, so where it read
-// zero it is read again only when something can have made it non-zero: another build live, a
+// so it runs at boot and after a tick that saw another build live, until it finds nothing: this
+// build's own create sites write their nodes and markers, so only another build writes a row it
+// finds. The count reads whole tables too, so where it read zero it is read again only when
+// something can have made it non-zero: another build live, a
 // phase of the step run, a block index a document that is not retired owes, or an event of a
 // write that can (decisionStepOwedMoved). The events of every other write, which a fleet appends
 // all the time, a version of any document but an issue's spec among them, leave the count
 // standing.
 //
-// The runner takes a session advisory lock of its own (decisionStepLock) for phases 1 and 2, so
-// two processes do not run them both at once. A booting process waits for it only while phase 1
-// owes a row, so every process has phase 1 behind it before it serves. Where phase 1 owes
-// nothing, a booting process takes no lock, so a tick that holds the lock for phase 2, or a
-// process stalled while it holds it, keeps no boot waiting. A tick that finds the lock held skips,
-// since the holder is doing the work. Phase 3 takes a second key of its own
-// (decisionRestoreLock) once phases 1 and 2 are behind it and the first key is released, so a
-// process that boots while a pass of phase 3 runs - every owed issue, one transaction each - or
-// while someone runs it by hand waits for no part of that pass; a tick that finds the second key
-// held skips phase 3. A tick runs no phase 3 after a catch-up that failed: the restore's finder
-// reads an answer from its ask's node, and an answer the catch-up did not state there would read
-// as none. A failure on one batch of phase 1 rolls back that batch, and one on one ask of phase 2
-// that ask; either is logged with its reason and tried again at the next tick.
+// The runner takes a session advisory lock of its own (decisionStepLock) for phase 1, so two
+// processes do not run it both at once. A booting process waits for it only while phase 1 owes a
+// row, so every process has phase 1 behind it before it serves. Where phase 1 owes nothing, a
+// booting process takes no lock, so a tick that holds the lock, or a process stalled while it
+// holds it, keeps no boot waiting. A tick that finds the lock held skips, since the holder is
+// doing the work. Phase 2 takes a second key of its own (decisionRestoreLock) once phase 1 is
+// behind it and the first key is released, so a process that boots while a pass of phase 2 runs -
+// every owed issue, one transaction each - or while someone runs it by hand waits for no part of
+// that pass; a tick that finds the second key held skips phase 2. A failure on one batch of phase
+// 1 rolls back that batch, and is logged with its reason and tried again at the next tick.
 // kept for one release: decisions-step
 type DecisionStep struct {
 	database *store.Store
 	commit   string
 	logger   *slog.Logger
-	// documents is the document service phase 3 writes the documents through (UseDocuments); nil
-	// until a caller gives it one, and phase 3 does not run while it is.
+	// documents is the document service phase 2 writes the documents through (UseDocuments); nil
+	// until a caller gives it one, and phase 2 does not run while it is.
 	documents *Service
-	// catchUpOwed is whether phase 2 owes a pass on a tick that finds the fleet one build: true
-	// until the first such tick runs it, and again after any tick that finds another build live or
-	// on which an ask failed.
-	// kept for one release: catch-up
-	catchUpOwed bool
-	// horizon marks the event log for the catch-up and the count (writerFloor), and marks are the
-	// marks their passes took, newest first and at most decisionStepMarksKept of them.
+	// horizon marks the event log for the count (writerFloor), and marks are the marks its passes
+	// took, newest first and at most decisionStepMarksKept of them.
 	horizon *events.Horizon
 	marks   []events.Mark
-	// caughtUpThrough and caughtUpAbove are the catch-up's high-water mark: every event of the
-	// window at or below caughtUpThrough, and each event above it whose id caughtUpAbove holds,
-	// was read by a pass on which no ask failed, and so applied or found to need nothing.
-	// kept for one release: catch-up
-	caughtUpThrough int64
-	// kept for one release: catch-up
-	caughtUpAbove []int64
-	// windowOpens is where the catch-up's window opens (catchUpWindowOpens), and windowRead
-	// whether a pass has read it: the first pass reads it, and every pass after it reads from it.
-	// kept for one release: catch-up
-	windowOpens int64
-	// kept for one release: catch-up
-	windowRead bool
-	// backfillUnknown is whether a tick reads graphcensus.AsksOwed even where it owes no
-	// catch-up: true until a read of it finds nothing owed with no other build live, and again
-	// once a tick sees another build live.
+	// backfillUnknown is whether a tick reads graphcensus.AsksOwed: true until a read of it finds
+	// nothing owed with no other build live, and again once a tick sees another build live.
 	backfillUnknown bool
 	// recount is whether the next tick counts what the restore and the conversion owe whatever
 	// the event log says (recountOwed): true until the first count, after a tick that saw another
@@ -176,7 +149,7 @@ func (s *DecisionStep) OwedTotal() *int64 {
 }
 
 // countDecisionStepOwed reads what the restore and the conversion owe, through the finders the
-// third phase itself reads (DecisionStep.RestoreAndConvert), so the count and the step read one
+// second phase itself reads (DecisionStep.RestoreAndConvert), so the count and the step read one
 // finder each:
 //
 //   - a decisions document is one decisions_documents() answers: an issue's document with the
@@ -191,16 +164,31 @@ func (s *DecisionStep) OwedTotal() *int64 {
 //     shape's asks stand in a decisions document, which the first part counts;
 //   - a list of gated steps that holds `decisions` is a projects row whose gated_steps does.
 //
+// It reads them in one read-only transaction under its bounds (decisionCountBegin). A count they
+// end answers PostgreSQL's error, counts nothing, and leaves the step's last count standing, and
+// the next tick counts again (recountOwed).
+//
 // kept for one release: decisions-step
-func countDecisionStepOwed(ctx context.Context, q store.Queryer) (DecisionStepOwed, error) {
+func countDecisionStepOwed(ctx context.Context, pool *store.Pool) (DecisionStepOwed, error) {
+	ctx, cancel := context.WithTimeout(ctx, decisionCountTransactionTimeout+decisionCountClientMargin)
+	defer cancel()
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: decisionCountBegin})
+	if err != nil {
+		return DecisionStepOwed{}, fmt.Errorf("count what the decisions step owes: %w", err)
+	}
+	defer func() {
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), decisionCountRollbackTimeout)
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
 	var owed DecisionStepOwed
-	if err := q.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		select (select count(*) from decisions_documents()), -- kept for one release: decisions-documents-fn
 		       (select count(*) from projects p where 'decisions' = any(p.gated_steps))
 	`).Scan(&owed.DecisionsDocuments, &owed.GatedStepsLists); err != nil {
 		return DecisionStepOwed{}, fmt.Errorf("count what the decisions step owes: %w", err)
 	}
-	work, err := graphcensus.ReadRestoreWork(ctx, q)
+	work, err := graphcensus.ReadRestoreWork(ctx, tx)
 	if err != nil {
 		return DecisionStepOwed{}, fmt.Errorf("count what the decisions step owes: %w", err)
 	}
@@ -213,6 +201,45 @@ func countDecisionStepOwed(ctx context.Context, q store.Queryer) (DecisionStepOw
 	return owed, nil
 }
 
+// The bounds of the count's transaction (countDecisionStepOwed), which end it within the 5 s every
+// transaction of the server keeps, on the work the server does in it:
+//   - decisionCountTransactionTimeout is its transaction_timeout, which ends the whole transaction;
+//   - decisionCountStatementTimeout is the statement_timeout of each of its two reads;
+//   - decisionCountClientMargin puts the client's deadline that far past the transaction bound, at
+//     5 s, so PostgreSQL's own timer ends the count first and the client reads its error;
+//   - decisionCountRollbackTimeout bounds the rollback of a count that failed, on a context the
+//     count's own deadline does not end.
+//
+// The count's reads read whole tables, so no smaller read stands for them, and their time grows
+// with those tables: decisions_documents() reads every document, and the restore's finder every
+// question ask that names a block with its answer state. On the recipe's fixture, cold (shared
+// buffers emptied, each page read charged at production's 0.687 ms), the first read took 5,691
+// pages, 3.93 s, and the finder 4,285 pages, 2.99 s, 6.4 s for the count; warm, 40 ms. So on a
+// cold cache a count its bounds end has read part of them into memory, and the next ticks' counts
+// read that part warm and go on until one completes.
+//
+// kept for one release: decisions-step
+const (
+	decisionCountTransactionTimeout = 4500 * time.Millisecond
+	decisionCountStatementTimeout   = 3500 * time.Millisecond
+	decisionCountClientMargin       = 500 * time.Millisecond
+	decisionCountRollbackTimeout    = 500 * time.Millisecond
+)
+
+// decisionCountBegin is the begin of the count's transaction with its bounds armed, before any
+// other statement: one query of the simple protocol, which pgx sends for a begin query that carries
+// no argument (pgx.TxOptions.BeginQuery). The count writes nothing, so its transaction is read
+// only. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session default
+// armed at the begin when a positive value replaces it, and arms one anew only from 0.
+//
+// kept for one release: decisions-step
+var decisionCountBegin = strings.Join([]string{
+	"begin isolation level read committed read only",
+	"set local transaction_timeout = 0",
+	"set local transaction_timeout = " + strconv.FormatInt(decisionCountTransactionTimeout.Milliseconds(), 10),
+	store.StatementTimeoutSetting(decisionCountStatementTimeout),
+}, "; ")
+
 // NewDecisionStep is the step of a process serving commit, the commit it registers
 // (processes.Instance.Commit), over database, logging through logger: nil writes each line where
 // the default logger points as the line is written (logTo), as the document service's Deps.Logger
@@ -221,7 +248,7 @@ func countDecisionStepOwed(ctx context.Context, q store.Queryer) (DecisionStepOw
 func NewDecisionStep(database *store.Store, commit string, logger *slog.Logger) *DecisionStep {
 	return &DecisionStep{
 		database: database, commit: commit, logger: logger,
-		catchUpOwed: true, backfillUnknown: true, recount: true, horizon: events.NewHorizon(database.Pool),
+		backfillUnknown: true, recount: true, horizon: events.NewHorizon(database.Pool),
 	}
 }
 
@@ -231,14 +258,14 @@ func (s *DecisionStep) log() *slog.Logger {
 	return logTo(s.logger)
 }
 
-// decisionStepLock is the session advisory lock the step's first two phases take ("DDECISNS"), a
+// decisionStepLock is the session advisory lock the step's first phase takes ("DDECISNS"), a
 // single 64-bit key apart from every other single-key advisory lock of the server.
 // kept for one release: decisions-step
 const decisionStepLock int64 = 0x4444454349534E53
 
-// decisionRestoreLock is the session advisory lock the step's third phase takes ("DRESTORE"), a
+// decisionRestoreLock is the session advisory lock the step's second phase takes ("DRESTORE"), a
 // single 64-bit key apart from decisionStepLock and every other single-key advisory lock of the
-// server: a pass of the third phase holds it, and never the step's own lock, which a booting
+// server: a pass of the second phase holds it, and never the step's own lock, which a booting
 // process waits for while phase 1 owes a row (Boot).
 // kept for one release: decisions-step
 const decisionRestoreLock int64 = 0x44524553544F5245
@@ -270,12 +297,19 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 // lock takes key, waiting for it where wait and otherwise trying it once, and reports whether the
 // connection holds it. key counts as held from before the statement, so a statement that fails
 // leaves release to unlock it, or to close the connection where Postgres does not answer that the
-// unlock freed it.
+// unlock freed it. A wait runs in tries of at most store.SessionLockTry each
+// (store.WaitForSessionLock), each its own implicit transaction, so a holder that runs phase 1 for
+// minutes does not keep the waiter's transaction open for minutes. A wait that ends between two
+// tries, where nothing was granted, counts nothing as held.
 // kept for one release: decisions-step
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
-		if _, err := c.conn.Exec(ctx, `select pg_advisory_lock($1)`, key); err != nil {
+		held, err := store.WaitForSessionLock(ctx, c.conn, `select pg_advisory_lock($1)`, `select pg_advisory_unlock($1)`, key)
+		if err != nil {
+			if !held {
+				c.held = 0
+			}
 			return false, err
 		}
 		return true, nil
@@ -315,8 +349,8 @@ func (c *stepConn) release(logger *slog.Logger) {
 // Boot is the step's pass at boot: it runs phase 1 where a row stands unmarked, and waits for the
 // step's lock only then. It first reads whether phase 1 owes a row (graphcensus.AsksOwed) on the
 // shared pool, holding no lock. Where nothing is owed it answers at once, having held no
-// connection of the step's (acquireStepConn) and taken no lock, so a tick that holds the lock for
-// phase 2, or a process stalled while it holds it, keeps no boot waiting. A row the release before writes after that
+// connection of the step's (acquireStepConn) and taken no lock, so a tick that holds the lock, or a
+// process stalled while it holds it, keeps no boot waiting. A row the release before writes after that
 // read is a tick's work, as a row written after a read under the lock would be. Where a row is
 // owed, it waits for the step's lock and reads AsksOwed again, since the holder may have stated
 // the row meanwhile, and runs phase 1 where one still stands. It answers a failure of any of
@@ -351,10 +385,10 @@ func (s *DecisionStep) Boot(ctx context.Context) error {
 // shared pool, so a tick with no work - every tick once the fleet is one build and every row is
 // stated - costs those probes and holds no connection past them. Otherwise it takes the step's
 // lock on the shared pool's connection it holds for the pass (acquireStepConn), skips where
-// another process holds it, since the holder is doing the work, and runs each of phases 1 and 2
-// with work; then, where phase 3 has work and no catch-up
-// of this tick failed, it releases the step's lock and takes phase 3's (takeRestoreLock), and
-// runs phase 3, or skips it where another process holds that lock. A failure of a phase is logged
+// another process holds it, since the holder is doing the work, and runs phase 1 where it has
+// work; then, where phase 2 has work, it releases the step's lock and takes phase 2's
+// (takeRestoreLock), and runs phase 2, or skips it where another process holds that lock. A
+// failure of a phase is logged
 // and tried again at the next tick; it answers a failure of the probes or of a lock. Its context is
 // marked for the pool's nested-acquire guard, as Boot's is.
 // kept for one release: decisions-step
@@ -364,13 +398,11 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// kept for one release: catch-up
-	catchUp := work.other || s.catchUpOwed
-	// Phase 3 has work while the last count found something owed, and runs only on a fleet of
+	// Phase 2 has work while the last count found something owed, and runs only on a fleet of
 	// this one build.
 	owed := s.Owed()
 	restore := s.documents != nil && !work.other && owed != nil && owed.Total > 0
-	if !work.backfill && !catchUp && !restore {
+	if !work.backfill && !restore {
 		return nil
 	}
 	conn, err := s.acquireStepConn(ctx)
@@ -393,18 +425,6 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 			s.log().Error("dispatch: decisions step backfill; the next tick tries again", "error", err)
 		}
 	}
-	// kept for one release: catch-up
-	if catchUp {
-		failed, err := s.catchUp(ctx)
-		if err != nil {
-			s.log().Error("dispatch: decisions step catch-up; the next tick tries again", "error", err)
-		}
-		s.catchUpOwed = work.other || failed || err != nil
-		// The restore's finder reads an ask's answer from its node, which an answer the catch-up
-		// did not state leaves unanswered, so phase 3 waits for a tick whose catch-up went through,
-		// as RunByHand refuses it.
-		restore = restore && !failed && err == nil
-	}
 	if !restore {
 		return nil
 	}
@@ -422,8 +442,8 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 	return nil
 }
 
-// takeRestoreLock releases the step's lock (decisionStepLock), which c holds, and takes phase 3's
-// (decisionRestoreLock) on c, so the pass of phase 3 it is taken for holds no lock a booting
+// takeRestoreLock releases the step's lock (decisionStepLock), which c holds, and takes phase 2's
+// (decisionRestoreLock) on c, so the pass of phase 2 it is taken for holds no lock a booting
 // process waits for: it waits for the lock where wait, as a command run by hand does, and
 // otherwise tries once, reporting whether it took it, as a tick does.
 // kept for one release: decisions-step
@@ -434,13 +454,13 @@ func (c *stepConn) takeRestoreLock(ctx context.Context, wait bool) (bool, error)
 	c.held = 0
 	locked, err := c.lock(ctx, decisionRestoreLock, wait)
 	if err != nil {
-		return false, fmt.Errorf("take the lock of the decision step's third phase: %w", err)
+		return false, fmt.Errorf("take the lock of the decision step's second phase: %w", err)
 	}
 	return locked, nil
 }
 
-// UseDocuments gives the step the document service its third phase writes the documents through.
-// A process calls it before the step's first tick; until it does, phase 3 does not run.
+// UseDocuments gives the step the document service its second phase writes the documents through.
+// A process calls it before the step's first tick; until it does, phase 2 does not run.
 // kept for one release: decisions-step
 func (s *DecisionStep) UseDocuments(documents *Service) {
 	s.documents = documents
@@ -448,7 +468,7 @@ func (s *DecisionStep) UseDocuments(documents *Service) {
 
 // Run ticks at once, then waits interval between ticks until ctx ends. It panics if interval is
 // not positive. It never stops for want of work: a process of another build can go live after a
-// tick found none, and the next tick catches up what it writes. A failed tick is logged and retried.
+// tick found none, and the next tick reads what it writes. A failed tick is logged and retried.
 // kept for one release: decisions-step
 func (s *DecisionStep) Run(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
@@ -477,8 +497,8 @@ type decisionStepWork struct {
 // the conversion owe (recountOwed), which Owed answers from then on, and whether phase 1 has a row
 // to state. graphcensus.AsksOwed reads the tables of its kinds to the end when nothing is owed - an
 // anti-join of issues, artifacts, asks and messages to graph_nodes, then asks and ask_followers,
-// which no index keys on a null marker - so it is read only at boot (Boot), on a tick that owes a
-// catch-up, and after a tick that saw another build live, until a read of it finds nothing owed
+// which no index keys on a null marker - so it is read only at boot (Boot), on a process's first
+// tick, and after a tick that saw another build live, until a read of it finds nothing owed
 // with no other build live: this build's create sites write each node and marker in the write that
 // stores the row, so a row it finds is one another build wrote. Every other tick takes phase 1 to
 // owe nothing.
@@ -495,8 +515,7 @@ func (s *DecisionStep) probe(ctx context.Context) (decisionStepWork, error) {
 	if err := s.recountOwed(ctx, work.other); err != nil {
 		return decisionStepWork{}, err
 	}
-	// kept for one release: catch-up
-	if s.backfillUnknown || s.catchUpOwed {
+	if s.backfillUnknown {
 		if work.backfill, err = graphcensus.AsksOwed(ctx, s.database); err != nil {
 			return decisionStepWork{}, err
 		}
@@ -506,7 +525,8 @@ func (s *DecisionStep) probe(ctx context.Context) (decisionStepWork, error) {
 }
 
 // decisionStepOwedMovers is the type list of the events whose writes can make a count of nothing
-// owed (countDecisionStepOwed) read something owed, written out as caughtUpTypes is: a document
+// owed (countDecisionStepOwed) read something owed, written out so the planner can match it
+// against a partial index's predicate: a document
 // stored (artifact.created), which the release before stores under a decisions document's slug; a
 // version of an issue's spec (artifact.version, which decisionStepOwedMoved reads the document
 // of), which can leave an answered ask's block out of it; an answer (ask.answered), which can
@@ -528,7 +548,7 @@ const decisionStepOwedMovers = `('artifact.created', 'artifact.version', 'ask.an
 // move the count, and the document of each version among them by its key. The document is looked
 // for by a scalar subquery, `(select … limit 1) is not null`, rather than by EXISTS, which
 // Postgres can plan as a hashed subplan over every document, read once and kept beside the events
-// (caughtUpRead's reason).
+// (copied_asks.go's owedCopiesQuery meets the same).
 // kept for one release: decisions-step
 var decisionStepOwedMoved = `
 	select (select e.id from events e
@@ -602,7 +622,7 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 	if standing && newest == s.countedThrough {
 		return nil
 	}
-	floor, _, err := s.writerFloor(ctx)
+	floor, err := s.writerFloor(ctx)
 	if err != nil {
 		return fmt.Errorf("read which events the decisions step's count reads final: %w", err)
 	}
@@ -679,23 +699,22 @@ func (s *DecisionStep) anotherBuildLive(ctx context.Context, q store.Queryer) (b
 	return false, nil
 }
 
-// decisionStepMarksKept bounds the marks of the event log the catch-up and the count keep
-// (writerFloor).
+// decisionStepMarksKept bounds the marks of the event log the count keeps (writerFloor).
 // kept for one release: decisions-step
 const decisionStepMarksKept = 8
 
 // writerFloor marks the event log now and answers the highest id at or below which no event can
-// still be open (events.Horizon.WriterFloor), read from the marks the catch-up's passes took,
-// newest first, or, where none of them counts, from the horizon some process persisted, and the
-// newest id the new mark saw. A mark counts once every transaction that holds a write lock on
+// still be open (events.Horizon.WriterFloor), read from the marks the count's passes took,
+// newest first, or, where none of them counts, from the horizon some process persisted. A mark
+// counts once every transaction that holds a write lock on
 // events took its id after it: this pass's own does on a log no write holds open, and under writes
 // that overlap without a break an earlier pass's does, as soon as the writes open when it was
 // taken have ended. It waits on no transaction.
 // kept for one release: decisions-step
-func (s *DecisionStep) writerFloor(ctx context.Context) (int64, int64, error) {
+func (s *DecisionStep) writerFloor(ctx context.Context) (int64, error) {
 	mark, err := s.horizon.Mark(ctx)
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	s.marks = slices.Insert(s.marks, 0, mark)
 	if len(s.marks) > decisionStepMarksKept {
@@ -703,8 +722,8 @@ func (s *DecisionStep) writerFloor(ctx context.Context) (int64, int64, error) {
 	}
 	floor, ok, err := s.horizon.WriterFloor(ctx, s.marks...)
 	if err != nil || ok {
-		return floor, mark.Newest, err
+		return floor, err
 	}
 	persisted, err := s.horizon.Persisted(ctx)
-	return max(floor, persisted), mark.Newest, err
+	return max(floor, persisted), err
 }

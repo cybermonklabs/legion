@@ -87,14 +87,13 @@ var StaleDocumentsStatement = `
 // reached a document in between has stated its blocks at the version it indexed, and owes it
 // nothing. It answers the documents it marked.
 func markStaleBatch(ctx context.Context, database *store.Store, batch []string, rule int) ([]string, error) {
-	tx, err := database.Pool.Begin(ctx)
+	// The documents' owners are held before the transaction begins (beginHeldBatch), and
+	// lockBlockDocuments takes them at once, then the fence rows.
+	tx, err := beginHeldBatch(ctx, database, blockDocumentOwners(batch), heldBlockDocuments(batch))
 	if err != nil {
 		return nil, fmt.Errorf("begin the batch of documents another release indexed: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := lockBlockDocuments(ctx, tx, batch); err != nil {
-		return nil, err
-	}
 	rows, err := tx.Query(ctx, StaleBatchMarkStatement, batch, rule)
 	if err != nil {
 		return nil, fmt.Errorf("mark the documents another release indexed after the store: %w", err)

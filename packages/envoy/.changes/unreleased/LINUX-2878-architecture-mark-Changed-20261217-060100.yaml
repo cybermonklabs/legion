@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The architecture importer's mark of a push no import covered, which clears its sources' recorded
+  success for the next import, waits for no source row inside its transaction: its update is a try
+  (a 1 ms lock timeout), and a row an import's write holds rolls it back, which logs `dispatch
+  architecture: the mark of a push's sources for the next import found a source row held; waiting
+  for it outside the write` at INFO, waits for that row with no transaction open, and writes again,
+  within the five seconds the mark has always had.
+time: 2026-12-17T06:01:00.000000000Z
+custom:
+    Issue: LINUX-2878

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |
+  Recount search coverage's document versions, results and handoffs one of 256 primary-key ranges at a time into an insert-only ledger, so the fill no longer times out on a large artifact_versions and the coverage route stops answering SEARCH_COVERAGE_NOT_FILLED.
+  Writes during a pass, failed or cancelled passes and an older build's recount during a roll leave the counts exact.
+time: 2026-12-09T11:13:25Z
+custom:
+  Issue: LINUX-2878

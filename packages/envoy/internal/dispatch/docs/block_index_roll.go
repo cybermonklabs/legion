@@ -184,8 +184,10 @@ var markVersionedDocuments = `
 // the comments the events name whose row names no node; then the owner locks of those comments
 // alone (refs.LockCommentOwners), the lock every writer of a comments row takes, and those
 // comments' rows under them (refs.CommentsNamingNoNode), which decides again under the locks, so a
-// comment another writer gave its node between the two reads is left alone. A comment whose row
-// already names its node, as the row of a comment this build writes does, costs the tick no
+// comment another writer gave its node between the two reads is left alone. Those owner locks are
+// held before the transaction begins (readEventsHolding), so the tick waits for no writer of them
+// inside it. A comment whose row already names its node, as the row of a comment this build
+// writes does, costs the tick no
 // owner lock: every tick reads the event of each comment written since its cursor, and locking the
 // owner of each would have every tick wait for, and hold up, the writers of every issue a recent
 // comment was written on. The batch then takes its locks in the store's order: the cursor row
@@ -238,7 +240,67 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 	tick.AnotherBuild = slices.ContainsFunc(live, func(process processes.Process) bool {
 		return process.Commit != s.buildCommit
 	})
-	tx, err := s.store.Pool.Begin(ctx)
+	// A transaction whose events name comments that name no node, under owners its hold does not
+	// cover, rolls back before it locks them, and the next attempt holds the owners it read.
+	var held []store.Owner
+	for attempt := 1; ; attempt++ {
+		full, debt, err := s.readEventsHolding(ctx, tick, horizon, safe, safeAt, held)
+		var unheld commentOwnersUnheld
+		if !errors.As(err, &unheld) || attempt == commentOwnerHoldAttempts {
+			return full, debt, err
+		}
+		held = unheld.owners
+	}
+}
+
+// commentOwnerHoldAttempts is how many transactions one block-index tick begins, each holding the
+// owners of the comments the one before it found unheld, before it answers that refusal and
+// leaves the events to the next tick.
+const commentOwnerHoldAttempts = 3
+
+// commentOwnersUnheld is a tick's transaction finding that the comments its events name, whose
+// rows name no node, stand under owners its hold does not cover (owners, every owner of those
+// comments): it answers this before it locks them, waiting for none, and rolls back.
+type commentOwnersUnheld struct{ owners []store.Owner }
+
+func (e commentOwnersUnheld) Error() string {
+	return fmt.Sprintf("the comments the events after the cursor name stand under owners %v, which the tick's transaction does not hold", e.owners)
+}
+
+// holdsEveryOwner reports whether held names every owner of owners.
+func holdsEveryOwner(held, owners []store.Owner) bool {
+	for _, owner := range owners {
+		if !slices.Contains(held, owner) {
+			return false
+		}
+	}
+	return true
+}
+
+// readEventsHolding is the transaction of readEventsAfterCursor, which holds held before it begins
+// (store.Pool.BeginHolding): the owners of the comments it locks, read by an attempt before it,
+// and none on a tick's first attempt. The owners of the comments its page names are read in it
+// and locked only where held covers them all, the lock its own LockOwners then takes granted at
+// once; otherwise it answers commentOwnersUnheld with those owners, having locked none of them.
+// Holding them before it begins puts them ahead of the events' ACCESS SHARE lock its first reads
+// take, which conflicts with ACCESS EXCLUSIVE alone: a truncate of the log, which takes no owner
+// lock.
+func (s *Service) readEventsHolding(ctx context.Context, tick *BlockIndexTick, horizon *events.Horizon, safe int64, safeAt time.Time, held []store.Owner) (full bool, debt objectPassDebt, err error) {
+	type eventRead struct {
+		full bool
+		debt objectPassDebt
+	}
+	result, err := store.RetryHeld(ctx, s.store.Pool, func() (eventRead, error) {
+		full, debt, err := s.readEventsHoldingOnce(ctx, tick, horizon, safe, safeAt, held)
+		return eventRead{full: full, debt: debt}, err
+	})
+	return result.full, result.debt, err
+}
+
+// readEventsHoldingOnce owns one attempt, including its event-log and cursor reads. Legacy owner
+// rows stay after those reads, at the original owner call; RetryHeld waits only after rollback.
+func (s *Service) readEventsHoldingOnce(ctx context.Context, tick *BlockIndexTick, horizon *events.Horizon, safe int64, safeAt time.Time, held []store.Owner) (full bool, debt objectPassDebt, err error) {
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldOwners(held...))
 	if err != nil {
 		return false, objectPassDebt{}, err
 	}
@@ -318,7 +380,14 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 			}
 		}
 		if len(comments) > 0 {
-			if err := refs.LockCommentOwners(queued, tx, comments); err != nil {
+			owners, err := refs.CommentOwners(queued, tx, comments)
+			if err != nil {
+				return false, objectPassDebt{}, err
+			}
+			if !holdsEveryOwner(held, owners) {
+				return false, objectPassDebt{}, commentOwnersUnheld{owners: owners}
+			}
+			if err := store.LockOwners(queued, tx, owners...); err != nil {
 				return false, objectPassDebt{}, err
 			}
 			if commented, err = refs.CommentsNamingNoNode(queued, tx, comments, causes); err != nil {

@@ -759,20 +759,27 @@ func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckB
 // request whose read GitHub refused for good (ci_gave_up_sha at its head), which the reconcile
 // pass reads no more; and, in a process that runs no reconcile pass (currentHeadExpiry), every
 // one. A settle at that time reads the record again, with no call to GitHub.
+//
+// The head rows are written by a try (store.TryWrite's lock_timeout of 1 ms), so a row a head
+// write or the record watch holds is waited for outside the write's transaction, in tries that
+// roll back, and written once it is free (store.Pool.RunHolding).
 func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
 	for _, subject := range computed.expiries {
 		for number, pr := range subject.byPR {
 			givenUp := false
 			if !pr.isFormer && !pr.latest.IsZero() {
-				rows, err := c.pool.Query(ctx, `
+				var answers []bool
+				err := c.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+					return store.TryWriteRows(ctx, tx, func(rows pgx.Rows) error {
+						var err error
+						answers, err = pgx.CollectRows(rows, pgx.RowTo[bool])
+						return err
+					}, `
 					update pull_request_heads
 					set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3)
 					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
 					returning coalesce(ci_gave_up_sha = head_sha, false)`, subject.repo, number, pr.latest, subject.head)
-				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", subject.repo, number, subject.head, err)
-				}
-				answers, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+				})
 				if err != nil {
 					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", subject.repo, number, subject.head, err)
 				}
@@ -818,14 +825,16 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 
 // publish stores each state of computed that differs from the one stored at that head, in
 // check_states, and the set of checks of each head whose set moved, in check_state_sets, in one
-// transaction under the issue's owner lock; deletes the rows of heads it computed no state at (no
-// open pull request is or was at them) and of checks no longer in a head's set; and deletes the
-// marks the round read, by id. It answers how many changes it stored. Where a test's stored hook
-// is set (checkStatesHooks.stored), it tells the hook, once the transaction has committed, each of
-// them in the form check.state_changed carries: a check's state, and the set form for a head whose
-// set of checks moved with no check's state to carry it. With no hook it builds none of them:
-// production reads the count alone. A head that names no repository is refused, and the whole
-// transaction rolls back with every mark kept and the hook told nothing.
+// transaction that holds the issue's owner lock from before it begins (store.Pool.BeginHolding);
+// deletes the rows of heads it computed no state at (no open pull request is or was at them) and of
+// checks no longer in a head's set; and deletes the marks the round read, by id. It answers how
+// many changes it stored. Where a test's stored hook is set (checkStatesHooks.stored), it tells the
+// hook, once the transaction has committed, each of them in the form check.state_changed carries: a
+// check's state, and the set form for a head whose set of checks moved with no check's state to
+// carry it. With no hook it builds none of them: production reads the count alone. A head that
+// names no repository is refused, and the whole transaction rolls back with every mark kept and the
+// hook told nothing. An earlier build's owner row the transaction finds held is waited for outside
+// it, and the attempt made again (store.RetryHeld).
 //
 // It appends no check.state_changed, in either form, and raises no serial: this release withholds
 // the event (check_states.go's header says why), so every row it writes names no event, event_seq
@@ -847,12 +856,19 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 // first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
 // rows it reads here are the newest stored.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (int, error) {
-	tx, err := c.pool.Begin(ctx)
+	return store.RetryHeld(ctx, c.pool, func() (int, error) {
+		return c.publishHeld(ctx, issue, marks, failures, computed)
+	})
+}
+
+// publishHeld is one attempt of publish.
+func (c *checkStatesSettler) publishHeld(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (int, error) {
+	owner := issueOwner(issue)
+	tx, err := c.pool.BeginHolding(ctx, pgx.TxOptions{}, owner.hold())
 	if err != nil {
 		return 0, fmt.Errorf("begin the settle of %s: %w", issue, err)
 	}
 	defer tx.Rollback(ctx)
-	owner := issueOwner(issue)
 	if err := c.events.LockOwners(ctx, tx, owner.event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
 		return 0, err
 	}

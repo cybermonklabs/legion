@@ -20,7 +20,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
@@ -107,6 +106,9 @@ type Deps struct {
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
+	// TestBootID is the <boot> of the test hooks' application names (store.TestHookName);
+	// cmd/dispatch sets it from DISPATCH_TEST_BOOT_ID, and empty means the process's pid.
+	TestBootID string
 	// EditNoticeQuiet is how long a document stays quiet after a person's last settled version
 	// before its edit notice goes (recordEditNotice, RunEditNotices); zero means 30 s.
 	EditNoticeQuiet time.Duration
@@ -599,6 +601,17 @@ type Service struct {
 	// (refuseGuardedLater). They run outside the document goroutine and every lock, and Shutdown
 	// joins them before the store goes.
 	refusals duty.Work
+	// guardMoves counts the rooms whose moves of landed guarded parts out of their guarded rows
+	// are queued or running (moveGuardsLater). They run outside every lock of the room once their
+	// landing has committed, and Shutdown joins them before the store goes.
+	guardMoves duty.Work
+	// guardMovesMu guards roomMoves, the moves each room whose moves are queued or running still
+	// owes; moveQueue, the rooms waiting for a mover, in the order they came; and movers, how many
+	// movers run (moveGuardsLater, runGuardMoves).
+	guardMovesMu sync.Mutex
+	roomMoves    map[string][]guardMoveFind
+	moveQueue    []string
+	movers       int
 	// pageApplies holds the transaction origins ygo uses for page applies now inside onPeerUpdate.
 	// The room's judged-origin predicate reads it under the document lock, so it calls nothing.
 	pageApplies sync.Map
@@ -607,9 +620,10 @@ type Service struct {
 	// afterGuardedRefusal runs after a guarded refusal's transaction; nil outside tests.
 	afterGuardedRefusal func(room string, won []crdt.ID, err error)
 	// gateMu makes the stop of admission one moment: stopAccepting stores stopping and stops
-	// settles, evictions and refusals under it, and every new admission of each takes its Begin
-	// under it, so an admission comes wholly before that stop, counted, or wholly after it,
-	// refused by every group, and no admission succeeds once a reader of stopping can see it set.
+	// settles, evictions, refusals and guarded moves under it, and every new admission of each
+	// takes its Begin under it, so an admission comes wholly before that stop, counted, or wholly
+	// after it, refused by every group, and no admission succeeds once a reader of stopping can
+	// see it set.
 	//
 	// Lock order: a room's mu is taken BEFORE this - failRoomLocked and
 	// scheduleSettleAfterLocked both run under it - so nothing may take a room's mu while
@@ -715,6 +729,8 @@ type Service struct {
 	warmingAppends atomic.Bool
 	// hooks is the test hooks' state (testhooks_rooms.go), nil unless Deps.TestHooks is set.
 	hooks *testHooks
+	// testBoot is the <boot> of the settlement's test-hook names (store.TestHookName): Deps.TestBootID.
+	testBoot string
 	// compactions is the queue of the documents this service compacts, whose worker New starts,
 	// Shutdown stops and Quiesce pauses (compactionQueue), and which New shuts at once where
 	// Deps.NoCompactionQueue says so. Every committed append and every load notes its room there;
@@ -1247,6 +1263,7 @@ func New(deps Deps) *Service {
 	}
 	if deps.TestHooks {
 		service.hooks = newTestHooks()
+		service.testBoot = deps.TestBootID
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker
@@ -1661,8 +1678,9 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	// A room that failed evicts itself on its own goroutine, and that eviction flushes the
 	// room through the store, so it has to finish before the store can go.
 	s.waitEvictions(ctx)
-	// A guarded refusal rewrites stored blobs through the store too.
+	// A guarded refusal rewrites stored blobs through the store too, and so does a landing's move.
 	_ = s.refusals.WaitContext(ctx)
+	_ = s.guardMoves.WaitContext(ctx)
 	if err := ctx.Err(); err != nil {
 		return settlementsUnconfirmed(err, owed, rooms)
 	}
@@ -2674,61 +2692,20 @@ func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, 
 	return currentUpdateCursor(ctx, tx, artifactID)
 }
 
-// lockSettlementCursor takes the document's advisory lock in a settlement's transaction, which
-// already holds the document owner's lock (lockArtifactOwner). Outside Shutdown it waits for the
-// lock as every writer of the document does (lockDocumentRoom).
-//
-// Shutdown will not wait long behind a writer, so a settlement during it waits for the lock at
-// most 100 ms, in one statement: pg_advisory_xact_lock under lock_timeout, inside a savepoint. A
-// lock still held when that runs out fails the statement (lock_not_available, 55P03); rolling back
-// to the savepoint undoes the statement and the timeout alone, so the transaction stays usable,
-// and the settlement leaves the document to resume, as one that finds its lock held has always
-// done. Taken, the lock moves to the transaction as the savepoint is released, and the previous
-// lock_timeout, read before the wait, is set again first: a setting made with set_config's local
-// flag outlives a released savepoint (as SET LOCAL does, writeAdvice), and the rest of the
-// settlement runs under the timeout it had.
-//
-// The bound is what makes joining the lock's queue safe here. What can be ahead of the settlement
-// is whatever holds or waits for the document's lock - a live write's transaction, a room's batch
-// of browser appends holding the lock across its transaction, a catch-up confirming a replaced
-// history (historyReplacedUnderLock), another process's writer - and what can queue behind it is
-// a later taker of that lock and a writer of the owner it holds. A cycle through it - one
-// Postgres sees, which it would break only at deadlock_timeout, or one through a wait in a
-// process that Postgres cannot see, such as a holder waiting for a pooled connection - lasts no
-// longer than the bound, after which the settlement lets go of everything its transaction took.
-// 100 ms is enough for a batch of appends, a few round trips under the lock, to finish and let
-// the settlement through, and short against the drain budget the settlement runs under
-// (ShutdownDrainBudget).
+// lockSettlementCursor takes the document's advisory lock after its owner's lock. Outside
+// Shutdown it waits as every document writer does (lockDocumentRoom). During Shutdown it tries
+// once without waiting: a held lock leaves the document's pending settlement for resumption.
+// No savepoint or timeout setting is needed, and a refused try leaves the transaction usable.
 func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room string) error {
 	if !s.shuttingDown(room) {
 		return lockDocumentRoom(ctx, tx, room)
 	}
-	var previous string
-	wait := &pgx.Batch{}
-	wait.Queue(`savepoint shutdown_settlement_lock`)
-	wait.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&previous)
-	})
-	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
-	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
-	err := tx.SendBatch(ctx, wait).Close()
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
-		undo := &pgx.Batch{}
-		undo.Queue(`rollback to savepoint shutdown_settlement_lock`)
-		undo.Queue(`release savepoint shutdown_settlement_lock`)
-		if err := tx.SendBatch(ctx, undo).Close(); err != nil {
-			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
-		}
+	var taken bool
+	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, room).Scan(&taken); err != nil {
+		return fmt.Errorf("try document cursor lock during shutdown: %w", err)
+	}
+	if !taken {
 		return errors.New("document cursor lock remained held during shutdown")
-	}
-	if err != nil {
-		return fmt.Errorf("lock document cursor during shutdown: %w", err)
-	}
-	restore := &pgx.Batch{}
-	restore.Queue(`select set_config('lock_timeout', $1, true)`, previous)
-	restore.Queue(`release savepoint shutdown_settlement_lock`)
-	if err := tx.SendBatch(ctx, restore).Close(); err != nil {
-		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
 	}
 	return nil
 }
@@ -2894,7 +2871,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
 	storeCtx := withRoomCursor(withLedger(ctx, ledger), cursor)
-	tx, err := s.store.Pool.Begin(storeCtx)
+	tx, err := s.store.Pool.BeginHolding(storeCtx, pgx.TxOptions{}, store.HoldKeys(store.RoomKey(artifactID)))
 	if err != nil {
 		return abandon(fmt.Errorf("begin document transaction: %w", err))
 	}
@@ -2919,11 +2896,11 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	return report
 }
 
-// stopAccepting closes the gate: it stores stopping and stops settles, evictions and refusals in
-// one hold of gateMu, so after it returns every new admission of each is refused, the groups
-// having stopped at one moment, and a wait that follows waits only for what was admitted before.
-// It holds gateMu around the stop alone - never across work that locks a room, which would invert
-// the room-then-gate order.
+// stopAccepting closes the gate: it stores stopping and stops settles, evictions, refusals and
+// guarded moves in one hold of gateMu, so after it returns every new admission of each is refused,
+// the groups having stopped at one moment, and a wait that follows waits only for what was
+// admitted before. It holds gateMu around the stop alone - never across work that locks a room,
+// which would invert the room-then-gate order.
 func (s *Service) stopAccepting() {
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
@@ -2931,6 +2908,7 @@ func (s *Service) stopAccepting() {
 	s.settles.Stop()
 	s.evictions.Stop()
 	s.refusals.Stop()
+	s.guardMoves.Stop()
 }
 
 // admit counts one unit of work in group under gateMu, the hold stopAccepting stops every group

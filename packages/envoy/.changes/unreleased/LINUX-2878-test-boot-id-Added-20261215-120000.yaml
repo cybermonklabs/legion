@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    `DISPATCH_TEST_BOOT_ID`, a test-only setting refused without `DISPATCH_TEST_HOOKS=1`, names the
+    boot in every test-hook `application_name`, which is now `<writer>:<boot>:<seq>`: the writer's
+    prefix, the boot (this setting, else the process's pid) and the invocation's number, one per
+    call of the writer and kept across its waits, retries and transaction. A test reading
+    `pg_stat_activity` tells one invocation of a writer from the next on a reused connection, and
+    which boot a backend serves. No deployment sets it or sends such a name.
+time: 2026-12-15T12:00:00.000000000Z
+custom:
+    Issue: LINUX-2878

@@ -1413,6 +1413,15 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# The acceptance library that packages/envoy/scripts/lib-baseline.sh sources, which
+# packages/envoy/scripts/short-transactions.sh sources at its start, for the recipe's test that runs
+# the whole script (//packages/envoy/scripts:bun_test).
+filegroup(
+    name = "reads_envoy_scripts",
+    srcs = ["e2e/acceptance/lib.sh"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 # The web app's sources outside its tests, with the manifest and the TypeScript settings Bun reads
 # for them, which the count-filters HTTP driver (//packages/envoy/scripts:count_filters and its
 # typecheck) runs and compiles: it imports the Inbox's and the agents page's count rules from

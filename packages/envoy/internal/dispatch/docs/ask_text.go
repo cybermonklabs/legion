@@ -297,9 +297,9 @@ func (s *Service) servedText(ctx context.Context, artifactID string, text AskedT
 // question nobody has opened yet, which the text routes showed with no state before they took the
 // attributes off, and so does every block of a tree that repeats an ask block's id, which
 // settlement reads no block under (askNodes). The asks rows say which ask indexes which block, and
-// the node holds the answer (R3): while a process of the release before answers an ask whose node
-// the decisions step's catch-up has not stated that answer on yet, the asks member reads the ask as
-// its node holds it. Everything is read in a transaction of the read's own that writes nothing and
+// the node holds the answer (R3): where a process of the release before answered an ask on its row
+// alone, the asks member reads the ask as its node holds it. Everything is read in a transaction
+// of the read's own that writes nothing and
 // locks no row.
 func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.Node) ([]model.TextAsk, error) {
 	var blocks []*pmdoc.Node
@@ -320,7 +320,10 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 	if !readable || len(nodes) == 0 {
 		return entries, nil
 	}
-	err := pgx.BeginTxFunc(ctx, s.store.Pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := s.store.Pool.RunReadOnly(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		for index := range entries {
+			entries[index] = model.TextAsk{BlockID: entries[index].BlockID}
+		}
 		parsedBlocks := make([]askBlock, 0, len(nodes))
 		parsed := make(map[string]bool, len(nodes))
 		for id, node := range nodes {
@@ -377,7 +380,7 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 // yet.
 type askNodeAnswer struct {
 	asks.NodeAnswer
-	// kept for one release: catch-up
+	// kept for one release: stored-ask-state
 	planned bool
 }
 
@@ -456,7 +459,7 @@ func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]as
 // names none, on its row alone (asks.Settle).
 func plannedAskNodeAnswer(ask model.Ask) askNodeAnswer {
 	held := askNodeAnswer{NodeAnswer: asks.NodeAnswer{Named: true, State: ask.State}}
-	// kept for one release: catch-up
+	// kept for one release: stored-ask-state
 	held.planned = true
 	if answer := ask.Answer; answer != nil {
 		at := answer.At

@@ -84,7 +84,7 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The copy's older transaction prevents repair, even though the move committed.
-			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 				t.Fatal(err)
 			}
 			var pending int
@@ -103,10 +103,10 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 				t.Fatalf("before repair: raw old rows=%d, checked old rows=%d; want 1,0", rawOld, safeOld)
 			}
 			// Without the repair call the raw wrong-partition row above remains.
-			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 				t.Fatal(err)
 			}
 			var oldRows, newRows, safeNew int

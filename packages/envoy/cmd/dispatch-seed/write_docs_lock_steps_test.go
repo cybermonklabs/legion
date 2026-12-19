@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -20,16 +21,19 @@ import (
 // real Postgres. The seed takes no owner row and appends no event: it writes the document's node
 // through graphstore.Write, which appends the base attributes that node carries right after it,
 // and then the document's row, which names the node by its ref_key, as the server's upload writes
-// the two (api's storeArtifact). Then it writes the document's version rows, whose insert writes
-// the document's revision fence row (the trigger document_block_versions_owe, migration 0122), and
-// indexes the latest version (refs.IndexBlocks): the fence row again, the blocks' nodes in
-// ascending (kind, id) in one statement, and their document_blocks rows, which name those nodes.
-// Only then does it append what the index stated, under the sentinel, since no event recorded the
-// version (graphstore.Caused). It takes a subset of the order's steps, in the order: no owner row,
-// then the document's node and its tuples, the row that names it, the fence, the block nodes, the
-// projection rows that name them, and the tuples the index states. The fence guards the
-// document's block statement alone - its block nodes, its block rows and the tuples the index
-// states - so the document's own node and tuples before it are in the order.
+// the two (api's storeArtifact). Then it writes the document's history, its one doc_updates row,
+// which names the document's row, as a new document's create writes it after that row and before
+// the document's version (docs.CreateDocument). Then it writes the document's version rows, whose
+// insert writes the document's revision fence row (the trigger document_block_versions_owe,
+// migration 0122), and indexes the latest version (refs.IndexBlocks): the fence row again, the
+// blocks' nodes in ascending (kind, id) in one statement, and their document_blocks rows, which
+// name those nodes. Only then does it append what the index stated, under the sentinel, since no
+// event recorded the version (graphstore.Caused). It takes a subset of the order's steps, in the
+// order: no owner row, then the document's node and its tuples, the row that names it, its
+// history, the fence, the block nodes, the projection rows that name them, and the tuples the
+// index states. The fence guards the document's block statement alone - its block nodes, its
+// block rows and the tuples the index states - so the document's own node, tuples and history
+// before it are in the order.
 //
 // Each step is held, with one write of a new document per step, in a second transaction, and the
 // test reads where the write's own backend waits: the statement it is stopped at names the step,
@@ -49,6 +53,7 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 	f := newSeedLockFixture(t)
 	f.run.plan.projects = []projectPlan{{Key: seedLockProject}}
 	f.run.bands = map[string]int{}
+	documents := newSeedDocumentService(t, f.database)
 
 	t.Run("the write takes no owner row", func(t *testing.T) {
 		index := f.nextDocument()
@@ -62,7 +67,7 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		f.requireUnblocked(t, holder, pid, done, "the issue's owner row",
 			"the seed takes no owner row; a write that takes one after its fence or its node rows takes the owner out of the order")
 		release()
-		f.requireDocumentWritten(t, index)
+		f.requireDocumentWritten(t, documents, index)
 	})
 
 	// The steps the write takes, in the order it takes them, each with the statement that takes
@@ -84,6 +89,9 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		// insert into graph_tuples comes after them (graphstore's queueAppend).
 		{"the document's tuples", "graph_tuples", "with written as (", holdTable("graph_tuples")},
 		{"the document's row", "artifacts", "insert into artifacts (", holdTable("artifacts")},
+		// The history names the document's row (doc_updates' foreign key), so it follows it, and
+		// the latest version records the history's version, so the versions follow it.
+		{"the document's history", "doc_updates", "insert into doc_updates (", holdTable("doc_updates")},
 		{"the revision fence", "document_block_versions", `copy "artifact_versions"`, holdTable("document_block_versions")},
 		{"the block nodes", "graph_nodes", "insert into graph_nodes (", f.holdBlockNode},
 		{"the block rows", "document_blocks", "insert into document_blocks (", holdTable("document_blocks")},
@@ -122,7 +130,7 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 			}
 			release()
 			requireSeedLockCommitted(t, done)
-			f.requireDocumentWritten(t, index)
+			f.requireDocumentWritten(t, documents, index)
 			storetest.RequireNoMarkedCause(t, f.database, "the seed's document write held at "+step.name)
 		})
 	}
@@ -237,13 +245,17 @@ func seedLockWrites(t *testing.T, database *store.Store, pid uint32) []string {
 }
 
 // requireDocumentWritten holds a write to what it writes: every block row of the document naming
-// its block's node, a node of the store for each, and the in_document tuple of each, so the write
-// the test followed is the one that committed.
-func (f *seedLockFixture) requireDocumentWritten(t *testing.T, index int) {
+// its block's node, a node of the store for each, and the in_document tuple of each; and its
+// history, one doc_updates row, a content change at documentHistoryVersion, which its version
+// records and which the server's document service reads as that version's markdown with the
+// blocks the index holds. So the write the test followed is the one that committed, history and
+// all.
+func (f *seedLockFixture) requireDocumentWritten(t *testing.T, documents *docs.Service, index int) {
 	t.Helper()
+	ctx := context.Background()
 	document := f.run.plan.documents[index].ID
 	var rows, named, stated int
-	if err := f.database.Pool.QueryRow(context.Background(), `
+	if err := f.database.Pool.QueryRow(ctx, `
 		select count(*),
 		       count(*) filter (where exists (
 		           select 1 from graph_nodes n where n.kind = b.node_kind and n.id = b.node_address)),
@@ -258,4 +270,8 @@ func (f *seedLockFixture) requireDocumentWritten(t *testing.T, index int) {
 		t.Errorf("the write left document %s with %d block rows, %d naming a node of the store and %d with an in_document tuple, want %d of each",
 			document, rows, named, stated, blocksPerLatestVersion)
 	}
+	if err := checkSeededHistories(ctx, f.database, []string{document}); err != nil {
+		t.Errorf("the write left document %s without the seed's history: %v", document, err)
+	}
+	requireDocumentsLoadAsTheirLatestVersion(t, f.database, documents, []string{document})
 }

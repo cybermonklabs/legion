@@ -32,9 +32,12 @@ const (
 	// held by the VACUUM backend itself, outside a transaction, for the entire pass.
 	// If the process dies, its idle duty backend can exit before its busy VACUUM
 	// backend. This second guard still excludes the successor until that work ends.
-	WorkNamespace     int32 = 0x46525A45
-	ApplicationName         = "dispatch-hnsw-freeze"
-	connectionTimeout       = 5 * time.Second
+	WorkNamespace int32 = 0x46525A45
+	// ApplicationName names the pass's connection. The transaction log leaves out its VACUUM, as
+	// vacuum sends it, on a connection of that name alone (store.HNSWFreezeVacuum), and watches the
+	// pass's other statements.
+	ApplicationName   = store.HNSWFreezeApplicationName
+	connectionTimeout = 5 * time.Second
 )
 
 // Worker owns one process's inventory barrier. Run and Pass must not be called concurrently

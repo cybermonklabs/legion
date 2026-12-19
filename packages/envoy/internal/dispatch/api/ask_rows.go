@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -149,9 +150,9 @@ func askWaitingOn(ctx context.Context, q queryer, askID string) (string, error) 
 // invariant and fails the scan rather than answering a missing field.
 //
 // It is deliberately not the whole of askReadColumns: a write's answer needs this one field,
-// and the two functions that call it (openAsk in api/asks.go, requestApproval in api/reviews.go)
-// already hold the ask they wrote. A route whose answer is a full ask read back - the hand-on's -
-// reads it through loadAsk instead.
+// and the two functions that call it (openAskPrepared in api/asks.go, requestApproval in
+// api/reviews.go) already hold the ask they wrote. A route whose answer is a full ask read back -
+// the hand-on's - reads it through loadAsk instead.
 func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *string) (string, error) {
 	var person string
 	if err := q.QueryRow(ctx, `select `+askedOfPersonExpression+`
@@ -180,8 +181,8 @@ var askReadColumns = askRowColumns + `, lr.author, lr.created_at, ` + waitingOnE
 
 // askOpenOf checks both the row and node state. The row predicate uses the asks_open partial
 // index to select candidates; the node state decides whether the ask is open. During a rolling
-// release, an older process can answer an ask on its row before catch-up updates the node, so
-// the row predicate must also exclude answered asks.
+// release, an older process can answer an ask on its row alone, leaving its node open, so the row
+// predicate must also exclude answered asks.
 func askOpenOf(ask string) string {
 	return ask + `.state = '` + asks.StateOpen + `' and ` + asks.NodeStateOf(ask) + ` = '` + asks.StateOpen + `'`
 }
@@ -194,12 +195,11 @@ func askOpenOf(ask string) string {
 // The vector search ranks the ask by is still built from its row (asks_search, over asks.answer:
 // migrations 0087 and 20261120021308). The row is the node's projection, which the one writer of
 // an answer state writes in the same transaction (asks.Settle), so the two hold the same words but
-// in two cases: inside a roll's window, where a process of the release before wrote the row alone
-// and the decisions step's catch-up has not stated it on the node yet, and on an ask its node holds
-// resolved, whose row keeps the answer it held, which no read shows. A query can match such words,
-// and the hit then shows the question and the options without them; the vector ranks and shows no
-// answer, and moving it onto the node would take a trigger over graph_tuples and a rewrite of every
-// ask's vector, a migration of its own.
+// in two cases: where a process of the release before wrote the row alone, and on an ask its node
+// holds resolved, whose row keeps the answer it held, which no read shows. A query can match such
+// words, and the hit then shows the question and the options without them; the vector ranks and
+// shows no answer, and moving it onto the node would take a trigger over graph_tuples and a
+// rewrite of every ask's vector, a migration of its own.
 func askSearchTextOf(ask string) string {
 	return ask + `.question || ' ' || ask_search_suffix(` + ask + `.options, ` + asks.NodeAnswerJSONOf(ask) + `)`
 }
@@ -310,7 +310,8 @@ func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, as
 
 // applyAskBacklinkCounts stamps each ask with its count, zero included, from what the count
 // query answered: attachAskReadFields for one ask, attachAskBacklinkCounts for the Decisions
-// page's asks, and queueAskDetails for every other list of asks.
+// page's asks, countAskBacklinksInSlices for the Inbox's, and queueAskDetails for every other
+// list of asks.
 func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 	for _, ask := range asks {
 		count := counts[ask.ID]
@@ -331,13 +332,20 @@ func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 // no record gives an ask's parts at a cut (reason P, leaveOutAskParts), and a past-time answer
 // leaves out the count and the parts (askFieldsAtTheCut, eventPageAtTheCut).
 func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
+	return queueAskDetailsCounted(ctx, b, who, asks, true)
+}
+
+// queueAskDetailsCounted is queueAskDetails with the asks' counts queued in b where counted is
+// set, and left to the caller where it is not: the Inbox counts its asks apart from its batch
+// (countAskBacklinksInSlices).
+func queueAskDetailsCounted(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, counted bool) func() error {
 	askIDs := distinctAskIDs(asks)
 	openedEventIDs := make(map[string]int64, len(askIDs))
 	events.QueueOpenedEventIDs(ctx, b, askIDs, openedEventIDs)
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return func() error { return applyOpenedEventIDs(asks, openedEventIDs) }
 	}
-	applyCountsAndParts, countsErr := queueAskCountsAndParts(ctx, b, who, asks, askIDs)
+	applyCountsAndParts, countsErr := queueAskCountsAndParts(ctx, b, who, asks, askIDs, counted)
 	return func() error {
 		if countsErr != nil {
 			return countsErr
@@ -350,20 +358,67 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 	}
 }
 
-// queueAskCountsAndParts queues in b each ask's inbound graph-edge count and then the part ids of
-// its options and of its answer with its part revision, and returns the apply that stamps both
-// once the batch is closed, with the count's refusal: the read of one ask (attachAskReadFields)
-// and a list's batch (queueAskDetails) both queue them here. A refused count queues nothing of its
-// own, and the part ids are queued all the same.
-func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
+// queueAskCountsAndParts queues in b each ask's inbound graph-edge count, where counted is set,
+// and then the part ids of its options and of its answer with its part revision, and returns the
+// apply that stamps both once the batch is closed, with the count's refusal: the read of one ask
+// (attachAskReadFields) and a list's batch (queueAskDetailsCounted) both queue them here. A
+// refused count queues nothing of its own, and the part ids are queued all the same.
+func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string, counted bool) (func(), error) {
 	counts := map[string]int{}
 	partIDs := make([]refs.AskIDs, len(asks))
-	err := refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	var err error
+	if counted {
+		err = refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	}
 	refs.QueueAskPartIDs(b, asks, partIDs)
 	return func() {
-		applyAskBacklinkCounts(asks, counts)
+		if counted {
+			applyAskBacklinkCounts(asks, counts)
+		}
 		applyAskPartIDs(asks, partIDs)
 	}, err
+}
+
+// inboxCountSlice is how many asks one statement of the Inbox's counts counts at most
+// (countAskBacklinksInSlices). Five keeps a statement short when the index is cold: the five
+// most-cited asks of an Inbox read about 900 blocks, under 1 s at the 0.687 ms per block read
+// Cloud SQL took in production, where twenty read about 2,700, 1.9 s. A statement's reads follow the
+// citations of the asks it counts, so the slice holds each one to five asks' worth, well within the
+// 5 s a transaction keeps, however large an Inbox grows. A smaller slice costs a cold request
+// little, since it reads the same blocks in all, in more statements.
+var inboxCountSlice = 5
+
+// inboxCountPlanMode is the first statement of each slice's transaction: it plans the slice's count
+// with the generic plan its prepared statement keeps (set_config's is_local ends it with the
+// slice's transaction). PostgreSQL costs the generic plan of a five-ask slice above a custom one,
+// so it planned each slice afresh, about 3.3 ms a slice and 0.66 s for an Inbox of 998 asks.
+const inboxCountPlanMode = `select set_config('plan_cache_mode', 'force_generic_plan', true)`
+
+// countAskBacklinksInSlices stamps each of asks with its count (applyAskBacklinkCounts), read by
+// refs.QueueBacklinkCounts in statements of at most size asks each, each in a batch of its own
+// after inboxCountPlanMode, so each is its own transaction. One statement over every ask of the
+// Inbox is one transaction whose reads grow with the asks, and held its snapshot for 45 s cold
+// under load; a slice holds its snapshot for one slice's reads. Each slice reads its own snapshot,
+// so two slices' counts can be from moments a few seconds apart, which a display count can be. A
+// read at a cut counts nothing, as queueAskDetails does.
+func countAskBacklinksInSlices(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask, size int) error {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return nil
+	}
+	askIDs := distinctAskIDs(asks)
+	counts := make(map[string]int, len(askIDs))
+	for slice := range slices.Chunk(askIDs, size) {
+		batch := &pgx.Batch{}
+		store.QueueExec(batch, "plan the Inbox's count slice generically", inboxCountPlanMode)
+		if err := refs.QueueBacklinkCounts(ctx, batch, who, "ask", slice, refs.AskBacklinkExclusions, counts); err != nil {
+			return err
+		}
+		if err := q.SendBatch(ctx, batch).Close(); err != nil {
+			return err
+		}
+	}
+	applyAskBacklinkCounts(asks, counts)
+	return nil
 }
 
 // queueAskReadDetails is queueAskDetails for a read of asks a person is shown - the Inbox's rows,
@@ -373,7 +428,13 @@ func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, 
 // and whether it still runs is a read of now, so a past-time answer leaves the rewrite out
 // (askFieldsAtTheCut).
 func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
-	apply := queueAskDetails(ctx, b, who, asks)
+	return queueAskReadDetailsCounted(ctx, b, who, asks, true)
+}
+
+// queueAskReadDetailsCounted is queueAskReadDetails with the counts queued where counted is set
+// (queueAskDetailsCounted).
+func queueAskReadDetailsCounted(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, counted bool) func() error {
+	apply := queueAskDetailsCounted(ctx, b, who, asks, counted)
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return apply
 	}
@@ -454,7 +515,7 @@ func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks [
 	}
 	batch := &pgx.Batch{}
 	batch.Queue(`set local plan_cache_mode = force_generic_plan`)
-	apply, err := queueAskCountsAndParts(ctx, batch, who, asks, distinctAskIDs(asks))
+	apply, err := queueAskCountsAndParts(ctx, batch, who, asks, distinctAskIDs(asks), true)
 	if err != nil {
 		return err
 	}

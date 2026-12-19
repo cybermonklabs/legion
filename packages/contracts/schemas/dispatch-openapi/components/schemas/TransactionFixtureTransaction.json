@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "backend_start": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "pid": {
+      "type": "integer"
+    },
+    "tx": {
+      "type": "string"
+    },
+    "vxid": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "pid",
+    "backend_start",
+    "vxid",
+    "tx"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The merge window's writers of pull request facts, checks, reviews and merge groups, the merge
+  bot's group record, outcome claim, run cause and outcome writes, and the server process prune no
+  longer wait for another transaction's row or lock inside their own: each takes its advisory keys
+  before its transaction begins (repository, then pull request, for the window; the repository's
+  judgement or claim key for the bot; the registry key for the prune), waits for a row an earlier
+  build holds in bounded tries outside the transaction, and takes the row without waiting inside
+  it, or bounds an insert to a try that rolls back and waits in rollback-only probes. A record of
+  the merge bot that queued first is still recorded first.
+time: 2026-12-12T23:30:00Z
+custom:
+    Issue: LINUX-2878

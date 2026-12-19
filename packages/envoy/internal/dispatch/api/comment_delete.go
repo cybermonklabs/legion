@@ -21,6 +21,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -55,9 +56,28 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 // who acts: the work of DELETE /api/v1/comments/{id} and DELETE /api/v2/comments/{id}. Its
 // prologue is the comment twin of the message delete's (lockedCommentForCorrection): the owner
 // locked without the closed refusal, then the author and a post already deleted. It answers the
-// comment as the delete leaves it, or the refusal.
+// comment as the delete leaves it, or the refusal. A delete whose write found one of the comment's
+// windows held (clearDeletedPostBody, store.ErrRowsBusy) rolled back and answered nothing, and it
+// deletes again, its hold waiting for the windows before it begins (refs.OwnerWindowsHold); each
+// such rewrite logs rowsHeldRewrite, with writer comment-delete and the comment's id as owner.
 func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
-	tx, err := s.begin(r.Context())
+	for {
+		err := s.withPreparedWrite(r.Context(), nil, func(ctx context.Context) error {
+			return s.deleteCommentPrepared(w, r.WithContext(ctx), actor)
+		})
+		if errors.Is(err, store.ErrRowsBusy) {
+			s.log().Info(rowsHeldRewrite, "writer", "comment-delete", "owner", r.PathValue("id"), "error", err)
+			continue
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+		}
+		return
+	}
+}
+
+func (s *server) deleteCommentPrepared(w http.ResponseWriter, r *http.Request, actor model.Actor) (stale error) {
+	tx, err := s.beginCommentDeleteHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -147,6 +167,9 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		retired := false
 		if !markGone {
 			kind, err = s.deps.Docs.RejectDeletedCommentSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
+			if errors.Is(err, docs.ErrPreparationStale) {
+				return err
+			}
 			if errors.Is(err, docs.ErrRetiredDocumentKeepsText) {
 				retired = true
 			} else if err != nil {
@@ -205,6 +228,9 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	comment.DeletedAt = &deletedAt
 	comment.DeletedBy = &actor
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
+		if errors.Is(err, docs.ErrPreparationStale) {
+			return err
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -226,8 +252,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if rejectedInsert && !s.deleteLeavesSettlement {
 		written, err := s.deps.Docs.SettleVersion(documentCtx, comment.Anchor.ArtifactID, actor)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return s.documentWriteError(w, r, err)
 		}
 		if written.Wrote {
 			settled = &written
@@ -344,11 +369,15 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		events = append(events, versionEvent)
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
+		if store.IsLockNotAvailable(err) {
+			return fmt.Errorf("%w: %w", store.ErrRowsBusy, err)
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)
 	WriteJSON(w, http.StatusOK, answer)
+	return nil
 }
 
 // renameAcceptedVersion renames the document version comment's accepted suggestion made to the

@@ -557,17 +557,20 @@ func attributionRowTerms() string {
 		), ` + attributionSubjects + `, ` + refs.IssueRepoTerms
 }
 
-// attributionBatchQuery is the statement AttributePullRequests judges a whole batch of stored
-// rows with: the same five sources, the same first source and the same holding as
-// attributionCandidatesQuery above, read from each row's own columns instead of bound
-// parameters, with the batch's size the one parameter. It answers one row per stored row, with
-// what the pass decides from: the row's issue, whether its inputs are unread
+// attributionBatchQuery is the statement AttributePullRequests judges a slice of stored rows with:
+// the same five sources, the same first source and the same holding as attributionCandidatesQuery
+// above, read from each row's own columns instead of bound parameters, with the slice's size the
+// first parameter and the rows its pass judged already ($2 repositories, $3 numbers) left out, so
+// a row an earlier slice left unstamped is not judged twice in one pass. It answers one row per
+// stored row, with what the pass decides from: the row's issue, whether its inputs are unread
 // (attributionInputsUnread) and the head repository they were read with, the first held candidate
 // (picked), the first candidate whether held or not (passed, which a move to nobody names), the
 // head row the row follows (followedHeadJoin), and the owner row of that head row, or of the pull
-// request where it has none (ownerRowJoin), the one row whose stored inputs move it. Its rows come
-// in pull request order, each pull request's rows in byte order of the repository
-// (spellingOrder). It writes nothing: AttributePullRequests locks what it moves, then writes.
+// request where it has none (ownerRowJoin), the one row whose stored inputs move it, and, on every
+// row, whether rows past the slice wait to be judged, so a pass that has judged them all sends no
+// further statement to learn it. Its rows come in pull request order, each pull request's rows in
+// byte order of the repository (spellingOrder). It writes nothing: AttributePullRequests locks
+// what it moves, then writes.
 // NewAttributor builds it once, for that statement's reason: the concatenation never differs
 // between passes, and pgx caches a prepared plan per statement text.
 func attributionBatchQuery() string {
@@ -578,6 +581,8 @@ func attributionBatchQuery() string {
 				attribution_commit_trailer_keys, attribution_head_repo, ` + attributionInputsUnread + ` as unread
 			from delivery_pull_requests
 			where attribution_title_keys is not null
+				and not exists (select from unnest($2::text[], $3::int[]) as seen(repo, number)
+					where seen.repo = delivery_pull_requests.repo and seen.number = delivery_pull_requests.number)
 			order by attribution_checked_at nulls first, repo, number
 			limit $1
 		), ` + attributionRowTerms() + `, judged as (
@@ -595,7 +600,11 @@ func attributionBatchQuery() string {
 		)
 		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues,
 			p.key, p.source, p.rank, p.n, f.key, f.rank, f.n,
-			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, r.repo, r.issue_key
+			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, r.repo, r.issue_key,
+			(select count(*) > $1 from (select from delivery_pull_requests d
+				where d.attribution_title_keys is not null
+					and not exists (select from unnest($2::text[], $3::int[]) as seen(repo, number) where seen.repo = d.repo and seen.number = d.number)
+				limit $1 + 1) rest)
 		from batch src
 			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
 			left join passed f on f.pr_repo = src.repo and f.pr_number = src.number
@@ -820,9 +829,9 @@ func firstHeldCandidate(candidates []attributionCandidate) int {
 }
 
 // AttributionResolveBatch is how many stored rows one reconcile pass resolves again
-// (AttributePullRequests): a 28-day population is about 4,000 rows, so a pass costs a bounded
-// few milliseconds however large the table grows, and the walk comes round to every row in a
-// handful of passes at today's size.
+// (AttributePullRequests), in slices of attributionSlice: a 28-day population is about 4,000
+// rows, so a pass costs a bounded few milliseconds however large the table grows, and the walk
+// comes round to every row in a handful of passes at today's size.
 const AttributionResolveBatch = 1000
 
 // PullRequestKey names one stored pull request: its repository and its number.

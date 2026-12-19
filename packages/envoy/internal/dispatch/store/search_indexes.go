@@ -94,7 +94,13 @@ type SearchIndex struct {
 // Boolean scan (`@@`) of that concatenated name, which finds the names that hold every word of a
 // query where they are few (api's searchBM25EveryWordNames). The configuration of every bm25
 // index is 'english', the one every search column is built with; k1 and b are pg_textsearch's
-// defaults, 1.2 and 0.75.
+// defaults, 1.2 and 0.75. Every bm25 index compacts manually, as 20261216004846 sets the ones built
+// before it: pg_textsearch's default, inline, runs a compaction pass inside the write that spills
+// the index's memtable, which is the search items worker's batch, and no setting bounds a pass.
+// api.RunBM25Compaction runs the passes instead, each a transaction of its own under a 2 s
+// statement_timeout, and rebuilds an index whose larger merges never fit in it (RebuildSearchIndex).
+// A build under manual compaction leaves a segment for each pgmigrate.IndexBuildMaintenanceWorkMem of
+// its work at level 0, merging none.
 //
 // search_items_search, the GIN index of search_items' vector, which search's count of its matches
 // reads (api/search_bm25.go, searchBM25Totals). The bm25 indexes answer the best matches in score
@@ -126,41 +132,41 @@ var searchIndexes = []SearchIndex{
     on search_items (kind, written_at desc, id);`},
 	{"search_items_name_bm25_issue", `create index concurrently if not exists search_items_name_bm25_issue
     on search_items using bm25 (name)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'issue' and name <> '';`},
 	{"search_items_name_bm25_document", `create index concurrently if not exists search_items_name_bm25_document
     on search_items using bm25 (name)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'document' and name <> '';`},
 	{"search_items_name_bm25", `create index concurrently if not exists search_items_name_bm25
     on search_items using bm25 ((name || ''))
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where name <> '';`},
 	{"search_items_bm25_ask", `create index concurrently if not exists search_items_bm25_ask
     on search_items using bm25 (text)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'ask';`},
 	{"search_items_bm25_message", `create index concurrently if not exists search_items_bm25_message
     on search_items using bm25 (text)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'message';`},
 	{"search_items_bm25_issue", `create index concurrently if not exists search_items_bm25_issue
     on search_items using bm25 (text)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'issue';`},
 	{"search_items_bm25_comment", `create index concurrently if not exists search_items_bm25_comment
     on search_items using bm25 (text)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'comment';`},
 	{"search_items_bm25_document", `create index concurrently if not exists search_items_bm25_document
     on search_items using bm25 (text)
-    with (text_config = __dispatch_bm25_config__)
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'document';`},
 	{"search_items_search", `create index concurrently if not exists search_items_search
     on search_items using gin (search) with (fastupdate = off);`},
 	{"search_items_bm25", `create index concurrently if not exists search_items_bm25
     on search_items using bm25 ((text || ''))
-    with (text_config = __dispatch_bm25_config__);`},
+    with (text_config = __dispatch_bm25_config__, compaction = 'manual');`},
 }
 
 // SearchIndexes is every index BuildSearchIndexes builds, in the order it builds them, for a test
@@ -367,9 +373,9 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		started := time.Now()
 		slog.Info("dispatch: building a search index", "index", index.Name, "leftover", state == searchIndexLeftover)
 		var buildErr error
-		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, index.Name, "search_items", func(sent func()) error {
+		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, index.Name, "search_items", func(building context.Context, sent func()) error {
 			migration := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
-			return locking.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, sent)
+			return locking.ExecNonTransactionalOutlivingCancel(building, conn, migration, nil, sent)
 		})
 		if buildErr != nil {
 			if outlived {
@@ -416,12 +422,30 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 // comment names. Until the backend ends, the process holds one connection outside the pool, past
 // ConnectionsPerProcess, as Pool.Close's detachStoppedPasses lets a stopped lease pass hold one:
 // only once ctx has ended, which is the process stopping.
-func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, exec func(func()) error) (outlived bool, err error) {
+func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, exec func(context.Context, func()) error) (outlived bool, err error) {
 	conn := pooled.Conn()
 	backend := conn.PgConn().PID()
 	sent := make(chan struct{})
 	done := make(chan error, 1)
-	go func() { done <- exec(func() { close(sent) }) }()
+	// exec alone runs under withoutTransactionWatch, on the context it is handed, so the
+	// transaction log leaves out what it sends: the build's CREATE INDEX CONCURRENTLY, the DROP
+	// INDEX CONCURRENTLY of an INVALID leftover, and the reads and settings of the session it sends
+	// around them for that build, a search index's (buildSearchIndexes) or a meaning-vector
+	// partition's (createMeaningVectorIndex). A concurrent index build is outside the transactions
+	// the log covers: it runs as long as its table takes, minutes at production's volume (the
+	// package's first comment), and bounds only its lock waits, each by
+	// pgmigrate.IndexBuildLockTimeout. Its lock watch reads under the same mark: the watch's
+	// context, and the one it takes its connection of the shared pool on (searchIndexWatchConn),
+	// derive from exec's. Everything else of either build stays in the log, on contexts without the
+	// mark: the boot's size read (SearchItemsSize), the meaning-vector pass's fill and partition
+	// reads (BuildMeaningVectorIndexes), the key's try, the session's pin and its
+	// client_connection_check_interval (acquireIndexBuildSession), the key's release
+	// (finishIndexBuildSession), each index's catalog read and the meaning-vector build's read of
+	// the fill before it (buildSearchIndexes, createMeaningVectorIndex), the diagnosis of a
+	// timed-out wait's holders, which pgmigrate.DiagnoseLockTimeout runs on the context it is given,
+	// and logOutlivedBuildEnd's read.
+	unwatched := withoutTransactionWatch(ctx)
+	go func() { done <- exec(unwatched, func() { close(sent) }) }()
 	select {
 	case err := <-done:
 		return false, err
@@ -492,6 +516,13 @@ func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr
 // table. The release gives the connection back once the watch or the diagnosis has
 // closed it, so the pool drops it: closeAndDrop's protocol, which ends the builds' own connection
 // too, with the close pgmigrate's own.
+// Whether the transaction log watches what is read on the connection follows ctx, from which each
+// reader derives the contexts it reads on. The lock watch hands it a context derived from the build
+// call's, which carries withoutTransactionWatch (buildOutlivingContext), so the watch's readings are
+// left out as the build is. A holder's diagnosis hands it a context derived from the one
+// pgmigrate.DiagnoseLockTimeout is given, which carries no mark (finishIndexBuildSession's, the ctx
+// of buildSearchIndexes or BuildMeaningVectorIndexes, or context.Background() for a build that
+// outlived ctx), so the log watches the diagnosis.
 func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), error) {
 	waiting, cancel := s.clk().WithTimeout(ctx, s.lockTimeout())
 	defer cancel()

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -78,13 +79,13 @@ func presentPageArguments(ctx context.Context, parameters searchParameters, mean
 
 // inStatementCount is page, a page statement of the present for parameters, with the capped count
 // inside it again, as #10155's statement counted, in place of the count statement's answer it
-// binds (searchBM25Totals): the same count (searchBM25CountSQL), numbered as the page statement
+// binds (searchBM25MatchCount): the same count (searchBM25CountSQL), numbered as the page statement
 // numbers its parameters. While the count's GIN index is missing the page statement counts the
 // fused hits inside itself already, and is answered as it is.
 func inStatementCount(t testing.TB, page string, parameters searchParameters, meaning bool) string {
 	t.Helper()
 	p := presentPageParams(parameters, meaning)
-	bound := "counted as (select " + searchParam(p.count) + "::bigint as matched)"
+	bound := searchParam(p.count) + "::bigint"
 	if parameters.missingIndexes.Has(searchBM25CountIndex) {
 		if strings.Contains(page, bound) {
 			t.Fatalf("the page statement read around the count's missing index binds a count it cannot have:\n%s", page)
@@ -94,7 +95,7 @@ func inStatementCount(t testing.TB, page string, parameters searchParameters, me
 	if strings.Count(page, bound) != 1 {
 		t.Fatalf("the page statement binds no one count (%s):\n%s", bound, page)
 	}
-	counted := "counted as (select (" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ") as matched)"
+	counted := "(" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ")"
 	return strings.Replace(page, bound, counted, 1)
 }
 
@@ -112,7 +113,7 @@ func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
-	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
+	if read, err = countBM25(ctx, tx, parameters, read, time.Now().Add(SearchStatementBound), true); err != nil {
 		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
 	}
 	return read
@@ -327,11 +328,12 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			if _, err := tx.Exec(ctx, strings.Join(searchScanSettings(parameters.readScan(searchKeywordScan), searchStatementBound), "; ")); err != nil {
 				t.Fatalf("set the search's settings: %v", err)
 			}
-			read, err := readBM25(ctx, tx, parameters, searchStatementBound)
+			deadline := time.Now().Add(searchStatementBound)
+			read, err := readBM25(ctx, tx, parameters, deadline)
 			if err != nil {
 				t.Fatalf("run the bm25 read: %v", err)
 			}
-			if read, err = countBM25(ctx, tx, parameters, read); err != nil {
+			if read, err = countBM25(ctx, tx, parameters, read, deadline, true); err != nil {
 				t.Fatalf("run the capped count: %v", err)
 			}
 			rows, err := tx.Query(ctx, page, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
@@ -405,42 +407,49 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	atCut.versions = &store.TextVersions{Cut: cut.Time()}
 	for _, scan := range []struct {
 		name      string
-		begin     func() (pgx.Tx, error)
+		begin     func(read searchRead) error
 		isolation string
 		readOnly  string
 	}{
-		{"keyword search of the present", func() (pgx.Tx, error) {
-			return served.beginKeywordRead(ctx, oneProject, searchStatementBound)
+		{"keyword search of the present", func(read searchRead) error {
+			return served.beginKeywordRead(ctx, oneProject, searchStatementBound, read)
 		}, "repeatable read", "on"},
-		{"meaning search of the present", func() (pgx.Tx, error) {
-			return served.beginMeaningRead(ctx, oneProject, searchStatementBound)
+		{"meaning search of the present", func(read searchRead) error {
+			return served.beginMeaningRead(ctx, oneProject, searchStatementBound, read)
 		}, "repeatable read", "on"},
-		{"related-item check", func() (pgx.Tx, error) { return served.beginMeaningScan(ctx) }, "repeatable read", "on"},
-		{"keyword search at a cut", func() (pgx.Tx, error) {
-			return served.beginKeywordRead(asof.WithCut(ctx, cut), atCut, searchStatementBound)
+		{"related-item check", func(read searchRead) error { return served.beginMeaningScan(ctx, read) }, "repeatable read", "on"},
+		{"keyword search at a cut", func(read searchRead) error {
+			return served.beginKeywordRead(asof.WithCut(ctx, cut), atCut, searchStatementBound, read)
 		}, "read committed", "on"},
-		{"control: a transaction with no options", func() (pgx.Tx, error) { return database.Pool.Begin(ctx) }, "read committed", "off"},
-	} {
-		t.Run(scan.name, func(t *testing.T) {
-			tx, err := scan.begin()
+		{"control: a transaction with no options", func(read searchRead) error {
+			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
-				t.Fatalf("begin: %v", err)
+				return err
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			var isolation, readOnly string
-			if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation'), current_setting('transaction_read_only')`).
-				Scan(&isolation, &readOnly); err != nil {
-				t.Fatalf("read the transaction's isolation and access mode: %v", err)
-			}
-			if isolation != scan.isolation || readOnly != scan.readOnly {
-				t.Errorf("transaction_isolation = %q and transaction_read_only = %q, want %q and %q", isolation, readOnly, scan.isolation, scan.readOnly)
-			}
-			if scan.readOnly != "on" || scan.isolation != "repeatable read" {
-				return
-			}
-			_, err = tx.Exec(ctx, `update issues set title = title where false`)
-			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "25006" {
-				t.Errorf("a write in the transaction answered %v, want SQLSTATE 25006, read_only_sql_transaction", err)
+			return read(ctx, tx, time.Now().Add(searchStatementBound))
+		}, "read committed", "off"},
+	} {
+		t.Run(scan.name, func(t *testing.T) {
+			if err := scan.begin(func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
+				var isolation, readOnly string
+				if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation'), current_setting('transaction_read_only')`).
+					Scan(&isolation, &readOnly); err != nil {
+					return fmt.Errorf("read the transaction's isolation and access mode: %w", err)
+				}
+				if isolation != scan.isolation || readOnly != scan.readOnly {
+					t.Errorf("transaction_isolation = %q and transaction_read_only = %q, want %q and %q", isolation, readOnly, scan.isolation, scan.readOnly)
+				}
+				if scan.readOnly != "on" || scan.isolation != "repeatable read" {
+					return nil
+				}
+				_, err := tx.Exec(ctx, `update issues set title = title where false`)
+				if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "25006" {
+					t.Errorf("a write in the transaction answered %v, want SQLSTATE 25006, read_only_sql_transaction", err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("run the transaction: %v", err)
 			}
 		})
 	}

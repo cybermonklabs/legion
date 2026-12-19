@@ -156,15 +156,18 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 }
 
 // ConsumeStagingHalf retires an impossible matching half even when no fallback
-// staging can start. The immutable half and unconsumed state are checked in SQL.
+// staging can start. The immutable half and unconsumed state are checked in SQL. It holds the
+// parent's row from its transaction's start (stagingRowHold).
 func (s *Store) ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `with chosen as (
+	return s.runStaging(ctx, stagingRowHold(repo, id), func(tx pgx.Tx) (bool, error) {
+		tag, err := tx.Exec(ctx, `with chosen as (
  select h.ordinality::int as n from merge_bot_stagings parent
  cross join lateral jsonb_array_elements(case when jsonb_typeof(parent.halves)='array' then parent.halves else '[]'::jsonb end) with ordinality h(members,ordinality)
  where parent.repo=$1 and parent.id=$2 and parent.verdict='splits' and parent.ended_at is not null and h.members=$3::jsonb)
  update merge_bot_stagings s set consumed_halves=array_append(s.consumed_halves,chosen.n) from chosen
  where s.repo=$1 and s.id=$2 and s.verdict='splits' and not chosen.n=any(s.consumed_halves)`, repo, id, half)
-	return tag.RowsAffected() == 1, err
+		return tag.RowsAffected() == 1, err
+	})
 }
 
 // Starting a child and consuming its source commit together, so another pod

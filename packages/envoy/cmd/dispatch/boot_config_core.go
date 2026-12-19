@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
@@ -123,10 +124,22 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL"); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.CacheReplayOff, err = fillOff(env, "DISPATCH_CACHE_REPLAY"); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.TransactionEvidenceAfter, err = transactionEvidenceAfter(env); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.TransactionSpansAfter, err = transactionSpansAfter(env); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.MeaningVectorsFillPacing, err = meaningVectorsFillPacing(env); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.MeaningVectorOwnerRepairCopies, err = meaningVectorOwnerRepairCopies(env); err != nil {
 		return bootConfig{}, err
 	}
 	return boot, nil
@@ -301,7 +314,41 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	}
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 || value >= api.SearchStatementBound {
-		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, api.SearchStatementBound)
+		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search's statements, such as 3s; leave it unset for no hedge)", raw, api.SearchStatementBound)
+	}
+	return value, nil
+}
+
+// transactionEvidenceAfter reads DISPATCH_TRANSACTION_EVIDENCE_AFTER, a Go duration with
+// whitespace at either end ignored: how long Postgres's view must prove a transaction open before
+// the store's transaction watch logs its evidence record. Unset or empty, it is 0, none. A value
+// that is not a positive duration below longtx.After refuses the boot, naming the variable: from
+// longtx.After on, the transaction's long-transaction record names it already.
+func transactionEvidenceAfter(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_TRANSACTION_EVIDENCE_AFTER"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 || value >= longtx.After {
+		return 0, fmt.Errorf("DISPATCH_TRANSACTION_EVIDENCE_AFTER=%q (expected a positive Go duration below %s, such as 2.5s; leave it unset for no evidence record)", raw, longtx.After)
+	}
+	return value, nil
+}
+
+// transactionSpansAfter reads DISPATCH_TRANSACTION_SPANS_AFTER, a Go duration with whitespace at
+// either end ignored: how long a candidate's client span must stay open before the store's
+// transaction watch logs its span records. Unset or empty, it is 0, none. A value that is not a
+// positive duration below longtx.After refuses the boot, naming the variable, as
+// DISPATCH_TRANSACTION_EVIDENCE_AFTER's does.
+func transactionSpansAfter(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_TRANSACTION_SPANS_AFTER"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 || value >= longtx.After {
+		return 0, fmt.Errorf("DISPATCH_TRANSACTION_SPANS_AFTER=%q (expected a positive Go duration below %s, such as 1s; leave it unset for no span record)", raw, longtx.After)
 	}
 	return value, nil
 }
@@ -387,5 +434,24 @@ func meaningVectorsFillPacing(env settingValues) (api.MeaningVectorsPacing, erro
 		}
 		pacing.WALBytesPerSecond = rate
 	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_BATCH")); raw != "" {
+		size, err := strconv.Atoi(raw)
+		if err != nil || size <= 0 {
+			return api.MeaningVectorsPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_BATCH=%q (expected a positive whole number of sources, such as 200)", raw)
+		}
+		pacing.Batch = size
+	}
 	return pacing, nil
+}
+
+func meaningVectorOwnerRepairCopies(env settingValues) (int, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_MEANING_REPAIR_BATCH"))
+	if raw == "" {
+		return store.DefaultMeaningVectorOwnerRepairCopies, nil
+	}
+	copies, err := strconv.Atoi(raw)
+	if err != nil || copies <= 0 {
+		return 0, fmt.Errorf("DISPATCH_MEANING_REPAIR_BATCH=%q (expected a positive whole number of copies, such as 1)", raw)
+	}
+	return copies, nil
 }

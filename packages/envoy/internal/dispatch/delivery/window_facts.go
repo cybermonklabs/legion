@@ -245,27 +245,24 @@ func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, c
 // review and a pull request event that applies stamp the row themselves. write answers whether
 // it wrote.
 func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number int, head string, touch bool, write func(pgx.Tx) (bool, error)) (bool, error) {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
 	onConflict := "do update set updated_at = pull_request_window_facts.updated_at where false"
 	if touch {
 		onConflict = "do update set updated_at = clock_timestamp()"
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
-		values ($1, $2, $3, $4, clock_timestamp())
-		on conflict (repo, number) `+onConflict,
-		repo, number, head, windowNames(mergewindow.UnreadState)); err != nil {
-		return false, err
-	}
-	wrote, err := write(tx)
-	if err != nil {
-		return false, err
-	}
-	return wrote, tx.Commit(ctx)
+	var wrote bool
+	err := pool.RunHolding(ctx, pgx.TxOptions{}, windowPullHold(repo, number), func(tx pgx.Tx) error {
+		if _, err := store.TryWrite(ctx, tx, `
+			insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
+			values ($1, $2, $3, $4, clock_timestamp())
+			on conflict (repo, number) `+onConflict,
+			repo, number, head, windowNames(mergewindow.UnreadState)); err != nil {
+			return err
+		}
+		var err error
+		wrote, err = write(tx)
+		return err
+	})
+	return wrote, err
 }
 
 // recordWindowPullRequestEvent writes a pr envelope's facts: its head, its draft flag (the
@@ -562,8 +559,13 @@ func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvel
 	default:
 		return false, nil
 	}
-	tag, err := pool.Exec(ctx, statement, e.repo, head, e.p["head_ref"], e.p["base_sha"])
-	return tag.RowsAffected() > 0, err
+	var wrote bool
+	err := pool.RunHolding(ctx, pgx.TxOptions{}, windowGroupsHold(e.repo), func(tx pgx.Tx) error {
+		tag, err := store.TryWrite(ctx, tx, statement, e.repo, head, e.p["head_ref"], e.p["base_sha"])
+		wrote = tag.RowsAffected() > 0
+		return err
+	})
+	return wrote, err
 }
 
 // recordWindowPush moves the default branch's recorded head only from the head the push extends

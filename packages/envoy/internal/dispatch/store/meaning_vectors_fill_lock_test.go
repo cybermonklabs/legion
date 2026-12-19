@@ -36,7 +36,7 @@ func TestMeaningVectorFillRetriesLockedSpan(t *testing.T) {
 	if _, err := writer.Exec(ctx, `update embeddings set model = 'new' where kind = 'issue' and id = 'LABL-2'`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.FillMeaningVectorsBatch(ctx)
+	_, err = db.FillMeaningVectorsBatch(ctx, 200)
 	if !errors.Is(err, ErrMeaningVectorsFillPaused) {
 		t.Fatalf("locked later row: batch returned %v, want the retry sentinel", err)
 	}
@@ -48,7 +48,7 @@ func TestMeaningVectorFillRetriesLockedSpan(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Control: the same span completes when its writer no longer holds a row.
-	batch, err := db.FillMeaningVectorsBatch(ctx)
+	batch, err := db.FillMeaningVectorsBatch(ctx, 200)
 	if err != nil || batch.Written != 2 {
 		t.Fatalf("released span: wrote %d, error %v; want both rows", batch.Written, err)
 	}
@@ -76,7 +76,7 @@ func TestMeaningVectorFillDoesNotLockOwner(t *testing.T) {
 	if _, err := owner.Exec(ctx, `select 1 from issues where key = 'LABL-1' for update`); err != nil {
 		t.Fatal(err)
 	}
-	batch, err := db.FillMeaningVectorsBatch(ctx)
+	batch, err := db.FillMeaningVectorsBatch(ctx, 200)
 	if err != nil || batch.Written != 1 {
 		t.Fatalf("with the owner locked: wrote %d, error %v; want one row without waiting", batch.Written, err)
 	}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  An observer read left open when its connection closed, as a PostgreSQL restart closes it with a
+  FATAL answer and no Terminate, no longer stays counted incomplete in every later
+  acknowledgement: each observer connection reads its backend's start as it connects, and a read on
+  the replacement connection ends the open read once it finds that backend gone. A failed read, or
+  the same backend still there, ends nothing.
+time: 2026-12-12T12:44:02Z
+custom:
+    Issue: LINUX-2878

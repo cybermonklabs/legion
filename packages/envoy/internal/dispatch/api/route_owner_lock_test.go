@@ -88,6 +88,7 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the project proven sessions on route", route: "PUT /api/v1/projects/{key}/proven-sessions (putProjectProvenSessions)", ready: readyProjectProvenSessionsOn},
 	{name: "the project proven sessions off route", route: "DELETE /api/v1/projects/{key}/proven-sessions (deleteProjectProvenSessions)", ready: readyProjectProvenSessionsOff},
 	{name: "the project default repository route", route: "PUT /api/v1/projects/{key}/default-repository (putProjectDefaultRepository)", ready: readyProjectDefaultRepository},
+	{name: "the v2 project patch route", route: "PATCH /api/v2/projects/{key} (patchProjectV2)", ready: readyProjectPatchV2},
 	{name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)", ready: readyProjectFileUpload},
 	{name: "the ask follow route", route: "PUT /api/v1/asks/{id}/followers/{session_id} (changeAskFollower)", ready: readyAskFollow},
 }
@@ -239,13 +240,14 @@ func projectDesignNotes(t *testing.T, fixture itemRowFixture, spec string) model
 }
 
 // readyArtifactRemoval drives DELETE /api/v1/artifacts/{id} on an untouched document of the issue,
-// which removes it under the issue's owner lock beginRemovalWrite takes before the document's room
-// (removeArtifact).
+// which removes it under the issue's owner lock beginRemovalWrite holds before the document's room
+// (removeArtifact). The removal's deletes before its node write are tries (removeArtifactOnce), so
+// the witness holds back the document's node write alone (graph_nodes).
 func readyArtifactRemoval(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Removal")
 	document := emptyDocument(t, fixture.handler, fixture.issueKey, "Scratch")
-	return fixture.routeWrite(t, "the document it removes",
+	write := fixture.routeWrite(t, "the document it removes",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return removeDocument(t, handler, document.ID)
 		},
@@ -263,6 +265,8 @@ func readyArtifactRemoval(t *testing.T, base routeFixture) lockedItemWrite {
 				t.Fatal("the document is still there after its removal answered 204")
 			}
 		})
+	write.writing = "graph_nodes"
+	return write
 }
 
 // readyNamedVersion drives POST /api/v1/artifacts/{id}/versions on the issue's spec, which names
@@ -444,6 +448,10 @@ func readyResultRecord(t *testing.T, base routeFixture, heldOnTheChecksIssue boo
 	verification := uploadDocument(t, fixture.handler, "/api/v1/issues/"+fixture.issueKey, "verification.md", twoChecks)
 	child := decodeBody[model.Issue](t, dispatchRequest(t, fixture.handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "LOCK", "title": "Child", "parent": fixture.issueKey, "force": true}, "alice"))
+	// Publish the recorder's role during setup: recordResult's convenience helper would do
+	// that write first, and the waiter would be the single-owner role publication rather
+	// than the result writer's multi-owner hold.
+	holdRole(t, fixture.handler, child.Key, "implementer", "ses-implementer")
 	var reworded int
 	write := fixture.routeWrite(t, "the result it records",
 		func(handler http.Handler) *httptest.ResponseRecorder {
@@ -727,6 +735,29 @@ func readyProjectDefaultRepository(t *testing.T, base routeFixture) lockedItemWr
 			}
 			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and default_repo = 'acme/widgets'`, "LOCK"); set != 1 {
 				t.Fatal("the project names no default repository after the route answered 200")
+			}
+		})
+	write.owner = store.ProjectOwner("LOCK")
+	return write
+}
+
+// readyProjectPatchV2 drives PATCH /api/v2/projects/{key} naming the default repository, whose
+// write takes the project's owner lock first (patchProjectV2, writeProjectDefaultRepository).
+func readyProjectPatchV2(t *testing.T, base routeFixture) lockedItemWrite {
+	t.Helper()
+	fixture := base.issue(t, "Project patch")
+	write := fixture.routeWrite(t, "the project's default repository",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/LOCK",
+				map[string]any{"default_repository": "acme/widgets"}, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusOK {
+				t.Fatalf("patch the project once the lock was released: status=%d body=%s",
+					answer.Code, answer.Body.String())
+			}
+			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and default_repo = 'acme/widgets'`, "LOCK"); set != 1 {
+				t.Fatal("the project names no default repository after the patch answered 200")
 			}
 		})
 	write.owner = store.ProjectOwner("LOCK")

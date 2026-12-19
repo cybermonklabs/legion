@@ -85,8 +85,9 @@ func anotherBuildServes(ctx context.Context, q store.Queryer) (bool, error) {
 // route that makes that write sends ahead of it with its copies read (SettleCopiesOf,
 // lockedCopiesOf), one round trip, and keeps on the ledger for it: the live processes
 // anotherBuildServes reads (processes.QueueLive), and, where the transaction holds no write to the
-// document yet, the room-sync members its live write's flush reads, with whether this connection
-// holds the document's lock (flushOtherRooms, queueRoomQueryMembers). The copies read comes after
+// document yet and did not begin holding its room (reservedRoom), whose flush its hold made, the
+// room-sync members its live write's flush reads, with whether this connection holds the
+// document's lock (flushOtherRooms, queueRoomQueryMembers). The copies read comes after
 // the document owner's lock and the copy lock, and before the document's lock, where the write
 // reads them too. Each is taken by the first read it stands in for (Ledger.takeLiveAhead,
 // Ledger.takeMembersAhead), and the members are dropped once the transaction takes the
@@ -95,10 +96,11 @@ func anotherBuildServes(ctx context.Context, q store.Queryer) (bool, error) {
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
 type blockWriteReads struct {
-	ledger  *Ledger
-	room    string
-	live    []processes.Process
-	members *roomMembersRead
+	ledger   *Ledger
+	room     string
+	reserved bool
+	live     []processes.Process
+	members  *roomMembersRead
 }
 
 // readAheadOfBlockWrite takes, in tx, the owner's lock of the document artifactID, whose ask block
@@ -120,13 +122,13 @@ func readAheadOfBlockWrite(ctx context.Context, tx pgx.Tx, artifactID string) (*
 	if err != nil || owner.Retired {
 		return nil, err
 	}
-	return &blockWriteReads{ledger: ledger, room: artifactID}, nil
+	return &blockWriteReads{ledger: ledger, room: artifactID, reserved: reservedRoom(ctx, artifactID)}, nil
 }
 
 // queue queues the reads in b.
 func (r *blockWriteReads) queue(b *pgx.Batch) {
 	processes.QueueLive(b, &r.live)
-	if r.ledger.liveWriteFor(r.room) == nil {
+	if !r.reserved && r.ledger.liveWriteFor(r.room) == nil {
 		r.members = &roomMembersRead{}
 		queueRoomQueryMembers(b, r.room, true, r.members)
 	}
@@ -257,9 +259,8 @@ func withoutUnkeptAskAttributes(node *pmdoc.Node) bool {
 // transaction plans (plannedAskNodeAnswer), and it is kept as its row holds it, its answer's only
 // record, the rule asks.NodeAnswer.ApplyTo follows: an ask a process of the release before wrote,
 // until the boot step's backfill marks it, and an ask on a document whose address is past the
-// store's bound, whose row no write marks (graphstore.AskFacts). The decisions step's catch-up
-// catches up only a row this build marked, so such a row owes it nothing, and the rule is the
-// kept state's alone. onItsNode is what the carry reads a version's ask blocks against
+// store's bound, whose row no write marks (graphstore.AskFacts); the rule is the kept state's
+// alone. onItsNode is what the carry reads a version's ask blocks against
 // (asksAgreeWithTheirNodes), which so reads an ask whose row names no node as its row holds it
 // too, and what settlement and an issue's ask-state writes keep once the fleet is one build
 // wherever the node the row names is not behind the row (keptFromItsNode).
@@ -284,21 +285,17 @@ func onItsNode(ask model.Ask, nodes map[string]askNodeAnswer) model.Ask {
 // the ask's blocks (keptAskState): as onItsNode reads it, but as the row holds it where the node
 // the row names is behind the row. The one writer of an answer state writes the row and the node
 // in one transaction (asks.Settle), so the two differ only where a process of the release before
-// wrote the row alone, before the decisions step's catch-up states it on the node at its next
-// tick: an answer, a change of an answer, a resolution or a reopen that release wrote into the row
-// of an ask whose node holds another state or answer, or none, as the node of an ask this build
-// opened holds none. There the row is the newer of the two, and a node that holds no answer state,
-// another state than the row's, or for an answered ask another answer (answeredOtherwise), that no
-// change the transaction plans puts there (askNodeAnswer.planned), is behind it. That release's
-// last process can leave the fleet before the tick, and a version written in between keeps the
-// state, the answerer and the time that release recorded, which its CLI and pages read off the
-// version (R5), where the node's would take them off for good, since the catch-up writes no
-// version. Once the node is caught up it holds the row's state and answer, and the node decides
-// (R3), so this comparison serves nothing once the catch-up's last pass has run clean. An ask whose
-// row names no node is not compared here: onItsNode keeps it as its row holds it.
+// wrote the row alone: an answer, a change of an answer, a resolution or a reopen that release
+// wrote into the row of an ask whose node holds another state or answer, or none, as the node of
+// an ask this build opened holds none. There the row is the newer of the two, and a node that
+// holds no answer state, another state than the row's, or for an answered ask another answer
+// (answeredOtherwise), that no change the transaction plans puts there (askNodeAnswer.planned), is
+// behind it. A version written then keeps the state, the answerer and the time that release
+// recorded, which its CLI and pages read off the version (R5), where the node's would take them
+// off for good. Where the node holds the row's state and answer, the node decides (R3). An ask
+// whose row names no node is not compared here: onItsNode keeps it as its row holds it.
 //
 // kept for one release: stored-ask-state
-// kept for one release: catch-up
 func keptFromItsNode(ask model.Ask, nodes map[string]askNodeAnswer) model.Ask {
 	if held, stated := nodes[ask.ID]; stated && !held.planned && (held.State != ask.State || answeredOtherwise(ask, held.NodeAnswer)) {
 		return ask
@@ -313,7 +310,6 @@ func keptFromItsNode(ask model.Ask, nodes map[string]askNodeAnswer) model.Ask {
 // row alone, so such a node is behind the row as one in another state is (keptFromItsNode).
 //
 // kept for one release: stored-ask-state
-// kept for one release: catch-up
 func answeredOtherwise(ask model.Ask, node asks.NodeAnswer) bool {
 	return ask.State == asks.StateAnswered && ask.Answer != nil && !node.Gave(*ask.Answer)
 }

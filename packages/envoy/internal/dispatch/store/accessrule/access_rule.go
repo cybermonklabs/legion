@@ -63,7 +63,8 @@ const SessionOwnerLock = "dispatch-session-owner"
 // It first takes each person's SessionOwnerLock, exclusive, in login order
 // (lockSessionOwnersSQL), so two changes that lock the same people never wait on each other in a
 // cycle; it is the last advisory lock its callers take. A pair is written only where no row holds
-// it, as session_projects' are.
+// it, as session_projects' are. A caller that must not wait for that lock inside its transaction
+// records through TryRecordReachedProjects instead.
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
@@ -71,6 +72,53 @@ func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string
 	if _, err := tx.Exec(ctx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
 		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 	}
+	return recordReached(ctx, tx, keys, people)
+}
+
+// SessionOwnersHeldError is TryRecordReachedProjects finding another transaction holding the
+// SessionOwnerLock of People, a session's tie to each (access.TieSession) or another change of
+// theirs: it recorded nothing, and its caller's transaction, which holds the locks taken before it,
+// rolls back, waits for those people outside any transaction (access: waitForSessionOwners) and
+// runs again. Its text names no person, so a caller that logs it writes no email.
+type SessionOwnersHeldError struct {
+	People []string
+}
+
+func (e *SessionOwnersHeldError) Error() string {
+	return fmt.Sprintf("another transaction holds the sessions of %d of the people who lost a project", len(e.People))
+}
+
+// TryRecordReachedProjects is RecordReachedProjects for a caller whose transaction takes the
+// SessionOwnerLocks last, after locks and rows of its own, and so cannot hold them before it
+// begins: it takes each person's lock without waiting, in login order, and records the pairs once
+// it holds every one. Where another transaction holds any, it records nothing and answers a
+// *SessionOwnersHeldError naming those people. The locks taken meanwhile are the transaction's,
+// which its caller rolls back.
+func TryRecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
+	if len(keys) == 0 || len(people) == 0 {
+		return nil
+	}
+	var held []string
+	if err := tx.QueryRow(ctx, trySessionOwnersSQL, people).Scan(&held); err != nil {
+		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
+	}
+	if len(held) > 0 {
+		return &SessionOwnersHeldError{People: held}
+	}
+	return recordReached(ctx, tx, keys, people)
+}
+
+// trySessionOwnersSQL takes the SessionOwnerLock of each person $1 names without waiting, in login
+// order, as lockSessionOwnersSQL takes them waiting, and answers the people whose lock another
+// transaction holds.
+const trySessionOwnersSQL = `select coalesce(array_agg(login) filter (where not taken), '{}')
+	from (select lost.login, pg_try_advisory_xact_lock(hashtext('` + SessionOwnerLock + `'), hashtext(lost.login)) as taken
+		from (select distinct tied.login from unnest($1::text[]) as tied (login)
+			order by tied.login offset 0) as lost) as tried`
+
+// recordReached writes the pairs of RecordReachedProjects once its caller holds the people's
+// SessionOwnerLocks.
+func recordReached(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	lost := lostProjectSQL(`
 		join projects lost on lost.key = any($1::text[])`, `tied.login = any($2::text[])`, "lost")
 	if _, err := tx.Exec(ctx, insertReachedSQL("lost.key", lost), keys, people); err != nil {

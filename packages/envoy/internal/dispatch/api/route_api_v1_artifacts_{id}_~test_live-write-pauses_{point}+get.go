@@ -8,7 +8,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
 	Auth:        authAny,
-	Description: "Test hook: wait until a live write parks at the armed pause.",
+	Description: "Test hook: wait until a live write, or the compaction sweep's pass, parks at the armed pause.",
 	Handler:     (*server).awaitLiveWriteParked,
 	TestHook:    true,
 	ID:          &idRoute{Reason: "a test hook's document id, naming a live room rather than a stored document"},

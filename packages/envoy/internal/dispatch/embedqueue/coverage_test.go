@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -54,13 +53,6 @@ func (e *placeEmbedder) Limits() embed.Limits { return e.limits }
 func (e *placeEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType) ([][]float32, error) {
 	e.calls = append(e.calls, append([]string(nil), texts...))
 	return fakeVectors(len(texts)), nil
-}
-
-// querier is what the seeding helpers write through: the pool, or one connection whose triggers
-// are off (withTriggersOff).
-type querier interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // withTriggersOff runs fn on one connection whose session_replication_role is replica, the
@@ -452,7 +444,10 @@ func TestCoverRepairsAStaleRow(t *testing.T) {
 }
 
 // seedSpec gives issueKey its primary document, as issue creation does, with spec as its first
-// version, and returns the document's id.
+// version, and returns the document's id. A version updates a free vectorless row in place
+// (20261211140312), otherwise leaving the issue owed its text (20261209213003). enqueueOwedText
+// writes that text where it is owed, so every fixture starts with the row waiting at its title
+// and spec. A test of the spec trigger itself uses addVersion without that extra enqueue.
 func seedSpec(t *testing.T, q querier, project, issueKey, spec string) string {
 	t.Helper()
 	var artifactID string
@@ -464,7 +459,21 @@ func seedSpec(t *testing.T, q querier, project, issueKey, spec string) string {
 		t.Fatalf("seed the primary document of %s: %v", issueKey, err)
 	}
 	addVersion(t, q, artifactID, 1, spec)
+	enqueueOwedText(t, q, issueKey)
 	return artifactID
+}
+
+// enqueueOwedText writes the text issueKey is owed, where embeddings_issue_owed owes it one, to
+// the issue's row through embeddings_enqueue, which starts the row's wait at that text and keeps
+// the vector it holds, and deletes the owed row: the issue's row as it waits for the queue's
+// embed of that text. A write with the triggers off owes nothing, and leaves nothing to write.
+func enqueueOwedText(t *testing.T, q querier, issueKey string) {
+	t.Helper()
+	mustExec(t, q, `
+		select embeddings_enqueue('issue', i.key, `+issueText+`)
+		from embeddings_issue_owed o join issues i on i.key = o.issue_key
+		where o.issue_key = $1`, issueKey)
+	mustExec(t, q, `delete from embeddings_issue_owed where issue_key = $1`, issueKey)
 }
 
 func addVersion(t *testing.T, q querier, artifactID string, number int, markdown string) {
@@ -494,9 +503,10 @@ func embeddedTexts(e *placeEmbedder) map[string]bool {
 	return texts
 }
 
-// An issue embeds its title and its spec: a new version of its primary document queues the issue
-// again at the title, a blank line and that version's markdown, a title change keeps the spec,
-// and the coverage pass builds the same text, so it changes nothing the triggers wrote.
+// An issue embeds its title and its spec: a new version of its primary document leaves the issue's
+// row as it was and the issue owed its text, the queue embeds the title, a blank line and that
+// version's markdown, a title change keeps the spec, and the coverage pass builds the same text,
+// so it changes nothing the queue wrote.
 func TestASpecEditRequeuesTheIssueWithItsTitleAndSpec(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -508,20 +518,26 @@ func TestASpecEditRequeuesTheIssueWithItsTitleAndSpec(t *testing.T) {
 	drain(t, deps)
 
 	const markdown = "## Problem\n\nNaïve café — the spec 🚀\n"
+	embedded := snapshotRows(t, database)["issue/SPEC-1"]
 	addVersion(t, database.Pool, spec, 2, markdown)
 	want := title + "\n\n" + markdown
-	if text, pending := issueRow(t, database, "SPEC-1"); text != want || !pending {
-		t.Fatalf("after the spec edit the issue's row holds %q (pending %t), want %q pending", text, pending, want)
+	if row := snapshotRows(t, database)["issue/SPEC-1"]; row != embedded || !issueOwed(t, database, "SPEC-1") {
+		t.Fatalf("after the spec edit the issue's row is %+v and the issue owed %t, want the row as it was, %+v, and the issue owed",
+			row, issueOwed(t, database, "SPEC-1"), embedded)
 	}
 	drain(t, deps)
 	if !embeddedTexts(embedder)[want] {
 		t.Errorf("the embedder never received %q: %v", want, embedder.calls)
 	}
+	if text, pending := issueRow(t, database, "SPEC-1"); text != want || pending || issueOwed(t, database, "SPEC-1") {
+		t.Fatalf("after the drain the issue's row holds %q (pending %t) and the issue is owed %t, want %q embedded and nothing owed",
+			text, pending, issueOwed(t, database, "SPEC-1"), want)
+	}
 
 	before := snapshotRows(t, database)
 	cover(t, deps)
 	if after := snapshotRows(t, database); after["issue/SPEC-1"] != before["issue/SPEC-1"] {
-		t.Errorf("Cover changed the issue's row the trigger wrote:\n before %+v\n after  %+v", before["issue/SPEC-1"], after["issue/SPEC-1"])
+		t.Errorf("Cover changed the issue's row the queue wrote:\n before %+v\n after  %+v", before["issue/SPEC-1"], after["issue/SPEC-1"])
 	}
 
 	mustExec(t, database.Pool, `update issues set title = 'Renamed' where key = 'SPEC-1'`)
@@ -591,7 +607,8 @@ func TestCoverRequeuesAnIssueEmbeddedWithItsTitleAlone(t *testing.T) {
 }
 
 // A spec that is empty or holds only white space adds nothing to the issue's text: the issue
-// embeds its title alone, and the coverage pass agrees.
+// embeds its title alone, whether the blank spec is its first version or a later one the queue
+// builds the text of, and the coverage pass agrees.
 func TestAnIssueWhoseSpecIsBlankEmbedsItsTitleAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -600,17 +617,18 @@ func TestAnIssueWhoseSpecIsBlankEmbedsItsTitleAlone(t *testing.T) {
 	if text, _ := issueRow(t, database, "BLNK-1"); text != "Title" {
 		t.Fatalf("with an empty spec the issue's row holds %q, want the title alone", text)
 	}
+	deps := Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}
 	addVersion(t, database.Pool, spec, 2, "A spec")
+	drain(t, deps)
 	if text, _ := issueRow(t, database, "BLNK-1"); text != "Title\n\nA spec" {
 		t.Fatalf("with a spec the issue's row holds %q, want the title and the spec", text)
 	}
 	addVersion(t, database.Pool, spec, 3, " \n\t\n")
+	drain(t, deps)
 	if text, _ := issueRow(t, database, "BLNK-1"); text != "Title" {
 		t.Fatalf("with a blank spec the issue's row holds %q, want the title alone", text)
 	}
 
-	deps := Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}
-	drain(t, deps)
 	before := snapshotRows(t, database)["issue/BLNK-1"]
 	cover(t, deps)
 	if after := snapshotRows(t, database)["issue/BLNK-1"]; after != before {
@@ -618,58 +636,108 @@ func TestAnIssueWhoseSpecIsBlankEmbedsItsTitleAlone(t *testing.T) {
 	}
 }
 
-// The repair is a compare-and-swap: a trigger write that commits after the pass read the row and
-// before it updated it wins, keeping the trigger's text, hash, claim and counters. The trigger's
-// transaction holds the row while the pass's update waits on it, so the interleaving is exact.
+// The repair is a compare-and-swap: a trigger write that lands after the pass read the row and
+// before it updated it wins, keeping the trigger's text, hash, claim and counters. A write that
+// commits after the change's snapshot and before its update meets the row is caught by the
+// update's guard, which it checks again on the row's newest version: a function of the test
+// (pause_cover_change) holds the change there while the write commits, and its wait sets no
+// lock_timeout of its own, since what it stands for, the time between the two, is no lock wait. A
+// write whose transaction still holds the row when the change reaches it is waited for by
+// nothing: the change's 1 ms lock try refuses it, the pass leaves the row to the next pass and
+// returns, and the write then commits.
 func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	seedIssue(t, database, "CASW", "CASW-1", "First title")
-	withTriggersOff(t, database, func(q querier) {
-		mustExec(t, q, `update issues set title = 'Restored title' where key = 'CASW-1'`)
+	// openLiveWrite seeds an issue whose row's text is stale, and opens the trigger write: the
+	// issue's live title, written with its trigger on, and a claim with counters on its row.
+	openLiveWrite := func(t *testing.T) (*store.Store, pgx.Tx, time.Time) {
+		database := storetest.Open(t)
+		ctx := context.Background()
+		seedIssue(t, database, "CASW", "CASW-1", "First title")
+		withTriggersOff(t, database, func(q querier) {
+			mustExec(t, q, `update issues set title = 'Restored title' where key = 'CASW-1'`)
+		})
+		claimedUntil := time.Now().Add(time.Hour).Truncate(time.Microsecond)
+		writer, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the writer: %v", err)
+		}
+		t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
+		if _, err := writer.Exec(ctx, `update issues set title = 'Live title' where key = 'CASW-1'`); err != nil {
+			t.Fatalf("live write: %v", err)
+		}
+		if _, err := writer.Exec(ctx, `
+			update embeddings set attempt_count = 2, confirmed_failures = 1, next_attempt_at = $1
+			where kind = 'issue' and id = 'CASW-1'`, claimedUntil); err != nil {
+			t.Fatalf("claim the live row: %v", err)
+		}
+		return database, writer, claimedUntil
+	}
+	requireLiveWrite := func(t *testing.T, database *store.Store, claimedUntil time.Time) {
+		t.Helper()
+		var text, hash, liveHash string
+		var attempts, confirmed int
+		var nextAttempt time.Time
+		if err := database.Pool.QueryRow(context.Background(), `
+			select text_snapshot, content_hash, encode(sha256(convert_to('Live title', 'UTF8')), 'hex'), attempt_count, confirmed_failures, next_attempt_at
+			from embeddings where kind = 'issue' and id = 'CASW-1'`,
+		).Scan(&text, &hash, &liveHash, &attempts, &confirmed, &nextAttempt); err != nil {
+			t.Fatalf("read the row: %v", err)
+		}
+		if text != "Live title" || hash != liveHash || attempts != 2 || confirmed != 1 || !nextAttempt.Equal(claimedUntil) {
+			t.Errorf("row after the pass: text %q hash %q attempts %d confirmed %d next %v; want the live write's 'Live title', its hash, 2, 1, %v",
+				text, hash, attempts, confirmed, nextAttempt, claimedUntil)
+		}
+	}
+	t.Run("committed during the change", func(t *testing.T) {
+		t.Parallel()
+		database, writer, claimedUntil := openLiveWrite(t)
+		ctx := context.Background()
+		mustExec(t, database.Pool, `create function pause_cover_change(vector boolean) returns boolean language plpgsql set lock_timeout = 0 as $$
+			begin perform pg_advisory_xact_lock(712880); return vector; end $$`)
+		paused := repairStaleIssues
+		paused.change = strings.Replace(repairStaleIssues.change, "e.embedding is not null as vector", "pause_cover_change(e.embedding is not null) as vector", 1)
+		if paused.change == repairStaleIssues.change {
+			t.Fatal("the repair's change no longer reads its rows' vector flags where the pause goes")
+		}
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the holder: %v", err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		mustExec(t, holder, `select pg_advisory_xact_lock(712880)`)
+		second := storetest.SecondProcess(t, database)
+		var repaired int64
+		walked := make(chan error, 1)
+		go func() {
+			walked <- coverStep{&repaired, paused, []any{issueKind}, coverageStatementRows}.walk(ctx, second.Pool, func() {}, issueKind)
+		}()
+		storetest.WaitForLockWaiters(t, holder, 1)
+		if err := writer.Commit(ctx); err != nil {
+			t.Fatalf("commit the live write: %v", err)
+		}
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("let the change go: %v", err)
+		}
+		if err := testwait.Receive(t, "the repair once its change was let go", walked); err != nil {
+			t.Fatalf("repair: %v", err)
+		}
+		if repaired != 0 {
+			t.Errorf("the repair wrote %d rows over the live write, want none", repaired)
+		}
+		requireLiveWrite(t, database, claimedUntil)
 	})
-	claimedUntil := time.Now().Add(time.Hour).Truncate(time.Microsecond)
-	writer, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the writer: %v", err)
-	}
-	defer writer.Rollback(ctx)
-	if _, err := writer.Exec(ctx, `update issues set title = 'Live title' where key = 'CASW-1'`); err != nil {
-		t.Fatalf("live write: %v", err)
-	}
-	if _, err := writer.Exec(ctx, `
-		update embeddings set attempt_count = 2, confirmed_failures = 1, next_attempt_at = $1
-		where kind = 'issue' and id = 'CASW-1'`, claimedUntil); err != nil {
-		t.Fatalf("claim the live row: %v", err)
-	}
-
-	second := storetest.SecondProcess(t, database)
-	passDone := make(chan error, 1)
-	go func() {
-		passDone <- Cover(ctx, Deps{Store: second, Embedder: newPlaceEmbedder(configuredIdentity)})
-	}()
-	storetest.WaitForLockWaiters(t, writer, 1)
-	if err := writer.Commit(ctx); err != nil {
-		t.Fatalf("commit the live write: %v", err)
-	}
-	if err := testwait.Receive(t, "Cover to return once the live write committed", passDone); err != nil {
-		t.Fatalf("Cover: %v", err)
-	}
-
-	var text, hash, liveHash string
-	var attempts, confirmed int
-	var nextAttempt time.Time
-	if err := database.Pool.QueryRow(ctx, `
-		select text_snapshot, content_hash, encode(sha256(convert_to('Live title', 'UTF8')), 'hex'), attempt_count, confirmed_failures, next_attempt_at
-		from embeddings where kind = 'issue' and id = 'CASW-1'`,
-	).Scan(&text, &hash, &liveHash, &attempts, &confirmed, &nextAttempt); err != nil {
-		t.Fatalf("read the row: %v", err)
-	}
-	if text != "Live title" || hash != liveHash || attempts != 2 || confirmed != 1 || !nextAttempt.Equal(claimedUntil) {
-		t.Errorf("row after the pass: text %q hash %q attempts %d confirmed %d next %v; want the live write's 'Live title', its hash, 2, 1, %v",
-			text, hash, attempts, confirmed, nextAttempt, claimedUntil)
-	}
+	t.Run("held through the pass", func(t *testing.T) {
+		t.Parallel()
+		database, writer, claimedUntil := openLiveWrite(t)
+		ctx := context.Background()
+		if err := Cover(ctx, Deps{Store: storetest.SecondProcess(t, database), Embedder: newPlaceEmbedder(configuredIdentity)}); err != nil {
+			t.Fatalf("Cover beside the held live write: %v", err)
+		}
+		if err := writer.Commit(ctx); err != nil {
+			t.Fatalf("commit the live write: %v", err)
+		}
+		requireLiveWrite(t, database, claimedUntil)
+	})
 }
 
 // A vector another identity made leaves the index's rows: a row embedded at its current text goes
@@ -1160,14 +1228,11 @@ func TestTheIdentityStepsRunOnceTheQueueFirstEmbeds(t *testing.T) {
 		t.Fatal("the coverage loop settled with nothing owed while the embedder does not answer: its boot pass did not skip the identity steps")
 	}
 	retried := loop.next(t, "the scan loop's wait for ANSR-1's retry")
-	var attempts int
-	var retryAt time.Time
-	var dueOnTheDatabase bool
-	if err := database.Pool.QueryRow(ctx, `
-		select attempt_count, next_attempt_at, next_attempt_at <= now() from embeddings where kind = 'issue' and id = 'ANSR-1'`,
-	).Scan(&attempts, &retryAt, &dueOnTheDatabase); err != nil {
-		t.Fatalf("read ANSR-1's retry: %v", err)
+	claim, found := claimOf(t, database, "issue", "ANSR-1")
+	if !found {
+		t.Fatal("ANSR-1 holds no claim after its failed embed, want the retry written to it")
 	}
+	attempts, retryAt, dueOnTheDatabase := claim.attempts, claim.until, !claim.live
 	if want := booted.Add(retry.Delay(1)); attempts != 1 || !retryAt.Equal(want) || !dueOnTheDatabase {
 		t.Fatalf("ANSR-1 after its failed embed: attempt %d, retried at %v (due on the database's clock: %t); want attempt 1 retried at %v, retry.Delay(1) (%v) past the queue's clock at the failure, a moment the database's clock has reached",
 			attempts, retryAt, dueOnTheDatabase, want, retry.Delay(1))

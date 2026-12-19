@@ -183,10 +183,13 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		rig := newLifetimeRig(t, database)
 		bounds := taskProgressLimits
 		bounds.statement = time.Millisecond
+		// The lock bound is 1 ms too, so it is set past the statement bound here: the row is the
+		// statement bound's.
+		bounds.lock = time.Second
 		rig.test.bounds = &bounds
 		// A statement the server finishes within the millisecond would pass the bound, so each
 		// snapshot waits behind a lock past it: the statement bound, at 1 ms, ends the wait
-		// before the lock bound's 200 ms could.
+		// before the lock bound could.
 		hold := &lockstep.Hold{Name: "issue_task_progress_rules in access exclusive mode"}
 		lockstep.Begin(t, database, hold)
 		if _, err := hold.Tx.Exec(ctx, `lock table issue_task_progress_rules in access exclusive mode`); err != nil {
@@ -216,39 +219,75 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
 	})
-	t.Run("the transaction bound ends a publish parked past four seconds with no idle bound", func(t *testing.T) {
+	t.Run("the transaction bound ends a publish held in its write past four seconds, under a session default of five seconds", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
 		keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
+		// Every session of the row's database opened from here on, the worker's among them, starts
+		// with transaction_timeout at 5 s, which a transaction inherits at its begin. The begin
+		// query sets 0 before 4 s, so the batch's own 4 s bound ends the held publish, not the
+		// session default's 5 s; its control, the begin query without the 0 (control cZ), ends it
+		// at the client's deadline instead.
+		var name string
+		if err := database.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" set transaction_timeout = '5s'"); err != nil {
+			t.Fatalf("set the database's default transaction_timeout: %v", err)
+		}
+		// The first publish's write of an issue's row sleeps 10 s on the server, with the client
+		// waiting for its answer, and the statement bound is lifted past it: the transaction bound
+		// ends the write, and the client, whose deadline is taskProgressClientMargin later, reads
+		// the server's FATAL 25P04. Its control, a client deadline before the bound (control
+		// cD), reads its own deadline and no code.
+		if _, err := database.Pool.Exec(ctx, `create sequence test_held_publish_tries;
+			create function test_held_publish() returns trigger language plpgsql as $$
+			  begin perform pg_sleep(case when nextval('test_held_publish_tries') = 1 then 10 else 0 end); return new; end $$;
+			create trigger test_held_publish before update on issues for each row execute function test_held_publish()`); err != nil {
+			t.Fatalf("hold the first publish's write: %v", err)
+		}
 		rig := newLifetimeRig(t, database)
 		bounds := taskProgressLimits
-		bounds.idle = 0
+		bounds.statement = 10 * time.Second
 		rig.test.bounds = &bounds
-		publish := newParkOnce(t)
-		rig.test.inPublish = func(_ context.Context, pid uint32) { publish.park(pid) }
-		returned := reconcileInTheBackground(t, rig.service)
-		pid := testwait.Receive(t, "the publish to park between its owner locks and its write", publish.parked)
-		parkedAt := time.Now()
-		awaitSessionEnded(t, database, pid, "the transaction bound to end the parked publish's session")
-		for _, key := range keys {
-			requireUncounted(t, database, key)
-		}
-		publish.free()
-		if testwait.Receive(t, "the pass to return", returned) {
-			t.Fatal("the pass left drift once the parked attempt failed")
+		if reconcilePass(t, rig.service) {
+			t.Fatal("the pass left drift once the held attempt failed")
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
-		records := rig.requireEndedInTime(t, "a publish parked past the transaction bound")
-		parked := requireEndedByTheServer(t, records, pid, "25P04")
-		sampled := rig.sampledOf(pid)
+		requireCounted(t, database, keys[1], 2, 3, 1)
+		records := rig.requireEndedInTime(t, "a publish held past the transaction bound")
+		index := slices.IndexFunc(records, func(record *taskProgressTransaction) bool { return record.phase == "publish" && record.err != nil })
+		if index < 0 {
+			t.Fatal("no publish of the pass failed, want the held one ended at the transaction bound")
+		}
+		held := records[index]
+		code := pgErrorCode(held.err)
+		if code != "25P04" {
+			t.Errorf("the held publish ended with %v (code %q), want the server's transaction timeout, 25P04", held.err, code)
+		}
+		sampled := rig.sampledOf(held.pid)
 		if sampled == nil {
-			t.Fatalf("pg_stat_activity never showed the parked publish's backend %d", pid)
+			t.Fatalf("pg_stat_activity never showed the held publish's backend %d", held.pid)
 		}
-		// With no idle bound, nothing ends the session before the transaction bound does.
-		if lasted := sampled.ended.Sub(sampled.xactStart); lasted < taskProgressTransactionTimeout-100*time.Millisecond {
-			t.Errorf("the parked publish's transaction ended %s after its start, before the transaction bound of %s", lasted, taskProgressTransactionTimeout)
+		lasted := sampled.ended.Sub(sampled.xactStart)
+		if lasted < taskProgressTransactionTimeout-100*time.Millisecond || lasted >= taskProgressTransactionTimeout+500*time.Millisecond {
+			t.Errorf("the held publish's transaction ended %s after its start, want at its own bound of %s", lasted, taskProgressTransactionTimeout)
 		}
-		rig.facts.record(t, "the publish parked %s, and ended with %v", time.Since(parkedAt).Round(time.Millisecond), parked.err)
+		if retried := rig.logs.Lines("the batch wrote nothing and is retried smaller"); !strings.Contains(retried, "code=25P04 ") {
+			t.Errorf("the pass logged the failed batch as %q, want it with code 25P04", retried)
+		}
+		// The retry after the cut commits and says so: its line names both issues and the pass's
+		// one retry before it; the held publish, which committed nothing, wrote no such line.
+		var retry string
+		for line := range strings.Lines(rig.logs.Lines(taskProgressBatchCommitted)) {
+			if strings.Contains(line, "written=2 ") && strings.Contains(line, keys[0]) && strings.Contains(line, keys[1]) && strings.Contains(line, "retry=1 ") {
+				retry = line
+			}
+		}
+		if retry == "" {
+			t.Errorf("the pass logged its committed batches as %q, want one writing %s and %s at retry 1", rig.logs.Lines(taskProgressBatchCommitted), keys[0], keys[1])
+		}
+		rig.facts.record(t, "the held publish ended %s after its start with %v (code %q)", lasted.Round(time.Millisecond), held.err, code)
 	})
 }
 
@@ -268,7 +307,8 @@ func (r *lifetimeRig) requireNoLockWait(t *testing.T) {
 }
 
 // requireLockTimeoutEndedThePublish fails unless the first publish of records ended with the lock
-// timeout's SQLSTATE: the 200 ms lock bound, not a later one, ended its wait.
+// timeout's SQLSTATE within publishTryEnds of its begin: the publish's 1 ms try, not a later bound,
+// ended its wait.
 func requireLockTimeoutEndedThePublish(t *testing.T, records []*taskProgressTransaction) {
 	t.Helper()
 	for _, record := range records {
@@ -278,10 +318,20 @@ func requireLockTimeoutEndedThePublish(t *testing.T, records []*taskProgressTran
 		if code := pgErrorCode(record.err); code != "55P03" {
 			t.Errorf("the first publish ended with %v (SQLSTATE %q), want the lock timeout's 55P03", record.err, code)
 		}
+		if lasted := record.ended.Sub(record.began); lasted >= publishTryEnds {
+			t.Errorf("the first publish lasted %s from its begin to its end, want under %s: it waited for the lock rather than tried it", lasted, publishTryEnds)
+		} else {
+			t.Logf("the first publish lasted %s from its begin to its end", lasted)
+		}
 		return
 	}
 	t.Error("the pass ran no publish")
 }
+
+// publishTryEnds is how soon a publish refused a lock ends: its begin, its owner locks' try, the
+// write's 1 ms try and its rollback, with room for a loaded machine, and short of a wait bounded
+// by a lock_timeout of 200 ms or more.
+const publishTryEnds = 100 * time.Millisecond
 
 // requireEndedByTheServer answers the publish of backend pid among records, and fails unless it
 // ended with an error, which wraps want where it wraps the server's own error.

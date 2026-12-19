@@ -243,8 +243,12 @@ func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, e
 // it before. It appends project.access_changed in tx, whose principal is the person the project was
 // taken from, when that is another: a reader that held the project's rows through its ownership
 // alone learns from it that it no longer reads them. Where that person no longer sees the project,
-// every session tied to them keeps it as a project it reached (accessrule.RecordReachedProjects). A
-// project its owner already owns is answered as it is, and nothing is written: no event, no record.
+// every session tied to them keeps it as a project it reached. Their sessions' lock comes last,
+// after the project's owner lock, its row and its event, for a person read under that lock, so it
+// is taken without waiting (accessrule.TryRecordReachedProjects): while another transaction holds
+// it, SetOwner answers a *accessrule.SessionOwnersHeldError, and its caller rolls tx back, waits
+// for those sessions outside any transaction and runs it again (TransferProject). A project its
+// owner already owns is answered as it is, and nothing is written: no event, no record.
 func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	login, err := OwnerAllowed(ctx, tx, owner)
 	if err != nil {
@@ -271,18 +275,104 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if previous != "" {
-		if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
+		if err := accessrule.TryRecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
 	}
 	return access, event, nil
 }
 
+// TransferProject gives project key to owner as SetOwner does, in a transaction of its own on
+// pool, which it commits before it answers. The transaction waits for the project's owner lock,
+// the first lock SetOwner takes, before it begins (store.HoldOwners), so a wait behind another
+// writer of the project holds no transaction open. Two refusals end a transaction without a wait
+// inside it: beside an earlier build, the project's owner call only tries the project's row, and
+// answers store.HoldRowsBusy where that build's writer holds it; and SetOwner answers
+// accessrule.SessionOwnersHeldError where another transaction holds the sessions of the person the
+// project is taken from. On either it rolls back, waits for what was held outside any transaction
+// (store.RetryHeld, waitForSessionOwners) and runs the whole transaction again, as often as that
+// happens, until it commits, is refused, or ctx ends.
+func TransferProject(ctx context.Context, pool *store.Pool, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+	for {
+		got, err := store.RetryHeld(ctx, pool, func() (transfer, error) {
+			return transferProjectOnce(ctx, pool, ev, key, owner, by)
+		})
+		var held *accessrule.SessionOwnersHeldError
+		if !errors.As(err, &held) {
+			return got.access, got.event, err
+		}
+		if err := waitForSessionOwners(ctx, pool, held.People); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
+	}
+}
+
+// waitForSessionOwners waits, outside any transaction of its caller's, until no transaction holds
+// the SessionOwnerLock of each of people, one person after another: it holds each in session-level
+// tries on a connection of pool's before a transaction begins (store.Pool.BeginHolding,
+// sessionOwnerKey), and gives it back at once by ending that transaction. It holds nothing else
+// while it waits, so its wait closes no cycle; a tie written after it gives a lock back is one the
+// caller's next try meets.
+func waitForSessionOwners(ctx context.Context, pool *store.Pool, people []string) error {
+	for _, login := range people {
+		tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(sessionOwnerKey(login)))
+		if err != nil {
+			return fmt.Errorf("wait for the sessions of a person who lost a project: %w", err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			return fmt.Errorf("give back the sessions of a person who lost a project: %w", err)
+		}
+	}
+	return nil
+}
+
+// sessionOwnerLock is the SessionOwnerLock of the person $1 names, exclusive, as
+// accessrule.RecordReachedProjects takes it.
+const sessionOwnerLock = `hashtext('` + accessrule.SessionOwnerLock + `'), hashtext($1::text)`
+
+// sessionOwnerKey is the SessionOwnerLock of the person login, exclusive. It names no person in an
+// error.
+func sessionOwnerKey(login string) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "the sessions of a person who lost a project",
+		Session: `select pg_advisory_lock(` + sessionOwnerLock + `)`,
+		Xact:    `select pg_advisory_xact_lock(` + sessionOwnerLock + `)`,
+		Unlock:  `select pg_advisory_unlock(` + sessionOwnerLock + `)`,
+		Args:    []any{login},
+	}
+}
+
+// transfer is what one transaction of TransferProject answers.
+type transfer struct {
+	access model.ProjectAccess
+	event  model.Event
+}
+
+// transferProjectOnce is one transaction of TransferProject. It has rolled its transaction back by
+// the time it answers an error, so the wait that follows holds nothing.
+func transferProjectOnce(ctx context.Context, pool *store.Pool, ev *events.Broker, key, owner string, by model.Actor) (transfer, error) {
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldOwners(store.ProjectOwner(key)))
+	if err != nil {
+		return transfer{}, fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	access, event, err := SetOwner(ctx, tx, ev, key, owner, by)
+	if err != nil {
+		return transfer{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return transfer{}, fmt.Errorf("commit: %w", err)
+	}
+	return transfer{access: access, event: event}, nil
+}
+
 // GiveOwnerless gives project key to owner, as SetOwner does, when the project still has no owner
 // under its owner lock, and writes nothing where it has one by then, or no longer exists. It is the
 // boot's fill (projectowners.EnsureProjectOwners): a project the access migration left with no owner goes to
 // DISPATCH_PROJECT_OWNER_FALLBACK's full member, with the same project.access_changed event and
-// project_access_changes record an operator's `envoy-dispatch project-owner` writes.
+// project_access_changes record an operator's `envoy-dispatch project-owner` writes. A project with
+// no owner is taken from nobody, so SetOwner takes no person's sessions here and never answers a
+// *accessrule.SessionOwnersHeldError.
 func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) error {
 	if err := lockProject(ctx, tx, key); err != nil {
 		return err

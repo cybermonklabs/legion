@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch's meaning vector owner repair no longer gives up a maintenance pass because a backend of
+  its login shows a transaction lock and no transaction start for a moment. The repair waits for
+  every transaction of its login older than its observation of a queued owner, and read a
+  transaction whose start pg_stat_activity did not show as one it could not judge, so the pass
+  logged "meaning vector owner repair transaction statistics unavailable" at WARN and left every
+  queued owner for the next pass. Its read looks at pg_stat_activity and pg_locks at two moments of
+  one statement, so a backend whose transaction begins or ends between them, as the transactions of
+  a pipelined batch follow each other, shows exactly that. The pass now reads again every 20 ms for
+  up to a second, inside its pick transaction's 5 s, and warns only where the start stays hidden.
+time: 2026-12-17T16:30:00Z

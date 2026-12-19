@@ -74,12 +74,16 @@ func (startup *startupState) openLeasePool() {
 	//     minute, which joinRegistry starts in serve), the keyed writes' maintenance sweep
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
 	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS),
-	//     the display tree fill (texttreefill.Run, every hour from a tick at start, whose
-	//     first pass of a display parser version runs until every stored text has a tree at it)
-	//     and the HNSW freeze (hnswfreeze.Worker.Run, hourly from a tick at start, independent
-	//     of NATS and the embedder), each recording its passes in duty_passes. The search items
-	//     worker (api.RunSearchItemsWorker, every second, at once again while a batch is full)
-	//     is the ninth, and the one not leased: it runs in every process and records no pass, because
+	//     the display tree fill (texttreefill.Run, every hour from a tick at start, whose first
+	//     pass of a display parser version runs until every stored text has a tree at it), the
+	//     cache replay (store.Store.RunCacheReplay, every 30 s from a tick at start, which
+	//     loads the hot relations again once the postmaster's start is other than the one it
+	//     last loaded them for) and the HNSW freeze (hnswfreeze.Worker.Run, hourly from a tick at
+	//     start, independent of NATS and the embedder), each recording its passes in duty_passes
+	//     like the timers above; each tick sends its statements whether or not anything is owed.
+	//     The search items worker (api.RunSearchItemsWorker, every second, at once again while a
+	//     batch is full) is the tenth, and the one not leased: it runs in every process and records
+	//     no pass, because
 	//     each of its batches takes the one transaction-scoped advisory lock the search items
 	//     fill's batches take too, so two processes' workers and the fill write search_items one
 	//     batch at a time. The task progress reconciliation
@@ -210,6 +214,10 @@ func (startup *startupState) reserveLeases() {
 	// search items worker beside it takes no lease and so no caller: it writes through the shared
 	// pool, its batches serialised by their own transaction lock.
 	leases.searchItemsFill = reserve("search items fill")
+	// The compaction of search_items' bm25 indexes (api.RunBM25Compaction): a leased loop for the
+	// life of the process, beside the search items fill, so a caller of its own. A rebuild it
+	// starts takes the shared pool's connections, as the search index build does, and none here.
+	leases.bm25Compaction = reserve("bm25 compaction")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	leases.textTreeFill = reserve("text tree fill")
@@ -218,7 +226,10 @@ func (startup *startupState) reserveLeases() {
 	leases.checkStates = reserve("check states")
 	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, in
 	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is
-	// reserved here so that this process's count is the same with the setting off.
+	// reserved here so that this process's count is the same with the setting off. The cache
+	// replay (store.Store.RunCacheReplay, startStoreLoops) takes its lease on this reservation
+	// too: buildAppContext runs the fix to its end before any loop starts, so the two never hold
+	// a connection at once, and the replay adds none to the lease pool.
 	leases.parentStatusFix = reserve("parent status fix")
 	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whatever work it finds.

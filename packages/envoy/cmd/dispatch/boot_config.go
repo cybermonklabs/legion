@@ -173,6 +173,11 @@ type bootConfig struct {
 	// DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, under the test hooks, sets it, since no
 	// process-level test can wait a minute for a pass.
 	MaintenanceSweepInterval time.Duration
+	// CompactionSweepInterval is how often the document compaction sweep runs, zero for the
+	// document service's hour (docs.Service.RunCompactionSweep); only
+	// DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL, under the test hooks, sets it, since no
+	// process-level test can wait an hour for a pass.
+	CompactionSweepInterval time.Duration
 	// HNSWFreezeThreshold and HNSWFreezeInterval are absolute age and cadence overrides
 	// for process proofs under DISPATCH_TEST_HOOKS. Zero keeps the production policy.
 	HNSWFreezeThreshold int64
@@ -190,9 +195,10 @@ type bootConfig struct {
 	// timeouts, however slowly a loaded machine dials. resolveBootConfig refuses one that is not
 	// past the statement timeout, so no setting orders the client's deadline before Postgres's.
 	SearchFillReadTimeout time.Duration
-	// CoverageFillTimeout bounds the whole fill of the search coverage counts in place of
-	// embedqueue's own, zero for that; only DISPATCH_TEST_COVERAGE_FILL_TIMEOUT, under the test
-	// hooks, sets it, so a test sees a fill reach its timeout without waiting a deployment's out.
+	// CoverageFillTimeout bounds the first attempt of the fill of the search coverage counts in
+	// place of embedqueue's own, zero for that; the attempts after it keep embedqueue's. Only
+	// DISPATCH_TEST_COVERAGE_FILL_TIMEOUT, under the test hooks, sets it, so a test sees a fill
+	// reach its timeout without waiting a deployment's out.
 	CoverageFillTimeout time.Duration
 	// CoverageFillBackoff replaces embedqueue's initial 10 s retry bound so a test can see a
 	// failed fill retried promptly. Zero keeps the default. Only DISPATCH_TEST_COVERAGE_FILL_BACKOFF,
@@ -282,6 +288,20 @@ type bootConfig struct {
 	// health-check period, else pgxpool's 30m and 1m; only DISPATCH_TEST_POOL_IDLE, under the test
 	// hooks, sets it.
 	PoolIdle time.Duration
+	// TestBootID is the <boot> of every test-hook application name (store.TestHookName), so a
+	// reader of pg_stat_activity tells which boot a backend serves; only DISPATCH_TEST_BOOT_ID,
+	// under the test hooks, sets it, and empty means the process's pid.
+	TestBootID string
+	// TransactionEvidenceAfter is DISPATCH_TRANSACTION_EVIDENCE_AFTER (transactionEvidenceAfter):
+	// how long Postgres's view must prove a transaction open before the store's transaction watch
+	// logs its evidence record (store.WithTransactionEvidenceAfter), zero for none. It needs no
+	// test hooks: it adds the observer's reads and records and changes no request.
+	TransactionEvidenceAfter time.Duration
+	// TransactionSpansAfter is DISPATCH_TRANSACTION_SPANS_AFTER (transactionSpansAfter): how long
+	// a candidate's client span must stay open before the store's transaction watch logs its span
+	// records (store.WithTransactionSpansAfter), zero for none. It needs no test hooks: it adds a
+	// backend-start read to each connection and the span records, and changes no request.
+	TransactionSpansAfter time.Duration
 	// HoldDecisionsStep keeps the server from running any phase of the decisions step
 	// (docs.DecisionStep), at boot or on its tick, so a test driver's command entry point makes the
 	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.
@@ -413,13 +433,21 @@ type bootConfig struct {
 	// fill (texttreefill.Run), so it takes no lease of the fill's, stores no tree of the fill's,
 	// drops no version and moves no cursor. Unset or on, it starts the fill.
 	TextTreeFillOff bool
+	// CacheReplayOff is DISPATCH_CACHE_REPLAY=off: this process does not start the cache replay
+	// (store.Store.RunCacheReplay), so it takes no lease of the replay's, loads no relation and
+	// records no start. Unset or on, it starts the replay.
+	CacheReplayOff bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
-	// MeaningVectorsFillPacing holds DISPATCH_MEANING_FILL_DUTY and
-	// DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND for the background meaning vector fill.
+	// MeaningVectorsFillPacing holds DISPATCH_MEANING_FILL_DUTY,
+	// DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND and DISPATCH_MEANING_FILL_BATCH for the
+	// background meaning vector fill.
 	MeaningVectorsFillPacing api.MeaningVectorsPacing
+	// MeaningVectorOwnerRepairCopies holds DISPATCH_MEANING_REPAIR_BATCH, how many copies each batch
+	// of a meaning vector owner repair walks (store.RepairMeaningVectorOwners).
+	MeaningVectorOwnerRepairCopies int
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig

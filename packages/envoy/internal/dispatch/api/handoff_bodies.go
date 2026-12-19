@@ -116,32 +116,31 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 // names no issue is pgx.ErrNoRows, which writeHandlerError answers 404 NOT_FOUND in the words GET
 // /api/v1/issues/{key} refuses it with.
 func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string) (map[string]string, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
-	var issue string
-	if err := tx.QueryRow(ctx, `select key from issues where key = $1`, key).Scan(&issue); err != nil {
-		return nil, err
-	}
-	rows, err := tx.Query(ctx, `select id::text, body from handoffs where issue_key = $1 and id = any($2::uuid[])`, key, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	bodies := make(map[string]string, len(ids))
-	for rows.Next() {
-		var id, body string
-		if err := rows.Scan(&id, &body); err != nil {
-			return nil, err
+	var bodies map[string]string
+	err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		var issue string
+		if err := tx.QueryRow(ctx, `select key from issues where key = $1`, key).Scan(&issue); err != nil {
+			return err
 		}
-		bodies[id] = body
-	}
-	if err := rows.Err(); err != nil {
+		rows, err := tx.Query(ctx, `select id::text, body from handoffs where issue_key = $1 and id = any($2::uuid[])`, key, ids)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		bodies = make(map[string]string, len(ids))
+		for rows.Next() {
+			var id, body string
+			if err := rows.Scan(&id, &body); err != nil {
+				return err
+			}
+			bodies[id] = body
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, err
 	}
-	return bodies, tx.Commit(ctx)
+	return bodies, nil
 }
 
 // answerHandoffBodies is the answer for ids, each answered from stored, the bodies of those that

@@ -10,8 +10,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: projectRepositoriesPattern, Auth: authAny, Versions: onlyV2,
-		// Reads the project's row, the parent chains of its issues and their pull requests in one
-		// read-only snapshot, for the listed service accounts alone.
+		// Reads the project's row, what its issues resolve to (issue_resolved once its fill is done,
+		// else the parent chains) and their pull requests in one read-only snapshot, for the listed
+		// service accounts alone.
 		Read: readNoHistory,
 		Description: "The repositories of the project, which the secrets broker holds a GitHub credential's " +
 			"repositories to: for each issue of any status, the repository it resolves to (its own, else the " +

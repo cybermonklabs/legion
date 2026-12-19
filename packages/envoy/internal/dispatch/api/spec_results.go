@@ -268,18 +268,20 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 // answered beside it are of one moment, as the read's row and its results commit together
 // (specresults.RecordRead).
 func (s *server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
+	var answer specCheckResults
+	if err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		results, err := specresults.Results(ctx, tx, project, commit, check)
+		if err != nil {
+			return err
+		}
+		reads, err := specresults.ReadsAt(ctx, tx, project, commit)
+		if err != nil {
+			return err
+		}
+		answer = specCheckResults{Results: results, RunReads: reads}
+		return nil
+	}); err != nil {
 		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
 	}
-	defer tx.Rollback(ctx)
-	results, err := specresults.Results(ctx, tx, project, commit, check)
-	if err != nil {
-		return specCheckResults{}, err
-	}
-	reads, err := specresults.ReadsAt(ctx, tx, project, commit)
-	if err != nil {
-		return specCheckResults{}, err
-	}
-	return specCheckResults{Results: results, RunReads: reads}, tx.Commit(ctx)
+	return answer, nil
 }

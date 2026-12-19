@@ -342,8 +342,8 @@ type lockOrderStatement struct {
 // and rolled back, holding nothing, so the arming is the fact that the attempt gave up at the
 // server's lock_timeout, and reading it is how a test learns of that without reading a clock. It
 // moves the fake to no other deadline: while an attempt runs the lock watch has a tick armed a
-// 25th of the attempt's lock_timeout ahead, 200 ms under production's Timeout, and a move to it
-// would only have the watch read pg_locks while the attempt waits.
+// 25th of the attempt's lock_timeout ahead, 20 ms under production's MigrationLockTimeout, and a
+// move to it would only have the watch read pg_locks while the attempt waits.
 func theRunnersPause(fake *clocktest.Fake, move bool) time.Duration {
 	var pause time.Duration
 	fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {

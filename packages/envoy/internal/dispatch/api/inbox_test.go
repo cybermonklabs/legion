@@ -2,13 +2,19 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -354,6 +360,106 @@ func TestAskThreadReadsTerminateOnACyclicReplyChain(t *testing.T) {
 			if !strings.Contains(response.Body.String(), body) {
 				t.Fatalf("%s read over a cyclic thread lost %q: %s", read.name, body, response.Body.String())
 			}
+		}
+	}
+}
+
+// askThreadReads records, for each statement a traced server sends alone (Pool.Query) with an
+// argument that lists asks, every one of them among asks, how many asks it lists: the reads of
+// the asks' threads (loadAskThreads) are such statements.
+type askThreadReads struct {
+	mu    sync.Mutex
+	asks  map[string]bool
+	named []int
+}
+
+func (r *askThreadReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, arg := range data.Args {
+		ids, ok := arg.([]string)
+		if !ok || len(ids) == 0 || slices.ContainsFunc(ids, func(id string) bool { return !r.asks[id] }) {
+			continue
+		}
+		r.named = append(r.named, len(ids))
+	}
+	return ctx
+}
+
+func (r *askThreadReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// take answers how many asks each statement recorded since the last take listed.
+func (r *askThreadReads) take() []int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	named := r.named
+	r.named = nil
+	return named
+}
+
+// TestTheInboxReadsItsAskThreadsInSlicesAsOneReadDoes: the Inbox reads its asks' threads (the
+// replies, the rewordings, the followers and the reach, loadAskThreads) in statements of at most
+// askThreadSlice asks each, each its own transaction, and every ask carries the thread one
+// statement over all of them gives. Seven asks, three of them with a reply, are read once with one
+// slice over all seven and once with slices of three, which divide seven unevenly: each statement
+// of the second read lists at most three of the asks, four reads of three slices, and each ask's
+// thread is the one the first read gave it.
+func TestTheInboxReadsItsAskThreadsInSlicesAsOneReadDoes(t *testing.T) {
+	// Not parallel: it writes the package variable askThreadSlice.
+	reads := &askThreadReads{asks: map[string]bool{}}
+	database := storetest.Open(t)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, reads)})
+	issue := createInteractionIssue(t, handler, "SLICE", "Asks whose threads are read in slices", "spec")
+	asks := make([]string, 7)
+	for index := range asks {
+		asks[index] = openTurnAsk(t, handler, issue.Key, fmt.Sprintf("Which slice reads ask %d?", index))
+		if index%3 == 0 {
+			createThreadComment(t, handler, issue.Key, map[string]any{"body": fmt.Sprintf("A reply to ask %d.", index), "ask_id": asks[index]}, "alice")
+		}
+	}
+	awaitBackgroundWrites(t, served)
+	reads.mu.Lock()
+	for _, id := range asks {
+		reads.asks[id] = true
+	}
+	reads.mu.Unlock()
+	reads.take()
+	// read serves GET /api/v1/inbox as alice with askThreadSlice at slice, and answers each ask's
+	// thread and how many asks each statement listing them listed.
+	read := func(slice int) (map[string]any, []int) {
+		t.Helper()
+		bound := askThreadSlice
+		askThreadSlice = slice
+		defer func() { askThreadSlice = bound }()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/inbox in slices of %d: status=%d body=%s", slice, response.Code, response.Body.String())
+		}
+		threads := map[string]any{}
+		for _, row := range decodeBody[[]map[string]any](t, response) {
+			threads[fmt.Sprint(row["id"])] = row["thread"]
+		}
+		return threads, reads.take()
+	}
+	whole, wholeNamed := read(len(asks))
+	if len(whole) != len(asks) {
+		t.Fatalf("the inbox lists %d asks, want the %d open", len(whole), len(asks))
+	}
+	if !slices.Contains(wholeNamed, len(asks)) {
+		t.Fatalf("read in one slice, the inbox's statements listed %v of the asks each, want one listing all %d: the tracer saw no read of their threads", wholeNamed, len(asks))
+	}
+	sliced, slicedNamed := read(3)
+	for _, named := range slicedNamed {
+		if named > 3 {
+			t.Errorf("read in slices of three, a statement of the inbox listed %d of the asks, want at most three", named)
+		}
+	}
+	if len(slicedNamed) < 12 {
+		t.Errorf("read in slices of three, %d statements of the inbox listed the asks, want at least twelve: four reads of three slices", len(slicedNamed))
+	}
+	for _, id := range asks {
+		if !reflect.DeepEqual(sliced[id], whole[id]) {
+			t.Errorf("ask %s's thread read in slices of three is %v, want %v, the thread one slice gave it", id, sliced[id], whole[id])
 		}
 	}
 }

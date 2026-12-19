@@ -22,7 +22,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -210,9 +213,10 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	return nil
 }
 
-// ReadKeys reads the stored trees for the exact keys in one statement. It looks up each
-// distinct (sum, mode) pair at the current display parser version. A key with no matching
-// row is absent from the result, so the caller reads that text for display itself.
+// ReadKeys reads the stored trees for the exact keys, each distinct (sum, mode) pair at the current
+// display parser version, in statements of at most readKeysSlice keys (readSlice). A key with no
+// matching row is absent from the result, so the caller reads that text for display itself. A
+// statement that fails ends the read with its error, and the caller reads every text itself.
 func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessage, error) {
 	if t.pool == nil {
 		return nil, errNoPool
@@ -237,27 +241,81 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
-	// OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL
-	// can use a bitmap scan rather than probing the table once per requested key.
-	rows, err := t.pool.Query(ctx, `
-		select candidate.sum, candidate.mode, candidate.tree
-		from (
-			select sum, mode, tree
-			from text_trees
-			where version = $1 and mode = any($3::smallint[]) and sum = any($2::bytea[])
-			offset 0
-		) as candidate
-		where exists (
-			select 1
-			from unnest($2::bytea[], $3::smallint[]) as requested (sum, mode)
-			where requested.sum = candidate.sum and requested.mode = candidate.mode
-		)
-	`, pmdoc.DisplayTreeVersionNow(), sums, modes)
+	stored := make(map[Key]json.RawMessage, len(seen))
+	for start := 0; start < len(sums); start += readKeysSlice {
+		end := min(start+readKeysSlice, len(sums))
+		if err := t.readSlice(ctx, sums[start:end], modes[start:end], stored); err != nil {
+			return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
+		}
+	}
+	return stored, nil
+}
+
+// readKeysSlice is the most keys one statement of ReadKeys looks up. Each key is a probe of the
+// primary key's index and a fetch of its row, and of the row's TOAST chunks where its tree has any,
+// each on a page of its own wherever the text was stored, so a statement's cost on a cold cache
+// follows its keys, not the table's size: about two pages a key. A comment list's warm-up read the
+// 2,481 trees of one issue in one statement, which ran 5.5 s cold until the 5 s transaction rule
+// ended it. On the recipe's fixture with the shared buffers emptied, one statement over the 2,114
+// comments of its largest issue read 3,940 pages, 2.7 s at the 0.687 ms Cloud SQL took in
+// production for each page read, and a statement of 1,000 of them 1,963 to 2,028 pages, 1.4 s.
+const readKeysSlice = 1000
+
+// The bound of each statement of ReadKeys (readSlice), one implicit transaction under the 5 s
+// rule: readKeysBound is its statement_timeout, which PostgreSQL ends it at (SQLSTATE 57014), and
+// readKeysDeadline the client's deadline, past it, so PostgreSQL's answer comes first.
+const (
+	readKeysBound    = 4 * time.Second
+	readKeysDeadline = readKeysBound + 500*time.Millisecond
+)
+
+// readKeysBoundSetting is what readSlice sends before its statement, in one batch: its
+// statement_timeout, local to the batch's implicit transaction.
+const readKeysBoundSetting = `select set_config('statement_timeout', $1, true)`
+
+// readKeysStatement reads the trees of the (sum, mode) pairs unnest($2 sums, $3 modes) at version
+// $1. OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL can use
+// a bitmap scan rather than probing the table once per requested key.
+const readKeysStatement = `
+	select candidate.sum, candidate.mode, candidate.tree
+	from (
+		select sum, mode, tree
+		from text_trees
+		where version = $1 and mode = any($3::smallint[]) and sum = any($2::bytea[])
+		offset 0
+	) as candidate
+	where exists (
+		select 1
+		from unnest($2::bytea[], $3::smallint[]) as requested (sum, mode)
+		where requested.sum = candidate.sum and requested.mode = candidate.mode
+	)`
+
+// readSlice reads the trees of the pairs sums[i] with modes[i] into stored, in one statement under
+// its bound (readKeysBound).
+func (t Table) readSlice(ctx context.Context, sums [][]byte, modes []int16, stored map[Key]json.RawMessage) error {
+	ctx, cancel := context.WithTimeout(ctx, readKeysDeadline)
+	defer cancel()
+	batch := &pgx.Batch{}
+	batch.Queue(readKeysBoundSetting, strconv.FormatInt(store.StatementTimeout(readKeysBound).Milliseconds(), 10))
+	batch.Queue(readKeysStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
+	results := t.pool.SendBatch(ctx, batch)
+	_, err := results.Exec()
+	if err == nil {
+		err = scanTrees(results, stored)
+	}
+	if closed := results.Close(); err == nil {
+		err = closed
+	}
+	return err
+}
+
+// scanTrees reads the rows of readKeysStatement from results into stored.
+func scanTrees(results pgx.BatchResults, stored map[Key]json.RawMessage) error {
+	rows, err := results.Query()
 	if err != nil {
-		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
+		return err
 	}
 	defer rows.Close()
-	stored := make(map[Key]json.RawMessage, len(seen))
 	for rows.Next() {
 		var sum pgtype.DriverBytes
 		var mode int16
@@ -268,14 +326,11 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		// is the copy whose capacity is what the tree holds, at the same one allocation a row.
 		var tree pgtype.DriverBytes
 		if err := rows.Scan(&sum, &mode, &tree); err != nil {
-			return nil, fmt.Errorf("read a stored display tree: %w", err)
+			return fmt.Errorf("read a stored display tree: %w", err)
 		}
 		// The match guarantees that the stored sum equals a 32-byte input sum.
 		key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
 		stored[key] = append(json.RawMessage(nil), tree...)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
-	}
-	return stored, nil
+	return rows.Err()
 }

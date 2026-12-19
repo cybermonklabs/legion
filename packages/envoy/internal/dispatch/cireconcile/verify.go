@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -556,8 +555,8 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 		write()
 	} else {
 		var standing headStanding
-		wrote, err := r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, func(tx pgx.Tx) (bool, error) {
-			read, err := r.openHead(ctx, tx, head, created)
+		wrote, err := r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, func(q rowQuerier) (bool, error) {
+			read, err := r.openHead(ctx, q, head, created)
 			if err != nil {
 				if before != nil || ctx.Err() != nil {
 					return false, err

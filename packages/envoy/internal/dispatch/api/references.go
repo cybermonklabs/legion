@@ -798,32 +798,35 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 			hooks.beforeCopySnapshot()
 		}
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
+	start := scope
+	var mapMeta refs.QuestionMapMeta
+	if err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		scope, mapMeta = start, refs.QuestionMapMeta{}
+		var err error
+		if kind != "artifact" {
+			if scope, err = refs.ScopeOf(ctx, tx, who, kind, id); err != nil || scope.Document == "" {
+				return err
+			}
+			if hooks != nil && hooks.afterScope != nil {
+				hooks.afterScope()
+			}
+		}
+		if mapMeta, err = refs.QuestionMap(ctx, tx, who, scope.Document, s.questionBlocksCache); err != nil {
+			return err
+		}
+		if mapMeta.HasPendingCopies() {
+			if hooks != nil && hooks.beforeCopy != nil {
+				hooks.beforeCopy()
+			}
+			if mapMeta, err = refs.QuestionMapCopies(ctx, tx, who, mapMeta); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if kind != "artifact" {
-		if scope, err = refs.ScopeOf(ctx, tx, who, kind, id); err != nil || scope.Document == "" {
-			return scope, refs.QuestionMapMeta{}, err
-		}
-		if hooks != nil && hooks.afterScope != nil {
-			hooks.afterScope()
-		}
-	}
-	mapMeta, err := refs.QuestionMap(ctx, tx, who, scope.Document, s.questionBlocksCache)
-	if err != nil {
-		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
-	}
-	if mapMeta.HasPendingCopies() {
-		if hooks != nil && hooks.beforeCopy != nil {
-			hooks.beforeCopy()
-		}
-		if mapMeta, err = refs.QuestionMapCopies(ctx, tx, who, mapMeta); err != nil {
-			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
-		}
-	}
-	return scope, mapMeta, tx.Commit(ctx)
+	return scope, mapMeta, nil
 }
 
 // questionMapTag is the state the ETag of a 200 seals for the map mapMeta of scope's document,

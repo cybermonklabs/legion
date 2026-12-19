@@ -86,12 +86,14 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 			strings.Join(problems, "\n  "), resolved, declared)
 	}
 
-	// The document BlockLinks reads is written before any read runs: the reads share the
-	// seeded database, and none of them writes to it. Every read runs opted in to result nodes
-	// (WithResultNodes), so the result loader sends the statement the census holds to the
-	// registry; a read that has not opted in sends none for a result.
+	// The document BlockLinks reads and the replies ReplyBlocksWithin reads are written before
+	// any read runs: the reads share the seeded database, and none of them writes to it. Every
+	// read runs opted in to result nodes (WithResultNodes), so the result loader sends the
+	// statement the census holds to the registry; a read that has not opted in sends none for a
+	// result.
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(WithResultNodes(ctx), database, linked)
+	replies := seedReplyBlock(t, ctx, database)
+	families := graphReads(WithResultNodes(ctx), database, linked, replies)
 	// Each family of reads runs in a subtest of its own, on a recorder of its own, beside the
 	// other families and beside the parse of the package's source (storeReads). The group
 	// returns once every one of them has, and each hands what it read to the checks after it.
@@ -189,6 +191,11 @@ var readsWithoutAViewer = map[string]string{
 		"store's type nodes declare, which only a migration writes, to bind them as a parameter of its own read of the store's tuples",
 	"BlockTargets": serverWork + " - the write of a document checks the block pointers it holds against the blocks they name",
 	"BlockTextAt":  nodeDetail,
+	"ChangedEmbeddedWindows": serverWork + " - the block-index tick's window arm reads which of the windows it prepared for one " +
+		"owner would rewrite a row that holds a vector, to size its prewrites before any transaction begins",
+	"CommentOwners": serverWork + " - the owner of each comment a write of comment nodes names (the block-index tick's write of " +
+		"the comments the events after its cursor name, the backfill's comment batch), which that write holds before its " +
+		"transaction begins and locks again inside it",
 	"CommentsNamingNoNode": serverWork + " - the block-index tick's write of the comments the events after its cursor name " +
 		"reads, under those comments' owner locks, which of their rows name no node",
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
@@ -217,7 +224,9 @@ var readsWithoutAViewer = map[string]string{
 	"IssueRepository":     noNode,
 	"ItemBlockAt":         nodeDetail,
 	"ItemIndexRead.Index": serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
-	"ItemsOwedWindows":    serverWork,
+	"ItemOwnerHold": serverWork + " - the block-index tick's window arm reads the owner of the item it windows, whose lock " +
+		"each of its transactions holds before it begins",
+	"ItemsOwedWindows": serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
 		"read through OwedBlockNode, read off the index's row of that block",
 	"ListOwed":         serverWork,
@@ -256,6 +265,10 @@ var readsWithoutAViewer = map[string]string{
 	"ReadBlockIndex":      serverWork + " - a version write's read phase reads the document's block index it plans against",
 	"ReadIndexedVersion":  serverWork + " - a version write's read phase reads the document's address and the version's writer",
 	"ReadItemIndex":       serverWork + " - a write's read phase reads the item's block index it plans against",
+	"ReadItemWindowSource": serverWork + " - the block-index tick's window arm reads the token of the item row, block rows and " +
+		"title its windows are prepared from, and reads it again under the item's owner lock before each write (CheckItemWindowSource)",
+	"ReadItemWindows": serverWork + " - the block-index tick's window arm and the seed's window write (WriteItemWindows) prepare " +
+		"an item's windows from its stored text and its block rows",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
 	"RecordExcerpts":   serverWork,
@@ -440,9 +453,10 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 // queryer that records their statements (graphReadFamily.record), so the test reads what
 // Postgres was asked rather than a copy of it. A read whose answer depends on the kind it is
 // asked for is called once for each kind it answers, and each call is held to the registry on
-// its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote.
-// No read writes, so the families share the database.
-func graphReads(ctx context.Context, database *store.Store, linked string) []graphReadFamily {
+// its own, so none of them can bind no predicate. linked is the document seedBlockLink wrote, and
+// replies are the three replies seedReplyBlock wrote. No read writes, so the families share the
+// database.
+func graphReads(ctx context.Context, database *store.Store, linked string, replies []string) []graphReadFamily {
 	who := model.Actor{Kind: "user", ID: "alice"}
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
@@ -670,6 +684,25 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		}
 	})
+	family("ReplyBlocksWithin", func(recorder *recordingQueryer, record recordCall) {
+		oneBlock, twoBlocks := replies[:2], []string{replies[0], replies[2]}
+		for _, call := range []struct {
+			name    string
+			replies []string
+			bounds  ReplyBlockBounds
+		}{
+			{"of two replies within its slice", oneBlock, ReplyBlockBounds{Slice: 2, ItemBlocks: 2, Attempts: 3}},
+			{"of two replies of one block past its slice", oneBlock, ReplyBlockBounds{Slice: 1, ItemBlocks: 2, Attempts: 3}},
+			{"of two blocks of one item past its slice", twoBlocks, ReplyBlockBounds{Slice: 1, ItemBlocks: 2, Attempts: 3}},
+			{"of two blocks of one item past its slice and its limit", twoBlocks, ReplyBlockBounds{Slice: 1, ItemBlocks: 1, Attempts: 3}},
+			{"of two blocks of one item past its slice and its limit, in key ranges", twoBlocks, ReplyBlockBounds{Slice: 1, ItemBlocks: 1, Attempts: 3, KeyRange: 2}},
+		} {
+			record("ReplyBlocksWithin", "ReplyBlocksWithin "+call.name, func() error {
+				_, _, err := ReplyBlocksWithin(ctx, recorder, who, ItemComment, call.replies, call.bounds)
+				return err
+			})
+		}
+	})
 	family("CurrentItemBlock", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
 			record("CurrentItemBlock", "CurrentItemBlock of kind "+string(kind), func() error {
@@ -736,6 +769,53 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 	return artifact
 }
 
+// seedReplyBlock writes a comment with two blocks and its state as the index leaves it, and three
+// replies: two to its first block and one to its second, and answers the replies' ids. Past its
+// slice ReplyBlocksWithin reads the replies' own rows in a statement that binds no predicate, and
+// the blocks they name in statements that bind the block predicate: with no reply that names a
+// block it never sends those, and with no item of more named blocks than the slice it never reads
+// one by the item's key or in slices between reads of its version.
+func seedReplyBlock(t *testing.T, ctx context.Context, database *store.Store) []string {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the reply block seed: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "REPLY")
+	createReferenceIssue(t, tx, "REPLY-1", "REPLY")
+	parent := createReferenceComment(t, tx, "REPLY-1")
+	if _, err := tx.Exec(ctx, `
+		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt,
+		                            made_at, changed_revision, changed_at)
+		select $1::uuid, 'b' || n, 'comment/' || $1::text || '#b' || n, n - 1, 'paragraph', 'sha', 'A block replies name.',
+		       now(), 1, now()
+		from generate_series(1, 2) n
+	`, parent); err != nil {
+		t.Fatalf("index the parent's blocks: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into comment_block_state (comment_id, revision, next_block) values ($1::uuid, 1, 3)
+		on conflict (comment_id) do update set revision = 1, next_block = 3
+	`, parent); err != nil {
+		t.Fatalf("record the parent's blocks indexed: %v", err)
+	}
+	replies := make([]string, 3)
+	for index, block := range []string{"b1", "b1", "b2"} {
+		if err := tx.QueryRow(ctx, `
+			insert into comments (issue_key, author, body, reply_to, replies_to_block)
+			values ('REPLY-1', '{"kind":"user","id":"alice"}', 'A reply.', $1::uuid, 'comment/' || $1::text || '#' || $2)
+			returning id::text
+		`, parent, block).Scan(&replies[index]); err != nil {
+			t.Fatalf("write a reply to block %s: %v", block, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the reply block seed: %v", err)
+	}
+	return replies
+}
+
 // writerSigned names each exported read of the store whose model.Actor is the writer that signs
 // the facts it answers for a write to append, not a viewer: PreventionRetractions answers the
 // retractions a writer appends, each signed by that writer, and answers them to no reader.
@@ -744,11 +824,12 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 var writerSigned = []string{"PreventionRetractions"}
 
 // storeReads is every exported function of this package that reads the store, read out of the
-// package's own source rather than kept as a list: one that takes the store.Queryer it reads on, or
-// the *pgx.Batch it queues its statement in. viewing is those that take a model.Actor beside it,
-// or a *model.Actor where nil is no person (ResolvePrefixes), the reads of the graph for a
-// viewer, and without is the rest, a read of writerSigned among them. A method is named by its
-// receiver's type and its own name.
+// package's own source rather than kept as a list: one that takes the store.Queryer it reads on,
+// the batchSender it sends its batch on (ScopeSources) or its try on (DocumentIsCited), or the
+// *pgx.Batch it queues its statement in. viewing is those that take a model.Actor beside it, or a
+// *model.Actor where nil is no person (ResolvePrefixes), the reads of the graph for a viewer, and
+// without is the rest, a read of writerSigned among them. A method is named by its receiver's type
+// and its own name.
 func storeReads(t *testing.T) (viewing, without []string) {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
@@ -774,7 +855,7 @@ func storeReads(t *testing.T) (viewing, without []string) {
 				switch types.ExprString(parameter.Type) {
 				case "model.Actor", "*model.Actor":
 					viewer = true
-				case "store.Queryer", "*pgx.Batch":
+				case "store.Queryer", "batchSender", "*pgx.Batch":
 					queries = true
 				}
 			}

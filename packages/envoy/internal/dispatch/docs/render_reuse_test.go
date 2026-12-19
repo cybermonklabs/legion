@@ -1414,6 +1414,7 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	}
 	shadowHoldsTheRoom(t, sh, live, rendering, "the peer's first transaction")
 	waitForLandedAppends(t, service, artifactID)
+	waitForGuardMoves(t, service)
 	sh.check(t)
 	rendered := roomMarkdown(t, service, artifactID)
 	if !strings.Contains(rendered, firstText) || !strings.Contains(rendered, secondText) {

@@ -25,7 +25,7 @@ func (startup *startupState) startStoreLoops() {
 	settlementResumptionLeases, searchTermStatsLeases := leases.settlementResumption, leases.searchTermStats
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
 	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
-	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
+	embeddingProjectKeyFillLeases, searchItemsFillLeases, bm25CompactionLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill, leases.bm25Compaction
 	meaningVectorsFillLeases := leases.meaningVectorsFill
 	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
@@ -91,6 +91,12 @@ func (startup *startupState) startStoreLoops() {
 	// its batches takes the one transaction lock the fill's batches take, so two processes'
 	// workers and the fill write the table one batch at a time (api.RunSearchItemsWorker).
 	go api.RunSearchItemsWorker(ctx, database)
+	// The worker's writes compact no bm25 index (20261216004846 sets them manual): each spill of an
+	// index's memtable leaves a level-0 segment, and this loop merges them, one step of each index
+	// a tick in a transaction of its own under a 2 s statement_timeout, under the lease
+	// bm25-compaction, and rebuilds concurrently an index whose larger merges never finish within
+	// that bound (api.RunBM25Compaction).
+	go api.RunBM25Compaction(ctx, database, bm25CompactionLeases)
 	// The fill writes the row of every item stored before the triggers, once, in the background
 	// like the embeddings fill above and for the same reasons: the boot does not wait for a pass
 	// over every item, and one process of a roll makes it under the lease search-items-fill while
@@ -166,8 +172,12 @@ func (startup *startupState) startStoreLoops() {
 	go documentService.RunReferenceExcerptReconciliation(ctx, referenceExcerptLeases, excerptsWake)
 	// Documents the compaction queues let go - every room a restart, a Shutdown or a Quiesce
 	// dropped from one - fold within an hour of coming due, whether or not NATS is configured
-	// (INFRA-593).
-	go documentService.RunCompactionSweep(ctx, documentCompactionLeases)
+	// (INFRA-593). A test process's DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL replaces the hour.
+	if boot.CompactionSweepInterval > 0 {
+		go documentService.RunCompactionSweepEvery(ctx, boot.CompactionSweepInterval, documentCompactionLeases)
+	} else {
+		go documentService.RunCompactionSweep(ctx, documentCompactionLeases)
+	}
 	// Every stored text written before display trees were stored, and every stored text at all
 	// after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a reader to
 	// open it.
@@ -178,6 +188,13 @@ func (startup *startupState) startStoreLoops() {
 		slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
 	} else {
 		go texttreefill.Run(ctx, database.Pool, textTreeFillLeases, buildCommit)
+	}
+	// The hot relations, loaded again once the database's postmaster start is other than the
+	// one last loaded for (store.Store.RunCacheReplay), under the lease cache-replay, taken on
+	// R25's boot fix's reservation, which buildAppContext has finished with (reserveLeases).
+	// DISPATCH_CACHE_REPLAY=off starts no replay.
+	if !boot.CacheReplayOff {
+		go database.RunCacheReplay(ctx, leases.parentStatusFix)
 	}
 	// Freeze HNSW heaps before wraparound autovacuum is due, with no index pass.
 	// The worker owns one counted direct connection, not a shared request connection.
@@ -205,9 +222,8 @@ func (startup *startupState) startStoreLoops() {
 	// would otherwise drain none of it, and a document's row is settled only by this build's own index.
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
 	// The decisions step's tick, for as long as the process runs: the backfill while a row the
-	// release before wrote stands unmarked, the catch-up of what a process of another build
-	// writes while one lives, and, once the fleet is this one build, the restore of the answered
-	// asks that left their specs and the conversion of every decisions document.
+	// release before wrote stands unmarked, and, once the fleet is this one build, the restore of
+	// the answered asks that left their specs and the conversion of every decisions document.
 	// kept for one release: decisions-step
 	if !boot.HoldDecisionsStep {
 		go decisionStep.Run(ctx, decisionsStepInterval(boot))

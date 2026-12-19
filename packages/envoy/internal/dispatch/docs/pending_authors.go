@@ -816,7 +816,7 @@ func (s *Service) persistLastActor(ctx context.Context, room string, snapshot cl
 	if !snapshot.row.present {
 		return false, nil
 	}
-	tx, err := s.store.Pool.Begin(ctx)
+	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(store.RoomKey(room)))
 	if err != nil {
 		return false, fmt.Errorf("begin the latest-edit-source transaction: %w", err)
 	}

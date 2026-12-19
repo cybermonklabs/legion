@@ -697,136 +697,135 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	if limit != nil {
 		response.Limit = *limit
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := tx.QueryRow(ctx, "select now()").Scan(&response.AsOf); err != nil {
-		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
-	}
+	var rows []displaymodel.MyReplyRow
+	if err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		response.Total, response.NextCursor = 0, ""
+		if err := tx.QueryRow(ctx, "select now()").Scan(&response.AsOf); err != nil {
+			return fmt.Errorf("read my replies: %w", err)
+		}
 
-	rows := []displaymodel.MyReplyRow{}
-	// How many rows a paged read asks each kind for: a row past offset+limit of its own order
-	// cannot be inside the merged page, so neither half reads one. An unpaged read asks for every
-	// row (null). The offset is the caller's, up to math.MaxInt (parseMyRepliesPage), so the sum
-	// stops at math.MaxInt rather than wrapping to a negative LIMIT: each half then reads every
-	// row, and the offset cut below answers an empty page, with the total counted as for any page.
-	var reach *int
-	if limit != nil {
-		through := math.MaxInt
-		if offset <= math.MaxInt-*limit {
-			through = offset + *limit
+		rows = []displaymodel.MyReplyRow{}
+		// How many rows a paged read asks each kind for: a row past offset+limit of its own order
+		// cannot be inside the merged page, so neither half reads one. An unpaged read asks for every
+		// row (null). The offset is the caller's, up to math.MaxInt (parseMyRepliesPage), so the sum
+		// stops at math.MaxInt rather than wrapping to a negative LIMIT: each half then reads every
+		// row, and the offset cut below answers an empty page, with the total counted as for any page.
+		var reach *int
+		if limit != nil {
+			through := math.MaxInt
+			if offset <= math.MaxInt-*limit {
+				through = offset + *limit
+			}
+			reach = &through
 		}
-		reach = &through
-	}
-	// Every state but the Dismissed view counts its rows when the read is paged, since the page it
-	// answers is a cut of a list the caller is told the length of. The Dismissed view is not
-	// counted: it answers a page at a time from a position, and a count of it is a count of every
-	// thread the person has ever dismissed - 110,000 rows at INFRA-450's a14 seed, 8 s of the 9.4 s
-	// that read took. Its total is the page it answers (contracts' MyRepliesResponse), which GET
-	// /api/v2/me/threads answers as null (listMyThreadsV2).
-	counted := limit != nil && state != myRepliesStateDismissed
-	if wantReply {
-		countQuery, pageQuery := myRepliesQueries(state, from)
-		if forward {
-			pageQuery = myRepliesDismissedForwardQuery(from)
+		// Every state but the Dismissed view counts its rows when the read is paged, since the page it
+		// answers is a cut of a list the caller is told the length of. The Dismissed view is not
+		// counted: it answers a page at a time from a position, and a count of it is a count of every
+		// thread the person has ever dismissed - 110,000 rows at INFRA-450's a14 seed, 8 s of the 9.4 s
+		// that read took. Its total is the page it answers (contracts' MyRepliesResponse), which GET
+		// /api/v2/me/threads answers as null (listMyThreadsV2).
+		counted := limit != nil && state != myRepliesStateDismissed
+		if wantReply {
+			countQuery, pageQuery := myRepliesQueries(state, from)
+			if forward {
+				pageQuery = myRepliesDismissedForwardQuery(from)
+			}
+			countArgs := []any{login, read.issue, read.artifact}
+			if counted {
+				var total int
+				if err := tx.QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+					return fmt.Errorf("count my replies: %w", err)
+				}
+				response.Total += total
+			}
+			replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, withAfter(myRepliesPageArgs(countArgs, reach, from), after))
+			if err != nil {
+				return err
+			}
+			rows = append(rows, replyRows...)
 		}
-		countArgs := []any{login, read.issue, read.artifact}
-		if counted {
-			var total int
-			if err := tx.QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
-				return displaymodel.MyRepliesResponse{}, fmt.Errorf("count my replies: %w", err)
+		if wantAgent {
+			// The Agent half answers its own total beside its rows when the read is counted, rather
+			// than in a second statement: it reads every root the state holds either way.
+			args := unreadDirectRepliesArgs(caller.ID, nil)
+			pageQuery := myAgentPageQuery(state, from, counted)
+			if forward {
+				pageQuery = myAgentDismissedForwardQuery(from)
+			}
+			agentRows, total, err := s.readMyAgentRows(ctx, tx,
+				pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after), counted)
+			if err != nil {
+				return err
 			}
 			response.Total += total
+			rows = append(rows, agentRows...)
 		}
-		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, withAfter(myRepliesPageArgs(countArgs, reach, from), after))
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
+		// An unpaged read of either kind read every matching row, so the rows in hand are the total,
+		// taken before the offset cut below throws any away. The Dismissed view's total is the page it
+		// answers, so it is taken after that cut, below.
+		if limit == nil {
+			response.Total = len(rows)
 		}
-		rows = append(rows, replyRows...)
-	}
-	if wantAgent {
-		// The Agent half answers its own total beside its rows when the read is counted, rather
-		// than in a second statement: it reads every root the state holds either way.
-		args := unreadDirectRepliesArgs(caller.ID, nil)
-		pageQuery := myAgentPageQuery(state, from, counted)
-		if forward {
-			pageQuery = myAgentDismissedForwardQuery(from)
-		}
-		agentRows, total, err := s.readMyAgentRows(ctx, tx,
-			pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after), counted)
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
-		}
-		response.Total += total
-		rows = append(rows, agentRows...)
-	}
-	// An unpaged read of either kind read every matching row, so the rows in hand are the total,
-	// taken before the offset cut below throws any away. The Dismissed view's total is the page it
-	// answers, so it is taken after that cut, below.
-	if limit == nil {
-		response.Total = len(rows)
-	}
 
-	slices.SortFunc(rows, func(left, right displaymodel.MyReplyRow) int {
-		if forward {
-			left, right = right, left
+		slices.SortFunc(rows, func(left, right displaymodel.MyReplyRow) int {
+			if forward {
+				left, right = right, left
+			}
+			if order := myRepliesOrderOf(state, right).Compare(myRepliesOrderOf(state, left)); order != 0 {
+				return order
+			}
+			return strings.Compare(right.ThreadID, left.ThreadID)
+		})
+		if offset < len(rows) {
+			rows = rows[offset:]
+		} else {
+			rows = nil
 		}
-		if order := myRepliesOrderOf(state, right).Compare(myRepliesOrderOf(state, left)); order != 0 {
-			return order
+		if limit != nil && *limit < len(rows) {
+			rows = rows[:*limit]
 		}
-		return strings.Compare(right.ThreadID, left.ThreadID)
-	})
-	if offset < len(rows) {
-		rows = rows[offset:]
-	} else {
-		rows = nil
-	}
-	if limit != nil && *limit < len(rows) {
-		rows = rows[:*limit]
-	}
-	// The Dismissed view's own total: the page it answers, counted once the cut has taken it.
-	if state == myRepliesStateDismissed {
-		response.Total = len(rows)
-	}
-	// A Dismissed page that filled answers the cursor the next one resumes from. A page that did
-	// not fill is the last one, and following a cursor off the end of the list answers no row. A
-	// page read forward answers none: only /api/v1's cursor resumes, and it reads backward.
-	if state == myRepliesStateDismissed && !forward && limit != nil && len(rows) == *limit {
-		response.NextCursor = myRepliesCursorOf(rows[len(rows)-1])
-	}
-	// Enrich only the rows on the cut page, in the same snapshot as the reads that picked it.
-	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
-	var issueKeys, sessions []string
-	for index := range rows {
-		row := &rows[index]
-		if showGates && row.Issue != nil {
-			issueKeys = append(issueKeys, row.Issue.Key)
+		// The Dismissed view's own total: the page it answers, counted once the cut has taken it.
+		if state == myRepliesStateDismissed {
+			response.Total = len(rows)
 		}
-		if row.Session != nil {
-			sessions = append(sessions, row.Session.ID)
+		// A Dismissed page that filled answers the cursor the next one resumes from. A page that did
+		// not fill is the last one, and following a cursor off the end of the list answers no row. A
+		// page read forward answers none: only /api/v1's cursor resumes, and it reads backward.
+		if state == myRepliesStateDismissed && !forward && limit != nil && len(rows) == *limit {
+			response.NextCursor = myRepliesCursorOf(rows[len(rows)-1])
 		}
-	}
-	if len(issueKeys) != 0 || len(sessions) != 0 {
-		var batch pgx.Batch
-		gates := queueApprovalGates(ctx, &batch, issueKeys)
-		titles := delivery.QueueSessionTitles(&batch, sessions)
-		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
-			return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
-		}
+		// Enrich only the rows on the cut page, in the same snapshot as the reads that picked it.
+		showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
+		var issueKeys, sessions []string
 		for index := range rows {
 			row := &rows[index]
-			if issue := row.Issue; issue != nil && gates != nil {
-				row.ApprovalGate = gates[issue.Key]
+			if showGates && row.Issue != nil {
+				issueKeys = append(issueKeys, row.Issue.Key)
 			}
-			if session := row.Session; session != nil {
-				session.Name = delivery.SessionTitle(titles, session.ID)
+			if row.Session != nil {
+				sessions = append(sessions, row.Session.ID)
 			}
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
+		if len(issueKeys) != 0 || len(sessions) != 0 {
+			var batch pgx.Batch
+			gates := queueApprovalGates(ctx, &batch, issueKeys)
+			titles := delivery.QueueSessionTitles(&batch, sessions)
+			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+				return fmt.Errorf("read my replies' page details: %w", err)
+			}
+			for index := range rows {
+				row := &rows[index]
+				if issue := row.Issue; issue != nil && gates != nil {
+					row.ApprovalGate = gates[issue.Key]
+				}
+				if session := row.Session; session != nil {
+					session.Name = delivery.SessionTitle(titles, session.ID)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		return displaymodel.MyRepliesResponse{}, err
 	}
 	response.Rows = append(response.Rows, rows...)
 	// Each row's subject carries the reading of its own line, for the caller that asked for the
@@ -1106,7 +1105,7 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.beginHolding(r.Context(), s.threadOwnerHold(r.Context(), actor, r.PathValue("id")))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1218,4 +1217,22 @@ func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 		"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login, ThreadID: threadID},
 	)
 	return &event, nil
+}
+
+// threadOwnerHold is the hold of the owner of actor's user_threads row of threadID, the first lock
+// moveThreadReadIn takes, read on the pool as moveThreadReadIn reads it: a standing row's owner
+// never changes (user_threads_record). No row, or one naming no owner, holds nothing, and
+// moveThreadReadIn's own read in the transaction answers it.
+func (s *server) threadOwnerHold(ctx context.Context, actor model.Actor, threadID string) store.HoldStep {
+	pool, err := s.readyPool()
+	if err != nil {
+		return store.HoldOwners()
+	}
+	var issueKey, artifactID *string
+	if err := pool.QueryRow(ctx, `
+		select issue_key, artifact_id::text from user_threads where login = $1 and thread_id = $2
+	`, model.CanonicalLogin(actor.ID), threadID).Scan(&issueKey, &artifactID); err != nil {
+		return store.HoldOwners()
+	}
+	return ownerOf(issueKey, artifactID).hold()
 }

@@ -8,23 +8,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The deploy recorder takes its issue's owner lock before it marks the pull request's row
-// (recordDeployedEvent), so when another writer of the issue holds that lock the pass waits for
-// it holding no transaction id. The shape it replaced marked the row first and met the issue's
-// lock inside issue.deployed's append, which waits with a transaction id already open.
+// The deploy recorder waits for its issue's owner lock before its transaction begins
+// (recordDeployedEvent), so when another writer of the issue holds that lock the pass queues
+// behind it in session-level tries of store.SessionLockTry, each an implicit transaction of its
+// own, and holds no transaction open for the wait.
 //
-// TestXidWindowDeployedEventRecorded cannot tell the two apart: with nobody holding the issue's
-// lock both run the same three statements inside their window, the marking update, the batch
-// appending issue.deployed (whose first statement is that lock) and the COMMIT, and a wait inside
-// the append is statement time, not a gap. Only holding the lock and asking what the waiter holds
-// does. The recorder runs on a connection of its own, and the test reads that backend alone, both
-// for the wait (storetest.WaitForQueuedBehind) and for its transaction id (holdsTransactionID):
-// another backend queued on the lock answers for neither.
-func TestTheDeployRecorderWaitsForTheIssuesOwnerLockHoldingNoTransactionID(t *testing.T) {
-	t.Parallel()
+// Neither the pass's transaction id nor TestXidWindowDeployedEventRecorded tells that apart from a
+// pass that begins first and then waits inside its transaction: a transaction-level advisory lock
+// assigns no transaction id, so such a waiter holds none, and with nobody holding the lock both
+// run the same statements inside their window. Only holding the lock past several tries and
+// sampling how old the waiter's transaction is does (storetest.HoldPastTries): a wait inside the
+// transaction grows for the holder's whole hold. The recorder runs on a connection of its own,
+// and the test watches that backend alone, so another backend queued on the lock answers for
+// nothing.
+func TestTheDeployRecorderWaitsForTheIssuesOwnerLockOutsideItsTransaction(t *testing.T) {
+	// Not parallel: checks storetest.HeldWaitTransactionBound over the 5.5 s HeldWaitSpan.
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	seedDeployedIssues(t, ctx, pool)
@@ -33,40 +33,22 @@ func TestTheDeployRecorderWaitsForTheIssuesOwnerLockHoldingNoTransactionID(t *te
 	seedDeployRun(t, ctx, pool, 910, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
 	attributeLinearHistory(t, ctx, pool, "acme/widgets", settings.Production())
 
-	holder, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the holder transaction: %v", err)
-	}
-	defer holder.Rollback(ctx)
-	if err := store.LockOwner(ctx, holder, store.IssueOwner(deployedIssue)); err != nil {
-		t.Fatalf("hold the issue's owner lock: %v", err)
-	}
-
 	type outcome struct {
 		written int
 		err     error
 	}
 	recorderPool, recorderPID := oneConnectionPool(t, pool)
-	passes := make(chan outcome, 1)
-	go func() {
+	held := storetest.HeldOwner(store.IssueOwner(deployedIssue), store.OwnerHoldStatement)
+	pass, samples := storetest.HoldPastTries(t, &store.Store{Pool: pool}, recorderPID, held, func() outcome {
 		written, err := RecordDeployedEvents(context.Background(), recorderPool, settings, events.NewBroker())
-		passes <- outcome{written, err}
-	}()
-	if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, recorderPID, passes); answeredEarly {
-		t.Fatalf("the deploy recorder finished (wrote %d, err %v) while this test held %s: it marked the row "+
-			"without the lock issue.deployed's append takes", early.written, early.err, store.IssueOwner(deployedIssue).LockKey())
-	}
-	if holdsTransactionID(t, pool, recorderPID) {
-		t.Fatalf("the deploy recorder waits for %s with a transaction id already open: it marked the pull "+
-			"request's row before it took that lock. Take the issue's owner lock (store.LockOwner) before the "+
-			"update.", store.IssueOwner(deployedIssue).LockKey())
-	}
-
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the issue's owner lock: %v", err)
-	}
-	if pass := testwait.Receive(t, "the deploy recorder to finish once the lock was released", passes); pass.err != nil || pass.written != 1 {
+		return outcome{written, err}
+	})
+	samples.RequireOutside(t, store.OwnerHoldStatement)
+	if pass.err != nil || pass.written != 1 {
 		t.Fatalf("the pass once the lock was released wrote %d issue.deployed events (err %v), want 1", pass.written, pass.err)
 	}
 	requireDeployedEvent(t, ctx, pool, deployedIssue, "acme/widgets", 601, 910, "2024-01-01T02:10:00Z")
+	if deployedEventAt(t, ctx, pool, "acme/widgets", 601) == nil {
+		t.Fatal("the pull request's deployed_event_at is null after the pass wrote its event")
+	}
 }

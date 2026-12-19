@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The object pass of the block-index tick and of the decisions step, and the backfill's count of
+  the rows it leaves, no longer read a kind's whole table in one statement when its marker marks
+  every row. Each statement now examines one window of 200 keys at most and answers the rows of
+  it the marker leaves unmarked and the last key it examined, and the walk reads on from that key
+  until the table ends, so each batch writes the same rows as before. Migration
+  `20261209040244_events_artifact_created` builds `events_artifact_created`, a concurrent partial
+  index of the `artifact.created` events by issue and document, through which the pass reads
+  whether a document of an issue has a create event of its own with one probe, where it read
+  every event of the issue.
+time: 2026-12-09T04:10:42Z
+custom:
+    Issue: LINUX-2878

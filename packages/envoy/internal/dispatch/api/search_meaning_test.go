@@ -875,9 +875,10 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 		t.Fatalf("message row embedded=%v dead=%v while Azure answers 500, want pending: not embedded, not dead", embeddedDuringOutage, dead)
 	}
 
-	// The outage put every row into retry backoff; bring their next attempt to now rather than
-	// wait it out, as the queue's own scan would once the backoff passed.
-	if _, err := database.Pool.Exec(ctx, "update embeddings set next_attempt_at = now() where embedded_hash is distinct from content_hash"); err != nil {
+	// The outage put every row into retry backoff, which each row's claim holds until its retry
+	// falls due (embeddings_claims); bring it to now rather than wait it out, as the queue's own
+	// scan would once the backoff passed.
+	if _, err := database.Pool.Exec(ctx, "update embeddings_claims set claimed_until = now()"); err != nil {
 		t.Fatalf("end the retry backoff: %v", err)
 	}
 	healthy.Store(true)
@@ -1055,7 +1056,7 @@ func uploadSearchDocument(t *testing.T, handler http.Handler, issueKey, name, bo
 }
 
 // TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows is why a window arm takes
-// searchWindowCandidates candidates rather than the contracts.SearchKindDepth items it keeps.
+// searchMeaningWalkWindows candidates rather than the contracts.SearchKindDepth items it keeps.
 // One message of more than that many windows, every one of them matching the query more
 // closely than anything else, fills the message arm on its own; the arm's `distinct on (id)`
 // then yields that one message, and every other message the query matches by meaning is lost.
@@ -1110,7 +1111,7 @@ func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
 }
 
 // TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes holds a window
-// arm's project predicate inside its candidate limit. The arm takes searchWindowCandidates
+// arm's project predicate inside its candidate limit. The arm takes searchMeaningWalkWindows
 // windows through its index. A project filter above that limit would let the windows of every
 // project fill the candidate set, and would then keep whichever of them belong to the project
 // that asked, so a small project's windows lose to a larger project's nearer ones. The message
@@ -1164,7 +1165,7 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 	}
 	crowd := createIssueMessage(t, handler, loud.Key, map[string]any{"body": "A message of another project."}, "alice")
 	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd.ID), "LOUD",
-		searchWindowCandidates+1, angledVector(0.9, 1))
+		searchMeaningWalkWindows+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
 	recordEmbeddingProjectKeyFill(t, database, filled)
 	if done := embeddingProjectKeyFillIsDone(t, database); done != filled {
@@ -1187,7 +1188,7 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 	for _, result := range unscoped.Results {
 		if result.Kind == "message" && slices.Contains(own, result.ID) {
 			t.Fatalf("the unscoped search returned %s, so the crowd of %d windows does not fill the arm's %d candidates and this test proves nothing",
-				result.ID, searchWindowCandidates+1, searchWindowCandidates)
+				result.ID, searchMeaningWalkWindows+1, searchMeaningWalkWindows)
 		}
 	}
 }
@@ -1203,7 +1204,7 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 // scoped.
 //
 // The fixture is the crowd test's above with one filter's other side on every row of the crowd:
-// searchWindowCandidates+1 windows, one more than the arm takes and every one of them nearer to
+// searchMeaningWalkWindows+1 windows, one more than the arm takes and every one of them nearer to
 // the query than the message under test, of one real message - of bob rather than alice, on an
 // issue in todo rather than in triage, written before the watermark rather than after it. Real,
 // because each filter reads the message's own row and its issue, and a window of no message is
@@ -1243,7 +1244,7 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 		map[string]any{"body": "A message this search wants back."}, "alice")
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+kept.ID, angledVector(0.5, 2))
 	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd.ID), project,
-		searchWindowCandidates+1, angledVector(0.9, 1))
+		searchMeaningWalkWindows+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
 	recordEmbeddingProjectKeyFill(t, database, true)
 
@@ -1260,7 +1261,7 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 		searchHit(t, unfiltered, "message", crowd.ID)
 		if hit := searchResultOf(unfiltered, "message", kept.ID); hit != nil {
 			t.Fatalf("the unfiltered %s search found the message %s, so the crowd of %d windows does not fill the arm's %d candidates and the filters' cases prove nothing",
-				scope.name, kept.ID, searchWindowCandidates+1, searchWindowCandidates)
+				scope.name, kept.ID, searchMeaningWalkWindows+1, searchMeaningWalkWindows)
 		}
 	}
 	// Each case's name is the parameter's own name, which is what the query binds it under.
@@ -1525,7 +1526,7 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 	// The search runs on a store of one connection, so the connection that holds the cached
 	// plan is the connection it searches on (storetest.SingleConnection, as the issue read's
 	// own prepared-statement test uses it). Preparing the read on every connection of the
-	// shared pool instead means holding all sixty-four of them at once (store.sharedPoolSize),
+	// shared pool instead means holding all sixty-three of them at once (store.sharedPoolSize),
 	// which a busy server refuses with SQLSTATE 53300.
 	deps.Store = storetest.SingleConnection(t, database)
 	served := directServer(deps)

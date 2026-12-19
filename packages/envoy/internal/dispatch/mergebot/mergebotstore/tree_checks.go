@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // NewMergeGroups discovers a bounded batch of head intents before returning unseen merge groups.
@@ -71,11 +72,21 @@ func (s *Store) NewMergeGroups(ctx context.Context, repo string, limit int) ([]m
 	})
 }
 
+// StartTreeCheck inserts a tree check once. The insert waits for no other transaction's row or
+// uncommitted insert of the same check: it is a try, and such a row is waited for in transactions
+// that always roll back (store.TryWrite), as RecordRunCause does, since every other writer of
+// merge_bot_tree_checks is one statement too. AdvanceTreeCheck and RecordTreeReconciled write the
+// same way.
 func (s *Store) StartTreeCheck(ctx context.Context, c mergebot.TreeCheck) (bool, error) {
-	result, err := s.pool.Exec(ctx, `insert into merge_bot_tree_checks(repo,id,kind,head_sha,head_ref,base_sha,members,verdict,staging,state,check_run,ci_run,ci_sends,conclusion,claimant,number,check_runs,sending_at)
+	var inserted bool
+	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		tag, err := store.TryWrite(ctx, tx, `insert into merge_bot_tree_checks(repo,id,kind,head_sha,head_ref,base_sha,members,verdict,staging,state,check_run,ci_run,ci_sends,conclusion,claimant,number,check_runs,sending_at)
  values($1,$2,$3,$4,$5,$6,$7,nullif($8,''),$9,$10,nullif($11,0),nullif($12,0),$13,nullif($14,''),$15,$16,coalesce($17,'[]'::jsonb),case when $10='post_sending' then clock_timestamp() end) on conflict do nothing`,
-		c.Repo, c.ID, c.Kind, c.HeadSHA, c.HeadRef, c.BaseSHA, queueEntryRowsOf(c.Members), c.Verdict, optionalUUID(c.Staging), c.State, c.CheckRun, c.CIRun, c.CISends, c.Conclusion, optionalUUID(c.Claimant), c.Number, c.CheckRuns)
-	return result.RowsAffected() == 1, err
+			c.Repo, c.ID, c.Kind, c.HeadSHA, c.HeadRef, c.BaseSHA, queueEntryRowsOf(c.Members), c.Verdict, optionalUUID(c.Staging), c.State, c.CheckRun, c.CIRun, c.CISends, c.Conclusion, optionalUUID(c.Claimant), c.Number, c.CheckRuns)
+		inserted = tag.RowsAffected() == 1
+		return err
+	})
+	return inserted && err == nil, err
 }
 func optionalUUID(id uuid.UUID) any {
 	if id == uuid.Nil {
@@ -158,7 +169,9 @@ func (s *Store) UnfinishedTreeChecks(ctx context.Context, repo string, limit int
 // AdvanceTreeCheck compares the source state; sending counts and timestamps belong to this write.
 // Reopening a CI send also compares the observed send generation: the same state can recur.
 func (s *Store) AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from mergebot.TreeCheckState, to mergebot.TreeCheck) (bool, error) {
-	result, err := s.pool.Exec(ctx, `update merge_bot_tree_checks set members=$4,verdict=nullif($5,''),staging=$6,state=$7,
+	var advanced bool
+	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		tag, err := store.TryWrite(ctx, tx, `update merge_bot_tree_checks set members=$4,verdict=nullif($5,''),staging=$6,state=$7,
  check_run=least(check_run,nullif($8,0)),ci_run=coalesce(ci_run,nullif($9,0)),conclusion=coalesce(conclusion,nullif($10,'')),
  ci_sends=case when $3='ci_intended' and $7='ci_sending' then ci_sends+1 else ci_sends end,
  sending_at=case when $7 in ('ci_sending','post_sending') and ($7<>$3 or $7='post_sending') then clock_timestamp() else sending_at end,
@@ -170,8 +183,11 @@ func (s *Store) AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID,
  ($3<>'post_sending' or ($7<>'post_sending' and claimant=$11) or
  ($7='post_sending' and coalesce(sending_at,'-infinity'::timestamptz)<=clock_timestamp()-$13::bigint*interval '1 microsecond'))
  and ($7<>'ci_intended' or $3 not in ('ci_sending','ci_dispatched') or ci_sends=$14)`,
-		repo, id, from, queueEntryRowsOf(to.Members), to.Verdict, optionalUUID(to.Staging), to.State, to.CheckRun, to.CIRun, to.Conclusion, optionalUUID(to.Claimant), to.CheckRuns, mergebot.PostClaimGrace.Microseconds(), to.CISends)
-	return result.RowsAffected() == 1, err
+			repo, id, from, queueEntryRowsOf(to.Members), to.Verdict, optionalUUID(to.Staging), to.State, to.CheckRun, to.CIRun, to.Conclusion, optionalUUID(to.Claimant), to.CheckRuns, mergebot.PostClaimGrace.Microseconds(), to.CISends)
+		advanced = tag.RowsAffected() == 1
+		return err
+	})
+	return advanced && err == nil, err
 }
 
 func (s *Store) QueueReadHolding(ctx context.Context, repo, groupSHA string) (mergebot.QueueRead, bool, error) {
@@ -335,9 +351,11 @@ func (s *Store) RecordTreeReconciled(ctx context.Context, repo string, id uuid.U
 	if len(checks) > 0 {
 		first = checks[0]
 	}
-	_, err := s.pool.Exec(ctx, `update merge_bot_tree_checks set
+	return s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		_, err := store.TryWrite(ctx, tx, `update merge_bot_tree_checks set
  check_runs=(select coalesce(jsonb_agg(id order by id),'[]'::jsonb) from
  (select distinct value::bigint id from jsonb_array_elements_text(check_runs||coalesce($3,'[]'::jsonb))) ids),
  check_run=least(check_run,nullif($4,0)),reconcile_active=reconcile_active and $5 where repo=$1 and id=$2`, repo, id, checks, first, active)
-	return err
+		return err
+	})
 }

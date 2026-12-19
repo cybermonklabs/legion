@@ -556,10 +556,8 @@ func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEve
 // and then writes the row from it. Each is stated under the delivery's own event (planned.id,
 // which writeDeliveries numbers before its batches and copies after the batch's transitions), as
 // the routes state a transition under the event that records it (api's closeAskTx, through
-// graphstore.QueueCaused) and as the decisions step's catch-up states an event it reads
-// (docs.DecisionStep's applyCaughtUpEvent). A tuple of the ask's node then names every event the
-// seed writes of the ask, and that catch-up, which reads only the events no tuple of the node
-// names (caughtUpRead), moves nothing. Settle takes that event directly, where the decline route's
+// graphstore.QueueCaused), so a tuple of the ask's node names every event the seed writes of the
+// ask. Settle takes that event directly, where the decline route's
 // own writer (docs.WriteAskResolutionAt) holds what it states for a cause its caller appends
 // through graphstore.QueueCaused. The update of the row writes the answer column on both,
 // which owes the ask its index (asks_item_blocks_owed), so both index the ask's parts again, as

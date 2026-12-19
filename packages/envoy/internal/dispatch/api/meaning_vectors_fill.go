@@ -12,13 +12,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// MeaningVectorsPacing bounds the fill's duty cycle and the cluster WAL produced during its work.
+// MeaningVectorsPacing bounds the fill's duty cycle, the cluster WAL produced during its work, and
+// the size of its first batch, which halves after each batch PostgreSQL ends at its statement bound
+// (store.MeaningVectorsFillStatementBound) and is logged as the fill begins and as it halves.
 type MeaningVectorsPacing struct {
 	Duty              float64
 	WALBytesPerSecond int64
+	Batch             int
 }
 
-var DefaultMeaningVectorsPacing = MeaningVectorsPacing{Duty: 0.25, WALBytesPerSecond: 2 << 20}
+var DefaultMeaningVectorsPacing = MeaningVectorsPacing{Duty: 0.25, WALBytesPerSecond: 2 << 20, Batch: 200}
 
 const MeaningVectorsMinDuty = 0.001
 
@@ -39,6 +42,7 @@ func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases du
 
 func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing MeaningVectorsPacing) {
 	saidPaused := false
+	size := pacing.Batch
 	runLeasedFill(ctx, c, leases, "meaning-vectors-fill", fillLoop{
 		fill: func(ctx context.Context) (int64, error) {
 			var written int64
@@ -48,9 +52,17 @@ func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store
 			started := false
 			for ctx.Err() == nil {
 				start := c.Now()
-				batch, err := database.FillMeaningVectorsBatch(ctx)
+				batch, err := database.FillMeaningVectorsBatch(ctx, size)
 				elapsed := c.Now().Sub(start)
 				work += elapsed
+				if errors.Is(err, store.ErrMeaningVectorsFillBatchPassedBound) && size > 1 {
+					size = max(size/2, 1)
+					slog.Info("dispatch: meaning vector fill batch passed its bound; halving the batch", "batch", size, "error", err)
+					if err := c.Sleep(ctx, pacing.pause(elapsed, 0)); err != nil {
+						return written, err
+					}
+					continue
+				}
 				if err != nil {
 					if errors.Is(err, store.ErrMeaningVectorsFillPaused) {
 						switch {
@@ -74,7 +86,7 @@ func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store
 				saidPaused = false
 				if !started {
 					slog.Info("dispatch: meaning vector fill began", "duty", pacing.Duty,
-						"wal_bytes_per_second", pacing.WALBytesPerSecond)
+						"wal_bytes_per_second", pacing.WALBytesPerSecond, "batch", size)
 					started = true
 				}
 				if now := c.Now(); now.Sub(lastLog) >= 30*time.Second {

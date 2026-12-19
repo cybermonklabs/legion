@@ -1,0 +1,7 @@
+kind: Fixed
+body: |
+  Walk search coverage repairs by examined primary keys, so clean or locked rows do not cause repeated prefix scans or hide later work.
+  Preserve concurrent trigger writes and bound retained-vector changes by the HNSW inserts of the locked rows.
+time: 2026-12-09T08:55:28Z
+custom:
+  Issue: LINUX-2878

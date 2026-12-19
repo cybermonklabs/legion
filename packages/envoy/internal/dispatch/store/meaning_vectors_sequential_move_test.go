@@ -31,7 +31,7 @@ func TestMeaningVectorReembedMovesExistingVectorToNamedPartition(t *testing.T) {
 		}
 	}
 	assertCurrent("before repair")
-	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
+	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil {
 		t.Fatal(err)
 	}
 	assertCurrent("after repair")

@@ -12,10 +12,13 @@ import (
 )
 
 // Lock takes project's board rank lock until tx ends. Its key is hashtext of the project's name,
-// so two project names can share one key. An ordinary move and a create take it, as every earlier
-// release does, before the owner locks.
+// so two project names can share one key. An ordinary move takes it, as every earlier release
+// does, before the owner locks; a create tries the same key (api's createIssueFrom). It runs
+// store.IssueRankKey's Xact, so a move that began holding the key (api's patchHold) is granted it
+// at once.
 func Lock(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
+	key := store.IssueRankKey(project)
+	if _, err := tx.Exec(ctx, key.Xact, key.Args...); err != nil {
 		return fmt.Errorf("lock the board rank of project %s: %w", project, err)
 	}
 	return nil
@@ -66,20 +69,20 @@ func TryRankKeys(ctx context.Context, tx pgx.Tx, projects []string) error {
 	return contended
 }
 
-// WaitKey waits for the board rank key of contended alone, in a transaction of its own that holds
-// no owner or dependency lock, and releases it before it returns. The writer calls it only after
-// the attempt that met the key has rolled back. ctx bounds the wait.
+// WaitKey waits for the board rank key of contended alone, with no transaction open, and releases
+// it before it returns: it holds the key at session level before an empty transaction begins
+// (store.Pool.BeginHolding), in tries of store.SessionLockTry, each an implicit transaction of its
+// own, for as long as ctx lasts, and rolls that transaction back, which gives the key back. The
+// writer calls it only after the attempt that met the key has rolled back, so it holds no owner or
+// dependency lock while it waits. The key is contended's project's (store.IssueRankKey), which
+// every project name that gives it shares.
 func WaitKey(ctx context.Context, pool *store.Pool, contended *Contended) error {
-	tx, err := pool.Begin(ctx)
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(store.IssueRankKey(contended.Project)))
 	if err != nil {
-		return err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1::bigint)`, contended.Key); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return fmt.Errorf("wait for the board rank key %d of project %s: %w", contended.Key, contended.Project, err)
 	}
-	return nil
+	return tx.Rollback(ctx)
 }

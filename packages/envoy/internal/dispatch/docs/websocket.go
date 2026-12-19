@@ -1117,23 +1117,23 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 // reconnects sends; the commit that integrates them stores them a second time, in its own update,
 // which a load applies to no effect, since a struct a document already holds is skipped. A load
 // cuts guarded bytes out by their markers and guards them again (onRoomReady); the landing commit
-// that integrates them stores them in its own update, whose append moves them out of the row that
-// guarded them and deletes their markers (landedGuardRewrites), so the store holds them once. The
-// bytes are bounded by the room's pending queue (MaxPendingItems), which refuses an update that
-// would park past it, and a struct sent again parks only once, so a peer that keeps sending what
-// cannot integrate cannot grow the store past that bound per room instance. The bytes carry no
-// observed time, so the gate refuses them once the document's issue is closed, whenever the room
-// took them (observedBeforeClose), and once the document is deleted. On either refusal
-// (ErrIssueClosed, ErrDocumentDeleted) storeParked calls appendFailed for the instance that parked
-// them, which starts the instance's close as StoreUpdateStored's refusal of a browser update does,
-// and any other failed append fails the room. Such a refusal drops bytes that are in no tree, so it
-// does not mark the instance (roomCursor.refusalDropped). Bytes of an instance whose persistence
-// has marked it are dropped unstored, as every later update of it is: the read here, before the
-// append, only spares the append its transaction, and the append reads the mark again once it
-// holds the document's lock (appendRoomTx), which is the read that decides, since the refusal that
-// marks the instance takes the mark under that lock. Bytes wait for an edit the room lacks and can
-// build on the update the gate refused as well; the browser that reconnects to the room loaded
-// after the close sends them again with the edit they wait for.
+// that integrates them stores them in its own update, and once it has committed, its move takes
+// them out of the row that guarded them and deletes their markers (moveLandedGuards), so the store
+// holds them once. The bytes are bounded by the room's pending queue (MaxPendingItems), which
+// refuses an update that would park past it, and a struct sent again parks only once, so a peer
+// that keeps sending what cannot integrate cannot grow the store past that bound per room
+// instance. The bytes carry no observed time, so the gate refuses them once the document's issue
+// is closed, whenever the room took them (observedBeforeClose), and once the document is deleted.
+// On either refusal (ErrIssueClosed, ErrDocumentDeleted) storeParked calls appendFailed for the
+// instance that parked them, which starts the instance's close as StoreUpdateStored's refusal of a
+// browser update does, and any other failed append fails the room. Such a refusal drops bytes that
+// are in no tree, so it does not mark the instance (roomCursor.refusalDropped). Bytes of an
+// instance whose persistence has marked it are dropped unstored, as every later update of it is:
+// the read here, before the append, only spares the append its transaction, and the append reads
+// the mark again once it holds the document's lock (appendRoomTx), which is the read that decides,
+// since the refusal that marks the instance takes the mark under that lock. Bytes wait for an edit
+// the room lacks and can build on the update the gate refused as well; the browser that reconnects
+// to the room loaded after the close sends them again with the edit they wait for.
 func (s *Service) storeParked(room string) {
 	for {
 		state := s.lockExistingState(room)
@@ -1220,8 +1220,8 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	}
 	if _, landing := logged.Origin.(*crdt.GuardedLanding); landing {
 		// The landing is an ordinary durable commit, which also holds what its drain of the
-		// ordinary pending queue integrated. Its append moves the bytes it landed out of their
-		// guarded rows and deletes their markers (landedGuardRewrites).
+		// ordinary pending queue integrated. Once its append has committed, its move takes the
+		// bytes it landed out of their guarded rows and deletes their markers (moveLandedGuards).
 		if ranges, err := insertedRanges(logged.Update); err == nil {
 			class.landed = ranges
 		} else {

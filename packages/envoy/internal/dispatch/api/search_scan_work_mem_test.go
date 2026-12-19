@@ -7,6 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -160,11 +163,14 @@ func searchTransactionAt(seen []backendStatement, mark int) int {
 //
 // It reads two ways. Measured: `show work_mem` inside each transaction of the present a search
 // opens, after its begin, after its bm25 read and after its count (countBM25), which is where its
-// page statement runs. Traced: each search, keyword and meaning, runs through its runner on a pool
-// whose tracer records every statement, a batch's too (backendStatements), and the work_mem each
-// statement ran at is read from the `set local` statements before it (countWorkMemFaults). The
-// control plants #10155's scope, 16 MB for the whole transaction with the count inside the page
-// statement, and both readings must see it.
+// page statement runs, and the work_mem the count statement ran at in the trace. Traced: each
+// search, keyword and meaning, runs through its runner on a pool whose tracer records every
+// statement, a batch's too (backendStatements), and the work_mem each statement ran at is read from
+// the `set local` statements before it (countWorkMemFaults). A keyword read of these two issues
+// holds every match, a complete read, after which the runner's keyword search runs the count of the
+// read's own candidates (searchBM25OwnCountSQL), which reads them by key at the server's default,
+// in place of the capped count. The control plants #10155's scope, 16 MB for the whole transaction
+// with the count inside the page statement, and both readings must see it.
 func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *testing.T) {
 	t.Parallel()
 	for _, setting := range []string{searchCountWorkMem, searchCountWorkMemReset} {
@@ -238,29 +244,43 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 				if row.meaning {
 					begin = served.beginMeaningRead
 				}
-				tx, err := begin(row.ctx, row.parameters, searchStatementBound)
-				if err != nil {
-					t.Fatalf("begin the search's transaction: %v", err)
+				mark := len(trace.statements())
+				if err := begin(row.ctx, row.parameters, searchStatementBound, func(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
+					if memory := showWorkMem(t, tx, "after the begin"); memory != pooled {
+						t.Errorf("work_mem = %q after the transaction's begin, want the default %s", memory, pooled)
+					}
+					read, err := readBM25(ctx, tx, row.parameters, deadline)
+					if err != nil {
+						return fmt.Errorf("run the bm25 read: %w", err)
+					}
+					if memory := showWorkMem(t, tx, "after the bm25 read"); memory != pooled {
+						t.Errorf("work_mem = %q after the bm25 read, want the default %s", memory, pooled)
+					}
+					if read, err = countBM25(ctx, tx, row.parameters, read, deadline, true); err != nil {
+						return fmt.Errorf("run the capped count: %w", err)
+					}
+					if read.matched == nil {
+						t.Errorf("countBM25 ran no count statement for a search of the present with every index built")
+					}
+					if memory := showWorkMem(t, tx, "after the capped count"); memory != pooled {
+						t.Errorf("work_mem = %q after the capped count, where the page statement runs, want the default %s", memory, pooled)
+					}
+					return nil
+				}); err != nil {
+					t.Fatalf("run the search's transaction: %v", err)
 				}
-				defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-				if memory := showWorkMem(t, tx, "after the begin"); memory != pooled {
-					t.Errorf("work_mem = %q after the transaction's begin, want the default %s", memory, pooled)
+				seen, counts := trace.statements(), 0
+				for at := mark; at < len(seen); at++ {
+					if names[seen[at].sql] != searchCountName {
+						continue
+					}
+					counts++
+					if got := workMemAt(seen, at, pooled); got != row.countAt {
+						t.Errorf("the capped count ran at work_mem %s, want %s", got, row.countAt)
+					}
 				}
-				read, err := readBM25(ctx, tx, row.parameters, searchStatementBound)
-				if err != nil {
-					t.Fatalf("run the bm25 read: %v", err)
-				}
-				if memory := showWorkMem(t, tx, "after the bm25 read"); memory != pooled {
-					t.Errorf("work_mem = %q after the bm25 read, want the default %s", memory, pooled)
-				}
-				if read, err = countBM25(ctx, tx, row.parameters, read); err != nil {
-					t.Fatalf("run the capped count: %v", err)
-				}
-				if read.matched == nil {
-					t.Errorf("countBM25 ran no count statement for a search of the present with every index built")
-				}
-				if memory := showWorkMem(t, tx, "after the capped count"); memory != pooled {
-					t.Errorf("work_mem = %q after the capped count, where the page statement runs, want the default %s", memory, pooled)
+				if counts != 1 {
+					t.Errorf("the trace holds %d capped counts of the search's transaction, want 1", counts)
 				}
 			}
 			mark := len(trace.statements())
@@ -278,20 +298,24 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 			if check < 0 {
 				t.Fatalf("the trace holds no search transaction after position %d", mark)
 			}
-			if faults := countWorkMemFaults(seen, check, names, row.countAt, pooled); len(faults) > 0 {
+			countAt := row.countAt
+			if !row.meaning {
+				countAt = ""
+			}
+			if faults := countWorkMemFaults(seen, check, names, countAt, pooled); len(faults) > 0 {
 				t.Errorf("the search's transaction: %s", strings.Join(faults, "; "))
 			}
 		})
 	}
 
 	t.Run("related-item check", func(t *testing.T) {
-		tx, err := served.beginMeaningScan(ctx)
-		if err != nil {
-			t.Fatalf("begin the related-item check's transaction: %v", err)
-		}
-		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if memory := showWorkMem(t, tx, "inside the related-item check"); memory != pooled {
-			t.Errorf("work_mem = %q in the related-item check's transaction, want the default %s", memory, pooled)
+		if err := served.beginMeaningScan(ctx, func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
+			if memory := showWorkMem(t, tx, "inside the related-item check"); memory != pooled {
+				t.Errorf("work_mem = %q in the related-item check's transaction, want the default %s", memory, pooled)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("run the related-item check's transaction: %v", err)
 		}
 	})
 
@@ -300,28 +324,25 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 	// Both readings must see the page statement and the bm25 read at 16 MB.
 	t.Run("control: 16 MB for the whole transaction", func(t *testing.T) {
 		mark := len(trace.statements())
-		tx, err := served.beginSearchScan(ctx, append(oneProject.readScan(searchKeywordScan), searchCountWorkMem), searchStatementBound)
-		if err != nil {
-			t.Fatalf("begin the transaction: %v", err)
-		}
-		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if memory := showWorkMem(t, tx, "after the planted begin"); memory != searchCountWorkMemSize {
-			t.Fatalf("work_mem = %q after the planted begin, want %s: the measured reading cannot see the old scope", memory, searchCountWorkMemSize)
-		}
-		read, err := readBM25(ctx, tx, oneProject, searchStatementBound)
-		if err != nil {
-			t.Fatalf("run the bm25 read: %v", err)
-		}
 		page := inStatementCount(t, oneProject.statements().keyword, oneProject, false)
-		rows, err := tx.Query(ctx, page, searchBM25StatementArguments(searchQueryArguments(ctx, oneProject), read)...)
-		if err != nil {
-			t.Fatalf("run the page statement with its count inside: %v", err)
-		}
-		if _, err := scanSearchRows(rows, oneProject.text, oneProject.limit, oneProject.offset, false); err != nil {
-			t.Fatalf("read the page statement with its count inside: %v", err)
-		}
-		if err := tx.Rollback(ctx); err != nil {
-			t.Fatalf("roll the transaction back: %v", err)
+		if err := served.beginSearchScan(ctx, append(oneProject.readScan(searchKeywordScan), searchCountWorkMem), searchStatementBound, func(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
+			if memory := showWorkMem(t, tx, "after the planted begin"); memory != searchCountWorkMemSize {
+				t.Fatalf("work_mem = %q after the planted begin, want %s: the measured reading cannot see the old scope", memory, searchCountWorkMemSize)
+			}
+			read, err := readBM25(ctx, tx, oneProject, deadline)
+			if err != nil {
+				return fmt.Errorf("run the bm25 read: %w", err)
+			}
+			rows, err := tx.Query(ctx, page, searchBM25StatementArguments(searchQueryArguments(ctx, oneProject), read)...)
+			if err != nil {
+				return fmt.Errorf("run the page statement with its count inside: %w", err)
+			}
+			if _, err := scanSearchRows(rows, oneProject.text, oneProject.limit, oneProject.offset, false); err != nil {
+				return fmt.Errorf("read the page statement with its count inside: %w", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("run the planted transaction: %v", err)
 		}
 		seen := trace.statements()
 		controlNames := maps.Clone(names)

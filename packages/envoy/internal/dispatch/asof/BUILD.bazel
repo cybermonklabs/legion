@@ -31,6 +31,7 @@ go_test(
         "indexes_test.go",
         "issue_needs_test.go",
         "payload_shapes_test.go",
+        "reads_test.go",
         "send_request_keys_test.go",
         "shadows_closed_reopen_test.go",
         "shadows_seed_test.go",

@@ -91,12 +91,35 @@ const fillChunk = 50
 // It is a variable only so a test can make a pass take several batches over a handful of texts.
 var fillBatch = 1000
 
-// retainBatch is how many rows below the retention bound one statement deletes. A version can
-// hold millions of trees and tens of GB of TOAST, and one statement over all of it would hold its
-// locks and transaction, and write its whole share of the write-ahead log, as one. A thousand rows
-// is about 40 MB of tree at production's average. It is a variable only so a test can make the
-// retention take several batches over a handful of rows.
-var retainBatch = 1000
+// retainBatch and retainBatchBytes bound one statement of the retention (retainBatchQuery): at
+// most retainBatch rows below the retention bound, and of those the ones that fit in
+// retainBatchBytes of stored tree with every row before them, or the first row alone where its own
+// tree is larger. A version can hold millions of trees and tens of GB of TOAST, and one statement
+// over all of it would hold its locks and transaction, and write its whole share of the write-ahead
+// log, as one.
+//
+// What a batch costs on a cold cache is the blocks it reads, and it dirties nearly every block it
+// reads, since a delete marks each tuple it takes: at most a heap page for each of its rows, and
+// for each tree stored out of line a leaf of the TOAST index and the TOAST pages of its chunks,
+// about 8 KB of stored tree a page. 1,000 rows and 4 MiB are at most 1,000 + 1,000 + 530 blocks,
+// about 2,530, which at 0.687 ms a block read, production's, is 1.74 s: well within the 5 s a
+// transaction keeps while the database's cache is cold. The rows alone do not bound it: a thousand
+// trees are about 40 MB at production's average, some 5,100 TOAST pages more, 4.9 s, at its edge. A
+// row whose tree alone is larger than 4 MiB is a batch of its own, its tree's pages and two more.
+// The dirtied pages are written later, by the checkpointer; what the batch's commit waits for is
+// its WAL, at most a full-page image of each page it dirtied.
+//
+// A batch also passes the index entries of the rows the batches before it deleted, until vacuum
+// removes them. The first scan to pass one after no snapshot can see its row marks it dead, and
+// later scans skip it at the cost of its leaf, about 1,270 entries a block: the batch after the
+// last of 900,000 deleted rows read 871 blocks, 0.6 s, which leaves the worst batch at 2.34 s.
+//
+// They are variables only so a test can make the retention take several batches over a handful
+// of rows.
+var (
+	retainBatch      = 1000
+	retainBatchBytes = 4 << 20
+)
 
 // progressEvery bounds the fill's progress line, and the retention's, to one each 30 s of the
 // pass's time, the keyword fill's bound on its own (textversions' progressEvery).
@@ -841,14 +864,27 @@ const retainBoundQuery = `
 	  then fallback.version end)
 	  from fallback`
 
-// retainBatchQuery deletes at most $2 rows of the versions below $1: the first rows the version
-// index holds below that bound, lowest version first, by their row addresses. The order by keeps
-// the read on that index, whose rows of one version are together; a sequential scan stopped at $2
-// rows, which the limit could make look as cheap, would read again on every batch the heap pages
-// the batches before it had emptied.
+// retainBatchQuery deletes one batch of the trees of the versions below $1: of the first rows the
+// version index holds below that bound, lowest version first, at most $2 of them (head), the ones
+// that fit in $3 bytes of stored tree with every row before them, or the first row alone where
+// its own tree is larger, by their row addresses. Each deleted row returns the rows head held, so
+// retain tells a batch the bytes cut short, which leaves rows of head behind, from the last one.
+// The order by keeps the read on that index, whose rows of one version are together; a sequential
+// scan stopped at $2 rows, which the limit could make look as cheap, would read again on every
+// batch the heap pages the batches before it had emptied. pg_column_size is a tree's stored size,
+// read from its TOAST pointer without fetching the tree.
 const retainBatchQuery = `
+	with head as (
+		select ctid, version, pg_column_size(tree) as stored
+		  from text_trees where version < $1 order by version limit $2
+	)
 	delete from text_trees
-	 where ctid = any(array(select ctid from text_trees where version < $1 order by version limit $2))`
+	 where ctid = any(array(
+		select ctid from (
+			select ctid, stored, sum(stored) over (order by version, ctid) - stored as before from head
+		) sized
+		where before = 0 or before + stored <= $3))
+	returning (select count(*) from head)`
 
 // retainCursorsQuery deletes the cursor of each version below $1, once every tree of those
 // versions is gone.
@@ -865,10 +901,11 @@ type retained struct {
 }
 
 // retain records the builds of unknown version in the fleet (recordUnknownBuilds), and then
-// deletes every tree below the retention bound (retainBoundQuery), in batches of at most
-// retainBatch rows, one statement each, each but the last followed by a rest as long as it ran
-// (pacer), and then the cursors of those versions. It logs at most once each progressEvery while
-// it works (retainProgressMessage). Its first batch's time counts the read of the bound. A stop
+// deletes every tree below the retention bound (retainBoundQuery), in batches retainBatch and
+// retainBatchBytes bound, one statement each, each but the last followed by a rest as long as it
+// ran (pacer), and then the cursors of those versions. The last batch is the one that took every
+// row it read and read fewer than retainBatch. It logs at most once each progressEvery while it
+// works (retainProgressMessage). Its first batch's time counts the read of the bound. A stop
 // between two batches leaves the rest for the next pass, whose bound is the same; ctx ending or a
 // rest of pace's that fails ends it with that error.
 func retain(ctx context.Context, fill *store.Pool, version int, commit string, pace pacer) (retained, error) {
@@ -882,16 +919,21 @@ func retain(ctx context.Context, fill *store.Pool, version int, commit string, p
 	}
 	started, logged := began, began
 	for {
-		tag, err := fill.Exec(ctx, retainBatchQuery, done.keptFrom, retainBatch)
+		rows, err := fill.Query(ctx, retainBatchQuery, done.keptFrom, retainBatch, retainBatchBytes)
+		if err != nil {
+			return done, fmt.Errorf("drop a batch of the display trees of the versions before %d: %w", done.keptFrom, err)
+		}
+		heads, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 		if err != nil {
 			return done, fmt.Errorf("drop a batch of the display trees of the versions before %d: %w", done.keptFrom, err)
 		}
 		ended := pace.now()
 		took := ended.Sub(started)
-		done.trees += tag.RowsAffected()
+		deleted := int64(len(heads))
+		done.trees += deleted
 		done.batches++
 		done.longest = max(done.longest, took)
-		if tag.RowsAffected() < int64(retainBatch) {
+		if deleted == 0 || deleted == heads[0] && deleted < int64(retainBatch) {
 			break
 		}
 		if ended.Sub(logged) >= progressEvery {

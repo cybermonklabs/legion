@@ -1,8 +1,10 @@
 package embedqueue
 
 import (
+	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -24,13 +26,13 @@ func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {
 	return func() { coverageStatementTimeout = healthy }
 }
 
-// ShortenCoverageFillTimeoutForTest points the bound of the whole fill of the coverage counts
-// (coverageFillTimeout) at timeout. cmd/dispatch calls it, and only under DISPATCH_TEST_HOOKS=1
-// with DISPATCH_TEST_COVERAGE_FILL_TIMEOUT set, so a test can start a server whose fill reaches
-// its timeout without waiting a deployment's out; the server sets it before the counts loop
-// starts.
+// ShortenCoverageFillTimeoutForTest points the bound of the first attempt of the fill of the
+// coverage counts (coverageFirstFillTimeout) at timeout; the attempts after it keep
+// coverageFillTimeout. cmd/dispatch calls it, and only under DISPATCH_TEST_HOOKS=1 with
+// DISPATCH_TEST_COVERAGE_FILL_TIMEOUT set, so a test can start a server whose fill reaches its
+// timeout without waiting a deployment's out; the server sets it before the counts loop starts.
 func ShortenCoverageFillTimeoutForTest(timeout time.Duration) {
-	coverageFillTimeout = timeout
+	coverageFirstFillTimeout = timeout
 }
 
 // ShortenCoverageBackoffForTest points the first bound of the wait after a failed fill or recount
@@ -58,4 +60,26 @@ func (d Deps) PaceIntervalForTest() time.Duration {
 		return 0
 	}
 	return d.pace.Interval()
+}
+
+// ClaimPendingForTest claims at most limit pending rows on s as a scan of this build claims them
+// (claimBound, claimUpTo), under the development embedder's identity, and answers each row it
+// claimed as its kind and its id. Package main's two-build test claims through it beside the
+// statements of the release before, which claims through next_attempt_at; it cannot reach the
+// unexported scan.
+func ClaimPendingForTest(ctx context.Context, s *store.Store, limit int) ([][2]string, error) {
+	deps := Deps{Store: s, Embedder: embed.NewDev()}
+	end, err := claimBound(ctx, deps, limit)
+	if err != nil {
+		return nil, err
+	}
+	rows, _, err := claimUpTo(ctx, deps, end)
+	if err != nil {
+		return nil, err
+	}
+	claimed := make([][2]string, len(rows))
+	for i, row := range rows {
+		claimed[i] = [2]string{row.kind, row.id}
+	}
+	return claimed, nil
 }

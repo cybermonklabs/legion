@@ -16,12 +16,15 @@ go_test(
         "container_runtime_test.go",
         "environment_reads_test.go",
         "host_picks_test.go",
+        "local_transaction_timeouts_test.go",
         "lock_wait_reads_test.go",
         "parallel_rule_test.go",
         "refusal_codes_test.go",
         "server_origins_test.go",
         "test_executables_test.go",
         "test_support_test.go",
+        "transaction_inventory_moved_waits_test.go",
+        "transaction_sources_test.go",
         "without_jit_test.go",
     ],
     # The tests that run the host's go (go list ./... and go list -deps ./cmd/cipher from
@@ -30,7 +33,7 @@ go_test(
     # textcheck_packages_walk_test's (both below).
     args = [
         "-test.skip",
-        "^(TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
+        "^(TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut|TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory|TestEveryMovedWaitsTransactionIsInTheServerProgramWithItsWayAndBound|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],  # keep
     data = [
         "//packages/daemon:tree",  # keep
@@ -61,7 +64,7 @@ go_test_part(
     of = "textcheck_test",
     args = [
         "-test.run",
-        "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
+        "^(TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory|TestEveryMovedWaitsTransactionIsInTheServerProgramWithItsWayAndBound|TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],
     data = ["//:tree"],
     deadline = 900,

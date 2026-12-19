@@ -142,6 +142,7 @@ type startupLeases struct {
 	embeddingProjectKeyFill duty.Leases
 	meaningVectorsFill      duty.Leases
 	searchItemsFill         duty.Leases
+	bm25Compaction          duty.Leases
 	textTreeFill            duty.Leases
 	checkStates             duty.Leases
 	parentStatusFix         duty.Leases

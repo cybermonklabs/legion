@@ -14,6 +14,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -46,19 +48,30 @@ type Store struct {
 	// returns, so this is the one place the session that applied the statement can be asked
 	// whether it held a transaction around it. Nil, as Open leaves it, runs nothing.
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
-	// locking is the store's lock discipline. A migration run uses its ForRun copy, sharing one
-	// retry budget and attempt cut across its steps. Timeout bounds transactional lock waits,
-	// closeAndDrop and the search index watch's pool wait; IndexBuildTimeout bounds concurrent
-	// index build and drop lock waits. RetryBudget bounds time spent in timed-out attempts and
-	// pauses. Deadline bounds holder diagnosis and the restore of build or drop session settings.
-	// Clock drives the runner's timers, watch, diagnosis and build settings restore, the
-	// advisory-key polling, the search index watch's pool wait and the fill timers. closeAndDrop
-	// instead uses the wall clock. A store returned by Open uses pgmigrate's zero Locking:
-	// LockTimeout, IndexBuildLockTimeout, retries within LockTimeoutRetryBudget and the real clock.
-	// Only a test changes the bounds or runs the
-	// timers on a clocktest.Fake that it moves past the timer it waits out, so how long the machine
-	// takes decides nothing.
+	// locking is the store's lock discipline. A migration run uses a ForRun copy of
+	// migrationLocking, sharing one retry budget and attempt cut across its steps. Timeout bounds
+	// transactional lock waits (MigrationLockTimeout for the runner where it is zero), closeAndDrop
+	// and the search index watch's pool wait; IndexBuildTimeout bounds concurrent index build and
+	// drop lock waits. RetryBudget bounds time spent in timed-out attempts and pauses. Deadline
+	// bounds holder diagnosis and the restore of build or drop session settings. Clock drives the
+	// runner's timers, watch, diagnosis and build settings restore, the advisory-key polling, the
+	// search index watch's pool wait and the fill timers. closeAndDrop instead uses the wall clock.
+	// A store returned by Open uses pgmigrate's zero Locking, so its runner waits
+	// MigrationLockTimeout for each lock, and every other wait has LockTimeout, a build's
+	// IndexBuildLockTimeout, retries within LockTimeoutRetryBudget and the real clock. Only a test
+	// changes the bounds or runs the timers on a clocktest.Fake that it moves past the timer it
+	// waits out, so how long the machine takes decides nothing.
 	locking pgmigrate.Locking
+	// meaningDefaultWalked is the mark of a drain of the meaning vectors' default partition whose
+	// walk ended and whose truncate a held lock refused (drainMeaningVectorsDefault), so the next
+	// pass tries the truncate alone; 0 for none.
+	meaningDefaultWalked atomic.Int64
+	// meaningAttachBounds are the bounds of this store's partition attaches (attachBounds). The zero
+	// value, as Open leaves it and as production runs, is meaningVectorsAttachStepBound,
+	// meaningVectorsAttachMoveBound and meaningVectorsAttachTransactionBound; only a test sets
+	// others, on its own store, so an attach it does not judge ends by what it does and not by how
+	// fast a loaded test machine runs it, while a test beside it keeps the production bounds.
+	meaningAttachBounds meaningVectorsAttachBounds
 }
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the search
@@ -94,15 +107,32 @@ func (s *Store) lockTimeout() time.Duration {
 //go:embed all:migrations
 var migrationFiles embed.FS
 
-// poolSizeParam is the connection-string parameter Open refuses. Dispatch chooses the pool
-// ceiling from production's sizes or a test budget, not the connection string. Silently
-// ignoring a connection string's pool size would leave the operator tuning a number nobody
-// reads.
+// poolSizeParam is the connection-string parameter Open refuses for the pool's size. Dispatch
+// chooses the pool ceiling from production's sizes or a test budget, not the connection string.
+// Silently ignoring a connection string's pool size would leave the operator tuning a number
+// nobody reads. poolPingParam is the one it refuses for the same reason for the bound on the ping
+// every pool takes from PoolConfig (poolPingTimeout).
 //
 // The other pool parameters are not refused because they are not ignored: the shared pool
 // keeps whatever minimums the connection string sets, and every separate pool resets both
 // minimums to zero (Pool.openSeparateLocked).
-const poolSizeParam = "pool_max_conns"
+const (
+	poolSizeParam = "pool_max_conns"
+	poolPingParam = "pool_ping_timeout"
+)
+
+// poolPingTimeout bounds the ping pgxpool makes of a connection idle more than a second before it
+// hands it out, its default ShouldPing, which every pool but the transaction observer's keeps
+// (configureObserver). That ping is what finds a connection to a primary a failover stopped:
+// pgxpool's health check pings no idle connection (its checkConnsHealth closes only those past
+// MaxConnIdleTime or MaxConnLifetime). A ping that fails or reaches the bound destroys the
+// connection, and the acquire takes another or opens one. pgx bounds no ping by default, so a ping
+// on a connection whose server is gone without a reset - a path that drops its packets - waits out
+// the caller's whole deadline and leaves the acquire no time for another connection
+// (pgxpool.Config.PingTimeout). The ping is one empty statement its connection's own idle backend
+// answers at once; a second is a fifth of the 5 s a request's client waits, which leaves the
+// acquire the time to open a connection to the new primary.
+const poolPingTimeout = time.Second
 
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
 const DSNSetting = "DATABASE_URL"
@@ -115,6 +145,10 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	evidenceAfter      time.Duration
+	hasEvidenceAfter   bool
+	spansAfter         time.Duration
+	hasSpansAfter      bool
 }
 
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
@@ -141,20 +175,80 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	}
 }
 
+// WithTransactionEvidenceAfter has OpenServer's transaction watch write an evidence record
+// (longtx.EvidenceMessage) for each transaction a read of Postgres's view proves open at least
+// after, once, and look at each transaction just before and just after that age as it looks
+// around longtx.After, on the observer's one connection and in its reads (transactionWatch). It
+// adds those reads and records and changes no record the transaction log reads, nor any request.
+// cmd/dispatch passes it where DISPATCH_TRANSACTION_EVIDENCE_AFTER is set, which no deployment
+// sets. Open, which no watch follows, does nothing with it. A duration at or below 0, or at or past
+// longtx.After, is refused.
+func WithTransactionEvidenceAfter(after time.Duration) OpenOption {
+	return func(options *openOptions) {
+		options.evidenceAfter = after
+		options.hasEvidenceAfter = true
+	}
+}
+
+// WithTransactionSpansAfter has OpenServer's transaction watch write a span's open record
+// (longtx.SpanOpenMessage) for each candidate whose client span reaches after, by a timer of its
+// own, and its end record (longtx.SpanEndMessage) when that span ends, for every candidate of every
+// connection, an exempt one and the observer's own among them, and name each span still open on
+// the stop record (transactionWatch). Each connection then reads its backend's start as it
+// connects, a statement the watch follows. It changes no record the transaction log reads, nor any
+// request. cmd/dispatch passes it where DISPATCH_TRANSACTION_SPANS_AFTER is set, which no
+// deployment sets. Open, which no watch follows, does nothing with it. A duration at or below 0, or
+// at or past longtx.After, is refused.
+func WithTransactionSpansAfter(after time.Duration) OpenOption {
+	return func(options *openOptions) {
+		options.spansAfter = after
+		options.hasSpansAfter = true
+	}
+}
+
 // Open connects to databaseURL and verifies the database is reachable. The pool's size is
 // sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
 // string that names its database, unless WithPoolBudget scales a test process's pools. Its pool is
 // PoolConfig's, so every connection it opens scans timestamptz in UTC and carries sessionSettings,
 // as every connection opened from Pool.Config does; each also adds each statement and each wait
-// for a connection a request makes to that request's access-log line (requestTimer), and gives
-// back a large statement's encoded arguments when it returns to its pool (argumentReleaser). The
-// pools Pool.separate copies from its configuration do all four, and inherit MaxConnIdleTime and
-// HealthCheckPeriod when WithMaxConnIdleTime sets them. A URL holding an "@" after its user part,
-// where a password holding an "@" or a "/" leaves part of itself, is refused by DSNSetting alone
-// before anything connects (pgdsn.Refusal), and every failure to parse, open or reach the database
-// is named without the URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's
-// parse answers too), since Dispatch logs it.
+// for a connection a request makes to that request's access-log line (requestTimer), gives back a
+// large statement's encoded arguments when it returns to its pool (argumentReleaser), and is closed
+// there instead where PostgreSQL cancelled one of its statements (cancelledCloser). The pools
+// Pool.separate copies from its configuration do all five, keep its ping bound, and inherit
+// MaxConnIdleTime and HealthCheckPeriod when WithMaxConnIdleTime sets them. A URL holding an "@"
+// after its user part, where a password holding an "@" or a "/" leaves part of itself, is refused
+// by DSNSetting alone before anything connects (pgdsn.Refusal), and every failure to parse, open
+// or reach the database is named without the URL's password (pgdsn.ConnectError, which
+// PoolConfig's and ConnConfig's parse answers too), since Dispatch logs it.
+//
+// It is the store of the seed and of the operator commands that write nothing (cmd/dispatch's
+// stored-order and the decisions step's --dry-run), which no transaction watch follows: the serving
+// process, and each operator command that writes through its store, opens its own with OpenServer.
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
+	return openWith(ctx, databaseURL, opts, nil)
+}
+
+// OpenServer is Open for the serving process (cmd/dispatch's openServerStore) and for each
+// operator command that writes through its store (cmd/dispatch's openMigratedWithoutBlockSchema,
+// which every migrating subcommand opens its database through, premortem-convert,
+// redeliver-webhooks and lens-kind-add): its connections, every separate pool's and every copy of
+// its configuration's among them, carry the transaction watch (transactionWatch), whose observer
+// reads on a pool of its own (observerPoolSize) and writes its records and its lifecycle records
+// to the default logger. It takes Open's options: every operator command passes none and opens
+// each pool at production's size, and cmd/dispatch's server passes WithPoolBudget and
+// WithMaxConnIdleTime only under DISPATCH_TEST_HOOKS=1 with their settings set, and
+// WithTransactionEvidenceAfter only with DISPATCH_TRANSACTION_EVIDENCE_AFTER set, and
+// WithTransactionSpansAfter only with DISPATCH_TRANSACTION_SPANS_AFTER set.
+func OpenServer(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
+	return openWith(ctx, databaseURL, opts, newTransactionWatch(nil, longtx.CoverageInterval))
+}
+
+// openWith is Open with opts applied: each pool PoolSizes names at production's size, or at the
+// size WithPoolBudget's budget scales it to, and idle retirement applied before the shared pool is
+// created when WithMaxConnIdleTime sets it, followed by watch where it is not nil, with the
+// evidence threshold WithTransactionEvidenceAfter sets and the span threshold
+// WithTransactionSpansAfter sets.
+func openWith(ctx context.Context, databaseURL string, opts []OpenOption, watch *transactionWatch) (*Store, error) {
 	var options openOptions
 	for _, opt := range opts {
 		if opt != nil {
@@ -172,23 +266,29 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
-}
-
-// open is Open with each pool PoolSizes names at sizes and, when maxConnIdleTime is positive,
-// idle retirement applied before the shared pool is created.
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+	if options.hasEvidenceAfter && (options.evidenceAfter <= 0 || options.evidenceAfter >= longtx.After) {
+		return nil, fmt.Errorf("transaction evidence threshold %v (expected a positive Go duration below %v)", options.evidenceAfter, longtx.After)
+	}
+	if options.hasSpansAfter && (options.spansAfter <= 0 || options.spansAfter >= longtx.After) {
+		return nil, fmt.Errorf("transaction span threshold %v (expected a positive Go duration below %v)", options.spansAfter, longtx.After)
+	}
+	maxConnIdleTime := options.maxConnIdleTime
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
-	declared, err := declaresPoolSize(databaseURL)
+	declared, err := declaredPoolParams(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	if declared {
+	switch {
+	case slices.Contains(declared, poolSizeParam):
 		return nil, fmt.Errorf(
 			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter",
 			poolSizeParam, sizes.Shared)
+	case slices.Contains(declared, poolPingParam):
+		return nil, fmt.Errorf(
+			"DATABASE_URL sets %s, which Dispatch does not honour: every pool bounds the ping of a connection idle past a second at %v. Remove the parameter",
+			poolPingParam, poolPingTimeout)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
@@ -199,7 +299,12 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.MaxConnIdleTime = maxConnIdleTime
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
-	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.Tracer = withArgumentRelease(withCancelledClose(withRequestTime(config.ConnConfig.Tracer)))
+	if watch != nil {
+		watch.evidenceAfter = options.evidenceAfter
+		watch.spansAfter = options.spansAfter
+		watch.install(config.ConnConfig)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -208,7 +313,14 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	opened := &Pool{pool: pool, sizes: sizes, watch: watch}
+	if watch != nil {
+		if err := opened.startObserver(); err != nil {
+			opened.Close()
+			return nil, err
+		}
+	}
+	return &Store{Pool: opened}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in
@@ -233,7 +345,22 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 // optimized as well; the thread read in api/messages.go spent 780 ms compiling and 3 ms running on
 // production's own data. A statement that does read widely sets its own plan settings in its
 // transaction (embedqueue's coverageSettings).
-var sessionSettings = map[string]string{"jit": "off"}
+//
+// dispatch.change_log = pending (ChangeLogSetting).
+var sessionSettings = map[string]string{"jit": "off", ChangeLogSetting: "pending"}
+
+// ChangeLogSetting is the session setting that routes this build's delivery change rows through the
+// change log's outbox. Every write of a delivery table logs its change through the shared trigger
+// function delivery_change_log (migration 0100), which every build's writes fire. Since migration
+// 20261210105529_delivery_change_log_pending, on a connection whose dispatch.change_log is 'pending'
+// that function records the change in delivery_changes_pending (delivery_change_log_pending,
+// 20261117100001) and takes no lock. On any other connection it inserts into delivery_changes under
+// the change log's lock (6900, 0), as before. Every connection of this build sends it at startup, so
+// no write of this build waits for that lock inside its transaction: only the drain
+// (delivery.DrainPending) takes the lock, and it waits for it before its transaction begins. A build
+// before this one sends nothing and keeps the direct insert and its wait. Postgres accepts a dotted
+// custom name in the startup message as a placeholder setting, as it accepts one in SET.
+const ChangeLogSetting = "dispatch.change_log"
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
@@ -243,14 +370,16 @@ func applySessionSettings(config *pgx.ConnConfig) {
 
 // PoolConfig is the configuration of a pool on the Dispatch database databaseURL names, as Open
 // builds its own before it sizes it: every connection scans timestamptz in UTC
-// (scanTimestampsInUTC) and carries sessionSettings. A pool of a size or shape of its own, such as
-// a test's pool of one connection, starts from it, or from Pool.Config, never from the bare URL.
+// (scanTimestampsInUTC) and carries sessionSettings, and the pool bounds the ping of a connection
+// idle past a second at poolPingTimeout. A pool of a size or shape of its own, such as a test's
+// pool of one connection, starts from it, or from Pool.Config, never from the bare URL.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	config.PingTimeout = poolPingTimeout
 	applySessionSettings(config.ConnConfig)
 	return config, nil
 }
@@ -300,20 +429,25 @@ func scanTimestampsInUTC(_ context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
-// declaresPoolSize reports whether databaseURL carries poolSizeParam. It asks pgx.ParseConfig
-// rather than pgxpool.ParseConfig or the raw string. pgxpool is the layer that consumes the
-// parameter - it folds it into MaxConns and deletes it from RuntimeParams - so its parse
-// cannot answer the question, while the layer underneath it leaves the parameter there.
+// declaredPoolParams answers which of poolSizeParam and poolPingParam databaseURL carries. It asks
+// pgx.ParseConfig rather than pgxpool.ParseConfig or the raw string. pgxpool is the layer that
+// consumes the parameters - it folds each into its Config and deletes it from RuntimeParams - so
+// its parse cannot answer the question, while the layer underneath it leaves them there.
 // Scanning the string instead would answer a different question: keyword/value values may be
-// quoted or backslash-escaped and may contain the parameter's own name, and a keyword may be
+// quoted or backslash-escaped and may contain a parameter's own name, and a keyword may be
 // separated from its "=" by whitespace, so a scanner refuses valid passwords and misses
 // "pool_max_conns = 4", which pgx honours.
-func declaresPoolSize(databaseURL string) (bool, error) {
+func declaredPoolParams(databaseURL string) ([]string, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
-		return false, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	_, declared := config.RuntimeParams[poolSizeParam]
+	var declared []string
+	for _, param := range []string{poolSizeParam, poolPingParam} {
+		if _, ok := config.RuntimeParams[param]; ok {
+			declared = append(declared, param)
+		}
+	}
 	return declared, nil
 }
 
@@ -324,8 +458,8 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 // touching the database, refuses a connection whose migrations would be created in a schema other
 // than public before creating or changing schema_migrations (refuseAnotherSchema), refuses a
 // database whose schema_migrations records a version under another file's identity before applying
-// anything (prepareVersionTable). The store's lock discipline (locking) bounds each transactional
-// migration's lock waits by pgmigrate.LockTimeout, and each concurrent build or drop and the drop
+// anything (prepareVersionTable). The runner (migrationLocking) bounds each transactional
+// migration's lock waits by MigrationLockTimeout, and each concurrent build or drop and the drop
 // of a build's leftover by pgmigrate.IndexBuildLockTimeout, in every deployment. A marked migration
 // whose statement is not one idempotent concurrent index build or drop is refused at its turn,
 // after the pending migrations before it have been applied (pgmigrate.LoadBuilt says why the
@@ -436,6 +570,26 @@ func MigrationsDigest() (string, error) {
 // versionTable is the table this runner records each applied migration in.
 const versionTable = "schema_migrations"
 
+// MigrationLockTimeout is the lock_timeout under which Dispatch's runner waits for each lock of a
+// transactional migration and of its own statements on schema_migrations (migrationLocking), in
+// place of pgmigrate.LockTimeout's 5 s. A request whose read or write of the table queues behind
+// the migration's lock request waits, inside its own transaction, for as long as that request
+// waits and then for the migration's hold: a 5 s wait alone would use up the 5 s every
+// transaction of the server keeps, and half a second leaves the request the rest. A wait that
+// gives up costs the boot a retry: the attempt rolls back and pauses holding nothing, and the run
+// tries it again within its retry budget (pgmigrate.RetryLockTimeouts). The runner's first lock
+// keeps pgmigrate.FirstLockTimeout and a concurrent index build pgmigrate.IndexBuildLockTimeout:
+// neither wait holds up a plain read or write.
+const MigrationLockTimeout = 500 * time.Millisecond
+
+// migrationLocking is the lock discipline a migration run applies under: locking, with
+// MigrationLockTimeout as its Timeout where locking's is zero, as in every Store Open returns.
+func (s *Store) migrationLocking() pgmigrate.Locking {
+	locking := s.locking
+	locking.Timeout = cmp.Or(locking.Timeout, MigrationLockTimeout)
+	return locking
+}
+
 // migrationSchema is the schema Dispatch's migrations are written for. The owner-lock migration
 // 20261115200014_owner_lock_legacy_gate.up.sql names public explicitly so another schema cannot
 // shadow its objects. Unqualified objects must be created there too, or the set can leave another
@@ -485,6 +639,8 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 	if s == nil || s.Pool == nil {
 		return fmt.Errorf("migrate: store pool required")
 	}
+	// The runner's transactions, and its lock watch's, are left out of the transaction log.
+	ctx = withoutTransactionWatch(ctx)
 	migrations, err := load()
 	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
@@ -492,7 +648,7 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
 	}
-	run := s.locking.ForRun()
+	run := s.migrationLocking().ForRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
 		return err
@@ -751,7 +907,7 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 // widen is set, widens the version column of a table from before the versions became timestamps,
 // in one ALTER TABLE (pgmigrate.EnsureIdentityColumns), so the table's ACCESS EXCLUSIVE lock is
 // taken once, and only where a column is owed. Pin's lock_timeout bounds that lock's wait at the
-// store's lock discipline's Timeout (locking), pgmigrate.LockTimeout (5 s) in every deployment, and
+// runner's Timeout (migrationLocking), MigrationLockTimeout (500 ms) in every deployment, and
 // the lock is held to the commit of this short transaction: adding a nullable column with no
 // default writes the catalog alone, and widening rewrites a table of a few hundred rows. Every
 // statement an earlier runner sends on the table names its columns, so its prepared statements
@@ -782,13 +938,13 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 // does, so every statement the runner sends on its version table runs under one set of values:
 // session_authorization, role and search_path at the values that RESET gives them, under which
 // schema_migrations and information_schema.columns resolve as the version check resolves them, and
-// lock_timeout at the store's Timeout. A lock wait that outlasts it rolls the
+// lock_timeout at the runner's Timeout. A lock wait that outlasts it rolls the
 // transaction back and tries it again after a pause on the store's clock, as a migration is tried
 // (pgmigrate.Locking.RetryVersionTableLockTimeouts), so a boot that starts while a pg_dump holds
 // the table waits it out within the run's retry budget (pgmigrate.LockTimeoutRetryBudget in
 // production) rather than fail on its first wait.
 func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.Migration) (map[int]bool, error) {
-	return s.prepareVersionTableWith(ctx, s.locking, migrations)
+	return s.prepareVersionTableWith(ctx, s.migrationLocking(), migrations)
 }
 
 func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration) (map[int]bool, error) {
@@ -846,14 +1002,15 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 // budget (pgmigrate.LockTimeoutRetryBudget in production), whatever the attempt's number
 // (pgmigrate.RetryLockTimeouts), each pause between them, doubling from
 // pgmigrate.LockTimeoutRetryPause up to pgmigrate.LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then
-// 10 s), on the store's clock (locking). A concurrent build's retry
+// 10 s), on the store's clock (locking), each lock wait under the runner's Timeout
+// (migrationLocking). A concurrent build's retry
 // first drops an INVALID index of the migration's own name the previous attempt left on the
 // migration's own table, then builds the index again; each wait of the build and of that drop is
 // bounded by the store's IndexBuildTimeout, pgmigrate.IndexBuildLockTimeout in every deployment,
 // not by its Timeout (pgmigrate.IndexBuildLockTimeout says why). A migration that times out on its
 // last attempt fails the runner and boot with it.
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	return s.applyMigrationWith(ctx, s.locking, migrations, migration)
+	return s.applyMigrationWith(ctx, s.migrationLocking(), migrations, migration)
 }
 
 // applyMigrationWith is applyMigration under locking, the run's (pgmigrate.Locking.ForRun) for a
@@ -884,7 +1041,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		// The check below and the insert of the version name schema_migrations without its
 		// schema. Pin gives the transaction the values that RESET gives session_authorization,
 		// role and search_path, whatever session the pooled connection brings, so the check reads
-		// the version table on the reset search_path, and bounds it by the store's Timeout.
+		// the version table on the reset search_path, and bounds it by the runner's Timeout.
 		// Exec pins the transaction again after the migration's statements, so the insert runs
 		// under the same values whatever the migration's own stored code set.
 		if err := locking.Pin(ctx, tx); err != nil {

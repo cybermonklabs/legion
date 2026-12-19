@@ -9,16 +9,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// commitEmbeddings writes a batch commitChunkRows rows per statement, so no statement holds more
-// rows' locks than that while each row's meaning-vector copy enters its project's graph. A
-// statement-level trigger records how many rows each update of embeddings changed: a batch of two
-// chunks and one row commits in three statements, of a chunk, a chunk and one row, and every row
-// is committed.
+// commitEmbeddings writes a batch one row holding a vector per statement (statementEnd), so no
+// statement holds more than that row's lock while the row's meaning-vector copy enters its
+// project's graph. A statement-level trigger records how many rows each update of embeddings
+// changed: a batch of seven issues commits in seven statements of one row each, and every row is
+// committed.
 func TestCommitEmbeddingsWritesAtMostAChunkPerStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	rows := 2*commitChunkRows + 1
+	rows := 7
 	seedManyIssues(t, database, "CHNK", rows, func(i int) string { return fmt.Sprintf("A chunked issue %d", i) })
 	deps := Deps{Store: database, Embedder: &fakeEmbedder{}}
 	pending, settled, err := scanPending(ctx, deps)
@@ -33,7 +33,7 @@ func TestCommitEmbeddingsWritesAtMostAChunkPerStatement(t *testing.T) {
 		end $$`)
 	mustExec(t, database.Pool, `create trigger record_commit_statement after update on embeddings
 		referencing new table as changed for each statement execute function record_commit_statement()`)
-	succeeded, permanent, err := commitEmbeddings(ctx, deps, pending, fakeVectors(len(pending)))
+	succeeded, permanent, err := commitEmbeddings(ctx, deps, pending, fakeVectors(len(pending)), nil)
 	if err != nil || len(permanent) != 0 || succeeded != rows {
 		t.Fatalf("commitEmbeddings = %d, %d permanent, %v; want all %d committed", succeeded, len(permanent), err, rows)
 	}
@@ -52,7 +52,7 @@ func TestCommitEmbeddingsWritesAtMostAChunkPerStatement(t *testing.T) {
 	if err := statements.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if want := []int{commitChunkRows, commitChunkRows, 1}; !slices.Equal(changed, want) {
+	if want := slices.Repeat([]int{1}, rows); !slices.Equal(changed, want) {
 		t.Fatalf("the commit's statements changed %v rows each, want %v", changed, want)
 	}
 }

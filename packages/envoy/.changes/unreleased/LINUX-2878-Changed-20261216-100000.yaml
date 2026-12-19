@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch's search items worker writes, in each batch, the oldest queued items in queue order
+  whose sizes add up to at most 250 KB, always at least one, and leaves the rest to the batches
+  that follow at once. A batch wrote up to 500 queued items in one transaction with no byte or time
+  bound, so a burst of large documents held that transaction open for several seconds. The worker
+  reads each item's size without detoasting it, 64 queue rows at a time. With the bm25 indexes in
+  manual compaction, every batch measured stayed under 1.5 s with each page read charged at
+  production's rate; one document of the largest text, 1 MiB, is a batch of its own.
+time: 2026-12-16T10:00:00Z
+custom:
+  Issue: LINUX-2878

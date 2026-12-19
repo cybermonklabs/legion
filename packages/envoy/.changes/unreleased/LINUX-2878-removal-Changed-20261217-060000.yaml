@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  The removal of an untouched document (`DELETE /api/v1/artifacts/{id}` and
+  `DELETE /api/v2/artifacts/{id}`) waits for its issue's owner lock and then for the document's
+  room before its transaction begins, the room for at most five seconds, past which it answers
+  `500 INTERNAL` as before, with nothing begun and the document standing. A closed issue's
+  document, a document its own row refuses and one a database holds marked deleted are answered
+  before any wait for the room. Inside its transaction it waits for no lock another process holds:
+  each delete of what the document leaves, its artifact row with the cascades and foreign key
+  checks that delete runs among them, is a try (a 1 ms lock timeout) that names its row, and so is
+  each read of what the document holds, what points at it and what cites it, so a row another
+  transaction holds, or a table it holds in access exclusive mode as a migration does, rolls the
+  removal back, which logs `dispatch: a write found its rows held; writing it again` at INFO with
+  `writer=artifact-removal`, waits for that row or table with no transaction open and removes the
+  document again, within the five seconds its wait inside the transaction had, past which it
+  answers `500 INTERNAL` as before. Its reads of what points at the document and of what cites it
+  read each table through an index, where they read every comment, every ask and every row of
+  `refs`, `block_refs` and `ask_block_refs` inside the transaction; the approval requests it reads
+  are the document's own issue's.
+time: 2026-12-17T06:00:00.000000000Z
+custom:
+    Issue: LINUX-2878

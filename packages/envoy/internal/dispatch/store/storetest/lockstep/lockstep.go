@@ -125,6 +125,31 @@ func HoldRow(t testing.TB, database *store.Store, hold *Hold, statement string, 
 // whitespace collapsed as RequireStoppedAt reads it: store.LockOwners' advisory lock.
 var OwnerLockStatement = strings.ToLower(store.OwnerLockStatement)
 
+// ownerHoldStatements are how the statements start that wait for an owner's lock before a
+// writer's transaction begins (store.Pool.BeginHolding): one owner, one owner shared, and each key
+// of several owners. A writer that holds its owner before it begins waits behind the owner's lock
+// at one of them, holding no transaction, where one that takes it inside waits at
+// OwnerLockStatement.
+var ownerHoldStatements = []string{
+	strings.ToLower(store.OwnerHoldStatement),
+	strings.ToLower(store.OwnerHoldSharedStatement),
+	strings.ToLower(store.OwnerHashHoldStatement),
+}
+
+// WaitsAt reports whether running, a statement lower-cased with its whitespace collapsed, is the
+// statement that takes the step whose statement starts with at: it starts with at, or at is the
+// owner lock's statement (OwnerLockStatement) and running is one of the statements that hold the
+// owner before the transaction begins, the same lock, waited for in the same place of the order.
+func WaitsAt(running, at string) bool {
+	if strings.HasPrefix(running, at) {
+		return true
+	}
+	if at != OwnerLockStatement {
+		return false
+	}
+	return slices.ContainsFunc(ownerHoldStatements, func(held string) bool { return strings.HasPrefix(running, held) })
+}
+
 // HoldOwner holds owner's lock, the transaction advisory lock every writer of that owner takes
 // first (store.LockOwner), as one of those writers takes it.
 func HoldOwner(t testing.TB, database *store.Store, hold *Hold, owner store.Owner) *Hold {
@@ -153,7 +178,7 @@ func RequireStoppedAt(t testing.TB, ctx context.Context, database *store.Store, 
 		shown = shown[:120] + "..."
 	}
 	t.Logf("%s waits behind %s (%s) at %q, holding locks on %v", run, hold.Name, hold.Step, shown, locked)
-	if hold.Statement != "" && !strings.HasPrefix(running, hold.Statement) {
+	if hold.Statement != "" && !WaitsAt(running, hold.Statement) {
 		t.Errorf("%s waits behind %s (%s) at %q, which is not the statement that takes that step (it starts %q)",
 			run, hold.Name, hold.Step, shown, hold.Statement)
 	}

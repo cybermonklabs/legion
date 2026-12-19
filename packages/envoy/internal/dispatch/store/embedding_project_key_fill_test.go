@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The log lines one pass of the fill writes, named here so a test reads the same strings the
@@ -558,4 +559,52 @@ func explainOneFillBatch(
 	if err := rows.Err(); err != nil {
 		t.Fatalf("explain the batch at %s: %v", at.what, err)
 	}
+}
+
+// A batch of the project-key fill runs under the meaning vector fill's statement bound. A label
+// slower than the bound, as a copy into a partition's graph can be, here a trigger's sleep, rolls
+// the batch back there, and the pass halves the next batch down to one row, which it tries again
+// until the row is labelled, so the pass always moves on. The first three labels sleep 6 s and
+// each later one 0.2 s: the batches of four, two and one row each end at the bound, and the pass
+// then labels the three rows one a batch. No transaction of the pass stays open 5 s or more.
+func TestAProjectKeyFillBatchPastItsBoundHalvesDownToOneRowAndMovesOn(t *testing.T) {
+	// Not parallel: it reads the fill's lines through the default logger (logtest.SetDefault).
+	database, stored := openFillTestStore(t, 3)
+	ctx := testwait.Context(t)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	for _, sql := range []string{
+		`create sequence slow_label_tries`,
+		`create function slow_label() returns trigger language plpgsql as $$
+			begin perform pg_sleep(case when nextval('slow_label_tries') <= 3 then 6 else 0.2 end); return new; end $$`,
+		`create trigger slow_label after update of project_key on embeddings for each row
+			when (new.project_key is not null) execute function slow_label()`,
+	} {
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := oldestTransaction(t, database)
+	labelled, err := database.fillEmbeddingProjectKeys(ctx, 4)
+	oldest := stop()
+	if err != nil || labelled != stored {
+		t.Fatalf("the fill labelled %d rows, %v; want all %d", labelled, err, stored)
+	}
+	var halved []int64
+	for _, record := range loggedLines(records, embeddingProjectKeyHalvedLine) {
+		halved = append(halved, loggedAttr(t, record, "batch").Int64())
+	}
+	if !slices.Equal(halved, []int64{2, 1}) {
+		t.Errorf("the fill halved its batch to %v, want 2 and then 1", halved)
+	}
+	if floors := loggedLines(records, embeddingProjectKeyFloorLine); len(floors) != 1 {
+		t.Errorf("the fill tried its one-row batch again %d times, want once", len(floors))
+	}
+	if _, _, done := fillProgress(t, database); !done || unlabelledEmbeddings(t, database) != 0 {
+		t.Errorf("the fill is done %t with %d rows unlabelled, want done with none", done, unlabelledEmbeddings(t, database))
+	}
+	if oldest >= 5*time.Second {
+		t.Fatalf("a transaction of the fill stayed open %s, want under 5 s", oldest)
+	}
+	t.Logf("the oldest transaction of the fill was open %s", oldest)
 }

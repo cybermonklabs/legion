@@ -42,7 +42,7 @@ func TestMeaningVectorCopiesRequireReadCommitted(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, `update embeddings set model='other' where kind='issue' and id='LABL-1'`); err != nil {
 		t.Fatalf("read-committed embedding copy: %v", err)
 	}
-	if _, err := db.FillMeaningVectorsBatch(ctx); err != nil {
+	if _, err := db.FillMeaningVectorsBatch(ctx, 200); err != nil {
 		t.Fatalf("read-committed fill: %v", err)
 	}
 }

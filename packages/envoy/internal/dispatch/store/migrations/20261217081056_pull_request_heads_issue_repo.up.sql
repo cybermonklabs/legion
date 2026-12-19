@@ -1,0 +1,35 @@
+-- pgmigrate:non-transactional
+-- 20261217081056_pull_request_heads_issue_repo.up.sql — the repository of each pull request
+-- attributed to an issue, read from an index alone, for the read of a project's repositories.
+--
+-- pull_request_heads_issue_repo on pull_request_heads (issue_key) include (repo) where issue_key is
+-- not null holds exactly the rows of the table the read of a project's repositories
+-- (refs.ProjectRepositories, behind GET /api/v2/access/projects/{key}/repositories) reads, the
+-- pull requests attributed to an issue, with the two columns it reads of each. The read takes
+-- the rows of the project's issues, at their keys as one array, from this index alone, an
+-- index-only scan that walks the index's leaves through the keys rather than descending once for
+-- each issue, so its pages follow the project's pull requests and not the table's size.
+-- pull_request_heads_issue_head (20261102122300, issue_key and head_sha) holds the same rows but
+-- not their repository, so a read through it visits the heap, a row of the pull request's head,
+-- refs, title, URL and CI record, for each row.
+--
+-- Its columns, issue_key and repo, are each a column of an index the table already has
+-- (pull_request_heads_issue_head and the primary key), so it makes no update of the table that
+-- Postgres could make in place (a HOT update) one it cannot.
+--
+-- It is built `concurrently`, outside the runner's transaction, because every delivery of a pull
+-- request's webhook and every read-through of a head writes the table (store/README.md, "An index
+-- on a large table can be built concurrently"): a concurrent build takes SHARE UPDATE EXCLUSIVE on
+-- pull_request_heads, which no ordinary read or write of the table waits on, where a plain build's
+-- SHARE blocks every one of those writes until it ends; what it costs instead is two passes over
+-- the table and a wait for every older snapshot between them. A failed build leaves an INVALID
+-- index of this name on pull_request_heads, which the runner drops with DROP INDEX CONCURRENTLY
+-- and builds again on its next attempt or boot.
+--
+-- It is a performance index: no constraint depends on it, and the release before this one, whose
+-- read of a project's repositories joins the table to issues, neither reads nor needs it, so the
+-- two builds share the database through a roll with it in place. Its way back is
+-- 20261217081056_pull_request_heads_issue_repo.down.sql, which an operator runs by hand.
+create index concurrently if not exists pull_request_heads_issue_repo
+    on pull_request_heads (issue_key) include (repo)
+    where issue_key is not null;

@@ -5,7 +5,7 @@
 // board rank lock before the issues' owner locks. A move of this build between two neighbours of
 // one rank rewrites a run of that rank that can stand in other projects, so it takes the owner
 // locks first and only then tries the rank keys (boardrank.TryRankKeys): a refused try rolls the
-// whole attempt back, waits for that key alone in a transaction of its own (boardrank.WaitKey) and
+// whole attempt back, waits for that key alone outside any transaction (boardrank.WaitKey) and
 // starts again. Before any lock, it is refused 409 RANK_CONTENDED while a live process records no
 // rank lock order (processes.EarlierRankLockOrder).
 //
@@ -412,8 +412,8 @@ func rankAcrossAnswerBeforeLock(t *testing.T, ctx context.Context, database *sto
 	})
 }
 
-// rankAcrossSeparateWait waits for this build's equal move to wait for project's rank key in the
-// transaction of its own that a refused rank try leads to (boardrank.WaitKey), and requires that
+// rankAcrossSeparateWait waits for this build's equal move to wait for project's rank key alone,
+// outside any transaction, as a refused rank try leads to (boardrank.WaitKey), and requires that
 // backend to hold no advisory lock: the attempt, with its owner locks and the rank keys its try
 // took, has rolled back first. A move that waits holding them can close a wait cycle with the
 // rank-first release's move; where it has, the failure waits the moment Postgres takes to break
