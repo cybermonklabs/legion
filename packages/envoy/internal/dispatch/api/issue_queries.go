@@ -2492,12 +2492,12 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	if parts.referencedByCount && !atCut {
 		definition, held := s.backlinkDefinition()
 		switch {
+		case held && parts.countForm == backlinkCountDefault:
+			first.Queue(`select pg_catalog.sum(c.count)::int from public.issue_backlink_counts c where c.issue_key = $1 and c.definition_id = $2`,
+				key, definition.ID).Query(func(rows pgx.Rows) error { return refs.ScanStoredBacklinkCount(rows, &stored) })
+			storedRead = true
 		case held:
-			reader := who
-			if parts.countForm == backlinkCountDefault {
-				reader = model.Actor{}
-			}
-			refs.QueueStoredBacklinkCount(first, key, definition.ID, reader, &stored)
+			refs.QueueStoredBacklinkCount(first, key, definition.ID, who, &stored)
 			storedRead = true
 		case parts.countForm != backlinkCountStored:
 			// The count's selectivity varies greatly by issue. Its custom plan sees the
