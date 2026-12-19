@@ -2101,7 +2101,7 @@ func main() {
 	// pod that delivered without a lease there, or besideCap has not passed (lease.BesideWait): that
 	// pod's relays may still act on the consumer. A pod without a lease waits for nothing until it
 	// joins one.
-	relays.formerSettle = func() time.Duration { return relayRestartWait(podLease.Load()) }
+	relays.restartWait = func() time.Duration { return relayRestartWait(podLease.Load()) }
 	// The consumer naming mode's start steps run once the session consumers have connected and
 	// before any receive term creates, corrects or subscribes to the durable (startConsumerNaming):
 	// in the fixed mode they gate the session consumers' connection and the main client on the

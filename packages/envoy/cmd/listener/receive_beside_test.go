@@ -58,7 +58,7 @@ func startBesideRig(t *testing.T, machineID string) *besideRig {
 	options := b.receiver.durableReceiverOptions
 	options.relays = relaysB.relays
 	b.receiver = newDurableReceiver(options, b.lease)
-	relaysB.relays.formerSettle = func() time.Duration { return relayRestartWait(b.lease) }
+	relaysB.relays.restartWait = func() time.Duration { return relayRestartWait(b.lease) }
 	return &besideRig{a: a, b: b, url: relaysA.url, standIn: standIn, podA: first.listener(), podB: relaysB.relays.inbox}
 }
 

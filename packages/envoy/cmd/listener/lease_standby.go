@@ -101,7 +101,7 @@ func (l *lease) BesideWait() time.Duration {
 }
 
 // relayRestartWait is how long a relay of the pod holding l must still wait before it restarts a
-// session's consumer at its ack floor (sessionRelays.formerSettle): while a former holder that
+// session's consumer at its ack floor (sessionRelays.restartWait): while a former holder that
 // released the lease may still be settling the frames it had unanswered (FormerSettleWait), and
 // while a term that subscribed beside a binding waits for the standby mark of a pod that delivered
 // without a lease there (BesideWait). A pod without a lease waits for nothing.
