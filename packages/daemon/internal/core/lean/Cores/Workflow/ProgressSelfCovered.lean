@@ -184,6 +184,51 @@ theorem taskOf_self {l : List Task} (hN : (l.map (·.id)).Nodup) {j : Nat} (hj :
   subst h1 h2
   simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj]
 
+/-- A write of one task that keeps its id and is not passed keeps `SelfCovered` where the written state's task ids are
+distinct: every other task is kept, and a task that implements attests only itself (`mem_attested_impl`). -/
+theorem selfCovered_unpassed {s : State} {i : Nat} {t : Task} (hid : t.id = (s.tasks.getD i default).id)
+    (hnp : t.state ≠ TaskPassed) (hN : ((withTask s i t).tasks.map (·.id)).Nodup) (h : SelfCovered s) :
+    SelfCovered (withTask s i t) := by
+  intro u hu himp hp k hk hpl id hid'
+  have hu' : u ∈ (s.tasks.set i t) := hu
+  obtain ⟨j, hj, hju⟩ := List.getElem_of_mem hu'
+  have hlen : (s.tasks.set i t).length = s.tasks.length := List.length_set ..
+  by_cases hij : i = j
+  · subst hij
+    simp only [List.getElem_set_self] at hju
+    exact absurd (hju ▸ hp) hnp
+  · have hsj : (s.tasks.set i t)[j] = s.tasks[j]'(hlen ▸ hj) := by
+      simp [hij]
+    rw [hsj] at hju
+    subst hju
+    have hidsEq : (s.tasks.set i t).map (·.id) = s.tasks.map (·.id) := by
+      refine List.ext_getElem (by simp) fun m h1 h2 => ?_
+      simp only [List.getElem_map, List.getElem_set]
+      split
+      · rename_i him
+        subst him
+        rw [hid]
+        simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by simpa using h2)]
+      · rfl
+    have hNs : (s.tasks.map (·.id)).Nodup := hidsEq ▸ hN
+    have hj' : j < s.tasks.length := hlen ▸ hj
+    have hai : attestedInputs (withTask s i t) s.tasks[j] (Int64.ofNat (k + 1)) =
+        attestedInputs s s.tasks[j] (Int64.ofNat (k + 1)) := by
+      rw [attested_impl himp, attested_impl himp]
+      rfl
+    rw [hai] at hid'
+    obtain ⟨h1, h2, h3⟩ := h s.tasks[j] (List.getElem_mem hj') himp hp k hk hpl id hid'
+    have hidu : id = s.tasks[j].id := mem_attested_impl himp hid'
+    subst hidu
+    have ht1 : taskOf (s.tasks.set i t) s.tasks[j].id = (s.tasks[j], true) := by
+      have := taskOf_self (l := s.tasks.set i t) hN hj
+      rw [hsj] at this
+      exact this
+    have ht2 : taskOf s.tasks s.tasks[j].id = (s.tasks[j], true) := taskOf_self hNs hj'
+    refine ⟨h1, ?_, h3⟩
+    show (evidenceOf s.evidence _ _ _).1.sourceHead = (taskOf (s.tasks.set i t) _).1.passedHead
+    rw [ht1, h2, ht2]
+
 /-- The engine writes the copy models (`Fact.lean`): every constructor of `EngineWrite` but `reviewWrite` (#10082's
 engine review handler, modelled by its after-cutover pull request) and `unlisted` (the writes no constructor models),
 each of which admits any state. Each is an engine write (`ModelledWrite.write`). -/
@@ -215,6 +260,18 @@ inductive ModelledWrite : State → State → Prop
       (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
       ModelledWrite s (withTask s i t)
   | wanted (s : State) (out : Bool) : ModelledWrite s { s with outOfWorkflow := out }
+  | readyJoin (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
+      (∀ n ∈ (s.tasks.getD i default).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
+      (stepAt (s.tasks.getD i default) 1).2 = true →
+      ModelledWrite s (withTask s i (joinWaiting (s.tasks.getD i default)))
+  | moved (s : State) (m : Core.Time) : s.movedAt ≤ m → ModelledWrite s { s with movedAt := m }
+  | clearHandoff (s : State) (id : String) (rows : List Row) (linked : List PullRequest) :
+      HandoffCleared s id rows linked → ModelledWrite s { s with rows, linked }
+  | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
+      ModelledWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" })
+  | childrenHold (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) :
+      i < s.tasks.length → Unstarted (s.tasks.getD i default) →
+      ModelledWrite s (childrenHeld s i cw since mf)
 
 /-- Each modelled write is an engine write. -/
 theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, EngineWrite s s' Q R := by
@@ -230,12 +287,18 @@ theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, E
   | ancestry tasks h1 => exact ⟨_, _, .ancestry s tasks h1⟩
   | engineMove i t h1 h2 h3 h4 => exact ⟨_, _, .engineMove s i t h1 h2 h3 h4⟩
   | wanted out => exact ⟨_, _, .wanted s out⟩
+  | readyJoin i h1 h2 h3 h4 => exact ⟨_, _, .readyJoin s i h1 h2 h3 h4⟩
+  | moved m h1 => exact ⟨_, _, .moved s m h1⟩
+  | clearHandoff id rows linked h1 => exact ⟨_, _, .clearHandoff s id rows linked h1⟩
+  | stopTask i h1 h2 => exact ⟨_, _, .stopTask s i h1 h2⟩
+  | childrenHold i cw since mf h1 h2 => exact ⟨_, _, .childrenHold s i cw since mf h1 h2⟩
 
 /-- **Every engine write the copy models keeps `SelfCovered`**, wherever the written state has distinct task ids
-(`Contract`): the writes but two keep what it reads (`selfCovered_congr`); a fresh re-admission leaves no task passed;
-the engine's move writes a task that is not passed (verifying, done or running), and keeps every other task, its id
-and its line. #10082's review handler (`reviewWrite`) and the unmodelled writes (`unlisted`) admit any state:
-`round_write_breaks`. -/
+(`Contract`): the writes but four keep what it reads (`selfCovered_congr`); a fresh re-admission leaves no task passed;
+the engine's move, the stop of a lost role and the hold on the issue's children each write a task that keeps its id and
+is not passed (verifying, done, running, held or awaiting its children), and keep every other task
+(`selfCovered_unpassed`). #10082's review handler (`reviewWrite`) and the unmodelled writes (`unlisted`) admit any
+state: `round_write_breaks`. -/
 theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tasks.map (·.id)).Nodup)
     (h : SelfCovered s) : SelfCovered s' := by
   cases hw with
@@ -288,47 +351,17 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
       · intro hp
         simp [isDone, hp, TaskPassed, TaskVerifying, TaskDone] at hd
       · rw [hr]; decide
-    -- every other task is kept; the moved one is not passed
-    intro u hu himp hp k hk hpl id hid'
-    have hu' : u ∈ (s.tasks.set i t) := hu
-    obtain ⟨j, hj, hju⟩ := List.getElem_of_mem hu'
-    have hlen : (s.tasks.set i t).length = s.tasks.length := List.length_set ..
-    by_cases hij : i = j
-    · subst hij
-      simp only [List.getElem_set_self] at hju
-      exact absurd (hju ▸ hp) hnp
-    · have hsj : (s.tasks.set i t)[j] = s.tasks[j]'(hlen ▸ hj) := by
-        simp [hij]
-      rw [hsj] at hju
-      subst hju
-      have hidsEq : (s.tasks.set i t).map (·.id) = s.tasks.map (·.id) := by
-        refine List.ext_getElem (by simp) fun m h1 h2 => ?_
-        simp only [List.getElem_map, List.getElem_set]
-        split
-        · rename_i him
-          subst him
-          rw [hid]
-          simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by simpa using h2)]
-        · rfl
-      have hNs : (s.tasks.map (·.id)).Nodup := hidsEq ▸ hN
-      have hj' : j < s.tasks.length := hlen ▸ hj
-      have hai : attestedInputs (withTask s i t) s.tasks[j] (Int64.ofNat (k + 1)) =
-          attestedInputs s s.tasks[j] (Int64.ofNat (k + 1)) := by
-        rw [attested_impl himp, attested_impl himp]
-        rfl
-      rw [hai] at hid'
-      obtain ⟨h1, h2, h3⟩ := h s.tasks[j] (List.getElem_mem hj') himp hp k hk hpl id hid'
-      have hidu : id = s.tasks[j].id := mem_attested_impl himp hid'
-      subst hidu
-      have ht1 : taskOf (s.tasks.set i t) s.tasks[j].id = (s.tasks[j], true) := by
-        have := taskOf_self (l := s.tasks.set i t) hN hj
-        rw [hsj] at this
-        exact this
-      have ht2 : taskOf s.tasks s.tasks[j].id = (s.tasks[j], true) := taskOf_self hNs hj'
-      refine ⟨h1, ?_, h3⟩
-      show (evidenceOf s.evidence _ _ _).1.sourceHead = (taskOf (s.tasks.set i t) _).1.passedHead
-      rw [ht1, h2, ht2]
+    exact selfCovered_unpassed hid hnp hN h
   | wanted => exact h
+  | readyJoin i => exact selfCovered_congr (s := s) rfl rfl (view_set (l := s.tasks) (i := i) rfl) h
+  | moved => exact h
+  | clearHandoff => exact h
+  | stopTask i => exact selfCovered_unpassed rfl (show TaskHeld ≠ TaskPassed by decide) hN h
+  | childrenHold i cw since mf =>
+    have hw : SelfCovered (withTask s i { (s.tasks.getD i default) with
+        «at» := 1, state := TaskAwaitingChildren, pullMergeForward := mf }) :=
+      selfCovered_unpassed rfl (show TaskAwaitingChildren ≠ TaskPassed by decide) hN h
+    refine selfCovered_congr ?_ ?_ ?_ hw <;> rfl
 
 /-! ## The contracts the routes break, each kept by the Go (daemon-cutover 1f57adef, `packages/daemon/internal/`) -/
 
