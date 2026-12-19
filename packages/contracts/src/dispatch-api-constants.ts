@@ -559,10 +559,10 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * key, and only that: the listener mints a new
  * `event_id` for every send. Two things recognise the repeat inside this window. The notification
  * stream recognises a repeat of every send or publish that names its `idempotency_key` on the
- * listener's routes, and of every publish that names its `dedupe_key`, whatever the key's form,
- * and of every key that names its event (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every
- * Dispatch key does). Each host recognises only a key that names its event. A recipient is
- * protected by whichever of them sits between it and the bus:
+ * listener's routes, whatever the key's form, and of every key that names its event
+ * (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key does). Each host recognises
+ * only a key that names its event. A recipient is protected by whichever of them sits between it
+ * and the bus:
  *
  * - The notification stream stores such a frame under a MsgId of its dedupe key and topic, so it
  *   keeps one copy and answers the repeat as a duplicate, which the attempt records as

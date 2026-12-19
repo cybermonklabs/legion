@@ -508,8 +508,8 @@ type PublishResponse struct {
 	// Duplicate reports that the stream already held another request's copy of this message,
 	// under this one's message id, so it stored nothing new and the envelope comes from the copy it
 	// holds (the listener's publishHeld) as a send's does (SendResponse). A publish that names its
-	// idempotency_key or its dedupe_key gets a message id from its dedupe key whatever the key's
-	// form (bus.PublishAckByKeyOn), and so does one whose dedupe key names its event
+	// idempotency_key gets a message id from its dedupe key whatever the key's form
+	// (bus.PublishAckByKeyOn), and so does one whose dedupe key names its event
 	// (contracts.DedupeKeyNamesTheUpstreamEvent in the listener's module), so a repeat of either
 	// gets it inside DELIVERY_DUPLICATE_WINDOW_MS. A role send's 200 carries it for a forward the
 	// stream already held for its holder (the

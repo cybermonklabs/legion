@@ -144,35 +144,46 @@ func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T
 		repeat.requireHeld(t, "the repeated publish", kept, true)
 	})
 
-	// An explicit dedupe_key is the same promise: the daemon publishes each outbox row's message to
-	// its state topic under the row's own key (record.OutboxKey) and publishes it again after a
-	// finish that failed, counting on the stream to hold the one copy.
-	t.Run("case: a repeat under an explicit dedupe_key of the caller's own form answers 200 with the stored copy and duplicate", func(t *testing.T) {
-		rig.deps.senderLimit = nil
-		const sender = "ses_repeat_explicit_key_publish"
-		subject := topic()
-		key := map[string]any{"dedupe_key": "legion-outbox:" + id.New()}
-		first := held(t, rig.publishFrom(t, sender, subject, key))
-		repeat := held(t, rig.publishFrom(t, sender, subject, map[string]any{"dedupe_key": key["dedupe_key"], "message": "the repeat's own body"}))
-		kept := heldCopy(t, rig.harness.client, subject)
-		first.requireHeld(t, "the first publish", kept, false)
-		repeat.requireHeld(t, "the repeated publish", kept, true)
-	})
-
-	// The daemon's own shape of that publish: its project's state lane, the outbox row's key, a
-	// payload, and keep and handoff false (notify.HTTPPublisher).
-	t.Run("case: a state message published again under its outbox row's dedupe_key answers 200 with the stored copy and duplicate", func(t *testing.T) {
-		rig.deps.senderLimit = nil
-		const sender = "ses_repeat_state_publish"
-		subject := "notifications.legion.repeat" + strings.ToLower(id.New()[:8]) + ".state"
-		fields := map[string]any{"dedupe_key": "legion-outbox:" + id.New(), "payload": `{"events":[]}`, "keep": false, "handoff": false}
+	// An explicit dedupe_key keeps the event id's message id, whatever its form: the daemon's state
+	// message names its outbox row there (record.OutboxKey), a sequence of its own store that a
+	// replaced store counts again from 1 on the same topic, so a stored-once rule would drop that
+	// store's new message as the old one's repeat. A repeat is a second stored copy, answered with no
+	// duplicate; Dispatch's reader skips a republished state message by its stateId, run and
+	// sequences.
+	storedTwice := func(t *testing.T, sender, subject string, fields map[string]any) {
+		t.Helper()
 		first := held(t, rig.publishFrom(t, sender, subject, fields))
 		again := maps.Clone(fields)
 		again["message"] = "the repeat's own body"
 		repeat := held(t, rig.publishFrom(t, sender, subject, again))
-		kept := heldCopy(t, rig.harness.client, subject)
-		first.requireHeld(t, "the first publish", kept, false)
-		repeat.requireHeld(t, "the state message published again", kept, true)
+		stored, err := readStored(testwait.Context(t), rig.harness.client, subject)
+		if err != nil {
+			t.Fatalf("read what the stream holds on %s: %v", subject, err)
+		}
+		if len(stored) != 2 {
+			t.Fatalf("the stream holds %d copies on %s, want 2: an explicit dedupe_key's repeat is stored again", len(stored), subject)
+		}
+		for _, answer := range []heldAnswer{first, repeat} {
+			answer.requireStatus(t, "a publish under an explicit dedupe_key", http.StatusOK)
+			if answer.Duplicate {
+				t.Fatalf("a publish under an explicit dedupe_key answered duplicate; body %s", answer.raw)
+			}
+		}
+		if first.envelope.EventID == repeat.envelope.EventID {
+			t.Fatalf("the repeat answered the first publish's event %s, want its own", first.envelope.EventID)
+		}
+	}
+	t.Run("control: a repeat under an explicit dedupe_key of the caller's own form is stored again, with no duplicate", func(t *testing.T) {
+		rig.deps.senderLimit = nil
+		storedTwice(t, "ses_repeat_explicit_key_publish", topic(), map[string]any{"dedupe_key": "legion-outbox:" + id.New()})
+	})
+
+	// The daemon's own shape of that publish: its project's state lane, the outbox row's key, a
+	// payload, and keep and handoff false (notify.HTTPPublisher).
+	t.Run("control: a state message published again under its outbox row's dedupe_key is stored again, with no duplicate", func(t *testing.T) {
+		rig.deps.senderLimit = nil
+		subject := "notifications.legion.repeat" + strings.ToLower(id.New()[:8]) + ".state"
+		storedTwice(t, "ses_repeat_state_publish", subject, map[string]any{"dedupe_key": "legion-outbox:" + id.New(), "payload": `{"events":[]}`, "keep": false, "handoff": false})
 	})
 }
 

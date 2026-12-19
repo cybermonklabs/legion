@@ -33,7 +33,7 @@ var errStoredCopyUnread = errors.New("no stored copy read")
 // acknowledgement: for the send route bus.Client.PublishAckWithinKeptFor, or
 // PublishAckByKeyWithinKeptFor for a send that names its idempotency_key; for the publish route
 // bus.Client.PublishAckOn bound to the transport that route decided, or PublishAckByKeyOn for a
-// publish that names its idempotency_key or dedupe_key; and a function of the test's own where a
+// publish that names its idempotency_key; and a function of the test's own where a
 // test stands in for an answer of the stream's, as keptRolePublish is for a keep.
 type storedPublish func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 
