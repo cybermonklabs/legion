@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index af645e961e..9ef5729f52 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -224,6 +224,9 @@ func (s *supervision) logHeldRefresh(ctx context.Context, c supervise.Claim, hel
+ 		if err != nil || owed == nil {
+ 			return err
+ 		}
++		// Mutant l4m10-repeated-line: the line marks none of the tasks it names, so a later decision
++		// names the same task in a line again.
++		owed.covers = nil
+ 		if fresh, err := owed.mark(ctx, tx, records, now); err != nil || !fresh {
+ 			return err
+ 		}

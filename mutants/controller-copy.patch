@@ -1,0 +1,28 @@
+diff --git a/packages/daemon/internal/daemon/parked_decision.go b/packages/daemon/internal/daemon/parked_decision.go
+index 06ebea74ab..12137b2d91 100644
+--- a/packages/daemon/internal/daemon/parked_decision.go
++++ b/packages/daemon/internal/daemon/parked_decision.go
+@@ -181,7 +181,9 @@ func diskNotice(kind record.NoticeKind) bool {
+ // its notice, sent or handed over before under the same key, once the transaction has committed.
+ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
+ 	architect claim.Token, why string) error {
+-	if !diskNotice(notice.Kind) {
++	// Mutant controller-copy: a telling of a held refresh whose architect will not hold its role again
++	// is handed to the controller beside a disk notice.
++	if !diskNotice(notice.Kind) && notice.Kind != record.RefreshHeldNotice {
+ 		return nil
+ 	}
+ 	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
+diff --git a/packages/daemon/internal/record/outbox.go b/packages/daemon/internal/record/outbox.go
+index 97b8abf0f8..e94fc8ef55 100644
+--- a/packages/daemon/internal/record/outbox.go
++++ b/packages/daemon/internal/record/outbox.go
+@@ -743,6 +743,8 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
+ 	ClosedCheckFailedNotice:   ClassWake,
+ 	MergeUnreadNotice:         ClassWake,
+ 	"next-change-count":       ClassWake,
++	// Mutant controller-copy: the controller takes a copy of a refresh-held telling again.
++	RefreshHeldNotice: ClassWake,
+ 	"held":                    ClassEscalation,
+ 	ArchitectEscalationNotice: ClassEscalation,
+ 	ClaimWriteRefusedNotice:   ClassAlert,
