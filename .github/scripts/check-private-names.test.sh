@@ -439,15 +439,9 @@ echo "case: a public-only run says on stdout that the deployment's own list was 
 # Its notice is stderr's, so a reader of stdout alone would take a public-only pass for a pass of
 # the list: stdout says, beside the verdict, that the list was not checked and how to check it.
 # run_public_only_stdout <root> [path...]: the check public-only with no list, as CI's public-only
-# jobs run it; sets `out` to its stdout alone, and `status`.
+# jobs run it, with `out` its stdout alone.
 run_public_only_stdout() {
-  local root=$1
-  shift
-  set +e
-  out=$(cd "$root" && PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS='' \
-    .github/scripts/check-private-names.sh "$@" 2> /dev/null)
-  status=$?
-  set -e
+  PRIVATE_NAME_PUBLIC_ONLY=yes stdout_only=yes run_check_as pull_request '' "$@"
 }
 unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked"
 by_hand='agent-secrets PRIVATE_NAME_TERMS -- \.github/scripts/check-private-names\.sh \[path\.\.\.\]$'
