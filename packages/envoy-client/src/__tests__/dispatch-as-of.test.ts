@@ -375,8 +375,8 @@ describe("each read command with and without --as-of", () => {
     expect(past.code).toBe(0);
     expect(callsAtCutProblems(past, CUT)).toEqual([]);
     expect(leftOutParts(past.stdout, CUT)).toEqual([
-      "the session's answer count",
       "the session's answers list",
+      "the total count",
     ]);
     expect(body(past.stdout)).toEqual([
       `People's answers for this session were left out at ${CUT}.`,
@@ -452,7 +452,7 @@ describe("each read command with and without --as-of", () => {
         "snoozes",
         ...ASK_WORDING_FIELDS,
         "the threads",
-        "the entry total",
+        "the total count",
         "the waiting ask count",
         "the unread thread count",
         "the Needs you count",
