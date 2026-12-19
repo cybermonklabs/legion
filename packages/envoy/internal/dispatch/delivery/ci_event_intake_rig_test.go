@@ -32,7 +32,7 @@ import (
 // (storetest.Open), and intakes built on them with a tuning of the test's own.
 
 // ciRigDurable is the durable the rig makes, the CI intake's.
-const ciRigDurable = ciIntakeDurable
+const ciRigDurable = topology.DispatchCIDurable
 
 // ciDurableFilters are the durable's six filter subjects (D19).
 var ciDurableFilters = []string{
