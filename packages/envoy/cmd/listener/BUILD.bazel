@@ -851,7 +851,10 @@ go_test(
         "go",
         "source_tree",
     ],
-    deps = ["//packages/envoy/testcheckout"],
+    deps = [
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+    ],
 )
 
 # The listener's sources and those of every package of this repository it imports, which

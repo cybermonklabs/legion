@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // lockEffect is a lock a function's own statements, or the functions it calls, take in the
@@ -363,11 +364,9 @@ func listModule(info *types.Info, patterns ...string) (string, *moduleImporter, 
 	}
 	command := exec.Command("go", append([]string{"list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export,Module,DepOnly"}, patterns...)...)
 	command.Dir = root
-	var stderr strings.Builder
-	command.Stderr = &stderr
-	output, err := command.Output()
+	output, err := testgo.Output(command)
 	if err != nil {
-		return "", nil, fmt.Errorf("list %s: %w\n%s", strings.Join(patterns, " "), err, stderr.String())
+		return "", nil, fmt.Errorf("list %s: %w", strings.Join(patterns, " "), err)
 	}
 	listed := map[string]listedPackage{}
 	decoder := json.NewDecoder(bytes.NewReader(output))

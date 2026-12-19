@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // memberMark is the mark of one member of an input type, as its tag input writes it: the marks and
@@ -152,11 +153,9 @@ func TestEachHistoryOfThePackageIsAnInputType(t *testing.T) {
 	}
 	list := exec.Command("go", append([]string{"list", "-deps", "-export", "-json=ImportPath,Export"}, slices.Sorted(maps.Keys(imports))...)...)
 	list.Dir = dir
-	var stderr bytes.Buffer
-	list.Stderr = &stderr
-	out, err := list.Output()
+	out, err := testgo.Output(list)
 	if err != nil {
-		t.Fatalf("go %s in %s: %v\n%s", strings.Join(list.Args[1:], " "), dir, err, stderr.String())
+		t.Fatalf("go %s in %s: %v", strings.Join(list.Args[1:], " "), dir, err)
 	}
 	exports := map[string]string{}
 	decoder := jsontext.NewDecoder(bytes.NewReader(out))

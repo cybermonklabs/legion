@@ -2296,6 +2296,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",

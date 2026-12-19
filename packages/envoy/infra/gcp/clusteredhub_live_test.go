@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
@@ -121,7 +122,7 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	module := filepath.Join(root, filepath.FromSlash(tool.module))
 	list := exec.CommandContext(ctx, "go", "-C", module, "list", "-m", "-f", "{{.Version}}", tool.path)
 	list.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	pinned, err := list.Output()
+	pinned, err := testgo.Output(list)
 	if err != nil {
 		return "", fmt.Errorf("go list -m %s in %s: %v", tool.path, tool.module, err)
 	}
@@ -130,8 +131,8 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	}
 	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-o", path, tool.pkg)
 	build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("go build %s in %s: %v\n%s", tool.pkg, tool.module, err, out)
+	if _, err := testgo.Output(build); err != nil {
+		return "", fmt.Errorf("go build %s in %s: %v", tool.pkg, tool.module, err)
 	}
 	return path, nil
 }

@@ -19,6 +19,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { goOutputSync } from "@legion/test-fixtures/go-command";
 import { z } from "zod";
 import { parsedJson } from "./json-text";
 import { LabelFeatures, stepRole } from "./label-features-contracts";
@@ -280,7 +281,10 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       )
       .parse(
         JSON.parse(
-          command(label, ["go", "run", path.join(import.meta.dir, "label-features.go"), label], env)
+          goOutputSync(["run", path.join(import.meta.dir, "label-features.go"), label], {
+            cwd: label,
+            env,
+          })
         )
       );
     const declared = (pkg: string, name: string) => {
@@ -387,16 +391,9 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         ? undefined
         : StepRoles.parse(
             JSON.parse(
-              command(
-                label,
-                [
-                  "go",
-                  "run",
-                  path.join(import.meta.dir, "label-features.go"),
-                  "-step-roles",
-                  label,
-                ],
-                env
+              goOutputSync(
+                ["run", path.join(import.meta.dir, "label-features.go"), "-step-roles", label],
+                { cwd: label, env }
               )
             )
           );

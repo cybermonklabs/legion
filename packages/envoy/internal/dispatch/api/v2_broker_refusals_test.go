@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
@@ -241,7 +242,8 @@ const cipherRefgenEnv = "CIPHER_REFGEN"
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
 	root := repositoryRoot(t)
-	var command *exec.Cmd
+	var output []byte
+	var err error
 	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
 		binary := os.Getenv(cipherRefgenEnv)
 		if binary == "" {
@@ -249,17 +251,17 @@ func readBrokerReference(t *testing.T) brokerReference {
 				"put //packages/envoy/cmd/cipher-refgen in the target's data and its $(rlocationpath) in %s",
 				cipherRefgenEnv, cipherRefgenEnv)
 		}
-		command = exec.Command(filepath.Join(srcdir, filepath.FromSlash(binary)), "--refusals", root)
-	} else {
-		command = exec.Command("go", "run", "./cmd/cipher-refgen", "--refusals", root)
-		command.Dir = filepath.Join(root, "packages", "envoy")
-	}
-	output, err := command.Output()
-	if err != nil {
+		output, err = exec.Command(filepath.Join(srcdir, filepath.FromSlash(binary)), "--refusals", root).Output()
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			t.Fatalf("cipher-refgen --refusals: %v\n%s", err, exit.Stderr)
 		}
+	} else {
+		command := exec.Command("go", "run", "./cmd/cipher-refgen", "--refusals", root)
+		command.Dir = filepath.Join(root, "packages", "envoy")
+		output, err = testgo.Output(command)
+	}
+	if err != nil {
 		t.Fatalf("cipher-refgen --refusals: %v", err)
 	}
 	reference, err := decodeBrokerReference(output)

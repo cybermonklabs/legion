@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // Each child runs in isolation. Subtract the setup-only profile from the profile
@@ -80,10 +81,10 @@ func countedWalkBinary(t *testing.T) string {
 		}
 		build.dir = dir
 		binary := filepath.Join(dir, "api.test")
-		out, err := countedWalkOutput(testwait.Context(t), nil, "go", "test", "-c", "-o", binary, "-vet=off",
+		err = countedWalkGo(testwait.Context(t), "test", "-c", "-o", binary, "-vet=off",
 			"-covermode=atomic", "-coverpkg="+strings.Join(countedWalkPackages, ","), ".")
 		if err != nil {
-			build.failed = fmt.Sprintf("the build of the counted test binary: %v; its output:\n%s", err, out)
+			build.failed = fmt.Sprintf("the build of the counted test binary: %v", err)
 			return
 		}
 		build.binary = binary
@@ -102,35 +103,48 @@ func removeCountedWalkBuild() {
 	}
 }
 
-// countedWalkOutput runs name with args, and env added to the test's own, under ctx, in this
-// package's directory of the checkout (testcheckout.Find): under go test the test's own directory,
-// and under Bazel the checkout's, since the runfiles directory holds no module for `go test -c .`.
-// It returns what the run wrote and why it failed. A run that ctx ends fails with ctx's error.
-func countedWalkOutput(ctx context.Context, env []string, name string, args ...string) (string, error) {
+// countedWalkGo runs go with args under ctx in this package's directory of the checkout
+// (testcheckout.Find): under go test the test's own directory, and under Bazel the checkout's,
+// since the runfiles directory holds no module for `go test -c .`. A run that ctx ends fails with
+// ctx's error.
+func countedWalkGo(ctx context.Context, args ...string) error {
 	dir, err := testcheckout.Find()
 	if err != nil {
-		return "", err
+		return err
 	}
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
+	out, err := testgo.Output(cmd)
+	if ctx.Err() != nil {
+		// go can exit 0 as the deadline passes.
+		if err == nil {
+			err = fmt.Errorf("%s exited 0; its standard output:\n%s", cmd, out)
+		}
+		return fmt.Errorf("gave up at the shared wait's margin before the test binary's deadline (testwait.Context): %w\n%v", ctx.Err(), err)
+	}
+	return err
+}
+
+// countedWalkCommand runs binary, the counted child, with args, and env added to the test's own,
+// in the directory countedWalkGo runs go in, and returns what it wrote on both streams. A run that
+// does not end before the shared wait's end (testwait.Context), or that ends with an error, fails t
+// with what it wrote. The counted child starts no process, so no other process holds this output
+// open.
+func countedWalkCommand(t *testing.T, what string, env []string, binary string, args ...string) string {
+	t.Helper()
+	ctx := testwait.Context(t)
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Dir = testcheckout.Dir(t)
 	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
-		return string(out), fmt.Errorf("gave up at the shared wait's margin before the test binary's deadline (testwait.Context): %w", ctx.Err())
+		t.Fatalf("%s: gave up at the shared wait's margin before the test binary's deadline (testwait.Context): %v; command error: %v; its output:\n%s",
+			what, ctx.Err(), err, out)
 	}
-	return string(out), err
-}
-
-// countedWalkCommand runs name with args, and env added to the test's own, and returns what it
-// wrote. A run that does not end before the shared wait's end (testwait.Context), or that ends with
-// an error, fails t with what it wrote.
-func countedWalkCommand(t *testing.T, what string, env []string, name string, args ...string) string {
-	t.Helper()
-	out, err := countedWalkOutput(testwait.Context(t), env, name, args...)
 	if err != nil {
 		t.Fatalf("%s: %v; its output:\n%s", what, err, out)
 	}
-	return out
+	return string(out)
 }
 
 // countedWalk counts walk at n in the counted test binary, binary: the run that builds its input

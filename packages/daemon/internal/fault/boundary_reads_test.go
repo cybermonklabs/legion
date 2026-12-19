@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/testtypes"
 )
@@ -260,11 +261,8 @@ func listDaemonInventory() (daemonInventory, error) {
 	inv := daemonInventory{root: filepath.Join(dir, "..", "..")}
 	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}}", "./...")
 	cmd.Dir = inv.root
-	out, err := cmd.Output()
+	out, err := testgo.Output(cmd)
 	if err != nil {
-		if e, ok := err.(*exec.ExitError); ok {
-			return daemonInventory{}, fmt.Errorf("list daemon packages: %v: %s", err, e.Stderr)
-		}
 		return daemonInventory{}, fmt.Errorf("list daemon packages: %w", err)
 	}
 	imports := map[string]bool{}
