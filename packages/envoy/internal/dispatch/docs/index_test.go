@@ -752,7 +752,7 @@ func editIndexRequireMentions(t *testing.T, f *editIndexFixture, artifactID, phr
 	}
 	slices.Sort(found)
 	if !slices.Equal(found, want) {
-		t.Fatalf("the mentions of the block holding %q = %v, want %v", phrase, found, want)
+		t.Errorf("document %s: the mentions of the block holding %q = %v, want %v", artifactID, phrase, found, want)
 	}
 	rows, err := f.database.Pool.Query(context.Background(),
 		`select to_kind || ' ' || to_id from refs where from_kind = 'artifact' and from_id = $1`, artifactID)
@@ -763,6 +763,7 @@ func editIndexRequireMentions(t *testing.T, f *editIndexFixture, artifactID, phr
 	if err != nil {
 		t.Fatalf("read the document's edges: %v", err)
 	}
+	t.Logf("document %s: the block holding %q mentions %v; the document's edges are %v", artifactID, phrase, found, edges)
 	for target := range targets {
 		if !slices.Contains(edges, target) {
 			t.Errorf("the document's edges %v hold no %s", edges, target)
