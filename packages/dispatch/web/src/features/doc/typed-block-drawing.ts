@@ -179,7 +179,7 @@ export function renderTypedBlock(
     [
       "header",
       { contenteditable: "false", "data-proof-block-summary": "" },
-      ["span", { "data-proof-block-name": "" }, node.type.name.replaceAll("_", " ")],
+      ["span", { "data-proof-block-name": "" }, node.type.name],
       ...naming,
       ...badge,
       ...heading,
