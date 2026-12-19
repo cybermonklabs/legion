@@ -138,9 +138,9 @@ type recorder struct {
 	searchKey      string
 	searchShape    string
 	searchFallback string
-	// countSource is where an issue read's backlink count came from (NoteCountSource), empty on
+	// countSource is where an issue read's backlink count came from (NoteCountSource), zero on
 	// every other request.
-	countSource string
+	countSource CountSource
 
 	// These identify successful conversation writes, never request body fields.
 	uploadArtifactID      string
@@ -625,21 +625,38 @@ func NoteReadShape(ctx context.Context, shape string) {
 	rec.mu.Unlock()
 }
 
-// The sources of an issue read's backlink count its line names (NoteCountSource).
+// CountSource is where an issue read's backlink count came from, which its line names as
+// count_source (NoteCountSource). Zero means the request noted none.
+type CountSource uint8
+
 const (
 	// CountSourceStored is a count the read answered from the counts kept in the background.
-	CountSourceStored = "stored"
+	CountSourceStored CountSource = iota + 1
 	// CountSourceLive is a read that sent the live statement of the issue's count.
-	CountSourceLive = "live"
+	CountSourceLive
 	// CountSourceNone is a read that sent neither: it answers no count, or a null one.
-	CountSourceNone = "none"
+	CountSourceNone
 )
 
-// NoteCountSource records on an issue read's line where its backlink count came from, one of the
-// CountSource values, which the line names as count_source: so an operator can tell a read
-// answered from the stored count from one that paid for the live statement, and from one that
-// answered none. The read calls it once it knows; a later call replaces the earlier.
-func NoteCountSource(ctx context.Context, source string) {
+func (source CountSource) word() string {
+	switch source {
+	case CountSourceStored:
+		return "stored"
+	case CountSourceLive:
+		return "live"
+	case CountSourceNone:
+		return "none"
+	default:
+		return ""
+	}
+}
+
+// NoteCountSource records on an issue read's line where its backlink count came from, which the
+// line names as count_source: so an operator can tell a read answered from the stored count from
+// one that paid for the live statement, and from one that answered none. The read calls it once
+// it knows; a later call replaces the earlier. A context with no recorder, or one Detached masks,
+// does nothing.
+func NoteCountSource(ctx context.Context, source CountSource) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
 		return
@@ -1003,8 +1020,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if readShape != "" {
 		attrs = append(attrs, "read_shape", readShape)
 	}
-	if countSource != "" {
-		attrs = append(attrs, "count_source", countSource)
+	if word := countSource.word(); word != "" {
+		attrs = append(attrs, "count_source", word)
 	}
 	if credential != "" {
 		attrs = append(attrs, "credential", credential)
