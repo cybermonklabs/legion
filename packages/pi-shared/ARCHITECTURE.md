@@ -57,7 +57,8 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - The live view's publisher signs every cursor it hands out, its own and those an adapter mints (`mintCursor`), with a key of its process, so a history request reaches only a page or an image the session listed, never a path or an id the request names.
   It answers each image's pieces itself from the bytes the adapter reads again (`imageData`), so no adapter keeps a piece size of its own.
 
-- A runtime's adapter only maps its records to lifecycle events of work, the start, end or link of a subagent or a background job and the end of the session's process, and pi-shared alone derives the state of work from them (`src/agent-work.ts`): the status of each call that started work, each child's state, both counts of the children left out, and the fit of the `subagents` frame with the ids it dropped.
+- A runtime's adapter only maps its records to lifecycle events of work, the start, end or link of a subagent or a background job, a call's resume of an ended subagent and the end of the session's process, and pi-shared alone derives the state of work from them (`src/agent-work.ts`): the status of each call that started work, each child's state, both counts of the children left out, and the fit of the `subagents` frame with the ids it dropped.
+  A resumed subagent's next run is the work of the call that resumed it, and the call that ran it before keeps the end that run had.
   The publisher alone gives a call whose turn ended with no result the status `incomplete` (`src/agent-stream.ts`), so a viewer draws the state of work as the frames carry it.
 
 ## Build and deploy

@@ -28,6 +28,7 @@ type Step =
       readonly at?: number;
     }
   | { readonly linked: string }
+  | { readonly resumed: string; readonly call: string; readonly at?: number }
   /** The kept children as a `subagents` frame lists them, each with an outcome of this many
    *  characters, fitted to the frame's bound. */
   | { readonly fit: number }
@@ -44,6 +45,8 @@ interface Row {
   readonly returned?: readonly unknown[];
   readonly calls: Readonly<Record<string, AgentStreamToolStatus | undefined>>;
   readonly states?: Readonly<Record<string, AgentWorkState | undefined>>;
+  /** The call each kept child's run is the work of. */
+  readonly under?: Readonly<Record<string, string>>;
   readonly kept?: readonly string[];
   readonly omitted?: number;
   readonly runningOmitted?: number;
@@ -96,6 +99,7 @@ function apply(work: AgentWork<Facts>, step: Step): unknown {
     return work.ended(step.ended, { at, message, state });
   }
   if ("linked" in step) return work.linked(step.linked);
+  if ("resumed" in step) return work.resumed(step.resumed, step.call, step.at);
   if ("processGone" in step) return work.processGone(step.processGone);
   return fit(work, step.fit);
 }
@@ -606,6 +610,102 @@ const ROWS: readonly (readonly [string, Row])[] = [
       moved: [["A"], ["B"], ["J"], ["A"]],
     },
   ],
+  [
+    "a call that resumes an ended child runs it as that call's work, and the call that started it keeps the end its run had",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 5, ended: "c1", state: "completed" },
+        { at: 10, call: "B", resumed: "c1" },
+        { at: 20, ended: "c1", state: "completed" },
+      ],
+      returned: [true, true, true, true],
+      calls: { A: "completed", B: "completed" },
+      states: { c1: { endedAt: 20, startedAt: 1, state: "completed" } },
+      under: { c1: "B" },
+      moved: [["A"], ["A"], ["B"], ["B"]],
+    },
+  ],
+  [
+    "a resumed child runs while its new call is in progress",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 5, ended: "c1", state: "completed" },
+        { at: 10, call: "B", resumed: "c1" },
+      ],
+      calls: { A: "completed", B: "in_progress" },
+      states: { c1: { startedAt: 1, state: "running" } },
+      open: ["c1"],
+    },
+  ],
+  [
+    "a resume of a child that runs, of the call it runs under, of older news, of an unknown id or of a job moves nothing",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, call: "B", resumed: "c1" },
+        { at: 5, ended: "c1", state: "completed" },
+        { at: 6, call: "A", resumed: "c1" },
+        { at: 4, call: "B", resumed: "c1" },
+        { at: 7, call: "B", resumed: "x" },
+        { at: 1, call: "J", job: "j1" },
+        { at: 2, ended: "j1", state: "completed" },
+        { at: 8, call: "B", resumed: "j1" },
+      ],
+      returned: [true, false, true, false, false, false, true, true, false],
+      calls: { A: "completed", B: undefined, J: "completed" },
+      states: { c1: { endedAt: 5, startedAt: 1, state: "completed" } },
+      under: { c1: "A" },
+    },
+  ],
+  [
+    "a resume dated at or before the process's end leaves the child incomplete under the resuming call, and a later one runs it",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 3, ended: "c1", state: "completed" },
+        { processGone: 10 },
+        { at: 5, call: "B", resumed: "c1" },
+        { at: 12, call: "C", resumed: "c1" },
+      ],
+      returned: [true, true, false, true, true],
+      calls: { A: "completed", B: "incomplete", C: "in_progress" },
+      states: { c1: { startedAt: 1, state: "running" } },
+      under: { c1: "C" },
+    },
+  ],
+  [
+    "a resumed child forgotten past the limit keeps the end its first call had, and its run under the resuming call ends with the process",
+    {
+      limit: 1,
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, ended: "c1", state: "completed" },
+        { at: 3, call: "B", resumed: "c1" },
+        { at: 4, call: "C", child: "c2" },
+        { processGone: 10 },
+      ],
+      returned: [true, true, true, true, true],
+      calls: { A: "completed", B: "incomplete", C: "incomplete" },
+      states: { c1: { startedAt: 1, state: "incomplete" } },
+      kept: ["c2"],
+      omitted: 1,
+    },
+  ],
+  [
+    "past the bound of calls, the module lets go of a call whose child a later call resumed, as of one whose work it forgot, and keeps the resuming call",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, ended: "c1", state: "completed" },
+        { at: 3, call: "B", resumed: "c1" },
+        { at: 4, ended: "c1", state: "completed" },
+        ...Array.from({ length: 4_095 }, (_, index) => ({ call: `J${index}`, job: `j${index}` })),
+      ],
+      calls: { A: undefined, B: "completed" },
+    },
+  ],
 ];
 
 describe("the state of a session's work, from its lifecycle events", () => {
@@ -628,6 +728,16 @@ describe("the state of a session's work, from its lifecycle events", () => {
             states: Object.fromEntries(Object.keys(row.states).map((id) => [id, work.state(id)])),
           }),
       ...(row.kept === undefined ? {} : { kept: work.children().map((child) => child.id) }),
+      ...(row.under === undefined
+        ? {}
+        : {
+            under: Object.fromEntries(
+              work
+                .children()
+                .filter((child) => Object.hasOwn(row.under ?? {}, child.id))
+                .map((child) => [child.id, child.toolCallId])
+            ),
+          }),
       ...(row.open === undefined ? {} : { open: work.open() }),
       ...(row.returned === undefined ? {} : { returned }),
       ...(row.moved === undefined ? {} : { moved }),
@@ -638,6 +748,7 @@ describe("the state of a session's work, from its lifecycle events", () => {
       runningOmitted: row.runningOmitted ?? 0,
       ...(row.states === undefined ? {} : { states: row.states }),
       ...(row.kept === undefined ? {} : { kept: row.kept }),
+      ...(row.under === undefined ? {} : { under: row.under }),
       ...(row.open === undefined ? {} : { open: row.open }),
       ...(row.returned === undefined ? {} : { returned: row.returned }),
       ...(row.moved === undefined ? {} : { moved: row.moved }),

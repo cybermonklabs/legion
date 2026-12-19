@@ -47,7 +47,8 @@ const REMEMBERED = 4_096;
 
 interface Work {
   readonly id: string;
-  readonly toolCallId: string;
+  /** The call whose work its run is: the one that started it, else the newest that resumed it. */
+  toolCallId: string;
   /** Whether it is a child; else it is a job. */
   readonly child: boolean;
   /** The child whose end ends this job too. */
@@ -313,6 +314,33 @@ export class AgentWork<T> {
    */
   linked(id: string): boolean {
     return this.#kept.has(id) || this.#remembered.get(id)?.child === true;
+  }
+
+  /**
+   * The call `toolCallId` sends the ended child `id` a message that runs it again, from `at`, as
+   * Claude Code's `SendMessage` resumes a finished background agent: the child's next run is that
+   * call's work. The call that ran it before keeps the end that run had, and the child runs under
+   * the new call by `running`'s rules, so a record of an ended process does not run it. Whether it
+   * moved: false for an id that is no child the module knows, a child with no end, one the call
+   * already runs, and older news.
+   */
+  resumed(id: string, toolCallId: string, at?: number): boolean {
+    const work = this.#work(id);
+    if (
+      work?.child !== true ||
+      work.toolCallId === toolCallId ||
+      !agentStreamSubagentEnded(work.state) ||
+      older(work, at)
+    ) {
+      return false;
+    }
+    const before = this.#calls.get(work.toolCallId);
+    if (before !== undefined) before.held -= 1;
+    work.toolCallId = toolCallId;
+    this.#add(work);
+    this.running(id, at);
+    this.#report();
+    return true;
   }
 
   /** The session's process ended at `at`: every child and job with no end, kept or forgotten, its
