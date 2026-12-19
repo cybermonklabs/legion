@@ -550,7 +550,8 @@ theorem closeProgress_step : CloseProgressKept step := by
   by_cases h4 : FinishedAttesterUncovered (closeFact step s «at» mid)
   · -- SHARED stall: Stale-evidence rerun, its done-attester rerun. After-cutover PR: stale evidence, its done-attester
     -- rerun incl. on main (`infra-6532/reach-rules` 383d1656). Reached by:
-    -- `Workflow.Progress.Stalls.finishedAttester_stalls`
+    -- `Workflow.Progress.Stalls.finishedAttester_stalls`, `Workflow.Witnesses.ReachFinishedOnMain.route_stalls` (on
+    -- main) and `route_off_main_stalls` (off main)
     sorry
   by_cases h5 : PullMovedAfterPass (closeFact step s «at» mid)
   · -- SHARED stall: Pull request moved after the pass; review approved behind the head. After-cutover PR: pull moved
@@ -568,7 +569,8 @@ theorem closeProgress_step : CloseProgressKept step := by
     sorry
   by_cases h8 : MergeMissingAttestationHead (closeFact step s «at» mid)
   · -- SHARED stall: p-after-cutover's item, decided 2026-12-18 19:41Z. After-cutover PR: merge task whose read lacks
-    -- an attestation head rejoins. Reached by: `Workflow.Progress.Stalls.mergeMissingHead_stalls`
+    -- an attestation head rejoins. Reached by: `Workflow.Progress.Stalls.mergeMissingHead_stalls`,
+    -- `Workflow.Witnesses.ReachMergeMissing.route_stalls`
     sorry
   by_cases h9 : WorkNotStanding (closeFact step s «at» mid)
   · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1).
