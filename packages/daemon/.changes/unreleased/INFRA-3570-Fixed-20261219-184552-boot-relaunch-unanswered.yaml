@@ -12,9 +12,11 @@ body: |-
     a workflow start, a person's or the controller's retry, or the boot's relaunch. Such a request
     was already answered, so where the database did not answer the launch at the window's end, the
     role stayed queued or failed as the request found it; the daemon now settles the role again
-    there and tries the launch again every `probe_interval_seconds`. A refusal is still not
-    retried, even when a later call of the same launch gets no answer, such as retiring the refused
-    start's old task. New log lines: `supervise: the store did not answer the boot's relaunch of a
+    there and tries the launch again every `probe_interval_seconds`. A retry keeps its intended
+    budget after admission, and a restart cannot take the in-memory wait for an unfinished launch
+    of the session the request is leaving. A refusal is still not retried, even when a later call
+    of the same launch gets no answer, such as retiring the refused start's old task.
+    New log lines: `supervise: the store did not answer the boot's relaunch of a
     launch the previous daemon left; trying it again at the probe interval` and `supervise: the
     store did not answer the launch made at the window's end; trying it again at the probe
     interval`.

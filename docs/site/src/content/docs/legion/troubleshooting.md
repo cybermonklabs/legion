@@ -1802,7 +1802,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `probe_interval_seconds` until the store answers. A refusal is not retried: a claim write the
   store refuses, the tree's lifecycle refusing the launch, a session another role holds, or work
   the issue left, even where a later call of the same relaunch got no answer. A daemon restart
-  meanwhile finds the claim `queued`, and the boot starts it. If the line keeps coming, look at the
+  reads the last stored state: the boot relaunches an unfinished launch, and the workflow starts
+  a queued claim if it is an eligible owner of an open step. If the line keeps coming, look at the
   database.
 - **`supervise: the store did not answer the launch made at the window's end; trying it again at
   the probe interval`**, with `request=` and `state=`, means the same for a launch that the window

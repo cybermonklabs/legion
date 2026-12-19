@@ -224,10 +224,11 @@ func otherAgent(held, agent plan.AgentID) bool {
 // the window's end finds, as the request's own revive judges it. Until then the claim waits
 // launching with no process (relaunchLater), as a launch whose launching write the window held
 // waits (writeTry): a second request finds a launch under way, as it would with no window, a stop
-// ends the wait (letGo), as does an end of its session (endSession), and a restart, which loses
-// the wait with the rest of memory, takes the claim up
-// from its row. The place in the pacing a request carried is given up as its decision ends
-// (leaveUntaken), and the launch takes a place of its own at its turn.
+// ends the wait (letGo), as does an end of its session (endSession). While admission has not
+// landed, writes preserve the state the request found (waitingRelaunch.beforeAdmission, stored),
+// so a restart cannot mistake this wait for a launch of the old agent's session. The place in the
+// pacing a request carried is given up as its decision ends (leaveUntaken), and the launch takes a
+// place of its own at its turn.
 //
 // The window, the probe interval long, holds the revive itself, before the admission writes the
 // request's start as the claim's (Claim.Start), so its end judges the start the request carried,
@@ -246,9 +247,10 @@ func otherAgent(held, agent plan.AgentID) bool {
 // does not answer a call of the settle or the revive at the window's end, and no answer decided
 // the launch (launchUnmade, over the state the request found), the revive is made again at the
 // probe interval, as it was asked, and the claim waits launching with no process until the store
-// answers. A launching write the window holds back needs nothing of this: its launch is tried
-// again at the probe interval from that try (writeTry, relaunchAtProbe), which is past the window's
-// end already.
+// answers. If admission landed before a later check failed, the admission callback has already
+// run and is not repeated by that retry. A launching write the window holds back needs nothing of
+// this: its launch is tried again at the probe interval from that try (writeTry, relaunchAtProbe),
+// which is past the window's end already.
 func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool, start StartWork, newSession string, admitted func()) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
@@ -256,19 +258,30 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool
 	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
 		m.claim.State = found
 		err := m.settle(ctx)
+		admittedThisTry := false
 		if err == nil {
 			switch held := m.startHolds(ctx, start); {
 			case errors.Is(held, ErrStartLeft):
 				m.log.Info("supervise: the start whose launch waited out the window is of work its issue has left; the claim stays as the request found it, with no process started",
 					"state", found, "error", held)
-				return nil
+				return held
 			case held != nil:
 				m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
 					"state", found, "error", held)
 				m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted)
 				return nil
 			}
-			err = m.revive(ctx, request, exempt, nil, start, newSession, admitted)
+			// Admission can land before the launch's lifecycle check fails. Apply the
+			// request's admission effects only once across the retries of this revive.
+			onceAdmitted := func() {
+				admittedThisTry = true
+				if admitted != nil {
+					f := admitted
+					admitted = nil
+					f()
+				}
+			}
+			err = m.revive(ctx, request, exempt, nil, start, newSession, onceAdmitted)
 		}
 		if m.relaunch != nil || !m.launchUnmade(ctx, err, found) {
 			return err
@@ -276,8 +289,14 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt bool
 		m.log.Warn("supervise: the store did not answer the launch made at the window's end; trying it again at the probe interval",
 			"request", request, "state", found, "error", err)
 		m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, start, newSession, admitted)
+		if admittedThisTry {
+			// The admission wrote the requested agent and session. A later claim write may
+			// now record the launch instead of preserving the pre-admission state.
+			m.relaunch.beforeAdmission = ""
+		}
 		return nil
 	})
+	m.relaunch.beforeAdmission = found
 }
 
 // endBootRelaunch ends a decision of the boot's relaunch of a launch it released
@@ -336,8 +355,9 @@ func (m *Machine) launchUnmade(ctx context.Context, err error, state ClaimState)
 // the retry's decision settled a claim launching, which the read of a production check look passes
 // over; and its launch is judged as the boot's own relaunch judges it (startLeftWhileParked). Its
 // decision ends as this one's did (endBootRelaunch), so a retry the store again does not answer, in
-// the settle or the relaunch, waits the probe interval again. The wait is memory only: a restart
-// finds the claim queued, and the boot's start of the queued owners starts it.
+// the settle or the relaunch, waits the probe interval again. The wait is memory only. A restart
+// reads the last stored state: an unfinished launch is relaunched by the boot, while a queued
+// claim is started by the workflow only if it is an eligible owner of an open step.
 func (m *Machine) relaunchUnfinishedAtProbe(err error) {
 	m.log.Warn("supervise: the store did not answer the boot's relaunch of a launch the previous daemon left; trying it again at the probe interval",
 		"error", err)
@@ -349,6 +369,7 @@ func (m *Machine) relaunchUnfinishedAtProbe(err error) {
 		}
 		return spawn(m, ctx, RequestSpawn{Claim: m.claim.Token, Unfinished: true})
 	})
+	m.relaunch.beforeAdmission = StateQueued
 }
 
 // treeRefusal is whether err is the tree's own refusal of a claim's admission or launch: its
@@ -550,6 +571,9 @@ type waitingRelaunch struct {
 	// so the decision that tries it again is one of that relaunch too: relaunchLater reads it off
 	// Machine.bootRelaunching as it arms the retry (endBootRelaunch).
 	boot bool
+	// beforeAdmission is the state a request found before its deferred admission. The
+	// launching state while that admission waits is only an in-memory wait.
+	beforeAdmission ClaimState
 }
 
 // relaunchLater leaves a claim whose process is already let go waiting launching with no process,

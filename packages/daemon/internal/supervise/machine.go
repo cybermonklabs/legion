@@ -2337,8 +2337,8 @@ type Machine struct {
 	// with the kind of the launch it retries, and nil for none (waitingRelaunch). It lives as long
 	// as that timer: relaunchAgain takes it as the timer fires, and letGo disarms the timer and
 	// clears it. A retry of a launch of the stale-plugin lane holds that launch's refresh credit
-	// while it waits (laneLaunchOwed). It is memory only, as the timer is: a restart launches that
-	// claim again as an unfinished launch.
+	// while it waits (laneLaunchOwed). It is memory only, as the timer is: a restart reads the
+	// claim's last stored state.
 	relaunch *waitingRelaunch
 	// bootRelaunchOwed is whether the boot released this claim's unfinished launch
 	// (ReleaseUnfinishedLaunch) and its relaunch of that launch (RequestSpawn.Unfinished) is still
@@ -2350,8 +2350,8 @@ type Machine struct {
 	// issue left) leaves nothing to launch the claim but the desired state's next start: the
 	// supervisor drops a failed decision's event (internal/daemon's decisionFailed). It is published
 	// with the claim (publishedView), and SignOffLaunchOwed, BootRelaunchOwed and
-	// startLeftWhileParked read it. It is memory only: a restart restores the claim launching with
-	// no process.
+	// startLeftWhileParked read it. It is memory only: a restart reads the claim's last stored
+	// state, which may be queued or an unfinished launch.
 	bootRelaunchOwed bool
 	// bootRelaunching is whether the decision in flight is one of the boot's relaunch of a launch
 	// it released: the relaunch itself (RequestSpawn.Unfinished), or a retry the machine armed for
@@ -7924,6 +7924,9 @@ func ClearEnrollment(c *Claim) *Enrollment {
 }
 
 // stored normalizes the machine's live claim, then returns the form a claim write hands the store.
+// While a deferred admission waits, its launching state is only an in-memory wait. Writes made
+// before that admission preserve the state the request found, so a restart cannot mistake the
+// previous agent's session for an unfinished launch of the new agent (waitingRelaunch).
 // A pending delivery has a table of its own. An enrollment the normalizing detached is revoked by
 // the write's answer rather than here: it joins the acts that wait for the claim's record
 // (awaitRecord), so the write that records the claim without it revokes it once it has landed or
@@ -7934,6 +7937,10 @@ func (m *Machine) stored() Claim {
 		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
 	}
 	c := StoredClaim(m.claim)
+	if r := m.relaunch; r != nil && m.claim.State == StateLaunching && m.claim.Locator == nil &&
+		(r.beforeAdmission == StateQueued || r.beforeAdmission == StateFailed) {
+		c.State = r.beforeAdmission
+	}
 	c.WorkAdvance = m.workAdvance
 	return c
 }
