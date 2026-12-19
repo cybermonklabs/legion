@@ -256,6 +256,8 @@ func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
 				w.readAlterTable(body)
 			case "AlterSeqStmt":
 				w.readAlterSequence(body, "sequence")
+			case "TruncateStmt":
+				w.readTruncate(body)
 			case "RenameStmt", "AlterObjectSchemaStmt":
 				w.readAlterSequence(body, "relation")
 			case "DoStmt":
@@ -463,6 +465,29 @@ func (w *sqlWalker) readAlterSequence(raw json.RawMessage, field string) {
 	fields, ok := objectFields(raw)
 	if ok && eventIDSequenceRelation(fields[field]) {
 		w.add(SequenceAlter, "alter sequence")
+	}
+}
+
+// readTruncate refuses a TRUNCATE ... RESTART IDENTITY that can reach events, since it restarts
+// events_id_seq as a setval would: one that names a table called events, in any schema, with or
+// without ONLY; and one with CASCADE, whatever it names, because the tables a CASCADE reaches
+// follow foreign keys that other migrations make, which this text cannot show. A TRUNCATE without
+// RESTART IDENTITY draws no id and moves no sequence.
+func (w *sqlWalker) readTruncate(raw json.RawMessage) {
+	fields, _ := objectFields(raw)
+	if string(fields["restart_seqs"]) != "true" {
+		return
+	}
+	if rawString(fields["behavior"]) == "DROP_CASCADE" {
+		w.add(SequenceAlter, "a restart, through a CASCADE that can reach events, by TRUNCATE ... RESTART IDENTITY")
+		return
+	}
+	relations, _ := rawList(fields["relations"])
+	for _, relation := range relations {
+		if names, ok := relationFields(relation); ok && strings.EqualFold(rawString(names["relname"]), "events") {
+			w.add(SequenceAlter, "a restart by TRUNCATE ... RESTART IDENTITY")
+			return
+		}
 	}
 }
 
