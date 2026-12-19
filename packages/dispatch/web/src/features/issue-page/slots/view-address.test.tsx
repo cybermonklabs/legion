@@ -88,7 +88,7 @@ function typedBlock(id: string, type: string, serves?: string): ArtifactBlock {
 
 /** Each document's blocks, by its id: the spec's statement, and the plan's task and the
  *  Verification document's check, whose `serves` places each under that statement
- *  (`tree-drafts.ts`). */
+ *  (`outline-core.ts`). */
 const BLOCKS: Readonly<Record<string, readonly ArtifactBlock[]>> = {
   "artifact-spec": [typedBlock(STATEMENT, "requirement")],
   [PLAN_DOCUMENT.id]: [typedBlock(PLAN_TASK, "plan_task", specRef(STATEMENT))],
@@ -516,7 +516,7 @@ test("the spec's blocks refused, a comment of the issue named on the Spec view's
 
 // The Spec view lands on the row an address names only once every read the tree's rows come from
 // has settled (`SpecFilterBody` says why), the spec's blocks among them. The statements need no
-// blocks: the coverage read holds the statement (`tree-drafts.ts`'s `addRequirements`), whose row
+// blocks: the coverage read holds the statement (`outline-core.ts`'s `addRequirements`), whose row
 // the stage gives the focus as the view's tab stop. The comments answer after it, so with the
 // spec's blocks still out the comment's row is drawn under the statement's without the focus.
 // Once those blocks answer every read has settled, and the comment's row takes the focus.
@@ -609,7 +609,7 @@ const SECOND_STATEMENT = "r2";
 
 /** An open approval request on the issue's spec, as the asks read answers it: an ask of the issue
  *  that names the document it asks about (`artifact_id`) and no block of it, and no node of the
- *  tree (`tree-drafts.ts`'s `addAsks`). */
+ *  tree (`outline-core.ts`'s `addAsks`). */
 const APPROVAL: Ask & { readonly last_reply: null } = {
   anchor: null,
   answer: null,
@@ -636,7 +636,7 @@ const APPROVAL: Ask & { readonly last_reply: null } = {
 };
 
 // A link to an approval request on the spec - its id beside the Decisions view's address
-// (`?ask=`) - lands on the spec's address with the request marked (`address-target.ts`'s
+// (`?ask=`) - lands on the spec's address with the request marked (`address-fallback.ts`'s
 // `landingPath`), since the request names the document it asks about and no block of it
 // (`issue/useItemLanding.ts`). That address opens a document (`issue-address.ts`'s
 // `documentItem`), so the stage draws the Spec view and never the outline in its place; the

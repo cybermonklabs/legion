@@ -16,7 +16,7 @@ import type { CSSProperties, ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
+import { projectIssuesQueryKey, userStateQuery } from "../../api/queries";
 import type { IssueSummary, UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { useOpenedGroups } from "../../components/CappedGroup";
@@ -69,6 +69,7 @@ import {
 import {
   type BoardColumn,
   type BoardLane,
+  boardStatusDrawsCards,
   dropTarget,
   groupIssuesByLane,
   groupIssuesByStatus,
@@ -84,9 +85,10 @@ import {
 import { useBoardMoves } from "./board-moves";
 import { CollapsedColumn } from "./CollapsedColumn";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
-import { useIssueFilters } from "./issue-filters";
+import { useBoardIssues } from "./issue-filters";
+import { issueIsUnread } from "./issue-unread";
 import { LabelsGroup, OpenedLabelsContext } from "./LabelsGroup";
-import { issueIsUnread, UnreadDot } from "./UnreadDot";
+import { UnreadDot } from "./UnreadDot";
 
 const boardCollisionDetection: CollisionDetection = (args) => {
   const pointerCollisions = pointerWithin(args);
@@ -395,19 +397,12 @@ export function IssueBoard({
 }): ReactNode {
   const queryClient = useQueryClient();
   const openedLabels = useOpenedGroups();
-  // Every issue of the project, whatever the labels pick: the issues the Unclaimed filter judges
-  // are among them, so the filters name each one's claim holder.
-  const allIssues = useQuery(projectIssuesQuery(project, []));
-  const filters = useIssueFilters(allIssues.data);
+  // Every issue of the project, which the filters read, and the list the Board draws: the plain
+  // project list, or the server-filtered list while labels are active - shared keys, shared
+  // caches (`useBoardIssues`, which the shell's early reads make too).
+  const { all: allIssues, filters, issues } = useBoardIssues(project);
   const { activeFilterCount, activeFilters, labels, matches, setLabels } = filters;
-  // The same query-key pair the List keeps: the plain project list, or the server-filtered
-  // list while labels are active - shared keys, shared caches.
   const queryKey = projectIssuesQueryKey(project, labels);
-  const labelledIssues = useQuery({
-    ...projectIssuesQuery(project, labels),
-    enabled: labels.length > 0,
-  });
-  const issues = labels.length === 0 ? allIssues : labelledIssues;
   const userState = useQuery(userStateQuery());
   const availableLabels = useMemo(
     () =>
@@ -554,7 +549,7 @@ export function IssueBoard({
    *  hidden. The render below and the roving keys read the same rule. Memoised so a toggle
    *  that does not change `showEdges` leaves `BoardLaneRow`'s memo intact. */
   const isCollapsed = useCallback(
-    (status: IssueStatus) => !showEdges && (status === "icebox" || status === "done"),
+    (status: IssueStatus) => boardStatusDrawsCards(status, showEdges) === false,
     [showEdges]
   );
 

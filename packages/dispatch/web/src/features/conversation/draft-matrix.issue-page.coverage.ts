@@ -25,6 +25,11 @@ export const coverage: readonly CoverageEntry[] = [
     cells("phone thread · another tab, then back")
   ),
   ...answers(
+    'IssueDetail | ConversationTab | address prop | visible={activeTab === "conversation"}',
+    cells("docked composer · another tab, then back"),
+    cells("phone thread · another tab, then back")
+  ),
+  ...answers(
     "IssueDetail | ConversationTab | early return | if (issue.isError || state.isError) return …",
     { reason: REASONS[1] }
   ),

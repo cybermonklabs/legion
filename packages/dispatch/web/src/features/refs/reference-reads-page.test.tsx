@@ -6,7 +6,7 @@ import { type ReactNode, StrictMode } from "react";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { referenceTargetsQuery } from "../../api/queries";
+import { commentQuery, referenceTargetsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
@@ -38,7 +38,7 @@ import {
   useHoldReadsTogether,
   usePageReadsPending,
 } from "./reference-reads-together";
-import { askQuery, commentQuery, useReferenceQuery } from "./reference-target";
+import { askQuery, useReferenceQuery } from "./reference-target";
 import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 

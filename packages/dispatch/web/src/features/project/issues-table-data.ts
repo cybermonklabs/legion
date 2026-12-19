@@ -2,8 +2,8 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useMemo } from "react";
 import { issueListingQuery, issueQuery, listingFirstPageQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
-import { claimIsTakeable } from "../issue/ClaimChip";
-import { useAgentText } from "../refs/AgentName";
+import { claimIsTakeable } from "../issue/claim-state";
+import { useCachedAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { openIssueStatuses } from "./board-model";
 import { claimHolders } from "./issue-filters";
@@ -52,6 +52,14 @@ export function answeredWhole(listing: IssueListing): boolean {
     listing.statuses !== undefined &&
     listing.statuses.every((status) => (openIssueStatuses as readonly string[]).includes(status))
   );
+}
+
+/** Whether a table of `listing` reads its closed issues while the Status filter picks `statuses`:
+ *  never where its open read answers it whole (`answeredWhole`), and otherwise while no status
+ *  is picked or Done is. The List and its early reads (`ProjectPageReads`) both ask it, so the
+ *  early reads ask for no closed issue the List does not. */
+export function readsClosedIssues(listing: IssueListing, statuses: readonly string[]): boolean {
+  return !answeredWhole(listing) && (statuses.length === 0 || statuses.includes("done"));
 }
 
 /**
@@ -175,7 +183,7 @@ export function useIssueTableItems(
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
-  const text = useAgentText(all);
+  const text = useCachedAgentText();
   const holders = useMemo(() => (readsRegistry ? claimHolders(all) : []), [all, readsRegistry]);
   const registry = useAgentRegistry({ sessions: holders }, readsRegistry);
   const missingParents = useMemo(() => {

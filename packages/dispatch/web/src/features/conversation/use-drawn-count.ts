@@ -36,8 +36,16 @@ function covering(
  * `cards` holds it: cards listed above it (a new conversation, one whose activity moved it up)
  * carry the count on past it, and cards that grow the list below, as a page of older comments
  * lands, are drawn by the steps from where the count stands.
+ *
+ * The steps draw no card past the first `drawable` of `cards`, and go on from there once
+ * `drawable` rises: the Conversation's cards past its first ones wait so for the first answer of
+ * the names they draw (`DrawnTurns`). A card drawn stays drawn whatever `drawable` says.
  */
-export function useDrawnCount(cards: readonly { readonly id: string }[], resetKey: string): number {
+export function useDrawnCount(
+  cards: readonly { readonly id: string }[],
+  resetKey: string,
+  drawable: number
+): number {
   const [drawn, setDrawn] = useState({ cards, count: FIRST_STEP, resetKey });
   const count =
     drawn.resetKey !== resetKey
@@ -49,6 +57,8 @@ export function useDrawnCount(cards: readonly { readonly id: string }[], resetKe
   // the render before).
   if (drawn.cards !== cards || drawn.resetKey !== resetKey) setDrawn({ cards, count, resetKey });
   const total = cards.length;
+  // The steps' end: every card, or the first `drawable` of them.
+  const limit = Math.min(drawable, total);
   // The size of the next step, and the step out now: how many cards it adds and when it was
   // asked for, which its commit reads.
   const pace = useRef<{ size: number; out?: { added: number; askedAt: number } }>({
@@ -62,14 +72,14 @@ export function useDrawnCount(cards: readonly { readonly id: string }[], resetKe
     pace.current.size = Math.min(MOST_STEP, Math.max(1, Math.floor(STEP_BUDGET_MS / perCard)));
   }, [count]);
   useEffect(() => {
-    if (count >= total) return;
+    if (count >= limit) return;
     // A task of its own, so the browser paints and takes input between two steps.
     const step = setTimeout(() => {
-      const size = pace.current.size;
-      pace.current.out = { added: Math.min(size, total - count), askedAt: performance.now() };
-      setDrawn((current) => ({ ...current, count: count + size }));
+      const added = Math.min(pace.current.size, limit - count);
+      pace.current.out = { added, askedAt: performance.now() };
+      setDrawn((current) => ({ ...current, count: count + added }));
     }, 0);
     return () => clearTimeout(step);
-  }, [count, total]);
+  }, [count, limit]);
   return Math.min(count, total);
 }

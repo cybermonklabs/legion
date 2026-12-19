@@ -9,6 +9,7 @@ import { useAddressTarget } from "../address-target";
 import { DecisionsFilterBody } from "../decisions-filter/DecisionsFilterBody";
 import { issueAddress } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
+import { buildIssueTree } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
@@ -37,7 +38,7 @@ export function ViewDecisionsSlot({
   // (`published`), so none of them reads a reference the page asks for; and the outline's names
   // line while those reads stand failed (`names`), which the body draws over its list, since
   // every reference its rows draw waits on those names.
-  const { failed, names, published, readsSettled, root } = useOutlineReads(issue);
+  const { failed, names, published, readsSettled, root } = useOutlineReads(issue, buildIssueTree);
   // Who is reading, whose own answers carry the ink rule and whose decisions stand under "Your
   // decisions": the shell's one read of who is signed in, so it costs no request of its own, and
   // kept fresh as the tree keeps it (`EVENT_FRESH`), so a press of Decisions reads it no second

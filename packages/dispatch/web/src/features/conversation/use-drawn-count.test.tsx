@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { type ReactNode, useLayoutEffect } from "react";
 
 import { useDrawnCount } from "./use-drawn-count";
@@ -13,9 +13,16 @@ function Card({ id }: { id: string }): ReactNode {
   return <li data-turn={id}>{id}</li>;
 }
 
-/** A list as the Conversation draws one (`DrawnTurns`): the cards the count says, in order. */
-function List({ cards }: { cards: readonly { id: string }[] }): ReactNode {
-  const count = useDrawnCount(cards, "all");
+/** A list as the Conversation draws one (`DrawnTurns`): the cards the count says, in order, of
+ *  the first `drawable` of them, every card where it names none. */
+function List({
+  cards,
+  drawable = cards.length,
+}: {
+  cards: readonly { id: string }[];
+  drawable?: number;
+}): ReactNode {
+  const count = useDrawnCount(cards, "all", drawable);
   return (
     <ol aria-label="Cards">
       {cards.slice(0, count).map((card) => (
@@ -49,4 +56,34 @@ test("a card listed above a list drawn in part leaves every card drawn before it
   expect(drawn(), "the cards drawn once a card was listed above them").toEqual(["new", ...before]);
   expect(unmounted, "the cards that left the page").toEqual([]);
   view.unmount();
+});
+
+/** Lets `tasks` tasks of the page run, each step of the draw among them. */
+async function runTasks(tasks: number): Promise<void> {
+  await act(async () => {
+    for (let task = 0; task < tasks; task += 1) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 0);
+      await promise;
+    }
+  });
+}
+
+// The Conversation's cards past its first ones wait for the first answer of the names they draw
+// (`DrawnTurns`): the steps draw no card past the first `drawable`, however many tasks pass, and
+// draw the rest once it rises.
+test("the steps draw no card past the first `drawable` until it rises, then draw the rest", async () => {
+  const cards = Array.from({ length: 40 }, (_, index) => ({ id: `card-${index}` }));
+  const view = render(<List cards={cards} drawable={20} />);
+  try {
+    await waitFor(() => expect(drawn()).toHaveLength(20));
+    await runTasks(5);
+    expect(drawn(), "the cards drawn while the rest wait").toEqual(
+      cards.slice(0, 20).map((card) => card.id)
+    );
+    view.rerender(<List cards={cards} drawable={cards.length} />);
+    await waitFor(() => expect(drawn()).toEqual(cards.map((card) => card.id)));
+  } finally {
+    view.unmount();
+  }
 });

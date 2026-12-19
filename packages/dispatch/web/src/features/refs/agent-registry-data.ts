@@ -82,9 +82,9 @@ export function chunkNames(values: readonly string[]): {
 export const agentStatesQuery = (values: readonly string[]) =>
   queryOptions({
     queryKey: ["agent-states", values],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const { roles, sessions } = chunkNames(values);
-      return api.listAgentStates(sessions, roles);
+      return api.listAgentStates(sessions, roles, { signal });
     },
     networkMode: "always",
     staleTime: 10_000,

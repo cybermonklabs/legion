@@ -15,8 +15,16 @@ import {
   useState,
 } from "react";
 
-import { api, issueStateRequest } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { issueStateRequest } from "../../api/client";
+import {
+  handoffsQuery,
+  issueAskThreadsQuery,
+  issueHeadEventQuery,
+  issueMessagesQuery,
+  issueUnreadBoundaryQuery,
+  ownerCommentsQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Artifact, UserState } from "../../api/types";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -42,13 +50,20 @@ import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
-import { addressNames } from "../refs/agent-registry";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { quoteInto } from "../threads/quote-reply";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 import { CommentTurn, type QuoteReply } from "./ConversationCards";
+import {
+  ConversationScopeReads,
+  conversationScope,
+  conversationTargets,
+  listedScope,
+  useScopeAnswered,
+} from "./ConversationScopeReads";
+import { useLandedLists, useUnreadSetRead } from "./ConversationTabReads";
 import {
   type ConversationActions,
   type ConversationTurnProps,
@@ -79,7 +94,7 @@ import {
 import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
-import { useNearCards } from "./near-cards";
+import { FIRST_CARDS, useNearCards } from "./near-cards";
 import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
@@ -153,12 +168,10 @@ export function ConversationTab({
   // conversation is listed however old it is, which no window of the event log could promise.
   // The asks are a read of this tab's own: this tab draws each ask's thread and asks the list
   // for it, where the margin and a document's decision blocks render the ask alone and read
-  // `["asks", issueKey]` without one. Hence a key of its own - beneath that prefix, so every
-  // `invalidateQueries({ queryKey: ["asks", key] })` already written reaches this read too.
-  const asks = useQuery({
-    queryKey: ["asks", issueKey, "thread"],
-    queryFn: () => api.listIssueAskThreads(issueKey, "all"),
-  });
+  // `ownerAsksQuery` without one. Hence a key of its own (`issueAskThreadsQuery`) - beneath the
+  // issue's there, so every `invalidateQueries({ queryKey: ["asks", key] })` already written
+  // reaches this read too. A landing at this tab seeds it and the handoffs (`seedIssuePage`).
+  const asks = useQuery(issueAskThreadsQuery(issueKey));
   // The comments come a page of threads at a time, the newest activity first, and the tab walks
   // every page itself (below), drawing what has come while the rest is out: the largest issue
   // holds over a thousand threads, and one read of them all, drawn at once, would hold the page
@@ -174,15 +187,9 @@ export function ConversationTab({
   }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError]);
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
-  const messages = useQuery({
-    queryKey: ["issue-messages", issueKey],
-    queryFn: () => api.listIssueMessages(issueKey),
-  });
+  const messages = useQuery(issueMessagesQuery(issueKey));
   // Each version of each phase handoff, without its body; a card reads its body when expanded.
-  const handoffs = useQuery({
-    queryKey: ["handoffs", issueKey],
-    queryFn: () => api.listHandoffs(issueKey),
-  });
+  const handoffs = useQuery(handoffsQuery(issueKey));
   // The list is on the page once each of the four reads has answered its first time, the comments
   // with their first page; until then `loading` hides it and withholds
   // `latestItemSeq`, so the two cannot drift apart. A read that failed hides nothing: the list
@@ -200,15 +207,9 @@ export function ConversationTab({
   const lastReadSeq = issueState.last_read_seq;
   // The watermark as a moment: the first event the reader has not read. One row - the list is
   // ordered by activity, not by sequence, so the log is read for this and for the head alone.
-  const unreadBoundary = useQuery({
-    queryKey: ["events", issueKey, "unread-boundary", lastReadSeq],
-    queryFn: () => api.getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
-  });
+  const unreadBoundary = useQuery(issueUnreadBoundaryQuery(issueKey, lastReadSeq));
   // The issue's head: what a dwell on the newest conversation marks read.
-  const head = useQuery({
-    queryKey: ["events", issueKey, "head"],
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
-  });
+  const head = useQuery(issueHeadEventQuery(issueKey));
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
   const headSeq = head.data?.[0]?.seq ?? 0;
   const conversations = useMemo(
@@ -351,7 +352,9 @@ export function ConversationTab({
     // reply the reader was writing as they were, and a thread whose own reply is out stays open,
     // which closing would unmount.
     onSuccess: ({ id, kind }) => {
-      void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+      void queryClient.invalidateQueries({
+        queryKey: ownerCommentsQuery({ issue: issueKey }).queryKey,
+      });
       if (kind === "reopen") return;
       if (queryClient.isMutating({ mutationKey: threadReplySendKey(sendKey, id) }) > 0) return;
       setThreadOpen(id, false);
@@ -450,19 +453,47 @@ export function ConversationTab({
     onFirstPlacement,
     ownSendCount,
   });
-  // The parties the cards' deliveries are aimed at - each message's target and each comment's
-  // mention deliveries - whose states the tab reads to judge each delivery's capabilities
-  // (`TabAgents`), and no other session.
+  // The parties the shown cards' deliveries are aimed at - each comment's mention deliveries, and
+  // each message's target and the session of each of its attempts (`conversationTargets`) -
+  // whose states the tab reads to judge each delivery's capabilities (`TabAgents`), and no other
+  // session: none while the tab is hidden, and none of a card the filter hides.
   const deliveryTargets = useMemo(
-    () =>
-      addressNames([
-        ...(messages.data ?? []).map((read) => read.message.target),
-        ...commentRows.flatMap((comment) =>
-          (comment.deliveries ?? []).map((delivery) => delivery.target)
-        ),
-      ]),
-    [commentRows, messages.data]
+    () => (visible ? conversationTargets(shown) : {}),
+    [shown, visible]
   );
+  // The lists the landing's page data holds (`useLandedLists`), which what reads this tab's cards
+  // ahead of its code builds its cards from too (`ConversationTabReads`).
+  const landed = useLandedLists(issueKey);
+  // While the list's reads are out it draws no card, and the cards it will draw first are the
+  // first of the cards built from the landed lists: built only then, and for the tab only while it
+  // shows, since once the list is drawn its own cards stand in for them.
+  const landedFirst = useMemo(
+    () =>
+      visible && loading && landed !== undefined
+        ? buildConversations(landed).slice(0, FIRST_CARDS)
+        : undefined,
+    [landed, loading, visible]
+  );
+  // The cards the list draws, or those first landed cards while it draws none. None while the tab
+  // is hidden, which draws nothing the reader sees.
+  const drawing = visible ? (loading ? landedFirst : shown) : undefined;
+  // What the cards name and read before each is drawn, by the cards' own rules and the one rule
+  // both this tab and its early reads name them by (`listedScope`): the names of every card the
+  // landed lists hold, read from their records once for the lists and so named with the page's
+  // first draw, and of any card drawn since that they do not hold; and what the first cards drawn
+  // cite.
+  const scope = useMemo(
+    () => (visible ? listedScope(landed, drawing ?? []) : conversationScope([])),
+    [drawing, landed, visible]
+  );
+  // While the list's reads are out, the reader's unread threads of the issue that its first cards'
+  // read marks read once they are drawn (`useUnreadSetRead`), so the read goes out with the page's
+  // first reads rather than once the list has answered.
+  useUnreadSetRead(issueKey, loading ? drawing : undefined);
+  // Whether those names have had their first answer. Until they have, and while the tab is hidden
+  // and names none, the list draws no card past its first ones: such a card holds its reads, and
+  // would draw its names as they stood when it was drawn (`DrawnTurns`).
+  const namesAnswered = useScopeAnswered(scope, issueKey) && visible;
   // One store for the tab's life, which the context below hands down unchanged: a change of the
   // delivery targets' rows (`TabAgents`, which reads them) or the boundary tells the components
   // that read it, and draws neither the tab nor any card (`tab-values.ts`).
@@ -678,6 +709,9 @@ export function ConversationTab({
   return (
     <TabValuesContext.Provider value={tabValues}>
       <TabAgents deliveryTargets={deliveryTargets} store={tabValues} visible={visible} />
+      {/* Mounted while the list's reads are out too, so the scope is named with the page's first
+          draw. */}
+      <ConversationScopeReads issueKey={issueKey} scope={scope} />
       {loading ? (
         <p className={textMutedOnCanvas}>Loading conversation…</p>
       ) : (
@@ -787,6 +821,7 @@ export function ConversationTab({
             <DrawnTurns
               cards={nearCards}
               focusId={focus?.id}
+              namesAnswered={namesAnswered}
               onFocusDrawn={setDrawnFocus}
               resetKey={`${issueKey} ${filter}`}
               shown={shown}

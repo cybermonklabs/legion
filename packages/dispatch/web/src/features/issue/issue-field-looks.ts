@@ -8,7 +8,7 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import { isPages } from "../../api/corrected-post";
-import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
+import { inboxQuery, issueQuery, projectDefaultAssigneesQuery } from "../../api/queries";
 import type {
   InboxRow,
   Issue,
@@ -223,8 +223,7 @@ export function cachedLook(
   client: QueryClient,
   { field, issueKey }: IssueFieldPick
 ): Look | undefined {
-  const issue =
-    client.getQueryData<IssueDetails>(["issue", issueKey]) ?? listedIssue(client, issueKey);
+  const issue = client.getQueryData(issueQuery(issueKey).queryKey) ?? listedIssue(client, issueKey);
   return lookOf(
     field,
     issue,

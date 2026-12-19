@@ -5,7 +5,8 @@ import { primarySpec } from "../../../api/issue-cache";
 import { useFootInset } from "../../../hooks/useFootInset";
 import { type BoxPlace, IssueComposer, useComposerShown } from "../IssueComposer";
 import { IssueReadMark } from "../IssueReadMark";
-import { issueAddress } from "../issue-address";
+import { drawsReadMark, issueAddress } from "../issue-address";
+import { buildIssueTree } from "../issue-tree";
 import { useOutlineReads } from "../outline-reads";
 import type { SlotProps } from "../slot-props";
 
@@ -49,6 +50,7 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
     <FootContents
       documentOpen={address.document !== undefined}
       issue={issue}
+      readMark={drawsReadMark(address)}
       threads={address.preset === "threads"}
       viewOn={address.preset !== "conversation"}
     />
@@ -59,32 +61,34 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
 const FootContents = memo(function FootContents({
   documentOpen,
   issue,
+  readMark,
   threads,
   viewOn,
-}: Pick<SlotProps, "issue"> & BoxPlace & { readonly threads: boolean }): ReactNode {
+}: Pick<SlotProps, "issue"> &
+  BoxPlace & { readonly readMark: boolean; readonly threads: boolean }): ReactNode {
   const place: BoxPlace = { documentOpen, viewOn };
   // The issue's one tree, read as the outline reads it (`useOutlineReads`, as the view row does),
   // so it costs no request: the box reads off it which entries and statements a draft it keeps
   // can go back to. Until every read the tree is built from holds its answer and its names are
   // held, the tree may lack a row that is there, so the box is handed none and draws no draft as
   // gone meanwhile.
-  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
+  const { namesHeld, readsHeld, root } = useOutlineReads(issue, buildIssueTree);
   const shown = useComposerShown(place);
   // Threads draws neither the box nor the issue's read mark, at rest or with a held target
   // (dispatch://INFRA-5704/spec#b-r-joins, R16): a record opened there has a box of its own, and
   // the read mark would move the issue's last read while the reader reads the list, which clears
-  // the marks of its rows (R7). A view on keeps the read mark out already (`place.viewOn`), and a
+  // the marks of its rows (R7). A view on keeps the read mark out already (`drawsReadMark`), and a
   // held target still draws the box under every other view (`useComposerShown`), so under
   // Threads the slot mounts no box at all.
   const wrapper = useRef<HTMLDivElement>(null);
   useFootInset(wrapper, shown && !threads, "page");
   return (
     <>
-      {place.viewOn || place.documentOpen ? null : (
+      {readMark ? (
         <div className="relative order-1 top-[calc(var(--issue-composer-height,0px)-0.75rem)]">
           <IssueReadMark issueKey={issue.key} />
         </div>
-      )}
+      ) : null}
       {threads ? null : (
         <div
           className="sticky bottom-0 z-[15] order-1 mx-auto mt-auto w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"

@@ -1,4 +1,5 @@
-import { heldBy, isCheck, isStatement, nodeWords, parentLineOf, type TreeNode } from "./issue-tree";
+import type { TreeNode } from "./issue-tree";
+import { heldBy, isCheck, isStatement, nodeWords, parentLineOf } from "./outline-core";
 import type { FILTER_SIGNAL_WORDS, NodeType, Preset } from "./page-words";
 
 /**
@@ -110,7 +111,7 @@ function kindOf(node: TreeNode): NodeType | undefined {
  *  The words are the ones a reader reads (`nodeWords`, R1, R4's "the nodes whose words hold
  *  them"), never the stored source: `**bold** text` is found by `bold text` and not by `**`. A
  *  post its author deleted holds none: its text is the deleted line as the model writes it
- *  (`tree-drafts.ts`'s `deletedPostLine`), naming the actor by a short id and the time as stored,
+ *  (`outline-core.ts`'s `deletedPostLine`), naming the actor by a short id and the time as stored,
  *  and its row draws the page's own deleted line in its place (`node-line.tsx`'s `DeletedLine`),
  *  so no word typed finds it (deleted-post R3). */
 function holds(node: TreeNode, wanted: string): boolean {
@@ -282,11 +283,11 @@ export function filterSignals(
   // checks as failed.
   const failing = countOf(verification.root, "check", (node) => node.state === "failed");
   // The decisions of the review list (R35): an agent's decision that waits and that a link ties
-  // to a statement of this issue, which is what the tree marks `waiting` (`decision-review.ts`'s
+  // to a statement of this issue, which is what the tree marks `waiting` (`outline-core.ts`'s
   // `inReviewList`), so the signal, the list and the header's count cannot disagree.
   const toReview = countOf(decisions.root, "decision", (node) => node.waiting);
   // Each ask and each decision is one entry of the count: a person's decision is the answered
-  // ask itself (`tree-drafts.ts`'s `addDecisions`), so no decision node restates an answer, and
+  // ask itself (`outline-core.ts`'s `addDecisions`), so no decision node restates an answer, and
   // a decision under an answered question is an agent's own that settles it.
   return {
     decisions: {

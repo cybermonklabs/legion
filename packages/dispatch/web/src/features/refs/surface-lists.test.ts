@@ -2298,7 +2298,7 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "picks.includes(option.label)",
   },
   {
-    file: `${FEATURES}/issue-page/issue-tree.ts`,
+    file: `${FEATURES}/issue-page/outline-core.ts`,
     holds:
       "the issue's title, joined to its key for the words the words filter matches and the batched name read's citations are read from, drawn nowhere (`nodeWords`)",
     written: "title",
@@ -2342,7 +2342,7 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/plan/PlanTab.tsx`,
     holds:
       "a block pointer's name by the naming rule (`useReferenceLabel`): its target's title, which a block of a document holds, never a post's",
-    written: "text",
+    written: "useBlockLinkLabel(reference)",
   },
   {
     file: `${FEATURES}/priorities/PriorityDescription.tsx`,
@@ -2369,8 +2369,8 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   {
     file: `${FEATURES}/refs/RefLink.tsx`,
     holds:
-      "the page's own deleted line (`useReferenceLabel`) drawn before a worded link to a block of a deleted document",
-    written: "drawnName(label.text, true)",
+      "the page's own deleted line (`useReferenceLabel`, or its host's held name, `HeldReferenceNames`) drawn before a worded link to a block of a deleted document",
+    written: "drawnName(words, true)",
   },
   {
     file: `${FEATURES}/refs/post-citation.ts`,

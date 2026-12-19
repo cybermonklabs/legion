@@ -1,5 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
+import { projectIssuesQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
 import type { FilterChip } from "../../components/filter-chips";
 import {
@@ -8,9 +10,9 @@ import {
   repeatedParam,
   useAddressFields,
 } from "../../lib/page-address";
-import { claimIsTakeable } from "../issue/ClaimChip";
+import { claimIsTakeable } from "../issue/claim-state";
 import { useAgentRegistry } from "../refs/agent-registry";
-import { issueIsUnread } from "./UnreadDot";
+import { issueIsUnread } from "./issue-unread";
 
 export interface IssueFiltersState {
   /** The project's `?label=` values (every one required, case-insensitively). */
@@ -137,4 +139,22 @@ export function useIssueFilters(listed: readonly IssueSummary[] = NO_ISSUES): Is
         : undefined,
     unread,
   };
+}
+
+/**
+ * The issues the project's Board draws, read by the one selection the mounted board
+ * (`IssueBoard.tsx`) and the reads the shell starts before its chunk arrives
+ * (`ProjectPageReads.tsx`'s `BoardReads`) both make: every issue of the project, whatever the
+ * labels pick (`all`), which the filters read, since the issues the Unclaimed filter judges are
+ * among them; and, while `?label=` is active, the server-filtered list under the same
+ * query-key pair the List keeps, which is the list the Board draws (`issues`).
+ */
+export function useBoardIssues(project: string) {
+  const all = useQuery(projectIssuesQuery(project, []));
+  const filters = useIssueFilters(all.data);
+  const labelled = useQuery({
+    ...projectIssuesQuery(project, filters.labels),
+    enabled: filters.labels.length > 0,
+  });
+  return { all, filters, issues: filters.labels.length === 0 ? all : labelled };
 }

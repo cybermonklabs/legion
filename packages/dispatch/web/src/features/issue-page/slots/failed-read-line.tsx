@@ -17,7 +17,7 @@ export interface FailedReadLineProps {
   /** Which failure the line says, which keys its alert: a read's `errorUpdateCount`, as the
    *  outline gives it for a read its rows come from (`outline-reads.ts`); for the names,
    *  `NamesFailure.failure`; or for an address's item whose read failed, the failures of that
-   *  read since the address was followed (`address-target.ts`'s landing `failure`, through
+   *  read since the address was followed (`address-fallback.ts`'s landing `failure`, through
    *  `slots/body.tsx`'s `ItemReadFailed`). The last two are no read's own count. Where it is not
    *  given, the line counts the failures it sees itself: each run it saw end while it stayed
    *  drawn failed again. */

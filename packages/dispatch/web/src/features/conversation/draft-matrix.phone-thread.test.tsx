@@ -85,6 +85,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
+import { ownerCommentsQuery } from "../../api/queries";
 import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReplyTarget } from "./composer-model";
@@ -156,7 +157,11 @@ async function openPhone(stopped: boolean, signedIn = false): Promise<Page> {
     createComment,
     omitCommentA: async () => {
       reads.lists.comments = [commentB];
-      await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
+      await act(() =>
+        queryClient.invalidateQueries({
+          queryKey: ownerCommentsQuery({ issue: "CORE-1" }).queryKey,
+        })
+      );
       await waitFor(() =>
         expect(document.querySelector('[data-turn="comment:comment-a"]')).not.toBe(null)
       );
@@ -171,7 +176,11 @@ async function openPhone(stopped: boolean, signedIn = false): Promise<Page> {
         },
         commentB,
       ];
-      await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
+      await act(() =>
+        queryClient.invalidateQueries({
+          queryKey: ownerCommentsQuery({ issue: "CORE-1" }).queryKey,
+        })
+      );
       await waitFor(() => expect(listTurn(commentA.id).textContent).toContain("Deleted by alice"));
     },
     reload: async () => {

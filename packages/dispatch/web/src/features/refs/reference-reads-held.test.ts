@@ -4,11 +4,12 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { ApiError, api } from "../../api/client";
+import { commentQuery } from "../../api/queries";
 import type { CommentRead } from "../../api/types";
 import { comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceReadsHeld } from "./reference-reads-held";
-import { commentQuery, useReferenceLabel, useReferenceTarget } from "./reference-target";
+import { useReferenceLabel, useReferenceTarget } from "./reference-target";
 import type { DispatchReferenceRoute } from "./routes";
 
 beforeAll(async () => {

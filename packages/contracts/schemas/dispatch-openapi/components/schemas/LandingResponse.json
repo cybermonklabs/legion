@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "page": {
+      "$ref": "#/components/schemas/LandingPage"
+    },
+    "shell": {
+      "$ref": "#/components/schemas/LandingShell"
+    },
+    "viewer": {
+      "$ref": "#/components/schemas/LandingViewer"
+    }
+  },
+  "required": [
+    "viewer",
+    "shell",
+    "page"
+  ],
+  "type": "object"
+}

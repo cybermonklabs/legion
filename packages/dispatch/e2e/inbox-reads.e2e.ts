@@ -2,6 +2,7 @@
  *  a page sends on a load is what this inventory counts */
 import { expectTimeout } from "./expect-timeout";
 import { drawer, seedAsk } from "./inbox-drawer";
+import { LANDING_PATH } from "./landing";
 import { openInboxDrawer } from "./pick-writes";
 import { listedRequests, routeRows, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
@@ -35,16 +36,27 @@ for (const routes of routeRows(ROUTES_PER_ROW)) {
         const path = route.path(seed);
         await page.goto(path);
         await waitForRouteSettled(page, route, listedRequests(page));
-        await reads.settle([INBOX]);
-        const sent = reads.sent(INBOX, opened);
+        await reads.settle([INBOX, LANDING_PATH]);
+        const sent = [
+          ...reads.sent(INBOX, opened),
+          ...reads
+            .sent(LANDING_PATH, opened)
+            .filter((read) => read.url.searchParams.get("page") === "inbox"),
+        ].sort((left, right) => left.seq - right.seq);
         console.log(`INBOX-READS ${route.name} ${path}: ${sent.length}\n${describeReads(sent)}`);
         if (route.pattern === INBOX_PAGE) {
           expect
-            .soft(sent.length, `UNKNOWN: ${route.name} (${path}): no request to ${INBOX}`)
+            .soft(
+              sent.length,
+              `UNKNOWN: ${route.name} (${path}): no direct ${INBOX} or ${LANDING_PATH}?page=inbox read:\n${describeReads(sent)}`
+            )
             .toBeGreaterThan(0);
         } else {
           expect
-            .soft(describeReads(sent), `${route.name} (${path}): requests to ${INBOX}`)
+            .soft(
+              describeReads(sent),
+              `${route.name} (${path}): direct ${INBOX} or ${LANDING_PATH}?page=inbox reads`
+            )
             .toBe("none");
         }
       }

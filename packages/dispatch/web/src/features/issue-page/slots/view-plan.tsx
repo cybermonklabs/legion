@@ -9,6 +9,7 @@ import { useAddressTarget } from "../address-target";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { issueAddress } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
+import { buildIssueTree } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
@@ -45,7 +46,13 @@ export function ViewPlanSlot({
   // (`published`), so none of them reads a reference the page asks for; and the outline's names
   // line while those reads stand failed (`names`), which the body draws over its tree, since
   // every reference its bars and steps draw waits on those names.
-  const { failed: refusedLines, names, published, readsSettled, root } = useOutlineReads(issue);
+  const {
+    failed: refusedLines,
+    names,
+    published,
+    readsSettled,
+    root,
+  } = useOutlineReads(issue, buildIssueTree);
   // The view waits on the reads of the two documents it draws from, and on no other: the plan's
   // blocks, which are its tasks, and the spec's, which are the statements a task serves. It is
   // these two reads and not `useIssueTree`'s `blocksHeld`, which counts the Verification and

@@ -3,13 +3,13 @@ import { type RefObject, useLayoutEffect, useMemo, useState } from "react";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { type KnownReferences, useKnownReferences } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
-import { withoutDirectiveLines } from "./RowText";
 import {
   knownIssueKeys,
   plainReferenceWords,
   rowReferenceNames,
   rowReferences,
 } from "./row-references";
+import { withoutDirectiveLines } from "./row-text-reads";
 
 /**
  * What the Contents pane reads once for every entry it draws on one line (R1, R14): how wide its

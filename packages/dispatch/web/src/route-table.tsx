@@ -1,10 +1,12 @@
 /**
  * The component the router draws for each RouteId of route-data.ts (`ROUTE_COMPONENTS`): an eager
- * entry's page is a static import, and a lazy entry's is a `lazy` component over its loader in
- * `ROUTE_LOADERS`, the one dynamic import of that page. Vite splits a chunk at a dynamic import
- * whose specifier is a string literal, so each loader writes its module's path out: an import
- * built from the entry's `module` would make Vite glob the directory and change the chunks. One
- * map over `ROUTE_LOADERS` makes every lazy component, so two lazy routes can be swapped only in
+ * entry's page is a static import, and a lazy entry's is a component over its loader in
+ * `ROUTE_LOADERS`, the one dynamic import of that page. That component is a held lazy
+ * (`heldLazy`) for the three pages a cold landing can need (`HELD_ROUTE_COMPONENTS`), and a
+ * `lazy` component for every other. Vite splits a chunk at a dynamic import whose specifier is a
+ * string literal, so each loader writes its module's path out: an import built from the entry's
+ * `module` would make Vite glob the directory and change the chunks. A map over the ids makes
+ * each lazy component from the loader of its own id, so two lazy routes can be swapped only in
  * `ROUTE_LOADERS`, where row T6 of route-table.test.ts catches it.
  */
 import { type ComponentType, type FunctionComponent, lazy } from "react";
@@ -14,6 +16,7 @@ import { LiveViewRoute } from "./features/agent-view/MountedLiveViews";
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { InboxPage } from "./inbox-page";
+import { type HeldLazy, heldLazy } from "./lib/held-lazy";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
 
@@ -56,6 +59,30 @@ export const ROUTE_LOADERS = {
   pipeline: () => import("./features/delivery/PipelinePage").then((module) => module.PipelinePage),
   person: () => import("./features/people/PersonPage").then((module) => module.PersonPage),
 } satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
+
+const HELD_ROUTE_IDS = [
+  "issue",
+  "project",
+  "project-document",
+] as const satisfies readonly LazyRouteId[];
+
+type HeldRouteId = (typeof HELD_ROUTE_IDS)[number];
+
+/** The lazy routes that are not held: every lazy route but the three a cold landing can need. */
+type PreloadedRouteId = Exclude<LazyRouteId, HeldRouteId>;
+
+/** The three route chunks a cold landing can need, each loaded by one loader, its route's own in
+ *  `ROUTE_LOADERS`: the router renders each page, and the entry's preload (`preloadRouteChunk` in
+ *  `app.tsx`) starts the same page's `load`, so the chunk the entry starts cannot be another than
+ *  the one the router renders, and a page whose chunk has arrived renders without suspending
+ *  (`heldLazy`). The Inbox at `/` has no chunk of its own - the entry carries it (`InboxPage` in
+ *  `inbox-page.tsx`) - so a landing there starts none. */
+export const HELD_ROUTE_COMPONENTS = Object.fromEntries(
+  HELD_ROUTE_IDS.map((id): [HeldRouteId, HeldLazy<{ route: RouteEntry }>] => [
+    id,
+    heldLazy(() => ROUTE_LOADERS[id]().then((component) => ({ default: component }))),
+  ])
+) as { [K in HeldRouteId]: HeldLazy<{ route: RouteEntry }> };
 
 /** A lazy route's page as `lazy` loads it, and the one load of it, which `preload` may start
  *  before any render asks for the page. */
@@ -102,19 +129,25 @@ export function preloadableLazy(load: () => Promise<RouteComponent>): Preloadabl
   return { component, preload };
 }
 
+/** Every lazy route but the held three, each preloadable (`preloadRouteAt`): a held route loads
+ *  through `HELD_ROUTE_COMPONENTS`, whose `load` both the entry's `preloadRouteChunk` and
+ *  `preloadRouteAt` start. */
 const LAZY_ROUTES = Object.fromEntries(
-  (Object.keys(ROUTE_LOADERS) as LazyRouteId[]).map((id): [LazyRouteId, PreloadableRoute] => [
-    id,
-    preloadableLazy(() => ROUTE_LOADERS[id]()),
-  ])
-) as { [K in LazyRouteId]: PreloadableRoute };
+  (Object.keys(ROUTE_LOADERS) as LazyRouteId[])
+    .filter((id) => !(id in HELD_ROUTE_COMPONENTS))
+    .map((id): [LazyRouteId, PreloadableRoute] => [id, preloadableLazy(() => ROUTE_LOADERS[id]())])
+) as { [K in PreloadedRouteId]: PreloadableRoute };
 
 const LAZY_ROUTE_COMPONENTS = Object.fromEntries(
-  (Object.keys(LAZY_ROUTES) as LazyRouteId[]).map((id) => [id, LAZY_ROUTES[id].component])
-) as { [K in LazyRouteId]: RouteComponent };
+  (Object.keys(LAZY_ROUTES) as PreloadedRouteId[]).map((id) => [id, LAZY_ROUTES[id].component])
+) as { [K in PreloadedRouteId]: RouteComponent };
 
-function isLazyRoute(id: string): id is LazyRouteId {
+function isLazyRoute(id: string): id is PreloadedRouteId {
   return Object.hasOwn(LAZY_ROUTES, id);
+}
+
+function isHeldRoute(id: string): id is HeldRouteId {
+  return Object.hasOwn(HELD_ROUTE_COMPONENTS, id);
 }
 
 /** Each path of each entry of ROUTES with its entry's id, for the router's own matcher. */
@@ -122,13 +155,17 @@ const ROUTE_PATHS = ROUTES.flatMap((entry) => entry.paths.map((path) => ({ id: e
 
 /**
  * Starts the load of the page the router draws at `pathname` when that page is a lazy entry's,
- * and answers it; undefined for an eager entry's page. Called before the app's first render, the
- * load runs beside the sign-in read, so a page whose code the browser holds has loaded when the
- * shell first draws it and draws in that render (`preloadableLazy`).
+ * held or not, and answers it; undefined for an eager entry's page. Called before the app's first
+ * render, the load runs beside the sign-in read, so a page whose code the browser holds has loaded
+ * when the shell first draws it and draws in that render (`preloadableLazy`, `heldLazy`). For a
+ * held route it starts the same `load` the entry's `preloadRouteChunk` starts, which costs no
+ * second download.
  */
 export function preloadRouteAt(pathname: string): Promise<RouteComponent> | undefined {
   const id = matchRoutes(ROUTE_PATHS, pathname)?.at(-1)?.route.id;
-  return id !== undefined && isLazyRoute(id) ? LAZY_ROUTES[id].preload() : undefined;
+  if (id === undefined) return undefined;
+  if (isHeldRoute(id)) return HELD_ROUTE_COMPONENTS[id].load().then((module) => module.default);
+  return isLazyRoute(id) ? LAZY_ROUTES[id].preload() : undefined;
 }
 
 /**
@@ -144,4 +181,5 @@ export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {
   "machine-login": MachineLoginRoute,
   "not-found": NotFoundPage,
   ...LAZY_ROUTE_COMPONENTS,
+  ...HELD_ROUTE_COMPONENTS,
 };

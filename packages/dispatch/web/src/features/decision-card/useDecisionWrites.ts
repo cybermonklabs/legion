@@ -2,8 +2,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
+import { issueDecisionsQuery } from "../../api/queries";
 import type { DecisionEntry } from "../../api/types";
-import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   anchorQuote,
@@ -15,6 +15,7 @@ import {
 } from "./change-anchor";
 import type { CardChangeAct, CardKeepAct } from "./DecisionCard";
 import { DECISION_ACT_WORDS } from "./decision-card-words";
+import { storedReading } from "./stored-reading";
 import { useChangeSend } from "./useChangeSend";
 
 /**
@@ -52,9 +53,9 @@ export function useDecisionWrites({
   name: string;
 }): { change: CardChangeAct | undefined; keep: CardKeepAct | undefined } {
   const queryClient = useQueryClient();
-  const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
+  const decisionsKey = issueDecisionsQuery(issueKey).queryKey;
   // Read once per answer of the decisions read, which is when the decision is a new object.
-  const quote = useMemo(() => anchorQuote(decision), [decision]);
+  const quote = useMemo(() => anchorQuote(decision, storedReading), [decision]);
   const blockId = decisionBlockId(decision);
   const keep = useKeyedWrite({
     inline: true,

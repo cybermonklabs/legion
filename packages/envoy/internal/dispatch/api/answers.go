@@ -63,7 +63,7 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyAnswers(r, caller, limit, offset, filters)
+	response, err := s.readMyAnswers(r.Context(), caller, limit, offset, filters, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -72,8 +72,9 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 }
 
 // readMyAnswers reads limit of the caller's answers and replies from offset, newest first, with
-// the display trees of their texts where the request asks for them (Dispatch-Trees): the page GET
-// /api/v1/me/answers answers and GET /api/v2/me/answers answers in the envelope. Total is the count
+// the display trees of their texts where trees is set (the request's Dispatch-Trees): the page GET
+// /api/v1/me/answers answers, GET /api/v2/me/answers answers in the envelope, and a Done landing
+// carries (startLandingInboxThreads). Total is the count
 // of the whole list as the page's rows carry it, so a page past the end carries none.
 //
 // An answer row carries the id of the ask.answered event it reads (event_id), which an agree mark
@@ -81,10 +82,10 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 // through (through_token, myAnswerTokens). Every row carries the person its ask waits on now
 // (waiting_on_person), by the rule every read of that person shares (askedOfPersonExpression).
 // History filters apply before the total and page are computed.
-func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
+func (s *server) readMyAnswers(ctx context.Context, caller model.Actor, limit, offset int, filters historyFilters, trees bool) (displaymodel.MyAnswersResponse, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	rows, err := s.deps.Store.Pool.Query(ctx, `
 		with answered as (
 		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
 		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
@@ -116,7 +117,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	}
 	defer rows.Close()
 
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(ctx, trees)
 	response := displaymodel.MyAnswersResponse{Rows: []displaymodel.MyAnswerRow{}, Limit: limit, Offset: offset}
 	// unscoped is, by row, the personal token of each answer whose act recorded no scopes, whose
 	// scopes are then the token's own (myAnswerTokens).
@@ -216,7 +217,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	if err := rows.Err(); err != nil {
 		return displaymodel.MyAnswersResponse{}, fmt.Errorf("list my answers: %w", err)
 	}
-	if err := s.myAnswerTokens(r.Context(), response.Rows, unscoped); err != nil {
+	if err := s.myAnswerTokens(ctx, response.Rows, unscoped); err != nil {
 		return displaymodel.MyAnswersResponse{}, err
 	}
 	// Each row's texts are registered once the page is whole: the question the answer was given

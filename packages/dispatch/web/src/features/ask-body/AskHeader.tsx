@@ -33,6 +33,7 @@ import { Timestamp } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskAgent } from "./ask-agent";
 import { ASK_LINE_WORDS, ASK_RECORD_WORDS, ASK_SHARED_WORDS } from "./ask-body-words";
+import { useAskHeaderAsker } from "./ask-header-names";
 import { type AskPalette, authored, ownPart, ownWords, type TextMarks } from "./ask-text";
 import { useCardLineFit } from "./card-line-fit";
 
@@ -233,23 +234,7 @@ export function AskHeader(props: AskHeaderProps): ReactNode {
 }
 
 function NamedAskHeader(props: AskHeaderProps & { ask: Ask }): ReactNode {
-  const agentText = useAgentText(props.ask.author);
-  const { author } = props.ask;
-  // `author` is `label` everywhere but inside `NoTooltips`, where it is the name `AgentName`
-  // draws there: a session nothing names is the page's word for an agent, never its short id.
-  const label = agentText.author(author);
-  return (
-    <DrawnAskHeader
-      {...props}
-      asker={{
-        label,
-        // A session's tooltip also carries its full id, since the innermost title is the one a
-        // browser shows, and an untitled session's name is the short form `session:<8>…` that
-        // sessions started in the same minute share.
-        title: author.kind === "session" ? `${label} · ${author.id}` : label,
-      }}
-    />
-  );
+  return <DrawnAskHeader {...props} asker={useAskHeaderAsker(props.ask)} />;
 }
 
 /**

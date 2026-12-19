@@ -1,6 +1,14 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 
 import type { DisplayTree } from "../../api/types";
 import {
@@ -17,7 +25,9 @@ import { useProjectKeys } from "./project-keys";
 import { ReferenceHostIs } from "./reference-host";
 import { type KnownReferences, useKnownReferences } from "./reference-names";
 import {
+  EarlyReferenceScope,
   questionReferences,
+  useEarlyRoleRecords,
   useQuestionMap,
   useReferenceLabel,
   useReferenceTarget,
@@ -238,6 +248,11 @@ function useOwnNameReads(
     }
     return [...own].join("\n");
   }, [addressKey, known]);
+  useEarlyRoleRecords(
+    (unread === "" ? [] : unread.split("\n")).map(parseNodeReference),
+    issue,
+    useContext(EarlyReferenceScope)
+  );
   return useMemo(
     () => (
       // The host every read sits in: an element that can hold no markup, so a body drawn under

@@ -70,7 +70,7 @@ function typedBlock(id: string, type: string, serves?: string): ArtifactBlock {
 }
 
 /** Each document's blocks, by its id: the spec's `statements`, and the Verification document's
- *  check, whose `serves` places it under `STATEMENT` (`tree-drafts.ts`). */
+ *  check, whose `serves` places it under `STATEMENT` (`outline-core.ts`). */
 function blocksOf(
   statements: readonly string[]
 ): Readonly<Record<string, readonly ArtifactBlock[]>> {

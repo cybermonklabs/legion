@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "documents": {
+      "items": {
+        "$ref": "#/components/schemas/LandingCitedDocument"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/components/schemas/LandingCitedIssue"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "issues",
+    "documents"
+  ],
+  "type": "object"
+}

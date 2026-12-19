@@ -12,18 +12,14 @@ import {
 import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
 import { focusIsLoose } from "../../shell/roving";
-import {
-  type AddressFallback,
-  landingPath,
-  namedBy,
-  useAddressFallback,
-  useAddressTarget,
-} from "../address-target";
+import { type AddressFallback, landingPath, useAddressFallback } from "../address-fallback";
+import { namedBy, useAddressTarget } from "../address-target";
 import { useCurrentPoint } from "../current-point";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
 import { issueAddress, presetPath } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
+import { buildIssueTree } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
@@ -64,8 +60,10 @@ export function BodySlot({
   // line's place. With no filter on the line reads no words, and does not wait on the names.
   // What the page publishes of its batched names read the tree hands its rows and crumbs in the
   // render that draws them (`published`), so none of them reads a reference the page asks for.
-  const { failed, namesHeld, published, reads, readsHeld, readsSettled, root } =
-    useOutlineReads(issue);
+  const { failed, namesHeld, published, reads, readsHeld, readsSettled, root } = useOutlineReads(
+    issue,
+    buildIssueTree
+  );
   const key = issue.key;
   // The conversation's current point (R12), read from the whole tree so a filter does not move it.
   const point = useCurrentPoint(root);

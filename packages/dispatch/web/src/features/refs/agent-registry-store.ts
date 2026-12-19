@@ -4,6 +4,7 @@ import {
   type Query,
   type QueryCache,
   type QueryClient,
+  QueryObserver,
   type QueryStatus,
 } from "@tanstack/react-query";
 
@@ -28,6 +29,14 @@ import {
 } from "./agent-registry-data";
 import { sessionOfAddress } from "./party-mention";
 import { roleHolders } from "./role-holders";
+
+declare global {
+  interface Window {
+    /** Browser scope measurement only. Called from the query cache's fetch event, before the
+     *  request starts, with the registry's already-cut scope; it neither collects nor changes it. */
+    __dispatchRegistryBeforeRead?: (chunks: readonly (readonly string[])[]) => void;
+  }
+}
 
 interface PollState {
   readonly chunks: readonly (readonly string[])[];
@@ -110,6 +119,9 @@ class RegistryPage extends Subscribed {
     this.#cut();
     return this.#poll;
   };
+
+  /** The already-cut registration, without making a cut or notifying a reader. */
+  readonly registeredScope = (): readonly (readonly string[])[] => this.#chunks;
 
   /** A wait before the page's next cut: the poller's, from a route change's commit to its
    *  restart, and a text reader's, restarted there, until it has named what it draws at the new
@@ -505,6 +517,13 @@ function registryOf(client: QueryClient): ClientRegistry {
     if (event.type === "removed") forgetUnnamed(made, cache, event.query);
     if (event.type !== "updated") return;
     const { action, query } = event;
+    if (
+      action.type === "fetch" &&
+      chunkValues(query.queryKey) !== undefined &&
+      typeof window !== "undefined"
+    ) {
+      window.__dispatchRegistryBeforeRead?.(made.page.registeredScope());
+    }
     if (action.type === "fetch") sentReads.set(query, nextRead());
     if (action.type !== "error" && action.type !== "success") return;
     const manual = action.type === "success" && action.manual === true;
@@ -625,6 +644,8 @@ export async function readAgentStates(
   const registry = statesRegistry(ledger.snapshot(), values);
   if (registry.known) return registry.rows ?? EMPTY_AGENTS;
   const release = page.name(values, false);
+  // Navigation retires the send's membership, not the observer that owns its pending answer.
+  const forgetRestart = page.onRestart(release);
   try {
     const chunks = [...page.chunksOf(values)];
     const chunked = new Set(chunks.flat());
@@ -635,7 +656,17 @@ export async function readAgentStates(
       chunks.push(outside.slice(at, at + KNOWN_SESSIONS_MAX).sort());
     }
     const answers = await Promise.all(
-      chunks.map((chunk) => client.fetchQuery({ ...agentStatesQuery(chunk), staleTime: 0 }))
+      chunks.map(async (chunk) => {
+        const options = { ...agentStatesQuery(chunk), staleTime: 0 };
+        // A pending send owns its read even when navigation removes the last displayed name.
+        const observer = new QueryObserver(client, { ...options, enabled: false });
+        const unsubscribe = observer.subscribe(() => {});
+        try {
+          return await client.fetchQuery(options);
+        } finally {
+          unsubscribe();
+        }
+      })
     );
     const rows = new Map<string, AgentRow>();
     for (const answer of answers) {
@@ -643,6 +674,7 @@ export async function readAgentStates(
     }
     return [...rows.values()];
   } finally {
+    forgetRestart();
     release();
   }
 }

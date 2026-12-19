@@ -74,6 +74,7 @@ import {
   rotateLiveSockets,
 } from "./api";
 import { expectTimeout } from "./expect-timeout";
+import { issueLandingWithout } from "./landing";
 import { issueReferenceName } from "./reference-surfaces";
 import { setHidden } from "./shell";
 import { expect, type Page, type Request, type Response, test } from "./test";
@@ -746,6 +747,11 @@ test("unknown event types refresh only their issue over eight events per minute"
         });
       }
     );
+    // A cold load's landing carries the summary of each issue the message cites
+    // (`page.issue.cited`), so the page would send no read of the unrelated one for the control to
+    // see. The row gives the page its landing without them, so it reads each on its own route and
+    // the claim still holds.
+    await issueLandingWithout(page, "cited");
     await page.goto(`/issues/${shown.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
     // The reference to `changed` draws its status mark and its key, its title in its accessible

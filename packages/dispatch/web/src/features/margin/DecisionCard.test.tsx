@@ -17,6 +17,7 @@ import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloade
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { issueDecisionsQuery } from "../../api/queries";
 import type {
   ArtifactText,
   AskRead,
@@ -31,7 +32,6 @@ import type {
 import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
 import { editorAttributes } from "../doc/editor-attributes";
-import { issueDecisionsQuery } from "../doc/spec-marks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
@@ -655,7 +655,7 @@ const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
 /** The margin's decisions as `useMarginItems` makes them, from the decisions read the page
  *  holds: one decision beside two blocks of the spec is two cards. */
 function TwoCopies(): ReactNode {
-  const read = useQuery(issueDecisionsQuery("CORE-1", false));
+  const read = useQuery({ ...issueDecisionsQuery("CORE-1"), enabled: false });
   const items = (read.data?.entries ?? []).flatMap((decision) =>
     ["p-plan", "p-test"].map((blockId) => ({
       blockId,

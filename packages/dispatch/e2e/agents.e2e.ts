@@ -2090,6 +2090,8 @@ test("a session that registers under the filter after select-all is not swept in
 // A request for the agents that never reaches the server - a dropped connection, as a busy box
 // drops one - is retried, so the page loads rather than saying it could not load agents until its
 // next poll, 15 s later.
+//
+// Hold and drop the page's first direct full-list read, before the poll can refresh it.
 test("the Agents page loads through one dropped request for its agents", async ({ browser }) => {
   await setLiveSessions([planner]);
   const alice = await asUser(browser, "alice");

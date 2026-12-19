@@ -7,8 +7,8 @@
  * (`useRowNames` in `ThreadList.tsx`, root R9).
  */
 import type { Actor } from "../../../api/types";
-import { isDaemon } from "../../dashboard/useWaitingItems";
 import { partyOfAddress } from "../../refs/party-mention";
+import { isDaemon } from "../agents-only";
 import { THREADS_WORDS } from "../page-words";
 import type { ThreadRecord } from "./thread-records";
 

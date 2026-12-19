@@ -5,6 +5,7 @@ import type { DecisionEntry } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { changeAnchor } from "./change-anchor";
 import { decisionRef, KEY } from "./decision-fixture";
+import { storedReading } from "./stored-reading";
 
 /**
  * The place a Change of a decision is anchored on (`changeAnchor`), as the Change of every
@@ -52,7 +53,7 @@ beforeAll(async () => {
 // place: here the quote also stands, earlier, in the decision above it, so it is the second.
 test("a Change names which place of the quote is its decision's own", () => {
   const document = displayTree(twoDecisionsText("The decisions this issue made."));
-  expect(changeAnchor(OWN, document)).toEqual({
+  expect(changeAnchor(OWN, document, storedReading)).toEqual({
     occurrence: 1,
     quote: "Draw it once.",
   });
@@ -67,7 +68,7 @@ test("a Change counts its quote's places over its decision's document's reading"
     twoDecisionsText("Draw it once. That is the rule of every decision below.")
   );
   expect(
-    changeAnchor(OWN, document),
+    changeAnchor(OWN, document, storedReading),
     "the Change's place was not counted over the reading of its decision's document"
   ).toEqual({ occurrence: 2, quote: "Draw it once." });
 });

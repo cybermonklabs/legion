@@ -919,7 +919,7 @@ function RoutedHost(): ReactNode {
   return createElement(RoutedLine, { text });
 }
 
-/** Navigates to `to` in its own passive effect, as `address-target.ts` moves the issue page. */
+/** Navigates to `to` in its own passive effect, as `address-fallback.ts` moves the issue page. */
 function NavigateInEffect({ to }: { readonly to: string }): ReactNode {
   const navigate = useNavigate();
   useEffect(() => {

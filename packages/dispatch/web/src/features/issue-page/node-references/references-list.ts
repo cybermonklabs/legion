@@ -32,7 +32,7 @@ import {
  * Plan tabs (`features/refs/ReferencedBy.tsx`'s `BlockReferences`): what serves the block, what
  * needs it, and every mention of it. The new page draws `serves` as the spine - a check and a
  * plan task sit under the requirement they serve - and `needs` as a chip
- * (`tree-drafts.ts`'s `servePlacements`), so those two reach the reader from the outline; a
+ * (`outline-core.ts`'s `servePlacements`), so those two reach the reader from the outline; a
  * mention of a node reaches them nowhere else, which is what this list is for.
  *
  * A row is named by words the page holds for the citing node, and never by the read's own
@@ -46,7 +46,7 @@ import {
  * another issue that cites the row - is named from the batched names read of the list's citing
  * blocks (`citingBlockRefs`, the read the page names its references by), whose member for a block
  * is the server's reading of the block's own content (`ReferenceTarget.text_tree`), the reading
- * the outline names a block by (`tree-drafts.ts`'s `TreeContext.treeOf`): by the first line of
+ * the outline names a block by (`target-naming.ts`'s `TreeContext.treeOf`): by the first line of
  * it, read and cut as the outline reads and cuts a row's one line, and a code block by the first
  * line of its code, as typed (`blockLine`). A reference in those words is named as the outline's
  * row names it, from the page's one batched read of what its references point at, and by the
@@ -267,7 +267,7 @@ const CODE_BLOCK = "code_block";
 
 /**
  * The line a citing block is named by (decisions 560 and 565), from `target`, its member of the
- * page's batched names read: the line the outline draws for the block (`tree-drafts.ts`'s
+ * page's batched names read: the line the outline draws for the block (`outline-core.ts`'s
  * `addDocumentBlocks`, `useNodeLine`), read from the server's reading of the block's own content
  * (`ReferenceTarget.text_tree`), which a typed block's opening line is no part of, by the
  * outline's own rule (`lineReading`): the first top-level block of it that holds any words, so a

@@ -21,43 +21,45 @@
  * accessible name from `GLYPH_NAMES`, drawn beside the word rather than in place of it: a state
  * and a type are told apart by a word and a shape, never by colour alone.
  *
- * This module is data and pure functions. It holds no React and touches no DOM, and it imports
- * data and types, with four helpers:
+ * This module is data and pure functions. It holds no React and touches no DOM. It reads:
  *
- * - from its sibling `page-structure.ts`, the property and section names and help lines
- *   `DECLARED_WORDS` is derived from as well, and `freeze`, which its tables are made with;
+ * - from `node-words.ts`, the names, states, block labels and failed-read lines that today's
+ *   pages need before this catalog loads; its base tables are joined here under their own
+ *   names, and its outline lines are part of `STATE_LINES`;
+ * - from `page-structure.ts`, the property and section names and help lines that
+ *   `DECLARED_WORDS` includes, and the shared `freeze` that makes the tables immutable;
  * - from `@legion/contracts/dispatch-api-constants`, the most issues one issue may wait on and
- *   the most priorities it may advance, and from `@legion/contracts` the types of how a result's
- *   commit stands, of when a check runs and of how a delivery stands. The two values come from
- *   the subpath, because a value import of the package index carries every module of that
- *   package into the chunk that imports it; the types leave nothing in the build;
+ *   the most priorities it may advance, and from `@legion/contracts` only the delivery-state
+ *   type, so the package index adds no runtime dependency;
  * - from `../../api/types`, the type of an actor;
  * - from its sibling `check-facts.ts`, the check state label and comparison reasons shared with
  *   today's Verification tab;
- * - from `../project/board-model`, the issue statuses and `statusLabel` and `statusText`, the
- *   board's word for a status, which `ISSUE_STATUS_WORDS` and `issueStatusWord` say;
- * - from `../refs/actor`, `ASK_RESOLUTION_WORDS`, the words a closed question is drawn in, and
- *   `isViewer`, whether an actor is the signed-in person;
- * - from `../refs/post-marks`, `POST_MARK_WORDS`, the words a deleted post's line and an edited
- *   post's mark say on every surface;
+ * - from `../project/board-model`, the issue statuses and the board's words for them;
+ * - from `../refs/actor`, `isViewer`, whether an actor is the signed-in person;
+ * - from `../refs/post-marks`, the words for deleted posts and edited-post marks;
  * - from `../../components/scroller-labels`, `HANDOFF_DATA_TEXT_LABEL`, the accessible name of
  *   the box a handoff's JSON text is drawn in;
- * - from `../issue/due-date-words`, `DUE_DATE_REFUSAL_WORDS`, the sentences a refused due date
- *   says on both issue pages, which `DUE_DATE_REFUSALS` takes in.
- *
- * The last five are the module's links to files shared across the application.
+ * - from `../issue/due-date-words`, the sentences a refused due date says on both issue pages;
+ * - from `../decision-card/decision-card-words` and `../writes/write-words`, the sentence a
+ *   decision's Change says when a reload ended it before it went out
+ *   (`ANSWER_LINES.change_interrupted`).
  *
  * Each table here is joined with the words of each open part of the page. A part keeps its new
- * words in its own file, `page-words-<letter>.ts`. `joinWords` from `./page-words-parts` makes
- * each table. It is a fifth helper beside the four above, and it makes each table with `freeze`.
+ * words in its own file, `page-words-<letter>.ts`. `joinWords` from `./page-words-parts` copies
+ * and freezes each table.
  * It adds to the table the keys that each part's file gives for it. `PART_UNASKED_SOURCES` and
  * `PART_ANSWER_SOURCES` are data of the same module. This module exports each part's own tables
  * again, and `UNASKED_SOURCES` and `ANSWER_SOURCES` hold them too. A word goes in one place:
  *
- * - Change a word in the file that holds it. Do not move it to another file.
- * - Put a part's own tables, and its new keys for a table of this module, in the part's file.
- * - Put every new key for `PRESET_NAMES`, `CHECK_WHEN_WORDS`, `RESULT_STANDS_WORDS`,
- *   `DELIVERY_STATE_WORDS` and `AUTHOR_KIND_WORDS` in this module. A closed type fixes their keys.
+ * - Change a word in the file that holds it.
+ * - Put base node names, node states, block labels, preset names and check and result words in
+ *   `node-words.ts`. Of these, `PRESET_NAMES`, `CHECK_WHEN_WORDS` and `RESULT_STANDS_WORDS`
+ *   take no part's keys because a closed type fixes their keys.
+ * - Put the outline's failed-read lines in `node-words.ts`'s `OUTLINE_STATE_LINES`; `STATE_LINES`
+ *   spreads them in their order and still takes other keys from parts.
+ * - Put a part's own tables, and its new keys for an open table of this module, in the part's file.
+ * - Put every new key for `DELIVERY_STATE_WORDS` and `AUTHOR_KIND_WORDS` in this module.
+ *   A closed type fixes their keys.
  * - Put a new key for a table that a part's file declares in that file, from any pull request.
  *   TypeScript reads the keys of a table where the table is declared.
  * - Put every other new word of a pull request that is no part in this module.
@@ -67,7 +69,7 @@
  * A test, a browser spec and a component therefore all read the same list.
  */
 
-import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
+import type { DeliveryAttemptState } from "@legion/contracts";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
@@ -75,7 +77,7 @@ import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
-import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
+import { isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
 import {
@@ -83,6 +85,15 @@ import {
   NOT_YET_DUE_LABEL,
   NOT_YET_DUE_REASON,
 } from "./check-facts";
+import type {
+  AskState,
+  CheckState,
+  DecisionState,
+  GapKind,
+  NodeState,
+  NodeType,
+} from "./node-words";
+import * as nodeWords from "./node-words";
 import {
   freeze,
   HELP_LINES,
@@ -91,6 +102,16 @@ import {
   PROPERTY_LABELS,
 } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
+
+export type {
+  AskState,
+  CheckState,
+  DecisionState,
+  GapKind,
+  NodeState,
+  NodeType,
+} from "./node-words";
+export { blockAttributeLabel, coverageGapKind, NODE_TYPES } from "./node-words";
 
 export * from "./page-words-dashboard";
 export * from "./page-words-j";
@@ -124,35 +145,7 @@ function keysOf<T extends object>(value: T): readonly (keyof T)[] {
  * lowercase because the page draws it inside its own sentences and rows, where a capital would read
  * as a proper noun; `sentenceCase` supplies the capital where a name opens a sentence or a heading.
  */
-export const NODE_TYPE_NAMES = joinWords("NODE_TYPE_NAMES", {
-  /** An `ask`: the word the approved pictures draw on its tag, "question" (R34). */
-  ask: "question",
-  /** A `callout` block: a note somebody set apart from the text around it. The page draws the
-   *  word a reader uses, never the schema's own token (R21). */
-  callout: "note",
-  check: "check",
-  child_issue: "child issue",
-  comment: "comment",
-  decision: "decision",
-  document: "document",
-  handoff: "handoff",
-  image: "image",
-  issue: "issue",
-  message: "message",
-  /** A `plan_role` block: a role an owner's plan defines, which a plan task's step can name. */
-  plan_role: "plan role",
-  plan_task: "plan task",
-  /** A `reading` block: an agent's reading of a decision, or of a question a person answered,
-   *  written at the end of the block it reads. */
-  reading: "reading",
-  /** A `requirement` block, drawn by his word for it (R22, the Design's "The words"): a
-   *  sentence that must be true of the software. */
-  requirement: "statement",
-  result: "result",
-} as const);
-
-/** One kind of node the page draws, by the model's own token for it. */
-export type NodeType = keyof typeof NODE_TYPE_NAMES;
+export const NODE_TYPE_NAMES = joinWords("NODE_TYPE_NAMES", nodeWords.NODE_TYPE_NAMES);
 
 /**
  * The name a typed block draws in a document that does not play its type's part, in place of
@@ -179,79 +172,11 @@ export const BLOCK_TYPE_NAMES = joinWords("BLOCK_TYPE_NAMES", {
  * the row draws the name of who kept it after the word - and `replaced` one a later decision
  * replaced (`decisions.go`'s `replaced`, `waiting_review` and `kept`, read by `tree-drafts.ts`'s
  * `decisionState`). `change_requested` is a decision the reader sent a Change on since it last
- * changed, which waits on its agent and no longer on the reader (`decision-review.ts`). A
+ * changed, which waits on its agent and no longer on the reader (`outline-core.ts`). A
  * decision in none of them - an agent's that nobody has reviewed and nothing replaced, or a
  * person's own section - draws no state.
  */
-export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
-  ask: {
-    answered: "Answered",
-    open: "Open",
-    // How an ask was closed rather than answered, in the words of `ASK_RESOLUTION_WORDS`: the
-    // table `askResolutionBadge` (`features/refs/actor.ts`) draws the card's badge from, and the
-    // test `each way a question is closed has one word on its card and in the list` holds the two
-    // equal. An ask whose `state` is `resolved` stands in the state its resolution
-    // names, so a declined question reads "Declined" on its row and "Declined" on its card.
-    // `resolved` is both the block state the schema declares and the kind of a plain
-    // resolution, under the one word.
-    ...ASK_RESOLUTION_WORDS,
-  },
-  check: {
-    failed: "Failed",
-    "no-result": "No result",
-    "not-yet-due": NOT_YET_DUE_LABEL,
-    /** The newest result that stands does not stand at the commit the server names for the
-     *  check: it was recorded against another commit, or against an older wording of the
-     *  check, so it no longer speaks for the work as it stands, whatever it found. The check's
-     *  row and its result's fact read that one standing, the server's for the check, so the
-     *  result says the same of itself in the same words (`RESULT_STANDS_WORDS`); nothing else
-     *  on the page draws them: a decision's chip for a block it changed after naming says so
-     *  in words of its own (`CONTROL_LABELS.target_stale`). */
-    older: "Out of date",
-    passed: "Passed",
-    /** Every result recorded against the check has been withdrawn (`CheckResultRetracted`),
-     *  so nothing stands for it or against it. A check whose pass was taken back is not a
-     *  check that failed, and the word says which of the two a reader is looking at. The ask
-     *  that was retracted reads the same word for the same reason, and `STATE_WORDS` holds
-     *  the two to it. */
-    retracted: "Retracted",
-    /** Dispatch cannot tell whether a pass of the check stands, so the page will not say that
-     *  it passed. For a check read at its basis there is a result, and Dispatch could not read
-     *  the repository or could not place the commit a pass was recorded at. For a check that
-     *  reads the current deploy of its program (`statement-rules.ts`'s `liveStanding`), the
-     *  server says it cannot tell with or without a result: there is no deploy of the program,
-     *  no result since its deploy, a program the check leaves unnamed, a deploy at a commit that
-     *  does not hold the merge, or a read that failed. The word says Dispatch cannot tell, which
-     *  "No result" does not: either there is a result to tell about, or what a result is read
-     *  against is not known. */
-    unmarked: "Cannot tell",
-    /** The payload carries no answer over the check's results at all, which is a server that
-     *  does not send `pass_stands` - an older build behind the same load balancer as this
-     *  one. The page says what is true of it, which is that it could not read how this check
-     *  stands: it is nothing the check did, so none of the other words may be drawn for
-     *  it, and a page that guessed would be stating a verdict nobody recorded. */
-    unreadable: "Could not read",
-  },
-  decision: {
-    change_requested: "Change requested",
-    kept: "Kept by",
-    replaced: "Replaced",
-    waiting_review: "Waiting for review",
-  },
-} as const);
-
-/** How an ask stands, by the `state` the server writes into its block. */
-export type AskState = keyof typeof NODE_STATE_WORDS.ask;
-
-/** How a check stands, over every result recorded against it (`statement-rules.ts`'s
- *  `checkState`). */
-export type CheckState = keyof typeof NODE_STATE_WORDS.check;
-
-/** How a decision stands with the reader, from the decisions read. */
-export type DecisionState = keyof typeof NODE_STATE_WORDS.decision;
-
-/** Every node kind, in one list, for a caller that walks them all. */
-export const NODE_TYPES: readonly NodeType[] = freeze(keysOf(NODE_TYPE_NAMES));
+export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", nodeWords.NODE_STATE_WORDS);
 
 /**
  * The state words of `type`, or `undefined` when the model gives that type no state. The page
@@ -262,15 +187,6 @@ export function nodeStateWords(type: NodeType): Readonly<Record<string, string>>
   const byType: Partial<Record<NodeType, Readonly<Record<string, string>>>> = NODE_STATE_WORDS;
   return byType[type];
 }
-
-/**
- * How a node of a type the model gives a state stands: one of the tokens `NODE_STATE_WORDS`
- * declares a word for. A node's own `state` is this and never a plain string
- * (`issue-tree.ts`'s `TreeNode`), so a state the page has no word for cannot reach a row and
- * no row draws a schema token where a word belongs (R21): a state the model adds is a compile
- * error here until it is named.
- */
-export type NodeState = AskState | CheckState | DecisionState;
 
 /** The word for every state, in one table. A token two types share draws the one word -
  *  `retracted` is a question its asker took back and a check whose results were all withdrawn,
@@ -326,15 +242,7 @@ export type Preset = (typeof PRESET_ORDER)[number];
 
 /** The name of each control of the filter row. Verification is his word for the filter that
  *  draws the checks (2026-11-11 21:57Z), and nothing is called Tree (R2). */
-export const PRESET_NAMES = joinWords("PRESET_NAMES", {
-  conversation: "Conversation",
-  dashboard: "Dashboard",
-  decisions: "Decisions",
-  plan: "Plan",
-  spec: "Spec",
-  threads: "Threads",
-  verification: "Verification",
-} as const satisfies Record<Preset, string>);
+export const PRESET_NAMES = joinWords("PRESET_NAMES", nodeWords.PRESET_NAMES);
 
 /**
  * The words a control of the filter row draws after its count where its nodes are in a state
@@ -617,9 +525,6 @@ export const GAP_LINES = joinWords("GAP_LINES", {
   shaped_disagreement: "A decision says it shaped this, but this says it came from somewhere else.",
 } as const);
 
-/** One kind of gap the page names, which is a row's `data-gap-kind`. */
-export type GapKind = keyof typeof GAP_LINES;
-
 /**
  * The same gap in the fewest words, which is what a row of the tree draws beside the node (R1:
  * a row is one line). The sentence above is drawn in the node's body, where there is room for
@@ -636,18 +541,6 @@ export const GAP_WORDS = joinWords("GAP_WORDS", {
    *  two name different sources. */
   shaped_disagreement: "Sources disagree",
 } as const) satisfies Record<GapKind, string>;
-
-/**
- * Which gap one line of the coverage read names, where it names one the page draws. The server
- * writes `<block id> has no check` and `<block id> has no plan task`
- * (`RequirementCoverage.gaps`), which name a block by its id; every surface of the page reads
- * the line through this and draws `GAP_WORDS` or `GAP_LINES` instead, so no identifier and no
- * server phrasing is drawn where a name belongs (R22). A requirement no plan task serves is no
- * gap the page draws (R10), so that line answers nothing.
- */
-export function coverageGapKind(line: string): GapKind | undefined {
-  return line.endsWith("has no check") ? "no_check" : undefined;
-}
 
 /** The noun a progress count is written with: `1/1 item`, `3/7 items` of the spec's checklist
  *  (`PROPERTY_LABELS.tasks`), `0/1 child`, `2/5 children`. The count itself is the issue's own
@@ -680,22 +573,7 @@ export const STATE_LINES = joinWords("STATE_LINES", {
    *  (`features/issue/SubscribedAgents.tsx`). */
   subscription_wider:
     "Its subscription covers other issues and documents too, so it cannot be unsubscribed from this one alone.",
-  /** What the outline says over its rows, on load as much as later, of each read they come from
-   *  that stands failed, beside that read's Retry (`outline-reads.ts`): the names the rows cite,
-   *  which checks serve each statement, the issue's decisions, the checks' results, the
-   *  questions, the comments, the messages, and each document whose blocks it draws, named by
-   *  the part the document plays: the spec, the plan or Verification, since a decision is a block
-   *  of a document and no document of its own. */
-  names_unreadable: "Could not load the names this issue's rows cite.",
-  coverage_unreadable: "Could not load which checks serve each statement.",
-  issue_decisions_unreadable: "Could not load this issue's decisions.",
-  results_unreadable: "Could not load the checks' results.",
-  asks_unreadable: "Could not load the questions.",
-  comments_unreadable: "Could not load the comments.",
-  messages_unreadable: "Could not load the messages.",
-  spec_unreadable: "Could not load the spec.",
-  plan_unreadable: "Could not load the plan.",
-  verification_unreadable: "Could not load the verification document.",
+  ...nodeWords.OUTLINE_STATE_LINES,
 } as const);
 
 /**
@@ -767,16 +645,12 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
 } as const);
 
 /**
- * Each `when` value of a check block as words (R15). The values are the `when` choices of the
+ * Each `when` value of a check block as words. The values are the `when` choices of the
  * `check` block in `blocks.json`, which `CheckWhen` in `packages/contracts/src/dispatch-api.ts`
- * mirrors; `page-words.test.ts` reads that schema, so a new choice fails until it has words
- * here.
+ * mirrors; `page-words.test.ts` reads that schema, so a new choice needs its canonical words
+ * in `node-words.ts`.
  */
-export const CHECK_WHEN_WORDS = joinWords("CHECK_WHEN_WORDS", {
-  after_merge: "after the merge",
-  before_merge: "before the merge",
-  default_branch: "on the default branch",
-} as const satisfies Record<CheckWhen, string>);
+export const CHECK_WHEN_WORDS = joinWords("CHECK_WHEN_WORDS", nodeWords.CHECK_WHEN_WORDS);
 
 /** What a recorded result says about itself beside its verdict: where its commit stands against
  *  what its check compared its results with, by the server's answer for that result
@@ -789,18 +663,14 @@ export const CHECK_WHEN_WORDS = joinWords("CHECK_WHEN_WORDS", {
  *  commit (`check-node-facts.ts`). That word is the one its check's `older` state reads: a check's
  *  row and its result's fact read one standing, the server's for that check, so one fact has
  *  one word, on the result and on its check. */
-export const RESULT_STANDS_WORDS = joinWords("RESULT_STANDS_WORDS", {
-  at_basis: "Up to date",
-  other_commit: NODE_STATE_WORDS.check.older,
-  unknown: undefined,
-} as const satisfies Record<ResultCommitStands["answer"], string | undefined>);
+export const RESULT_STANDS_WORDS = joinWords("RESULT_STANDS_WORDS", nodeWords.RESULT_STANDS_WORDS);
 
 /** What a recorded result says it saw, in the page's own words rather than the wire's `pass`
  *  and `fail`: the verdict is drawn as a fact of the result's own node (R15). */
-export const RESULT_VERDICT_WORDS = joinWords("RESULT_VERDICT_WORDS", {
-  fail: "Fail",
-  pass: "Pass",
-} as const);
+export const RESULT_VERDICT_WORDS = joinWords(
+  "RESULT_VERDICT_WORDS",
+  nodeWords.RESULT_VERDICT_WORDS
+);
 
 /** How one delivery of a comment's mention or a message to an agent stands, in the focused
  *  row's facts, in words rather than the delivery's `failed`, `pending`, `queued` and `sent`
@@ -1285,88 +1155,15 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
  * A plain label for every attribute that `blocks.json` declares, the server-owned ones too, keyed
  * by the attribute's own name there. The page shows a label where it names an attribute in its
  * own words: the facts of a check and of a result (`nodeFactLabel`) and the chip of a plan task's
- * `needs` (`tree-drafts.ts`, `plan-order.ts`). A typed block's header shows each attribute under
+ * `needs` (`outline-core.ts`, `plan-order.ts`). A typed block's header shows each attribute under
  * its own name, not under this label (`renderTypedBlock`, `features/doc/typed-block-drawing.ts`).
  *
  * A label is lowercase, like the block name it sits under, and the stylesheet adds the colon.
  */
-export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
-  answer: "answer",
-  answered_at: "answered at",
-  answered_by: "answered by",
-  branches: "branches",
-  /** The CI run whose conclusion at the pull request's head is a check's result, read in place
-   *  of one a role records. "CI" keeps its capitals: it is an initialism, not a word. */
-  ci_check: "CI check",
-  /** The GitHub repository, as `owner/repo`, whose CI run proves a check (`ci_repo`, read from
-   *  block schema version 14). */
-  ci_repo: "CI repository",
-  copied_from: "copied from",
-  copied_from_document: "copied from document",
-  /** The author of a decision, which the server writes from who wrote the block. */
-  decided_by: "decided by",
-  docs: "documents",
-  /** The question an agent's decision settles. An ask is drawn as a question (R34). */
-  from_ask: "from question",
-  /** Why the block cannot be answered as written; "invalid" names a verdict, not the reason. */
-  invalid: "problem",
-  /** The workflow supplying the task, not the issue whose page the reader has open. */
-  issue: "source workflow",
-  /** The person who kept the decision as it reads; the server writes it. */
-  kept_by: "kept by",
-  /** The sum of the words that person kept, which the server compares with the words now. */
-  kept_text_sum: "sum of the kept words",
-  kind: "kind",
-  merges: "merges",
-  /** The model a plan role's agent starts on. */
-  model: "model",
-  /** Whether the reader may choose more than one option. */
-  multiple: "more than one answer",
-  needs: "needs",
-  negative_control: "negative control",
-  /** The role a plan task names as its sub-owner (`owner`, read from block schema version 8),
-   *  which writes and changes the task's parts. The issue has an owner of its own, so "owner" alone
-   *  would read as that one, and a label holds no hyphenated word. */
-  owner: "task owner",
-  /** The one block a plan task stands directly under (`parent`, read from block schema version 7). */
-  parent: "stands under",
-  program: "program",
-  /** Whether a newer decision stands in this one's place. */
-  replaced: "replaced",
-  run: "run",
-  selected: "selected",
-  /** The requirements a check or a plan task is there for; the spec's own verb for the edge. */
-  serves: "serves",
-  /** The spec blocks a decision, or the answer of an ask, shaped. */
-  shaped: "shaped",
-  size: "size",
-  skills: "skills",
-  state: "state",
-  /** The steps of Legion a plan task runs, in their order. */
-  steps: "steps",
-  subject: "subject",
-  surface: "surface",
-  title: "title",
-  /** The kind of work a plan role does (`testing`, say), which names the GitHub App its agent
-   *  works as. */
-  type: "type",
-  /** How unsure the agent was of a decision, and in the next one why. */
-  uncertainty: "uncertainty",
-  uncertainty_reason: "why unsure",
-  urgency: "urgency",
-  when: "when",
-} as const);
-
-/**
- * The label of the block attribute `name`. An attribute the module does not declare reads as
- * its own name with each underscore as a space, which a person can read; it is the fallback
- * rather than the answer, because `page-words.test.ts` reads the block schema and fails until
- * the attribute has a label here.
- */
-export function blockAttributeLabel(name: string): string {
-  const labels: Readonly<Record<string, string>> = BLOCK_ATTRIBUTE_LABELS;
-  return labels[name] ?? name.replaceAll("_", " ");
-}
+export const BLOCK_ATTRIBUTE_LABELS = joinWords(
+  "BLOCK_ATTRIBUTE_LABELS",
+  nodeWords.BLOCK_ATTRIBUTE_LABELS
+);
 
 /**
  * A plain label for every fact a node's body draws that is no attribute of a block: what a
@@ -1403,7 +1200,7 @@ export const NODE_FACT_LABELS = joinWords("NODE_FACT_LABELS", {
  *  attribute carries (`blockAttributeLabel`). */
 export function nodeFactLabel(name: string): string {
   const labels: Readonly<Record<string, string>> = NODE_FACT_LABELS;
-  return labels[name] ?? blockAttributeLabel(name);
+  return labels[name] ?? nodeWords.blockAttributeLabel(name);
 }
 
 /**
@@ -1553,7 +1350,7 @@ function stateWordAfterColon(word: string): string {
 
 function glyphNames(): Readonly<Record<string, string>> {
   const names: Record<string, string> = {};
-  for (const type of NODE_TYPES) {
+  for (const type of nodeWords.NODE_TYPES) {
     names[GLYPH_TOKENS.types[type]] = NODE_TYPE_NAMES[type];
   }
   for (const type of STATE_TYPES) {

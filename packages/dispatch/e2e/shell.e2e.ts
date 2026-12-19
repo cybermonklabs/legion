@@ -4,8 +4,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
 import { baseUrl, createIssue, createProject, sessionCookieName } from "./api";
 import { holdFirstRequest } from "./editor";
+import { isLanding, isViewerRead, watchLandings } from "./landing";
+import { pauseClock } from "./page-clock";
 import { failBuildScript, missEntryChunk, recordTabReloads, tabReloads } from "./shell";
 import { expect, test } from "./test";
+import { loadsDocument } from "./traffic";
 import { asUser } from "./users";
 
 /**
@@ -33,6 +36,13 @@ interface NavigationEventTrace {
 
 // It is no stubbed row: the row's own 503s are recorded beside the answer that follows them, and
 // a replay is given the first of them for every ask, so the page never opens.
+//
+// The read the page makes for its viewer is the landing, which answers the viewer beside the
+// page's own data (`web/src/api/queries.ts`, `readLanding`); `/auth/whoami` is what it falls back
+// to for a failure like this one, which says only that this read did not happen. Both are that
+// one read, so both are refused here and both are given back for the Retry: refusing the landing
+// alone would leave the fallback to answer and the banner would never show, and refusing whoami
+// alone would leave the landing to answer it.
 // @pr: Sign-in and tokens: a whoami that fails must leave the person in the app behind a Retry, never on the sign-in page.
 test("a transient whoami failure shows a retry banner and keeps the app, not the sign-in page @pr", async ({
   browser,
@@ -40,7 +50,8 @@ test("a transient whoami failure shows a retry banner and keeps the app, not the
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
 
-  await page.route("**/auth/whoami", (route) =>
+  // Both of them, for the reason above the row.
+  await page.route(isViewerRead, (route) =>
     route.fulfill({
       body: JSON.stringify({ error: "Dispatch is unavailable" }),
       contentType: "application/json",
@@ -54,7 +65,7 @@ test("a transient whoami failure shows a retry banner and keeps the app, not the
   await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Sign in with Google" })).toHaveCount(0);
 
-  await page.unroute("**/auth/whoami");
+  await page.unroute(isViewerRead);
   await page.getByRole("button", { name: "Retry" }).click();
 
   await expect(page.getByText("Signed in as alice")).toBeVisible();
@@ -68,7 +79,10 @@ test("a transient whoami failure shows a retry banner and keeps the app, not the
 // a read gets, and a page that stops on "Couldn't reach Dispatch." then stays there until the
 // person clicks Retry, though Dispatch answers again a moment later (driven against a real server:
 // a write held 15 s across a restart left the page on that message 10 s after it committed). The
-// page asks again while whoami answers that code, and opens once it answers.
+// page asks again while the viewer read answers that code, and opens once it answers. The landing
+// answers it under the same code as whoami, and the page lets it stand rather than falling back
+// (`refusalIsTheAnswer`, `web/src/api/queries.ts`): a page drawn with no head has nothing for its
+// event feed to resume from. So the refusals here are the landing's, and each is one ask.
 //
 // It is no stubbed row: the refusals end in `route.continue()`, which is a request to a server.
 test("a page asks whoami again while it answers EVENT_HEAD_UNAVAILABLE, and opens once it answers", async ({
@@ -82,7 +96,7 @@ test("a page asks whoami again while it answers EVENT_HEAD_UNAVAILABLE, and open
   // retries any other failed read gets.
   const refusals = 5;
   let refused = 0;
-  await page.route("**/auth/whoami", (route) => {
+  await page.route(isViewerRead, (route) => {
     if (refused >= refusals) {
       return route.continue();
     }
@@ -108,6 +122,91 @@ test("a page asks whoami again while it answers EVENT_HEAD_UNAVAILABLE, and open
   expect(refused).toBe(refusals);
 
   await context.close();
+});
+
+// It is no stubbed row: only the unsupported landing is intercepted; whoami and the page's
+// ordinary reads must reach the real server in each fresh context.
+// SLOW(>=2s): Two fresh contexts each draw an Inbox through the ordinary fallback reads.
+test("an unsupported landing falls back once to whoami without waiting", async ({ browser }) => {
+  const cases: unknown[] = [];
+  for (const status of [404, 500]) {
+    await test.step(`${status}`, async () => {
+      const context = await asUser(browser, "alice");
+      try {
+        const page = await context.newPage();
+        const landings = watchLandings(page);
+        const landingReads: string[] = [];
+        const whoamiReads: string[] = [];
+        const ordinaryReads: string[] = [];
+        page.on("request", (request) => {
+          if (request.method() !== "GET") return;
+          const url = new URL(request.url());
+          const read = `GET ${url.pathname}${url.search}`;
+          if (isLanding(url)) landingReads.push(read);
+          else if (url.pathname === "/auth/whoami") whoamiReads.push(read);
+          else if (url.pathname.startsWith("/api/v1/")) ordinaryReads.push(read);
+        });
+        await page.route(isLanding, (route) =>
+          route.fulfill({
+            contentType: "application/json",
+            json:
+              status === 404
+                ? {
+                    code: "NOT_FOUND",
+                    error: "no route for GET /api/v1/landing",
+                    hint: "GET /api/v1 lists every route",
+                  }
+                : { error: "the landing could not be read" },
+            status,
+          })
+        );
+        await page.clock.install();
+        await pauseClock(page);
+        await page.goto("/");
+        // No page time passes here. Restoring the no-route retry leaves whoami unread while
+        // its first wait is held, so this fails a request assertion rather than a paint timeout.
+        await expect
+          .poll(() => whoamiReads.length, `${status}: whoami starts without spending a retry wait`)
+          .toBe(1);
+        expect(landingReads, `${status}: the unsupported landing is sent once`).toHaveLength(1);
+        expect(whoamiReads).toEqual(["GET /auth/whoami"]);
+        expect(await landings(), "an unsupported landing seeds no successful part").toEqual([]);
+        await page.clock.resume();
+
+        await expect(
+          page.getByRole("heading", { exact: true, level: 1, name: "Inbox" })
+        ).toBeVisible();
+        await expect(page.getByText("Nothing needs you")).toBeVisible();
+        expect(ordinaryReads).toEqual(
+          expect.arrayContaining([
+            "GET /api/v1/projects",
+            "GET /api/v1/inbox",
+            "GET /api/v1/credential-requests?approver=me",
+          ])
+        );
+        expect(landingReads).toHaveLength(1);
+        expect(whoamiReads).toHaveLength(1);
+        cases.push({
+          subcase: `${status}`,
+          count: 1,
+          landingReads,
+          whoamiReads,
+          ordinaryReads,
+          counts: {
+            landings: landingReads.length,
+            whoami: whoamiReads.length,
+            successfulLandings: 0,
+          },
+          whoamiWhileClockPaused: true,
+        });
+      } finally {
+        await context.close();
+      }
+    });
+  }
+  console.log(
+    `UNSUPPORTED-LANDING-FALLBACK ${JSON.stringify({ rows: 1, subcases: cases.length, cases })}`
+  );
 });
 
 // It is no stubbed row: the claim is the server's, that logout advanced alice's session
@@ -190,13 +289,27 @@ test("a chunk that fails after a Download link was followed reloads the page @pr
       seen.push({ type: `visibilitychange:${document.visibilityState}` })
     );
   });
+  // Each document this page fetched for an address of this issue: the first and the reload the
+  // failed chunk asks for, which is of the Artifacts tab's address, since that is the tab the
+  // reader is on by then. The `load` event cannot serve as that count: the entry starts the
+  // landed page's document chunks as the document parses (`web/src/app.tsx`,
+  // `preloadRouteChunk`), and a chunk held on the wire, as this row holds one, holds the load
+  // event with it, so the first load would be reported only once the row had let the chunk go.
+  // A reload is a navigation request of the main frame, which the hold does not touch
+  // (`e2e/live-socket.e2e.ts` counts reloads the same way). The Download link is a navigation
+  // request of the main frame too - that is the case this row is about - but to the file's own
+  // address under `/api/`, so naming this issue's addresses counts the reloads and not it.
+  const address = `/issues/${issue.key}`;
   let loads = 0;
-  page.on("load", () => {
-    loads += 1;
+  page.on("request", (request) => {
+    if (!loadsDocument(page, request)) return;
+    if (new URL(request.url()).pathname.startsWith(address)) loads += 1;
   });
 
   try {
-    await page.goto(`/issues/${issue.key}/spec`);
+    // Committed rather than loaded, for the reason above: the load event waits for the held
+    // chunk, and the row holds it until the Download link has been followed.
+    await page.goto(`${address}/spec`, { waitUntil: "commit" });
     const held = await transportCode.held;
     await page.getByRole("tab", { name: /^Artifacts/ }).click();
     const download = page.waitForEvent("download");

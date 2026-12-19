@@ -37,7 +37,7 @@ export function actsFollowing(acts: AbortController | undefined): string | undef
 /**
  * The history state of an address the page put in place of the one the reader followed, as the
  * same following (`useFollowing`): the message fallback's record in Threads
- * (`address-target.ts`), and the issue that owns an item the address named under another issue's
+ * (`address-fallback.ts`), and the issue that owns an item the address named under another issue's
  * key, on either issue page (`reader-acts.ts`'s `ContinuedRedirect`). See the module doc of
  * `components/focus-place.ts`.
  */

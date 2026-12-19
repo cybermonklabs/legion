@@ -2,10 +2,11 @@ import { useMemo } from "react";
 
 import type { IssueDetails } from "../../api/types";
 import type { PublishedReferences } from "../refs/reference-names";
-import type { TreeNode } from "./issue-tree";
-import { STATE_LINES } from "./page-words";
+import type { IssueTreeReads, TreeNode } from "./issue-tree";
+import { useIssueTreeReads } from "./issue-tree-reads";
+import { OUTLINE_STATE_LINES } from "./node-words";
 import { type FailedRead, NO_FAILED_READS } from "./tree-read-state";
-import { type IssueTreeView, type NamesFailure, useIssueTree } from "./useIssueTree";
+import type { IssueTreeView, NamesFailure } from "./useIssueTree";
 
 /** What the outline's reads give (`useOutlineReads`). Each field is one value for as long as the
  *  reads say the same; the object holding them is new on every render. */
@@ -54,7 +55,7 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
               ...namesFailure,
               bringsQuestions: false,
               key: "names",
-              message: STATE_LINES.names_unreadable,
+              message: OUTLINE_STATE_LINES.names_unreadable,
               placesRows: false,
             },
           ],
@@ -64,9 +65,12 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
 
 /**
  * The issue's tree, the reads the outline waits on, and the line of each that stands failed.
- * The lines are `useIssueTree`'s lines of the reads its rows come from, then the names' line,
- * drawn in the outline's words while `IssueTreeView.namesFailure` stands. `readsHeld` is
+ * The lines are `useIssueTreeReads`' lines of the reads its rows come from, then the names'
+ * line, drawn in the outline's words while `IssueTreeView.namesFailure` stands. `readsHeld` is
  * whether the six source reads and every document's blocks hold their answers.
+ *
+ * With no model callback, the tree is the canonical early selection. Mounted callers pass
+ * `buildIssueTree` to add feature facts, gaps and rendering metadata from the same named reads.
  *
  * A source read that stands failed holds nothing (`standsFailed`), so the outline says that it
  * failed. A failed refresh holds the answer its rows are drawn from and says nothing. The
@@ -75,7 +79,10 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
  * without an answer under their sets. The conversation answers also tell a turn the outline
  * leaves out (`useAddressFallback`).
  */
-export function useOutlineReads(issue: IssueDetails): OutlineReads {
+export function useOutlineReads(
+  issue: IssueDetails,
+  model?: (reads: IssueTreeReads) => TreeNode
+): OutlineReads {
   const {
     blocksHeld,
     failed: sourceFailed,
@@ -84,8 +91,13 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
     published,
     reads,
     readsSettled,
-    root,
-  } = useIssueTree(issue);
+    root: selection,
+    treeReads,
+  } = useIssueTreeReads(issue);
+  const root = useMemo(
+    () => (model === undefined ? selection : model(treeReads)),
+    [model, selection, treeReads]
+  );
   const names = useNamesLine(namesFailure);
   const failed = useMemo(
     () => (names.length === 0 ? sourceFailed : [...sourceFailed, ...names]),

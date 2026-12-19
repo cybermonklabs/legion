@@ -978,7 +978,9 @@ test.each(["initial Send", "retry via Send"] as const)(
         const press = pressOfWrite();
         expect(press).not.toBeNull();
         if (retry) expect(press).not.toBe(refusedPress);
-        expect(states).toHaveBeenCalledWith(["preparing-planner"], []);
+        expect(states).toHaveBeenCalledWith(["preparing-planner"], [], {
+          signal: expect.any(AbortSignal),
+        });
         expect(createComment).toHaveBeenCalledTimes(retry ? 1 : 0);
         expect(field.readOnly).toBe(true);
         expect(heldNotDisabled(send, "Send")).toBe(true);

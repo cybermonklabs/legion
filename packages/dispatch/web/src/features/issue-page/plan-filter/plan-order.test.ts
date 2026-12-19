@@ -11,7 +11,7 @@ import { type PlanEntry, planChart, planOrder, writtenOrder } from "./plan-order
  *
  * The nodes are built as `issue-tree.ts` builds them from the plan document's blocks: a task's
  * id is `<slug>#b-<block id>` (`statement-rules.ts`'s `blockNodeId`), and its `needs` are its chips,
- * each naming its target by that target's own `dispatch://` address (`placeBlocks`).
+ * each naming its target by that target's own `dispatch://` address (`servePlacements`).
  */
 
 const KEY = "CORE-1";
@@ -31,8 +31,8 @@ function chip(ref: string, name = ""): NodeChip {
   };
 }
 
-/** The chip the tree draws for one `needs` pointer of a task's block (`tree-drafts.ts`'s
- *  `placeBlocks`): the target's name under the attribute's own word. */
+/** The chip the tree draws for one `needs` pointer of a task's block (`outline-core.ts`'s
+ *  `servePlacements`): the target's name under the attribute's own word. */
 function need(blockId: string): NodeChip {
   return { ...chip(taskRef(blockId), blockId), label: BLOCK_ATTRIBUTE_LABELS.needs };
 }
@@ -160,7 +160,7 @@ test("a task whose needs names a task the plan does not hold waits on nothing", 
 
 test("a chip that is no needs pointer is no need, whatever it names", () => {
   // The chip a task's own words earn, which names a document and no block of it
-  // (`tree-drafts.ts`'s `addDocumentChips`); a chip naming a block of another document whose
+  // (`outline-core.ts`'s `addDocumentChips`); a chip naming a block of another document whose
   // block id a task of this plan also has; and a chip naming a task of this plan that the
   // task's words cite and its `needs` do not. None of them says "needs", so none is one.
   const cited = task("t2");

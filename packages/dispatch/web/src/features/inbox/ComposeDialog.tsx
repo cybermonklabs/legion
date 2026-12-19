@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { api, type WriteMethod } from "../../api/client";
-import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
+import { agentMessagesQuery, broadcastQuery, commentQuery } from "../../api/queries";
 import type {
   Agent,
   BroadcastCreated,
@@ -78,7 +78,6 @@ import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from ".
 import { useAgentRows } from "../refs/agent-registry";
 import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
-import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";

@@ -2,6 +2,7 @@ import { useQueries } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
+import { issueSummaryQuery, referencesQuery } from "../../api/queries";
 import type { TextExtent } from "./code-ranges";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
@@ -9,11 +10,9 @@ import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import {
   answerStillOut,
-  issueSummaryQuery,
   questionReferences,
   REFERENCE_READ,
   readTogetherOptions,
-  referencesQuery,
   resolvedPrefixItems,
   useQuestionMap,
 } from "./reference-target";

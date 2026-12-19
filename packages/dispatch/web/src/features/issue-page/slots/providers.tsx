@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 
+import { storedReading } from "../../decision-card/stored-reading";
 import { DocumentAdmissionProvider } from "../document-admission";
 import { FocusedNodeProvider } from "../focused-node";
+import { StoredReaderContext } from "../issue-tree-reads";
 import { NoTooltips } from "../NoTooltips";
 import { OutlineRequestProvider } from "../outline-request";
 import { OutlineWriterProvider } from "../outline-writer";
@@ -14,6 +16,11 @@ export function ProvidersSlot({
   children,
   issue,
 }: SlotProps & { readonly children: ReactNode }): ReactNode {
+  // Outermost, the reader of a stored text the issue's tree reads an ask's question and a
+  // decision's stored words by (`issue-tree-reads.ts`'s `StoredReaderContext`): it comes with the
+  // page's chunk, never the entry, so every slot's tree reads by it and the reads the shell
+  // starts before that chunk arrives read by none.
+  //
   // The row writer (`outline-writer.tsx`): what the reader's next words answer, which the
   // body's rows set and the foot's box and Details' history read, so it stands above all of
   // them (part G's R7, decisions 18 and 29). Inside `NoTooltips`, so it names a reply's target
@@ -32,22 +39,24 @@ export function ProvidersSlot({
   // reports and the outline's rows read, so no row of a document its room admitted read-only
   // draws the cue that it takes typing (`document-admission.tsx`).
   return (
-    <NoTooltips>
-      <OutlineWriterProvider issueKey={issue.key} openAsks={issue.open_asks}>
-        {/* A later part adds the providers that two slots share here, by lines added. */}
-        <FocusedNodeProvider key={issue.key}>
-          <OutlineRequestProvider>
-            <ViewPressProvider>
-              <DocumentToolbarsProvider>
-                <DocumentAdmissionProvider>
-                  {/* Each slot the root draws. */}
-                  {children}
-                </DocumentAdmissionProvider>
-              </DocumentToolbarsProvider>
-            </ViewPressProvider>
-          </OutlineRequestProvider>
-        </FocusedNodeProvider>
-      </OutlineWriterProvider>
-    </NoTooltips>
+    <StoredReaderContext.Provider value={storedReading}>
+      <NoTooltips>
+        <OutlineWriterProvider issueKey={issue.key} openAsks={issue.open_asks}>
+          {/* A later part adds the providers that two slots share here, by lines added. */}
+          <FocusedNodeProvider key={issue.key}>
+            <OutlineRequestProvider>
+              <ViewPressProvider>
+                <DocumentToolbarsProvider>
+                  <DocumentAdmissionProvider>
+                    {/* Each slot the root draws. */}
+                    {children}
+                  </DocumentAdmissionProvider>
+                </DocumentToolbarsProvider>
+              </ViewPressProvider>
+            </OutlineRequestProvider>
+          </FocusedNodeProvider>
+        </OutlineWriterProvider>
+      </NoTooltips>
+    </StoredReaderContext.Provider>
   );
 }

@@ -26,7 +26,8 @@ import { useKeymap } from "../shell/keymap";
 import { focusIsLoose, isPageMainFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
-import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
+import { outlineItemRoute, useAddressFallback } from "./address-fallback";
+import { useAddressTarget } from "./address-target";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { useListPages } from "./details-leaves";
 import { DETAILS_ROW_ATTRIBUTE, type DetailsRow, useOpenDetailsAt } from "./details-rows";
@@ -41,6 +42,7 @@ import {
 import { IssueCollaboratorList } from "./IssueCollaboratorList";
 import { IssueHistory } from "./IssueHistory";
 import { type IssueAddress, issueAddress } from "./issue-address";
+import { buildIssueTree } from "./issue-tree";
 import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
@@ -419,7 +421,14 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     );
     const expired = landing.signal.aborted;
     if (!expired || !window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
-      if (expired && !drawer?.closedByReader()) drawer?.page?.leaveFocusOnNextOpen();
+      // A history turn lands on its outline ancestor. Opening Details must not let Close take
+      // that focus before the row's landing frame; an expired address takes no focus either.
+      if (
+        (expired || (item !== undefined && drawer?.open === false)) &&
+        !drawer?.closedByReader()
+      ) {
+        drawer?.page?.leaveFocusOnNextOpen();
+      }
       openDetails(true, "automatic");
     }
     // An expired desktop address still reveals People without focus; a phone keeps its modal
@@ -447,6 +456,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     following,
     holdLandedPlace,
     hash,
+    item,
     location,
     openDetails,
     openDetailsAt,
@@ -546,7 +556,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
 /**
  * Tells `onTurn` the turn of a thread the history holds that `address` names, for the
  * following the reader is at (`useFollowing`), as the outline lands on it: the outline's own
- * decision (`address-target.ts`'s `useAddressFallback`, its `agents-only` kind), over the tree
+ * decision (`address-fallback.ts`'s `useAddressFallback`, its `agents-only` kind), over the tree
  * and the reads `slots/body.tsx` hands it (`useOutlineReads`), so it is told once every read the
  * tree is built from has answered, as the outline lands on the turn's nearest drawn ancestor, and
  * taken back as the outline lets go of it. Those reads are the outline's own, under its keys and
@@ -569,7 +579,7 @@ function AddressedHistoryTurn({
   search: string;
 }): null {
   const following = useFollowing();
-  const { reads, readsHeld, root } = useOutlineReads(issue);
+  const { reads, readsHeld, root } = useOutlineReads(issue, buildIssueTree);
   const { reveal } = useAddressTarget(root, address);
   const fallback = useAddressFallback({
     address,

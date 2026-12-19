@@ -50,11 +50,13 @@ J, L, M, N, S, T, U, W, X, Y and Z. Dashboard keeps its words the same way in
 (`web/src/features/decision-card/decision-card-words.ts`).
 Threads keeps its words the same way in `page-words-threads.ts`.
 
-TypeScript reads the keys of a table where the table is declared. The tables
-`PRESET_NAMES`, `CHECK_WHEN_WORDS`, `RESULT_STANDS_WORDS`, `DELIVERY_STATE_WORDS` and
-`AUTHOR_KIND_WORDS` take keys only in `page-words.ts`, because a closed type fixes their keys. The
-type of a part's `add` gives each of them the type `never`, so the type check refuses words for
-one of them in a part's file whose `add` has a literal type, with or without `satisfies PartWords`.
+TypeScript reads the keys of a table where the table is declared.
+The closed tables `PRESET_NAMES`, `CHECK_WHEN_WORDS` and `RESULT_STANDS_WORDS` take their base keys
+in `node-words.ts`.
+`DELIVERY_STATE_WORDS` and `AUTHOR_KIND_WORDS` take theirs in `page-words.ts`.
+A closed type fixes all five tables' keys.
+The type of a part's `add` gives each of them the type `never`, so the type check refuses words
+for one of them in a part's file whose `add` has a literal type, with or without `satisfies PartWords`.
 A case of `page-words.test.ts` refuses such a key, and a key for a table that `page-words.ts` does
 not declare, in any part's file whatever the type of its `add`, and names the file and the table
 (`page-words-parts.ts`, `PartWords.add`).

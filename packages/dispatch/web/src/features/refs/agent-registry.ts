@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -243,6 +244,37 @@ export function useAgentRegistry(
         : statesRegistry(states, values),
     [current, data, failure, fromList, isError, refilling, states, values]
   );
+}
+
+/**
+ * Whether the states of the sessions and roles `names` draws have each been answered at least
+ * once: by a states read naming it that succeeded, or by one that failed, which ends the wait as
+ * an answer does; or, while a full-list reader is open, by the full list's read, answered or
+ * failed, which every states reader reads from then. It stays true through every later read of
+ * them, and turns false again only for a name no read has answered yet. A name `namesValues`
+ * never sends is never waited for.
+ *
+ * It names nothing, counts with no poll and asks no read: what draws the names puts them in the
+ * page's set and reads them (`useAgentRegistry`). It is for a host that draws what holds its reads
+ * (`ReferenceReadsHeld`) only once those answers are in, since a held reader reads them once, as it
+ * is drawn, and follows no answer after (`DrawnTurns`).
+ */
+export function useNamesAnswered(names: RegistryNames): boolean {
+  const client = useQueryClient();
+  const { ledger, page } = registryOf(client);
+  const values = useNamedValues(names);
+  const full = useSyncExternalStore(page.full.subscribe, page.full.any, page.full.any);
+  const list = useQuery({
+    ...agentsQuery(),
+    enabled: false,
+    notifyOnChangeProps: ["data", "errorUpdateCount"],
+  });
+  const answered = useCallback(() => {
+    const states = ledger.snapshot();
+    return values.every((value) => states.entry(value) !== undefined);
+  }, [ledger, values]);
+  const statesAnswered = useSyncExternalStore(ledger.subscribe, answered, answered);
+  return statesAnswered || (full && (list.data !== undefined || list.errorUpdateCount > 0));
 }
 
 /**

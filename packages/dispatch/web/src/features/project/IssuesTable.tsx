@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
+import type { RowSelectionState } from "@tanstack/react-table";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
@@ -38,6 +38,7 @@ import { EpicNameDialog } from "./EpicNameDialog";
 import { useIssueFilters } from "./issue-filters";
 import { tableStorageKey } from "./issues-table-action-storage";
 import { ISSUES_NOT_LOADED, useIssueTableActions } from "./issues-table-actions";
+import { issueTableSearch as fuzzy } from "./issues-table-column-reads";
 import {
   AllInContext,
   type IssueTableColumnId,
@@ -51,6 +52,7 @@ import {
   answeredWhole,
   type IssueListing,
   listsQueued,
+  readsClosedIssues,
   readsInPages,
   useIssueTableItems,
 } from "./issues-table-data";
@@ -65,9 +67,7 @@ import {
   ISSUE_ROW_ATTRIBUTE,
   ISSUE_ROWS_WAIT,
   type Item,
-  isEpic,
-  matchesFilters,
-  matchesSearch,
+  listedTableItems,
   NOBODY_FACET,
   narrowsNothing,
   PAGE_SIZES,
@@ -80,7 +80,7 @@ import { IssueTableSelection, IssueTableStatus, IssueTableToolbar } from "./issu
 import { GroupRow, IssueRow } from "./issues-table-rows";
 import { useTableView } from "./issues-table-view";
 import { OpenedLabelsContext } from "./LabelsGroup";
-import { issueIsUnread } from "./UnreadDot";
+import { ProjectRowScopeReads } from "./ProjectPageReads";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
 /** Status offers Done before the closed issues it would count are read. */
@@ -93,8 +93,6 @@ const NO_ITEMS: Item[] = [];
  *  there are dragged once rather than once per priority. A priority's own page names its own
  *  layout (`priorities/PriorityPage.tsx`). */
 const SCOPED_LAYOUT_KEY = "priority-work";
-
-const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.original, query);
 
 /** The checkbox a row draws for its selection (`issues-table-columns.tsx`'s select column), the
  *  one checkbox every row has. */
@@ -269,7 +267,7 @@ export function IssuesTable({
   const openedLabels = useOpenedGroups();
 
   const statusPicked = (filters.find((filter) => filter.id === "status")?.value ?? []) as string[];
-  const wantsDone = !whole && (statusPicked.length === 0 || statusPicked.includes("done"));
+  const wantsDone = readsClosedIssues(listing, statusPicked);
   const claimPicked = (filters.find((filter) => filter.id === "claim")?.value ?? []) as string[];
   // Which claims have lapsed is the agent registry's answer, read only while the Claimed by
   // filter asks for it: because it is picked, or because its panel is open and counting. It names
@@ -310,28 +308,17 @@ export function IssuesTable({
   // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
   const picked = view.selection;
-  const items = useMemo(() => {
-    const shown = allItems.filter(
-      ({ issue }) =>
-        (picked === null || picked.keys.has(issue.key)) &&
-        (!flags.needsYou || issue.open_asks > 0) &&
-        (!flags.unread || issueIsUnread(issue, userState.data?.[issue.key]?.last_read_seq ?? 0))
-    );
-    if (grouping[0] !== "epic") return shown;
-    // An epic is an ordinary row, except where it is already a group's heading. A heading is
-    // made by the children the table lists — the same filters and search it applies to every
-    // row — so an epic none of the listed rows belongs to keeps its own row rather than leaving
-    // the view with nothing to show it, select it or act on it.
-    const headings = new Set(
-      shown
-        .filter(
-          (item) =>
-            !isEpic(item.issue) && matchesFilters(item, filters) && matchesSearch(item, search)
-        )
-        .map(({ epicKey }) => epicKey)
-    );
-    return shown.filter(({ issue }) => !isEpic(issue) || !headings.has(issue.key));
-  }, [allItems, filters, flags.needsYou, flags.unread, grouping, picked, search, userState.data]);
+  // The flags' two fields alone, which a render that keeps them keeps the rows by.
+  const items = useMemo(
+    () =>
+      listedTableItems(
+        allItems,
+        view,
+        { needsYou: flags.needsYou, unread: flags.unread },
+        userState.data
+      ),
+    [allItems, view, flags.needsYou, flags.unread, userState.data]
+  );
   // What the table is narrowed to, and the way back to every row: removing the chip clears
   // `only=` and leaves every other control where the reader set it. It is a chip of the control
   // row, beside the flags' and the columns', drawn by the same `filterChips` and named as they
@@ -806,6 +793,10 @@ export function IssuesTable({
       ) : null}
       {loaded ? (
         <AllInContext.Provider value={issues.allIn}>
+          <ProjectRowScopeReads
+            rows={model.displayRows.map(({ row }) => row)}
+            visibility={layout.visibility}
+          />
           <OpenedLabelsContext.Provider value={openedLabels}>
             <DataTable
               empty={

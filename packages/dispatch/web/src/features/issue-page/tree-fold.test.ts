@@ -171,7 +171,7 @@ test("a check that has not passed is open and a passed one is not", () => {
   ]);
 });
 
-// A decision sits under the question it settles (`tree-drafts.ts`'s `addDecisions`); wherever it
+// A decision sits under the question it settles (`outline-core.ts`'s `addDecisions`); wherever it
 // is drawn, what opens the path to it is its waiting for the reader's review.
 test("a decision waiting for the reader's review is open and a settled one is not", () => {
   const rows = treeRows(

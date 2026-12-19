@@ -8,16 +8,9 @@ import {
   flexRender,
   functionalUpdate,
   type GroupingState,
-  getCoreRowModel,
-  getExpandedRowModel,
-  getFilteredRowModel,
-  getGroupedRowModel,
-  getPaginationRowModel,
-  getSortedRowModel,
   type Header,
   type OnChangeFn,
   type PaginationState,
-  type RowModel,
   type RowSelectionState,
   type SortingState,
   type Table,
@@ -44,6 +37,7 @@ import { Pager, type PagerOptions } from "./Pager";
 import { TruncatedText } from "./TruncatedText";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
+import { tableRowModels } from "./table-row-models";
 
 /** TanStack's own renderer for a header or a cell, re-exported: the core is the one place the
  *  table library is imported as a value, and a page that draws its own rows needs this to turn
@@ -171,38 +165,6 @@ export interface DataTableModel<Row> {
 }
 
 /**
- * The sorted rows, with the group headings put back in their column's order.
- *
- * TanStack groups first and sorts afterwards, and that sort carries the group rows with it: by
- * the sum of a numeric column, or by the first leaf's value. A group's place is its column's,
- * so the headings are re-ordered once the sort has run, leaving the rows inside each group in
- * the reader's sort. One function serves a table for its whole life — TanStack asks for this
- * model once and keeps it — so the grouping is read from the table's state at every call
- * rather than captured, and the answer is held until the sorted rows or the grouping change,
- * because the expanding and paging steps after it rebuild whenever this returns a new object.
- */
-function sortedByGroup<Row>({ compare, heading }: GroupOrder<Row>) {
-  return (instance: Table<Row>) => {
-    const sorted = getSortedRowModel<Row>()(instance);
-    let last: { from: RowModel<Row>; grouping: string; model: RowModel<Row> } | undefined;
-    return () => {
-      const model = sorted();
-      const grouped = instance.getState().grouping[0];
-      if (grouped === undefined) return model;
-      if (last?.from === model && last.grouping === grouped) return last.model;
-      const headingOf = (row: TableRow<Row>) =>
-        row.getIsGrouped() ? String(row.groupingValue ?? "") : heading(grouped, row.original);
-      const ordered = {
-        ...model,
-        rows: [...model.rows].sort((a, b) => compare(grouped, headingOf(a), headingOf(b))),
-      };
-      last = { from: model, grouping: grouped, model: ordered };
-      return ordered;
-    };
-  };
-}
-
-/**
  * The one TanStack table of the web app, for rows of any type: its sorting, filtering,
  * grouping, paging and selection, the lines a page draws, the virtual rows that draw them and
  * the keys that walk them. The caller keeps the view and the layout, draws each row and gives
@@ -227,9 +189,7 @@ export function useDataTable<Row>({
   viewKey,
 }: DataTableOptions<Row>): DataTableModel<Row> {
   const [expanded, setExpanded] = useState<ExpandedState>(true);
-  const [sortedRowModel] = useState(() =>
-    groupOrder === undefined ? getSortedRowModel<Row>() : sortedByGroup(groupOrder)
-  );
+  const [rowModels] = useState(() => tableRowModels(groupOrder));
   const table = useReactTable({
     data: rows,
     columns,
@@ -260,17 +220,7 @@ export function useDataTable<Row>({
     globalFilterFn: search?.filterFn,
     getColumnCanGlobalFilter: (column) => column.id === search?.column,
     enableRowSelection: selection === undefined ? false : (row) => !row.getIsGrouped(),
-    autoResetPageIndex: false,
-    // A page holds leaf rows, so a big group spans pages instead of making one page huge.
-    paginateExpandedRows: true,
-    autoResetExpanded: false,
-    groupedColumnMode: false,
-    getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    getSortedRowModel: sortedRowModel,
-    getGroupedRowModel: getGroupedRowModel(),
-    getExpandedRowModel: getExpandedRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
+    ...rowModels,
   });
 
   const pageRows = table.getRowModel().rows;

@@ -35,6 +35,7 @@ import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { IssuesTable } from "./IssuesTable";
+import { readProjectIssueView } from "./ProjectPageReads";
 
 type ProjectTab = "architecture" | "issues" | "documents";
 
@@ -60,7 +61,7 @@ export function ProjectPage(): ReactNode {
   const navigate = useNavigate();
   const [issueView, setIssueView] = useUserPreference<IssueView>(
     "project.issue-view",
-    (stored) => (stored === "board" ? "board" : "list"),
+    readProjectIssueView,
     (view) => view
   );
   const [showEdges, setShowEdges] = useUserPreference(

@@ -36,11 +36,12 @@ const WARMUP_PAIRS = 6;
  *  in as many pairs as it goes second. */
 const COUNTED_PAIRS = 32;
 
-/** Start and end, in ms from navigation, of each read the first row waits on, from the page's own
- *  resource timings, so a reading that grew shows which read grew with it; null for a read with no
- *  finished resource timing when the load is read. */
+/** Start and end, in ms from navigation, of each read the first row can wait on, from the page's
+ *  own resource timings, so a reading that grew shows which read grew with it: the landing a cold
+ *  load reads, and the reads the page falls back to where the landing fails; null for a read with
+ *  no finished resource timing when the load is read. */
 type ReadTimes = Readonly<
-  Record<"whoami" | "inbox" | "dismissed", readonly [number, number] | null>
+  Record<"landing" | "whoami" | "inbox" | "dismissed", readonly [number, number] | null>
 >;
 
 /** One timed load of one list. */
@@ -88,6 +89,7 @@ function readTimes(page: Page): Promise<ReadTimes> {
           !url.searchParams.has("cursor")
       ),
       inbox: ran((url) => url.pathname === "/api/v1/inbox"),
+      landing: ran((url) => url.pathname === "/api/v1/landing"),
       whoami: ran((url) => url.pathname === "/auth/whoami"),
     };
   });
@@ -97,7 +99,7 @@ function countedOf(readings: readonly Reading[], list: Reading["list"]): Reading
   return readings.filter((reading) => reading.list === list && reading.pair >= WARMUP_PAIRS);
 }
 
-/** One list's line of the report: its counted loads, their first responses, then its warm-ups. */
+/** One list's line of the report: its counted loads, their first pages, then its warm-ups. */
 function listLine(readings: readonly Reading[], list: Reading["list"]): string {
   const counted = countedOf(readings, list);
   const warmups = readings.filter(
@@ -109,7 +111,7 @@ function listLine(readings: readonly Reading[], list: Reading["list"]): string {
   // A reading is a whole number of tenths of a millisecond, Chromium's clock step for a page that is
   // not cross-origin isolated, so the median of an even count is exact at two places and a reader
   // can recompute it from the readings listed.
-  return `${list} dismissed: median ${middle.toFixed(2)} ms to the first row over ${times(counted)}; first response ${counted
+  return `${list} dismissed: median ${middle.toFixed(2)} ms to the first row over ${times(counted)}; first page ${counted
     .map(({ opening }) => opening.bytes)
     .join(", ")} bytes; warm-up ${times(warmups)}`;
 }
@@ -117,7 +119,7 @@ function listLine(readings: readonly Reading[], list: Reading["list"]): string {
 function readingLine({ list, opening, pair, reads, second }: Reading): string {
   const span = (times: readonly [number, number] | null) =>
     times === null ? "none" : `${times[0].toFixed(1)}-${times[1].toFixed(1)}`;
-  return `pair ${pair + 1}${pair < WARMUP_PAIRS ? " (warm-up)" : ""}, ${second ? "second" : "first"}: ${list} dismissed ${opening.ms.toFixed(1)} ms to the first row; whoami ${span(reads.whoami)}, Inbox asks ${span(reads.inbox)}, Dismissed page ${span(reads.dismissed)} ms`;
+  return `pair ${pair + 1}${pair < WARMUP_PAIRS ? " (warm-up)" : ""}, ${second ? "second" : "first"}: ${list} dismissed ${opening.ms.toFixed(1)} ms to the first row; landing ${span(reads.landing)}, whoami ${span(reads.whoami)}, Inbox asks ${span(reads.inbox)}, Dismissed page ${span(reads.dismissed)} ms`;
 }
 
 async function expectEmptyInbox(login: string): Promise<void> {

@@ -9,7 +9,7 @@ import { BrowserRouter } from "react-router-dom";
 
 import { oneTaskNotifications } from "./api/notify-scheduler";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
-import { App } from "./app";
+import { App, preloadRouteChunk } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import {
   DeploymentResilience,
@@ -37,10 +37,15 @@ if (root === null) {
 
 installChunkFailureRecovery();
 
-// The page at this address loads beside the sign-in read, after the chunk failure handler is in
-// place, rather than once the shell first draws it: a page whose code the browser holds then draws
-// in the shell's first render, with no loading view and no wait for React's retry throttle after
-// one (`preloadRouteAt`, `route-table.tsx`).
+// The chunk this address needs, started here rather than after the landing read answers: the
+// download then overlaps that read's round trip, and the page's own reads follow the landing's
+// answer instead of waiting on a chunk as well (`app.tsx`, `preloadRouteChunk`). It is started
+// after the recovery above, so a chunk that fails to come down is reported as any other is. It
+// starts the three held routes' chunks (`HELD_ROUTE_COMPONENTS`) and the chunks that page draws
+// with; the page at this address, held or not, also loads through `preloadRouteAt`
+// (`route-table.tsx`), beside the sign-in read, so a page whose code the browser holds draws in the
+// shell's first render.
+preloadRouteChunk(window.location.pathname);
 void preloadRouteAt(window.location.pathname);
 
 const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));

@@ -8,7 +8,8 @@ import { installCountingStorage } from "../../__tests__/counting-storage";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AuthenticatedUser } from "../../api/types";
-import { type UserPreference, userPreferenceStorageKey, useUserPreference } from "./userPreference";
+import { type UserPreference, userPreferenceStorageKey } from "./user-preference-key";
+import { useUserPreference } from "./userPreference";
 
 function PreferenceProbe() {
   const [view, setView] = useUserPreference(

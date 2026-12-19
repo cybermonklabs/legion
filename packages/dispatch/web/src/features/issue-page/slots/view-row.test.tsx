@@ -8,6 +8,7 @@ import { Link, MemoryRouter, useLocation } from "react-router-dom";
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
+  dashboardRepliesQuery,
   issueQuery,
   issueResultsQuery,
   referenceTargetsQuery,
@@ -18,7 +19,6 @@ import type {
   MyReplyRow,
   ReferenceTarget,
 } from "../../../api/types";
-import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
@@ -622,8 +622,9 @@ test("under a words filter the view row of an issue that holds no node draws no 
   const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
   try {
     await waitFor(() => expect(reads.names, "the names were never read").toHaveBeenCalled());
+    // The outline's batched names read asks for what a block's words cite too (`cites`).
     expect(reads.names.mock.calls, "the names read named more than the issue's own key").toEqual([
-      [[own]],
+      [[own], { cites: true }],
     ]);
     expect(client.isFetching(), "a read other than the names' is still out").toBe(1);
     expect(drawnCounts(view.container), "the row drew a count with the names read out").toEqual({});

@@ -1,4 +1,4 @@
-import type { ColumnDef, FilterFn, RowData } from "@tanstack/react-table";
+import type { ColumnDef, RowData } from "@tanstack/react-table";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
 import type { UserState } from "../../api/types";
@@ -7,7 +7,6 @@ import { StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
 import { issueNumber, issueProject } from "../../lib/issue-key";
-import { compareTimestamps } from "../../lib/timestamps";
 import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
 import {
   linkHoverText,
@@ -25,7 +24,9 @@ import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { Timestamp } from "../refs/Timestamp";
-import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
+import { type IssueStatus, statusLabel } from "./board-model";
+import { issueIsUnread } from "./issue-unread";
+import { issueColumnReads } from "./issues-table-column-reads";
 import type { IssueListing } from "./issues-table-data";
 import {
   COLUMN_MIN,
@@ -36,10 +37,9 @@ import {
   createdBy,
   ISSUE_TABLE_COLUMNS,
   type Item,
-  matchesFilters,
 } from "./issues-table-model";
 import { LabelsGroup } from "./LabelsGroup";
-import { issueIsUnread, UnreadDot } from "./UnreadDot";
+import { UnreadDot } from "./UnreadDot";
 
 declare module "@tanstack/react-table" {
   interface ColumnMeta<TData extends RowData, TValue> {
@@ -88,8 +88,6 @@ function QueuePlace({ place }: { readonly place: number | undefined }): ReactNod
     </span>
   );
 }
-const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
-  matchesFilters(row.original, [{ id, value }]);
 
 /** How each column renders and sorts, for the reader `userState` describes, with each title
  *  in eight lines at most where the table wraps its titles (`wrapTitles`), ending in '…' with the
@@ -130,9 +128,6 @@ const renderings = (
   },
   priority: {
     header: "Priority",
-    accessorFn: (item) => issuePriority(item.issue).level ?? undefined,
-    sortUndefined: "last",
-    sortDescFirst: false,
     cell: ({ row }) => (
       <PriorityControl
         disabled={row.original.issue.status === "done"}
@@ -143,16 +138,10 @@ const renderings = (
   },
   queue: {
     header: "Queue",
-    accessorFn: (item) => item.queue,
-    sortUndefined: "last",
-    sortDescFirst: false,
     cell: ({ getValue }) => <QueuePlace place={getValue<number | undefined>()} />,
   },
   key: {
     header: "Key",
-    accessorFn: (item) => item.issue.key,
-    sortingFn: (a, b) =>
-      Number(issueNumber(a.original.issue.key)) - Number(issueNumber(b.original.issue.key)),
     // The key whole: in a column too narrow for it on one line it wraps after its hyphen, so the
     // project stands over the number that tells the rows apart, and a project key too long for
     // the column breaks inside it. No column holds every key, so nothing cuts one. The link is
@@ -186,7 +175,6 @@ const renderings = (
   },
   title: {
     header: "Title",
-    accessorFn: (item) => item.issue.title,
     cell: ({ row }) => (
       <div className="min-w-0 space-y-1">
         <Link
@@ -224,10 +212,6 @@ const renderings = (
   },
   status: {
     header: "Status",
-    accessorFn: (item) => item.issue.status,
-    sortingFn: (a, b) =>
-      issueStatuses.indexOf(a.original.issue.status as IssueStatus) -
-      issueStatuses.indexOf(b.original.issue.status as IssueStatus),
     cell: ({ getValue }) => {
       const label = statusLabel(getValue<IssueStatus>());
       return (
@@ -243,21 +227,18 @@ const renderings = (
   },
   epic: {
     header: "Epic",
-    accessorFn: (item) => item.epic,
     cell: ({ getValue }) => (
       <span className={`line-clamp-2 ${textSecondaryOnCanvas}`}>{getValue<string>()}</span>
     ),
   },
   assignee: {
     header: "Assignee",
-    accessorFn: (item) => item.issue.assignee ?? "Unassigned",
     cell: ({ getValue }) => (
       <span className={`whitespace-nowrap ${textSecondaryOnCanvas}`}>{getValue<string>()}</span>
     ),
   },
   author: {
     header: "Created by",
-    accessorFn: (item) => item.author,
     cell: ({ row }) => {
       // A server of the release before the one that added `created_by` sends none, so the cell
       // asks `createdBy`: an absent creator reads as the unknown one rather than reaching
@@ -274,35 +255,21 @@ const renderings = (
   },
   labels: {
     header: "Labels",
-    accessorFn: (item) => (item.issue.labels ?? []).join(", "),
     cell: ({ row }) => (
       <LabelsGroup className="flex min-w-0 flex-wrap gap-1" issue={row.original.issue} />
     ),
   },
   claim: {
     header: "Claimed by",
-    accessorFn: (item) => item.claimedBy,
     cell: ({ row }) => <ClaimChip claim={row.original.issue.claim} wraps={wrapTitles} />,
   },
   asks: {
     header: "Open asks",
-    accessorFn: (item) => item.issue.open_asks,
-    sortDescFirst: true,
     cell: ({ getValue }) =>
       getValue<number>() === 0 ? null : <AttentionBadge count={getValue<number>()} />,
   },
   created: {
     header: "Created",
-    accessorFn: (item) => createdAt(item.issue),
-    // A server of the release before the one that added `created_at` sends none, and the table
-    // sorts such a row last in either direction: TanStack orders an undefined accessor value
-    // before it calls `sortingFn` and then reverses that for a descending sort, so a sorting
-    // function alone would put those rows first under `?sort=-created`. `priority` and `queue`
-    // say the same thing the same way. What `compareTimestamps` then compares is always a time
-    // it can parse. `IssuesTable.test.tsx` sorts a row without a time in both directions.
-    sortUndefined: "last",
-    sortingFn: (a, b) =>
-      compareTimestamps(a.original.issue.created_at, b.original.issue.created_at),
     cell: ({ row }) => {
       // The cell is empty for a row that server sent, which carries no time to show, which the
       // same row of `IssuesTable.test.tsx` reads.
@@ -314,9 +281,6 @@ const renderings = (
   },
   updated: {
     header: "Updated",
-    accessorFn: (item) => item.issue.updated_at,
-    sortingFn: (a, b) =>
-      compareTimestamps(a.original.issue.updated_at, b.original.issue.updated_at),
     cell: ({ getValue }) => (
       <Timestamp
         at={getValue<string>()}
@@ -578,18 +542,13 @@ export function useIssueTableColumns(
       const picks = column.filter?.kind === "picks" ? column.filter : undefined;
       return {
         ...rendering[column.id],
-        id: column.id,
+        ...issueColumnReads(column),
         size: column.size,
         minSize:
           (compact ? COMPACT_COLUMN_MIN[column.id] : undefined) ??
           layout.minimums?.[column.id] ??
           COLUMN_MIN[column.id],
         enableResizing: column.id !== "select",
-        enableSorting: column.sortable !== false,
-        enableColumnFilter: column.filter !== undefined,
-        enableGrouping: picks?.group !== undefined,
-        ...(picks?.group === undefined ? {} : { getGroupingValue: picks.group }),
-        ...(column.filter === undefined ? {} : { filterFn: picks ? inPicks : "includesString" }),
         meta: {
           ...(column.filter?.kind === "text" ? { text: true } : {}),
           ...(picks?.order === undefined ? {} : { order: picks.order }),

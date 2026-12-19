@@ -61,6 +61,11 @@ export function groupIssuesByStatus(issues: readonly IssueSummary[]): BoardColum
   }));
 }
 
+/** Edge rails hold counts, not cards, unless the reader opens those columns. */
+export function boardStatusDrawsCards(status: IssueStatus, showEdges: boolean): boolean {
+  return showEdges || (status !== "icebox" && status !== "done");
+}
+
 export function rankInputForInsertion(
   issues: readonly IssueSummary[],
   insertionIndex: number

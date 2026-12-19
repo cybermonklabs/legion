@@ -28,8 +28,8 @@ import type { DecisionDocuments } from "../decision-card/change-anchor";
 import type { DecisionsRead } from "../issue/decision-entries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { anchoredThreadComments } from "./margin-lists";
 import {
-  anchoredThreadComments,
   fetchPinnedEvents,
   type MarginOwner,
   marginItemId,
@@ -459,7 +459,8 @@ test("a document owner loads asks and comments from the artifact routes, hides p
 
   try {
     await waitFor(() => expect(listArtifactAsks).toHaveBeenCalledWith("artifact-1", "all"));
-    await waitFor(() => expect(listArtifactComments).toHaveBeenCalledWith("artifact-1"));
+    // The margin's read is untimed: it names no press (`readOwnerComments`).
+    await waitFor(() => expect(listArtifactComments).toHaveBeenCalledWith("artifact-1", undefined));
     await waitFor(() =>
       expect(screen.getByLabelText("Document margin state").textContent).toContain("comment-1")
     );

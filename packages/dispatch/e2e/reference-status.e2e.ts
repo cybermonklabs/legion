@@ -20,6 +20,7 @@ import { inboxRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { nodeRow, openIssue, rowWords } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
+import { issueLandingWithout } from "./landing";
 import {
   expandedComment,
   expectIssueReference,
@@ -178,6 +179,10 @@ test("an issue reference draws the words written until its summary answers, then
     await route.continue();
   });
 
+  // A cold load's landing carries the summary of each issue the comment cites (`page.issue.cited`),
+  // so the page would send none to hold. The row gives the page its landing without them, so it
+  // reads each on the route held above and the claim still holds.
+  await issueLandingWithout(page, "cited");
   await page.goto(`/issues/${host.key}/conversation`);
   const body = (await expandedComment(page, comment.id)).locator(RENDERED_BODY).first();
   await expect

@@ -186,7 +186,7 @@ test("a type the model gives no state has no state words, and the ask, the check
   }
   // The ask's words are the block schema's `state` choices and the ways a resolution closes a
   // question (`ASK_RESOLUTION_WORDS`): an ask the server writes `resolved` stands in the state
-  // its resolution names, so the row says what the card beside it says (`tree-drafts.ts`'s
+  // its resolution names, so the row says what the card beside it says (`outline-core.ts`'s
   // `askState`). `resolved` is in both lists under the one word.
   expect(Object.keys(NODE_STATE_WORDS.ask).sort()).toEqual(
     [...new Set([...choicesOf("ask", "state"), ...Object.keys(ASK_RESOLUTION_WORDS)])].sort()
@@ -889,11 +889,11 @@ test("the join adds each file's keys after the table's own, nested as the table 
     answers: [],
   });
 
-  // The tables of `CLOSED_TABLE_NAMES` take keys only in page-words.ts, and the type of `add`
-  // refuses them.
+  // The five tables of `CLOSED_TABLE_NAMES` take base keys only in node-words.ts or page-words.ts,
+  // and the type of `add` refuses them.
   acceptsPartWords({
     add: {
-      // @ts-expect-error `PRESET_NAMES` takes keys only in page-words.ts.
+      // @ts-expect-error `PRESET_NAMES` takes base keys only in node-words.ts.
       PRESET_NAMES: { bogus: "Bogus" },
     },
     unasked: [],
@@ -901,7 +901,7 @@ test("the join adds each file's keys after the table's own, nested as the table 
   });
   acceptsPartWords({
     add: {
-      // @ts-expect-error `CHECK_WHEN_WORDS` takes keys only in page-words.ts.
+      // @ts-expect-error `CHECK_WHEN_WORDS` takes base keys only in node-words.ts.
       CHECK_WHEN_WORDS: { bogus: "Bogus" },
     },
     unasked: [],
@@ -909,7 +909,7 @@ test("the join adds each file's keys after the table's own, nested as the table 
   });
   acceptsPartWords({
     add: {
-      // @ts-expect-error `RESULT_STANDS_WORDS` takes keys only in page-words.ts.
+      // @ts-expect-error `RESULT_STANDS_WORDS` takes base keys only in node-words.ts.
       RESULT_STANDS_WORDS: { bogus: "Bogus" },
     },
     unasked: [],
@@ -944,13 +944,13 @@ test("the join adds each file's keys after the table's own, nested as the table 
   const acceptsWordFile = (_file: WordFile): void => {};
   acceptsWordFile({
     file: "page-words-q.ts",
-    // @ts-expect-error `PRESET_NAMES` takes keys only in page-words.ts.
+    // @ts-expect-error `PRESET_NAMES` takes base keys only in node-words.ts.
     module: { default: noSatisfies },
   });
   // Here `add` is a const of its own, beside an open table's key.
   const closedAdd = { CONTROL_LABELS: {}, PRESET_NAMES: { bogus: "Bogus" } } as const;
   acceptsPartWords({
-    // @ts-expect-error `PRESET_NAMES` takes keys only in page-words.ts.
+    // @ts-expect-error `PRESET_NAMES` takes base keys only in node-words.ts.
     add: closedAdd,
     unasked: [],
     answers: [],
@@ -1000,7 +1000,7 @@ test("each key a part's file adds under add names a table that takes a part's ke
       if (!tables.includes(name)) {
         offenders.push(`${file}: add.${name} names no table of page-words.ts`);
       } else if (closed.includes(name)) {
-        offenders.push(`${file}: add.${name} names a table that takes keys only in page-words.ts`);
+        offenders.push(`${file}: add.${name} names a table that takes no part's keys`);
       }
     }
   }

@@ -3,8 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
-import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
-import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { composerNameOf } from "../conversation/composer-names";
@@ -13,12 +12,9 @@ import type { SaveCommentEdit } from "../conversation/send-request";
 import { type AwayDraft, useUnsentDrafts } from "../conversation/unsent-drafts";
 import { keptForOtherWords, stoppedOfferOf } from "../conversation/useKeptDrafts";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
-import { useProjectArtifact } from "../document/useProjectArtifact";
 import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
-import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
-import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import type { MarginSheetModel } from "./MarginSheet";
@@ -29,8 +25,8 @@ import {
   marginReplySendKey,
   useMargin,
 } from "./margin-context";
+import { composerOwner, useMarginArtifact, useMarginOwner, useMarginRoutes } from "./margin-lists";
 import {
-  composerOwner,
   type MarginItem,
   type MarginItemAction,
   type MarginTab,
@@ -39,7 +35,6 @@ import {
   marginItemMarkId,
   threadMarkId,
   useMarginItems,
-  useMarginOwner,
 } from "./useMarginItems";
 import { useMarginListeners } from "./useMarginListeners";
 
@@ -116,18 +111,12 @@ export function useMarginSheet(
     readerNavigation.current = false;
   });
   // The owner's rule (`useMarginOwner`): today's page knows no address of the new page alone.
-  const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = unknownToShell(pathname, newPage)
-    ? undefined
-    : parseIssuePath(pathname, search);
-  const projectRoute = parseProjectPath(pathname, search);
-  const documentRoute = projectRoute?.kind === "document" ? projectRoute : undefined;
-  const owner = useMarginOwner();
+  const routes = useMarginRoutes();
+  const { document: documentRoute, issue: issueRoute } = routes;
+  const owner = useMarginOwner(routes);
   // The new issue page's Details, where the shell draws that page's frame; undefined elsewhere.
   const drawer = useMarginDrawer();
-  const issueKey = owner?.kind === "issue" ? owner.key : undefined;
-  const documentArtifact = useProjectArtifact(documentRoute);
-  const routeArtifactSlug = issueRoute?.kind === "artifact" ? issueRoute.slug : documentRoute?.slug;
+  const { artifact: visibleArtifact, issue } = useMarginArtifact(owner, routes);
   const queryItem = itemFromSearch(search);
   // In Details the item the address names, and whether the margin is its landing, are the new
   // page's rule (`MarginDrawer.page.routeItem`): an item stands beside the document the address
@@ -200,14 +189,7 @@ export function useMarginSheet(
     setSheetThreadKey(undefined);
   }, [sheetReplySendingNow]);
   const marginRef = useRef<HTMLElement>(null);
-  const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
   const viewer = useQuery(whoAmIQuery());
-  const visibleArtifact =
-    documentRoute === undefined
-      ? routeArtifactSlug === undefined
-        ? primarySpec(issue.data)
-        : artifactAtAddress(issue.data?.artifacts, routeArtifactSlug)
-      : documentArtifact.data;
   const visibleArtifactId = visibleArtifact?.id;
   // The compose of the document the margin shows (`composes`): the one the reader has open there
   // and has not sent, if any, and the number the newest compose there opened under. Each document

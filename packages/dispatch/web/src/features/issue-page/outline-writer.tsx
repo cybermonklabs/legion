@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 
-import { issueAsksQuery } from "../../api/queries";
+import { issueMessagesQuery, ownerAsksQuery, ownerCommentsQuery } from "../../api/queries";
 import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -33,9 +33,8 @@ import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { historyHoldsReply, historyIds, issueAsks } from "./agents-only";
 import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
-import { isStatement } from "./issue-tree";
 import { useMarginDrawer } from "./margin-slot";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { isStatement } from "./outline-core";
 
 /**
  * Where the reader writes on the issue page (R16): the one line at the foot
@@ -320,8 +319,8 @@ export function OutlineWriterProvider({
   // The reads the outline is drawn from, under the keys it reads them by and kept fresh as it
   // keeps them (`reference-target.ts`'s `EVENT_FRESH`), so a reply's target costs no request of its
   // own, and a window focus past the app's 30 s `staleTime` reads none of them again.
-  const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH });
-  const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
+  const asks = useQuery({ ...ownerAsksQuery({ issue: issueKey }), ...EVENT_FRESH });
+  const comments = useQuery({ ...ownerCommentsQuery({ issue: issueKey }), ...EVENT_FRESH });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
   // Routes the landing by the reads both trees share and opens the phone's sheet where needed;
   // the module doc of `components/focus-place.ts` states the rule.
@@ -685,8 +684,8 @@ export interface StatementItem extends Pick<TreeNode, "author" | "text" | "tree"
   /** The document the statement is a block of, by the slug its node id names it by, which the
    *  server's `AnchorInput.artifact` takes as it takes an artifact's id. */
   readonly artifact: string;
-  /** The statement's node id, `<slug>#b-<block id>` (`tree-drafts.ts`'s `blockNodeId`): its row,
-   *  which a landing names (`Landing.under`, of kind `statement`) and `IssueTree.tsx`'s
+  /** The statement's node id, `<slug>#b-<block id>` (`statement-rules.ts`'s `blockNodeId`): its
+   *  row, which a landing names (`Landing.under`, of kind `statement`) and `IssueTree.tsx`'s
    *  `landingParent` finds by node id. A comment anchored to the statement is not drawn under its
    *  row but as a row under the issue, at the outline's end; no margin beside it draws it yet. */
   readonly id: string;
@@ -744,7 +743,7 @@ export function replyItemOf(node: TreeNode): ReplyItem | StatementItem | undefin
 /** The statement a row of the outline is: a `requirement` block of the issue's spec, which the
  *  row carries as `TreeNode.statement` (`isStatement`), read from its node id
  *  `<slug>#b-<block id>` (`slugOfBlockNodeId`). A `requirement` block of the plan, the
- *  Verification or the decisions document is a block and nothing more (`tree-drafts.ts`'s
+ *  Verification or the decisions document is a block and nothing more (`outline-core.ts`'s
  *  `addDocumentBlocks`): it takes no Reply, and no comment is anchored to it from the line.
  *  Undefined for every other row. */
 function statementItemOf(node: TreeNode): StatementItem | undefined {

@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { issueQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { queuedParts } from "../conversation/delivery";
-import { claimHoldingFromRead } from "../issue/ClaimChip";
+import { claimHoldingFromRead } from "../issue/claim-state";
 import { AgentParts, useCachedAgentText } from "../refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
 import { stoppedWriteNote } from "../writes/keyed-write";

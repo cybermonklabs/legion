@@ -1,0 +1,83 @@
+{
+  "properties": {
+    "artifact": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ArtifactWithTrees"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "asks": {
+      "items": {
+        "$ref": "#/components/schemas/AskWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "blocks": {
+      "items": {
+        "$ref": "#/components/schemas/ArtifactBlock"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "cited": {
+      "$ref": "#/components/schemas/LandingCited"
+    },
+    "comments": {
+      "items": {
+        "$ref": "#/components/schemas/CommentWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "references": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GraphReferences"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "subscribers": {
+      "items": {
+        "$ref": "#/components/schemas/Subscriber"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "text": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ArtifactText"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "artifact",
+    "text",
+    "blocks",
+    "asks",
+    "subscribers",
+    "comments",
+    "references"
+  ],
+  "type": "object"
+}

@@ -3,7 +3,7 @@
  *  their own reply, and lists a dismissed thread again, unread, after someone else writes. The
  *  page re-reads those writes and moves focus after its held Send completes. */
 import { inboxThreadRow } from "@legion/contracts";
-import type { InboxRow, MyRepliesResponse } from "../web/src/api/types";
+import type { InboxRow } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -16,7 +16,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { isDismissedPage, pageIds } from "./dismissed-seed";
+import { firstDismissedPage, pageIds } from "./dismissed-seed";
 import { row } from "./dismissed-view";
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import {
@@ -82,16 +82,14 @@ async function expectDismissed(context: BrowserContext, id: string): Promise<voi
   }
 }
 
-/** Proves the returned threads are absent, after the Dismissed page has read successfully. */
+/** Proves the returned threads are absent, after the Dismissed page has read successfully: the
+ *  cold load's landing carries the view's first page (`page.inbox.dismissed`, `seedInboxPage`),
+ *  and `firstDismissedPage` fails where it carries none, as where that read failed. */
 async function expectNotDismissed(context: BrowserContext, ids: readonly string[]): Promise<void> {
   const dismissed = await context.newPage();
   try {
-    const read = dismissed.waitForResponse((response) => isDismissedPage(response));
     await dismissed.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
-    await dismissed.goto("/?show=dismissed");
-    const response = await read;
-    expect(response.ok()).toBe(true);
-    const listed = pageIds((await response.json()) as MyRepliesResponse);
+    const listed = pageIds(await firstDismissedPage(dismissed));
     await expect(inboxList(dismissed)).toBeVisible();
     await frameAndTask(dismissed);
     for (const id of ids) {

@@ -5,6 +5,7 @@ import { createIssue, createProject } from "./api";
 import { nextFrames, scrollOffsets } from "./frames";
 import { issuePage, issueRead, marginShell } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
+import { issueLandingWithout } from "./landing";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -23,6 +24,8 @@ test("tester probe a collaborators address answered after the reader's first act
     await withIssuePage(context, "alice");
     const page = await context.newPage();
     await page.setViewportSize({ width: 1440, height: 900 });
+    // Keep the issue's route as the source, so the shell draws before its held answer.
+    await issueLandingWithout(page, "issue");
     const readPath = `/api/v1/issues/${issue.key}`;
     let held = 0;
     await page.route(

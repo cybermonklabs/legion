@@ -37,7 +37,7 @@ export default {
       in_short_shown: "What you will be shown",
     },
     GAP_LINES: {
-      /** A check whose `serves` names no target at all (`tree-drafts.ts`'s `servePlacements`):
+      /** A check whose `serves` names no target at all (`outline-core.ts`'s `servePlacements`):
        *  it proves no statement, so it stands under the issue with nothing to prove. A check
        *  whose `serves` names a target that is no statement carries `serves_not_requirement`
        *  instead. */

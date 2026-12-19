@@ -34,15 +34,11 @@ import { Identifier, Time } from "../steps/StepsTab";
 import type { ShownState, StepRow } from "../steps/steps-model";
 import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
 import type { HandoffBodyReads } from "./handoff-band";
-import type {
-  HistoryBlock,
-  HistoryDay,
-  HistoryEntry,
-  HistoryTurn,
-  NamedBlock,
-} from "./history-model";
+import type { HistoryBlock, HistoryDay, HistoryEntry, NamedBlock } from "./history-model";
+import type { HistoryTurn } from "./history-threads";
 import { useMarginDrawer } from "./margin-slot";
-import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { DeletedLine, lineOrKindWord } from "./node-line";
+import { useNodeLine } from "./node-line-reads";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";

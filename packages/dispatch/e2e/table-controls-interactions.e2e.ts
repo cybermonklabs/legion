@@ -859,8 +859,11 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
   const scene = await seedSurfaces();
   // Forty more issues, so the List's one page holds rows its table does not draw at all: past
   // the window, and past the rows it draws beyond each end of the window.
-  for (let index = 0; index < 40; index++) {
-    await createIssue({ project: "CORE", title: `Far row ${index}` });
+  for (let index = 0; index < 40; index += 2) {
+    await Promise.all([
+      createIssue({ project: "CORE", title: `Far row ${index}` }),
+      createIssue({ project: "CORE", title: `Far row ${index + 1}` }),
+    ]);
   }
   const main = page.getByTestId("main-content");
   const wrong: string[] = [];

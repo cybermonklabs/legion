@@ -1,16 +1,21 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
-import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueDecisionsQuery,
+  ownerAsksQuery,
+  ownerCommentsQuery,
+} from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { storedReading } from "../../decision-card/stored-reading";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
-import { changeDocumentIds, decisionChanges } from "../decision-review";
+import { changeDocumentIds } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
+import { decisionChanges, treeDocumentIds } from "../outline-core";
 import { treeContext } from "../target-naming";
 import { nodesInOrder } from "../tree-keys";
-import { issueCommentsQuery, treeDocumentIds } from "../useIssueTree";
 import {
   askIdOf,
   type DecisionsEntry,
@@ -25,16 +30,16 @@ import {
  * into the view's parts, so no other file of the view names a read. The decisions read answers
  * each decision as an entry of its node (`entries`): an agent's decision a `decision` block of
  * the spec or of another of the issue's documents, a person's the answered ask itself, which the
- * view reads as the page's tree reads them (`tree-drafts.ts`).
+ * view reads as the page's tree reads them (`outline-core.ts`).
  *
  * The reads are the ones the page's tree is built from: the three reads the tree reads, under
  * the keys `useIssueTree.ts` reads them by, the asks by the tree's own definition of that read
- * (`issueAsksQuery`), and the blocks of each document the tree reads (`treeDocumentIds`) that a
+ * (`ownerAsksQuery`), and the blocks of each document the tree reads (`treeDocumentIds`) that a
  * decision a Change can be asked of stands in (`changeDocumentIds`), under the tree's own key
  * for them (`artifactBlocksQuery`), as the header's count reads them (`IssuePropertiesRow.tsx`),
  * so the view adds no request of its own. Each takes the tree's freshness too (`EVENT_FRESH`),
  * whose own doc gives the reason. The blocks are why a Change stands under the decision whose
- * block holds its anchor (`decision-review.ts`): the quote alone cannot say which, since two
+ * block holds its anchor (`outline-core.ts`): the quote alone cannot say which, since two
  * decisions can hold the same words. Until the blocks answer, a Change stands under the first
  * decision of its document whose words hold its quote. A read that holds no decisions, or that
  * has not answered yet, gives no decision and no error: the view draws the questions alone.
@@ -71,7 +76,7 @@ import {
  *
  * The seam says too which nodes are a write-up of an answered question (`writeUps`) and which
  * question each one restates: a `reading` node the tree places under an answered ask
- * (`tree-drafts.ts`'s `addReadingParents`), which restates the person's answer, and which the
+ * (`outline-core.ts`'s `addReadingParents`), which restates the person's answer, and which the
  * view draws no row for (R9), so an address naming one lands on the row of the question it
  * answers. The asks read says which ask is answered and the decisions read which ask a reading
  * reads (`DecisionEntry.readings`), so only with both can the seam tell.
@@ -135,13 +140,13 @@ export function useDecisionsEntries({
   /** The tree as the Decisions view leaves it. */
   view: TreeNode;
 }): DecisionsEntries {
-  const decisionsRead = useQuery({ ...issueDecisionsQuery(issue.key, true), ...EVENT_FRESH });
+  const decisionsRead = useQuery({ ...issueDecisionsQuery(issue.key), ...EVENT_FRESH });
   const decisions = decisionsRead.data;
-  const asksRead = useQuery({ ...issueAsksQuery(issue.key), ...EVENT_FRESH });
+  const asksRead = useQuery({ ...ownerAsksQuery({ issue: issue.key }), ...EVENT_FRESH });
   const asks = asksRead.data;
   // The issue's comments, which hold the changes a person asked of a decision
-  // (`decision-review.ts`), under the key the tree reads them by (`issueCommentsQuery`).
-  const comments = useQuery({ ...issueCommentsQuery(issue.key), ...EVENT_FRESH }).data;
+  // (`outline-core.ts`), under the key the tree reads them by (`ownerCommentsQuery`).
+  const comments = useQuery({ ...ownerCommentsQuery({ issue: issue.key }), ...EVENT_FRESH }).data;
   // The blocks of each document the tree reads that a decision's block stands in, which name the
   // decision whose block holds each Change's anchor and so the decision it changes, under the
   // key the tree reads them by, as the header's count reads them (`IssuePropertiesRow.tsx`). A
@@ -200,16 +205,16 @@ export function useDecisionsEntries({
     [refetchAsks, refetchDecisions]
   );
   const changes = useMemo(
-    () => decisionChanges(decisions, comments, issue, documents),
+    () => decisionChanges(decisions, comments, issue, documents, storedReading),
     [decisions, comments, issue, documents]
   );
   // How this issue addresses a node, which is the one rule the tree was built with, so a
-  // `shaped` tie resolves to the node it names (`tree-drafts.ts`).
+  // `shaped` tie resolves to the node it names (`target-naming.ts`).
   const nodeIdOf = useMemo(() => treeContext({ issue }).nodeIdOf, [issue]);
   // Each write-up of an answered question the tree holds, by its node's id, with the question it
   // restates: a `reading` node at its first placement in the reading order, which is where the
   // tree places it (`placements`), under an ask that holds an answer, the ask the decisions read
-  // names it a reading of (`tree-drafts.ts`'s `addReadingParents`).
+  // names it a reading of (`outline-core.ts`'s `addReadingParents`).
   const restating = useMemo(() => {
     const placed = placements(root);
     const found = new Map<string, ReadonlySet<string>>();

@@ -187,6 +187,7 @@ import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
 import { answerTo } from "./keyed-writes";
+import { issueLandingWithout } from "./landing";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
@@ -2294,6 +2295,11 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
           await route.continue();
         });
       }
+      // A cold load's landing carries the summary of the issue the cited document is on
+      // (`page.issue.cited`), which would name the link from its first draw. The row gives the page
+      // its landing without it, so it reads that summary on the route held above, late, and the
+      // claim still holds.
+      await issueLandingWithout(page, "cited");
       await gotoIssue(page, `/issues/${seeded.key}/activity`);
       await expect(marginShell(page), "/activity did not open Details").toBeVisible();
       await newestHistoryEntry(page);
@@ -4252,7 +4258,7 @@ async function seedPinnedAgentsTurn(): Promise<{
 // (`IssuePins.tsx`). Followed, the address lands the outline on the turn's nearest drawn
 // ancestor - the issue here, which is no row, so the outline's tab stop, the person's comment -
 // with the note that the thread is in the history, in Details, and opens Details at the history
-// with the turn marked, by one decision (`address-target.ts`'s `useAddressFallback`).
+// with the turn marked, by one decision (`address-fallback.ts`'s `useAddressFallback`).
 test("a pin's link to an agents' turn lands the outline on its nearest drawn ancestor with the note and opens Details at the turn marked", async ({
   browser,
 }) => {
@@ -9130,6 +9136,9 @@ test("the new page's margin draws Referenced by as a button for a nonzero count 
     async () => ({ key: await seedCitedIssue() }),
     async (page, seeded) => {
       const read = (url: URL) => url.pathname === `/api/v1/issues/${seeded.key}`;
+      // The landing carries the issue, so the row answers it null on each load, and the page
+      // reads it on the issue route the row fakes below (`issueLandingWithout`, `e2e/landing.ts`).
+      await issueLandingWithout(page, "issue");
       const desktopProject = test.info().project.name !== "iphone";
       for (const width of desktopProject ? [1440, 390] : [390]) {
         await page.setViewportSize(viewportAt(width));
@@ -9446,6 +9455,8 @@ for (const address of ["collaborators", "activity"] as const) {
       },
       async (page, issue) => {
         await page.setViewportSize(PHONE);
+        // Draw the shell while the address's issue read waits on the route held below.
+        await issueLandingWithout(page, "issue");
         const readPath = `/api/v1/issues/${issue.key}`;
         const first = await holdFirstRequest(page, new RegExp(`${readPath}(?:\\?.*)?$`), {
           method: "GET",

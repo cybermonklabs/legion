@@ -21,11 +21,15 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, issueQuery } from "../../api/queries";
+import {
+  agentMessagesQuery,
+  issueMessagesQuery,
+  issueQuery,
+  listOwnerOf,
+  ownerCommentsQuery,
+  readOwnerComments,
+} from "../../api/queries";
 import type {
-  Actor,
-  CommentWithTrees,
-  DisplayTree,
   MessageRead,
   MessageWithTrees,
   MyReplyAgentRow,
@@ -35,7 +39,6 @@ import type {
 } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
-import { compareTimestamps } from "../../lib/timestamps";
 import {
   badgePrimary,
   quoteAccentBorder,
@@ -55,22 +58,22 @@ import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
-import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
-import { rootOf } from "../conversation/conversation-model";
+import type { ComposerOwner } from "../conversation/composer-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { placeInView } from "../doc/readers-place";
+import { placeInView, whatIsDrawnToScroll, whereTheReaderIs } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
 import { registeredAgent, useAgentStates } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
-import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
@@ -84,30 +87,8 @@ import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-o
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { threadDocument, threadOwner } from "./list-row";
 import { ThreadOn } from "./ThreadOn";
-
-/** One message of a thread, whatever route it was read from. A flattened view model, so the two
- *  marks a corrected post carries are read into it rather than from the row. */
-interface ThreadTurn {
-  readonly id: string;
-  readonly author: Actor;
-  readonly body: string;
-  readonly created_at: string;
-  /** Which record the turn is, so its body is drawn as that record's own text: the comment or
-   *  the issue message the route it was read from answered with. */
-  readonly kind: "comment" | "message";
-  /** The issue that record is on; null for a direct message. */
-  readonly issue: string | null;
-  /** The post's deletion, null for one nobody deleted. */
-  readonly deleted: PostDeletion | null;
-  /** When the post's author last replaced its body; null for one nobody edited. */
-  readonly edited: string | null;
-  /** The reading Go sent with `body`, which the turn draws rather than parsing the markdown
-   *  again (`MarkdownBody`). */
-  readonly tree?: DisplayTree;
-  /** Drawn under the body: an Agent reply the session took as a turn of its live conversation
-   *  says so there. */
-  readonly note?: ReactNode;
-}
+import { ThreadTurnsReads } from "./ThreadTurnsReads";
+import { commentThreadTurns, commentTurn, messageTurn, type ThreadTurn } from "./thread-turns";
 
 /** The text a thread in a document is anchored to, which a card and the pane's fall-back show in
  *  place of the document itself. */
@@ -176,6 +157,10 @@ function ThreadTurnView({
   );
 }
 
+/** How far, in pixels, the box carrying a thread may stand from where its last placement left
+ *  it and still read as the reader not having moved, as `use-follow-latest.ts` reads it. */
+const PLACED_TOLERANCE_PX = 1;
+
 /**
  * The thread as it is drawn: the root, the replies in the reader's order with the oldest read
  * ones folded behind **Show N earlier replies**, and the composer at the end of that order, next
@@ -211,6 +196,7 @@ function ThreadTurns({
   const [order] = useThreadOrder();
   const [showEarlier, setShowEarlier] = useState(false);
   const firstUnread = useRef<HTMLDivElement>(null);
+  const drawnThread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
     order,
@@ -224,11 +210,39 @@ function ThreadTurns({
   // scrolls nothing.
   const openedIn = useRef({ order, threadId });
   if (openedIn.current.threadId !== threadId) openedIn.current = { order, threadId };
+  const orderNow = useRef(order);
+  orderNow.current = order;
   const openAt = openAtFirstUnread && openedIn.current.order === "oldest" ? threadId : undefined;
+  // The thread can draw before the Markdown engine's chunk has arrived - a cold Inbox landing
+  // seeds its comments, so it draws in the first commit - and its bodies are then short: still
+  // pending, or empty where a body carries its tree and waits for the engine to draw it. The
+  // column may not scroll yet, and the placement made in the commit the thread opens in lands
+  // nowhere. So while the thread is open, a body of this thread that paints late
+  // (`onMarkdownLatePaint`) places the reader at the first unread message again, for as long as
+  // the box carrying that message (`whatIsDrawnToScroll`) stands where the last placement left
+  // it: a reader who has scrolled since keeps the place they scrolled to. It is the rule Jump to
+  // latest follows (`features/conversation/use-follow-latest.ts`, `followedAt`), less its reading
+  // of a reader at the top of the box as still placed, since the top here is above the first
+  // unread message rather than at it. A late paint while the reader has another order picked
+  // places nothing, as the pick itself scrolls nothing: the order is read as the paint lands
+  // (`orderNow`) rather than made a dependency, which would place them again on a pick back to
+  // Oldest first. It waits for nothing: the late paint is what says the bodies have grown.
   useEffect(() => {
     if (openAt === undefined) return;
     const unreadFrom = firstUnread.current;
-    if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
+    if (unreadFrom === null) return;
+    const box = whatIsDrawnToScroll(unreadFrom);
+    const place = (): number => {
+      placeInView(unreadFrom, { block: "start" });
+      return whereTheReaderIs(box);
+    };
+    let placedAt = place();
+    return onMarkdownLatePaint((element) => {
+      if (orderNow.current !== "oldest") return;
+      if (drawnThread.current?.contains(element) !== true) return;
+      if (Math.abs(whereTheReaderIs(box) - placedAt) > PLACED_TOLERANCE_PX) return;
+      placedAt = place();
+    });
   }, [openAt]);
   /** The first message of the thread, in drawn order, that the reader has not read. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
@@ -264,7 +278,10 @@ function ThreadTurns({
     />
   );
   return (
-    <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
+    <div className="mt-2 space-y-2" data-inbox-thread={threadId} ref={drawnThread}>
+      <ThreadTurnsReads
+        turns={[...(root === undefined ? [] : [root]), ...shown, ...(showEarlier ? folded : [])]}
+      />
       {root === undefined ? null : turnView(root)}
       {composerFirst ? composer : fold}
       {shown.length === 0 ? null : <div className="space-y-2">{shown.map(turnView)}</div>}
@@ -387,29 +404,25 @@ function CommentThreadBody({
   // Quote reply on the thread's words goes into its box, while the thread takes a reply and none
   // is out (`threads/quote-reply.ts`).
   const { sending } = useSending(threadSendKey(thread.thread_id));
-  const markNewest = useThreadRead(
-    thread,
-    owner.kind === "issue" ? { issue: owner.issueKey } : { artifact: owner.artifactId }
-  );
+  const listOwner = listOwnerOf(owner);
+  const markNewest = useThreadRead(thread, listOwner);
   const issueKey = owner.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  // The reads the issue's Conversation and the document's margin already hold, under their own
-  // keys: the same request, shared rather than made a second time.
-  const commentsKey = commentListKey(owner);
+  // The read the issue's Conversation and the document's margin already hold, under the key all
+  // of them take from the one factory: the same request, shared rather than made a second time.
+  // A cold read of it that the Inbox's open starts is timed for the open's press. It reads
+  // through the factory's own read, so where the column draws before any other reader of the
+  // key, it still takes the list an Inbox landing wrote after the rest of its answer.
+  const commentsQuery = ownerCommentsQuery(listOwner);
   const timing = useInboxOpenRead(
-    commentsKey,
+    commentsQuery.queryKey,
     owner.kind === "issue"
       ? DISPATCH_TIMING_GET_ROUTES.issueComments
       : DISPATCH_TIMING_GET_ROUTES.artifactComments
   );
   const comments = useQuery({
-    queryKey: commentsKey,
-    queryFn: () =>
-      timing.read((press) =>
-        owner.kind === "issue"
-          ? api.listComments(owner.issueKey, undefined, press)
-          : api.listArtifactComments(owner.artifactId, press)
-      ),
+    ...commentsQuery,
+    queryFn: (context) => timing.read((press) => readOwnerComments(listOwner, press)(context)),
   });
   useInboxOpenResult(
     timing.open,
@@ -424,17 +437,7 @@ function CommentThreadBody({
   if (comments.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
-  const byId = new Map(comments.data.map((comment) => [comment.id, comment]));
-  const root = byId.get(thread.thread_id);
-  const replies = comments.data
-    .filter(
-      (comment) => comment.id !== thread.thread_id && rootOf(byId, comment).id === thread.thread_id
-    )
-    .sort(
-      (left, right) =>
-        compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
-    )
-    .map(commentTurn);
+  const { replies, root } = commentThreadTurns(comments.data, thread.thread_id);
   const rootTurn = root === undefined ? undefined : commentTurn(root);
   return (
     <QuotableReplyThread
@@ -483,35 +486,6 @@ function CommentThreadBody({
   );
 }
 
-function commentTurn(comment: CommentWithTrees): ThreadTurn {
-  return {
-    author: comment.author,
-    body: comment.body,
-    created_at: comment.created_at,
-    deleted: postDeletion(comment),
-    edited: comment.edited_at,
-    id: comment.id,
-    issue: comment.issue_key,
-    kind: "comment",
-    tree: comment.body_tree,
-  };
-}
-
-function messageTurn(message: MessageWithTrees, note?: ReactNode): ThreadTurn {
-  return {
-    author: message.author,
-    body: message.body,
-    created_at: message.created_at,
-    deleted: postDeletion(message),
-    edited: message.edited_at,
-    id: message.id,
-    issue: message.issue_key,
-    kind: "message",
-    tree: message.body_tree,
-    ...(note === undefined ? {} : { note }),
-  };
-}
-
 /** An issue message conversation: the root message the row names and every reply under it, as the
  *  issue's Conversation reads them. */
 function MessageThreadBody({
@@ -526,10 +500,10 @@ function MessageThreadBody({
   const { sending } = useSending(threadSendKey(thread.thread_id));
   const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
-  const messagesKey = ["issue-messages", issueKey];
+  const messagesKey = issueMessagesQuery(issueKey).queryKey;
   const timing = useInboxOpenRead(messagesKey, DISPATCH_TIMING_GET_ROUTES.issueMessages);
   const messages = useQuery({
-    queryKey: messagesKey,
+    ...issueMessagesQuery(issueKey),
     queryFn: () => timing.read((press) => api.listIssueMessages(issueKey, press)),
   });
   const read = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);

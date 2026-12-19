@@ -25,6 +25,13 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
+  It answers the landing before a part the server writes after the rest of the body, the Inbox's opened comment list, which `ownerCommentsQuery`'s first read takes from that body.
+
+- `api/queries.ts` owns the query factories used by both the landing seed and mounted readers.
+  A cold load reads the landing before starting the page's remaining requests or live connections; waiting counts and scoped agent states remain direct reads.
+
+- `features/shell/PageReads.tsx` starts a page's reads while its route chunk loads, through the mounted components' own hooks and selection rules.
+  Early and mounted outline readers share `features/issue-page/outline-core.ts`; that pure module imports no feature model, parser or page-word catalog.
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
 

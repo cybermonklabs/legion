@@ -29,7 +29,8 @@ import {
   useClamp,
   useRowOnScreen,
 } from "../NodeRow";
-import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
+import { DeletedLine, lineOrKindWord, NodeParentLine } from "../node-line";
+import { useNodeLine } from "../node-line-reads";
 import { shortDay } from "../node-time";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
 import { useOutlineWriter } from "../outline-writer";

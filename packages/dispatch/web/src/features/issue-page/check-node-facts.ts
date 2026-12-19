@@ -1,15 +1,18 @@
 import { derivedResult } from "@legion/contracts";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
-import { resultRoleWords } from "./check-facts";
+import {
+  NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  NOT_YET_DUE_REASON,
+  resultRoleWords,
+} from "./check-facts";
 import type { NodeFact } from "./issue-tree";
 import {
   CHECK_WHEN_WORDS,
   NODE_STATE_WORDS,
   RESULT_STANDS_WORDS,
   RESULT_VERDICT_WORDS,
-  STATE_LINES,
-} from "./page-words";
+} from "./node-words";
 import { speaksForTheCheckNow } from "./statement-rules";
 
 /**
@@ -31,10 +34,9 @@ import { speaksForTheCheckNow } from "./statement-rules";
  * A `when` reads as words, a `run` as a command with its own copy control, and a screenshot as
  * a picture through the bytes route the page already serves.
  *
- * These facts read the new page's word list (`page-words.ts`), so they live apart from
- * `check-facts.ts`, which today's Verification tab imports: that file holds `resultRoleWords` and
- * the words both pages share, and reads no word list, so the word list stays out of the chunks
- * today's page loads.
+ * The early node-word leaf (`node-words.ts`) supplies their words without loading the full
+ * catalog. `check-facts.ts` holds the result-role words and the words both pages share with
+ * today's Verification tab, and reads no word list.
  */
 
 /** The four attributes of a check, in the order its body draws them, with the CI run that proves
@@ -56,7 +58,8 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
   }
   const reason = check.compared_nothing;
   if (reason === "not_yet_due" || reason === "no_pull_request_on_branches") {
-    facts.push({ draw: "word", name: "compared_nothing", value: STATE_LINES[reason] });
+    const line = reason === "not_yet_due" ? NOT_YET_DUE_REASON : NO_PULL_REQUEST_ON_BRANCHES_REASON;
+    facts.push({ draw: "word", name: "compared_nothing", value: line });
   }
   if (check.ci !== undefined) {
     facts.push({ draw: "text", name: "ci_check", value: check.ci.run });

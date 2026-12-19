@@ -698,7 +698,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers(
-    "usePaneSelection | - | form | if (!snoozing.has(selectedId) && bulkSnoozing.size === 0)",
+    "usePaneSelection | - | form | if (!bandView.snoozing.has(selectedId) && bulkSnoozing.size === 0)",
     { reason: REASONS[13] }
   ),
   ...answers(

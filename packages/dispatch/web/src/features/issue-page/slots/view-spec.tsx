@@ -9,6 +9,7 @@ import { useAddressTarget } from "../address-target";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { briefCounts } from "../IssueThreeThings";
 import { issueAddress } from "../issue-address";
+import { buildIssueTree } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
@@ -43,8 +44,10 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   // the render that draws them, so a reference the page asks for is read once and not again by a
   // row. The body lands on the node the address names only once every read the tree's rows
   // come from has settled (`readsSettled`), for the one reason `SpecFilterBody` gives.
-  const { failed, names, namesHeld, published, readsHeld, readsSettled, root } =
-    useOutlineReads(issue);
+  const { failed, names, namesHeld, published, readsHeld, readsSettled, root } = useOutlineReads(
+    issue,
+    buildIssueTree
+  );
   // What the first group's two rows count, over the whole tree and under the same words filter as
   // the view row's signals, once the tree may be counted (`briefCounts`).
   const counts = useMemo(

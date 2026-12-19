@@ -68,7 +68,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { focusPageMain } from "../shell/roving";
 import { dialogOpen } from "../shell/useDialog";
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { userPreferenceStorageKey } from "../shell/user-preference-key";
 import { stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
@@ -2872,7 +2872,7 @@ function agentsThreadClient() {
 }
 
 // The address of a turn of a thread the history holds (`agents-only.ts`) opens Details at the
-// history with that turn marked by the outline's own decision (`address-target.ts`'s
+// history with that turn marked by the outline's own decision (`address-fallback.ts`'s
 // `useAddressFallback`): once every read the outline's tree is built from has answered, as the
 // outline lands on the turn's nearest drawn ancestor. While one of those reads is out the outline
 // has landed nowhere, and Details stays shut. Details used to decide from the comments and the

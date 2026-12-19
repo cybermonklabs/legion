@@ -23,6 +23,7 @@ import {
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
+import { ownerCommentsQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
 import type { CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
@@ -38,7 +39,6 @@ import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { publishedNames } from "../projection-fixture";
-import { issueCommentsQuery } from "../useIssueTree";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
@@ -706,9 +706,9 @@ describe("the boxes and the send (R9, R11)", () => {
         defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
       })
     );
-    const key = issueCommentsQuery(KEY).queryKey;
+    const key = ownerCommentsQuery({ issue: KEY }).queryKey;
     client.setQueryData(key, [comment]);
-    const observer = new QueryObserver(client, issueCommentsQuery(KEY));
+    const observer = new QueryObserver(client, ownerCommentsQuery({ issue: KEY }));
     const stop = observer.subscribe(() => {});
     const drawn = drawThreads(threadsAt(SETTLED?.id), { client });
     try {

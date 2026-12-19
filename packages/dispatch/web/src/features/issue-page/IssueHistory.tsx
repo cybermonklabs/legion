@@ -1,14 +1,15 @@
-import {
-  replaceEqualDeep,
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { api } from "../../api/client";
-import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
+import {
+  handoffsQuery,
+  issueMessagesQuery,
+  issueResultsQuery,
+  issueStepsQuery,
+  issueUnreadBoundaryQuery,
+  ownerAsksQuery,
+  ownerCommentsQuery,
+} from "../../api/queries";
 import type { IssueDetails, UserState } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -35,11 +36,10 @@ import {
   useHistoryLanding,
   useHistoryLandings,
 } from "./history-landing";
-import { historyLogKey, issueUnreadBoundaryQuery } from "./history-log";
+import { historyLogQuery } from "./history-log";
 import {
   addressedPlace,
   buildHistory,
-  HISTORY_EXCLUDED_TYPES,
   HISTORY_PAGE,
   historyBlocks,
   historyDownTo,
@@ -52,9 +52,6 @@ import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
-
-/** How many events a page of the log holds, as the server answers it. */
-const PAGE = 200;
 
 /** A day's line, the prototype's `.hdl`: 12 px on 18 px at weight 600 in the muted grey, 5 px
  *  above and below, its words as written. */
@@ -150,26 +147,7 @@ export function IssueHistory({
   // The history's own filtered read of the log, leaving out the post-write event types it never
   // draws (`HISTORY_EXCLUDED_TYPES`), under its own key so it never shares Activity's unfiltered
   // cache. `eventRefreshTargets` invalidates `["events", issueKey]`, which covers this key too.
-  const log = useInfiniteQuery({
-    initialPageParam: null as number | null,
-    queryKey: historyLogKey(issueKey),
-    queryFn: ({ pageParam }) =>
-      api.getIssueEvents(
-        issueKey,
-        pageParam === null
-          ? { exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE, order: "desc" }
-          : { before: pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE }
-      ),
-    // A page can hold more than the server's 200 once a read of this key's own log sits above a
-    // full response (mergeEventPages); it is still a full page with older events beneath it.
-    getNextPageParam: (page) => (page.length >= PAGE ? page.at(-1)?.seq : undefined),
-    // A refetch whose read predates an event held in page 0 must not take that event back.
-    structuralSharing: (current, incoming) =>
-      replaceEqualDeep(
-        current,
-        mergeEventPages(current as EventPages | undefined, incoming as EventPages)
-      ),
-  });
+  const log = useInfiniteQuery(historyLogQuery(issueKey));
   // The first event of the whole log past the reader's read mark, shared with the Conversation
   // tab under its key: every thread carries `seq` 0, since the filtered log leaves out the events
   // that write a post, so its first turn's `created_at` against this moment tells whether the
@@ -184,18 +162,15 @@ export function IssueHistory({
   // open of Details reads the cache however long ago the outline read it. The asks tell a reply
   // under a question, the outline's, from one under an approval request.
   const comments = useQuery({
-    queryFn: () => api.listComments(issueKey),
-    queryKey: ["comments", issueKey],
+    ...ownerCommentsQuery({ issue: issueKey }),
     staleTime: Number.POSITIVE_INFINITY,
   });
   const messages = useQuery({
-    queryFn: () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
+    ...issueMessagesQuery(issueKey),
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({
-    queryFn: () => api.listIssueAsks(issueKey, "all"),
-    queryKey: ["asks", issueKey],
+    ...ownerAsksQuery({ issue: issueKey }),
     staleTime: Number.POSITIVE_INFINITY,
   });
   // The runs of the issue's steps, each one entry, read as the Steps tab reads them: through its
@@ -249,7 +224,7 @@ export function IssueHistory({
   // the model is rebuilt only when one of its reads changes.
   const today = dateKey(new Date().toISOString());
   const days = useMemo(() => {
-    // The outline's own ask input (`tree-drafts.ts`), so no turn is in both or neither.
+    // The outline's own ask input (`outline-core.ts`), so no turn is in both or neither.
     const everyAsk = issueAsks(issue.open_asks, asks.data);
     // The blocks are known once every read they come from has answered: the asks read, and the
     // results read where a line names a check's block. A read that failed before it answered

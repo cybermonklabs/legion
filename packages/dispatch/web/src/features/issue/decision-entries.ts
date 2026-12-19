@@ -6,7 +6,7 @@ import { buildDispatchReference } from "../refs/routes";
  * an issue's decisions reads: the Decisions tab, the issue page's tree, its Decisions filter and
  * its count of what waits, a decision's Keep and Change, the margin's decision cards and the
  * spec's stale marks. Each reads `entries` and nothing else of the read, so the page holds that
- * read under its one query key (`spec-marks.ts`'s `issueDecisionsQuery`) with its `entries`
+ * read under its one query key (`issueDecisionsQuery` in `api/queries.ts`) with its `entries`
  * always present (`withEntries`).
  *
  * This module is pure: it holds no React and makes no request.
@@ -125,7 +125,7 @@ function openQuestionEntry(ask: IssueAskRow, issueKey: string): DecisionEntry {
 /**
  * A decision of a read of the release before - one section of the issue's decisions document -
  * as its entry. Its address (`ref`) is its heading block's in that document, which names the
- * document and the block a Keep is written against (`decision-review.ts`'s `decisionDocumentId`
+ * document and the block a Keep is written against (`change-anchor.ts`'s `decisionDocumentId`
  * and `decisionBlockId`), so it names no `document` of its own: the read gives no id for it. A
  * section that cites an ask is a person's decision, which an entry names answered; the asks a
  * section cites are the questions it settles (`from_ask`), and its doubt is a `high`

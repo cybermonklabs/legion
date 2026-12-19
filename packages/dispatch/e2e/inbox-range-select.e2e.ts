@@ -1,7 +1,6 @@
 /** @stack real each range ends in a dismiss, a restore or a snooze the server takes and the list
  *  reads again; a thread arrives live inside a run, and another tab's dismiss reaches the open
  *  page */
-import type { MyRepliesResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -11,7 +10,7 @@ import {
   dismissInbox,
   patchIssue,
 } from "./api";
-import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
+import { firstDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
 import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
 import { drawer } from "./inbox-drawer";
@@ -75,9 +74,7 @@ async function dismissedPage(
 ): Promise<{ page: Page; loaded: string[] }> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
-  const read = page.waitForResponse((response) => isDismissedPage(response));
-  await page.goto("/?show=dismissed");
-  const loaded = pageIds((await (await read).json()) as MyRepliesResponse);
+  const loaded = pageIds(await firstDismissedPage(page));
   expect(loaded).toHaveLength(count);
   await expect(row(page, loaded[0] ?? "")).toBeVisible();
   return { loaded, page };
@@ -506,10 +503,8 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     // The old ?show=dismissed address opens Done and is written back as ?show=done.
     const drill = await createIssue({ project: "CORE", title: "Dismissed drill" });
     await seedDismissedThreads({ count: 300, issueKey: drill.key, prefix: "Drill" });
-    const firstPage = page.waitForResponse((response) => isDismissedPage(response));
-    await page.goto("/?show=dismissed");
+    const loadedIds = pageIds(await firstDismissedPage(page));
     await expect(page).toHaveURL(/[?&]show=done(&|$)/);
-    const loadedIds = pageIds((await (await firstPage).json()) as MyRepliesResponse);
     expect(loadedIds).toHaveLength(200);
     await expect(rows(page).first()).toHaveAttribute("aria-setsize", String(loadedIds.length));
     const span = loadedIds.slice(0, 150);

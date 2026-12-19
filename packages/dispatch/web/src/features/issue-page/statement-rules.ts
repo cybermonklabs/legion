@@ -64,13 +64,13 @@ export function nodeIdOf(
 /**
  * Whether a reference names a statement of `issue` as the review list reads one (R35): a
  * requirement the coverage read `coverage` holds, each compared as the tree addresses it - the
- * requirement by the node `tree-drafts.ts`'s `addRequirements` draws for it, the reference by
+ * requirement by the node `outline-core.ts`'s `addRequirements` draws for it, the reference by
  * `nodeIdOf` - so the spec's block written short (`spec#b-…`) and by the spec's own slug name the
  * same requirement, and another issue's address names none. Nothing is one while that read has
  * not answered, and no other block is one: not a `requirement` block of the spec that read does
  * not hold, which its row draws as a statement all the same (`Draft.statement`), nor a block of
  * any other document. It is the one rule both readers of the list read, the tree's `waiting`
- * (`tree-drafts.ts`'s `addDecisions`) and the header's count, which reads it through
+ * (`outline-core.ts`'s `addDecisions`) and the header's count, which reads it through
  * `features/dashboard/useWaitingItems.ts`, so the count counts the very decisions the tree marks.
  */
 export function coverageStatements(
@@ -172,7 +172,7 @@ export interface CheckStanding {
 /**
  * How a check stands on its own: the page's one reading of a check's state (R10, R17), and the
  * only one - `checkState` is its own fallback and nothing else reads it. The tree's check node
- * holds it (`tree-drafts.ts`'s `addChecks`), so the outline's row, the fold's frontier
+ * holds it (`outline-core.ts`'s `addChecks`), so the outline's row, the fold's frontier
  * (`tree-fold.ts`) and the Verification filter's failing count (`presets.ts`'s `filterSignals`)
  * read it, and so does the Verification filter's body (`statement-state.ts`'s `checkReading`):
  * one check never reads Passed on its row and Failed in the filter. A statement's state reads each
@@ -406,7 +406,7 @@ export function statementState(
  *  so nothing in it is parsed, since a title is no markdown: a parse would read
  *  `1. Migrate the table` as a list item with no label, and leave out the marks of
  *  ``Add `x` flag``. The line of the issue and of a child issue is projected from it
- *  (`issue-tree.ts`'s `lineReading`), and so is the name of a chip naming an issue
+ *  (`outline-core.ts`'s `lineReading`), and so is the name of a chip naming an issue
  *  (`treeContext`), so a row and a chip read one title by one rule. */
 export function titleReading(title: string): DisplayTree {
   return {

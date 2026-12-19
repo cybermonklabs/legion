@@ -19,13 +19,14 @@ import { keptForRole } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
-import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import type { StepRow } from "../steps/steps-model";
 import { historyIds } from "./agents-only";
+import { POST_WRITE_TYPES } from "./history-log";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { addressedEntry, runsOf } from "./history-runs";
+import { type HistoryThread, historyThreads, holdsTurn } from "./history-threads";
 import { CONTROL_LABELS, issueStatusWord, NODE_TYPE_NAMES } from "./page-words";
 
 /**
@@ -58,20 +59,6 @@ export interface HistoryDay {
   readonly entries: readonly HistoryEntry[];
 }
 
-/** One turn of a thread the history holds (`agents-only.ts`), with the marks of a post its author
- *  corrected: when its author last edited it, and its deletion, which stands in place of its
- *  words (`post-marks.ts`). */
-export interface HistoryTurn {
-  readonly at: string;
-  readonly author: Actor;
-  readonly body: string;
-  readonly bodyTree?: DisplayTree;
-  readonly deleted: PostDeletion | null;
-  readonly editedAt: string | null;
-  readonly id: string;
-  readonly kind: "comment" | "message";
-}
-
 export type HistoryEntry =
   | {
       readonly kind: "event";
@@ -99,16 +86,7 @@ export type HistoryEntry =
       readonly files: readonly UploadedFile[];
       readonly seq: number;
     }
-  | {
-      readonly kind: "thread";
-      readonly id: string;
-      readonly at: string;
-      readonly author: Actor;
-      readonly root: HistoryTurn;
-      /** The thread's replies, oldest first. */
-      readonly replies: readonly HistoryTurn[];
-      readonly seq: number;
-    }
+  | HistoryThread
   | {
       /** One run of one step of the issue (`IssueSteps`), at the place `runsOf` gives it, with
        *  its task and its fields as the steps model reads them (`StepRow`), and the handoff its
@@ -172,7 +150,7 @@ export interface HistoryInput {
   readonly artifacts: readonly Artifact[];
   /** The issue's asks, which tell a reply under a question, the outline's, from one under an
    *  approval request (`agents-only.ts`): the outline's own input, the issue's open asks and the
-   *  asks read (`tree-drafts.ts`). */
+   *  asks read (`outline-core.ts`). */
   readonly asks: readonly Pick<Ask, "id" | "kind">[];
   /** The blocks the issue's nodes carry, by block id (`historyBlocks`), or undefined while a read
    *  they come from has not answered. A line that names a block by a UUID names it by its node's
@@ -265,30 +243,9 @@ export function historyBlocks(
   return blocks;
 }
 
-/** The event types that write a post of a comment or message thread: its creation, an edit, a
- *  delete, an answer, and a message taken as an agent's turn. None is a line of the history,
- *  whichever thread it is of: a thread the history holds is drawn from its comments and
- *  messages, each turn whole with its marks, and the outline draws every other thread. */
-const POST_WRITE_TYPES = [
-  "comment.answered",
-  "comment.created",
-  "comment.deleted",
-  "comment.edited",
-  "message.accepted",
-  "message.answered",
-  "message.created",
-  "message.deleted",
-  "message.edited",
-] as const;
-
 // Older Dispatch builds refuse an unknown exclude_types value. Suppress the new receipt
 // locally rather than asking those builds to filter it.
 const POST_WRITES: ReadonlySet<string> = new Set([...POST_WRITE_TYPES, "message.withdrawn"]);
-
-/** The event types the history's read of the log leaves out (`exclude_types`): the post writes,
- *  so a page of the log holds 200 events the history can draw, and a log of thousands of
- *  comments is read in one request. */
-export const HISTORY_EXCLUDED_TYPES = POST_WRITE_TYPES.join(",");
 
 /** The event types of a row the outline draws, which the history leaves out. Every other event
  *  of a comment or a message - a delivery, a resolution, a reopening, an anchor refresh, a
@@ -381,7 +338,7 @@ export function buildHistory(input: HistoryInput): HistoryDay[] {
   }
   entries.push(
     ...uploadRuns(uploads.reverse()),
-    ...threadsOf(input, history),
+    ...historyThreads(input.comments, input.messages, history, input.loadedFrom),
     ...runsOf(input, recorded)
   );
 
@@ -468,15 +425,11 @@ export function placeUnder(
   return last === undefined ? from : placeOf(last);
 }
 
-/** The entry of the thread that holds the turn `id`, its root or a reply, where `days` holds
- *  that thread. */
-export function threadOf(
-  days: readonly HistoryDay[],
-  id: string
-): Extract<HistoryEntry, { kind: "thread" }> | undefined {
+/** The entry of the thread that holds the turn `id`, its root or a reply (`holdsTurn`), where
+ *  `days` holds that thread. */
+export function threadOf(days: readonly HistoryDay[], id: string): HistoryThread | undefined {
   return datedIn(days).find(
-    (one): one is Extract<HistoryEntry, { kind: "thread" }> =>
-      one.kind === "thread" && (one.root.id === id || one.replies.some((reply) => reply.id === id))
+    (one): one is HistoryThread => one.kind === "thread" && holdsTurn(one, id)
   );
 }
 
@@ -570,73 +523,6 @@ function uploadRuns(
     });
   }
   return runs;
-}
-
-/** Each thread the history holds (`agents-only.ts`), as one entry at its first turn: every one
- *  that began inside what the log has read (`HistoryInput.loadedFrom`). A comment under an ask
- *  names the ask (`ask_id`), where the server's climb to a thread's head stops, so the thread of
- *  an approval request is every comment naming it (`agents-only.ts`), whatever its `reply_to`
- *  says: one entry per ask, at its earliest comment, the rest its replies. */
-function threadsOf(input: HistoryInput, ids: ReadonlySet<string>): Dated[] {
-  const threads: Dated[] = [];
-  const comments = (input.comments ?? []).filter((comment) => ids.has(comment.id));
-  const byAsk = new Map<string, typeof comments>();
-  for (const comment of comments) {
-    if (comment.ask_id === null) continue;
-    const thread = byAsk.get(comment.ask_id);
-    if (thread === undefined) byAsk.set(comment.ask_id, [comment]);
-    else thread.push(comment);
-  }
-  for (const thread of byAsk.values()) {
-    const [root, ...replies] = thread.sort((one, other) =>
-      compareTimestamps(one.created_at, other.created_at)
-    );
-    if (root === undefined) continue;
-    threads.push(threadEntry(commentTurn(root), replies.map(commentTurn)));
-  }
-  const unasked = comments.filter((comment) => comment.ask_id === null);
-  const repliesTo = new Map<string, typeof comments>();
-  for (const comment of unasked) {
-    if (comment.reply_to === null) continue;
-    const replies = repliesTo.get(comment.reply_to);
-    if (replies === undefined) repliesTo.set(comment.reply_to, [comment]);
-    else replies.push(comment);
-  }
-  for (const root of unasked) {
-    if (root.reply_to !== null) continue;
-    const replies = (repliesTo.get(root.id) ?? []).sort((one, other) =>
-      compareTimestamps(one.created_at, other.created_at)
-    );
-    threads.push(threadEntry(commentTurn(root), replies.map(commentTurn)));
-  }
-  for (const thread of input.messages ?? []) {
-    if (!ids.has(thread.message.id)) continue;
-    threads.push(threadEntry(messageTurn(thread.message), (thread.replies ?? []).map(messageTurn)));
-  }
-  // A thread stands at its first turn's time (`threadEntry`), so one whose first turn is older
-  // than every event read so far is left out whole, its replies too however recent, until the
-  // page that reaches back to that turn is read: drawn before, it would stand among entries the
-  // log has not read. The address of one of its turns reads the log on until it is in
-  // (`IssueHistory.tsx`).
-  const from = input.loadedFrom;
-  return from === undefined
-    ? threads
-    : threads.filter((thread) => compareTimestamps(thread.at, from) >= 0);
-}
-
-function threadEntry(
-  root: HistoryTurn,
-  replies: readonly HistoryTurn[]
-): Extract<Dated, { kind: "thread" }> {
-  return {
-    at: root.at,
-    author: root.author,
-    id: `thread:${root.id}`,
-    kind: "thread",
-    replies,
-    root,
-    seq: 0,
-  };
 }
 
 /**
@@ -810,32 +696,6 @@ export function recipient(
   return {
     sessionId: session,
     storedTitle: reached === undefined || title === undefined || title === "" ? undefined : title,
-  };
-}
-
-function commentTurn(comment: Comment & Pick<CommentWithTrees, "body_tree">): HistoryTurn {
-  return {
-    at: comment.created_at,
-    author: comment.author,
-    body: comment.body,
-    ...(comment.body_tree === undefined ? {} : { bodyTree: comment.body_tree }),
-    deleted: postDeletion(comment),
-    editedAt: comment.edited_at,
-    id: comment.id,
-    kind: "comment",
-  };
-}
-
-function messageTurn(message: MessageRead["message"]): HistoryTurn {
-  return {
-    at: message.created_at,
-    author: message.author,
-    body: message.body,
-    ...(message.body_tree === undefined ? {} : { bodyTree: message.body_tree }),
-    deleted: postDeletion(message),
-    editedAt: message.edited_at,
-    id: message.id,
-    kind: "message",
   };
 }
 

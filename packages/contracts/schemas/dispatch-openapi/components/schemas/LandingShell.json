@@ -1,0 +1,56 @@
+{
+  "properties": {
+    "agent_states": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/UserAgentStates"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pinned_issues": {
+      "items": {
+        "$ref": "#/components/schemas/IssueSummary"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "priority_summary": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Priorities"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "projects": {
+      "items": {
+        "$ref": "#/components/schemas/Project"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "unread_replies": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "pinned_issues",
+    "projects",
+    "agent_states",
+    "unread_replies",
+    "priority_summary"
+  ],
+  "type": "object"
+}

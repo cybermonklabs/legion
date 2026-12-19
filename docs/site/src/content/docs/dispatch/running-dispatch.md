@@ -215,7 +215,7 @@ So a former address passes no cookie check, no sign-in and no proof check.
 No two addresses of Dispatch share a host name: the canonical address, the served addresses and the former addresses, compared by name at any port.
 Dispatch refuses to start on two addresses with one host name, on an entry spelt otherwise, on either list without `DISPATCH_SERVER_URL`, and on either list with `DISPATCH_DEV_SIGNIN=1`.
 It also refuses a former address on the host name of a `DISPATCH_PROOF_ORIGINS` entry.
-The web app reads the list from `GET /auth/whoami`, which names the canonical address, each served address and each former address, in that order.
+The web app reads the list from `GET /api/v1/landing` when a page starts, or from `GET /auth/whoami` on a server without that route; each names the canonical address, each served address and each former address, in that order.
 The `dispatch` command reads the same list from `GET /api/v1/whoami`, so a link at any of them is the same reference.
 Each line of the access log names the `Host` of its request in `host`, so you see which addresses callers still use before you remove one.
 

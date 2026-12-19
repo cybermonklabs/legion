@@ -11,6 +11,7 @@ import {
   selectEditorText,
 } from "./editor";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { issueLandingWithout } from "./landing";
 import { holdPosts } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -73,6 +74,8 @@ test("tester probe revealing a held margin compose after an unrelated live focus
     // On a cold load below the column width, the kept composer mounts out of sight. Arrival
     // waits for this read before revealCompose opens its sheet and makes autoFocus true.
     await page.setViewportSize({ width: 1100, height: 900 });
+    // The restored compose waits for the comments route held below, not a landing seed.
+    await issueLandingWithout(page, "comments");
     let heldReads = 0;
     let continuedReads = 0;
     let commentsReleased = false;

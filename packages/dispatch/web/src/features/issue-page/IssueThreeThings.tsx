@@ -7,9 +7,10 @@ import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-cl
 import { wordsOf } from "../refs/tree-fragment";
 import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "./first-line";
 import { presetPath } from "./issue-address";
-import { isCheck, type TreeNode } from "./issue-tree";
+import type { TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
 import { type LineNames, referenceStandIns } from "./one-line";
+import { isCheck } from "./outline-core";
 import { authorText, pageChrome } from "./page-structure";
 import {
   type CheckState,

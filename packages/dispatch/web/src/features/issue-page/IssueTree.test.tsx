@@ -43,9 +43,9 @@ import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
 import {
-  issueAsksQuery,
   issueCoverageQuery,
   issueResultsQuery,
+  ownerAsksQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
 import type {
@@ -85,7 +85,7 @@ import {
 } from "./document-admission";
 import { DocumentStage, DocumentStages } from "./document-stage";
 import { type FocusedNode, FocusedNodeProvider, useFocusedNode } from "./focused-node";
-import { IssueTree, ZOOMED_TREE_QUERY } from "./IssueTree";
+import { IssueTree } from "./IssueTree";
 import {
   CLEARANCE,
   FOOT_BOX_ATTRIBUTE,
@@ -106,6 +106,7 @@ import {
   useFocusBranch,
   useOutlineRequest,
 } from "./outline-request";
+import { ZOOMED_TREE_QUERY } from "./outline-scope";
 import {
   LANDING_WAIT_MS,
   type Landing,
@@ -10246,8 +10247,8 @@ test("an address naming a turn of a thread the history holds lands on its neares
 // server stores (`agents-only.ts`'s `historyIds`). A comment thread is agents-only only where
 // no turn of it is under a question (`underQuestion`), none is a person's and its head is tied to
 // no text, and the tree draws
-// an ask only where it is a question (`tree-drafts.ts`'s `addAsks`): no agents-only comment hangs
-// under a drawn ask, and the walk up from one (`address-target.ts`'s `agentsOnlyAncestor`) meets
+// an ask only where it is a question (`outline-core.ts`'s `addAsks`): no agents-only comment hangs
+// under a drawn ask, and the walk up from one (`history-threads.ts`'s `historyLanding`) meets
 // turns of its own thread, then an approval request, which is no node, or nothing, and ends at
 // the issue. A message thread is agents-only only where the Legion daemon wrote its root, and
 // then every message of it is, and the server lists each root - `in_reply_to` null - with every
@@ -11822,7 +11823,7 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
   const asksOut = Promise.withResolvers<never>();
   try {
     const body = renderAddressedBody(`/issues/${KEY}/conversation`, [], StageSlot, issueDetails(), [
-      issueAsksQuery(KEY).queryKey,
+      ownerAsksQuery({ issue: KEY }).queryKey,
     ]);
     const { container } = body.view;
     await failedLines(container, 2, "asks and one more names");
@@ -11844,7 +11845,7 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
     // gate; a comment citing the issue the one more read failed on arrives meanwhile.
     asks.mockReturnValueOnce(asksOut.promise as never);
     await act(async () => {
-      void body.client.invalidateQueries({ queryKey: issueAsksQuery(KEY).queryKey });
+      void body.client.invalidateQueries({ queryKey: ownerAsksQuery({ issue: KEY }).queryKey });
     });
     await waitFor(
       () => expect(asks.mock.calls.length, "the asks read did not run again").toBe(2),
@@ -12131,7 +12132,7 @@ test("a block or the children an address names that the tree holds none of draw 
 // The class search of #4205's 6586a4be: the line `/children` draws on an issue with none left the
 // page while a document added to the issue had its blocks read, which holds the tree's reads out
 // again (`readsHeld`), though the children come with the issue's own read alone
-// (`tree-drafts.ts`'s `addChildren`); it was drawn anew once that read answered, and took the
+// (`outline-core.ts`'s `addChildren`); it was drawn anew once that read answered, and took the
 // focus again. The line stays drawn while the reads are out, with the focus on it.
 test("the line that the issue has no children stays drawn, with the focus on it, while a document added to the issue has its blocks read", async () => {
   setViewport(1440);
@@ -13286,9 +13287,9 @@ async function editDecisionHeading(decided: (title: string) => TreeNode): Promis
 // (`holdEditsToBlock`). An edit of the heading is noted with the words of the decision's own
 // content, its heading and the words under it, the reading left out (`own-act.ts`'s `editNote`).
 // The decisions read sends the decision's reading as that one block, with the reading it closes
-// with left out, and the page's builder marks the node it draws so (`tree-drafts.ts`'s
-// `addDecisions`, `TreeNode.decisionBlock`). A read draws the decision by the same rule
-// (`drawnWords`), and the read that draws the heading's new words spends the edit's note.
+// with left out, and the page's builder marks the node it draws so (`outline-core.ts`'s
+// `addDecisions`, `tree-drafts.ts`, `TreeNode.decisionBlock`). A read draws the decision by the
+// same rule (`drawnWords`), and the read that draws the heading's new words spends the edit's note.
 // A collaborator's edit of the heading then takes the filter's word out, and the read that drops
 // the row is another session's. Noted with the reading's words, the edit was drawn by no read;
 // read by its first block that holds words, as a section of the release before is, the decision
@@ -13304,7 +13305,7 @@ test("the read that draws the reader's edit of a decision's heading spends the e
 });
 
 // The same edit where the decisions read has failed: the outline keeps the decision as the block
-// index draws it (`tree-drafts.ts`'s `addDocumentBlocks`), with the reference read's reading of
+// index draws it (`outline-core.ts`'s `addDocumentBlocks`), with the reference read's reading of
 // the block's whole stored text, its reading included. The builder marks that node too, so a read
 // draws it by its own content, and the read that draws the heading's new words spends the edit's
 // note. Unmarked, it was read by its first block that holds words, its heading, so no read spent

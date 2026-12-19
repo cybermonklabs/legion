@@ -73,6 +73,7 @@ import {
   seedDecisionsLayout,
 } from "./issue-page-q";
 import { openSettledView, verificationBody } from "./issue-page-v";
+import { issueLandingWithout } from "./landing";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -1141,6 +1142,8 @@ test("a late Decisions foot after a reader act and a live focus loss keeps focus
     await withIssuePage(reader, "alice");
     const page = await reader.newPage();
     await page.setViewportSize(DESKTOP);
+    // The foot waits on the asks route held below, not the landing's cached answer.
+    await issueLandingWithout(page, "asks");
     const release = Promise.withResolvers<void>();
     let held = 0;
     await page.route(
@@ -1195,6 +1198,8 @@ async function lateDecisionRow(browser: Browser, addressed: boolean): Promise<vo
     await withIssuePage(reader, "alice");
     const page = await reader.newPage();
     await page.setViewportSize(DESKTOP);
+    // Keep both late-row cases waiting on the asks route through the live focus loss.
+    await issueLandingWithout(page, "asks");
     const released = Promise.withResolvers<void>();
     let requests = 0;
     await page.route(

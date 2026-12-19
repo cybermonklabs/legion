@@ -19,12 +19,12 @@ import {
   linkText,
   secondaryButtonCompact,
 } from "../../theme/shell-classes";
-import { useAgentStates } from "../refs/agent-registry";
 import { Timestamp } from "../refs/Timestamp";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialSessionLines } from "./CredentialSessionLines";
+import { useCredentialAgentStates } from "./credential-scope";
 import { brokerPage } from "./logic/brokerPage";
 import { useMachineCodePage } from "./logic/capabilities";
 import { type CredentialRequests, credentialPendingQuery } from "./pending";
@@ -224,9 +224,7 @@ export function CredentialRequestsSection({
   credentials: CredentialRequests;
   elementTiming?: string | undefined;
 }): ReactNode {
-  const { agents, isError, isPending, refilling } = useAgentStates({
-    sessions: requests.flatMap((row) => [row.session?.enrollment, row.session?.request]),
-  });
+  const { agents, isError, isPending, refilling } = useCredentialAgentStates(requests);
   // Inbox supplies the heading's target only when this section is its sole settled content.
   // `emptyStateMessage` decides whether the list draws an empty state instead.
   // A failure line is never a first-screen target.

@@ -89,6 +89,7 @@ import {
 } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import { assigneeTrigger } from "./issue-page-p";
+import { issueLandingWithout } from "./landing";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
@@ -2757,6 +2758,8 @@ test("a marked card that reaches Details after the reader's first act leaves Det
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const traffic = watchApiRequests(page);
+    // Leave the marked card's comments to the route held through the reader's Close and Tab.
+    await issueLandingWithout(page, "comments");
     const commentsRead = `/api/v1/issues/${key}/comments`;
     let held = 0;
     await page.route(

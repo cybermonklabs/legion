@@ -15,6 +15,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
+import { inboxLandingWithout } from "./landing";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { answeredPost, refusePosts, WRITE_REFUSED } from "./sends";
 import { expect, type Page, test } from "./test";
@@ -153,6 +154,11 @@ for (const view of VIEWS) {
           });
         }
       );
+      // The landing carries the reader's threads and seeds them (`page.inbox.threads`,
+      // `seedInboxPage`), so a cold load given that part never reads the route refused above.
+      // The landing answers it null, as a Dispatch that could not read it does, and the page
+      // reads the threads from that route, which the row refuses.
+      await inboxLandingWithout(page, "threads");
       await page.goto(view);
       await expect
         .poll(() => listState(page), {

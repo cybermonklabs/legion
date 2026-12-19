@@ -109,7 +109,7 @@ const KEPT: DecisionKeep = {
 };
 
 /** The agent's write-up of the person's answer: a `reading` block of the spec, which the tree
- *  draws under the answered ask it reads (`tree-drafts.ts`'s `addReadingParents`). */
+ *  draws under the answered ask it reads (`outline-core.ts`'s `addReadingParents`). */
 const READING = node({
   author: AGENT,
   id: `${SPEC_DOCUMENT.slug}#b-reading`,
@@ -259,7 +259,7 @@ function changeOf(block: string, at: string, body: string): Comment {
 
 /** The spec the decisions read of `made` stands for: its title, then its `## Decisions` part
  *  holding each agent's decision as its `decision` block, in the order `made` holds them, as
- *  the decisions read answers each one's text (`decision-review.ts`'s `decisionContent`). A
+ *  the decisions read answers each one's text (`change-anchor.ts`'s `decisionContent`). A
  *  Change's send reads it to say which place of its quote is the decision's own
  *  (`DecisionActions.tsx`, decision 92). */
 function decisionsText(made: readonly Decision[]): string {
@@ -2021,7 +2021,7 @@ const EDITED_AT = "2026-11-12T11:00:00Z";
 const DELETED_OPENING = `${CONTROL_LABELS.post_deleted_by} ${CONTROL_LABELS.unnamed_author} · `;
 
 /** A comment the session nobody named wrote and deleted, as the model holds it
- *  (`tree-drafts.ts`'s `addTurns`): its delete, and the deleted line as its text, the actor
+ *  (`outline-core.ts`'s `addTurns`): its delete, and the deleted line as its text, the actor
  *  named as no registry knows it and the time as stored, with no reading. */
 function deletedComment(id: string, children: readonly TreeNode[] = []): TreeNode {
   return node({

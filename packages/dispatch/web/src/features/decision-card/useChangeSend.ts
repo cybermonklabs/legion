@@ -4,6 +4,7 @@ import { useCallback, useRef, useState } from "react";
 import type { DecisionEntry } from "../../api/types";
 import type { KeptSurfaceWrite, KeyedWriteResult } from "../writes/useKeyedWrite";
 import { type ChangeInput, readChangeAnchor } from "./change-anchor";
+import { storedReading } from "./stored-reading";
 
 /** What a Send of a Change (`useChangeSend`'s `sendChange`) stands for beyond its words, and what
  *  its surface is told where the Change does not land. */
@@ -67,14 +68,16 @@ export function useChangeSend({
         ? undefined
         : (body: string, sent?: () => void, { dropped, refused, replacing }: ChangeSend = {}) => {
             setReading(true);
-            void readChangeAnchor(queryClient, decision, documentId, quote).then((anchor) => {
-              setReading(false);
-              if (replacing !== undefined && !replacing.discard()) {
-                dropped?.();
-                return;
+            void readChangeAnchor(queryClient, decision, documentId, quote, storedReading).then(
+              (anchor) => {
+                setReading(false);
+                if (replacing !== undefined && !replacing.discard()) {
+                  dropped?.();
+                  return;
+                }
+                send.mutate({ anchor, body }, { onError: () => refused?.(body), onSuccess: sent });
               }
-              send.mutate({ anchor, body }, { onError: () => refused?.(body), onSuccess: sent });
-            });
+            );
           },
   };
 }

@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The Inbox landing reads an opened comment thread''s list through `GET /api/v1/issues/{key}/comments`''s validator and kept answer, so its `opened_reads.comments` is the route''s bytes and a warm landing no longer rebuilds the owner''s whole list or parses its comments again for citations.'
+time: 2026-12-13T23:30:00.000000000Z
+custom:
+    Issue: pr6299

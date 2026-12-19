@@ -407,8 +407,16 @@ test("a withdrawn question the reader was answering keeps its text in the column
     await expect(card.locator("[data-ask-answer]")).toHaveCount(0);
     await expect.poll(() => paneHoldsText(page, typed)).toBe(true);
 
-    // Until the reader selects another row, which shows that row's question and nothing of this
-    // one: the question is gone from the Inbox and its row with it.
+    // The list lets this row go once the Inbox read the retraction started has answered; the
+    // column still keeps the question and the reader's text. A step taken while that read is
+    // still out gives the focus to this row first, and a row under the reader's focus is held in
+    // the list.
+    await expect(row).toHaveCount(0);
+    await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
+    await expect.poll(() => paneHoldsText(page, typed)).toBe(true);
+
+    // The column keeps the question until the reader selects another row, which shows that row's
+    // question and nothing of this one: the question is gone from the Inbox and its row with it.
     await page.keyboard.press("j");
     await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", seed.anchoredAskId);
     await expect(card).toHaveCount(0);

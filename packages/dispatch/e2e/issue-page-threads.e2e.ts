@@ -132,6 +132,7 @@ import {
   threadsView,
   waitingPages,
 } from "./issue-page-threads";
+import { isIssueLanding, isLanding, issueLandingWithout, watchLandings } from "./landing";
 import { refPicker } from "./ref-picker";
 import { expect, test } from "./test";
 import { type ApiRequest, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -690,6 +691,10 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
   await phase(browser, seedWithResolvedQuestion, async (page, seed) => {
     const key = seed.key;
     const reads = watchApiRequests(page);
+    // A cold load's landing carries the reads of Dashboard's newest unread ask and comment threads
+    // (`page.issue.thread_reads`), so Waiting on me would find them read. The row gives the page
+    // its landing without them, so it reads each on its thread's route and the claim still holds.
+    await issueLandingWithout(page, "thread_reads");
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
     expect(
@@ -2144,12 +2149,18 @@ const SIX_READS = {
     url.searchParams.get("limit") === "20" &&
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
+  // The reader's unread threads of the issue and the reader's state, each by whichever request
+  // carries it: a cold page reads both inside its issue's landing, whose one answer seeds each
+  // under the key the page reads it by (`web/src/api/queries.ts`, `seedIssuePage`), and asks
+  // neither route; a page given a landing without one reads it on its own route. Either request
+  // is one read of it.
   replies: (url: URL, key: string) =>
-    url.pathname === "/api/v1/me/replies" &&
-    url.searchParams.get("issue") === key &&
-    url.searchParams.get("state") === "unread" &&
-    !url.searchParams.has("limit"),
-  state: (url: URL) => url.pathname === "/api/v1/me/state",
+    (url.pathname === "/api/v1/me/replies" &&
+      url.searchParams.get("issue") === key &&
+      url.searchParams.get("state") === "unread" &&
+      !url.searchParams.has("limit")) ||
+    isIssueLanding(url, key),
+  state: (url: URL, key: string) => url.pathname === "/api/v1/me/state" || isIssueLanding(url, key),
 } as const;
 
 /** A request as one string of its method, path and sorted query, so two loads compare. */
@@ -2160,6 +2171,14 @@ function readKey(sent: ApiRequest): string {
     .map(([name, value]) => `${name}=${value}`)
     .join("&");
   return `${sent.method} ${url.pathname}${query === "" ? "" : `?${query}`}`;
+}
+
+/** Compare cold page reads without the issue landing's tab, which selects its carried parts. */
+function pageReadKey(sent: ApiRequest): string {
+  const url = new URL(sent.path, "http://dispatch");
+  if (!isLanding(url)) return readKey(sent);
+  url.searchParams.delete("tab");
+  return readKey({ ...sent, path: `${url.pathname}${url.search}` });
 }
 
 /** Whether `sent` is a read of the states of the sessions a page draws. */
@@ -2278,7 +2297,7 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
     await gotoIssue(plan, presetPath(key, "plan"));
     await expectLoadSettled(planReads);
     const planKeys = new Set(
-      planReads.requests.filter((sent) => sent.method === "GET").map(readKey)
+      planReads.requests.filter((sent) => sent.method === "GET").map(pageReadKey)
     );
     await plan.close();
 
@@ -2302,12 +2321,14 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
       ).toBe(1);
     }
     // Each read the Plan view does not send, named by the read of R15 it is, else by its path.
+    // The landing each of the two pages sends is one read of the issue's page (`pageReadKey`),
+    // so the landing of /threads is none of them.
     const named = (sent: ApiRequest) => {
       const url = new URL(sent.path, "http://dispatch");
       const read = Object.entries(SIX_READS).find(([, matches]) => matches(url, key));
       return read?.[0] ?? `${url.pathname}${url.search}`;
     };
-    const extra = gets.filter((sent) => !planKeys.has(readKey(sent))).map(named);
+    const extra = gets.filter((sent) => !planKeys.has(pageReadKey(sent))).map(named);
     expect(
       [...new Set(extra)].sort(),
       "a cold load of /threads sends other reads than All's three pages and the events read"
@@ -2502,6 +2523,8 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
     ]) {
       const cold = await page.context().newPage();
       const reads = watchApiRequests(cold);
+      // Watched only for the load that opens a thread, the one that reads them below.
+      const landings = load.thread === null ? undefined : watchLandings(cold);
       await loadThreads(cold, key, load.id);
       if (load.id === nobody) {
         await expect(
@@ -2528,10 +2551,20 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
           `a cold load of ${load.what} sends ${lookup} other than once`
         ).toBe(1);
       }
-      if (load.thread !== null) {
+      if (landings !== undefined) {
+        // A cold load's landing carries the reads of Dashboard's newest unread ask and comment
+        // threads (`page.issue.thread_reads`), and the page sends none of those itself: the thread
+        // is read once, by its own route or as a thread of the landing.
+        const routed = paths.filter((path) => path === `/api/v1/comments/${load.thread}`).length;
+        const carried = (await landings()).flatMap(
+          (answer) =>
+            answer.page.issue?.thread_reads?.comments?.filter(
+              (read) => read.comment.id === load.thread
+            ) ?? []
+        ).length;
         expect(
-          paths.filter((path) => path === `/api/v1/comments/${load.thread}`).length,
-          `a cold load of ${load.what} reads its thread other than once`
+          routed + carried,
+          `a cold load of ${load.what} reads its thread other than once: ${routed} by its route, ${carried} in its landing`
         ).toBe(1);
       }
       expect(
@@ -2719,6 +2752,8 @@ test("a message address whose record opens after Tab keeps the focus on the read
     await withIssuePage(reader, READER);
     const page = await reader.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
+    // The message fallback must wait on the messages route until after the reader's Tab.
+    await issueLandingWithout(page, "messages");
     const released = Promise.withResolvers<void>();
     let held = 0;
     await page.route(

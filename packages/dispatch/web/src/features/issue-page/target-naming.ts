@@ -1,7 +1,6 @@
 import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
 import type { Artifact, DisplayTree, IssueDetails, ReferenceTarget } from "../../api/types";
 import { blockWords } from "../decision-card/block-words";
-import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
 import { type CitedPost, citesPost } from "../refs/post-citation";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
@@ -10,7 +9,7 @@ import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { firstWordedBlock } from "../refs/tree-fragment";
 import type { IssueTreeReads, NodeChip } from "./issue-tree";
-import { NODE_TYPE_NAMES, NODE_TYPES, type NodeType, PRESET_NAMES } from "./page-words";
+import { NODE_TYPE_NAMES, NODE_TYPES, type NodeType, PRESET_NAMES } from "./node-words";
 import { blockNodeId, nodeIdOf, titleReading } from "./statement-rules";
 
 /**
@@ -88,7 +87,7 @@ export interface TreeContext {
  *   other document by its own name, which is its file name, each read as one text run
  *   (`titleReading`), as a title is. This issue's documents are titled by the issue read, and
  *   another issue's by the batched read: its spec by that issue's title, which the page asks the
- *   read for beside every whole spec it holds (`useIssueTree.ts`'s `treeReferences`), where the
+ *   read for beside every whole spec it holds (`outline-core.ts`'s `treeReferences`), where the
  *   read answered for the issue, and its document by the read's name for it. A document nothing
  *   titles is named by the page's word for a document. The reading carries the page's word for the
  *   document as well (`ReferenceNameReading.chipWord`, `documentWord`), which every chip draws
@@ -100,8 +99,8 @@ export interface TreeContext {
  *   read as one text run (`titleReading`), so nothing in it is parsed. The issue and each child
  *   the issue read lists are named by their whole titles, which that read holds, so their chips
  *   draw the very title their rows draw. Any other issue is named by the read's name for it,
- *   which is the first 240 characters of its title (the server's `refs.excerptRunes`). An issue
- *   the read has not answered for yet has no name, as a block has none.
+ *   which is the first `REFERENCE_EXCERPT_RUNES` characters of its title. An issue the read has
+ *   not answered for yet has no name, as a block has none.
  * - **Anything else** by the read's `name` for it. A component's name is a title, which is no
  *   markdown, and is drawn as the read gives it.
  * - **A post** - a comment, an ask, a part of an ask, a message, or a block of a comment or a
@@ -116,9 +115,12 @@ export interface TreeContext {
  *   question, which a `#id` naming the ask reads it by rather than by its citation
  *   (`KnownReferences.pointers`): the read's `name` for it is the question as stored, which is
  *   markdown whose marks are no word of it (R21), and the read sends no reading of it, so it is
- *   read in the shape of the server's (`storedReading`), whose words are the server's for every
- *   text that holds none of three things (`STORED_TEXT_PARSE`). A whole comment's or message's
- *   words are read by nothing, so no reading of them is made.
+ *   read in the shape of the server's by the reader of a stored text the page hands in
+ *   (`IssueTreeReads.read`, `storedReading`), whose words are the server's for every text that
+ *   holds none of three things (`STORED_TEXT_PARSE`). Before the page's chunk hands that reader
+ *   in, the reading stands pending (`ReferenceNameReading`'s `pending`): the ask is named by its
+ *   citation all the same, and its question names no `#id` until the page draws. A whole
+ *   comment's or message's words are read by nothing, so no reading of them is made.
  *
  * A chip carries the marks the read answers for a post (`NodeChip.deletedAt`, `deletedBy`,
  * `editedAt`), and its reading is of the words alone: a place that draws the name of an edited
@@ -149,8 +151,8 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
   }
   const nodeIdOfReference = nodeIdOf(reads.issue);
   // The whole title of the issue and of each child the issue read lists, by its own address:
-  // the names read cuts a title to its first 240 characters, and the issue read holds these
-  // whole, as the rows draw them.
+  // the names read cuts a title to its first `REFERENCE_EXCERPT_RUNES` characters, and the issue
+  // read holds these whole, as the rows draw them.
   const titles = new Map<string, string>([
     [buildDispatchReference({ key, kind: "issue" }), reads.issue.title],
     ...(reads.issue.children ?? []).map((child): [string, string] => [
@@ -160,7 +162,7 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
   ]);
   // The issue `issueKey` as a link to it is titled: by its whole title where the issue read holds
   // it, and else by the batched read's name for it, where that read answered for the issue. The
-  // page asks it for the issue of every whole spec the tree holds (`useIssueTree.ts`'s
+  // page asks it for the issue of every whole spec the tree holds (`outline-core.ts`'s
   // `treeReferences`), so another issue's spec is titled as a link to it is.
   const titledIssue = (issueKey: string): { readonly title: string } | undefined => {
     const reference = buildDispatchReference({ key: issueKey, kind: "issue" });
@@ -216,9 +218,10 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       if (deleted !== null) return { words: deletedLineText(deleted, ACTOR) };
       // A post is named by its citation (`citing`), so only an ask's words are read. Its name is
       // a head, cut by refs/graph.go resolvedNode.name, not the complete question.
-      return target.kind === "ask" || !citesPost(route)
-        ? { taskComments: EMPTY_CUT, tree: storedReading(target.name, target) }
-        : { words: "" };
+      if (target.kind !== "ask" && citesPost(route)) return { words: "" };
+      return reads.read === undefined
+        ? { pending: true }
+        : { taskComments: EMPTY_CUT, tree: reads.read(target.name, target) };
     }
     if (target.kind === "issue") {
       return { taskComments: WHOLE_TEXT, tree: titleReading(titles.get(reference) ?? target.name) };

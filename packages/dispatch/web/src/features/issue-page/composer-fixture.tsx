@@ -14,6 +14,7 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
+import { ownerCommentsQuery } from "../../api/queries";
 import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
 import { namesValues } from "../refs/agent-registry";
@@ -40,7 +41,6 @@ import {
   type NodeType,
 } from "./page-words";
 import { publishedTree } from "./projection-fixture";
-import { issueCommentsQuery } from "./useIssueTree";
 
 /**
  * The new issue page's box at the foot of its outline, drawn as the page draws it, for a test of
@@ -68,7 +68,7 @@ export const STATEMENT_QUOTE = "The page draws one box. It sits at the foot.";
 /** The statement's words as a new version of the spec writes them. */
 export const STATEMENT_REWRITTEN = "The page draws **one** box, at the foot.";
 
-/** The record a statement's words are a block of: the issue's spec (`tree-drafts.ts`). */
+/** The record a statement's words are a block of: the issue's spec (`outline-core.ts`). */
 export const SPEC_SOURCE = { id: "artifact-spec", issue: KEY, kind: "artifact" } as const;
 
 /** The reads the box and the writer draw from, under the keys the outline reads them by: a
@@ -294,7 +294,10 @@ function Page({
   root: BoxTree;
 }): ReactNode {
   held.writer = useOutlineWriter();
-  const comments = useQuery({ ...issueCommentsQuery(KEY), enabled: typeof root === "function" });
+  const comments = useQuery({
+    ...ownerCommentsQuery({ issue: KEY }),
+    enabled: typeof root === "function",
+  });
   const tree = typeof root === "function" ? root(comments.data ?? []) : root;
   // The conversation's current point, as the body slot reads it from the whole tree (R12).
   const point = useCurrentPoint(tree);

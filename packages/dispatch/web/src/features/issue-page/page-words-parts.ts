@@ -7,10 +7,11 @@
  * the keys that each part's file adds to that table, in the order of `WORD_FILES`. Then it
  * freezes the copy. So two parts that add words change no common line.
  *
- * Where a word goes is the list in the header of `page-words.ts`. The five tables of
- * `CLOSED_TABLE_NAMES` take keys only in `page-words.ts`: `PartWords.add` says what the type check
- * refuses for them, and what only a case of `page-words.test.ts` refuses. A key that two files
- * give is a clash, and `page-words.test.ts` fails on each clash.
+ * Where a word goes is the list in the header of `page-words.ts`. The tables of
+ * `CLOSED_TABLE_NAMES` take keys only from their declarations in `node-words.ts` or
+ * `page-words.ts`, never from a part. `PartWords.add` says what the type check refuses for
+ * them, and what only a case of `page-words.test.ts` refuses. A key that two files give is a
+ * clash, and `page-words.test.ts` fails on each clash.
  *
  * This module imports nothing from `page-words.ts`, because `page-words.ts` imports it. A part's
  * file imports only the type `PartWords` from here.
@@ -69,8 +70,8 @@ export const TABLE_NAMES = [
 /** One table of `page-words.ts`, by its name. */
 export type TableName = (typeof TABLE_NAMES)[number];
 
-/** The tables that take keys only in `page-words.ts`. A closed type fixes the keys of each one,
- *  and its `satisfies` reads the literal of `page-words.ts`. So a part's file gives them no key:
+/** The five tables that take no part's keys. Their base declarations live in `node-words.ts` or
+ *  `page-words.ts`, and a closed type fixes their keys.
  *  `PartWords.add` says how that is held. */
 export const CLOSED_TABLE_NAMES = [
   "PRESET_NAMES",
@@ -80,7 +81,7 @@ export const CLOSED_TABLE_NAMES = [
   "AUTHOR_KIND_WORDS",
 ] as const satisfies readonly TableName[];
 
-/** A table that takes keys only in `page-words.ts`. */
+/** A table that takes no part's keys. */
 type ClosedTableName = (typeof CLOSED_TABLE_NAMES)[number];
 
 /** The default export of a part's file. */

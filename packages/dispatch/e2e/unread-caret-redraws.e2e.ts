@@ -11,6 +11,7 @@ import {
   putDocumentRead,
 } from "./api";
 import { documentEditor, marginCard, markSpan, openSpec, placeCaret } from "./editor";
+import { issueLandingWithout } from "./landing";
 import { type HeldReads, holdReads } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
 import {
@@ -169,6 +170,7 @@ for (const path of paths) {
       } else if (path === "reference title") {
         const reference = await createIssue({ project: "CORE", title: REFERENCE_TITLE });
         expect(reference.key, "the issue the reference paragraph names").toBe(REFERENCE_KEY);
+        await issueLandingWithout(page, "cited");
         // Only the requests that carry CORE-2's title/status summary are held: DocumentReferences
         // resolves this other issue through issueSummaryQuery, which the document view sends
         // inside its read of several. CORE-1's issue, document text and document room still load.

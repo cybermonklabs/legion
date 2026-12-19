@@ -209,18 +209,27 @@ func (s *server) requireProjectDocument(w http.ResponseWriter, r *http.Request, 
 // the listener is asked; so does a removal by a caller that removes without the person scope. A
 // person's removal of an issue's subscriber is held to no project (removesAsPerson).
 func (s *server) requireSeenProject(w http.ResponseWriter, r *http.Request, caller model.Actor, project string, missing error) bool {
-	if project != "" {
-		viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
-		}
-		if viewerReads(viewer, project) {
-			return true
-		}
+	seen, err := s.seesProject(r.Context(), caller, project)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
 	}
-	s.writeHandlerError(w, r, missing)
-	return false
+	if !seen {
+		s.writeHandlerError(w, r, missing)
+	}
+	return seen
+}
+
+// The landing cannot write a refusal for one part, so it shares this decision with the routes.
+func (s *server) seesProject(ctx context.Context, caller model.Actor, project string) (bool, error) {
+	if project == "" {
+		return false, nil
+	}
+	viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+	if err != nil {
+		return false, err
+	}
+	return viewerReads(viewer, project), nil
 }
 
 func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, bases ...string) {
@@ -232,20 +241,33 @@ func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, bases 
 }
 
 // subscribersOf is every session whose Envoy interests deliver events published under any base,
-// newest heartbeat first: what the /api/v1 subscriber lists answer (writeSubscribers), and what
-// GET /api/v2/issues/{key}/subscribers and GET /api/v2/artifacts/{id}/subscribers page. It writes
-// the listener's refusal itself and answers false.
+// newest heartbeat first (loadSubscribers): what the /api/v1 subscriber lists answer
+// (writeSubscribers), and what GET /api/v2/issues/{key}/subscribers and GET
+// /api/v2/artifacts/{id}/subscribers page. It writes the listener's refusal itself and answers
+// false.
 func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...string) ([]subscriber, bool) {
-	if s.deps.Envoy == nil {
-		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+	result, err := s.loadSubscribers(r.Context(), bases...)
+	if err != nil {
+		s.writeEnvoyError(w, r, err)
 		return nil, false
+	}
+	return result, true
+}
+
+// loadSubscribers is the read behind the subscriber routes of both versions (subscribersOf):
+// every session the listener holds an interest of that would be delivered an event published
+// under any of bases, newest seen first. A deployment with no listener configured is
+// ENVOY_UNAVAILABLE, the 503 the subscriber routes answer for it. GET /api/v1/landing carries
+// the same list beside the issue or the document its page opens.
+func (s *server) loadSubscribers(ctx context.Context, bases ...string) ([]subscriber, error) {
+	if s.deps.Envoy == nil {
+		return nil, errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 	}
 	interests := make(map[string]listenerwire.InterestRow)
 	for _, base := range bases {
-		rows, err := s.deps.Envoy.ListInterests(r.Context(), base+subscriberSubjectSuffix)
+		rows, err := s.deps.Envoy.ListInterests(ctx, base+subscriberSubjectSuffix)
 		if err != nil {
-			s.writeEnvoyError(w, r, err)
-			return nil, false
+			return nil, err
 		}
 		for _, interest := range rows {
 			if previous, found := interests[interest.SessionID]; found {
@@ -262,10 +284,9 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 			}
 		}
 	}
-	sessions, err := s.deps.Envoy.Sessions(r.Context())
+	sessions, err := s.deps.Envoy.Sessions(ctx)
 	if err != nil {
-		s.writeEnvoyError(w, r, err)
-		return nil, false
+		return nil, err
 	}
 	// Every session the registry holds a record of, whatever its state; the row decides what
 	// the subscriber reads as, so this is no longer the list of the live ones.
@@ -305,7 +326,7 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		}
 		return result[left].SessionID < result[right].SessionID
 	})
-	return result, true
+	return result, nil
 }
 
 // removesAsPerson answers whether a subscriber DELETE's caller removes as a person: a person at a

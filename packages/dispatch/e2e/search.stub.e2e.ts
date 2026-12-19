@@ -13,7 +13,13 @@ import { expect } from "@playwright/test";
 
 import { answerAsk, createAsk, createIssue, createProject } from "./api";
 import { modKey } from "./keyboard-palette";
-import { openSearchFromRail, searchSession, searchTerm, seedSearchFixture } from "./search";
+import {
+  openSearchFromRail,
+  searchable,
+  searchSession,
+  searchTerm,
+  seedSearchFixture,
+} from "./search";
 import { stubbed } from "./stub/stub-test";
 
 /** The file's own three issues - a document, a comment and a message - with the three hits the
@@ -49,6 +55,7 @@ const phoneTest = stubbed(async () => {
 const groupTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Conversation view" });
+  await searchable("conversation", "issue", issue.key);
   return { issue: issue.key };
 });
 

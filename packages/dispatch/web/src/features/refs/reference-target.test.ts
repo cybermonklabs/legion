@@ -18,7 +18,13 @@ import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { whoAmIQuery } from "../../api/queries";
+import {
+  commentQuery,
+  documentSummaryQuery,
+  issueSummaryQuery,
+  messageQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type { Agent, DispatchEvent, GraphReferences, IssueReferenceSummary } from "../../api/types";
@@ -29,10 +35,6 @@ import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   askQuery,
   blockQuery,
-  commentQuery,
-  documentSummaryQuery,
-  issueSummaryQuery,
-  messageQuery,
   prefetchReference,
   questionsQuery,
   useReferenceLabel,

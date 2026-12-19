@@ -130,6 +130,7 @@ import {
 } from "./inbox-view";
 import { openIssueDetails } from "./issue-details";
 import { modKey } from "./keyboard-palette";
+import { rewriteLanding } from "./landing";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
@@ -2773,6 +2774,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   const phone = isPhoneProject(testInfo);
   if (!phone) await page.setViewportSize({ height: 900, width: 1440 });
   const copied = await recordClipboard(page);
+  await holdReadMarks(page);
   const { rows } = await seedEveryField();
   const at = await lastActivity();
   const peek = drawer(page);
@@ -5716,6 +5718,15 @@ test("the Inbox's Type list draws no count for any type while the thread read is
           });
         }
       });
+      // A cold Inbox's landing carries the reader's threads and seeds them under the thread
+      // read's key (`page.inbox.threads`, `web/src/api/queries.ts`'s `seedInboxPage`), so the page
+      // would draw them without asking. Null is what a landing that could not read them answers,
+      // and then the page reads them on their own route, which this run holds or refuses.
+      await rewriteLanding(page, (answer) =>
+        answer.page.inbox === null
+          ? answer
+          : { ...answer, page: { ...answer.page, inbox: { ...answer.page.inbox, threads: null } } }
+      );
       await page.goto("/");
       // The two asks are the Inbox's own read, which answered; the threads are not listed yet.
       await expect(rows).toHaveCount(2);
@@ -6187,6 +6198,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
     token,
   });
   await setLiveSessions([]);
+  // Hold the direct states read until this row lets it through.
   let holding = true;
   const held: Route[] = [];
   await page.route(
@@ -7766,6 +7778,7 @@ test("with the agent list refilling from the start, the project List still says 
   // The page's clock is the row's: the shell's 15 s poll and the query client's five-minute
   // collection both run on it, so the row moves it rather than waiting the minutes out.
   await page.clock.install();
+  // The direct states read answers refilling before the row holds it unanswered.
   let holding = false;
   const held: Route[] = [];
   const refilling = {

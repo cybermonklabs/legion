@@ -82,6 +82,7 @@ import {
 } from "./api";
 import { connectedDot, documentEditor, documentTransport, openSpec } from "./editor";
 import { evaluateAsJsonText } from "./json-text";
+import { isLanding, isViewerRead, LANDING_PATH } from "./landing";
 import { type DocumentShape, engineReadBack, engineShapes } from "./read-back";
 import { settledState } from "./settled";
 import {
@@ -430,8 +431,8 @@ function recordFirstScreen(): void {
  * and the sign-in read every surface decides by (`GET /auth/whoami`, read through `useIsHuman` in
  * web/src/hooks/useIsHuman.ts) answers as the server answers it, with one change: its `kind` is
  * `agent`, not a person's `user`. So `canWrite` is false on the priority's page, whose
- * description is then drawn read-only from the tree the server read it into, and every read and
- * tree the pages draw is still the server's own.
+ * description is then drawn read-only from the tree the server read it into, and every document
+ * read and tree the pages draw is still the server's own.
  *
  * The server serves no browser reader who is not a person, which is why the kind is changed in
  * the page. `/auth/whoami` reads the person from the session cookie alone (`authWhoami` and
@@ -440,19 +441,36 @@ function recordFirstScreen(): void {
  * gives names the kind `user`. An agent reads Dispatch through `dispatch proxy`, which sends GETs
  * under `/api/` and of `/metrics` and no page (packages/envoy-client/src/dispatch-proxy.ts).
  *
+ * A successful landing also represents only a person, and `readLanding` builds its viewer with
+ * `kind: "user"` (`web/src/api/queries.ts`). This synthetic reader therefore needs the supported
+ * missing-route fallback to `/auth/whoami`; changing the landing's `viewer.kind` alone would
+ * leave the priority's description writable. Only this reader's context refuses the landing.
+ *
  * Answers how many sign-in reads it has answered so, which each page that uses it holds above 0:
  * a page this never reached was read by a person who may write.
  */
 async function readerWithoutWrite(context: BrowserContext): Promise<() => number> {
   let answered = 0;
-  await context.route("**/auth/whoami", async (route) => {
+  await context.route(isViewerRead, async (route) => {
+    if (isLanding(new URL(route.request().url()))) {
+      await route.fulfill({
+        contentType: "application/json",
+        json: {
+          code: "NOT_FOUND",
+          error: `no route for GET ${LANDING_PATH}`,
+          hint: "GET /api/v1 lists every route",
+        },
+        status: 404,
+      });
+      return;
+    }
     const response = await route.fetch();
     if (!response.ok()) {
       await route.fulfill({ response });
       return;
     }
-    answered += 1;
     await route.fulfill({ json: { ...(await response.json()), kind: "agent" }, response });
+    answered += 1;
   });
   return () => answered;
 }

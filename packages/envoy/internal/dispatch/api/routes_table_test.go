@@ -940,6 +940,10 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"POST /api/v1/agents/{session_id}/stream/_test/publish",
 		// The scope edit is the person's own, as the mint and the revoke beside it are.
 		"PATCH /api/v1/me/agent-tokens/{id}",
+		// The landing is no older row either: it carries one person's inbox, their `me` state
+		// and their credential requests, each read from a row above that is the browser's
+		// alone, so it needs what those need.
+		"GET /api/v1/landing",
 	}
 	for _, name := range browserOnly {
 		route, declared := declaredRoute(name)

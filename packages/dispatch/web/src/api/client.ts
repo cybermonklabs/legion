@@ -87,6 +87,7 @@ import type {
   IssueAskThreadRow,
   IssueReferencesAnswer,
   IssueSummaryPage,
+  LandingResponse,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -291,10 +292,11 @@ export type ReferenceSourceKind = NonNullable<
  *  it takes: the deadline is on the silence, not the transfer. */
 export const REQUEST_DEADLINE_MS = 30_000;
 
-/** What a read of the text routes sends beside the page's own headers: `Dispatch-Asks: 1`
- *  (`DISPATCH_ASKS_HEADER`), which says the page reads each ask's state and answer from the
- *  answer's `asks` member, so Dispatch serves markdown with none of an ask block's server-owned
- *  attributes rather than the form it keeps for one release for the readers of the release before. */
+/** What a read of the text routes, and of the landing that carries their answers (`getLanding`),
+ *  sends beside the page's own headers: `Dispatch-Asks: 1` (`DISPATCH_ASKS_HEADER`), which says
+ *  the page reads each ask's state and answer from the answer's `asks` member, so Dispatch serves
+ *  markdown with none of an ask block's server-owned attributes rather than the form it keeps for
+ *  one release for the readers of the release before. */
 const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
 
 /** What the history support probe sends beside the page's own headers:
@@ -465,6 +467,20 @@ export function isRefusal(error: unknown): boolean {
 export function isEventHeadUnavailable(error: unknown): boolean {
   return (
     error instanceof ApiError && error.status === 503 && error.code === "EVENT_HEAD_UNAVAILABLE"
+  );
+}
+
+/** Whether `error` is the sign-in check's other 503, `EVENT_HEAD_READ_FAILED`: Dispatch could
+ *  not read the event log's head at all, where `EVENT_HEAD_UNAVAILABLE` above says only that no
+ *  id is proven final yet. The query client retries it by no code of its own: it is retried as
+ *  any 5xx is (`isRetryableQueryError` below, through `queryRetry` in `api/query-client.ts`),
+ *  twice, and the page then shows its error with a Retry, because unlike the other one this does
+ *  not end on its own. It is a predicate of its own, beside the one per coded error this file
+ *  already keeps, so a caller reads the code in one place rather than spelling the status and the
+ *  code out again (`api/queries.ts`, `refusalIsTheAnswer`). */
+export function isEventHeadReadFailed(error: unknown): boolean {
+  return (
+    error instanceof ApiError && error.status === 503 && error.code === "EVENT_HEAD_READ_FAILED"
   );
 }
 
@@ -1241,6 +1257,109 @@ function watchBody(response: Response, arrived: () => void, quiet?: () => void):
   });
 }
 
+/** The members a landing writes its later part under, outermost first, and that part's own
+ *  member: the comment list of the thread an Inbox landing opens, which can be megabytes, so the
+ *  server writes it after the rest of the answer, a line break and a flush (`writeLanding` in
+ *  `packages/envoy/internal/dispatch/api/landing_write.go`, which names the same path). */
+const LANDING_LATER_PATH = ["page", "inbox", "opened_reads"] as const;
+const LANDING_LATER_MEMBER = "comments";
+
+/** How long a later part's parse waits for the page to go idle before it parses anyway. */
+const LANDING_LATER_IDLE_MS = 500;
+
+const landingLaters = new WeakMap<LandingResponse, () => Promise<unknown>>();
+
+/** The read of the comment list a landing wrote after the rest of its answer (`readLandingBody`),
+ *  or undefined where the landing wrote none so; a list it wrote with the rest stands in
+ *  `page.inbox.opened_reads.comments` as every part stands in its member. The read waits for the
+ *  whole body and then for the page to go idle before it parses the list, so its megabytes cost
+ *  nothing before the page has drawn. It rejects where the body broke off or the list is not in
+ *  the form `writeLanding` writes, and the list's reader then reads its route. */
+export function landingOpenedComments(
+  answer: LandingResponse
+): (() => Promise<unknown>) | undefined {
+  return landingLaters.get(answer);
+}
+
+/** Resolves once the browser finds the page idle, or after its next frame where it offers no idle
+ *  callback, so work started here waits behind the render already under way. */
+function onceIdle(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(() => resolve(), { timeout: LANDING_LATER_IDLE_MS });
+  } else if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => setTimeout(resolve, 0));
+  } else {
+    setTimeout(resolve, 0);
+  }
+  return promise;
+}
+
+const LINE_BREAK = 0x0a;
+
+/** Reads a landing's body as it comes. Dispatch writes it compact, so a line break stands in it
+ *  only at its end, where every answer `WriteJSON` writes ends, or before a later part
+ *  (`writeLanding`): what precedes that line break, closed with a brace for each object along
+ *  `LANDING_LATER_PATH` and one for the body, is the answer without the part, and the page draws
+ *  from it while the part is still on its way (`landingOpenedComments`). A body with a line break
+ *  in any other form is read whole. */
+async function readLandingBody(response: Response): Promise<LandingResponse> {
+  const body = response.body;
+  if (body === null) return (await response.json()) as LandingResponse;
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let head = "";
+  const rest: Uint8Array<ArrayBuffer>[] = [];
+  while (rest.length === 0) {
+    const piece = await reader.read();
+    if (piece.done) return JSON.parse(head + decoder.decode()) as LandingResponse;
+    const at = piece.value.indexOf(LINE_BREAK);
+    if (at === -1) {
+      head += decoder.decode(piece.value, { stream: true });
+    } else {
+      head += decoder.decode(piece.value.subarray(0, at));
+      rest.push(piece.value.subarray(at + 1));
+    }
+  }
+  // An ordinary body ends at its line break.
+  while (rest.every((piece) => piece.length === 0)) {
+    const piece = await reader.read();
+    if (piece.done) return JSON.parse(head) as LandingResponse;
+    rest.push(piece.value);
+  }
+  const whole = (async () => {
+    for (;;) {
+      const piece = await reader.read();
+      if (piece.done) return new Blob(rest).text();
+      rest.push(piece.value);
+    }
+  })();
+  // Each read of the part meets the body's failure itself.
+  whole.catch(() => undefined);
+  const closers = "}".repeat(LANDING_LATER_PATH.length + 1);
+  let answer: LandingResponse;
+  try {
+    answer = JSON.parse(head + closers) as LandingResponse;
+  } catch {
+    return JSON.parse(`${head}\n${await whole}`) as LandingResponse;
+  }
+  landingLaters.set(answer, async () => {
+    const text = (await whole).trim();
+    await onceIdle();
+    const member = `${JSON.stringify(LANDING_LATER_MEMBER)}:`;
+    const start = text.startsWith(`,${member}`)
+      ? member.length + 1
+      : text.startsWith(member)
+        ? member.length
+        : -1;
+    if (start === -1 || !text.endsWith(closers)) {
+      throw new Error("The landing's later part is not the comment list writeLanding writes.");
+    }
+    return JSON.parse(text.slice(start, text.length - closers.length));
+  });
+  return answer;
+}
+
 /** The rows `GET /api/v1/agents/states` answers for `sessions` and `roles`, taken from `agents`,
  *  the full list, as the route takes them from the same copy of the listener's list: each session
  *  an id names and each session that holds a role a role names, once each, ordered by session id,
@@ -1298,7 +1417,7 @@ export class DispatchApiClient {
    *  `read`'s, and a refusal's reason - it starts over as each piece arrives too: a transfer that
    *  keeps moving goes on however slowly, and one that stops fails as headers that never come do.
    *  A body the caller reads (`bodyRead` "caller") owns the clock as `response` says. A caller's
-   *  `init.signal` still aborts the request, as itself. */
+   *  `init.signal` still aborts the request, as itself. `noRouteRetry` is `answered`'s. */
   private async exchange<T>(
     path: string,
     init: RequestInit,
@@ -1306,7 +1425,8 @@ export class DispatchApiClient {
     read: (response: Response) => Promise<T>,
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
-    bodyRead: "exchange" | "caller" = "exchange"
+    bodyRead: "exchange" | "caller" = "exchange",
+    noRouteRetry = true
   ): Promise<T> {
     const limit =
       deadlineMs !== undefined
@@ -1324,7 +1444,9 @@ export class DispatchApiClient {
           };
     if (limit === null) {
       try {
-        return await readAnswer(await this.answered(path, init, undefined, timing, uploaded));
+        return await readAnswer(
+          await this.answered(path, init, undefined, timing, uploaded, undefined, noRouteRetry)
+        );
       } catch (error) {
         timing?.failed();
         throw error;
@@ -1350,7 +1472,8 @@ export class DispatchApiClient {
           arrived,
           timing,
           uploaded,
-          bodyRead === "caller" ? quiet : undefined
+          bodyRead === "caller" ? quiet : undefined,
+          noRouteRetry
         )
       );
     } catch (error) {
@@ -1383,14 +1506,19 @@ export class DispatchApiClient {
    *  that serves the route. After the last attempt it throws `notOfferedYetError`, whose message
    *  is `NO_ROUTE_ROLLING_RELEASE_MESSAGE`. An abort of `init.signal` during a wait - the
    *  caller's, or the deadline's - rejects at once with the abort's reason and sends nothing
-   *  more. */
+   *  more.
+   *
+   *  `noRouteRetry` false sends the request once and throws a no-route answer as it came, for a
+   *  read whose caller has a fallback of its own for a Dispatch without the route (`getLanding`):
+   *  there the waits only hold back that fallback. */
   private answered(
     path: string,
     init: RequestInit,
     arrived?: () => void,
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
-    quiet?: () => void
+    quiet?: () => void,
+    noRouteRetry = true
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
@@ -1435,6 +1563,7 @@ export class DispatchApiClient {
       if (!response.ok) throw await errorFrom(response);
       return response;
     };
+    if (!noRouteRetry) return attempt();
     return retryNoRoute(attempt, isNoRoute, {
       exhausted: notOfferedYetError,
       signal: init.signal,
@@ -1463,8 +1592,22 @@ export class DispatchApiClient {
     );
   }
 
-  private json<T>(path: string, init: RequestInit = {}, deadlineMs?: number | null): Promise<T> {
-    return this.exchange(path, init, deadlineMs, (response) => response.json() as Promise<T>);
+  private json<T>(
+    path: string,
+    init: RequestInit = {},
+    deadlineMs?: number | null,
+    noRouteRetry = true
+  ): Promise<T> {
+    return this.exchange(
+      path,
+      init,
+      deadlineMs,
+      (response) => response.json() as Promise<T>,
+      undefined,
+      undefined,
+      "exchange",
+      noRouteRetry
+    );
   }
 
   /**
@@ -1550,15 +1693,22 @@ export class DispatchApiClient {
    *  shaped read, so the trees are part of the body the document holds. A read states a response
    *  shape of its own only where the document cannot hold it, each saying beside it what that
    *  is: `getIssueEvents` and `listIssueAskThreads`, which go through `json` with `routeUrl`, and
-   *  `getIssueReferences`, which a build older than the document answers with less. */
+   *  `getIssueReferences`, which a build older than the document answers with less.
+   *  `noRouteRetry` is `answered`'s. */
   private async read<P extends PathsOf<"get">>(
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query?: QueryParams<Op<P, "get">>,
     init: RequestInit = {},
-    deadlineMs?: number | null
+    deadlineMs?: number | null,
+    noRouteRetry = true
   ): Promise<Json200<Op<P, "get">>> {
-    return this.json<Json200<Op<P, "get">>>(routeUrl(pattern, params, query), init, deadlineMs);
+    return this.json<Json200<Op<P, "get">>>(
+      routeUrl(pattern, params, query),
+      init,
+      deadlineMs,
+      noRouteRetry
+    );
   }
 
   /** The reading pane opts in only for a cold read it started in response to a row press. */
@@ -1980,14 +2130,16 @@ export class DispatchApiClient {
    *  read's own. */
   async listAgentStates(
     sessions: readonly string[],
-    roles: readonly string[]
+    roles: readonly string[],
+    init: { signal?: AbortSignal } = {}
   ): Promise<AgentStateRow[]> {
     if (!this.#statesRouteAbsent) {
       try {
         const page = await this.read(
           "/api/v1/agents/states",
           {},
-          { id: [...sessions], role: [...roles] }
+          { id: [...sessions], role: [...roles] },
+          init
         );
         return page.items ?? [];
       } catch (error) {
@@ -2676,9 +2828,15 @@ export class DispatchApiClient {
    *  all their names through this, in as few requests as both bounds allow
    *  (`referenceTargetsQuery`), rather than one `getReferences` per reference, so a page's first
    *  load makes no request for each reference. At most `REFERENCE_TARGETS_MAX` references:
-   *  past that the server answers `400 CAP_EXCEEDED`. */
-  getReferenceTargets(refs: readonly string[]) {
-    return this.read("/api/v1/reference-targets", {}, { ref: [...refs] });
+   *  past that the server answers `400 CAP_EXCEEDED`. `cites` asks for one more member, after
+   *  those, for each address the words of a block among them cite that no `ref` names
+   *  (`cites=1`), which a page that draws a block's words from this answer reads them by. */
+  getReferenceTargets(refs: readonly string[], options: { readonly cites?: boolean } = {}) {
+    return this.read(
+      "/api/v1/reference-targets",
+      {},
+      { ref: [...refs], ...(options.cites === true ? { cites: "1" as const } : {}) }
+    );
   }
 
   /** Whether a Dispatch answered the read of several records with no route (`isNotOfferedYet`):
@@ -2932,6 +3090,51 @@ export class DispatchApiClient {
   async whoAmIScopes(): Promise<string[]> {
     const whoami = await this.read("/api/v1/whoami", {});
     return whoami.scopes ?? [];
+  }
+
+  /** `GET /api/v1/landing`: one page's whole cold read - the viewer, the shell every page draws,
+   *  and the part of the answer this page needs - in place of the wave of reads each of those
+   *  parts costs on its own. `page` names which part the answer carries, `key`, `project` and
+   *  `slug` name what that page is about, and `tab` names the issue page's Plan, Verification or
+   *  Conversation tab, whose own reads the answer then carries too. The Inbox's address and
+   *  reading-column flag ride in the rest of its names - `item`, the row the address names, the
+   *  list's narrowing, order, bands and folds (`assignee`, `agent`, `section`, `show`, `word`,
+   *  `sort`, `group`, `filter`, `fold`), and `column=1` when the reading column shows or `?item=`
+   *  opens a reading view - from which the answer names the row the Inbox opens and carries what
+   *  the column reads of it (`opened`, `opened_reads`), and under `show=done` carries the
+   *  first page of dismissed threads (`dismissed`). The route refuses with `400 LANDING_INPUT` a
+   *  page it does not know, a page whose names are absent, a tab it carries no reads of or of a
+   *  page other than the issue's, and an Inbox name sent with another page or with a value outside
+   *  its words. A Dispatch older than the route answers 404, which is what the caller falls back
+   *  on (`api/queries.ts`, `readLanding`).
+   *
+   *  It sends `Dispatch-Asks: 1` (`readsAsks`) as `getArtifactText` does, so the text a page
+   *  opens, which the answer carries and the page seeds as that read's answer, is the markdown
+   *  with none of an ask block's server-owned attributes that `getArtifactText` is served.
+   *
+   *  Sent once, without the no-route retry every other request has (`answered`): that 404 is
+   *  answered by the caller's fallback, the reads the page made before this route, so sending it
+   *  again through the retry's waits only kept a cold page on its skeleton for them, during the
+   *  very rolling deploy that puts such a Dispatch in front of the browser.
+   *
+   *  It answers once the body holds the whole answer but a part written after it, whose read
+   *  `landingOpenedComments` gives (`readLandingBody`). The body is read on the caller's clock
+   *  (`response`), so a stall in that later part costs nothing the page waits on. */
+  async getLanding(
+    read: Query<"/api/v1/landing", "get">,
+    init: { signal?: AbortSignal } = {}
+  ): Promise<LandingResponse> {
+    const response = await this.exchange(
+      routeUrl("/api/v1/landing", {}, read),
+      { ...init, ...readsAsks },
+      undefined,
+      async (answer) => answer,
+      undefined,
+      undefined,
+      "caller",
+      false
+    );
+    return readLandingBody(response);
   }
 
   /** Ends this browser's session. `/auth/logout` sits outside Dispatch's keyed layer and is the

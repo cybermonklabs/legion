@@ -7,11 +7,37 @@ suggestions, artifacts, and durable event history. The Go server in
 
 ## Application shape
 
-`AuthGate` requests `GET /auth/whoami` and sends unauthenticated visitors to the
+`AuthGate` requests `GET /api/v1/landing` (`GET /auth/whoami` once the page holds a
+viewer, or from a server without that route) and sends unauthenticated visitors to the
 Google sign-in flow. All application requests are same-origin. React Router serves
 the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
+
+The landing carries the caller's stored shell and only the addressed page's data.
+`page=shell` carries no page body; Settings, Agents and machines do not request an Inbox.
+Only an Inbox landing carries Inbox rows and `page.credential_requests`, through their own
+route loaders. Other landings never read or seed credentials. The Inbox's broker read shares
+the one-second service bound; a null part falls back to its direct route.
+Waiting counts and scoped agent states always use their own direct conditional reads.
+Credential readers retain their shared 15-second poll, because broker changes have no Dispatch
+event. An Inbox's first later direct poll can return a body once before conditional reads.
+The entry's early readers share query factories, view selectors and the agent registry with
+the mounted views. A cold Inbox starts its selected document immediately; later row changes
+retain the document-settle wait.
+The early text-registration rule starts the record issue's collaborators read beside the first
+scoped states read when the drawn text names a role. That costs one collaborators read whether
+the role is held or not; mounted references still use the registry first and fall back only for
+an unheld role or an unlisted session. Conversation, Inbox threads, document margins and outline
+text share that rule. Project views start their direct waiting-count read early and share the
+List's closed-issues selection rule; closed issues are never an extra landing part.
+
+The normal and held-chunk landing rows observe the existing registry's already-cut scope in its
+query-cache fetch event, before the first scoped HTTP request, and print that snapshot beside
+the names drawn at the first settled display. The opt-in browser observer never collects names
+or changes the registry's cut. Hidden content must register no name, and every drawn name must
+belong to the initial scope. Settings keeps the shell-wave and payload checks but has no
+page-wave bound: the page-wave bound covers the issue, board, Inbox and document pages.
 
 The issue outline keeps held content when a source refresh fails.
 A source read that fails before its first answer shows its own Retry.

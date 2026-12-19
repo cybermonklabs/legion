@@ -16,6 +16,7 @@ import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { installInboxApiMocks } from "./inbox-fixture";
+import { seedPaneLanding } from "./pane-landing";
 import { ThreadPane } from "./ThreadPane";
 
 /**
@@ -201,7 +202,8 @@ function recordScrollWrites(column: HTMLElement): number[] {
 
 function renderPane(
   thread: MyReplyThreadRow,
-  createEditor?: (inner: CreateEditor) => CreateEditor
+  createEditor?: (inner: CreateEditor) => CreateEditor,
+  landed = false
 ) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const runtime =
@@ -212,6 +214,13 @@ function renderPane(
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  if (landed) {
+    seedPaneLanding(client, {
+      inbox: [],
+      opened: `reply:${thread.thread_id}`,
+      opened_reads: { artifact_id: thread.anchor?.artifact_id ?? null },
+    });
+  }
   // Every read the document makes but the one this file counts, `GET /api/v1/artifacts/{id}`,
   // answered from the cache under the document page's own keys.
   for (const id of ["artifact-1", "artifact-2"]) {
@@ -240,6 +249,24 @@ function renderPane(
     view,
   };
 }
+
+test("the cold Inbox's selected document starts at once, but the next row still settles", async () => {
+  jest.useFakeTimers();
+  const { rerender, view } = renderPane(issueThread(), undefined, true);
+  try {
+    await act(async () => {});
+    expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
+    rerender(NOTES_THREAD);
+    // tick(n) advances n + 1 ms, including its final zero-delay round.
+    await tick(DOCUMENT_SETTLE_MS - 2);
+    expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
+    await tick(0);
+    expect(getArtifact.mock.calls).toEqual([["artifact-1"], ["artifact-2"]]);
+  } finally {
+    view.unmount();
+    realClock();
+  }
+});
 
 test("a row left within the settle time reads no document", async () => {
   // On the fake clock from before the first render, so the settle is a timer this row moves the

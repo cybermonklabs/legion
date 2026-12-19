@@ -1,11 +1,12 @@
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
-import type { Actor, IssueSummary, UpdateIssueInput } from "../../api/types";
+import type { Actor, IssueSummary, UpdateIssueInput, UserState } from "../../api/types";
 import type { LayoutColumns } from "../../components/table-layout";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
 import { type IssueStatus, issueStatuses, openIssueStatuses, statusText } from "./board-model";
+import { issueIsUnread } from "./issue-unread";
 
 export interface Item {
   readonly issue: IssueSummary;
@@ -500,6 +501,33 @@ export function matchesFilters(item: Item, filters: ColumnFiltersState, except?:
         )
       : facets(item, id).some((entry) => value.includes(entry));
   });
+}
+
+/** The rows handed to the table after address and flag selection, before its shared row pipeline. */
+export function listedTableItems(
+  items: readonly Item[],
+  view: View,
+  flags: { readonly needsYou: boolean; readonly unread: boolean },
+  states: UserState | undefined
+): Item[] {
+  const shown = items.filter(
+    ({ issue }) =>
+      (view.selection === null || view.selection.keys.has(issue.key)) &&
+      (!flags.needsYou || issue.open_asks > 0) &&
+      (!flags.unread || issueIsUnread(issue, states?.[issue.key]?.last_read_seq ?? 0))
+  );
+  if (view.grouping[0] !== "epic") return shown;
+  const headings = new Set(
+    shown
+      .filter(
+        (item) =>
+          !isEpic(item.issue) &&
+          matchesFilters(item, view.filters) &&
+          matchesSearch(item, view.search)
+      )
+      .map(({ epicKey }) => epicKey)
+  );
+  return shown.filter(({ issue }) => !isEpic(issue) || !headings.has(issue.key));
 }
 /** The headings that stand for "none of them", wherever a column has one: they read last, after
  *  every named group. */

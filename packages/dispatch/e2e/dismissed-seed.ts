@@ -1,9 +1,10 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-import type { Request, Response } from "@playwright/test";
+import type { Page, Request, Response } from "@playwright/test";
 
-import type { MyRepliesResponse } from "../web/src/api/types";
+import type { LandingResponse, MyRepliesResponse } from "../web/src/api/types";
 import { dismissInbox, listMyReplies } from "./api";
 import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
+import { isLanding } from "./landing";
 
 /**
  * The reader's dismissed threads at a person's scale: thousands of them, seeded in one batch.
@@ -44,7 +45,21 @@ export async function seedDismissedThreads({
   }
 }
 
-/** The parameters of a Dismissed page request, or null for another request. */
+/** The Dismissed view's first page as a cold load of `/?show=dismissed` reads it: the landing's
+ *  `page.inbox.dismissed`, which the page seeds as that page (`web/src/api/queries.ts`,
+ *  `seedInboxPage`), so it sends no read of that page of its own. */
+export async function firstDismissedPage(page: Page): Promise<MyRepliesResponse> {
+  const landed = page.waitForResponse((response) => isLanding(new URL(response.url())));
+  await page.goto("/?show=dismissed");
+  const answer = (await (await landed).json()) as LandingResponse;
+  const dismissed = answer.page.inbox?.dismissed ?? null;
+  if (dismissed === null) {
+    throw new Error("the landing of /?show=dismissed carries no first page of the Dismissed view");
+  }
+  return dismissed;
+}
+
+/** The parameters of a direct Dismissed page request, or null for another request. */
 export function dismissedPageQuery(request: Request): URLSearchParams | null {
   const url = new URL(request.url());
   return request.method() === "GET" &&
@@ -54,7 +69,7 @@ export function dismissedPageQuery(request: Request): URLSearchParams | null {
     : null;
 }
 
-/** Matches the first page unless a cursor names the next page. */
+/** Matches the first direct page unless a cursor names the next page. */
 export function isDismissedPage(response: Response, cursor?: string): boolean {
   return dismissedPageQuery(response.request())?.get("cursor") === (cursor ?? null);
 }

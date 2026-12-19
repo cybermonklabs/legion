@@ -1,5 +1,5 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, type QueryKey } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -9,15 +9,17 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import {
   artifactBlocksQuery,
-  issueAsksQuery,
   issueCoverageQuery,
+  issueDecisionsQuery,
+  issueMessagesQuery,
   issueResultsQuery,
+  ownerAsksQuery,
+  ownerCommentsQuery,
 } from "../../api/queries";
 import type { ArtifactBlock, IssueDetails, MessageRead, ReferenceTarget } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
-import { issueDecisionsQuery } from "../doc/spec-marks";
 import { buildDispatchReference } from "../refs/routes";
-import { askRecord } from "./composer-fixture";
+import { askRecord, node } from "./composer-fixture";
 import {
   artifact,
   decisionsRead,
@@ -25,6 +27,9 @@ import {
   SPEC_SLUG,
 } from "./decisions-filter/decisions-fixtures";
 import { presetPath } from "./issue-address";
+import { buildIssueTree } from "./issue-tree";
+import { NodeScopeReads } from "./NodeScopeReads";
+import { treeReferences } from "./outline-core";
 import { TWO_THREADS, waitInAct } from "./outline-fixtures";
 import * as outlineReads from "./outline-reads";
 import { CONTROL_LABELS, STATE_LINES } from "./page-words";
@@ -36,7 +41,6 @@ import { blockNodeId } from "./statement-rules";
 import { nodeRowSelectorOf } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
 import type { SOURCE_LINES } from "./tree-read-state";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 import { check, VERIFICATION_SLUG } from "./verification-filter/verification-fixtures";
 
 /**
@@ -58,16 +62,17 @@ interface Held {
 }
 
 /** A caller of the outline's reads beside the body, standing in for a later part's, holding
- *  what they gave it. */
+ *  what they gave it: Details' agents-only turn reads them with the mounted model
+ *  (`details-more.tsx`), as the body does. */
 function SecondCaller({ held, issue }: { held: Held; issue: IssueDetails }): ReactNode {
-  held.second = useOutlineReadsItself(issue);
+  held.second = useOutlineReadsItself(issue, buildIssueTree);
   return null;
 }
 
 /** The outline's reads as the body calls them, holding what they gave it in `held`. */
 function bodyReads(held: Held): typeof useOutlineReadsItself {
-  return function useBodyReads(issue) {
-    const given = useOutlineReadsItself(issue);
+  return function useBodyReads(issue, model) {
+    const given = useOutlineReadsItself(issue, model);
     held.body = given;
     return given;
   };
@@ -75,6 +80,87 @@ function bodyReads(held: Held): typeof useOutlineReadsItself {
 
 /** Each of the outline's six reads, sent once. */
 const SENT_ONCE = { asks: 1, comments: 1, coverage: 1, decisions: 1, messages: 1, results: 1 };
+
+test.each([
+  ["one leading mark", "\ufeff", ["dispatch://CORE-3", "dispatch://CORE-4"]],
+  ["a second mark kept as content", "\ufeff\ufeff", []],
+] as const)(
+  "the tree reads whole answers and decline reasons, but projected words as pieces: %s",
+  (_name, mark, references) => {
+    const root = node({
+      answer: {
+        at: "2026-11-05T01:00:00Z",
+        by: { id: "alice", kind: "user" },
+        selected: [],
+        text: `${mark}CORE-3`,
+      },
+      id: "extent",
+      text: `${mark}CORE-2`,
+      type: "ask",
+    });
+    const declined = askRecord("declined", {
+      resolution: {
+        actor: { id: "alice", kind: "user" },
+        at: "2026-11-05T02:00:00Z",
+        kind: "declined",
+        reason: `${mark}CORE-4`,
+      },
+      state: "resolved",
+    });
+    expect(treeReferences(root, [declined])).toEqual([...references]);
+  }
+);
+
+test("node option readers read whole labels, descriptions and historical selections before rows mount", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const read = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "open",
+    title: `The issue ${key}`,
+  }));
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <NodeScopeReads
+          body
+          node={node({
+            id: "options",
+            options: [{ description: "\ufeffCORE-3", label: "\ufeffCORE-2" }],
+            text: "",
+            type: "ask",
+          })}
+          oneLine={false}
+        />
+        <NodeScopeReads
+          body
+          node={node({
+            answer: {
+              at: "2026-11-05T01:00:00Z",
+              by: { id: "alice", kind: "user" },
+              selected: ["\ufeffCORE-4"],
+              text: "",
+            },
+            id: "historical-selection",
+            text: "",
+            type: "ask",
+          })}
+          oneLine={false}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(read.mock.calls.map(([key]) => key).sort()).toEqual(["CORE-2", "CORE-3", "CORE-4"])
+    );
+  } finally {
+    view.unmount();
+    client.clear();
+    read.mockRestore();
+  }
+});
 
 test("the body and a second caller of the outline's reads send each read once and hold one tree", async () => {
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
@@ -333,7 +419,7 @@ function sourceCases(): readonly SourceCase[] {
       issue,
       line: "issue-decisions",
       message: STATE_LINES.issue_decisions_unreadable,
-      query: issueDecisionsQuery(key, true).queryKey,
+      query: issueDecisionsQuery(key).queryKey,
       row: { id: blockNodeId(SPEC_SLUG, "d-held"), words: "The decision d-held." },
       source: "decisions",
     },
@@ -359,7 +445,7 @@ function sourceCases(): readonly SourceCase[] {
       issue,
       line: "asks",
       message: STATE_LINES.asks_unreadable,
-      query: issueAsksQuery(key).queryKey,
+      query: ownerAsksQuery({ issue: key }).queryKey,
       row: { id: "ask-held", words: "Question ask-held?" },
       source: "asks",
     },
@@ -368,7 +454,7 @@ function sourceCases(): readonly SourceCase[] {
       issue,
       line: "comments",
       message: STATE_LINES.comments_unreadable,
-      query: issueCommentsQuery(key).queryKey,
+      query: ownerCommentsQuery({ issue: key }).queryKey,
       row: { id: "head-a", words: "The words of head-a." },
       source: "comments",
     },

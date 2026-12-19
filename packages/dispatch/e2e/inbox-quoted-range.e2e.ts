@@ -14,6 +14,7 @@ import {
 } from "./api";
 import { inboxList, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId } from "./inbox-threads";
+import { watchLandings } from "./landing";
 import { spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -172,6 +173,17 @@ test("the reading pane marks the quoted range of a comment on document text", as
       if (request.method() === "GET" && read !== null) reads.push(read[1] ?? "");
     });
     const readsOf = (id: string) => reads.filter((read) => read === id).length;
+    // Every document a landing read in that route's place, by the document's id. The Inbox's
+    // landing carries what the reading column reads of the row its address opens: the document
+    // that row's thread opens in is its `page.inbox.opened_reads.artifact`, which the page seeds
+    // under the key the pane reads it by (`web/src/api/queries.ts`, `seedInboxOpenedReads`), so
+    // the pane asks that document's own route nothing.
+    const landings = watchLandings(page);
+    const landed = async () =>
+      (await landings()).flatMap((answer) => {
+        const id = answer.page.inbox?.opened_reads?.artifact?.id;
+        return id === undefined ? [] : [id];
+      });
 
     // The spec's thread is the one the address selects, so no other row is selected first.
     await page.goto(`/?item=${encodeURIComponent(replyRowId(specRoot.id))}`);
@@ -191,8 +203,11 @@ test("the reading pane marks the quoted range of a comment on document text", as
     await expect.poll(() => markInPaneBox(page, specMark)).toMatchObject({ inside: true });
     await expect(specAnchored.locator("[data-inbox-thread-body]")).toBeVisible();
     expect(await threadUnderBlock(specAnchored, specBlock)).toBe(true);
-    // One read of the spec, and none of the project document, whose row is not selected.
-    expect(readsOf(issue.primary_artifact_id)).toBe(1);
+    // One read of the spec, and none of the project document, whose row is not selected. The
+    // spec's read is the landing's: the address names the spec's thread, so the landing read the
+    // document that thread opens in, and the pane asked the document's own route nothing.
+    expect(await landed()).toEqual([issue.primary_artifact_id]);
+    expect(readsOf(issue.primary_artifact_id)).toBe(0);
     expect(readsOf(document.artifact.id)).toBe(0);
 
     // The project document's thread, drawn the same way, and the spec's mark no longer lit.
@@ -209,7 +224,9 @@ test("the reading pane marks the quoted range of a comment on document text", as
     await expect.poll(() => markInPaneBox(page, documentMark)).toMatchObject({ inside: true });
     await expect(documentAnchored.locator("[data-inbox-thread-body]")).toBeVisible();
     expect(await threadUnderBlock(documentAnchored, documentBlock)).toBe(true);
-    expect(readsOf(issue.primary_artifact_id)).toBe(1);
+    // The project document's row was opened by no landing, so the pane read the document on its
+    // own route, once, and the spec not at all.
+    expect(readsOf(issue.primary_artifact_id)).toBe(0);
     expect(readsOf(document.artifact.id)).toBe(1);
 
     // The orphaned thread: the thread with its quote, as a card draws it, and the sentence.
@@ -223,14 +240,16 @@ test("the reading pane marks the quoted range of a comment on document text", as
     // The page's clock runs past the time the pane waits for the selection to stand still before
     // it reads a document (`DOCUMENT_SETTLE_MS`), and the round trip after it has every read the
     // page sent by then counted: one for each selected row whose thread opens in its document,
-    // and nothing else.
+    // and nothing else - the spec's by the landing that opened its row, and the project
+    // document's on its own route.
     await spendPageClock(
       page,
       2 * DOCUMENT_SETTLE_MS,
       () => JSON.stringify([...reads].sort()),
-      JSON.stringify([document.artifact.id, issue.primary_artifact_id].sort()),
+      JSON.stringify([document.artifact.id]),
       "the pane read a document of a row whose thread does not open in it"
     );
+    expect(await landed()).toEqual([issue.primary_artifact_id]);
   } finally {
     await alice.close();
   }

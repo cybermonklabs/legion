@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'An Inbox landing that opens a comment thread whose comment list holds 64 KiB or more writes that list last, after a line break and a flush, so the dashboard draws its first row while the list is still on its way and parses the list only when the reading column reads it. A shorter list stays in place, so the reading column draws the thread, and sends the reads its turns make, with the page''s first reads. The body is the same JSON document, with its members in another order.'
+time: 2026-12-14T02:00:00.000000000Z
+custom:
+  Issue: pr6299

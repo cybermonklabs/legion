@@ -214,11 +214,13 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	query := v2Query[referenceTargetsV2Query](r)
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), caller, caller.Recorded(), query.Ref, trees)
+	budget := newBlockTreeBudget()
+	targets, err := s.referenceTargets(r.Context(), caller, caller.Recorded(), query.Ref, trees, &budget)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	budget.warnUnread()
 	trees.resolve()
 	answer := pageOf(targets, query.pageQuery)
 	if answerNotModified(w, r, referenceTargetsV2ETag(answer)) {

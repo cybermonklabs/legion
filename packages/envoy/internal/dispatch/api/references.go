@@ -113,33 +113,49 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 
 // readReferences is the read of one node's edges both versions of the references route make once
 // each has read its own query into query, ref and unknownKinds (parseReferencesQuery, and
-// listReferencesV2's): the node, every edge of it the query names, and the excerpts of the
-// mentions a document wrote, as getReferences describes them, each as caller's recorded actor may
-// see it. A document, or a block of one, of a project caller does not read now (hiddenDocumentRefs)
-// is answered before anything of it is read, as a document no row holds is answered
-// (missingReferencedDocument). caller's projects are read once for the request, and only where it
-// needs them (withRequestViewer). It writes a refusal itself and answers false, so each route writes
-// only what it answers.
+// listReferencesV2's), as loadReferences reads it, for the trees the request asked for. It writes
+// a refusal itself and answers false, so each route writes only what it answers. Every error is
+// written through writeIDPrefixError: a prefix two items or more carry is the 409 that lists them,
+// and only wholeReference answers one; every other error is written as writeHandlerError writes
+// it.
 func (s *server) readReferences(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
 ) (graphReferencesRead, bool) {
-	r = requestWithViewer(r, caller)
-	hidden, err := s.hiddenDocumentRefs(r.Context(), []text.Ref{ref})
+	answer, err := s.loadReferences(r.Context(), caller, query, ref, unknownKinds, human, wantsDisplayTrees(r))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeIDPrefixError(w, r, err)
 		return graphReferencesRead{}, false
 	}
+	return answer, true
+}
+
+// loadReferences is that read with the refusal answered as its error rather than written: the
+// node, every edge of it the query names, and the excerpts of the mentions a document wrote, as
+// getReferences describes them, each as caller's recorded actor may see it, shaped with the
+// display trees where trees is set (wantsDisplayTrees). A document, or a block of one, of a
+// project caller does not read now (hiddenDocumentRefs) is answered before anything of it is
+// read, as a document no row holds is answered (missingReferencedDocument). caller's projects are
+// read once for the request, and only where it needs them (withRequestViewer). human is whether
+// the caller is a person at a browser, which decides only the first lines the refusal of an
+// ambiguous prefix lists (refs.Viewer). readReferences answers the references routes through it,
+// and the landing's document page reads its Referenced by panel through it (landingDocumentPage).
+func (s *server) loadReferences(
+	ctx context.Context, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human, trees bool,
+) (graphReferencesRead, error) {
+	ctx = withRequestViewer(ctx, caller)
+	hidden, err := s.hiddenDocumentRefs(ctx, []text.Ref{ref})
+	if err != nil {
+		return graphReferencesRead{}, err
+	}
 	if hidden != nil {
-		s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
-		return graphReferencesRead{}, false
+		return graphReferencesRead{}, missingReferencedDocument(query, ref)
 	}
 	who := caller.Recorded()
 	if query.Direction == "in" {
-		resolved, ok := s.wholeReference(w, r, ref, who, human)
-		if !ok {
-			return graphReferencesRead{}, false
+		ref, err = s.wholeReference(ctx, ref, who, human)
+		if err != nil {
+			return graphReferencesRead{}, err
 		}
-		ref = resolved
 		// The whole id of a prefix, under the same kind: parseReferencesQuery has already
 		// refused every kind TargetOf stores nothing for, so this one names a node.
 		target, _ := refs.TargetOf(ref)
@@ -151,84 +167,73 @@ func (s *server) readReferences(
 	// address as any node of the registry is, through its own kind's predicate.
 	if ref.Kind == "block" && query.Kind != graphstore.KindLensBlock {
 		if ref.Item != "" {
-			node, err = s.itemBlockReferenceNode(r.Context(), who, query, ref)
+			node, err = s.itemBlockReferenceNode(ctx, who, query, ref)
 		} else {
-			node, err = s.blockReferenceNode(r.Context(), who, query, ref)
+			node, err = s.blockReferenceNode(ctx, who, query, ref)
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return graphReferencesRead{}, false
+			return graphReferencesRead{}, err
 		}
 		if node.Pin != nil && node.Pin.State == "removed" {
 			// The graph lists no link to a block no current version holds.
-			trees := wantsDisplayTrees(r)
-			prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
+			prefixes, err := s.readGraphPrefixes(ctx, node, trees)
 			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
+				return graphReferencesRead{}, err
 			}
-			footnotes := s.readGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
-			reader := s.readDisplayTrees(r.Context(), trees)
+			footnotes := s.readGraphFootnotes(ctx, node, nil, trees, &prefixes)
+			reader := s.readDisplayTrees(ctx, trees)
 			answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: []graphEdgeRead{}, UnknownKinds: unknownKinds}
 			answer.Node.shape(reader, footnotes, prefixes)
 			reader.resolve()
-			return answer, true
+			return answer, nil
 		}
 	} else {
 		if query.Direction == "out" && ref.Kind == "artifact" {
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `select id::text from artifacts where ref_key = $1`, query.ID).Scan(&query.ID); err != nil {
+			if err := s.deps.Store.Pool.QueryRow(ctx, `select id::text from artifacts where ref_key = $1`, query.ID).Scan(&query.ID); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
-					s.writeHandlerError(w, r, errorf(apicode.NotFound, "no document at %s", query.ID))
-					return graphReferencesRead{}, false
+					return graphReferencesRead{}, errorf(apicode.NotFound, "no document at %s", query.ID)
 				}
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
+				return graphReferencesRead{}, err
 			}
 		}
 		var found bool
 		if query.Direction == "in" && ref.Kind == "artifact" {
-			if node, found, err = s.movedDocumentNode(r.Context(), who, query.ID); err != nil {
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
+			if node, found, err = s.movedDocumentNode(ctx, who, query.ID); err != nil {
+				return graphReferencesRead{}, err
 			}
 		}
 		if !found {
 			// A ?to= names its node itself, so a recorded result it names is read as one
 			// (refs.WithResultNodes); a ?from= reads as a default read, which leaves results out.
-			nodeCtx := r.Context()
+			nodeCtx := ctx
 			if query.Direction == "in" {
 				nodeCtx = refs.WithResultNodes(nodeCtx)
 			}
 			node, found, err = refs.Node(nodeCtx, s.deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in")
 			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
+				return graphReferencesRead{}, err
 			}
 		}
 		if !found {
-			s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
-			return graphReferencesRead{}, false
+			return graphReferencesRead{}, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID)
 		}
 	}
 	// When this build knows none of the kinds the caller named, no edge is of them; refs.Edges
 	// with no Kinds would read every kind.
 	readEdges := len(query.Kinds) > 0 || len(unknownKinds) == 0
 	if readEdges && query.Since != nil {
-		safe, err := s.sinceHorizon(r.Context())
+		safe, err := s.sinceHorizon(ctx)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return graphReferencesRead{}, false
+			return graphReferencesRead{}, err
 		}
 		query.Through = &safe
 	}
-	trees := wantsDisplayTrees(r)
 	edges := []refs.Edge{}
 	var listed graphEdgeList
 	if readEdges {
-		read, err := s.inReferencesListRead(r.Context(), who, query, trees)
+		read, err := s.inReferencesListRead(ctx, who, query, trees)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return graphReferencesRead{}, false
+			return graphReferencesRead{}, err
 		}
 		listed, edges = read, read.edges
 	}
@@ -243,13 +248,12 @@ func (s *server) readReferences(
 	// footnotes then reads each document the request reads, within the request's bound of
 	// documents, and sets the prefix of an ambiguous or an unplaced text from the parse of its
 	// document, which it reads for the text's notes too.
-	prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
+	prefixes, err := s.readGraphPrefixes(ctx, node, trees)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return graphReferencesRead{}, false
+		return graphReferencesRead{}, err
 	}
-	footnotes := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
-	reader := s.readDisplayTrees(r.Context(), trees)
+	footnotes := s.readGraphFootnotes(ctx, node, edges, trees, &prefixes)
+	reader := s.readDisplayTrees(ctx, trees)
 	answer := graphReferencesRead{
 		Node:         graphNodeRead{GraphNode: node},
 		Edges:        graphEdgeReads(edges, trees, footnotes.excerpts, s.graphExcerptsHidden(listed, trees)),
@@ -257,7 +261,7 @@ func (s *server) readReferences(
 	}
 	answer.Node.shape(reader, footnotes, prefixes)
 	reader.resolve()
-	return answer, true
+	return answer, nil
 }
 
 // missingReferencedDocument is what readReferences answers ref, a reference to a document or to a
@@ -508,10 +512,11 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 
 // wholeReference is ref with its item id, or its block id, written whole where the request
 // wrote it short: the one item of the owner the reference names that carries the prefix, among
-// the items who may see, of the projects of the caller r carries, read once the reference writes a
-// short id (requestViewer, refs.Viewer.Projects), and of the direct messages a person at a browser
-// (human) reads (refs.Viewer.Human). ok is false once it has written the answer itself, the 409 of
-// a prefix two items or more carry.
+// the items who may see, of the projects of the caller ctx carries, read once the reference writes
+// a short id (requestViewer, refs.Viewer.Projects), and of the direct messages a person at a
+// browser (human) reads (refs.Viewer.Human). Its error is the answer the caller writes
+// (writeIDPrefixError): the 409 of a prefix two items or more carry, or a database that could not
+// be read.
 //
 // Which owner, and so which set the prefix names one of, is read from the reference by the one
 // rule the index-time resolver reads it by (refs.PrefixScope): an ask's, a comment's or a
@@ -521,34 +526,32 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 // a comment or a message, whose blocks are numbered (`b2`) and are no id a prefix shortens. A
 // prefix nothing carries is left as written too, and the read answers the 404 it always did for
 // a node it has no edge of.
-func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, human bool) (text.Ref, bool) {
+func (s *server) wholeReference(ctx context.Context, ref text.Ref, who model.Actor, human bool) (text.Ref, error) {
 	block := ref.Kind == "block" && ref.Item == ""
 	kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
 	if !ok || !mentions.IsIDPrefix(written) {
-		return ref, true
+		return ref, nil
 	}
-	projects, err := s.requestViewer(r.Context())
+	projects, err := s.requestViewer(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return ref, false
+		return ref, err
 	}
 	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects}
 	// A prefix nothing carries is "" and no error, which this route leaves as written; so is one
 	// only an item of a project the caller does not read carries, which is then answered alike.
-	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
+	whole, err := s.wholeID(ctx, kind, scope, written, who, viewer)
 	if err != nil {
-		s.writeIDPrefixError(w, r, err)
-		return ref, false
+		return ref, err
 	}
 	if whole == "" {
-		return ref, true
+		return ref, nil
 	}
 	if block {
 		ref.Block = whole
 	} else {
 		ref.ID = whole
 	}
-	return ref, true
+	return ref, nil
 }
 
 // referenceQuestions is the question map GET /api/v1/references/questions answers and the source

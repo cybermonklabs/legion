@@ -15,7 +15,7 @@
  * Threads draws some words that the page's tables hold already, and reads them there rather than
  * from a second copy here: Reply, Edit, Send and Retry (`CONTROL_LABELS`), and the control under
  * the rows, "Show the next 20" and its "left" (`DASHBOARD_WORDS`). Its name is `PRESET_NAMES`'
- * own, which takes keys only in `page-words.ts`.
+ * own, whose base is declared in `node-words.ts` and joined in `page-words.ts`, with no part's keys.
  *
  * Every sentence Threads draws is in a table of `page-words.ts` through `add`: the lines that say
  * a place holds nothing in `EMPTY_STATE_LINES`, and its answers in `ANSWER_LINES`. So

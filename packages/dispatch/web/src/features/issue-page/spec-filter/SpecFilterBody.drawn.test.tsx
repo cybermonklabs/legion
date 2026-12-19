@@ -21,9 +21,12 @@ import { installResizeObserver } from "../../../__tests__/scroll-box";
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
-  issueAsksQuery,
   issueCoverageQuery,
+  issueDecisionsQuery,
+  issueMessagesQuery,
   issueResultsQuery,
+  ownerAsksQuery,
+  ownerCommentsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
 import type {
@@ -39,7 +42,6 @@ import type {
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
@@ -59,6 +61,7 @@ import type { OutlineRequest } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { shortDay } from "../node-time";
+import { treeDocumentIds } from "../outline-core";
 import { TWO_THREADS } from "../outline-fixtures";
 import { OutlineRequestProvider } from "../outline-request";
 import { AUTHOR_TEXT_ATTRIBUTE, KEY_REPORTS } from "../page-structure";
@@ -78,7 +81,6 @@ import { drawStage } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { decisionBehind } from "../tree-keys";
 import { NO_FAILED_READS } from "../tree-read-state";
-import { issueCommentsQuery, issueMessagesQuery, treeDocumentIds } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
 import { overflowing, wordsScrollSheet } from "../words-scroll-fixtures";
@@ -151,9 +153,9 @@ function locationOf(view: RenderResult): string {
  *  so this stands in for the tree above it, which no view takes off the page. */
 function TreeReads({ issue }: { issue: IssueDetails }): ReactNode {
   useQuery(issueCoverageQuery(issue.key));
-  useQuery(issueDecisionsQuery(issue.key, true));
+  useQuery(issueDecisionsQuery(issue.key));
   useQuery(issueResultsQuery(issue.key));
-  useQuery(issueAsksQuery(issue.key));
+  useQuery(ownerAsksQuery({ issue: issue.key }));
   useQueries({ queries: treeDocumentIds(issue).map((id) => artifactBlocksQuery(id)) });
   return null;
 }
@@ -677,7 +679,7 @@ test("a decision with no author draws none, and says Author unknown with the foc
       statement("r2"),
       statement("r3"),
       // Decisions as the tree builds them from the decisions read, which names no author
-      // (`tree-drafts.ts`): the first with the time of its last change, the second with none.
+      // (`outline-core.ts`): the first with the time of its last change, the second with none.
       node({
         at: "2026-11-13T07:00:00Z",
         id: "spec#b-d1",
@@ -761,7 +763,7 @@ test("an agent's decision draws its words with each reference named, in its cell
     issueTree([
       statement("r4", { text: `**R4.** ${name}.` }),
       // The tree names the statement a decision shaped by a chip on the decision, from the
-      // batched read (`tree-drafts.ts`), whose name the page publishes, which a plain line names
+      // batched read (`outline-core.ts`), whose name the page publishes, which a plain line names
       // it by (`referenceStandIns`).
       decisionNode("d1", {
         chips: [{ answered: true, gone: false, reading: { words: name }, ref: cited }],
@@ -951,7 +953,7 @@ test("the focus on a decision draws the person's whole answer, character for cha
       answeredAsk("ask-1", { text: stored }),
       statement("r1"),
       // The tree names every block a decision links as a chip on it, as the page's model does
-      // (`tree-drafts.ts`).
+      // (`outline-core.ts`).
       decisionNode("d1", {
         chips: [{ answered: true, gone: false, reading: { words: "r1" }, ref: statementRef("r1") }],
       }),
@@ -1060,13 +1062,14 @@ test("an address naming a statement puts the focus on it", async () => {
 function holdTreeReads(client: QueryClient): void {
   client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
   client.setQueryData(issueResultsQuery(KEY).queryKey, resultsOf([]));
-  client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, {
+  client.setQueryData(issueDecisionsQuery(KEY).queryKey, {
     decisions: [],
     document: null,
+    entries: [],
     open_questions: [],
   });
-  client.setQueryData(issueAsksQuery(KEY).queryKey, []);
-  client.setQueryData(issueCommentsQuery(KEY).queryKey, [...TWO_THREADS]);
+  client.setQueryData(ownerAsksQuery({ issue: KEY }).queryKey, []);
+  client.setQueryData(ownerCommentsQuery({ issue: KEY }).queryKey, [...TWO_THREADS]);
   client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
 }
 
@@ -1087,7 +1090,7 @@ test("a failed names read says so in its own line, after the view's own, and its
   // so the view draws a line of its own before the names'.
   client.setQueryData(["whoami"], { kind: "user", login: READER });
   holdTreeReads(client);
-  client.removeQueries({ queryKey: issueDecisionsQuery(KEY, true).queryKey });
+  client.removeQueries({ queryKey: issueDecisionsQuery(KEY).queryKey });
   const decisions = spyOn(api, "getIssueDecisions").mockRejectedValue(new Error("offline"));
   const names = spyOn(api, "getReferenceTargets").mockRejectedValue(new Error("offline"));
   const view = drawStage("", { client, issue, preset: "spec" });
@@ -1280,7 +1283,7 @@ test("a names line that stands again in the Spec view for a refusal it counted i
     await waitFor(() => alertSaying(view, STATE_LINES.names_unreadable));
     await act(async () => {
       client.setQueryData(
-        issueCommentsQuery(KEY).queryKey,
+        ownerCommentsQuery({ issue: KEY }).queryKey,
         TWO_THREADS.filter((comment) => comment.id !== "reply-b")
       );
     });
@@ -1292,7 +1295,7 @@ test("a names line that stands again in the Spec view for a refusal it counted i
     );
     names.mockReturnValueOnce(new Promise<never>(() => {}) as never);
     await act(async () => {
-      client.setQueryData(issueCommentsQuery(KEY).queryKey, [...TWO_THREADS]);
+      client.setQueryData(ownerCommentsQuery({ issue: KEY }).queryKey, [...TWO_THREADS]);
     });
     const words = await waitFor(() => view.getByText(STATE_LINES.names_unreadable));
     expect(words, "the names' line said again a refusal it had counted").not.toHaveAttribute(

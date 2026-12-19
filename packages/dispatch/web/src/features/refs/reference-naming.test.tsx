@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -8,6 +8,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
+  AgentStateRow,
   AskRead,
   IssueCollaborators,
   IssueReferenceSummary,
@@ -15,13 +16,16 @@ import type {
 } from "../../api/types";
 import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
-import { MarkdownBody } from "./MarkdownBody";
+import { MarkdownBody, MarkdownBodyNames } from "./MarkdownBody";
+import { MarkdownPreviewNames } from "./MarkdownPreview";
 import { useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
+import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { partyLink } from "./party-mention";
 import { PlainText, usePlainHeadline } from "./plain-text";
 import { WordedLinksMarked } from "./RefLink";
 import { ReferenceHostIs } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
+import { EarlyReferenceScope } from "./reference-target";
 import { shortForm } from "./routes";
 import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
@@ -946,6 +950,168 @@ test("a held role is linked with no read of the record's issue's collaborators",
     view.unmount();
   }
 });
+
+function EarlyRoleLine(): ReactNode {
+  return usePlainHeadline(undefined, "Ask dispatch://role/reviewer.", {
+    source: COMMENT,
+    taskComments: WHOLE_TEXT,
+  }).reads;
+}
+
+test.each(["body", "preview", "plain"] as const)(
+  "the shared early %s role rule reads the record's collaborators before the scoped answer",
+  async (shape) => {
+    const client = clientWithParties();
+    const pending = Promise.withResolvers<AgentStateRow[]>();
+    const states = spyOn(api, "listAgentStates").mockReturnValue(pending.promise);
+    spies.push(states);
+    const read = answerCollaborators();
+    const markdown = "Ask dispatch://role/reviewer.";
+    const view = draw(
+      <EarlyReferenceScope.Provider value={true}>
+        {shape === "body" ? (
+          <MarkdownBodyNames markdown={markdown} source={COMMENT} taskComments={WHOLE_TEXT} />
+        ) : shape === "preview" ? (
+          <MarkdownPreviewNames markdown={markdown} source={COMMENT} />
+        ) : (
+          <EarlyRoleLine />
+        )}
+      </EarlyReferenceScope.Provider>,
+      client
+    );
+    try {
+      await waitFor(() => {
+        expect(states).toHaveBeenCalledTimes(1);
+        expect(read).toHaveBeenCalledWith("CORE-1");
+      });
+      // No scoped response has arrived: the stored-role read runs beside it, not after it.
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        pending.resolve([]);
+        await pending.promise;
+      });
+    } finally {
+      view.unmount();
+      client.clear();
+      pending.resolve([]);
+    }
+  }
+);
+
+test.each(["body", "preview"] as const)(
+  "the early %s reader distinguishes a whole text's one leading mark from a piece",
+  async (shape) => {
+    const read = spyOn(api, "getIssueSummary").mockResolvedValue({
+      ...summary,
+      key: "CORE-2",
+    });
+    spies.push(read);
+    for (const [markdown, wholeText, keys] of [
+      ["\ufeffCORE-2", false, []],
+      ["\ufeffCORE-2", true, ["CORE-2"]],
+      ["\ufeff\ufeffCORE-2", true, []],
+    ] as const) {
+      read.mockClear();
+      const client = clientWithIssue();
+      const view = draw(
+        shape === "body" ? (
+          <MarkdownBodyNames markdown={markdown} taskComments={WHOLE_TEXT} wholeText={wholeText} />
+        ) : (
+          <MarkdownPreviewNames markdown={markdown} wholeText={wholeText} />
+        ),
+        client
+      );
+      try {
+        await act(async () => {});
+        expect(
+          read.mock.calls.map(([key]) => key),
+          `${markdown}, wholeText=${wholeText}`
+        ).toEqual([...keys]);
+      } finally {
+        view.unmount();
+        client.clear();
+      }
+    }
+  }
+);
+
+// Only the readers that draw nothing are rows. A mounted body or preview whose parse is still
+// owed draws its literal source, front matter and a typed opener's line included, and links the
+// references that source cites (`useRenderedMarkdown`), so it reads what these exclusions leave
+// out until the parse answers.
+test.each(["body names", "preview names"] as const)(
+  "the %s reader keeps BOM-aware markdown exclusions before any parse answers",
+  async (shape) => {
+    for (const [name, text, wholeText, roles] of [
+      ["front matter", "\ufeff---\nrole: dispatch://role/reviewer\n---\n", true, []],
+      ["typed opener", '\ufeff:::callout{title="dispatch://role/reviewer"}\nBody\n:::\n', true, []],
+      [
+        "second front-matter mark",
+        "\ufeff\ufeff---\nrole: dispatch://role/reviewer\n---\n",
+        true,
+        ["reviewer"],
+      ],
+      [
+        "second typed-opener mark",
+        '\ufeff\ufeff:::callout{title="dispatch://role/reviewer"}\nBody\n:::\n',
+        true,
+        ["reviewer"],
+      ],
+      [
+        "front-matter piece",
+        "\ufeff---\nrole: dispatch://role/reviewer\n---\n",
+        false,
+        ["reviewer"],
+      ],
+      [
+        "typed-opener piece",
+        '\ufeff:::callout{title="dispatch://role/reviewer"}\nBody\n:::\n',
+        false,
+        ["reviewer"],
+      ],
+      [
+        "a code block's comment before a visible party",
+        "\ufeff~~~\n<!--\n~~~\n\ndispatch://role/reviewer\n",
+        true,
+        ["reviewer"],
+      ],
+    ] as const) {
+      const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
+      spies.push(states);
+      const stored = answerCollaborators();
+      const client = clientWithIssue();
+      const markdown = `${text}\n\n${"x".repeat(markdownWorkerThreshold)}`;
+      const view = draw(
+        <EarlyReferenceScope.Provider value={true}>
+          {shape === "body names" ? (
+            <MarkdownBodyNames
+              markdown={markdown}
+              source={COMMENT}
+              taskComments={WHOLE_TEXT}
+              wholeText={wholeText}
+            />
+          ) : (
+            <MarkdownPreviewNames markdown={markdown} source={COMMENT} wholeText={wholeText} />
+          )}
+        </EarlyReferenceScope.Provider>,
+        client
+      );
+      try {
+        await act(async () => {});
+        expect(
+          states.mock.calls.map(([sessions, namedRoles]) => ({ roles: namedRoles, sessions })),
+          name
+        ).toEqual(roles.length === 0 ? [] : [{ roles: ["reviewer"], sessions: [] }]);
+        expect(stored.mock.calls, name).toEqual(roles.length === 0 ? [] : [["CORE-1"]]);
+      } finally {
+        view.unmount();
+        client.clear();
+        states.mockRestore();
+        stored.mockRestore();
+      }
+    }
+  }
+);
 
 // A collaborators answer made while Legion's registry did not answer (`legion_registry:
 // "unavailable"`) records no Legion role of anyone, so it says nothing about this one: the role

@@ -19,9 +19,6 @@ import (
 // cuts a line to.
 const firstLineRunes = 160
 
-// excerptRunes bounds the head of an item's text shown beside an edge.
-const excerptRunes = 240
-
 // BlockExcerptRunes bounds the containing block a document mention's excerpt shows.
 const BlockExcerptRunes = 480
 
@@ -69,10 +66,10 @@ func firstLineOfPiece(piece string, origins text.Origins) string {
 	return mentions.HeadRefsOfPiece(contracts.FirstNonEmptyLine(piece), firstLineRunes, "…", origins)
 }
 
-// itemExcerpt is the head of an item's text shown beside an edge (Edges): its first excerptRunes
-// runes, cut where no reference crosses the cut.
+// itemExcerpt is the head of an item's text shown beside an edge (Edges): its first
+// contracts.ReferenceExcerptRunes runes, cut where no reference crosses the cut.
 func itemExcerpt(body string, origins text.Origins) string {
-	return mentions.HeadRefs(body, excerptRunes, "", origins)
+	return mentions.HeadRefs(body, contracts.ReferenceExcerptRunes, "", origins)
 }
 
 // BlockExcerpt is a block's markdown as a mention it holds shows it and as the block's row stores

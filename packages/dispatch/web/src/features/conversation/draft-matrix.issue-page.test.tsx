@@ -39,10 +39,12 @@
  * send key; a Retry after Dispatch's refusal gets a new one.
  *
  * (hidden) marks a move that keeps the composer mounted but out of sight: another tab hides the
- * Conversation's panel (`hidden={activeTab !== "conversation"}`) and keeps it drawn, so coming
- * back finds the same composer. Both are checked on return, where the field holds the draft with
- * its refusal or stopped note. The phone thread's tab move is made through the address, as the
- * browser's Back and Forward make it, since the thread view covers the tab list.
+ * Conversation's panel (`hidden={activeTab !== "conversation"}`) and keeps it drawn, and hands
+ * the Conversation `visible` false (`visible={activeTab === "conversation"}`), which holds back
+ * the list's next steps and takes no card it has drawn off. Coming back finds the same composer.
+ * Both are checked on return, where the field holds the draft with its refusal or stopped note.
+ * The phone thread's tab move is made through the address, as the browser's Back and Forward make
+ * it, since the thread view covers the tab list.
  *
  * The forms the composer census found: none in `IssuePage` or `IssueDetail`, which draw the page
  * the same at every width. The layout's forms under them are `ConversationTab`'s, which the docked
@@ -80,6 +82,7 @@ import {
 import { answerRequests } from "../../__tests__/network";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
+import { commentQuery } from "../../api/queries";
 import type { Comment, IssueDetails } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { IssuePage } from "../issue-page/IssuePage";
@@ -93,7 +96,6 @@ import {
 } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
-import { commentQuery } from "../refs/reference-target";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import type { SentRequest } from "./send-request";
 

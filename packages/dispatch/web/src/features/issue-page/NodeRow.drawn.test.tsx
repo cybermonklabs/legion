@@ -65,6 +65,7 @@ import { NodeGlyph } from "./NodeGlyph";
 import { KeepOpen, NodeOptions, NodeRow, useRowOnScreen } from "./NodeRow";
 import { NoTooltips } from "./NoTooltips";
 import * as nodeRowChip from "./node-row-chip";
+import { treeDocumentIds } from "./outline-core";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import {
@@ -89,7 +90,7 @@ import { ProvidersSlot } from "./slots/providers";
 import { blockNodeId } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
 import { nodesInOrder } from "./tree-keys";
-import { treeDocumentIds, useIssueTree } from "./useIssueTree";
+import { useIssueTree } from "./useIssueTree";
 import { overflowing, wordsScrollSheet } from "./words-scroll-fixtures";
 
 /**
@@ -478,7 +479,7 @@ const DELETERS: readonly (readonly [Actor, string])[] = [
 /** When the posts below were deleted. */
 const DELETED_AT = "2026-11-05T12:00:00Z";
 
-/** A comment its author deleted, as the model holds it (`tree-drafts.ts`'s `addTurns`): its
+/** A comment its author deleted, as the model holds it (`outline-core.ts`'s `addTurns`): its
  *  delete, and the deleted line as its text, the actor named as no registry knows it and the
  *  time as stored, with no reading. */
 function deletedTurn(by: Actor, more: Partial<TreeNode> = {}): TreeNode {
@@ -1145,7 +1146,7 @@ test("a plain line beside a chip reads the chip's target by the name a link read
 
 // The architect's ruling on block names, by R8: a block reads in a plain line as a link to it
 // reads it - the headline of its whole text, cut to a link's 60 characters - so the page
-// publishes the block's whole reading (`tree-drafts.ts`'s `treeContext`). A chip of the block
+// publishes the block's whole reading (`target-naming.ts`'s `treeContext`). A chip of the block
 // keeps G's own rule (decisions 66 and 88): it is named by the first block of its words that
 // holds any, here the decision's heading, from the reading it carries. Both are read from the
 // one batched read's answer for the block, through the page's own code.
@@ -1320,7 +1321,7 @@ test("a whole document reads alike in a plain line and a link, and by the page's
 
 // R8 over the row above, for another issue's spec cited alone: a link titles it by that issue's
 // title, which the batched read answers only under the issue's own address, so the page asks its
-// read for the issue beside the spec (`useIssueTree.ts`'s `treeReferences`). A plain line the
+// read for the issue beside the spec (`outline-core.ts`'s `treeReferences`). A plain line the
 // page's read feeds then reads the spec as a line's own read and a link do, and every chip still
 // draws the page's word for another issue's document. The names come from the page's own reads,
 // whose names read answers each address it is asked for, as the server does, and no other.
@@ -2960,7 +2961,7 @@ test("a row in view whose words arrive after it is drawn cut before the page is 
 
 // Decision 261: a row in view keeps its length unless it draws other words. A new comment on the
 // issue adds an address to the names read, which then reads under a key of its own, so every
-// block row drawn from that read takes a new reading of the same words (`tree-drafts.ts`'s
+// block row drawn from that read takes a new reading of the same words (`target-naming.ts`'s
 // `treeOf`). A row measured whole, whose words then run past the cut, as a narrower width runs
 // them, is held whole in view by the batch that measures it again; a new reading of the same
 // words draws nothing new, so the row stays whole, with no animation frame run.
@@ -3210,11 +3211,10 @@ test("a worded link to an issue in a row's words keeps its words with no status 
     });
     expect(bare?.querySelector('svg[data-status-glyph="◐"]')).not.toBeNull();
     expect(bare?.textContent).toBe(" CORE-1");
-    // The worded link's own read of the issue has answered, so a mark it drew would be there.
-    await waitFor(() =>
-      expect(view.queryClient.getQueryData(["issue-summary", "CORE-1"])).toBeDefined()
-    );
+    // Under a row a link reads nothing of its own (`HeldReferenceNames`): the worded link names
+    // nothing, so no later answer can draw a mark on it.
     await act(async () => {});
+    expect(summary).toHaveBeenCalledTimes(0);
     const worded = Array.from(words()?.querySelectorAll("a") ?? []).find(
       (link) => link.textContent === "the warm one"
     );

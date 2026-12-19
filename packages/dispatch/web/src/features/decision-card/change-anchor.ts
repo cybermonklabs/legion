@@ -1,6 +1,7 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
-import { api, createCommentRequest } from "../../api/client";
+import { createCommentRequest } from "../../api/client";
+import { liveTextQueryOptions } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   Artifact,
@@ -16,7 +17,7 @@ import { ownWords } from "../issue/decision-words";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
 import { DECISION_ACT_WORDS } from "./decision-card-words";
-import { storedReading } from "./stored-reading";
+import type { StoredReader } from "./stored-reading";
 
 /**
  * Where a Change of a decision is anchored, and the document it is anchored in
@@ -33,7 +34,7 @@ import { storedReading } from "./stored-reading";
  * is no heading though another decision, or the document's text around it, holds the same words.
  *
  * The decision card's callers read these functions, and the new issue page's
- * `issue-page/decision-review.ts` reads `decisionDocumentId`, `decisionBlockId`, `decisionWords`
+ * `issue-page/outline-core.ts` reads `decisionDocumentId`, `decisionBlockId`, `decisionWords`
  * and `flat` to find the Changes a person asked. Keep and Change are written by the same rules on
  * both pages (`useDecisionWrites.ts`, `issue-page/DecisionActions.tsx`): the entry a Keep settles
  * (`keptDecisions`) and how its answer is stored (`applyDecisionKeep`), the comment a Change is
@@ -57,7 +58,7 @@ export type DecisionDocuments = Pick<IssueDetails, "key" | "primary_artifact_id"
  * (`ownTree`), where a section's blocks stood. `decisionBlock` says the reading was that one
  * block (`decisionBlockOf`), so `tree` is its content. A text or a reading that is no such block
  * is its own already. `tree` is absent where the read sent no reading. Every reader of a
- * decision's words reads them here: the tree's node (`issue-page/tree-drafts.ts`) and a Change's
+ * decision's words reads them here: the tree's node (`issue-page/outline-core.ts`) and a Change's
  * quote (`anchorQuote`).
  */
 export function decisionContent(decision: Pick<DecisionEntry, "text" | "text_tree">): {
@@ -127,30 +128,34 @@ export function decisionBlockId(
  * would anchor on nothing. It is read from the decision's reading (`readingOf`), whose top-level
  * blocks are the blocks of the decision's own content: the tree Go read the decision's text into
  * (`DecisionEntry.text_tree`), and where the read carried none that holds blocks - a pod of the
- * build before during a rolling deploy - the reading of its stored text (`storedReading`).
- * Undefined for a decision whose headings are all it holds. The Change draws this block's
- * plain-text projection (`issue-page/DecisionActions.tsx`), and anchors to its words
- * (`anchorQuote`).
+ * build before during a rolling deploy - the reading `read` gives of its stored text
+ * (`storedReading`, which the caller hands in). Undefined for a decision whose headings are all
+ * it holds. The Change draws this block's plain-text projection (`issue-page/DecisionActions.tsx`),
+ * and anchors to its words (`anchorQuote`).
  */
 export function anchorBlock(
-  decision: Pick<DecisionEntry, "text" | "text_tree">
+  decision: Pick<DecisionEntry, "text" | "text_tree">,
+  read: StoredReader
 ): DisplayTree | undefined {
-  const reading = readingOf(decision);
-  const blocks = reading.content;
+  const reading = readingOf(decision, read);
+  const blocks = reading?.content;
   const block = Array.isArray(blocks)
     ? (blocks as DisplayTree[]).find((node) => node.type !== "heading")
     : undefined;
-  return block === undefined ? undefined : { ...reading, content: [block] };
+  return reading === undefined || block === undefined
+    ? undefined
+    : { ...reading, content: [block] };
 }
 
 /** The words a change is anchored to: the words of the decision's first block that is no heading
- *  (`anchorBlock`), as the document's own text holds them, so a decision's quote is the words of
- *  its text either way, never its markdown. Undefined for a decision whose headings are all it
- *  holds. */
+ *  (`anchorBlock`, its stored text read by `read`), as the document's own text holds them, so a
+ *  decision's quote is the words of its text either way, never its markdown. Undefined for a
+ *  decision whose headings are all it holds. */
 export function anchorQuote(
-  decision: Pick<DecisionEntry, "text" | "text_tree">
+  decision: Pick<DecisionEntry, "text" | "text_tree">,
+  read: StoredReader
 ): string | undefined {
-  const block = anchorBlock(decision);
+  const block = anchorBlock(decision, read);
   return block === undefined ? undefined : wordsOf(block);
 }
 
@@ -168,12 +173,13 @@ export interface ChangeAnchor {
 }
 
 /**
- * The anchor a Change of `decision` is written with: the quote `anchorQuote` gives, and which of
- * that quote's places in the decision's document is the decision's own first block that is no
- * heading. Two decisions can open with the same sentence, and the spec's text around a decision
- * can hold it too, and the server refuses a quote that matches more than one place unless the
- * write names its zero-based occurrence (409, "matches 2 places; pass a zero-based occurrence");
- * so a Change names it. Undefined for a decision whose headings are all it holds.
+ * The anchor a Change of `decision` is written with: the quote `anchorQuote` gives, its stored
+ * text read by `read`, and which of that quote's places in the decision's document is the
+ * decision's own first block that is no heading. Two decisions can open with the same sentence,
+ * and the spec's text around a decision can hold it too, and the server refuses a quote that
+ * matches more than one place unless the write names its zero-based occurrence (409, "matches 2
+ * places; pass a zero-based occurrence"); so a Change names it. Undefined for a decision whose
+ * headings are all it holds.
  *
  * The server counts the quote's places over the whole document (`docs.MarkQuote`,
  * `pmdoc.FindQuote`), so this counts over it too: the text before the decision's block, every
@@ -203,9 +209,10 @@ export interface ChangeAnchor {
  */
 export function changeAnchor(
   decision: Pick<DecisionEntry, "document" | "ref" | "text" | "text_tree">,
-  document: DisplayTree | undefined
+  document: DisplayTree | undefined,
+  read: StoredReader
 ): ChangeAnchor | undefined {
-  const quote = anchorQuote(decision);
+  const quote = anchorQuote(decision, read);
   if (quote === undefined) return undefined;
   if (document === undefined) return { quote };
   const blockId = decisionBlockId(decision);
@@ -226,25 +233,23 @@ export function changeAnchor(
 
 /** The anchor a Change of `decision` is sent with, read at the send: the text of the document the
  *  decision's block stands in (`documentId`), read once now, and the anchor `changeAnchor` counts
- *  over its reading. With no reading - the read failed - the anchor names no place, and where
- *  `changeAnchor` gives none it is `quote` alone, the words the Change quotes. */
+ *  over its reading, the decision's stored text read by `read`. With no reading - the read failed
+ *  - the anchor names no place, and where `changeAnchor` gives none it is `quote` alone, the words
+ *  the Change quotes. */
 export function readChangeAnchor(
   queryClient: QueryClient,
   decision: Pick<DecisionEntry, "document" | "ref" | "text" | "text_tree">,
   documentId: string,
-  quote: string
+  quote: string,
+  read: StoredReader
 ): Promise<ChangeAnchor> {
   return queryClient
-    .fetchQuery({
-      queryFn: () => api.getArtifactText(documentId),
-      queryKey: ["artifact", documentId, "text"],
-      staleTime: 0,
-    })
+    .fetchQuery({ ...liveTextQueryOptions(documentId), staleTime: 0 })
     .then(
       (text) => text.markdown_tree,
       () => undefined
     )
-    .then((tree) => changeAnchor(decision, tree) ?? { quote });
+    .then((tree) => changeAnchor(decision, tree, read) ?? { quote });
 }
 
 /** One press of a Change: the decision's words it is anchored on, and the reader's own. */
@@ -383,21 +388,32 @@ function before(node: DisplayTree, path: readonly number[]): DisplayTree {
 }
 
 /** A decision's whole words, as a Change's quote is matched against them: the words of its
- *  reading (`readingOf`), which `anchorQuote` reads its first block from too. */
-export function decisionWords(row: Pick<DecisionEntry, "text" | "text_tree">): string {
-  return wordsOf(readingOf(row));
+ *  reading (`readingOf`), which `anchorQuote` reads its first block from too. Undefined for a
+ *  decision whose read sent no reading that holds blocks while `read` is undefined: its stored
+ *  text has no reader yet (`issue-page/outline-core.ts`'s `decisionChangeComments`). */
+export function decisionWords(
+  row: Pick<DecisionEntry, "text" | "text_tree">,
+  read: StoredReader | undefined
+): string | undefined {
+  const reading = readingOf(row, read);
+  return reading === undefined ? undefined : wordsOf(reading);
 }
 
 /** The reading a decision is read by, the one rule this module reads a decision by: the server's
  *  reading of its own content (`decisionContent`) where the read carried one that holds blocks,
- *  and otherwise the reading of its own stored words (`storedReading`), which the row holds, so it
- *  is remembered while the row lives. A reading with no `content` holds no blocks and is none, so
- *  a decision whose read sent one is read by its stored words. */
-function readingOf(row: Pick<DecisionEntry, "text" | "text_tree">): DisplayTree {
+ *  and otherwise the reading `read` gives of its own stored words (`storedReading`), which the
+ *  row holds, so it is remembered while the row lives. A reading with no `content` holds no
+ *  blocks and is none, so a decision whose read sent one is read by its stored words. The caller
+ *  hands `read` in, since this module is reached by the reads the shell starts before the page's
+ *  chunk, which carries the parse, arrives; undefined for such a decision while `read` is. */
+function readingOf(
+  row: Pick<DecisionEntry, "text" | "text_tree">,
+  read: StoredReader | undefined
+): DisplayTree | undefined {
   const own = decisionContent(row);
   return own.tree !== undefined && Array.isArray(own.tree.content)
     ? own.tree
-    : storedReading(own.text, row);
+    : read?.(own.text, row);
 }
 
 /** How many places of `text` hold `quote` and start before `end`, overlapping ones included, as

@@ -70,10 +70,10 @@ export interface MarginDrawerPage {
   /** The attributes that mark the drawer's own words as the page's own. */
   readonly chrome: Readonly<Record<string, string>>;
   /** Asks the drawer's next open from the phone's width up to leave the focus where it is rather
-   *  than put it on the drawer's Close: the new page's Details control calls it right before
-   *  `setOpen(true)`, since Details follows the focus there and the node the reader stands on
-   *  keeps it (`IssueIdentityRow.tsx`). Consumed once by `takesLeaveFocus`, and cleared when the
-   *  drawer closes so an unconsumed request never reaches a later open. */
+   *  than put it on the drawer's Close. The Details control (`IssueIdentityRow.tsx`) calls it
+   *  before `setOpen(true)` so its node keeps the focus; so does a history-turn address's open
+   *  (`details-more.tsx`), whose outline landing owns it. Consumed once by `takesLeaveFocus`, and
+   *  cleared when the drawer closes so an unconsumed request never reaches a later open. */
   readonly leaveFocusOnNextOpen: () => void;
   /** The item the address names, by its id, and whether it stands beside the document the
    *  address opens (`?mark=`, or an item at a pinned version) rather than as a node of the

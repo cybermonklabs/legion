@@ -12,6 +12,7 @@ import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
 import { issueAddress } from "../issue-address";
+import { buildIssueTree } from "../issue-tree";
 import { useOutlineReads } from "../outline-reads";
 import { type Filter, filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
@@ -28,7 +29,7 @@ import { useTakeViewPress, useViewPress } from "./view-press";
  * (`useIssueKeymap.ts`).
  *
  * The filter signals wait for the tree's reads (`readsHeld`): a read still out or failed leaves
- * nodes missing from the counts. They also wait for the reader's login: `tree-drafts.ts` marks no
+ * nodes missing from the counts. They also wait for the reader's login: `outline-core.ts` marks no
  * decision `waiting` until the login answers, so the Decisions flag would omit decisions that
  * need review. Under a words filter (`?q=`) they wait for the names (`namesHeld`), since the
  * names supply the words of plan tasks and callouts. Without a words filter the counts do not
@@ -57,7 +58,7 @@ const ViewRowCounts = memo(function ViewRowCounts({
   filter,
   issue,
 }: Pick<SlotProps, "issue"> & { readonly filter: string }): ReactNode {
-  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
+  const { namesHeld, readsHeld, root } = useOutlineReads(issue, buildIssueTree);
   // Decisions' flag counts the decisions marked `waiting` for the reader.
   const viewer = useQuery(whoAmIQuery()).data?.login;
   // The four filter signals follow `?q=` and stay hidden until their reads are ready.

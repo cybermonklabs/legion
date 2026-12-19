@@ -1,14 +1,10 @@
 import { expect, test } from "bun:test";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
-import {
-  blockQuery,
-  questionReferences,
-  questionsQuery,
-  referencesQuery,
-} from "../features/refs/reference-target";
+import { blockQuery, questionReferences, questionsQuery } from "../features/refs/reference-target";
 
 import { ApiError } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
+import { referencesQuery } from "./queries";
 import { ownQuery, refreshQueries } from "./query-refresh";
 import type { DispatchEvent, ReferenceQuestions } from "./types";
 

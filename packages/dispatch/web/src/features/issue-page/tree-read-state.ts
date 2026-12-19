@@ -3,7 +3,7 @@ import type { QueryObserverResult } from "@tanstack/react-query";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import type { IssueDetails } from "../../api/types";
 import { standsFailed } from "../refs/reference-target";
-import { STATE_LINES } from "./page-words";
+import { OUTLINE_STATE_LINES } from "./node-words";
 
 /** One line drawn over the tree with a Retry. A source read has one while it stands failed
  *  (`standsFailed`); the names share one while `IssueTreeView.namesFailure` stands. */
@@ -16,7 +16,7 @@ export interface FailedRead {
   readonly failure: number;
   /** The line's React key, distinct from every other read's. */
   readonly key: string;
-  /** The line's words (`STATE_LINES`). */
+  /** The line's words (`OUTLINE_STATE_LINES`). */
   readonly message: string;
   /** Whether the read places rows: every source read does, but the names do not. */
   readonly placesRows: boolean;
@@ -36,38 +36,39 @@ export const NO_FAILED_READS: readonly FailedRead[] = [];
  *  whether the questions come from it. */
 type ReadLine = Pick<FailedRead, "bringsQuestions" | "key" | "message">;
 
-/** Each source read's line, by the `IssueTreeReads` field that read fills. `useIssueTree` pairs
- *  each answer it names with the line of the same name, so no line depends on a query's place. */
+/** Each source read's line, by the `IssueTreeReads` field that read fills. `useIssueTreeReads`
+ *  pairs each answer it names with the line of the same name, so no line depends on a query's
+ *  place. */
 export const SOURCE_LINES = {
   asks: {
     bringsQuestions: true,
     key: "asks",
-    message: STATE_LINES.asks_unreadable,
+    message: OUTLINE_STATE_LINES.asks_unreadable,
   },
   comments: {
     bringsQuestions: false,
     key: "comments",
-    message: STATE_LINES.comments_unreadable,
+    message: OUTLINE_STATE_LINES.comments_unreadable,
   },
   coverage: {
     bringsQuestions: false,
     key: "coverage",
-    message: STATE_LINES.coverage_unreadable,
+    message: OUTLINE_STATE_LINES.coverage_unreadable,
   },
   decisions: {
     bringsQuestions: false,
     key: "issue-decisions",
-    message: STATE_LINES.issue_decisions_unreadable,
+    message: OUTLINE_STATE_LINES.issue_decisions_unreadable,
   },
   messages: {
     bringsQuestions: false,
     key: "messages",
-    message: STATE_LINES.messages_unreadable,
+    message: OUTLINE_STATE_LINES.messages_unreadable,
   },
   results: {
     bringsQuestions: false,
     key: "results",
-    message: STATE_LINES.results_unreadable,
+    message: OUTLINE_STATE_LINES.results_unreadable,
   },
 } as const satisfies Readonly<Record<string, ReadLine>>;
 
@@ -103,7 +104,7 @@ export function failedLines(
 /** Names a document's failed blocks read by the first part it plays: spec, plan, Verification.
  *  No decisions document plays a part (`treeDocumentIds`). */
 export function blocksUnreadable(issue: IssueDetails, id: string): string {
-  if (primarySpec(issue)?.id === id) return STATE_LINES.spec_unreadable;
-  if (roleDocument(issue, "plan")?.id === id) return STATE_LINES.plan_unreadable;
-  return STATE_LINES.verification_unreadable;
+  if (primarySpec(issue)?.id === id) return OUTLINE_STATE_LINES.spec_unreadable;
+  if (roleDocument(issue, "plan")?.id === id) return OUTLINE_STATE_LINES.plan_unreadable;
+  return OUTLINE_STATE_LINES.verification_unreadable;
 }

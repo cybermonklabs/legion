@@ -7,17 +7,17 @@ import type { NavigateFunction } from "react-router-dom";
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
-  issueAsksQuery,
   issueCoverageQuery,
+  issueDecisionsQuery,
   issueResultsQuery,
   myRepliesOwnerQuery,
+  ownerAsksQuery,
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
 import type { ArtifactBlock, Comment, IssueAskRow, IssueDecisions } from "../../../api/types";
 import { type EventFreshness, useIsHuman } from "../../../hooks/useIsHuman";
 import { decision, KEY } from "../../decision-card/decision-fixture";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { answeredAsk } from "../../inbox/ask-card-fixture";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { buildDispatchReference } from "../../refs/routes";
@@ -172,7 +172,7 @@ const WRITE_UP_BLOCK: ArtifactBlock = {
 
 /** The decisions read: the reader's answer to `ask-answered`, which is their decision, with the
  *  reading of it the spec holds (`DecisionEntry.readings`), which the tree draws under that ask
- *  (`tree-drafts.ts`'s `addReadingParents`). */
+ *  (`outline-core.ts`'s `addReadingParents`). */
 const WRITE_UP: IssueDecisions = {
   ...decisionsRead([]),
   entries: [
@@ -427,7 +427,7 @@ const NOTHING_UNREAD = { as_of: "2026-11-05T02:00:00Z", limit: 200, offset: 0, r
 // outline's tree, its rows and the mark that reads a thread in the reader's Inbox
 // (`outline-thread-read.tsx`) each read who is reading, and would ask for it again on a return more
 // than 30 s after the page loaded unless they read it as the tree's own reads are kept fresh
-// (`useIssueTree.ts`'s `EVENT_FRESH`). Here every read the page asks answered 31 s ago.
+// (`refs/reference-target.ts`'s `EVENT_FRESH`). Here every read the page asks answered 31 s ago.
 test("coming back to the outline from Decisions after the app's staleTime asks who is reading no second time", async () => {
   // The stub of who is reading that `stubReads` set: `spyOn` hands back that same spy, which
   // keeps its answer, and this counts its calls.
@@ -452,8 +452,8 @@ test("coming back to the outline from Decisions after the app's staleTime asks w
     { checks: [], issue: KEY, verification_artifact_id: "" },
     answered
   );
-  client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, decisionsRead([]), answered);
-  client.setQueryData(issueAsksQuery(KEY).queryKey, [], answered);
+  client.setQueryData(issueDecisionsQuery(KEY).queryKey, decisionsRead([]), answered);
+  client.setQueryData(ownerAsksQuery({ issue: KEY }).queryKey, [], answered);
   // The issue holds two threads, so the outline draws rows.
   client.setQueryData(["comments", KEY], [...TWO_THREADS], answered);
   client.setQueryData(["issue-messages", KEY], [], answered);

@@ -9,22 +9,12 @@
  * here joins the page's declared vocabulary by itself. Nothing here imports that module, which
  * is why the derivation can run one way.
  *
- * This module is data. It holds no React, touches no DOM and imports nothing.
+ * This module is data. It holds no React, touches no DOM and reads the shared `freeze` helper.
  */
 
-/**
- * Freezes `value` and everything it holds. Each declaration in this module and in `page-words.ts`
- * is `as const`, which is the compiler's half of the promise; this is the runtime half, so no
- * caller can write a word into the page's vocabulary after the module loads.
- */
-export function freeze<T>(value: T): T {
-  for (const held of Object.values(value as Record<string, unknown>)) {
-    if (typeof held === "object" && held !== null) {
-      freeze(held);
-    }
-  }
-  return Object.freeze(value);
-}
+import { freeze } from "./node-words";
+
+export { freeze } from "./node-words";
 
 /** The attribute every element carries whose visible text is the page's own vocabulary. */
 export const PAGE_CHROME_ATTRIBUTE = "data-page-chrome";

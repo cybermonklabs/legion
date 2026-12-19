@@ -56,6 +56,7 @@ import {
   WIDE_NOTE_COLUMNS,
 } from "./issue-page-g";
 import { answerTo } from "./keyed-writes";
+import { issueLandingWithout } from "./landing";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
@@ -510,6 +511,9 @@ test("a decision's chip naming a deleted comment stays inside its row at 360 px,
   test.setTimeout(60_000);
   await phase(browser, seedDeletedComment, async (page, seeded) => {
     const decision = blockNodeId(seeded.specSlug, seeded.tiedOlder);
+    // The landing carries the decisions, so the row answers them null, and the page reads them on
+    // the decisions route the row fakes below (`issueLandingWithout`, `e2e/landing.ts`).
+    await issueLandingWithout(page, "decisions");
     await page.route(
       new RegExp(`/api/v1/issues/${seeded.key}/decisions(?:\\?|$)`, "u"),
       async (route) => {
@@ -1146,6 +1150,9 @@ test("a row drawn from its fallback parse keeps its body container when referenc
   };
   await phase(browser, seed, async (page, { reference, seeded }) => {
     const rowId = blockNodeId(seeded.slugs.spec, "r-cites");
+    // Leave the fallback and held names to their own routes, including the issue member of the
+    // names batch, which a cited summary would otherwise answer from the landing.
+    await issueLandingWithout(page, "coverage", "reference_targets", "cited");
     const coveragePath = `/api/v1/issues/${seeded.key}/coverage`;
     await page.route(`**${coveragePath}`, async (route) => {
       // The real server omits optional trees without this header. No response data is invented.

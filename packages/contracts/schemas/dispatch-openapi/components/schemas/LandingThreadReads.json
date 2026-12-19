@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "asks": {
+      "items": {
+        "$ref": "#/components/schemas/AskRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "comments": {
+      "items": {
+        "$ref": "#/components/schemas/CommentRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "asks",
+    "comments"
+  ],
+  "type": "object"
+}

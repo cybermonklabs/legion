@@ -2,7 +2,7 @@ import { cutText } from "@legion/contracts/text-cut";
 
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { referenceTargetKind } from "../refs/target-id";
-import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
+import { NODE_TYPE_NAMES, PRESET_NAMES } from "./node-words";
 
 /**
  * The words a chip names its target by, on the node's own line (the architect's ruling 5): the
@@ -41,14 +41,14 @@ export function chipWords(name: string): string {
  * document (part G's R4, ruling 5): a document's own name is its file name, which no chip draws
  * (decision 39), so a chip names a document by the page's word for one, and the spec of `issue`,
  * the issue the row belongs to, by the Spec's name. This is the rule the page's store names a
- * document by (`tree-drafts.ts`'s `documentWord`), as far as an address and the row's issue say
+ * document by (`target-naming.ts`'s `documentWord`), as far as an address and the row's issue say
  * it: another issue's spec is a document as any other is, since another issue's document plays
  * no part of this one, and which of the issue's own documents plays the plan's, Verification's
  * or the decisions' part is the issue read's answer alone, so each is a document here. A tie's
  * chip and one in place in a node's words draw this where the page gave them no word of its own
  * yet (`refs/reference-names.tsx`'s `ReferenceNameReading.chipWord`), so another issue's spec
  * reads one word before the page's read answers and after. The page publishes a document's name
- * as a link to it reads it, which every plain line draws (`tree-drafts.ts`'s `treeContext`).
+ * as a link to it reads it, which every plain line draws (`target-naming.ts`'s `treeContext`).
  */
 export function documentWord(
   route: DispatchReferenceRoute | undefined,

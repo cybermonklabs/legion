@@ -12,7 +12,12 @@ import {
 } from "react";
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import {
+  artifactQueryOptions,
+  liveTextQueryOptions,
+  ownerAsksQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
@@ -22,7 +27,6 @@ import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
-import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
@@ -43,12 +47,7 @@ import { isDecisionAsk } from "./ask-decision";
 import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
-import {
-  artifactQueryOptions,
-  DocumentPane,
-  PaneFrame,
-  useSettledOnDocument,
-} from "./PaneDocument";
+import { DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -307,7 +306,7 @@ function ApprovalBody({
    *  starts: it holds until the reader presses, scrolls, touches or types in the column, or
    *  until the write below lets it go. */
   const hold = useRef<SectionHold | undefined>(undefined);
-  const settled = useSettledOnDocument(artifactId);
+  const settled = useSettledOnDocument(artifactId, ask.id);
   const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
@@ -375,7 +374,7 @@ function ApprovalBody({
     isText(versionQuery.data) &&
     versionQuery.data.markdown.includes(":ask{");
   const asksQuery = useQuery({
-    ...ownerAsksQueryOptions(artifactId, issueKey),
+    ...ownerAsksQuery(issueKey === null ? { artifact: artifactId } : { issue: issueKey }),
     enabled: readsAsks,
   });
   const liveTextQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: readsAsks });
@@ -557,6 +556,17 @@ function ApprovalBody({
   );
 }
 
+/** The decision block's own thread, seeded from the row as the card the column falls back to
+ *  seeds it (`QuestionCard`), under the one key every view of the thread reads
+ *  (`useAskThreadRead`). The block draws its card only once the editor has drawn the block, and
+ *  that card's read of the thread, held fresh for as long as the page is open, then finds the
+ *  row's thread there and asks the server for nothing. One for each question, as the read's
+ *  seed is of one ask; it draws nothing. */
+function DecisionThreadSeed({ ask }: { ask: InboxRow }): null {
+  useAskThreadRead({ ask, getAskThread, initialThread: { ask, ...ask.thread } });
+  return null;
+}
+
 /** A question written as a decision block: the live document, drawn by the document page's own
  *  component in its pane surface, scrolled so that the heading of the question's section sits
  *  at the top of the column, with a bar marking the section down to the block. */
@@ -568,28 +578,31 @@ function DecisionBody({
   viewer,
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
   return (
-    <DocumentPane
-      anchoredThread={undefined}
-      artifactId={artifactId}
-      blockId={blockId}
-      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
-      head={(document) => (
-        <ReadingPaneHead
-          artifact={document.artifact}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={undefined}
-          onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
-          sectionBlockId={document.sectionBlockId}
-          viewer={viewer}
-        />
-      )}
-      issueKey={ask.issue_key}
-      item={ask.id}
-      loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
-      onAskAnswered={onAnswered}
-    />
+    <>
+      <DecisionThreadSeed ask={ask} key={ask.id} />
+      <DocumentPane
+        anchoredThread={undefined}
+        artifactId={artifactId}
+        blockId={blockId}
+        fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
+        head={(document) => (
+          <ReadingPaneHead
+            artifact={document.artifact}
+            ask={ask}
+            key={ask.id}
+            onAnswered={onAnswered}
+            onNextChange={undefined}
+            onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
+            sectionBlockId={document.sectionBlockId}
+            viewer={viewer}
+          />
+        )}
+        issueKey={ask.issue_key}
+        item={ask.id}
+        loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
+        onAskAnswered={onAnswered}
+      />
+    </>
   );
 }
 

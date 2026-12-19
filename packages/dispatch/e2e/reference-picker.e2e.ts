@@ -537,6 +537,7 @@ test("a space keeps @ open while the agent list is out, lists the role once it a
 
   try {
     const page = await alice.newPage();
+    // The picker establishes its own full-list read, held here and refused on the second page.
     await page.route(isAgentList, async (route) => {
       await listed.promise;
       await route.continue().catch(() => undefined);

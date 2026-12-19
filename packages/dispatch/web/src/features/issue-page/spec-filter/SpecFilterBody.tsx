@@ -16,9 +16,10 @@ import { Link, useNavigate } from "react-router-dom";
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import {
   artifactBlocksQuery,
-  issueAsksQuery,
   issueCoverageQuery,
+  issueDecisionsQuery,
   issueResultsQuery,
+  ownerAsksQuery,
 } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
@@ -41,7 +42,6 @@ import {
   pageQuietText,
 } from "../../../theme/shell-classes";
 import { moveTheScroll } from "../../doc/readers-place";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
@@ -251,8 +251,8 @@ export function SpecFilterBody({
   const specBlocksQuery = artifactBlocksQuery(spec?.id ?? "");
   const resultsQuery = issueResultsQuery(issue.key);
   const checksQuery = artifactBlocksQuery(verification?.id ?? "");
-  const decisionsQuery = issueDecisionsQuery(issue.key, true);
-  const asksQuery = issueAsksQuery(issue.key);
+  const decisionsQuery = issueDecisionsQuery(issue.key);
+  const asksQuery = ownerAsksQuery({ issue: issue.key });
   const coverageRead = useQuery(treeRead(coverageQuery));
   const specBlocksRead = useQuery(treeRead(specBlocksQuery));
   const resultsRead = useQuery(treeRead(resultsQuery));
@@ -337,7 +337,7 @@ export function SpecFilterBody({
   // question, a group's heading - the names the page published, as a row of the outline names it
   // (`referenceStandIns`, `useIssueNames`); and how this issue addresses a node, which is the one
   // rule the tree was built with, so a `shaped` tie resolves to the node it names
-  // (`tree-drafts.ts`'s `treeContext`).
+  // (`target-naming.ts`'s `treeContext`).
   const lineNames = useIssueNames(issue.key);
   const nodeIdOf = useMemo(() => treeContext({ issue }).nodeIdOf, [issue]);
   const { groups, others } = useMemo(
@@ -582,7 +582,7 @@ export function SpecFilterBody({
   // An address that names a row puts the focus on it once every read the tree's rows come from
   // has settled (`useAddressLanding`), looking again each time the statements the view draws
   // change, and the landing's hold keeps it on screen while the page grows above it - with the
-  // statements, which the coverage read draws (`tree-drafts.ts`'s `addRequirements`), or the
+  // statements, which the coverage read draws (`outline-core.ts`'s `addRequirements`), or the
   // spec's blocks where they answer first, and with what the page draws after the reads (the
   // names, the cuts once measured).
   const drawn = useMemo(() => statements.map((node) => node.id).join(" "), [statements]);
@@ -1626,7 +1626,7 @@ const STATEMENT_COLUMNS = {
 /**
  * The count of the checks that serve a statement, at the right end of its first line before its
  * mark (R6): the coverage read's `checks` for it, which the tree carries as the node's
- * `counts.checks` (`tree-drafts.ts`'s `addRequirements`), as a number and the word for one check
+ * `counts.checks` (`outline-core.ts`'s `addRequirements`), as a number and the word for one check
  * or for several. It is a link to the Verification view with the focus on the statement's row
  * (`verificationPath`), out of the tab order as every control inside a row is (R9), so the
  * tree's `f` reaches it. It never wraps, and its column is only as wide as it while the words

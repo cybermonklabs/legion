@@ -320,7 +320,7 @@ type Deps struct {
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster
 	// row), so a test that changes the listener's sessions sees the change at its next read. A
-	// deployment leaves it false.
+	// landing asks once for all of its parts (startLandingRoster). A deployment leaves it false.
 	ListenerRosterUncached bool
 	// OutboxPublishes is that an outbox publishes this deployment's events: cmd/dispatch sets it
 	// unless NATS is disabled (DISPATCH_NATS_DISABLED=1). A mention's send then goes only once no
@@ -772,6 +772,8 @@ type server struct {
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
 	listAnswers *listAnswerCache
+	// landingPartWatch observes database parts on this server's test requests only.
+	landingPartWatch landingPartWatch
 	// githubSnippets keeps the files the snippet route (github_snippet.go) reads of GitHub, by
 	// repository, commit and path, and shares its reads in flight, for the life of the process.
 	githubSnippets gitHubSnippetFiles

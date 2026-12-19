@@ -205,6 +205,12 @@ type rawField struct {
 // struct (openAPIObjectFields): patchIssueV2Input reads updateIssueInput's rows, and
 // answerAskStateInput reads answerAskInput's.
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
+	// The Inbox relays the credential route verbatim, including optional fields and time spelling.
+	{reflect.TypeOf(landingPage{}), "credential_requests"}: rawField{GoType: wire.PendingResponse{}, Nullable: true},
+	{reflect.TypeOf(landingInboxOpenedReads{}), "comments"}: rawField{Fragment: map[string]any{
+		"type":  []any{"array", "null"},
+		"items": map[string]any{"$ref": openAPISchemaPrefix + openAPISchemaName(reflect.TypeOf(shapedComment{}))},
+	}},
 	// acceptDeliveryInput reads the pair for the request log only. An invalid pair is ignored.
 	{reflect.TypeOf(acceptDeliveryInput{}), "envoy_stored_at"}: rawField{Fragment: openAPITimestamp},
 	{reflect.TypeOf(acceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: map[string]any{

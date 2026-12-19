@@ -1,8 +1,11 @@
 /** @stack real live delivery of writes made after the page loaded */
 import { setTimeout as sleep } from "node:timers/promises";
+import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import type { LandingResponse } from "../web/src/api/types";
+import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import {
   createAsk,
   createIssue,
@@ -17,8 +20,9 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import { isViewerRead, LANDING_PATH, rewriteLanding } from "./landing";
 import { isLiveSocketUrl } from "./live-socket-watch";
-import { expect, type Locator, test, type WebSocket } from "./test";
+import { expect, type Locator, type Page, test, type WebSocket } from "./test";
 import { asUser } from "./users";
 
 // These scenarios exercise the live event feed fanning updates into other open tabs, so
@@ -55,6 +59,30 @@ async function renameUntilShown(
     if (shown && reads() > loads) return;
   }
   throw new Error(`no rename of ${key} reached the page in 10 writes 2 s apart`);
+}
+
+/**
+ * The head of the event log the page signed in at, which its event feed resumes from
+ * (`web/src/api/event-feed.ts`), read from the answer that carried it.
+ *
+ * The read a page makes for its viewer is the landing, whose answer carries the viewer beside
+ * the page's own data (`web/src/api/queries.ts`, `readLanding`); `GET /auth/whoami` is what it
+ * falls back to where that route is not there to answer, such as a Dispatch older than it. It is
+ * one head either way - the landing resolves its caller as whoami does - under the name its own
+ * answer gives it.
+ *
+ * Call it before the navigation: it waits for the first such answer of the page.
+ */
+async function signInHead(page: Page): Promise<string> {
+  const response = await page.waitForResponse(
+    (answer) => isViewerRead(new URL(answer.url())) && answer.ok()
+  );
+  const body = (await response.json()) as Partial<LandingResponse> & {
+    readonly event_head?: string;
+  };
+  const head = body.viewer?.event_head ?? body.event_head;
+  if (head === undefined) throw new Error(`${response.url()} answered no event head`);
+  return head;
 }
 
 // @pr: A two-context race over the live stream: bob's ask has to move alice's Inbox and project badges with no reload.
@@ -462,14 +490,12 @@ test("live: a forced server disconnect resumes from the last event id @pr", asyn
       }
     });
   });
-  const whoami = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === "/auth/whoami" && response.ok()
-  );
+  const signedIn = signInHead(page);
 
   // The reconnect draw the disconnect below arms is spent on the page's clock.
   await page.clock.install();
   await page.goto(`/issues/${issue.key}/conversation`);
-  const head: string = (await (await whoami).json()).event_head;
+  const head = await signedIn;
   await expect(page.getByText("Before disconnect")).toBeVisible();
   // The first subscription resumes from the sign-in check's head.
   await expect.poll(() => sockets[0]?.resumes).toEqual([head]);
@@ -547,15 +573,13 @@ test("live: a change committed while the first live socket fails to open is show
         server.send(message);
       });
     });
-    const whoami = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/auth/whoami" && response.ok()
-    );
+    const signedIn = signInHead(page);
 
     // The second socket waits a draw from [0, RECONNECT_SPREAD_MS) armed when the first
     // handshake failed (`web/src/api/live-socket.ts`), which the page's own clock spends.
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/conversation`);
-    const head: string = (await (await whoami).json()).event_head;
+    const head = await signedIn;
     await expect(page.getByText("Before the failed handshake", { exact: true })).toBeVisible();
     await refused.promise;
     await patchIssue(issue.key, { title: "Committed while the socket was down" }, bob);
@@ -595,13 +619,57 @@ test("live: a fresh page load opens the socket without reading the event backlog
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
-  const eventBacklogReads: string[] = [];
+  // The page's clock, installed before the first byte of the load and paused on the spot, so the
+  // only time this page ever sees is the time this row spends below. One fresh load is the whole
+  // of what this row measures, and the shell arms pollers that refetch on cadences of their own
+  // - the agent registry every `AGENT_REGISTRY_POLL_MS`, the Inbox's credential list on the same
+  // 15 s. On the wall clock those ticks land while a slow machine is still settling the load,
+  // and a request the load never made joins the set. A poll fifteen seconds after a load is the
+  // poller doing its job and no part of what the load asked for. On a paused clock no cadence is
+  // ever reached, because the page's own time stops at `pageTimeWindow` below, a third of the
+  // shortest of them - so the set holds the requests of the load however slowly the machine runs.
+  //
+  // Paused, the page runs nothing that waits on a timer, so every wait of this row spends its
+  // clock rather than the machine's: a step at a time, since a timer armed between two steps
+  // needs a step after it, and a single jump the length of the window would leave none. The
+  // step is a quarter of the shortest wait the load makes (the dwell below), and the window is
+  // 2.5 times the 2,000 ms of page time the whole load was measured to need, of which 1,000 ms
+  // is the paint.
+  //
+  // `pauseAt` is the only call that stops the clock, and it is the only one that can refuse:
+  // it fast-forwards to the moment it is given and throws "Cannot fast-forward to the past" for
+  // a moment already gone (`ClockController._innerFastForwardTo`, playwright-core's
+  // coreBundle.js). The clock runs from the install - the injected clock resumes itself
+  // (`inject()`, same file) - so pausing AT the installed moment is a race the machine wins
+  // whenever it spends a millisecond between the two calls, and it loses a loaded run on the
+  // setup rather than on the set. The pause is therefore a minute ahead of the install, which
+  // the gap between these two lines cannot reach: the row is killed at 60 s (`testTimeout`,
+  // e2e/playwright.config.ts), so a gap that long never gets here to be measured. Moving the
+  // clock forward fires any armed timer once; none is armed here, because this runs on the
+  // blank page before the navigation, and the pollers are armed after it and count their
+  // cadence from the paused clock.
+  const pageClockStart = Date.now();
+  const pauseAhead = 60_000;
+  await page.clock.install({ time: pageClockStart });
+  await page.clock.pauseAt(pageClockStart + pauseAhead);
+  const clockStep = DWELL_MS / 4;
+  const pageTimeWindow = AGENT_REGISTRY_POLL_MS / 3;
+  let pageTimeSpent = 0;
+  const spendPageTime = async (): Promise<void> => {
+    if (pageTimeSpent >= pageTimeWindow) return;
+    pageTimeSpent += clockStep;
+    await page.clock.runFor(clockStep);
+  };
+  const apiRequestPaths: string[] = [];
   page.on("request", (request) => {
-    // Called for every request of the cold load, so the cheap string test comes before the parse.
+    // Called for every request of a cold load this row measures, so the cheap string test comes
+    // first: a path under /api/v1/ or /auth/ always shows in the raw URL.
     const raw = request.url();
-    if (!raw.includes("/api/v1/events")) return;
+    if (!(raw.includes("/api/v1/") || raw.includes("/auth/"))) return;
     const url = new URL(raw);
-    if (url.pathname === "/api/v1/events") eventBacklogReads.push(url.pathname + url.search);
+    if (url.pathname.startsWith("/api/v1/") || url.pathname.startsWith("/auth/")) {
+      apiRequestPaths.push(url.pathname + url.search);
+    }
   });
 
   const socketOpened = page.waitForEvent(
@@ -609,11 +677,65 @@ test("live: a fresh page load opens the socket without reading the event backlog
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
   await page.goto(`/issues/${issue.key}/conversation`);
-  await expect(page.getByText("Backlog message 4")).toBeVisible();
+  // The page paints the backlog once React's own work has run, which waits a page timer like
+  // everything else here, so the wait for it spends the clock too.
+  await expect
+    .poll(
+      async () => {
+        await spendPageTime();
+        return page.getByText("Backlog message 4").isVisible();
+      },
+      {
+        intervals: [50, 50, 100, 100, 250],
+        message: "the backlog paints once the load's own page timers are spent",
+      }
+    )
+    .toBe(true);
   await socketOpened;
 
-  // The sign-in check carries the event head, so the socket needs no event-backlog read.
-  expect(eventBacklogReads).toEqual([]);
+  // The sign-in check carries the event head, so the socket needs no event-backlog read; the
+  // socket is outside the HTTP request budget.
+  expect(apiRequestPaths.filter((path) => path.split("?")[0] === "/api/v1/events")).toEqual([]);
+
+  // Wait for the exact opening set, including the dwell's read mark and its refresh.
+  // A hidden panel's eager request is still an extra request and fails this comparison.
+  const firstLoad = [
+    `${LANDING_PATH}?page=issue&key=${issue.key}&tab=conversation`,
+    // Registry states remain a direct read of the sessions the Conversation draws.
+    `/api/v1/agents/states?id=${bob.actor.id}`,
+    // The Conversation's first page of comment threads, the newest activity first, which no
+    // landing carries.
+    `/api/v1/issues/${issue.key}/comments?limit=${MAX_THREAD_PAGE_LIMIT}&order=activity`,
+    `/api/v1/issues/${issue.key}/events?after=0&limit=1`,
+    `/api/v1/issues/${issue.key}/events?after=6&limit=1`,
+    `/api/v1/issues/${issue.key}/events?limit=1&order=desc`,
+    `/api/v1/me/issues/${issue.key}/state`,
+    "/api/v1/me/state",
+    // These conditional routes establish their HTTP cache through their own first responses.
+    "/api/v1/me/asks/waiting-count",
+    "/api/v1/credential-requests?approver=me",
+  ].sort();
+  // The tail of the load waits on a timer of the page as well: the read mark rides the reader's
+  // dwell on the newest card (`DWELL_MS`), and the event read and the viewer-state read that
+  // write triggers follow it.
+  await expect
+    .poll(
+      async () => {
+        await spendPageTime();
+        return [...apiRequestPaths].sort();
+      },
+      { intervals: [50, 50, 100, 100, 250] }
+    )
+    .toEqual(firstLoad);
+
+  // The rest of the window, spent with the set already whole: three more seconds of the page's
+  // own time in which the load may ask for nothing. This is the half of the claim the wait above
+  // cannot make on its own - that wait ends the moment the set matches, so a request landing a
+  // moment later would go unseen - and the window is the page's own time rather than the
+  // machine's, so no poll of the shell's can fall inside it however long the machine takes to
+  // spend it.
+  while (pageTimeSpent < pageTimeWindow) await spendPageTime();
+  expect([...apiRequestPaths].sort()).toEqual(firstLoad);
 
   await alice.close();
 });
@@ -666,7 +788,7 @@ test("live: an event during a project list's first load fetches it again once th
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "OLDTITLE" });
-  // Pinned, so the sidebar's pinned row shows each rename: the one sign on this page that the
+  // Pinned, so the sidebar's pinned row shows the rename: the one sign on this page that the
   // event was handled while the list's first load is still held.
   await putIssueState(issue.key, { pinned: true });
 
@@ -681,6 +803,7 @@ test("live: an event during a project list's first load fetches it again once th
     let mostInFlight = 0;
     page.on("request", (request) => {
       if (!listUrl.test(request.url())) return;
+      listRequests += 1;
       listsInFlight += 1;
       mostInFlight = Math.max(mostInFlight, listsInFlight);
     });
@@ -689,11 +812,27 @@ test("live: an event during a project list's first load fetches it again once th
     };
     page.on("requestfinished", settle);
     page.on("requestfailed", settle);
+    // The landing carries the board's open issues and seeds them under the key the board reads
+    // them by (`web/src/api/queries.ts`, `seedBoardPage`), so a page given them asks the board's
+    // own route only for a read after that. Here the landing answers that part null, as a
+    // Dispatch that could not read it answers, which the seed leaves to the board's own route,
+    // so the list's first load is the board's own read (`rewriteLanding`, `e2e/landing.ts`). It
+    // cannot be the landing: while the landing is out the page mounts nothing and opens no
+    // socket, so no event could reach it and no list read could go out beside it.
+    await rewriteLanding(page, (answer) => ({
+      ...answer,
+      page: {
+        ...answer.page,
+        board: answer.page.board === null ? null : { ...answer.page.board, issues: null },
+      },
+    }));
     // The list's first request is answered by the server now and held on the wire, so the body
-    // that eventually lands is genuinely older than the event below.
+    // that eventually lands is genuinely older than the event below; any later one goes straight
+    // through.
+    let routed = 0;
     await page.route(listUrl, async (route) => {
-      listRequests += 1;
-      if (listRequests > 1) {
+      routed += 1;
+      if (routed > 1) {
         await route.continue();
         return;
       }
@@ -710,21 +849,15 @@ test("live: an event during a project list's first load fetches it again once th
       .getByRole("link", { name: issue.key });
     await expect(pinnedRow).toContainText("OLDTITLE");
     await inFlight;
-    // Renamed, again every 2 s, until the pinned row shows it: the feed is open and the event
-    // was handled while the held first load was still in flight.
-    let newTitle = "";
-    for (let attempt = 1; attempt <= 10 && newTitle === ""; attempt += 1) {
-      await patchIssue(issue.key, { title: `NEWTITLE ${attempt}` }, bob);
-      if (
-        await expect(pinnedRow)
-          .toContainText(`NEWTITLE ${attempt}`, { timeout: 2_000 })
-          .then(() => true)
-          .catch(() => false)
-      ) {
-        newTitle = `NEWTITLE ${attempt}`;
-      }
-    }
-    expect(newTitle).not.toBe("");
+    // Renamed while that read is held, so the body it carries is older than this write. The
+    // page's event feed resumes from the head its landing carried, which the landing read before
+    // this write, so the rename reaches the page whether its socket opened before the write or
+    // after it: one write is enough.
+    const newTitle = "NEWTITLE";
+    await patchIssue(issue.key, { title: newTitle }, bob);
+    // The pinned row shows the rename while the list's first load is still held: the feed is
+    // open and the event was handled while that load was in flight, within 2 s.
+    await expect(pinnedRow).toContainText(newTitle, { timeout: 2_000 });
     // The event did not start a second request beside the held one.
     expect(listRequests).toBe(1);
     release();

@@ -530,6 +530,12 @@ func branchAnswerOf(onBranch bool) BranchAnswer {
 // writer's: what it carries for the repository is read before what this process holds, and what
 // GitHub answers is carried in it in place of the cache, so the read-only read's later steps read
 // its own read where a writer's later steps read the entry the writer's read put.
+//
+// A read that ended with its own context, a caller that went away or a deadline its caller set
+// (the landing's bound on its results part, api's landingServiceBound), learned nothing about the
+// repository, so it records nothing and logs nothing, and answers the name held as a read that
+// failed. Recorded, it would leave every result of the repository unknown for
+// BranchCommitStaleAfter, for every reader of the process, because one caller stopped waiting.
 func (c *Branches) branchOf(
 	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time, askFailed bool,
 ) (string, RepositoryRead) {
@@ -542,6 +548,11 @@ func (c *Branches) branchOf(
 		switch {
 		case err == nil:
 			branch, read = named, RepositoryReadable
+		case ctx.Err() != nil:
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			held, _ := c.heldLocked(carry, repoFull)
+			return held.branch, RepositoryReadFailed
 		case !cannotSeeRepository(err):
 			slog.Warn("dispatch: read the default branch of a repository", "repo", repoFull, "error", err)
 			read = RepositoryReadFailed

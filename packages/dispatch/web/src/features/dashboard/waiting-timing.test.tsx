@@ -22,6 +22,7 @@ import type {
   MyRepliesResponse,
 } from "../../api/types";
 import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
+import { storedReading } from "../decision-card/stored-reading";
 import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
@@ -409,7 +410,7 @@ test("K7: a decision leaves once a Change lands and the comment event refreshes 
       ...store.changes,
       {
         ...change,
-        anchor: { ...change.anchor, quote: anchorQuote(decision) ?? decision.text },
+        anchor: { ...change.anchor, quote: anchorQuote(decision, storedReading) ?? decision.text },
         author: { id: READER, kind: "user" },
         created_at: "2026-11-26T12:00:00Z",
         id: "change-new",

@@ -35,11 +35,11 @@ import type {
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { userPreferenceStorageKey } from "../shell/user-preference-key";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
-import { AskCard } from "./AskCard";
+import { AskCard, askNewestWrite } from "./AskCard";
 import { answerDraft } from "./answer-drafts";
 import {
   answeredAsk,
@@ -620,6 +620,25 @@ for (const shape of ["inline", "collapsed"] as const) {
     }
   });
 }
+
+// An ask card's read mark watches the newest write the card shows: the newest reply, unless the
+// recorded answer came after it, since an answer is a write like a reply. Only a record whose
+// state is answered holds an answer, and a card that shows no write gives its mark none to watch.
+test("an ask card's newest write is its newest reply, or its recorded answer where that came after", () => {
+  const before = { created_at: "2026-10-08T00:30:00Z" };
+  const after = { created_at: "2026-10-08T02:00:00Z" };
+  const answered = answeredAsk();
+  expect(askNewestWrite(answered, null)).toEqual({ answerIsNewest: true, at: firstAnswer.at });
+  expect(askNewestWrite(answered, [before])).toEqual({ answerIsNewest: true, at: firstAnswer.at });
+  expect(askNewestWrite(answered, [before, after])).toEqual({
+    answerIsNewest: false,
+    at: after.created_at,
+  });
+  const open = answeredAsk({ state: "open" });
+  expect(askNewestWrite(open, [before])).toEqual({ answerIsNewest: false, at: before.created_at });
+  expect(askNewestWrite(null, [before])).toEqual({ answerIsNewest: false, at: before.created_at });
+  expect(askNewestWrite(open, [])).toEqual({ answerIsNewest: false, at: undefined });
+});
 
 // An answer is a write like a reply: when someone answers after every reply, the answered record is
 // the newest write the card shows, so the thread is marked read through the answer once the record

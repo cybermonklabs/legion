@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "comments": {
+      "items": {
+        "$ref": "#/components/schemas/CommentWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "artifact_id",
+    "comments"
+  ],
+  "type": "object"
+}

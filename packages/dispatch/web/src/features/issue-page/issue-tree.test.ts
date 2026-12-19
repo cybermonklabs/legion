@@ -37,15 +37,11 @@ import { parseNodeReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { wordsOf } from "../refs/tree-fragment";
 import { chipName, drawnLine, FIRST_LINE_LIMIT, firstLineOf } from "./first-line";
-import { historyItem } from "./issue-address";
-import {
-  buildIssueTree,
-  lineWordsRaw,
-  type NodeChip,
-  nodeWords,
-  type TreeNode,
-} from "./issue-tree";
-import { useNodeLine } from "./node-line";
+import { historyItem } from "./history-threads";
+import { buildIssueTree, type NodeChip, type TreeNode } from "./issue-tree";
+import { lineWordsRaw } from "./line-words";
+import { useNodeLine } from "./node-line-reads";
+import { nodeWords } from "./outline-core";
 import { NODE_TYPE_NAMES, nodeStateWord, PRESET_NAMES } from "./page-words";
 import { filterSignals, presetView } from "./presets";
 import {
@@ -3069,6 +3065,9 @@ test("every Change newer than a decision's words is drawn under it", () => {
       { artifactId: spec.id, blocks: [block("r1", "requirement"), block("d1", "decision")] },
     ],
     issue: issueDetails([spec]),
+    // The page's reader of a stored text, which reads these decisions' words: their read sent
+    // no reading.
+    read: storedReading,
     viewer: "alice",
   });
   const id = blockNodeId(SPEC, "d1");
@@ -3132,6 +3131,7 @@ test("a Change anchored in one decision is drawn under it, though another decisi
       },
     ],
     issue: issueDetails([spec]),
+    read: storedReading,
     viewer: "alice",
   });
   const changed = blockNodeId(SPEC, "d2");

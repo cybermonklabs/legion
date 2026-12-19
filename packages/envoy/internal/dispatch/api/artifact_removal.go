@@ -109,7 +109,9 @@ func artifactDeletedError(artifact model.Artifact) error {
 // liveArtifact is a read of artifact that answered err, held to a live document: err where the
 // read failed, the refusal of a deleted document (artifactDeletedError) where it found one, and the
 // artifact otherwise. Each read of a route that reads or writes the document itself wraps its read
-// here (loadArtifactForRequest, loadLiveArtifactRowByID, loadAnchorArtifact).
+// here (loadArtifactForRequest, loadLiveArtifactRowByID, loadAnchorArtifact), and so does each
+// landing part that stands in for such a read (getLanding, landingInboxOpenedReads and
+// landingInboxOpenedDocument).
 func liveArtifact(artifact model.Artifact, err error) (model.Artifact, error) {
 	if err == nil {
 		err = artifactDeletedError(artifact)

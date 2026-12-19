@@ -21,6 +21,7 @@ import { PublishedReferenceNames, type PublishedReferences } from "../refs/refer
 import { EVENT_FRESH } from "../refs/reference-target";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { useMediaQuery } from "../shell/useDialog";
+import { pathToTarget } from "./address-target";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";
@@ -30,11 +31,13 @@ import {
   FOOT_HEIGHT_PROPERTY,
   IDENTITY_HEIGHT_PROPERTY,
 } from "./identity-block";
-import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
-import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { DeletedLine, lineOrKindWord } from "./node-line";
+import { useNodeLine } from "./node-line-reads";
+import { OutlineRowsReads } from "./OutlineRowsReads";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
+import { drawnOutlineRows, openingScopeKey, ZOOMED_TREE_QUERY } from "./outline-scope";
 import { threadMarks } from "./outline-thread-read";
 import {
   conversationItem,
@@ -66,7 +69,6 @@ import {
   NOTHING_OPENED,
   type OpenedBranches,
   pathTo,
-  treeRows,
   zoomBreadcrumb,
 } from "./tree-fold";
 import { everythingOpened, nodesInOrder, rowKeyOf } from "./tree-keys";
@@ -411,22 +413,15 @@ export function IssueTree({
   const rootedAbove = rootedPath.slice(0, -1).map((one) => one.id);
   // In the cycle's last state the address's own path is opened over the reader's folds there,
   // as `shown` opens it over their other folds.
-  const drawn = treeRows(
+  const rows = drawnOutlineRows(
     rooted,
     cycle === EVERYTHING
       ? { ...everythingOpened(rooted), closed: openPath(foldedInEverything) }
       : shown,
     rootedAbove,
-    zoomed ? NARROW_LEVELS : DRAWN_LEVELS
+    zoomed ? NARROW_LEVELS : DRAWN_LEVELS,
+    root.id
   );
-  // The issue is no row: the header is the issue, so the nodes under it are the tree's top
-  // level, with no filter on as under one. A zoom into a node keeps that node's own row, which
-  // is the node the reader reads from there.
-  const head = drawn[0];
-  const rows =
-    head?.kind === "node" && head.node.id === root.id
-      ? drawn.slice(1).map((row) => ({ ...row, level: row.level - 1 }))
-      : drawn;
   const breadcrumb: readonly TreeNode[] =
     rootedAt === undefined ? [] : zoomBreadcrumb(root, rootedAt);
   // Where each thread of the issue is marked read in the reader's Inbox: its newest write's row.
@@ -721,7 +716,7 @@ export function IssueTree({
     if (request.id !== undefined) goToNode(request.id);
   }, [goToNode, request, takeRequest]);
 
-  // The first row of the children's group, which their own address names (`issue-address.ts`'s
+  // The first row of the children's group, which their own address names (`address-target.ts`'s
   // `pathToTarget`); undefined where the tree the view left holds no child.
   const firstChild = useMemo(
     () => pathToTarget(root, { id: root.id, kind: "children" })?.at(-1)?.id,
@@ -1365,6 +1360,12 @@ export function IssueTree({
             as the focus leaves the row and opens again as it comes back: the drafts are the
             tree's, as the pins are. */}
         <ChangeDraftsProvider>
+          {readsSettled && !opening.current.done ? (
+            <OutlineRowsReads
+              rows={rows}
+              initialBody={openingScopeKey(root, rows, reveal, rootRow, retryLine !== -1)}
+            />
+          ) : null}
           <TreeRows
             artifacts={artifacts}
             context={context}
@@ -1736,13 +1737,6 @@ export function useReleaseFocus({
     [editing, letGo]
   );
 }
-
-/** The widths the tree is read one node at a time at, one level below the node it is on: below
- *  1024 px, where three levels of indent and a row's own words do not fit together. It is
- *  the exact negation of the width the Contents pane is drawn from (`contents-frame.tsx`'s
- *  `CONTENTS_PANE_QUERY`), so no width - a zoomed browser, a fractional device-pixel ratio -
- *  draws the pane beside a tree read one node at a time, or neither. */
-export const ZOOMED_TREE_QUERY = "not all and (min-width: 64rem)";
 
 /** One ask the Contents list makes of the outline (`outline-request.tsx`): the node to go to,
  *  where there is one, and whether Focus branch is on as it asks. `seq` is one past the last

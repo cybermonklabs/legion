@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { QueryCache, QueryClient } from "@tanstack/react-query";
 
 import { eventRefreshTargets } from "./event-refresh";
+import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "./queries";
 import type { RefreshTarget } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
@@ -36,11 +37,19 @@ function correction(type: string, id: string): DispatchEvent {
   return event as unknown as DispatchEvent;
 }
 
-/** Whether `event` refreshes the names read keyed by `addresses`, as the page's cache matches. */
-function refreshesNamesRead(event: DispatchEvent, addresses: string[]): boolean {
+/** Whether `event` refreshes the names read of `addresses` holding `answer`, as the page's cache
+ *  matches: a read that asks with `cites` where `cites` is set, and one that does not where not. */
+function refreshesNamesRead(
+  event: DispatchEvent,
+  addresses: string[],
+  {
+    answer = { targets: [] },
+    cites = false,
+  }: { readonly answer?: ReferenceTargetsAnswer; readonly cites?: boolean } = {}
+): boolean {
   const client = new QueryClient({ queryCache: new QueryCache() });
-  const key = ["reference-targets", addresses];
-  client.setQueryData(key, { targets: [] });
+  const key = referenceTargetsQuery(addresses, { cites }).queryKey;
+  client.setQueryData(key, answer);
   const query = client.getQueryCache().find({ exact: true, queryKey: key });
   if (query === undefined) throw new Error("the names read was not cached");
   return eventRefreshTargets(event, "bob").some((target: RefreshTarget) => {
@@ -72,3 +81,43 @@ for (const [type, id, kind] of [
     );
   });
 }
+
+/** A plan task of CORE-1, and the issue its words cite, which the read's key does not name. */
+const TASK = "dispatch://CORE-1/artifact/plan-md#b-t1";
+const CITED = "dispatch://CORE-7";
+
+/** CORE-7's retitle, as the feed hands it: an `issue.updated` naming `title` among its changes. */
+const RETITLED = {
+  actor: { id: "alice", kind: "user" },
+  artifact_id: null,
+  created_at: "2026-11-19T00:00:00Z",
+  id: 2,
+  issue_key: "CORE-7",
+  notify: true,
+  payload: { changed: ["title"], key: "CORE-7", title: "Ship the release" },
+  project: "CORE",
+  seq: 2,
+  type: "issue.updated",
+} as unknown as DispatchEvent;
+
+// A names read that asks with `cites` holds, after the members it names, one for each address the
+// words of a block among them cite, under an address its key does not hold: the outline and
+// Dashboard draw a plan task's words from that answer and name what they cite from it alone. So
+// the refresh (`namesReadsNaming`) tests such a read's answer as well as its key, or the retitle
+// of an issue a plan task cites would leave its old title on the page until a reload; and a read
+// whose answer holds no member under the retitled address is not read again.
+test("a retitle refreshes a cites names read whose answer holds the issue a block's words cite, and no other", () => {
+  const task = { gone: false, kind: "block", name: `Build on ${CITED}.`, ref: TASK };
+  const cited = { gone: false, kind: "issue", name: "Ship it", ref: CITED };
+  expect(
+    refreshesNamesRead(RETITLED, [TASK], { answer: { targets: [task, cited] }, cites: true }),
+    "the read whose answer names the cited issue was not refreshed"
+  ).toBe(true);
+  expect(
+    refreshesNamesRead(RETITLED, [TASK], {
+      answer: { targets: [{ ...task, name: "Build the tree." }] },
+      cites: true,
+    }),
+    "a read whose answer names no member under the retitled issue was refreshed"
+  ).toBe(false);
+});

@@ -1,5 +1,6 @@
 import { moveTheBox, scrollportHeight, scrollportTop } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 import { PANE_CONTENT_SELECTOR, PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 /** The question's header (`AskHeader`). A change of the question is one the reader sees happen,
@@ -42,8 +43,9 @@ function heightOf(room: HTMLElement): number {
  * line above it changes - a reply that arrives, a question back that lands, a reply the thread
  * folds - so a press aimed at Answer still meets it. What the reader does (a press in the thread,
  * a scroll, or a change of thread order), a change of the question itself and a change of the
- * column's width only move the place the form is held at. A card outside the reading column, or
- * one with no answer form, is not held. Returns what stops it.
+ * column's width only move the place the form is held at, as does the first paint of a body
+ * still empty or pending when the card opened. A card outside the reading column, or one with
+ * no answer form, is not held. Returns what stops it.
  */
 export function keepAnswerPlace(card: HTMLElement, room: AnswerRoom): () => void {
   const scroller = card.closest<HTMLElement>(PANE_SCROLLER_SELECTOR);
@@ -65,6 +67,16 @@ export function keepAnswerPlace(card: HTMLElement, room: AnswerRoom): () => void
     top = answer.top - port;
     visible = answer.bottom > port && answer.top < port + scrollportHeight(scroller);
   };
+  // The first snapshot can precede the initial bodies' engine or worker answer. Their first
+  // paint is the card opening, not a later reply or an edit of an already painted body.
+  const initialPaints = new WeakSet(
+    card.querySelectorAll<HTMLElement>(
+      ".dispatch-markdown:empty, .dispatch-markdown[data-markdown-pending]"
+    )
+  );
+  const releasePaint = onMarkdownLatePaint((element) => {
+    if (initialPaints.delete(element)) take();
+  });
   const check = () => {
     if (
       readerActing ||
@@ -160,5 +172,6 @@ export function keepAnswerPlace(card: HTMLElement, room: AnswerRoom): () => void
     cancelAnimationFrame(releaseAction);
     scroller.removeEventListener("scroll", take);
     releaseScroll();
+    releasePaint();
   };
 }

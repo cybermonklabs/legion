@@ -14,7 +14,7 @@ import {
   UnreadMark,
 } from "./ConversationCards";
 import type { ReplyTarget } from "./composer-model";
-import { type Conversation, sameConversation } from "./conversation-model";
+import { askTurnThread, type Conversation, sameConversation } from "./conversation-model";
 import { HandoffTurn } from "./HandoffTurn";
 import { FIRST_CARDS, HeldUntilNear, type NearCards } from "./near-cards";
 import { useDrawnCount } from "./use-drawn-count";
@@ -206,7 +206,7 @@ const ConversationTurn = memo(function ConversationTurn({
           <AskCard
             ask={item.ask}
             currentReplyId={currentReplyId}
-            initialThread={{ ask: item.ask, ...item.ask.thread }}
+            initialThread={askTurnThread(item.ask)}
             initialThreadUpdatedAt={asksUpdatedAt}
             markRead
             thread="collapsed"
@@ -232,10 +232,26 @@ const ConversationTurn = memo(function ConversationTurn({
  * props as the tab's latest render defines them. The tab waits for the card a link names to be on
  * the page, so this tells it whether that card (`focusId`) is drawn (`onFocusDrawn`) each time
  * that changes, and the tab renders for it then alone.
+ *
+ * The steps past the list's first cards (`FIRST_CARDS`) wait to draw until `namesAnswered`: the
+ * first answer of the states of the names the tab's early reads name for the shown cards - each
+ * byline's, those the far cards' texts draw and those the deliveries are aimed at - and of the
+ * issue's stored roles where a far card's text names a role (`conversationScope`,
+ * `useScopeAnswered`); a read that fails ends the wait as an answer does. Those cards hold their
+ * reads as they are drawn, and a held card reads the names it draws once, as it is drawn, and
+ * follows no answer after (`useAgentRegistry`): drawn before the answer, a far card would show its
+ * sessions `unknown` until the reader scrolled to it. The cards waiting are off the screen, and
+ * the wait is for the answer of reads the page sends with its first draw, so it adds no read and
+ * no wave. The wait is here rather than in each held card, which would have to follow the answer
+ * until its own names came: every held reader of a thousand cards would then watch the registry,
+ * and the answer would draw each card drawn before it again, all in the one task it lands in. A
+ * browser that reports no intersections holds no card (`NearCards.watches`), so its list waits
+ * for nothing.
  */
 export function DrawnTurns({
   cards,
   focusId,
+  namesAnswered,
   onFocusDrawn,
   resetKey,
   shown,
@@ -243,12 +259,18 @@ export function DrawnTurns({
 }: {
   cards: NearCards;
   focusId: string | undefined;
+  /** Whether the names the shown cards draw have had their first answer (`useScopeAnswered`). */
+  namesAnswered: boolean;
   onFocusDrawn: (id: string | undefined) => void;
   resetKey: string;
   shown: readonly Conversation[];
   turnProps: (item: Conversation) => ConversationTurnProps;
 }): ReactNode {
-  const drawnCount = useDrawnCount(shown, resetKey);
+  const drawnCount = useDrawnCount(
+    shown,
+    resetKey,
+    cards.watches && !namesAnswered ? FIRST_CARDS : shown.length
+  );
   const focusAt = focusId === undefined ? -1 : shown.findIndex((item) => item.id === focusId);
   const focusDrawn = focusAt >= 0 && focusAt < drawnCount;
   useEffect(() => {

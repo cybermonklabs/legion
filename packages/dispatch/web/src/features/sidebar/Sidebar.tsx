@@ -2,8 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "react-router-dom";
 
-import { api } from "../../api/client";
-import { prioritySummaryQuery, projectsQuery, userAgentStateQuery } from "../../api/queries";
+import {
+  pinnedIssuesQuery,
+  prioritySummaryQuery,
+  projectsQuery,
+  userAgentStateQuery,
+} from "../../api/queries";
 import type { AuthenticatedUser } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { ChevronIcon } from "../../components/DisclosureToggle";
@@ -198,14 +202,8 @@ export function Sidebar({
   user: AuthenticatedUser;
 }): ReactNode {
   const location = useLocation();
-  // The navigation waits on its own two lists alone. The Inbox number is a sum of count reads,
-  // which the Inbox link reads itself (`RailInboxLink`) and draws once they answer, and no gate
-  // below waits on it: a count read that fails, as one from a server built before it answers
-  // 404, hides no navigation.
-  const pinned = useQuery({
-    queryKey: ["issues", "pinned"],
-    queryFn: () => api.listIssues({ pinned: true }),
-  });
+  // Count reads do not gate the navigation's own lists.
+  const pinned = useQuery(pinnedIssuesQuery());
   const projects = useQuery(projectsQuery());
   // The number beside Priorities (INFRA-2947, R8): the two faults added - the work in flight
   // under no priority and the priority work parked in `backlog` or `icebox` - read from the

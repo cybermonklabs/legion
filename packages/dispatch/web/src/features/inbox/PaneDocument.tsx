@@ -9,11 +9,15 @@
  */
 
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
-import { api } from "../../api/client";
-import { issueQuery, whoAmIQuery } from "../../api/queries";
+import {
+  artifactQueryOptions,
+  issueQuery,
+  liveTextQueryOptions,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -23,21 +27,14 @@ import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
-  liveTextQueryOptions,
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
+import { finishPaneLanding, paneLanding } from "./pane-landing";
 import { holdSection, type SectionHold } from "./pane-placement";
-
-/** The document the column shows, under the document page's own key. */
-export const artifactQueryOptions = (artifactId: string) =>
-  queryOptions({
-    queryFn: () => api.getArtifact(artifactId),
-    queryKey: ["artifact", artifactId],
-  });
 
 /** Where the section bar stands in the column's own scrolled content, in pixels. */
 interface SectionBar {
@@ -123,11 +120,15 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
   }
 }
 
-/** Whether the column has settled on this document: it follows the selection only once the
- *  selection has stood still for `DOCUMENT_SETTLE_MS`, and two questions in one document never
- *  change it. */
-export function useSettledOnDocument(artifactId: string): boolean {
-  const [settled, setSettled] = useState<string | undefined>(undefined);
+/** The initial row supplied by a cold Inbox landing starts at once. Every later document
+ *  selection keeps the stepping debounce, including a document already present in the cache. */
+export function useSettledOnDocument(artifactId: string, item: string): boolean {
+  const client = useQueryClient();
+  const initial = useRef(paneLanding(client, artifactId, item)).current;
+  const [settled, setSettled] = useState<string | undefined>(
+    initial === undefined ? undefined : artifactId
+  );
+  useEffect(() => finishPaneLanding(client, initial), [client, initial]);
   useEffect(() => {
     if (settled === artifactId) {
       return;
@@ -273,7 +274,7 @@ function useDocumentAtBlock({
   // lets it go, and "Skip to the answer" - a placement of the reader's own, pressed in the head
   // rather than in the column - lets it go early.
   const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
-  const settled = useSettledOnDocument(artifactId);
+  const settled = useSettledOnDocument(artifactId, item);
 
   const user = useQuery(whoAmIQuery()).data;
   const issue = useQuery({

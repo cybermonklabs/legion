@@ -1,15 +1,16 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { MyRepliesResponse } from "../web/src/api/types";
-import { isDismissedPage, pageIds } from "./dismissed-seed";
+import { firstDismissedPage, pageIds } from "./dismissed-seed";
 import { frameAndTask } from "./focus";
 import { inboxList } from "./inbox-pane";
 
 /** Wide enough for the Inbox list to scroll beside the reading column. */
 export const WIDE = { height: 900, width: 1440 };
 
-/** The response and the first drawn row of one opening. */
+/** The first page and the first drawn row of one opening. */
 export interface Opening {
+  /** The size of the first page as JSON, as the cold load's landing carries it
+   *  (`page.inbox.dismissed`). */
   readonly bytes: number;
   readonly cursor: string | undefined;
   readonly ids: readonly string[];
@@ -17,19 +18,19 @@ export interface Opening {
   readonly ms: number;
 }
 
-/** Starts from a blank page so a response still out from a prior opening cannot count. */
+/** Starts from a blank page so a response still out from a prior opening cannot count. The open
+ *  is a cold load, whose landing carries the Dismissed view's first page and seeds it
+ *  (`web/src/api/queries.ts`, `seedInboxPage`), so the page reads no first page of its own and
+ *  the page is read from the landing's answer (`firstDismissedPage`). */
 export async function openDismissed(page: Page): Promise<Opening> {
   await page.goto("about:blank");
-  const answered = page.waitForResponse((response) => isDismissedPage(response));
-  await page.goto("/?show=dismissed");
-  const body = await (await answered).body();
+  const answer = await firstDismissedPage(page);
   await inboxList(page).locator("[data-inbox-row]").first().waitFor();
   const ms = await page.evaluate(() =>
     Number(document.documentElement.dataset.firstInboxRowAt ?? Number.NaN)
   );
-  const answer = JSON.parse(body.toString("utf8")) as MyRepliesResponse;
   return {
-    bytes: body.byteLength,
+    bytes: new TextEncoder().encode(JSON.stringify(answer)).byteLength,
     cursor: answer.next_cursor ?? undefined,
     ids: pageIds(answer),
     ms,

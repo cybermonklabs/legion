@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
 import { MENTION_SIGN, mentionName } from "./dispatch-mention-sign";
 import {
+  type BlockInlinePiece,
+  blockReferenceCandidates,
   HARD_BREAK_PIECE,
   isMentionWords,
   mentionDrawn,
   referenceReading,
+  type ScannedReference,
   type WordsFormatting,
   wordsFormatting,
   wordsPieceUnder,
@@ -106,4 +109,144 @@ test("a mention draws the party's name, its short form where it has none, and no
   expect(mentionDrawn({ known: false, title: "Planner now" }, "agent/s1")).toBe("@Planner now");
   expect(mentionDrawn({ known: true, title: undefined }, "agent/s1")).toBe("@agent/s1");
   expect(mentionDrawn({ known: false, title: undefined }, "agent/s1")).toBe(undefined);
+});
+
+/** Stand-in reader for `blockReferenceCandidates` tests: matches `dispatch://...` addresses and
+ *  issue keys like `CORE-1` anywhere they stand outside masked runs. */
+function scanReferences(text: string): ScannedReference[] {
+  const found: ScannedReference[] = [];
+  for (const match of text.matchAll(/dispatch:\/\/[^\s<>`]+|\b[A-Z]+-\d+\b/g)) {
+    const key = match[0];
+    const start = match.index ?? 0;
+    found.push({ end: start + key.length, key, start });
+  }
+  return found;
+}
+
+test("blockReferenceCandidates masks code spans while keeping surrounding offsets", () => {
+  const seen: string[] = [];
+  const pieces: BlockInlinePiece[] = [
+    { code: false, kind: "text", text: "See " },
+    { code: true, kind: "text", text: "CORE-1" },
+    { code: false, kind: "text", text: " and CORE-2" },
+  ];
+  const found = blockReferenceCandidates(pieces, (text) => {
+    seen.push(text);
+    return scanReferences(text);
+  });
+  expect(seen).toEqual(["See `````` and CORE-2"]);
+  expect(found).toEqual([{ end: 21, key: "CORE-2", mention: false, start: 15 }]);
+});
+
+test("blockReferenceCandidates reads a link whose words are its address and ignores worded links", () => {
+  const issue = "dispatch://CORE-1";
+  const seen: string[] = [];
+  const pieces: BlockInlinePiece[] = [
+    { code: false, kind: "text", text: "Open " },
+    { code: false, kind: "text", link: { href: issue, title: null }, text: issue },
+    { code: false, kind: "text", text: " or " },
+    { code: false, kind: "text", link: { href: issue, title: null }, text: "CORE-2" },
+    { code: false, kind: "text", text: " or " },
+    {
+      code: false,
+      kind: "text",
+      link: { href: "not-a-ref", title: null },
+      text: "not-a-ref",
+    },
+  ];
+  const found = blockReferenceCandidates(pieces, (text) => {
+    seen.push(text);
+    return scanReferences(text);
+  });
+  expect(seen[0]).toBe(`Open ${"<".repeat(issue.length)} or <<<<<< or <<<<<<<<<`);
+  expect(found).toEqual([{ end: 5 + issue.length, key: issue, mention: false, start: 5 }]);
+});
+
+test("blockReferenceCandidates offers a mention link and merges adjacent runs of one link", () => {
+  const bold = wordsPieceUnder([mark("strong"), mark("link")]);
+  const plain = wordsPieceUnder([mark("link")]);
+  const pieces: BlockInlinePiece[] = [
+    { code: false, kind: "text", text: "Ask " },
+    {
+      code: false,
+      kind: "text",
+      link: { href: AGENT, title: null },
+      text: "@Old",
+      wordsPiece: bold,
+    },
+    {
+      code: false,
+      kind: "text",
+      link: { href: AGENT, title: null },
+      text: " name",
+      wordsPiece: bold,
+    },
+    { code: false, kind: "text", text: " and " },
+    {
+      code: false,
+      kind: "text",
+      link: { href: AGENT, title: "one" },
+      text: "@Two",
+      wordsPiece: plain,
+    },
+    {
+      code: false,
+      kind: "text",
+      link: { href: AGENT, title: "two" },
+      text: "@Three",
+      wordsPiece: plain,
+    },
+  ];
+  const found = blockReferenceCandidates(pieces, scanReferences);
+  expect(found).toEqual([
+    { end: 13, key: AGENT, mention: true, start: 4 },
+    { end: 22, key: AGENT, mention: true, start: 18 },
+    { end: 28, key: AGENT, mention: true, start: 22 },
+  ]);
+});
+
+test("blockReferenceCandidates joins a link cut by a hard break so it stays words and preserves offsets", () => {
+  const plain = wordsPieceUnder([mark("link")]);
+  const seen: string[] = [];
+  const pieces: BlockInlinePiece[] = [
+    {
+      code: false,
+      kind: "text",
+      link: { href: AGENT, title: null },
+      text: "@Old",
+      wordsPiece: plain,
+    },
+    { kind: "hardbreak" },
+    {
+      code: false,
+      kind: "text",
+      link: { href: AGENT, title: null },
+      text: "name",
+      wordsPiece: plain,
+    },
+    { kind: "inline", length: 2 },
+    { code: false, kind: "text", text: " CORE-3" },
+  ];
+  const found = blockReferenceCandidates(pieces, (text) => {
+    seen.push(text);
+    return scanReferences(text);
+  });
+  // 4 ("@Old") + 1 ("\n") + 4 ("name") + 2 (inline leaf) + 1 (" ") = 12
+  expect(seen).toEqual(["<<<<\n<<<<<< CORE-3"]);
+  expect(found).toEqual([{ end: 18, key: "CORE-3", mention: false, start: 12 }]);
+});
+
+test("blockReferenceCandidates drops overlapping, empty and out-of-bounds scan candidates", () => {
+  const pieces: BlockInlinePiece[] = [{ code: false, kind: "text", text: "CORE-1 CORE-2" }];
+  const found = blockReferenceCandidates(pieces, () => [
+    { end: 6, key: "CORE-1", start: 0 },
+    { end: 9, key: "OVERLAP", start: 3 },
+    { end: 7, key: "EMPTY", start: 7 },
+    { end: 13, key: "CORE-2", start: 7 },
+    { end: 20, key: "PAST-END", start: 13 },
+  ]);
+  expect(found).toEqual([
+    { end: 6, key: "CORE-1", mention: false, start: 0 },
+    { end: 13, key: "CORE-2", mention: false, start: 7 },
+  ]);
 });

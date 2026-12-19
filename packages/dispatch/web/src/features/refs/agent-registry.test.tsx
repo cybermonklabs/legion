@@ -11,6 +11,7 @@ import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
 import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";
+import type { AgentRow } from "./agent-registry";
 import {
   AGENT_REGISTRY_POLL_MS,
   CachedNaming,
@@ -20,6 +21,7 @@ import {
   readAgentStates,
   useAgentRegistry,
   useAgentRows,
+  useNamesAnswered,
 } from "./agent-registry";
 import { registryOf } from "./agent-registry-store";
 import { mentionOptions } from "./party-options";
@@ -237,6 +239,105 @@ test("the route changes: the first read at the new route names no session a moun
       ["s-2", "s-3"],
     ]);
   } finally {
+    view.end();
+  }
+});
+
+test("navigation aborts an obsolete scoped HTTP read", async () => {
+  const listed = [session("s-1"), session("s-2")];
+  const answer = statesOf(() => listed);
+  const held = Promise.withResolvers<AgentStateRow[]>();
+  const view = page(() => listed);
+  view.states.mockImplementation(async (sessions, roles) =>
+    sessions.includes("s-1") ? held.promise : answer(sessions, roles)
+  );
+  try {
+    await view.show(
+      <Routes>
+        <Route element={<Reader name="old" sessions={["s-1"]} />} path="/issues/CORE-1" />
+        <Route element={<Reader name="new" sessions={["s-2"]} />} path="/issues/CORE-2" />
+      </Routes>
+    );
+    const signal = view.states.mock.calls[0]?.[2]?.signal;
+    expect(signal?.aborted).toBe(false);
+    await view.navigate("/issues/CORE-2");
+    await tick(0);
+    expect(signal?.aborted).toBe(true);
+    expect(view.states.mock.calls.at(-1)?.[0]).toEqual(["s-2"]);
+    expect(text("new")).toBe("s-2:running:-");
+  } finally {
+    held.resolve(answer(["s-1"], []));
+    view.end();
+  }
+});
+
+test("a StrictMode early-to-mounted handoff keeps its scoped HTTP read", async () => {
+  const listed = [session("s-1")];
+  const answer = statesOf(() => listed);
+  const held = Promise.withResolvers<AgentStateRow[]>();
+  const view = page(() => listed);
+  view.states.mockImplementation(() => held.promise);
+  function Early(): null {
+    useAgentRegistry({ sessions: ["s-1"] });
+    return null;
+  }
+  try {
+    await view.show(
+      <StrictMode>
+        <Early />
+      </StrictMode>
+    );
+    const signal = view.states.mock.calls[0]?.[2]?.signal;
+    expect(signal?.aborted).toBe(false);
+    await view.show(
+      <StrictMode>
+        <Reader name="mounted" sessions={["s-1"]} />
+      </StrictMode>
+    );
+    expect(signal?.aborted).toBe(false);
+    expect(view.states).toHaveBeenCalledTimes(1);
+    await act(async () => held.resolve(answer(["s-1"], [])));
+    await tick(0);
+    expect(text("mounted")).toBe("s-1:running:-");
+  } finally {
+    held.resolve(answer(["s-1"], []));
+    view.end();
+  }
+});
+
+test("navigation retires a pending send's names without aborting its preparation", async () => {
+  const listed = [session("s-1"), session("s-2")];
+  const answer = statesOf(() => listed);
+  const held = Promise.withResolvers<AgentStateRow[]>();
+  const view = page(() => listed);
+  view.states.mockImplementation(async (sessions, roles) =>
+    sessions.includes("s-1") ? held.promise : answer(sessions, roles)
+  );
+  let preparing: Promise<readonly AgentRow[]> | undefined;
+  try {
+    await view.show(
+      <Routes>
+        <Route element={<Reader name="old" sessions={["s-1"]} />} path="/issues/CORE-1" />
+        <Route element={<Reader name="new" sessions={["s-2"]} />} path="/issues/CORE-2" />
+      </Routes>
+    );
+    const signal = view.states.mock.calls[0]?.[2]?.signal;
+    await act(async () => {
+      preparing = readAgentStates(view.client, { sessions: ["s-1"] });
+    });
+    await view.navigate("/issues/CORE-2");
+    await tick(0);
+    expect(signal?.aborted).toBe(false);
+    expect(view.states.mock.calls.at(-1)?.[0]).toEqual(["s-2"]);
+    let prepared: readonly AgentRow[] = [];
+    await act(async () => {
+      held.resolve(answer(["s-1"], []));
+      prepared = await (preparing ?? Promise.resolve([]));
+    });
+    expect(prepared.map((row) => row.session_id)).toEqual(["s-1"]);
+  } finally {
+    held.resolve(answer(["s-1"], []));
+    if (preparing !== undefined) await Promise.allSettled([preparing]);
     view.end();
   }
 });
@@ -482,6 +583,52 @@ test("a reader under a hold names nothing and follows no answer, and names, read
   } finally {
     view.end();
     restorePageVisibility();
+  }
+});
+
+function Answered({ sessions }: { readonly sessions: readonly string[] }): ReactNode {
+  return <p data-testid="answered">{String(useNamesAnswered({ sessions }))}</p>;
+}
+
+// The first answer of a list's names, which the Conversation's far cards wait for before they are
+// drawn and hold their reads (`DrawnTurns`): it names nothing and asks no read, holds once a states
+// read naming each name has answered, and once one has failed as well, so nothing waits on a read
+// that will not answer; a name no read has answered yet makes it wait again.
+test("the first answer of names holds once a read naming each has answered or failed, and reads nothing itself", async () => {
+  const view = page(() => [session("s-1"), session("s-2")]);
+  try {
+    await view.show(<Answered sessions={["s-1"]} />);
+    expect(view.reads, "it names nothing and asks no read").toEqual([]);
+    expect(text("answered")).toBe("false");
+
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1"]} />
+        <Answered sessions={["s-1"]} />
+      </>
+    );
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"]]);
+    expect(text("answered")).toBe("true");
+
+    view.failWith(new ApiError(503, { code: "UNAVAILABLE", error: "listener down" }));
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1"]} />
+        <Answered sessions={["s-1", "s-2"]} />
+      </>
+    );
+    expect(text("answered"), "s-2 has no read").toBe("false");
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1"]} />
+        <Reader name="b" sessions={["s-2"]} />
+        <Answered sessions={["s-1", "s-2"]} />
+      </>
+    );
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"], ["s-1", "s-2"]]);
+    expect(text("answered"), "the read naming s-2 failed").toBe("true");
+  } finally {
+    view.end();
   }
 });
 
@@ -925,7 +1072,9 @@ test("a press awaits unread parties, and leaves none of its names polling after 
     });
     await tick(0);
     expect(answered).toBe(false);
-    expect(view.states).toHaveBeenCalledWith(["pressed"], ["reviewer"]);
+    expect(view.states).toHaveBeenCalledWith(["pressed"], ["reviewer"], {
+      signal: expect.any(AbortSignal),
+    });
     await act(async () => {
       answer.resolve(await statesOf(listed)(["pressed"], ["reviewer"]));
       expect((await reading).map((row) => row.session_id)).toEqual(["pressed"]);
@@ -1041,6 +1190,33 @@ test.each(["new", "states", "full"] as const)(
     }
   }
 );
+
+test("the scope observer sees the whole registered cut before the first scoped request", async () => {
+  const ids = Array.from({ length: 101 }, (_, index) => `observed-${index}`);
+  const listed = ids.map((id) => session(id));
+  const answer = statesOf(() => listed);
+  const view = page(() => listed);
+  const previous = window.__dispatchRegistryBeforeRead;
+  const events: string[] = [];
+  const scopes: string[][] = [];
+  window.__dispatchRegistryBeforeRead = (chunks) => {
+    events.push("scope");
+    scopes.push(chunks.flat());
+  };
+  view.states.mockImplementation((sessions, roles) => {
+    events.push("request");
+    return answer(sessions, roles);
+  });
+  try {
+    await view.show(<Reader name="observed" sessions={ids} />);
+    expect(events[0]).toBe("scope");
+    expect(scopes[0]?.slice().sort()).toEqual(ids.map((id) => `session:${id}`).sort());
+    expect(view.states).toHaveBeenCalledTimes(2);
+  } finally {
+    view.end();
+    window.__dispatchRegistryBeforeRead = previous;
+  }
+});
 
 // A page draws an agent's name wherever the agent wrote - two hundred of them under one long
 // thread - and each name is a reader of its own session. A states read that moves one session's

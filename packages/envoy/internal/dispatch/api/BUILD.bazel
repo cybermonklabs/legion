@@ -122,6 +122,7 @@ go_library(
         "inbox_counts.go",
         "inbox_dismiss.go",
         "inbox_dismiss_handlers.go",
+        "inbox_pick.go",
         "inbox_queries.go",
         "inbox_read.go",
         "inbox_scope.go",
@@ -158,6 +159,14 @@ go_library(
         "issue_summary.go",
         "item_blocks.go",
         "json_members.go",
+        "landing.go",
+        "landing_inbox.go",
+        "landing_issue.go",
+        "landing_names.go",
+        "landing_parts.go",
+        "landing_request.go",
+        "landing_services.go",
+        "landing_write.go",
         "leased_fill.go",
         "legion_board.go",
         "legion_board_json.go",
@@ -427,6 +436,7 @@ go_library(
         "route_api_v1_issues_~test_task-progress-worker+get.go",
         "route_api_v1_issues_~test_task-progress-worker_pause+delete.go",
         "route_api_v1_issues_~test_task-progress-worker_pause+put.go",
+        "route_api_v1_landing+get.go",
         "route_api_v1_lenses+get.go",
         "route_api_v1_limits+get.go",
         "route_api_v1_live_~test_disconnect+post.go",
@@ -925,6 +935,7 @@ go_library(
         "@org_golang_x_sync//errgroup",
         "@org_golang_x_sync//semaphore",
         "@org_golang_x_sync//singleflight",
+        "@org_golang_x_text//collate",
         "@org_golang_x_text//language",
         "@org_golang_x_text//message",
         "@org_golang_x_text//unicode/norm",
@@ -1357,6 +1368,7 @@ go_test(
         "inbox_dismissed_scale_plan_test.go",
         "inbox_dismissed_scale_seed_test.go",
         "inbox_dismissed_scale_test.go",
+        "inbox_pick_test.go",
         "inbox_read_test.go",
         "inbox_rows_test.go",
         "inbox_test.go",
@@ -1445,6 +1457,10 @@ go_test(
         "keyed_write_guard_interface_controls_test.go",
         "keyed_write_guard_interface_test.go",
         "keyed_write_guard_test.go",
+        "landing_parts_test.go",
+        "landing_test.go",
+        "landing_visibility_test.go",
+        "landing_write_test.go",
         "large_write_arguments_test.go",
         "late_index_publication_test.go",
         "latest_event_id_plan_test.go",
@@ -2617,8 +2633,9 @@ filegroup(
 # answers with (web/src/features/issue/parent-status/status-change-fixtures.ts), the text
 # refusals e2e/artifact-dry-run.e2e.ts reads when the harness lane's Playwright listing loads it,
 # the cases of the Inbox count reads that web/src/features/inbox/inbox-counts.test.ts holds the
-# web app's count rules to, and the search-origin cases the task-comment drawing rows read
-# (e2e/task-drawing/fixtures.ts).
+# web app's count rules to, the row the Inbox's reading column opens
+# (web/src/features/inbox/inbox-open-row.test.ts), and the search-origin cases the task-comment
+# drawing rows read (e2e/task-drawing/fixtures.ts).
 # keep
 filegroup(
     name = "reads_dispatch",
@@ -2627,6 +2644,7 @@ filegroup(
         "testdata/status-change/*.json",
     ]) + [
         "testdata/inbox-counts.json",
+        "testdata/inbox-open-row.json",
         "testdata/text-refusals.json",
         "testdata/visual-shot-reads.json",
     ],

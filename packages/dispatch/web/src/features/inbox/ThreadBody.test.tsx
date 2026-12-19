@@ -4,11 +4,22 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import {
+  dashboardClient,
+  laterCommentsBody,
+  readsBehindTheLanding,
+} from "../../__tests__/landing-fixtures";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
-import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
+import {
+  agentMessagesQuery,
+  inboxThreadsQuery,
+  issueQuery,
+  readLanding,
+  whoAmIQuery,
+} from "../../api/queries";
 import type {
   Agent,
   Comment,
@@ -432,6 +443,42 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
   const turns = [...body.querySelectorAll("[data-inbox-thread-turn]")];
   expect(turns[0]?.hasAttribute("data-inbox-thread-unread")).toBe(false);
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
+});
+
+// An Inbox landing that opens a comment thread writes the thread's comment list after the rest
+// of its answer, and the list's first read takes it from the landing's body (`readLandingBody`).
+// With the Inbox's code loaded beside the landing (route preloading), the card is that first
+// read: its own read, timed for an open's press, takes the list from the landing and sends none.
+test("a comment thread's card that reads its list first takes it from the landing", async () => {
+  const reads = readsBehindTheLanding();
+  const fetched = spyOn(globalThis, "fetch").mockImplementation(
+    (async () =>
+      new Response(
+        laterCommentsBody([comment("comment-1", "The retry budget is too small.")])
+      )) as unknown as typeof fetch
+  );
+  const client = dashboardClient();
+  try {
+    await client.fetchQuery({
+      ...whoAmIQuery(),
+      queryFn: ({ client: on }) => readLanding(on, "/"),
+    });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ThreadRowCard thread={commentRow({ unread: false, unread_count: 0 })} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    const body = await screen.findByTestId("inbox-thread-comment");
+    await waitFor(() => expect(body.textContent).toContain("The retry budget is too small."));
+    expect(reads.listComments).not.toHaveBeenCalled();
+  } finally {
+    fetched.mockRestore();
+    reads.restore();
+    client.clear();
+  }
 });
 
 /** What each turn of `body`'s thread reads in its head: the author, what the thread is on, and

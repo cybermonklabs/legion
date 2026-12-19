@@ -11,6 +11,7 @@
 // The decision card sits in its existing section or margin placement; its time is a <time>.
 
 import { readFile, writeFile } from "node:fs/promises";
+import type { LandingResponse } from "../web/src/api/types";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
@@ -60,6 +61,7 @@ import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
+import { isIssueLanding, issueLandingWithout, LANDING_PATH, watchLandings } from "./landing";
 import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { standingValue } from "./settled";
@@ -1276,10 +1278,11 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
     const page = await context.newPage();
     try {
       const traffic = watchApiRequests(page);
+      const landings = watchLandings(page);
       const card = await surface.open(page, data);
       await expect(card.locator(BODY), surface.name).toBeVisible();
       await expectLoadSettled(traffic);
-      expectReads(traffic, data, surface.name);
+      expectReads(traffic, data, surface.name, await landings());
     } finally {
       await page.close();
     }
@@ -1344,6 +1347,11 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
     try {
       await wide(page);
       const traffic = watchApiRequests(page);
+      // A cold load's landing carries the names of the addresses the page names
+      // (`page.issue.reference_targets`), the statements' among them, so it would send no batch.
+      // The row gives the page its landing without them, so it reads the statements' lines on
+      // their own route and the claim still holds.
+      await issueLandingWithout(page, "reference_targets");
       await page.goto(`/issues/${data.key}/${where}`);
       // A card draws a statement by its first line once its words are read, and by the card's
       // word for a statement it shaped before, so each line drawn here is the read's or the batch's.
@@ -1370,24 +1378,27 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
 });
 
 /** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
- *  already use, the one read R21 adds and the two a decision block's card adds (its question
- *  read where its card is drawn outside its block, and the picture it holds). In
- *  particular a document read here must be for the document actually drawn, never another
- *  document on a surface that shows only a decision card. */
-function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
+ *  already use, and the one read R21 adds. In particular a document read here must be for the
+ *  document actually drawn, never another document on a surface that shows only a decision card.
+ *  Each surface batches its statement reads and loads the ask or Decisions records it draws, on
+ *  their own route or through its page's landing. `landings` are the answers the surface's page
+ *  was given to its landing reads (`watchLandings`), which say what a landing carried where the
+ *  page sent no route for it. */
+function expectReads(
+  traffic: ApiRequests,
+  data: AskTodaySeed,
+  surface: string,
+  landings: readonly LandingResponse[] = []
+): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
   const api = "/api/v1";
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
   const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
   const askRead = (id: string) => `${api}/asks/${id}`;
-  // The shell's Inbox badge reads its count, and drawn agent names read their state chunks.
-  // The Agents page under the drawer still reads the full registry.
   const shell = new Set([
-    `${api}/agents`,
     `${api}/agents/states`,
     `${api}/credential-requests`,
-    `${api}/inbox`,
     `${api}/issues`,
     `${api}/me/agents/state`,
     `${api}/me/asks/waiting-count`,
@@ -1452,9 +1463,21 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       const reads = sent.searchParams.getAll("read");
       return reads.length > 0 && reads.every((read) => allowed(read));
     }
-    // A decision block's card drawn outside its block - a row of the drawer, a turn of the
-    // Conversation, the Decisions tab - reads the block's question with its writer's marks from
-    // the block's document (`useBlockQuestion`), and draws the picture that question holds.
+    // Cold landings replace only the reads of the page actually mounted. Done is the Inbox's own
+    // view (`?show=done`), so its landing is the Inbox's, of Done.
+    if (sent.pathname === LANDING_PATH) {
+      const page = sent.searchParams.get("page");
+      if (surface === "Inbox drawer") return page === "shell";
+      if (done) return page === "inbox" && sent.searchParams.get("show") === "done";
+      return inbox ? page === "inbox" : isIssueLanding(sent, data.key);
+    }
+    if (inbox && sent.pathname === `${api}/inbox`) return true;
+    if (
+      surface === "Inbox drawer" &&
+      [`${api}/agents`, `${api}/me/asks/by-session`].includes(sent.pathname)
+    ) {
+      return true;
+    }
     if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
     if (sent.pathname === `${api}/me/replies`) {
       return (
@@ -1464,23 +1487,14 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     if (inbox) {
       if (surface === "ThreadBody") return replyPaneReads.has(path);
-      // The reading view draws the one row it opened, as the column beside the list does: the
-      // pane's read of that row's own ask, and nothing for the rows it hides with the list.
       if (surface === "Inbox reading view at 1279 px") {
         return path === askRead(data.asks.byOption.id);
       }
-      // Every row of the drawer holds its own card.
       if (surface === "Inbox drawer") {
-        // This drawer opens over Agents, whose groups read the sessions' ask counts.
-        if (path === `${api}/me/asks/by-session`) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
       return false;
     }
-    // Done reads the reader's answers, a page of them, and their Agree marks, one read per page
-    // (`myAgreementsQuery`). The column beside its list reads the ask of the row it opens on, and
-    // the ask whose answer Change answer opens. A person's answer drawn there cites the ask it
-    // settles and the statement it shaped, so each link reads its target (citedByPersonAnswer).
     if (done) {
       return (
         sent.pathname === `${api}/me/answers` ||
@@ -1492,17 +1506,10 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
-    // The person's decision is an ask block of the spec's `## Decisions` part, so the spec reads
-    // that ask as it reads each ask block it draws.
     if (specSurface && path === askRead(data.decisions.person)) return true;
     if (specSurface || decisionsTab) {
       if (path === `${issue}/decisions`) return true;
-      // R21's one new read, which the count below holds to one batch of every statement.
       if (sent.pathname === `${api}/reference-targets`) return true;
-      // A decision's text reads each reference it cites by its own link (`RefLink`), as main's
-      // does, and the seed's texts cite the very statements their decisions shaped, so such a
-      // read is the request a statement line would send if it read its own words. The card
-      // reads none (`withStatementTexts`), but a request cannot say which of the two sent it.
       const target = sent.searchParams.get("to");
       if (
         sent.pathname === `${api}/references` &&
@@ -1541,9 +1548,26 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   for (const batch of batches) {
     expect(batch, `${surface} read some statements' lines apart from the rest`).toEqual(statements);
   }
-  if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
+  if (surface === "ThreadBody") {
+    const landed = landings.some(
+      (answer) => answer.page.inbox?.opened_reads?.ask_thread?.ask.id === data.records.thread
+    );
+    expect(
+      landed || paths.includes(askRead(data.records.thread)),
+      `${surface} read its thread's ask neither on its own route nor in the Inbox's landing`
+    ).toBe(true);
+  }
   if (done) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
+  if (decisionsTab || specSurface) {
+    expect(
+      paths.filter(
+        (path) =>
+          path === `${issue}/decisions` ||
+          isIssueLanding(new URL(path, "http://ask-body.test"), data.key)
+      ),
+      `${surface} read no decisions, by their route or by the issue's landing`
+    ).not.toEqual([]);
+  }
 }
 
 interface Control {

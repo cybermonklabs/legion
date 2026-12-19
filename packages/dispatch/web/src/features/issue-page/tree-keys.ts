@@ -51,7 +51,7 @@ function withoutVersion(reference: string): string {
 /**
  * The decision behind the node `id`: the first decision of the tree, in reading order, that
  * names that node among its chips. A decision names every node its `shaped` edge reaches, the
- * decisions read's links (`tree-drafts.ts`'s `addDecisions`), which is the one edge the model
+ * decisions read's links (`outline-core.ts`'s `addDecisions`), which is the one edge the model
  * holds between a decision and what it shaped. An agent's decision is a node of its own; a
  * person's is the answered ask itself, whose node carries those chips.
  *

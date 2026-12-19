@@ -3,7 +3,7 @@
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { userPreferenceStorageKey } from "../web/src/features/shell/user-preference-key";
 import { agentRow, listedSession, setInterests, setLiveSessions } from "./agents";
 import {
   createArtifactAsk,
@@ -53,6 +53,7 @@ import {
 } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
 import { onBody } from "./keyboard-issue";
+import { inboxLandingWithout, isLanding, rewriteLanding, watchLandings } from "./landing";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
@@ -297,6 +298,16 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     "websocket",
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
+  // The landing answers with no Inbox list, so the page reads that list on its own route
+  // (`inboxLandingWithout`, `e2e/landing.ts`, which says why that is the page's own fallback), and
+  // that read is held below. This row and the next are about what the page does with an Inbox
+  // RESPONSE that is older than an event: the freshness marker an event sets while an Inbox read
+  // is in flight, and what a later response does with it
+  // (`web/src/features/inbox/ask-thread-freshness.ts`). That read is the page's own, in flight,
+  // with the page's live socket already open - a landing cannot stand in for it, since a page
+  // whose landing is still out has no socket and no card to mark - and every refresh the Inbox
+  // makes after its first load is exactly this read.
+  await inboxLandingWithout(page, "inbox");
   // Only the first response is held on the pre-event snapshot; a refresh the client issues
   // after the event reaches the real server, exactly as a browser's would.
   let heldFirstInbox = false;
@@ -375,6 +386,9 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     if (path === "/api/v1/inbox") inboxReads += 1;
     if (path === `/api/v1/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
   });
+  // The reloaded page below reads its Inbox list on its own route, which is the read this row
+  // holds, for the reason the row above gives.
+  await inboxLandingWithout(page, "inbox");
   await page.goto("/");
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
   inboxReads = 0;
@@ -402,10 +416,19 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
         if (frame.type === "event" && frame.event?.issue_key === hiddenIssue.key) hiddenFrames += 1;
       });
     });
-    const pinnedRead = (request: { method(): string; url(): string }) =>
-      request.method() === "GET" &&
-      new URL(request.url()).pathname === "/api/v1/issues" &&
-      new URL(request.url()).searchParams.get("pinned") === "true";
+    // The page's pinned list, by whichever request carries it: the landing, whose one answer
+    // carries it beside the rest of the shell (`web/src/api/queries.ts`, `seedShell`), and the
+    // list's own route, which a pin event makes the page read again. The load below reads it in
+    // the landing, and the pin written later on its own route; both are what this row times
+    // against.
+    const pinnedRead = (request: { method(): string; url(): string }) => {
+      if (request.method() !== "GET") return false;
+      const url = new URL(request.url());
+      return (
+        isLanding(url) ||
+        (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true")
+      );
+    };
     // The desktop sidebar reads pins during load. Start watching before reload so it cannot be
     // mistaken for the post-reply pin refresh below.
     const firstPinnedRead = page.waitForRequest(pinnedRead);
@@ -461,6 +484,204 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     releaseList.resolve();
     await alice.close();
   }
+});
+
+// SLOW(>=2s): Two fresh contexts read real landing bodies and cross the server's ordered event feed.
+test("an Inbox event refreshes a later card and leaves an uncached Inbox unread", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const visibleIssue = await createIssue({ project: "CORE", title: "Landed visible ask" });
+  const hiddenIssue = await createIssue({ project: "CORE", title: "Landed hidden ask" });
+  await patchIssue(hiddenIssue.key, { assignee: "bob" });
+  const visibleAsk = await createAsk(visibleIssue.key, { question: "Drawer question" }, session);
+  const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Later card question" }, session);
+  const cases: unknown[] = [];
+
+  for (const subcase of ["landed body", "uncached body"] as const) {
+    await test.step(subcase, async () => {
+      const landed = subcase === "landed body";
+      const ask = landed ? hiddenAsk : visibleAsk;
+      const issue = landed ? hiddenIssue : visibleIssue;
+      const fresh = landed ? "Fresh later-card reply." : "Fresh uncached-drawer reply.";
+      const alice = await asUser(browser, "alice");
+      const page = await alice.newPage();
+      const landings = watchLandings(page);
+      const landingReads: string[] = [];
+      const inboxReads: string[] = [];
+      const askReads: string[] = [];
+      const pinnedReads: string[] = [];
+      const eventOrder: string[] = [];
+      const order: string[] = [];
+      const inboxReadsAtReply: number[] = [];
+      const releaseInbox = Promise.withResolvers<void>();
+      const pinnedRead = (request: { method(): string; url(): string }) => {
+        const url = new URL(request.url());
+        return (
+          request.method() === "GET" &&
+          url.pathname === "/api/v1/issues" &&
+          url.searchParams.get("pinned") === "true"
+        );
+      };
+      page.on("request", (request) => {
+        if (request.method() !== "GET") return;
+        const url = new URL(request.url());
+        const read = `GET ${url.pathname}${url.search}`;
+        if (isLanding(url)) landingReads.push(read);
+        if (url.pathname === "/api/v1/inbox") {
+          inboxReads.push(read);
+          order.push("Inbox read");
+        }
+        if (url.pathname === `/api/v1/asks/${ask.id}`) {
+          askReads.push(read);
+          order.push("ask read");
+        }
+        if (pinnedRead(request)) {
+          pinnedReads.push(read);
+          order.push("pinned read");
+        }
+      });
+      page.on("websocket", (socket) => {
+        if (new URL(socket.url()).pathname !== "/ws/live") return;
+        socket.on("framereceived", ({ payload }) => {
+          const frame = JSON.parse(String(payload)) as {
+            readonly type?: string;
+            readonly id?: string;
+            readonly event?: {
+              readonly type?: string;
+              readonly issue_key?: string;
+              readonly payload?: { readonly ask_id?: string };
+            };
+          };
+          if (frame.type !== "event" || frame.event === undefined) return;
+          const event = frame.event;
+          eventOrder.push(`${frame.id} ${event.type} ${event.issue_key ?? ""}`);
+          if (event.type === "comment.created" && event.payload?.ask_id === ask.id) {
+            inboxReadsAtReply.push(inboxReads.length);
+            order.push("reply frame");
+          }
+        });
+      });
+
+      try {
+        await page.goto(landed ? "/" : "/settings");
+        if (landed) {
+          await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
+          await expect(inboxRow(page, hiddenAsk.id)).toHaveCount(0);
+          await expect(page.getByTestId(`ask-${hiddenAsk.id}`)).toHaveCount(0);
+        } else {
+          await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+        }
+        const answers = await landings();
+        expect(answers).toHaveLength(1);
+        const landing = answers[0];
+        expect(landingReads).toHaveLength(1);
+        expect(new URL(landingReads[0]?.slice(4) ?? "", page.url()).searchParams.get("page")).toBe(
+          landed ? "inbox" : "shell"
+        );
+        if (landed) {
+          expect(landing?.page.inbox?.inbox, "the actual landing carries the hidden ask").toEqual(
+            expect.arrayContaining([expect.objectContaining({ id: hiddenAsk.id })])
+          );
+        } else {
+          expect(landing?.page.inbox, "the shell landing seeds no Inbox body").toBeNull();
+        }
+        expect(inboxReads, "no Inbox read is in flight before the event").toEqual([]);
+        expect(askReads, "the later card has not read its thread").toEqual([]);
+        order.push("landing drawn");
+
+        // Hold only reads started AFTER the event. A newer response would clear the marker
+        // before the hidden card mounts, testing a different path from the landed body.
+        if (landed) {
+          await page.route("**/api/v1/inbox", async (route) => {
+            await releaseInbox.promise;
+            await route.continue();
+          });
+        }
+        await createComment(issue.key, { ask_id: ask.id, body: fresh }, session);
+        // The pin is written after the reply. Its read proves the earlier event was processed,
+        // not merely received: the live feed delivers event ids in order.
+        const processed = page.waitForRequest(pinnedRead);
+        await putIssueState(visibleIssue.key, { pinned: landed });
+        await processed;
+        expect(
+          inboxReadsAtReply,
+          "the reply arrives with no earlier Inbox fetch in flight"
+        ).toEqual([0]);
+        expect(order.indexOf("reply frame")).toBeGreaterThan(order.indexOf("landing drawn"));
+        expect(order.lastIndexOf("pinned read")).toBeGreaterThan(order.indexOf("reply frame"));
+
+        let card: Locator;
+        if (landed) {
+          await expect(page.getByTestId(`ask-${hiddenAsk.id}`)).toHaveCount(0);
+          expect(askReads, "the processed event leaves the filtered-out card unmounted").toEqual(
+            []
+          );
+          await clearAssigneeFilter(page);
+          await closeAssigneeFilter(page);
+          card = await askCard(page, hiddenAsk.id);
+          await expect
+            .poll(
+              () => askReads.length,
+              "the later card reads the ask instead of its old Inbox seed"
+            )
+            .toBe(1);
+        } else {
+          expect(inboxReads, "a processed event starts no uncached Inbox read").toEqual([]);
+          const drawerRead = page.waitForResponse(
+            (response) => new URL(response.url()).pathname === "/api/v1/inbox"
+          );
+          order.push("open drawer");
+          await peekTrigger(page).click();
+          const response = await drawerRead;
+          expect(response.ok()).toBe(true);
+          expect(JSON.stringify(await response.json())).toContain(fresh);
+          card = page.getByRole("dialog", { name: "Inbox" }).getByTestId(`ask-${visibleAsk.id}`);
+          expect(
+            inboxReads,
+            "opening the drawer starts its first ordinary Inbox read"
+          ).toHaveLength(1);
+          expect(order.indexOf("Inbox read")).toBeGreaterThan(order.indexOf("open drawer"));
+        }
+        await expect(card.getByText(fresh, { exact: true })).toBeVisible();
+        cases.push({
+          subcase,
+          count: 1,
+          provenance: landed
+            ? "actual Inbox landing; later Inbox responses held"
+            : "fresh shell landing",
+          landingInboxRows: landing?.page.inbox?.inbox?.map((row) => row.id) ?? null,
+          landingReads: [...landingReads],
+          inboxReads: [...inboxReads],
+          askReads: [...askReads],
+          pinnedReads: [...pinnedReads],
+          counts: {
+            landings: landingReads.length,
+            inbox: inboxReads.length,
+            ask: askReads.length,
+            pinned: pinnedReads.length,
+          },
+          inboxReadsAtReply,
+          eventOrder,
+          order,
+          freshVisibleContent: await card.getByText(fresh, { exact: true }).innerText(),
+        });
+        if (landed && inboxReads.length > 0) {
+          const refreshed = page.waitForResponse(
+            (response) => new URL(response.url()).pathname === "/api/v1/inbox"
+          );
+          releaseInbox.resolve();
+          await refreshed;
+        }
+      } finally {
+        releaseInbox.resolve();
+        await alice.close();
+      }
+    });
+  }
+  console.log(
+    `INBOX-LANDED-AND-UNCACHED-EVENTS ${JSON.stringify({ rows: 1, subcases: cases.length, cases })}`
+  );
 });
 
 test("a quote-anchored inbox ask names and opens its document", async ({ browser }, testInfo) => {
@@ -1145,9 +1366,23 @@ test("a credential request seeded after the Inbox loads appears, and counts, wit
     const page = await alice.newPage();
     await page.clock.install();
     const empty = page.getByText("Nothing needs you");
+    const credentialReads: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === "/api/v1/credential-requests") {
+        credentialReads.push(`${request.method()} ${url.pathname}${url.search}`);
+      }
+    });
+    const initialLanding = page.waitForResponse((response) => isLanding(new URL(response.url())));
     await page.goto("/");
     await expect(empty).toBeVisible();
     await expectInboxCount(page, 0);
+    const initial = await (await initialLanding).json();
+    expect(
+      initial.page.credential_requests,
+      "the actual Inbox landing seeds the empty broker list"
+    ).toEqual({ pending: [] });
+    expect(credentialReads, "the seeded credential key sends no initial direct read").toEqual([]);
 
     await setPendingCredentialRequests([
       {
@@ -1174,6 +1409,97 @@ test("a credential request seeded after the Inbox loads appears, and counts, wit
     await expect(requests).toHaveCount(0);
     await expect(empty).toBeVisible();
     await expectInboxCount(page, 0);
+    console.log(`INBOX-SEEDED-CREDENTIAL-FRESHNESS\n${credentialReads.join("\n")}`);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): The cold Inbox reads a real landing, then the missing list through the fake broker.
+test("an Inbox landing with null credential requests reads the list directly after landing", async ({
+  browser,
+}) => {
+  await setPendingCredentialRequests(
+    ["FIRST_NULL_PART_KEY", "SECOND_NULL_PART_KEY"].map((identifier, index) => ({
+      approve_url: `https://secrets.internal.example/approve/null-part-${index}`,
+      approver: "alice",
+      dispatch_scopes: null,
+      identifiers: [identifier],
+      kind: "agent_secret" as const,
+      reason: "",
+      record_id: `null-part-${index}`,
+      requested_at: new Date().toISOString(),
+      session: { enrollment: null, request: null },
+    }))
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const landings = watchLandings(page);
+    const landingReads: string[] = [];
+    const credentialReads: string[] = [];
+    const order: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "GET") return;
+      const url = new URL(request.url());
+      const read = `GET ${url.pathname}${url.search}`;
+      if (isLanding(url)) {
+        landingReads.push(read);
+        order.push("landing requested");
+      }
+      if (url.pathname === "/api/v1/credential-requests") {
+        credentialReads.push(read);
+        order.push("credentials requested");
+      }
+    });
+    page.on("response", (response) => {
+      if (isLanding(new URL(response.url()))) order.push("landing answered");
+    });
+    await rewriteLanding(page, (answer) => ({
+      ...answer,
+      page: { ...answer.page, credential_requests: null },
+    }));
+
+    await page.goto("/");
+    await expect(page.getByRole("heading", { exact: true, level: 1, name: "Inbox" })).toBeVisible();
+    const answers = await landings();
+    expect(answers).toHaveLength(1);
+    const landing = answers[0];
+    expect(landingReads).toHaveLength(1);
+    expect(new URL(landingReads[0]?.slice(4) ?? "", page.url()).searchParams.get("page")).toBe(
+      "inbox"
+    );
+    expect(landing?.page.inbox, "the actual Inbox body is not replaced").toMatchObject({
+      inbox: [],
+    });
+    expect(landing?.page.credential_requests).toBeNull();
+    await expect
+      .poll(
+        () => credentialReads.length,
+        "the null landing part starts the ordinary credential read"
+      )
+      .toBe(1);
+    expect(order).toEqual(["landing requested", "landing answered", "credentials requested"]);
+    expect(credentialReads).toEqual(["GET /api/v1/credential-requests?approver=me"]);
+    const requests = page.getByRole("region", { name: "Credential requests" });
+    await expect(requests.getByRole("link")).toHaveCount(2);
+    await expect(requests).toContainText("FIRST_NULL_PART_KEY");
+    await expect(requests).toContainText("SECOND_NULL_PART_KEY");
+    await expectInboxCount(page, 2);
+    console.log(
+      `INBOX-NULL-CREDENTIAL-FALLBACK ${JSON.stringify({
+        rows: 1,
+        landingReads,
+        credentialReads,
+        landingCredentialPart: landing?.page.credential_requests,
+        order,
+        counts: {
+          landings: landingReads.length,
+          credentials: credentialReads.length,
+          displayedRows: 2,
+        },
+      })}`
+    );
   } finally {
     await alice.close();
   }
@@ -1203,12 +1529,20 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
         failures.push(`${response.status()} ${new URL(response.url()).pathname}`);
       }
     });
+    // Count each read that actually carries this Inbox's credential list: its landing page part
+    // on the first load, and the direct credential route on later polls and refreshes. Hold all
+    // but the first so a refresh that incorrectly drops the held empty answer is observable.
     let credentialCalls = 0;
-    await page.route("**/api/v1/credential-requests?approver=me", async (route) => {
-      credentialCalls += 1;
-      if (credentialCalls > 1) await held.promise;
-      await route.continue();
-    });
+    await page.route(
+      (url) =>
+        url.pathname === "/api/v1/credential-requests" ||
+        (isLanding(url) && url.searchParams.get("page") === "inbox"),
+      async (route) => {
+        credentialCalls += 1;
+        if (credentialCalls > 1) await held.promise;
+        await route.continue();
+      }
+    );
     // Every live socket reaches Dispatch; once `forceGap` is set, the event feed's resume on a
     // socket opened after it names an id far above the log's head.
     let forceGap = false;

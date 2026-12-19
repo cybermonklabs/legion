@@ -6,6 +6,7 @@ import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from 
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
+import { ownerCommentsQuery } from "../../api/queries";
 import type {
   Actor,
   Artifact,
@@ -59,7 +60,6 @@ import { quoteInto } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
-import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { Avatar } from "./Avatar";
 import type { ReplyTarget } from "./composer-model";
@@ -86,6 +86,7 @@ import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
 import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
 import { useTabAgents, useUnread } from "./tab-values";
+import { messageThreadNewest, useMessageThreadRead } from "./thread-mark";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
 
 /** A delivery's address as `AgentParts` draws it: a `session:` address is that session, drawn
@@ -295,15 +296,11 @@ function Thread({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
-  // The shared thread read mark: the thread is read once its newest reply has been on screen.
-  // It watches that reply's own element, so a thread taller than the screen still clears.
-  const newest = root.replies.at(-1);
-  const markRef = useMarkThreadRead({
-    enabled: true,
-    newestShownAt: newest?.created_at,
-    owner: { issue: issueKey },
-    threadId: root.root.id,
-  }).ref;
+  // The shared thread read mark (`useMessageThreadRead`): the thread is read once its newest
+  // reply (`messageThreadNewest`) has been on screen. It watches that reply's own element, so a
+  // thread taller than the screen still clears.
+  const newest = messageThreadNewest(root);
+  const markRef = useMessageThreadRead(issueKey, root).ref;
   // A thread in the Conversation folds nothing: the reader's order alone places its replies
   // (`features/threads/thread-layout.ts`).
   const [threadOrder] = useThreadOrder();
@@ -753,7 +750,7 @@ export function CommentTurn({
       setSavingCommentEditId(id);
       try {
         const comment = await save();
-        await readAfterOwnEdit(queryClient, ["comments", issueKey], id);
+        await readAfterOwnEdit(queryClient, ownerCommentsQuery({ issue: issueKey }).queryKey, id);
         return comment;
       } finally {
         setSavingCommentEditId(undefined);
@@ -775,7 +772,10 @@ export function CommentTurn({
     label: ({ delivery, recipient }: { delivery: CommentDeliveryAttempt; recipient: AgentPart }) =>
       `Delivery of the comment to ${agentText.part(recipient)} again, as ${MODE_LABELS[delivery.delivery]}`,
     onSettled: () => retryGuard.release(),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
+    onSuccess: () =>
+      void queryClient.invalidateQueries({
+        queryKey: ownerCommentsQuery({ issue: issueKey }).queryKey,
+      }),
     method: "POST",
     write: ({ delivery }, bounds) =>
       api.createCommentDelivery(delivery.comment_id, delivery.target, delivery.delivery, bounds),
