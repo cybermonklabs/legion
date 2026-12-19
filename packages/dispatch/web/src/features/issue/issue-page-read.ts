@@ -22,8 +22,8 @@ import type { IssueDetails } from "../../api/types";
 
 /** The issue page that currently owns the React subtree: its issue key and the
  *  `referenced_by_count` form it sends (`stored_or_live` on today's page, `stored` on the new
- *  page). Readers of that issue inside the subtree share the page's cache entry and never send a
- *  live-count read of it. */
+ *  page). Readers of that issue inside the subtree share the page's cache entry and never read it
+ *  with no count form. */
 export interface IssuePageRead {
   readonly form: IssuePageCountForm;
   readonly key: string;
@@ -50,8 +50,8 @@ type IssueReadQueryOptions = UseQueryOptions<IssueDetails, Error, IssueDetails, 
 
 /**
  * Reads `key` through the enclosing issue page's `issuePageQuery(key, form)` when
- * `IssuePageReadContext` names that same key, and falls back to the live-count `issueQuery(key)`
- * outside the two issue pages or when reading a different issue.
+ * `IssuePageReadContext` names that same key, and falls back to the shared `issueQuery(key)`, which
+ * sends no count form, outside the two issue pages or when reading a different issue.
  */
 export function useIssueRead(key: string | undefined, options?: IssueReadOptions) {
   const page = useContext(IssuePageReadContext);

@@ -511,6 +511,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new member is additive: the live socket (`GET /ws/live`) ignores a member a frame does not declare (`decodeSocketClientFrame`).
   A new frame type or view kind degrades on build N, which answers it `INVALID_FRAME`:
   the page then closes the socket and reconnects with the backoff of a lost socket (`packages/dispatch/web/src/api/live-socket.ts`), until it reaches a process that serves the frame.
+  The `backlink_count` view is the exception to that reconnect:
+  the page keeps the socket and the view, and marks the view as not held on that socket, so it sends no unsubscribe for it there (`onError` in `createLiveSocket`).
+  The page's next socket sends the view again with every other subscription.
   A subscribe frame's `resume` is the exception to the ignoring:
   it is the point the view restarts from, so a member the view's resume does not take is refused by name (`decodeLiveResume`) rather than dropped, which would restart the view somewhere else.
 

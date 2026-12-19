@@ -112,7 +112,8 @@ export const issueQuery = (key: string | undefined) =>
 /**
  * One issue read for an issue page (`GET /api/v1/issues/{key}?referenced_by_count=<form>`).
  * Kept under `["issue", key, "page", form]` so it never shares cache space with `issueQuery(key)`
- * (which the Inbox and every surface outside the two pages read with the live count).
+ * (which the Inbox and every surface outside the two pages read with no count form: the stored
+ * count, or the live one where none is stored).
  *
  * Recounting backlinks does not move `issues.updated_at`, so two reads can answer different counts
  * at an equal `updated_at`. TanStack Query runs one fetch of a query at a time and drops the answer

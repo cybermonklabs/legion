@@ -27,7 +27,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"claim is in, read from the Envoy listener, each null where there is none; where the listener did not " +
 			"answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session " +
 			"holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; " +
-			"referenced_by_count, how many references to it stand; and legion, " +
+			"referenced_by_count, how many references to it stand, as GET /api/v1/issues/{key} answers it with " +
+			"no referenced_by_count: the count kept in the background, of this build's definition, where one " +
+			"is stored for the issue (the stored count can trail a change of a link until it is counted " +
+			"again), and the live count where none is; and legion, " +
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
 			"daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET " +

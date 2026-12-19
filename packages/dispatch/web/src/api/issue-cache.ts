@@ -6,7 +6,7 @@ import type { Artifact, ArtifactWithTrees, DocumentRole, Issue, IssueDetails } f
 /** The two count forms the issue pages send to `GET /api/v1/issues/{key}`, narrowed from the
  *  generated route query contract: the new page asks for the stored count or null (`stored`), and
  *  today's page asks for the stored count or the live one (`stored_or_live`). Neither page sends
- *  `none`; other surfaces omit the option and keep the live count. */
+ *  `none`; other surfaces omit the option, which answers what `stored_or_live` answers. */
 export type IssuePageCountForm = Extract<
   Query<"/api/v1/issues/{key}", "get">["referenced_by_count"],
   "stored" | "stored_or_live"
@@ -29,8 +29,8 @@ export function issuePageCountForm(newPage: boolean): IssuePageCountForm {
 }
 
 /** Query key for one issue page's own count-form read (`issuePageQuery`). Kept apart from the
- *  shared live-count entry `["issue", key]` so the pages and the Inbox never overwrite each
- *  other's `referenced_by_count`. */
+ *  shared entry `["issue", key]` so the pages and the Inbox never overwrite each other's
+ *  `referenced_by_count`. */
 export function issuePageQueryKey(
   key: string | undefined,
   form: IssuePageCountForm
@@ -38,9 +38,9 @@ export function issuePageQueryKey(
   return ["issue", key, "page", form] as const;
 }
 
-/** Every cache key that holds `IssueDetails` for `key`: the shared live-count entry and both
- *  issue pages' entries. Writers and cache readers iterate this list so no page entry is left
- *  stale and each entry keeps its own `referenced_by_count`. */
+/** Every cache key that holds `IssueDetails` for `key`: the shared entry and both issue pages'
+ *  entries. Writers and cache readers iterate this list so no page entry is left stale and each
+ *  entry keeps its own `referenced_by_count`. */
 export function issueDetailKeys(key: string): readonly QueryKey[] {
   return [["issue", key], ...ISSUE_PAGE_COUNT_FORMS.map((form) => issuePageQueryKey(key, form))];
 }

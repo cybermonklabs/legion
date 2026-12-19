@@ -228,8 +228,8 @@ function contentTargets(
   ];
 }
 
-/** The shared live-count detail target and both issue pages' detail entries for `key`. Sub-reads
- *  such as `["issue", key, "references"]` and `["issue", key, "coverage"]` stay untouched. */
+/** The shared detail target and both issue pages' detail entries for `key`. Sub-reads such as
+ *  `["issue", key, "references"]` and `["issue", key, "coverage"]` stay untouched. */
 function issueDetailTargets(key: string): RefreshTarget[] {
   return [{ exact: true, queryKey: ["issue", key] }, { queryKey: ["issue", key, "page"] }];
 }
