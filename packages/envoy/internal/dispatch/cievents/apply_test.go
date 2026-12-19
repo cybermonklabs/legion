@@ -35,20 +35,19 @@ var applyBase = time.Date(2026, 12, 19, 6, 0, 0, 0, time.UTC)
 // published is the publish time of sequence seq.
 func published(seq uint64) time.Time { return applyBase.Add(time.Duration(seq) * time.Second) }
 
-// deliveryRaw is a GitHub delivery of kind on the CI lane, as the stream holds it at (epoch, seq):
-// its envelope under the delivery id, with body as its payload.
+// deliveryRaw is a GitHub delivery of kind on its GitHub-lane copy subject, as the stream holds it
+// at (epoch, seq): its envelope under the delivery id, with body as its payload.
 func deliveryRaw(t *testing.T, kind string, epoch int64, seq uint64, delivery, body string) Raw {
 	t.Helper()
 	item := contracts.Envelope{
 		EventID: "event-" + delivery, Source: "github", SourceEventID: delivery,
-		Topic: contracts.GithubCISubject("octo-org", "octo-repo", kind), DedupeKey: "github." + delivery,
+		Topic: CICopySubject("octo-org", "octo-repo", kind, "completed"), DedupeKey: "github." + delivery,
 		IssuedAt: 1, PayloadSummary: kind, Payload: body, TraceID: "trace-" + delivery,
 	}
 	return envelopeRaw(t, item, epoch, seq)
 }
 
-// envelopeRaw is item as the stream holds it at (epoch, seq), live: it can be held, and its
-// Nats-Msg-Id is its source_event_id, as bus.Client.PublishCI publishes it.
+// envelopeRaw is item as the stream holds it at (epoch, seq), live: it can be held.
 func envelopeRaw(t *testing.T, item contracts.Envelope, epoch int64, seq uint64) Raw {
 	t.Helper()
 	data, err := json.Marshal(item)
@@ -56,8 +55,7 @@ func envelopeRaw(t *testing.T, item contracts.Envelope, epoch int64, seq uint64)
 		t.Fatalf("encode the envelope: %v", err)
 	}
 	return Raw{
-		Subject: item.Topic, Header: map[string][]string{"Nats-Msg-Id": {item.SourceEventID}}, Data: data,
-		StreamEpoch: epoch, StreamSeq: seq, PublishedAt: published(seq),
+		Subject: item.Topic, Data: data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: published(seq),
 		CanHold: func() bool { return true }, Hold: func(string, string, func(HeldMessage)) {},
 	}
 }
@@ -134,45 +132,38 @@ func readParked(t *testing.T, pool *store.Pool, epoch int64, seq uint64) (parked
 	return row, true
 }
 
-// A republish message id, <id>.republish.<seq> with seq a positive decimal integer and nothing after
-// it, names its delivery's id (W1-D D5 rule (4); W1-A5's republish), and nothing else does: no seq,
-// seq 0, a leading zero, a sign, trailing text or an empty id. Mutant: any suffix accepted (fails on
-// the trailing text and the leading zero).
-func TestARepublishMessageIDNamesItsDelivery(t *testing.T) {
-	t.Parallel()
-	for msgID, want := range map[string]string{
-		"delivery-1.republish.7":                               "delivery-1",
-		"repair:check_run:octo-org/octo-repo:5:9.republish.12": "repair:check_run:octo-org/octo-repo:5:9",
-		"a.b.republish.3":                                      "a.b",
-		"delivery-1.republish.7.republish.8":                   "delivery-1.republish.7",
-	} {
-		if got, ok := republishOf(msgID); !ok || got != want {
-			t.Errorf("republishOf(%q) = %q, %t, want %q, true", msgID, got, ok, want)
-		}
-	}
-	for _, msgID := range []string{
-		"delivery-1", "delivery-1.republish.", "delivery-1.republish.0", "delivery-1.republish.07",
-		"delivery-1.republish.+7", "delivery-1.republish.-7", "delivery-1.republish.7x", "delivery-1.republish.7.",
-		".republish.7", "delivery-1.republished.7", "",
-	} {
-		if got, ok := republishOf(msgID); ok {
-			t.Errorf("republishOf(%q) = %q, true, want it refused", msgID, got)
-		}
-	}
-}
-
-// A message under a subject none of dispatch-ci's six filters names is refused before its envelope
-// decodes (plan v11.6), so it is neither parked nor applied; the same message under its lane subject
-// decodes (the control). Mutant: the subject check removed (it decodes; fails).
-func TestAMessageUnderASubjectOutsideTheLaneFiltersIsRefused(t *testing.T) {
+// A message under none of dispatch-ci's filters is refused before its envelope decodes, so it is
+// neither parked nor applied: the CI lane's old subjects, a copy of an event the durable does not
+// read (merge_group, a pull request's queue action), a copy subject with no action token, another
+// GitHub-lane kind, a subject one token short, and a repair subject with a token more. The same
+// message under each filter decodes (the control), under the kind after ci, a status copy's
+// included. Mutant: the subject check removed (each decodes; fails).
+func TestAMessageUnderNoneOfTheDurablesFiltersIsRefused(t *testing.T) {
 	t.Parallel()
 	lane := deliveryRaw(t, contracts.GithubCheckRun, applyEpoch, 1, "delivery-1", `{}`)
-	if _, err := Decode(lane); err != nil {
-		t.Fatalf("the message under its lane subject %s: %v, want it decoded", lane.Subject, err)
+	for _, row := range []struct{ subject, kind string }{
+		{"notifications.github.octo-org.octo-repo.ci.check_run.completed", contracts.GithubCheckRun},
+		{"notifications.github.octo-org.octo-repo.ci.check_suite.completed", contracts.GithubCheckSuite},
+		{"notifications.github.octo-org.octo-repo.ci.workflow_job.queued", contracts.GithubWorkflowJob},
+		{"notifications.github.octo-org.octo-repo.ci.workflow_run.requested", contracts.GithubWorkflowRun},
+		{"notifications.github.octo-org.octo-repo.ci.status.success", contracts.GithubStatusKind},
+	} {
+		raw := lane
+		raw.Subject = row.subject
+		msg, err := Decode(raw)
+		if err != nil || msg.Kind != row.kind {
+			t.Errorf("the message under %s = kind %q, %v; want it decoded under %s", row.subject, msg.Kind, err, row.kind)
+		}
 	}
 	for _, subject := range []string{
-		"notifications.ci.octo-org.octo-repo.cancel_cause", "notifications.ci.octo-org.check_run",
-		"notifications.other.octo-org.octo-repo.check_run", "notifications.ci..octo-repo.check_run",
+		"notifications.ci.octo-org.octo-repo.check_run",
+		"notifications.github.octo-org.octo-repo.ci.merge_group.checks_requested",
+		"notifications.github.octo-org.octo-repo.ci.pull_request.enqueued",
+		"notifications.github.octo-org.octo-repo.ci.check_run",
+		"notifications.github.octo-org.octo-repo.pr.7.opened",
+		"notifications.github.octo-org.ci.check_run.completed",
+		"notifications.github.octo-org.octo-repo.ci.repair.extra",
+		"notifications.github..octo-repo.ci.check_run.completed",
 	} {
 		raw := lane
 		raw.Subject = subject
@@ -186,16 +177,15 @@ func TestAMessageUnderASubjectOutsideTheLaneFiltersIsRefused(t *testing.T) {
 
 // An envelope that does not decode, and a repair payload that is no repair message, are parked as
 // undecodable with the error that refused them, under the subject's kind or the payload's, with the
-// bytes as they came, and the intake acknowledges them (Acknowledge). Each carries a Nats-Msg-Id, as
-// D6's check 3 requires of anything that reaches the decoder.
+// bytes as they came, and the intake acknowledges them (Acknowledge).
 func TestAnUndecodableMessageIsParkedWithItsReasonAndAcknowledged(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
-	notJSON := Raw{Subject: contracts.GithubCISubject("octo-org", "octo-repo", contracts.GithubCheckRun), Data: []byte("not json"),
-		Header: map[string][]string{"Nats-Msg-Id": {"delivery-not-json"}}, StreamEpoch: applyEpoch, StreamSeq: 1, PublishedAt: published(1)}
+	notJSON := Raw{Subject: CICopySubject("octo-org", "octo-repo", contracts.GithubCheckRun, "completed"), Data: []byte("not json"),
+		StreamEpoch: applyEpoch, StreamSeq: 1, PublishedAt: published(1)}
 	notRepair := envelopeRaw(t, contracts.Envelope{
 		Source: contracts.CIRepairSource, SourceEventID: "repair:check_suite:octo-org/octo-repo:7:1",
-		Topic: contracts.GithubCISubject("octo-org", "octo-repo", contracts.GithubCIRepair), Payload: `{"kind":"check_suite","repair":false}`,
+		Topic: contracts.GithubCIRepairSubject("octo-org", "octo-repo"), Payload: `{"kind":"check_suite","repair":false}`,
 	}, applyEpoch, 2)
 	results := applyCommitted(t, pool, NewRegistry(), notJSON, notRepair)
 	for i, want := range []struct {
