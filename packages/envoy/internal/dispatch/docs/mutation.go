@@ -419,6 +419,15 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// kept for one release: decisions-step
 	op.decisionsStep = opts.decisionsStep
 	write := op.write
+	// An agent edit's batch takes its verdicts over the whole document from the totals a stored
+	// version holds of the rendering it starts from, read here, before the speculation, so no
+	// block it does not touch is measured for them (version_totals.go).
+	write.batchLayout = nil
+	if batch != nil {
+		if err := loadHeldTotals(ctx, artifactID, write); err != nil {
+			return err
+		}
+	}
 	// The two trees the operation reads, both inside its one speculation and both owned: before,
 	// the tree it started from, and tree, the tree its change left - the one the change answered
 	// with, and a read of its own only where the change answered with none.
@@ -535,6 +544,9 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		case write.pointRendering != nil:
 			beforeMarkdown, beforeLayout, beforeKnown, knownPath = write.pointRendering.markdown, write.pointRendering.layout, true, &s.renderPaths.beforeFromRoom
 		}
+		// The batch's own copy of that layout holds the totals of its blocks and the blocks it
+		// measured, so the growth weigh and the stored verdict read no block it did not touch.
+		beforeLayout = beforeLayoutOf(write, beforeLayout)
 	}
 	rendered := startErr != nil
 	start := func() error {
@@ -2453,7 +2465,8 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 	checks := &tableAnchorChecks{}
 	var batchErr error
 	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
-		sparse, err := s.newSparseBatch(txn, txn.GetXmlFragment(fragmentName), heldLayout(write), false)
+		layout, markdown := heldLayout(write)
+		sparse, err := s.newSparseBatch(txn, txn.GetXmlFragment(fragmentName), layout, markdown, false)
 		if err != nil {
 			return err
 		}
@@ -2688,8 +2701,13 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	// The clock the write has reached, read inside the speculation before it writes: the line
 	// between the text this batch inserts and everything the write wrote before it.
 	since := txn.StateVector()[authoredClient(ctx, artifactID)]
-	sparse, err := s.newSparseBatch(txn, fragment, heldLayout(joinedLiveWrite(ctx, artifactID)), precondition != nil)
+	write := joinedLiveWrite(ctx, artifactID)
+	layout, markdown := heldBatchLayout(write)
+	sparse, err := s.newSparseBatch(txn, fragment, layout, markdown, precondition != nil)
 	if err != nil {
+		return none, none, anchorWatch{}, operationTouch{}, err
+	}
+	if err := measureOwedTotals(sparse, write); err != nil {
 		return none, none, anchorWatch{}, operationTouch{}, err
 	}
 	start := sparseBatchTree(sparse)
@@ -2744,17 +2762,18 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 }
 
 // heldLayout is the layout of the rendering write holds of the document its next batch starts
-// from, and nil where it holds none - a write whose room lost its rendering, whose batch then
-// renders the document whole (wholeCauseNoRendering).
-func heldLayout(write *liveWrite) *pmdoc.Layout {
+// from, as an edit's own copy (pmdoc.Layout.ForEdit), with that rendering's markdown, and nil
+// where it holds none - a write whose room lost its rendering, whose batch then renders the
+// document whole (wholeCauseNoRendering).
+func heldLayout(write *liveWrite) (*pmdoc.Layout, string) {
 	if write == nil {
-		return nil
+		return nil, ""
 	}
 	held, _ := write.spliceInto()
 	if held == nil {
-		return nil
+		return nil, ""
 	}
-	return held.layout
+	return held.layout.ForEdit(), held.markdown
 }
 
 // stampSparseAskBlockIDs stamps the sparse document's block ids before the batch reads them.
@@ -3868,17 +3887,29 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	}
 	// The version's tree is the source of the issue's task counts, so they are written in
 	// the same transaction. A rendering with a layout answers those counts from its per-block
-	// records, which the render and every splice keep (pmdoc.Layout.Tasks). An edit counts
-	// task items in the blocks it wrote and takes every other block's recorded count.
-	// A rendering with no layout counts the tree.
+	// records, or from the totals an edit carries where they are not measured (an edit counts
+	// task items in the blocks it wrote and takes every other block's share of the totals,
+	// pmdoc.Layout.TasksRecorded). A layout holding neither - a splice that could not keep the
+	// totals exact - has the counts read off the markdown, and a rendering with no layout counts
+	// the tree. A count is never taken from a layout that holds none.
 	var taskErr error
-	if rendered.layout != nil {
-		taskErr = recordTaskProgress(ctx, tx, artifactID, rendered.layout.Tasks())
-	} else {
+	switch progress, counted := rendered.layout.TasksRecorded(); {
+	case counted:
+		taskErr = recordTaskProgress(ctx, tx, artifactID, progress)
+	case rendered.layout != nil:
+		done := wholeRenderAt("CountTasksMarkdown", wholeCauseNoTaskCounts)
+		taskErr = RecordTaskProgressMarkdown(ctx, tx, artifactID, markdown)
+		done()
+	default:
 		taskErr = RecordTaskProgress(ctx, tx, artifactID, tree)
 	}
 	if taskErr != nil {
 		return versionWriteResult{}, taskErr
+	}
+	// The totals of this rendering, which the next edit of it reads rather than measuring a block
+	// it does not touch (version_totals.go).
+	if err := storeVersionTotals(ctx, tx, artifactID, version.Number, markdown, rendered.layout); err != nil {
+		return versionWriteResult{}, err
 	}
 	// The version's references, its mentions' excerpts and its blocks are indexed from the render
 	// this version's markdown came from, in its own transaction, so GET /api/v1/references serves

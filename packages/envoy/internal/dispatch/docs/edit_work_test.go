@@ -77,9 +77,13 @@ func (row editWorkRow) run(t *testing.T) {
 	service, artifactID := row.room(t)
 	if !row.rereads {
 		// These helpers seed the live history over createDocument's placeholder version 1, which
-		// is indexed as the seed before an edit is measured (indexSeededVersion).
+		// is indexed as the seed before an edit is measured (indexSeededVersion). The rendering's
+		// totals are stored as an earlier agent edit's version stores them, so the edit measured
+		// is the one an agent makes of a document an agent edit last wrote; the once-only measure
+		// of a rendering with none is TestAnEditOfAnUntotalledRenderingMeasuresItOnce's.
 		indexSeededVersion(t, service, artifactID)
 		stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+		seedVersionTotals(t, service, artifactID)
 	}
 	ops := row.ops(t, service, artifactID)
 	if row.between != nil && len(ops) > 1 {

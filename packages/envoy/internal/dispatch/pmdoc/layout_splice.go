@@ -403,6 +403,18 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if oldRecords != nil {
 		records = &blockRecords{blocks: make([]blockRecord, 0, blocks)}
 	}
+	// A splice of an edit's copy holding totals (WithDocumentTotals) answers a copy holding the new
+	// document's: the totals less the records of the blocks the change replaces or deletes, which
+	// the edit measured when it read them (keptTotals), plus the record of each block the splice
+	// renders (splicer.measure). The version the edit writes stores them, so no kept block is ever
+	// measured for them. Where a replaced block was not measured, the new copy holds no totals,
+	// and the version written of it stores none: the splice itself is not declined for it.
+	var partial *partialRecords
+	if oldRecords == nil && l.HoldsDocumentTotals() {
+		if kept, measured := l.keptTotals(runs); measured {
+			partial = &partialRecords{totals: kept, blocks: map[int]measuredBlock{}}
+		}
+	}
 	s := &splicer{
 		l:           l,
 		markdown:    markdown,
@@ -419,6 +431,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		keptLabels:  keptLabels,
 		keptSources: keepIndexes,
 		pending:     -1,
+		partial:     partial,
 	}
 	if records != nil {
 		s.stored = sharedBlockRecords[blockStored]{old: oldRecords.stored, next: &records.stored, block: func(r blockStored) int32 { return r.block }}
@@ -511,6 +524,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		next.records = heldRecords(records)
 	} else {
 		next.records = &layoutRecords{}
+		next.partial = s.partial
 	}
 	if summed {
 		// The sum reads the buffer the splice wrote, so the new document is never copied into

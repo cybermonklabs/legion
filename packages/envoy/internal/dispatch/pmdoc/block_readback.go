@@ -185,7 +185,7 @@ func (l *Layout) RefuseMisreadWrite(before, after *Node, runs []BlockRun) error 
 // caller holding only those blocks runs on a whole read of its own. before and after need hold
 // only the blocks runs touched; their other entries are counted, never read.
 func (l *Layout) WriteReadsBackFromBlocks(before, after *Node, runs []BlockRun) bool {
-	if l == nil || len(l.ends) != len(before.Children) || len(l.recorded().blocks) != len(l.ends) {
+	if l == nil || len(l.ends) != len(before.Children) {
 		return false
 	}
 	if len(runs) == 0 || runs[0].Edit != BlockKept && runs[0].Edit != BlockChanged {
@@ -198,25 +198,43 @@ func (l *Layout) WriteReadsBackFromBlocks(before, after *Node, runs []BlockRun) 
 	if !ok {
 		return false
 	}
-	kept, _, ok := l.keptPadding(runs)
-	if !ok {
-		return false
-	}
-	// The before document's own read-back is refused where its blocks pad more cells than one
-	// read-back may, and that refusal is the verdict, so the whole check answers it. Include the
-	// parse's recorded padding: literal HTML can emit a table absent from the node-level count.
-	padding := 0
-	for _, record := range l.recorded().blocks {
-		if record.spanless < 0 {
+	var kept int
+	switch {
+	case l.HoldsDocumentTotals():
+		// The totals stand for every block's record, and the edit measured each block it replaces
+		// or deletes, so the kept blocks' share is the difference (keptTotals). Each condition is
+		// the measured path's below, taken over the sums.
+		keptTotals, measured := l.keptTotals(runs)
+		if !measured || keptTotals.Unrenderable != 0 {
 			return false
 		}
-		padding += int(max(record.spanless, record.padding))
-	}
-	if padding > maxSpanCells {
+		if totals := l.partial.totals; totals.Unrenderable != 0 || totals.ReadSpanless > int64(maxSpanCells) {
+			return false
+		}
+		kept = int(keptTotals.ReadSpanless)
+	case len(l.recorded().blocks) == len(l.ends):
+		if kept, _, ok = l.keptPadding(runs); !ok {
+			return false
+		}
+		// The before document's own read-back is refused where its blocks pad more cells than one
+		// read-back may, and that refusal is the verdict, so the whole check answers it. Include
+		// the parse's recorded padding: literal HTML can emit a table absent from the node-level
+		// count.
+		padding := 0
+		for _, record := range l.recorded().blocks {
+			if record.spanless < 0 {
+				return false
+			}
+			padding += int(max(record.spanless, record.padding))
+		}
+		if padding > maxSpanCells {
+			return false
+		}
+	default:
 		return false
 	}
 	labels := l.footnoteKeys()
-	padding = kept
+	padding := kept
 	for _, index := range touched {
 		if index < 0 || index >= len(after.Children) {
 			return false
@@ -253,11 +271,27 @@ func (l *Layout) ReadsBack(before, after *Node, runs []BlockRun) bool {
 // whole read-back: where decided is false, Layout.ReadsBack reads after back whole, which a caller
 // holding only the blocks runs touched does on a whole read of its own.
 func (l *Layout) ReadsBackFromBlocks(before, after *Node, runs []BlockRun) (readsBack, decided bool) {
-	if l == nil || len(l.ends) != len(before.Children) || len(l.recorded().blocks) != len(l.ends) {
+	if l == nil || len(l.ends) != len(before.Children) {
 		return false, false
 	}
 	touched, ok := l.touchedBlocks(runs)
 	if !ok {
+		return false, false
+	}
+	if l.HoldsDocumentTotals() {
+		// As WriteReadsBackFromBlocks: the kept blocks' share is the totals less the records of the
+		// blocks the change replaces or deletes, and every kept block reads back exactly where none
+		// of the blocks the totals count as not reading back is kept.
+		keptTotals, measured := l.keptTotals(runs)
+		if !measured || keptTotals.Unrenderable != 0 {
+			return false, false
+		}
+		if keptTotals.NotReadingBack != 0 {
+			return false, true
+		}
+		return l.touchedReadBack(after, touched, int(keptTotals.ReadWritten))
+	}
+	if len(l.recorded().blocks) != len(l.ends) {
 		return false, false
 	}
 	_, padding, ok := l.keptPadding(runs)
@@ -279,6 +313,12 @@ func (l *Layout) ReadsBackFromBlocks(before, after *Node, runs []BlockRun) (read
 	if !kept {
 		return false, true
 	}
+	return l.touchedReadBack(after, touched, padding)
+}
+
+// touchedReadBack is ReadsBackFromBlocks' verdict on the blocks a change touched, read back now,
+// padding being the cells the blocks it kept pad.
+func (l *Layout) touchedReadBack(after *Node, touched []int, padding int) (readsBack, decided bool) {
 	labels := l.footnoteKeys()
 	for _, index := range touched {
 		if index < 0 || index >= len(after.Children) {

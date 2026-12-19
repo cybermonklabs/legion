@@ -45,8 +45,12 @@ type sparseBatch struct {
 	// doc is the document the batch starts from: one stand-in for each live top-level block.
 	doc *pmdoc.Node
 	// layout is the layout of the rendering the write holds of that document, which the
-	// per-block read-back verdicts are taken over, and nil where the write holds none.
-	layout *pmdoc.Layout
+	// per-block read-back verdicts are taken over, and nil where the write holds none. Where it is
+	// an edit's copy holding totals (pmdoc.Layout.WithDocumentTotals), each block the batch reads
+	// is measured into it (fill), so its verdicts take every other block's share from the totals.
+	// markdown is that rendering.
+	layout   *pmdoc.Layout
+	markdown string
 	// ids is the block id of each live top-level block the read-back has had to name, by index,
 	// read off the element's own attribute and kept so no index is read twice
 	// (blockIDOfStandIn); named holds a bit for each index ids holds. Both are made at the first
@@ -61,7 +65,7 @@ type sparseBatch struct {
 //
 // The read of the batch's blocks is counted once on the write's fork reads, whatever it fills
 // afterwards (countSparseBatchRead): one agent edit reads its state once.
-func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragment, layout *pmdoc.Layout, strictRepair bool) (*sparseBatch, error) {
+func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragment, layout *pmdoc.Layout, markdown string, strictRepair bool) (*sparseBatch, error) {
 	if fragment == nil {
 		return nil, errDocUnloaded
 	}
@@ -86,6 +90,7 @@ func (s *Service) newSparseBatch(txn *crdt.Transaction, fragment *crdt.YXmlFragm
 		stand:    make([]*pmdoc.Node, census.Blocks()),
 		census:   census,
 		layout:   layout,
+		markdown: markdown,
 	}
 	var standErr error
 	bounds := 0
@@ -177,6 +182,13 @@ func (b *sparseBatch) fill(index int) error {
 	}
 	id := stand.ID()
 	currentBlockWork().readBlock(id)
+	if b.layout.HoldsDocumentTotals() {
+		// The block is measured as the batch reads it, so the verdicts over the document take its
+		// record from the edit and every other block's share from the totals. A block whose bytes
+		// are not the rendering's stays unmeasured, and each verdict that needs its record then
+		// takes its whole path (pmdoc.Layout.keptTotals answers false for it).
+		_ = b.layout.MeasureBlock(b.markdown, index, stand)
+	}
 	return nil
 }
 

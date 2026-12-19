@@ -61,7 +61,14 @@ func spliceWritten(held *layoutRendering, missing string, sparse *sparseBatch, a
 	}
 	runs, _ := sparse.runs(after)
 	read := sparse.spliceRead(after)
-	markdown, offsets, layout, ok, cause, again := held.layout.AgentSplice(held.markdown, held.offsets, runs, read)
+	// The batch's own copy of held's layout, where it holds the totals and the blocks the batch
+	// measured (heldBatchLayout), is the one spliced, so the new rendering's layout carries the
+	// new document's totals for the version this write stores (storeVersionTotals).
+	layout := held.layout
+	if sparse.layout.SameRendering(layout) {
+		layout = sparse.layout
+	}
+	markdown, offsets, layout, ok, cause, again := layout.AgentSplice(held.markdown, held.offsets, runs, read)
 	if !ok {
 		return nil, cause
 	}

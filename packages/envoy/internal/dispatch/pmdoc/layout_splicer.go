@@ -24,7 +24,13 @@ type splicer struct {
 	// layout's records are not measured (MeasureBlocks): the splice then reads and writes none, and
 	// the new layout's are measured by the first read that needs them.
 	old, records *blockRecords
-	markers      listMarkers
+	// partial is the new layout's totals where the old layout is an edit's copy holding totals
+	// (WithDocumentTotals): the old totals less the blocks the change replaces or deletes, to which
+	// the splice adds the record of each block it renders (measure) and the change in the record of
+	// a kept block whose place as the document's first changed (carry). It is nil otherwise, and
+	// where the splice cannot keep it exact.
+	partial *partialRecords
+	markers listMarkers
 	// touched is the blocks the change changed or inserted, in document order, and at is how
 	// many of them the splice has taken.
 	touched []touchedBlock
@@ -347,6 +353,12 @@ func (s *splicer) rerender(old int) bool {
 	s.atRerenderLabels = at
 	s.rendered = append(s.rendered, index)
 	written := asWritten(node)
+	if s.partial != nil {
+		// The splice renders this kept block again (measure adds its new record to the totals), so
+		// its record as the old layout held it is taken away first, measured from its old bytes:
+		// the totals' kept share counted it as kept.
+		s.partial.totals.add(measureOneBlock(old, written, s.markdown[s.l.start(old):s.l.ends[old]], s.footnotes.keys), s.l.writtenAt(old), -1)
+	}
 	return s.render(touchedBlock{node: node, written: written, labels: labels}, old)
 }
 
@@ -450,6 +462,12 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 func (s *splicer) measure(written, source *Node, start int) string {
 	own := string(s.r.b.Bytes()[start:])
 	if s.records == nil {
+		if s.partial != nil {
+			index := len(s.next.ends) - 1
+			block := measureOneBlock(index, written, own, s.footnotes.keys)
+			s.partial.totals.add(block, s.next.flags[index]&blockEmptyParagraph == 0, 1)
+			s.partial.blocks[index] = block
+		}
 		return own
 	}
 	index := len(s.next.ends) - 1
@@ -480,6 +498,8 @@ func (s *splicer) carry(old int, markdown string) {
 	s.follow(old, markdown == "")
 	if s.records != nil {
 		s.carryRecords(old, index, markdown)
+	} else if s.partial != nil && (old == 0) != (index == 0) {
+		s.carryFirstTotals(old, int(index), markdown)
 	}
 	if !s.keptLabels {
 		for s.atLabels < len(s.l.labels) && s.l.labels[s.atLabels].block < int32(old) {
@@ -500,6 +520,21 @@ func (s *splicer) carry(old int, markdown string) {
 			s.pending, s.pendingOld = int(index), old
 		}
 	}
+}
+
+// carryFirstTotals keeps the splice's totals exact for kept block old, which the change made the
+// document's first or left no longer first, now at index: front matter is recognised in the first
+// block alone, so its bytes, markdown, may read otherwise there, and the totals take its record at
+// its old place away and its record at its new place in. The change read the block as written
+// (movedFirstBlock); where it did not, the totals are dropped rather than guessed.
+func (s *splicer) carryFirstTotals(old, index int, markdown string) {
+	if s.atMoved >= len(s.moved) || s.moved[s.atMoved].index != index {
+		s.partial = nil
+		return
+	}
+	written := s.moved[s.atMoved].written
+	s.partial.totals.add(measureOneBlock(old, written, markdown, s.footnotes.keys), s.l.writtenAt(old), -1)
+	s.partial.totals.add(measureOneBlock(index, written, markdown, s.footnotes.keys), s.next.flags[index]&blockEmptyParagraph == 0, 1)
 }
 
 // carryRecords takes old block old's record, stored readings, uncreatable elements, question

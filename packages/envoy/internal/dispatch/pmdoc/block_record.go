@@ -469,26 +469,22 @@ func (records *blockRecords) recordUncreatable(index int, block *Node) {
 	}
 }
 
-// Tasks is the task items the document l was recorded with holds and the checked ones, the sums
-// of its blocks' (CountTasks). A layout that holds no record of its blocks, one whose records are
-// not measured among them, answers none, which is what a document with no task item answers too:
-// TasksRecorded tells the two apart.
-func (l *Layout) Tasks() TaskProgress {
-	progress, _ := l.TasksRecorded()
-	return progress
-}
-
-// TasksRecorded is Layout.Tasks and whether l holds what that sum is taken from: a record of
-// every top-level block, which MeasureBlocks measures and a splice of a measured layout keeps
-// (splicer.carry). A layout holding fewer records than blocks, one whose records are not measured
-// among them, answers the zero TaskProgress and false, so a caller writing a version's task counts
-// does not write 0 tasks for a document whose tasks it could not count.
+// TasksRecorded is the task items the document l was recorded with holds and the checked ones,
+// the sums of its blocks' (CountTasks), and whether l holds what that sum is taken from: a record
+// of every top-level block, which MeasureBlocks measures and a splice of a measured layout keeps
+// (splicer.carry), or the totals an edit's copy carries (WithDocumentTotals), which a splice of
+// that copy keeps. A layout holding neither answers the zero TaskProgress and false, so a caller
+// writing a version's task counts never writes 0 tasks for a document whose tasks it could not
+// count.
 //
 // It asks nothing of measuredBlocks, which Layout.Measure asks of its own counts: a block's task
 // items are counted from the block's node (CountTasks), not from a parse of the block's bytes, so
 // a document the render measured whole (text the renderer writes as it stands) still has every
 // block's task count recorded.
 func (l *Layout) TasksRecorded() (TaskProgress, bool) {
+	if l.HoldsDocumentTotals() {
+		return TaskProgress{Total: int(l.partial.totals.Tasks), Done: int(l.partial.totals.Checked)}, true
+	}
 	records := l.recorded()
 	if l == nil || len(records.blocks) != len(l.ends) {
 		return TaskProgress{}, false
@@ -508,6 +504,12 @@ func (l *Layout) TasksRecorded() (TaskProgress, bool) {
 // splice that wrote it. A layout whose blocks were not measured, or whose schema read refused a
 // block before it could record its complete syntax weight, measures the markdown whole.
 func (l *Layout) Measure(markdown string) (weight, nodes, padding int, size DocumentSize) {
+	if l.HoldsDocumentTotals() && l.measuredBlocks && l.partial.totals.Uncounted == 0 {
+		// The totals an edit carries (WithDocumentTotals) are the sums of the records MeasureBlocks
+		// would measure, so the document is weighed as the measured path below weighs it.
+		totals := l.partial.totals
+		return measuredSize(len(markdown), int(totals.Weight), int(totals.Nodes), int(totals.Padding))
+	}
 	records := l.recorded()
 	if l == nil || !l.measuredBlocks || len(records.blocks) != len(l.ends) {
 		return measureMarkdown(markdown)
@@ -522,7 +524,14 @@ func (l *Layout) Measure(markdown string) (weight, nodes, padding int, size Docu
 	if !counted {
 		return measureMarkdown(markdown)
 	}
-	size = DocumentSize{Bytes: len(markdown)}
+	return measuredSize(len(markdown), weight, nodes, padding)
+}
+
+// measuredSize is what blocks of markdown, bytes long, weighing weight in all, read with nodes
+// nodes in all and padding cells padded in all, measure: the DocumentSize MeasureDocument answers
+// of the same markdown.
+func measuredSize(bytes, weight, nodes, padding int) (int, int, int, DocumentSize) {
+	size := DocumentSize{Bytes: bytes}
 	if nodes <= nodeGuard*MaxDocumentElements && padding <= maxTablePaddingCells {
 		size.Elements, size.Counted = weight, true
 	}

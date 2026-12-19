@@ -85,6 +85,11 @@ type agentEditRow struct {
 	// settle measures the settlement instead of the edit: the edit is made in the iteration's
 	// setup, outside the timer, and settleForBench runs its settlement to its end.
 	settle bool
+	// owed leaves the document's rendering with no stored totals, so the edit measures every
+	// block once (wholeCauseOwedTotals) as the first agent edit after a version no agent edit
+	// wrote does. Every other row stores them first, outside the timer, as the version an earlier
+	// agent edit of the document stores them (storeVersionTotals).
+	owed bool
 }
 
 // BenchmarkAgentEdit measures one committed agent edit of one paragraph in the middle of a
@@ -121,6 +126,7 @@ func BenchmarkAgentEdit(b *testing.B) {
 		b.Run(size.name, func(b *testing.B) {
 			fixture := newAgentEditFixture(b, proseMarkdown(b, size.bytes))
 			b.Run("warm", func(b *testing.B) { fixture.runEdit(b, agentEditRow{room: warmRoom}) })
+			b.Run("warm-owed", func(b *testing.B) { fixture.runEdit(b, agentEditRow{room: warmRoom, owed: true}) })
 			b.Run("cold", func(b *testing.B) { fixture.runEdit(b, agentEditRow{room: coldRoom}) })
 			b.Run("load", func(b *testing.B) { fixture.runRead(b, 0, false) })
 			b.Run("render", func(b *testing.B) { fixture.runRead(b, 0, true) })
@@ -307,6 +313,16 @@ func (f *agentEditFixture) runEdit(b *testing.B, row agentEditRow) {
 	for iteration := range b.N {
 		b.StopTimer()
 		artifactID := f.newDocument(b, row.anchors)
+		if !row.owed {
+			// The rendering's totals, read off the stored history with no room loaded, so a cold
+			// row stays cold.
+			tree, err := treeOf(f.loadFork(b, artifactID))
+			if err != nil {
+				b.Fatalf("read %s's stored tree: %v", artifactID, err)
+			}
+			markdown, totals := totalsOfTree(b, tree)
+			storeTotalsRow(b, f.database.Pool, artifactID, markdown, totals)
+		}
 		var peer *benchPeer
 		if row.room == coldRoom {
 			f.refuseResidentRoom(b, artifactID, "before the cold edit")

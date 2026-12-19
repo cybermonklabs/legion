@@ -1,5 +1,7 @@
 package pmdoc
 
+import "slices"
+
 // blockStored retains only exceptional readings and spread-bearing nodes. found omits reasons,
 // which quote document text and are needed only by the whole path that constructs refusals.
 // Spread slots also cover cross-block pairs in unequal-count alignment: a same-shape neighbour
@@ -97,6 +99,9 @@ func (records *blockRecords) appendStored(index int, stored blockStored) {
 // before and after need hold only the blocks an edit read; carried records prove unchanged
 // stale spreads even when their nodes remain unfilled stand-ins.
 func (l *Layout) StoredVerdictFromBlocks(from *Layout, before, after *Node) (StoredVerdict, string) {
+	if l.HoldsDocumentTotals() || from.HoldsDocumentTotals() {
+		return l.storedVerdictFromTotals(from, before, after)
+	}
 	for _, layout := range []*Layout{l, from} {
 		if cause := layout.storedGuard(); cause != "" {
 			return StoredVerdict{}, cause
@@ -155,6 +160,124 @@ func (l *Layout) StoredVerdictFromBlocks(from *Layout, before, after *Node) (Sto
 		return StoredVerdict{}, "refusal candidate"
 	}
 	return verdict, ""
+}
+
+// storedVerdictFromTotals is StoredVerdictFromBlocks over layouts at least one of which is an
+// edit's copy holding totals (WithDocumentTotals): l the new document's, from the old one's. Every
+// guard the measured path reads of all blocks is read of the totals (totalsStoredGuard), and
+// where the totals say no block the edit left unread holds a stored reading, the stored readings
+// of the whole document are the ones of the blocks it measured, so the verdict is the measured
+// path's over them alone: each new reading excused by the same reading before, or a refusal
+// candidate for the whole judgment. A document whose untouched blocks hold stored readings, or
+// whose written blocks are not aligned with their readings, keeps the whole judgment.
+func (l *Layout) storedVerdictFromTotals(from *Layout, before, after *Node) (StoredVerdict, string) {
+	now, cause := l.totalsStored()
+	if cause != "" {
+		return StoredVerdict{}, cause
+	}
+	was, cause := from.totalsStored()
+	if cause != "" {
+		return StoredVerdict{}, cause
+	}
+	var known *storedMisreads
+	var verdict StoredVerdict
+	for _, stored := range now {
+		if !l.storedWritten(int(stored.block)) {
+			continue
+		}
+		for _, entry := range stored.found {
+			if known == nil {
+				known = &storedMisreads{}
+				if before != nil {
+					// As the measured path: the same readings are the old written blocks', the
+					// spreads every old stored reading's (storedSpreadIDs).
+					known.same = map[sameMisread]bool{}
+					known.spreads = map[string]bool{}
+					for _, old := range was {
+						if from.storedWritten(int(old.block)) {
+							for _, stale := range old.found {
+								known.same[sameMisread{stale.id, stale.differs}] = true
+							}
+						}
+						for _, id := range old.spreads {
+							known.spreads[id] = true
+						}
+					}
+				}
+			}
+			// The measured path's further excuse - a spread reading of a block the splice carried
+			// whole - needs a carried block holding a stored reading, which these layouts have none
+			// of: every block holding one was measured by this edit.
+			if entry.id == "" || !known.same[sameMisread{entry.id, entry.differs}] && !known.keptSpread(entry, before, after) {
+				return StoredVerdict{}, "refusal candidate"
+			}
+			verdict.Excused = append(verdict.Excused, StoredMisread{Block: entry.id, Kind: entry.kind})
+		}
+	}
+	return verdict, ""
+}
+
+// storedWritten is Layout.writtenBlock for a measured layout and for a copy holding totals alike.
+func (l *Layout) storedWritten(index int) bool {
+	if l.HoldsDocumentTotals() {
+		return l.writtenAt(index)
+	}
+	return l.writtenBlock(index)
+}
+
+// totalsStored is the stored readings of l's blocks, in block order, where the measured path's
+// guards hold of all of l's blocks and every block holding a stored reading is one l holds the
+// record of: all of a measured layout's, and the blocks an edit measured of a copy holding totals
+// (MeasureBlock, or a splice's own). It answers the cause the whole judgment runs for otherwise:
+// the guard's, "unaligned blocks" where a written block reads back as other than one node, whose
+// readings only an alignment of the whole document pairs, or "stored readings beside the edit"
+// where a block the edit left unread holds one.
+func (l *Layout) totalsStored() ([]blockStored, string) {
+	if !l.HoldsDocumentTotals() {
+		if cause := l.storedGuard(); cause != "" {
+			return nil, cause
+		}
+		if !l.storedAligned() {
+			return nil, "unaligned blocks"
+		}
+		return l.recorded().stored, ""
+	}
+	totals := l.partial.totals
+	switch {
+	case !l.measuredBlocks:
+		return nil, "unmeasured blocks"
+	case !l.emptyRootAttrs:
+		return nil, "doc attributes"
+	case l.labelsFold:
+		return nil, "folded labels"
+	case totals.PaddingRefused != 0 || totals.Padding > int64(maxSpanCells):
+		return nil, "spans past budget"
+	case totals.NotReadingBack != 0:
+		return nil, "refused block"
+	case totals.Unaligned != 0 && totals.Reads == totals.Written:
+		return nil, "balanced read counts"
+	case totals.Unaligned != 0:
+		return nil, "unaligned blocks"
+	}
+	indexes := make([]int, 0, len(l.partial.blocks))
+	holding := int64(0)
+	for index, block := range l.partial.blocks {
+		if block.stored.nonEmpty() {
+			holding++
+			indexes = append(indexes, index)
+		}
+	}
+	if holding != totals.Stored {
+		return nil, "stored readings beside the edit"
+	}
+	slices.Sort(indexes)
+	stored := make([]blockStored, 0, len(indexes))
+	for _, index := range indexes {
+		entry := l.partial.blocks[index].stored
+		entry.block = int32(index)
+		stored = append(stored, entry)
+	}
+	return stored, ""
 }
 
 func (l *Layout) storedGuard() string {

@@ -35,6 +35,12 @@ type Layout struct {
 	// one does (MeasureBlocks), or what a splice of a measured layout carried and measured: shared
 	// by every copy of the layout. A render's and a splice's own layouts always hold one.
 	records *layoutRecords
+	// partial is, where records are not measured, the totals of every block's record that an edit
+	// took from the stored version (WithDocumentTotals) and the records of the blocks that edit
+	// measured itself (MeasureBlock), or what a splice of such a layout answers: nil otherwise.
+	// Unlike records, it belongs to one edit's own copy of a layout and is never shared with the
+	// room's.
+	partial *partialRecords
 	// emptyRootAttrs records the root projection no per-block comparison can see.
 	emptyRootAttrs bool
 	// labels is, for each top-level block that defines footnote labels, the labels it defines,

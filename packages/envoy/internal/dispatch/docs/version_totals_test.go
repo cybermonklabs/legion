@@ -1,0 +1,179 @@
+package docs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// measuredTotalsOf is the rendering of the document service holds of artifactID and the totals a
+// measure of every one of its blocks sums to (totalsOfTree).
+func measuredTotalsOf(tb testing.TB, service *Service, artifactID string) (string, pmdoc.DocumentTotals) {
+	tb.Helper()
+	var tree *pmdoc.Node
+	if err := joinedWrite(service, func(ctx context.Context) (err error) {
+		tree, err = service.docTree(ctx, artifactID)
+		return err
+	}); err != nil {
+		tb.Fatalf("read document %s: %v", artifactID, err)
+	}
+	return totalsOfTree(tb, tree)
+}
+
+// totalsOfTree is the rendering of tree and the totals a measure of every one of its blocks sums
+// to (pmdoc.Layout.WithMeasuredTotals): what an edit that met that rendering with no stored totals
+// would measure, and what the version an edit leaves it at must store.
+func totalsOfTree(tb testing.TB, tree *pmdoc.Node) (string, pmdoc.DocumentTotals) {
+	tb.Helper()
+	markdown, _, layout, err := pmdoc.RenderWithLayout(tree)
+	if err != nil {
+		tb.Fatalf("render the document: %v", err)
+	}
+	measured, err := layout.WithMeasuredTotals(markdown, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil })
+	if err != nil {
+		tb.Fatalf("measure the document: %v", err)
+	}
+	totals, held := measured.DocumentTotals()
+	if !held {
+		tb.Fatal("the measured layout holds no totals")
+	}
+	return markdown, totals
+}
+
+// seedVersionTotals stores the totals of the rendering service holds of artifactID, as the version
+// an earlier agent edit of it stores them (storeVersionTotals), so the edit a test measures next
+// starts from a rendering whose totals are stored - an agent editing a document an agent edit last
+// wrote - rather than measuring them once, which TestAnEditOfAnUntotalledRenderingMeasuresItOnce
+// holds on its own.
+func seedVersionTotals(tb testing.TB, service *Service, artifactID string) {
+	tb.Helper()
+	markdown, totals := measuredTotalsOf(tb, service, artifactID)
+	storeTotalsRow(tb, service.store.Pool, artifactID, markdown, totals)
+}
+
+// storeTotalsRow stores totals as the totals of artifactID's rendering markdown, as
+// storeVersionTotals stores them, under the document's newest version.
+func storeTotalsRow(tb testing.TB, pool interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, artifactID, markdown string, totals pmdoc.DocumentTotals) {
+	tb.Helper()
+	raw, err := json.Marshal(totals)
+	if err != nil {
+		tb.Fatalf("encode the totals of document %s: %v", artifactID, err)
+	}
+	if _, err := pool.Exec(context.Background(), `
+		insert into document_version_totals (artifact_id, markdown_sha256, version, totals)
+		values ($1, $2, (select coalesce(max(number), 0) from artifact_versions where artifact_id = $1), $3)
+		on conflict (artifact_id, markdown_sha256) do update set totals = excluded.totals`,
+		artifactID, markdownSum(markdown), raw); err != nil {
+		tb.Fatalf("store the totals of document %s: %v", artifactID, err)
+	}
+}
+
+// storedTotals is the totals document_version_totals holds of artifactID's rendering markdown, and
+// false where it holds none.
+func storedTotals(tb testing.TB, service *Service, artifactID, markdown string) (pmdoc.DocumentTotals, bool) {
+	tb.Helper()
+	var raw []byte
+	err := service.store.Pool.QueryRow(context.Background(),
+		`select totals from document_version_totals where artifact_id = $1 and markdown_sha256 = $2`,
+		artifactID, markdownSum(markdown)).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return pmdoc.DocumentTotals{}, false
+	}
+	if err != nil {
+		tb.Fatalf("read the stored totals of document %s: %v", artifactID, err)
+	}
+	var totals pmdoc.DocumentTotals
+	if err := json.Unmarshal(raw, &totals); err != nil {
+		tb.Fatalf("decode the stored totals of document %s: %v", artifactID, err)
+	}
+	return totals, true
+}
+
+// versionTotalsMarkdown is a document the totals tests edit: prose, a task list with one item
+// checked, and a table, whose cells the padding totals count.
+const versionTotalsMarkdown = "Intro paragraph names the work.\n\n- [ ] draft the plan\n- [x] read the spec\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nTail paragraph closes it.\n"
+
+// versionTotalsRoom is a service holding versionTotalsMarkdown, its seed version indexed and
+// stamped with this build's renderer as the edit-work rows stamp theirs (editWorkRow.run).
+func versionTotalsRoom(t *testing.T) (*Service, string) {
+	t.Helper()
+	service, artifactID := editCostRoom(t, versionTotalsMarkdown)
+	indexSeededVersion(t, service, artifactID)
+	stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+	return service, artifactID
+}
+
+// An agent edit of a rendering whose totals a version stored reads them rather than measuring a
+// block it does not touch, and the version it writes stores the totals of its new rendering: the
+// totals it started from, less the block it replaced, plus the block it rendered, which equal what
+// a measure of every block of the new rendering sums to. It reads nothing whole.
+func TestAnAgentEditStoresTheTotalsOfTheRenderingItWrites(t *testing.T) {
+	t.Parallel()
+	service, artifactID := versionTotalsRoom(t)
+	seedVersionTotals(t, service, artifactID)
+	if _, err := editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: "Tail paragraph closes it.", With: "Tail paragraph closes the plan."}}, nil); err != nil {
+		t.Fatalf("the edit answered %v, want it taken", err)
+	}
+	work, held := readBlockWork(t, service)
+	if !held {
+		t.Fatal("this tree's document service records no block work")
+	}
+	editWorkNoWhole(t, "the edit of a rendering whose totals are stored", work)
+	markdown, want := measuredTotalsOf(t, service, artifactID)
+	got, stored := storedTotals(t, service, artifactID, markdown)
+	if !stored {
+		t.Fatalf("the version the edit wrote stored no totals of its rendering %q", markdown)
+	}
+	if got != want {
+		t.Errorf("the edit stored the totals %+v; a measure of every block of its rendering sums to %+v", got, want)
+	}
+	if want.Tasks != 2 || want.Checked != 1 || want.Padding == 0 && want.ReadSpanless == 0 && want.ReadWritten == 0 && want.Nodes == 0 {
+		t.Errorf("the measured totals %+v do not count the fixture's two task items, one checked, and its table: the comparison is of nothing", want)
+	}
+}
+
+// An edit of a rendering no version stored totals of - one written before totals were stored, or
+// a room's rendering of changes no version took - measures every block once, counted as a whole
+// read with the cause owed totals, and the version it writes stores the totals, so the next edit
+// of that rendering measures none.
+func TestAnEditOfAnUntotalledRenderingMeasuresItOnce(t *testing.T) {
+	t.Parallel()
+	service, artifactID := versionTotalsRoom(t)
+	owed := func(work blockWork) int {
+		count := 0
+		for _, whole := range work.Whole {
+			if whole.Cause == wholeCauseOwedTotals {
+				count++
+			}
+		}
+		return count
+	}
+	if _, err := editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: "Intro paragraph names", With: "Intro paragraph states"}}, nil); err != nil {
+		t.Fatalf("the first edit answered %v, want it taken", err)
+	}
+	first, held := readBlockWork(t, service)
+	if !held {
+		t.Fatal("this tree's document service records no block work")
+	}
+	if got := owed(first); got != 1 {
+		t.Errorf("the first edit, of a rendering with no stored totals, measured it %d times with cause %q, want once (%+v)", got, wholeCauseOwedTotals, first.Whole)
+	}
+	if _, err := editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: "Tail paragraph closes it.", With: "Tail paragraph ends it."}}, nil); err != nil {
+		t.Fatalf("the second edit answered %v, want it taken", err)
+	}
+	second, _ := readBlockWork(t, service)
+	editWorkNoWhole(t, "the second edit, of the rendering the first stored the totals of", second)
+	markdown, want := measuredTotalsOf(t, service, artifactID)
+	if got, stored := storedTotals(t, service, artifactID, markdown); !stored || got != want {
+		t.Errorf("after the second edit the stored totals are %+v (%t); a measure of its rendering sums to %+v", got, stored, want)
+	}
+}
