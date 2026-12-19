@@ -100,7 +100,7 @@ func NewLines(out io.Writer, registry *metrics.Registry, maxLines, maxBytes int)
 		stopped:  make(chan struct{}),
 	}
 	if registry != nil {
-		l.outcomes = registry.NewCounter(LinesMetric, "Access lines offered to the writer, by outcome: written, dropped (the queue was full or closed), failed (the output's write failed) and abandoned (still queued when the shutdown's bound ran out)")
+		l.outcomes = registry.NewCounter(LinesMetric, "Access lines offered to the writer, by outcome: written, dropped (the queue was full or closed), failed (the output's write failed) and abandoned (still queued, or in a write that had not returned, when the shutdown's bound ran out)")
 		for _, labels := range outcomeLabels {
 			l.outcomes.Declare(labels...)
 		}
