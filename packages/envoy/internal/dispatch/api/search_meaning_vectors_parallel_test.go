@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -564,6 +565,57 @@ func TestAProjectSearchExportsItsSnapshotBeforeTheFillFlagsSavepoint(t *testing.
 	var pgErr *pgconn.PgError
 	if err := tx.QueryRow(ctx, meaningArmsExportSQL).Scan(&snapshot); !errors.As(err, &pgErr) || pgErr.Code != "25001" {
 		t.Errorf("control: an export after the fill flag's read answered %q and %v, want SQLSTATE 25001", snapshot, err)
+	}
+}
+
+// A search whose query embedding fails, its arms started beside its keyword read, answers 200 by
+// its keyword statement, marked embedder_unavailable: the arms' goroutine opened its transaction
+// (it imported the snapshot) and waited for the vector, which never came, and the search ran no
+// arms' statement and no page statement and holds no connection once it has returned. The control
+// is the same search with the embedder answering, whose arms run beside its keyword read.
+func TestASearchWhoseEmbeddingFailsAnswersByKeywordWithItsArmsStarted(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		fails bool
+	}{
+		{"the embedding fails", true},
+		{"the control: the embedding answers", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newArmsWorld(t, "PEMB", testServerOptions{}, NewMeaningVectorResidency())
+			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PEMB"}})
+			if row.fails {
+				w.embedder.err = errors.New("the embedder is down")
+			}
+			w.served.detached.Wait()
+			w.warmPool(t)
+			mark := w.trace.mark()
+			response := serveSearch(w.handler, searchAs(target, "alice", ""))
+			w.served.detached.Wait()
+			sent := w.trace.since(mark)
+			run := armsRunOf(sent)
+			if !row.fails {
+				if response.Code != http.StatusOK || !run.beside() {
+					t.Errorf("control: with the embedding answering the search answered %d and ran %s, want 200 and its arms beside", response.Code, run)
+				}
+				return
+			}
+			var answer struct {
+				Degraded string `json:"degraded"`
+			}
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &answer) != nil || answer.Degraded != contracts.SearchDegradedEmbedderUnavailable {
+				t.Fatalf("with the embedding failing the search answered %d %s, want 200 marked %s", response.Code, response.Body.String(), contracts.SearchDegradedEmbedderUnavailable)
+			}
+			opened := slices.ContainsFunc(sent, func(statement armsTraced) bool { return armsSnapshotClause.MatchString(statement.sql) })
+			if !opened || len(run.exports) != 1 || len(run.arms)+len(run.page)+len(run.whole) != 0 {
+				t.Errorf("with the embedding failing the search's arms opened their transaction %t and it ran %s; want them opened, one export and no meaning statement", opened, run)
+			}
+			if held := w.served.deps.Store.Pool.Stat().AcquiredConns(); held != 0 {
+				t.Errorf("once the search returned, %d of the pool's connections are still held, want none: the arms' connection is back", held)
+			}
+		})
 	}
 }
 

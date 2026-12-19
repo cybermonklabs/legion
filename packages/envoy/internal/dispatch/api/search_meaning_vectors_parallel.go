@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -33,6 +34,12 @@ import (
 // The arms' connection imports that snapshot (SET TRANSACTION SNAPSHOT), so a hide committed
 // between the export and the arms' start changes neither half: both read the snapshot the keyword
 // read and the page read.
+//
+// The arms bind the query's vector, which the search's embedding answers on a goroutine of its own
+// beside the keyword read (startQueryEmbedding). The arms' goroutine takes its connection and opens
+// its transaction first, then waits for the vector (queryEmbedding.vectorFor), so the embedder's
+// time, the keyword read's and the arms' all overlap. A search whose embedding fails answers by its
+// keyword statement, marked embedder_unavailable, and reads nothing of the arms, which it stops.
 //
 // The arms' connection is taken on a pool mark of its own, minted before the meaning transaction
 // takes the request's (meaningArmsMark): poolguard.ForConcurrentRead refuses a caller already
@@ -259,14 +266,42 @@ type meaningArmsAnswer struct {
 }
 
 // startMeaningArms starts the arms' statement (runMeaningArms) on a connection taken on mark,
-// importing snapshot, and answers the arms, which the caller waits for (wait) and stops (stop).
-func (s *server) startMeaningArms(mark context.Context, snapshot, statement string, arguments []any, projects []string, deadline time.Time) *meaningArms {
+// importing snapshot, bound to the arguments arguments builds from the query's vector once
+// embedding answers it, and answers the arms, which the caller waits for (wait) and stops (stop).
+func (s *server) startMeaningArms(mark context.Context, snapshot, statement string, embedding *queryEmbedding, arguments func(vector []float32) []any, projects []string, deadline time.Time) *meaningArms {
 	ctx, cancel := context.WithCancel(mark)
 	arms := &meaningArms{cancel: cancel, done: make(chan meaningArmsAnswer, 1), keep: s.keepMeaningArms}
 	go func() {
-		arms.done <- s.runMeaningArms(ctx, snapshot, statement, arguments, projects, deadline)
+		arms.done <- s.runMeaningArms(ctx, snapshot, statement, embedding, arguments, projects, deadline)
 	}()
 	return arms
+}
+
+// errNoQueryVector is the arms' answer where the embedding ended with neither a vector nor an
+// error: its goroutine recovered a panic of the embedder, which the search's own goroutine raises
+// again where it collects the embedding (queryEmbedding.collect).
+var errNoQueryVector = errors.New("the query embedding answered no vector")
+
+// vectorFor waits, on a goroutine other than the search's, until embedding answers or ctx ends,
+// and answers the query's vector or why it has none. It writes nothing on the search's trace,
+// which the search's own goroutine alone writes (queryEmbedding.collect, finish): it reads the
+// fields the embedding's goroutine wrote before it closed done. A vector made before the search
+// (readyEmbedding) answers at once.
+func (e *queryEmbedding) vectorFor(ctx context.Context) ([]float32, error) {
+	if e.done != nil {
+		select {
+		case <-e.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	switch {
+	case e.err != nil:
+		return nil, e.err
+	case e.vector == nil:
+		return nil, errNoQueryVector
+	}
+	return e.vector, nil
 }
 
 // wait answers the arms' answer, or ctx's error where ctx ends first.
@@ -304,11 +339,13 @@ func (s *server) meaningArmsScan() []string {
 
 // runMeaningArms takes a connection on ctx's mark within meaningArmsAcquireWait, opens on it, in
 // one round trip, a REPEATABLE READ, READ ONLY transaction that imports snapshot, under the arms'
-// settings (meaningArmsScan) and what is left of the search's bound at deadline, locks the
-// partitions of projects as the reach read locks them (meaningVectorLocksSQL), and runs the arms'
-// statement. It answers held false where no connection was had, and rolls the transaction back and
-// returns the connection before it answers.
-func (s *server) runMeaningArms(ctx context.Context, snapshot, statement string, arguments []any, projects []string, deadline time.Time) meaningArmsAnswer {
+// settings (meaningArmsScan) and what is left of the search's bound at deadline, and locks the
+// partitions of projects as the reach read locks them (meaningVectorLocksSQL). It then waits for
+// the query's vector (queryEmbedding.vectorFor), which the embedding answers beside the search's
+// keyword read, and runs the arms' statement bound to what arguments builds from it, under the
+// search's deadline. It answers held false where no connection was had, and rolls the transaction
+// back and returns the connection before it answers.
+func (s *server) runMeaningArms(ctx context.Context, snapshot, statement string, embedding *queryEmbedding, arguments func(vector []float32) []any, projects []string, deadline time.Time) meaningArmsAnswer {
 	acquiring, stopAcquiring := context.WithTimeout(ctx, meaningArmsAcquireWait)
 	conn, err := s.deps.Store.Pool.Acquire(acquiring)
 	stopAcquiring()
@@ -334,10 +371,17 @@ func (s *server) runMeaningArms(ctx context.Context, snapshot, statement string,
 	if _, answer.err = conn.Exec(ctx, meaningVectorLocksSQL, projects); answer.err != nil {
 		return answer
 	}
+	vector, err := embedding.vectorFor(ctx)
+	if err != nil {
+		answer.err = err
+		return answer
+	}
+	bounded, stopBounded := context.WithDeadline(ctx, deadline)
+	defer stopBounded()
 	scanned := []any{&answer.gate}
 	for index := range answer.rows {
 		scanned = append(scanned, &answer.rows[index])
 	}
-	answer.err = conn.QueryRow(ctx, statement, arguments...).Scan(scanned...)
+	answer.err = conn.QueryRow(bounded, statement, arguments(vector)...).Scan(scanned...)
 	return answer
 }
