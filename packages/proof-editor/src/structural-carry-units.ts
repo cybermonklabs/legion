@@ -8,6 +8,7 @@
 
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import type { ItemId } from "./item-ranges";
 import { absentCandidate } from "./structural-carry-absent";
 import { fallsBackBySize, type TargetToken } from "./structural-carry-alignment";
 import {
@@ -109,12 +110,18 @@ export class ReplacedUnits {
   private readonly holdsUnloggedCache = new Map<Y.XmlElement, boolean>();
   private readonly documents = new Map<Y.XmlFragment, Map<string, Y.XmlElement>>();
   private readonly liveIds = new Map<Y.XmlFragment, Set<string>>();
+  private readonly copiedEarlierCache = new Map<Y.XmlElement, boolean>();
 
+  /**
+   * `unmarkedCopy`, where given, answers whether an earlier message of an answer that came with
+   * no marker added an item (`AnswerSeriesReader.unmarkedCopies`).
+   */
   constructor(
     private readonly reading: Reading,
     private readonly own: ReadonlySet<number>,
     private readonly log: DeletionLog,
-    private readonly pending: PendingMoves
+    private readonly pending: PendingMoves,
+    private readonly unmarkedCopy?: (id: ItemId) => boolean
   ) {}
 
   private fresh(item: Y.Item): boolean {
@@ -125,11 +132,40 @@ export class ReplacedUnits {
     return blockIdBefore(this.reading.transaction, type);
   }
 
-  /** Whether this transaction deleted `type`, which was visible before it. */
+  /**
+   * Whether this transaction deleted `type`, which was visible before it, and no earlier message
+   * of an answer that came with no marker brought its copy (`copiedEarlier`).
+   */
   replaced(type: Y.XmlElement): boolean {
     const item = type._item;
-    if (item === null) return false;
-    return item.deleted && shownBefore(this.reading, item);
+    if (item === null || !item.deleted || !shownBefore(this.reading, item)) return false;
+    return !this.copiedEarlier(type);
+  }
+
+  /**
+   * Whether `type`, or an element this transaction deleted that holds it, has a live twin whose
+   * element or `blockId` entry an earlier message of an answer that came with no marker added:
+   * read alone, this transaction names no replacer, so the plan carries nothing for it, as at
+   * `main`, rather than read every character of the page's as one the copy's writer never had.
+   */
+  private copiedEarlier(type: Y.XmlElement): boolean {
+    const copied = this.unmarkedCopy;
+    if (copied === undefined) return false;
+    const known = this.copiedEarlierCache.get(type);
+    if (known !== undefined) return known;
+    let found = false;
+    for (let current: unknown = type; current instanceof Y.XmlElement && !found; ) {
+      const item: Y.Item | null = current._item;
+      if (item === null || !item.deleted || !shownBefore(this.reading, item)) break;
+      const blockId = this.blockIdBefore(current);
+      const twin = blockId === undefined ? undefined : this.twin(blockId, current);
+      const entry = twin?._map.get(BLOCK_ID_ATTR);
+      found =
+        (twin?._item != null && copied(twin._item.id)) || (entry !== undefined && copied(entry.id));
+      current = item.parent;
+    }
+    this.copiedEarlierCache.set(type, found);
+    return found;
   }
 
   /**

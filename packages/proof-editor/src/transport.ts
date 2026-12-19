@@ -263,7 +263,7 @@ export function createDocumentConnection({
       super.send(outgoing);
       sync?.frameWritten(outgoing);
       // A series ends at the page's next SyncStep1; the next one starts at its answer's marker.
-      if (syncMessageOf(outgoing) === messageYjsSyncStep1) series?.closed();
+      if (syncMessageOf(outgoing) === messageYjsSyncStep1) series?.syncStep1Written(this);
     }
   };
   // The server decides admission from these when it accepts the socket. A server that predates

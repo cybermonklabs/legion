@@ -17,6 +17,13 @@
  * runs then, and each is read on its own, as a live frame. The series ends at the first of: the
  * SyncStep2, once applied; the page's next SyncStep1; that socket's close. A server that writes no
  * marker starts no series: the page reads each message of its answer on its own, as at `main`.
+ * From the page's SyncStep1 until a marker, the page records what each message of the connection
+ * added up to the answer's SyncStep2, or, where the socket closes first, up to the SyncStep2 of
+ * the next connection's answer (`unmarkedCopies`): a message read alone that deletes an element
+ * whose copy one of them brought plans no carry for it, as at `main`, since that message names
+ * no replacer and reads every letter of the page's as one the copy's writer never had. A copy
+ * that a live message brings after the SyncStep2 reads as ever. The record ends at the next
+ * marker or at the next SyncStep1 of the page after that SyncStep2.
  *
  * A series whose socket closes before its last part keeps a copy of what it recorded for the next
  * marked series, which begins with it. A live Update that comes while it waits reads on its own and
@@ -32,7 +39,7 @@
  */
 
 import * as Y from "yjs";
-import { forEachStructIn } from "./item-ranges";
+import { forEachStructIn, type ItemId } from "./item-ranges";
 
 /** A run of clocks of one client: `from` up to, not including, `to`. */
 interface Clocks {
@@ -61,6 +68,32 @@ interface Running {
   applying: "no" | "part" | "last";
 }
 
+/**
+ * The messages of the connection since the page's SyncStep1 while no marker came: the socket the
+ * SyncStep1 went out on; what they added up to the answer's SyncStep2, or across a socket that
+ * closed before it; whether that SyncStep2 is being applied or has been; and whether the socket
+ * closed before it.
+ */
+interface Unmarked {
+  readonly socket: unknown;
+  readonly added: Map<number, Clocks[]>;
+  answer: "open" | "ending" | "ended";
+  dropped: boolean;
+}
+
+/** Records into `added` the clocks `transaction` added. */
+function recordAdded(added: Map<number, Clocks[]>, transaction: Y.Transaction): void {
+  for (const [client, to] of transaction.afterState) {
+    const from = transaction.beforeState.get(client) ?? 0;
+    if (to <= from) continue;
+    const runs = added.get(client);
+    const last = runs?.at(-1);
+    if (last !== undefined && last.to === from) last.to = to;
+    else if (runs === undefined) added.set(client, [{ from, to }]);
+    else runs.push({ from, to });
+  }
+}
+
 /** What the carry reads of the connection's answer series; the connection alone marks it. */
 export interface AnswerSeriesReader {
   /** Whether `transaction` applies a message of the series. */
@@ -82,6 +115,12 @@ export interface AnswerSeriesReader {
   addedFrom(client: number, clock: number): number;
   /** What the series' messages deleted so far, each message's delete set in the order it came. */
   deleted(): readonly Y.Transaction["deleteSet"][];
+  /**
+   * Where `transaction` comes while no marker came since the page's SyncStep1: whether an item
+   * was added by an earlier message of that unmarked answer, up to its SyncStep2 (`Unmarked`);
+   * undefined where no such answer's messages are recorded.
+   */
+  unmarkedCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined;
   /**
    * Calls `listener` each time a series ends, with whether the next series begins with what it
    * recorded. Answers what removes it.
@@ -119,6 +158,8 @@ export class AnswerSeries implements AnswerSeriesReader {
   private kept: Recorded | undefined;
   /** Whether the SyncStep2 of an answer with no marker is applying while a kept set waits. */
   private keptEnding = false;
+  /** What the messages of an answer with no marker added, while no marker has come since. */
+  private unmarked: Unmarked | undefined;
   private readonly endListeners = new Set<(kept: boolean) => void>();
 
   /** `origin` is the origin of the transactions that apply the connection's messages. */
@@ -140,7 +181,19 @@ export class AnswerSeries implements AnswerSeriesReader {
     const carried = this.kept ?? nothing();
     this.kept = undefined;
     this.keptEnding = false;
+    this.unmarked = undefined;
     this.running = { applying: "no", carried, recorded: carried, socket };
+  }
+
+  /**
+   * The page wrote its SyncStep1 on `socket`: the series that runs ends, and the page records the
+   * messages of the connection until the answer's SyncStep2, or until a marker comes. What the
+   * messages of an answer whose socket closed before its SyncStep2 added goes on into this record.
+   */
+  syncStep1Written(socket: unknown): void {
+    this.closed();
+    const carried = this.unmarked?.dropped === true ? this.unmarked.added : new Map();
+    this.unmarked = { added: carried, answer: "open", dropped: false, socket };
   }
 
   /**
@@ -151,6 +204,9 @@ export class AnswerSeries implements AnswerSeriesReader {
   arriving(last: boolean): void {
     if (this.running !== undefined) this.running.applying = last ? "last" : "part";
     else if (last && this.kept !== undefined) this.keptEnding = true;
+    if (this.running === undefined && last && this.unmarked?.answer === "open") {
+      this.unmarked.answer = "ending";
+    }
   }
 
   /** A new socket opened, or the series ended otherwise than by its socket's close: none runs. */
@@ -168,6 +224,10 @@ export class AnswerSeries implements AnswerSeriesReader {
    * socket's close, such as an older one's that closes late, ends nothing.
    */
   socketClosed(socket: unknown): void {
+    const unmarked = this.unmarked;
+    if (unmarked !== undefined && unmarked.socket === socket && unmarked.answer !== "ended") {
+      unmarked.dropped = true;
+    }
     const running = this.running;
     if (running === undefined || running.socket !== socket) return;
     this.running = undefined;
@@ -186,6 +246,7 @@ export class AnswerSeries implements AnswerSeriesReader {
     this.closed();
     this.kept = undefined;
     this.keptEnding = false;
+    this.unmarked = undefined;
     this.endListeners.clear();
     this.doc.off("afterTransaction", this.record);
     this.doc.off("afterAllTransactions", this.applied);
@@ -232,6 +293,14 @@ export class AnswerSeries implements AnswerSeriesReader {
     return this.running?.recorded.deletes ?? [];
   }
 
+  unmarkedCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined {
+    const added = this.unmarked?.added;
+    if (added === undefined || added.size === 0) return undefined;
+    return ({ client, clock }) =>
+      clock < (transaction.beforeState.get(client) ?? 0) &&
+      (added.get(client) ?? []).some(({ from, to }) => clock >= from && clock < to);
+  }
+
   /** What `running` recorded, as a record of its own: a copy of the one it began with. */
   private own(running: Running): Recorded {
     if (running.recorded === running.carried) running.recorded = copyOf(running.carried);
@@ -240,21 +309,25 @@ export class AnswerSeries implements AnswerSeriesReader {
 
   private readonly record = (transaction: Y.Transaction): void => {
     const running = this.running;
-    if (running === undefined || !this.carries(transaction)) return;
+    const unmarked = this.unmarked;
+    if (running === undefined) {
+      if (
+        unmarked !== undefined &&
+        unmarked.answer !== "ended" &&
+        transaction.origin === this.origin
+      ) {
+        recordAdded(unmarked.added, transaction);
+      }
+      return;
+    }
+    if (!this.carries(transaction)) return;
     const { added, deletes } = this.own(running);
     if (transaction.deleteSet.clients.size > 0) deletes.push(transaction.deleteSet);
-    for (const [client, to] of transaction.afterState) {
-      const from = transaction.beforeState.get(client) ?? 0;
-      if (to <= from) continue;
-      const runs = added.get(client);
-      const last = runs?.at(-1);
-      if (last !== undefined && last.to === from) last.to = to;
-      else if (runs === undefined) added.set(client, [{ from, to }]);
-      else runs.push({ from, to });
-    }
+    recordAdded(added, transaction);
   };
 
   private readonly applied = (): void => {
+    if (this.unmarked?.answer === "ending") this.unmarked.answer = "ended";
     const running = this.running;
     if (running === undefined) {
       const kept = this.kept;

@@ -397,7 +397,8 @@ export class StructuralCarry {
       this.log,
       this.pendingMoves,
       this.unwrittenDeletes(),
-      parked === undefined ? undefined : () => parksMore(parked, this.doc)
+      parked === undefined ? undefined : () => parksMore(parked, this.doc),
+      this.series?.unmarkedCopies(transaction)
     );
     if (plan === undefined) return;
     for (const [element, target] of plan.fallbacks) {
