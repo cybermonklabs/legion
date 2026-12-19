@@ -1088,7 +1088,7 @@ test("an option key's pick whose decision block draws after a live update took a
     await page.setViewportSize({ height: 800, width: 1024 });
     await page.goto(INBOX);
     await expect(inboxList(page)).toBeVisible();
-    await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+    await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
     const row = inboxRow(page, seed.decisionAskId);
     await expect(row).toBeVisible();
     // The block's document is held, as a slow server would hold it, and its text is waited for,

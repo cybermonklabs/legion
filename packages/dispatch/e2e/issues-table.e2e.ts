@@ -1379,7 +1379,7 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     // The row holds the search box waited for above, so it is drawn and has a box too.
     const row = await controlRow(page).boundingBox();
     // `ControlRow` draws the trigger in the one commit that draws the search box waited for.
-    const trigger = await page.getByRole("button", { name: /^Filters/ }).boundingBox();
+    const trigger = await page.getByRole("button", { name: /^Filter( · \d+)?$/ }).boundingBox();
     if (!search || !row || !trigger) throw new Error("The control row could not be measured");
     expect(search.x).toBeCloseTo(row.x, 0);
     expect(trigger.x).toBeGreaterThanOrEqual(search.x + search.width);

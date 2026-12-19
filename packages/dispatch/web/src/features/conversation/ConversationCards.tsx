@@ -884,7 +884,7 @@ export function CommentTurn({
           className={`ml-3 text-sm ${linkText}`}
           to={documentItemPath(anchorArtifact, { id: item.root.id, kind: "comment" })}
         >
-          View in document
+          Open in document
         </Link>
       )}
       <div className="flex justify-end gap-1">

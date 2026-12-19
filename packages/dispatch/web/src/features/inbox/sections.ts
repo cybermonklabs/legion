@@ -20,7 +20,7 @@ export const INBOX_SECTIONS = ["human", "agent", "later"] as const;
 const SECTION_TITLES: Record<InboxSection, string> = {
   agent: "Waiting on agents",
   human: "Waiting on you",
-  later: "Later",
+  later: "Snoozed",
 };
 
 /** The viewer's own rows: asks the server says wait on their lowercase login

@@ -899,8 +899,8 @@ export function IssueBoard({
   // list keeps the controls that did it: the search box, **Filters** over the labels and the
   // three flags, and the chips, which the trigger's panel lists at its top too. Nothing they can
   // press here makes the header taller: the bar is one line that never wraps, the chips stand in
-  // it, and the filter panel is portalled over the page (`AnchoredPanel`). Show Icebox & Done and
-  // Show lanes stay in the project's header.
+  // it, and the filter panel is portalled over the page (`AnchoredPanel`). Show Icebox and Done
+  // and Show lanes stay in the project's header.
   const controls = (
     <>
       <ControlRow
@@ -909,7 +909,7 @@ export function IssueBoard({
         search={{
           label: "Search issues",
           onChange: filters.setSearch,
-          placeholder: "Issue key or title",
+          placeholder: "Search issues",
           value: filters.search,
         }}
         trigger={{
@@ -935,7 +935,7 @@ export function IssueBoard({
           ),
           count: activeFilterCount,
           focusOnOpen: pressedOpen,
-          label: "Filters",
+          label: "Filter",
           onOpenChange: openFilterPanel,
           open: filtersExpanded,
           stacked: true,

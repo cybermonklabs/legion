@@ -887,7 +887,7 @@ async function pickInboxFields(
  *  **Needs you**, **Unread** or **Unclaimed** - and leaves the panel shut. */
 export async function pickIssueFlag(page: Page, flag: string): Promise<void> {
   await openFilterPanel(page);
-  await page.getByRole("dialog", { name: "Filters" }).getByRole("button", { name: flag }).click();
+  await page.getByRole("dialog", { name: "Filter" }).getByRole("button", { name: flag }).click();
   await closeControlPanel(page);
 }
 
@@ -2114,7 +2114,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'bar-action "New message"',
           ];
     case "project Board":
-      return ['search-box "Search issues"', 'panel-trigger "Filters"'];
+      return ['search-box "Search issues"', 'panel-trigger "Filter"'];
     case "Agents page":
       return ['search-box "Search agents"', 'panel-trigger "Filter"'];
     case "Delivery page":
@@ -2136,7 +2136,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
     default:
       return [
         'search-box "Search issues"',
-        'panel-trigger "Filters"',
+        'panel-trigger "Filter"',
         'columns-menu "Columns"',
         'display-menu "View"',
       ];

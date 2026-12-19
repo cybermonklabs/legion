@@ -5378,7 +5378,7 @@ test("Snooze folds a row into Later until the reader un-snoozes it", async () =>
     );
 
     // Folded by default: the row leaves the list, and the band's count says where it went.
-    await waitFor(() => expect(headings()).toEqual(["Waiting on you (1)", "Later (1)"]));
+    await waitFor(() => expect(headings()).toEqual(["Waiting on you (1)", "Snoozed (1)"]));
     expect(rowIds()).toEqual(["ask-a"]);
     expect(screen.getByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
     expect(snoozeAsk).toHaveBeenCalledTimes(1);
@@ -5388,7 +5388,7 @@ test("Snooze folds a row into Later until the reader un-snoozes it", async () =>
     nextMorning.setHours(9, 0, 0, 0);
     expect(body?.snoozed_until).toBe(nextMorning.toISOString());
 
-    await user.click(screen.getByRole("button", { name: /^Later \(1\)/ }));
+    await user.click(screen.getByRole("button", { name: /^Snoozed \(1\)/ }));
     const later = screen.getByTestId("ask-ask-b").closest<HTMLElement>("[data-inbox-row]");
     expect(later?.getAttribute("data-inbox-section")).toBe("later");
 
@@ -5421,7 +5421,7 @@ test("an agent's reply on a snoozed row leaves it in Later and off Waiting on yo
   const getAsk = mockAskReads([snoozed]);
   const { queryClient, unmount } = renderInbox("/", { pane: false });
   try {
-    await waitFor(() => expect(headings()).toEqual(["Later (1)"]));
+    await waitFor(() => expect(headings()).toEqual(["Snoozed (1)"]));
     expect(rowIds()).toEqual([]);
 
     // The agent answers: the turn is the reader's again and the row carries the agent's reply -
@@ -5442,7 +5442,7 @@ test("an agent's reply on a snoozed row leaves it in Later and off Waiting on yo
       );
     });
 
-    expect(headings()).toEqual(["Later (1)"]);
+    expect(headings()).toEqual(["Snoozed (1)"]);
     expect(screen.queryByText("Waiting on you")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Blocked on you" })).toHaveTextContent(
       /^Blocked on you$/
@@ -5450,7 +5450,7 @@ test("an agent's reply on a snoozed row leaves it in Later and off Waiting on yo
     expect(rowIds()).toEqual([]);
 
     // Opening the band shows it there, still deferred, with its return time.
-    await user.click(screen.getByRole("button", { name: /^Later \(1\)/ }));
+    await user.click(screen.getByRole("button", { name: /^Snoozed \(1\)/ }));
     const row = await screen.findByTestId("ask-ask-snoozed");
     expect(row.closest("[data-inbox-section]")?.getAttribute("data-inbox-section")).toBe("later");
   } finally {
@@ -5520,8 +5520,8 @@ test("a snooze still saving says Snoozing…, not Un-snoozing…, in the band it
       settle?.();
       await Promise.resolve();
     });
-    await waitFor(() => expect(headings()).toEqual(["Later (1)"]));
-    await user.click(screen.getByRole("button", { name: /^Later \(1\)/ }));
+    await waitFor(() => expect(headings()).toEqual(["Snoozed (1)"]));
+    await user.click(screen.getByRole("button", { name: /^Snoozed \(1\)/ }));
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Un-snooze CORE-1: Which format?" }).textContent
@@ -5800,7 +5800,7 @@ test("a Snooze pick keeps its row in its band, held, through the commit after it
     });
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-c"]));
     expect(drawnChanges(fromPick())).toEqual(["Snooze held", "(no row)"]);
-    expect(screen.getByRole("button", { name: /^Later \(1\)/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Snoozed \(1\)/ })).toBeTruthy();
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -5848,7 +5848,7 @@ test("an Un-snooze press keeps its button held in Later through the commit after
   try {
     await screen.findByText("Which approach?");
     await user.click(screen.getByRole("button", { name: /^Waiting on you \(1\)/ }));
-    await user.click(screen.getByRole("button", { name: /^Later \(2\)/ }));
+    await user.click(screen.getByRole("button", { name: /^Snoozed \(2\)/ }));
     const button = await screen.findByRole("button", { name: "Un-snooze CORE-2: Which format?" });
     act(() => button.focus());
     const fromPress = commits.markAt(button, "click");
@@ -5914,7 +5914,7 @@ test("the bar's Snooze keeps its rows in their band until its write lands", asyn
       await landing.promise;
     });
     await waitFor(() => expect(rowIds()).toEqual(["ask-c"]));
-    expect(headings()).toEqual(["Waiting on you (1)", "Later (2)"]);
+    expect(headings()).toEqual(["Waiting on you (1)", "Snoozed (2)"]);
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -6307,7 +6307,7 @@ async function clearSelectionUntilTheRead(
   marked: string,
   release: () => void
 ): Promise<void> {
-  await user.click(screen.getByRole("button", { name: /^Later \(1\)/ }));
+  await user.click(screen.getByRole("button", { name: /^Snoozed \(1\)/ }));
   const mark = () => within(rowOf(marked)).getByRole("checkbox", { name: /^Select / });
   await user.click(mark());
   await screen.findByText("1 selected");
@@ -7493,7 +7493,7 @@ test("the bar's Snooze holds each marked row's own Snooze, saying it is snoozing
       await landing.promise;
     });
     await waitFor(() => expect(rowIds()).toEqual(["ask-c"]));
-    expect(headings()).toEqual(["Waiting on you (1)", "Later (2)"]);
+    expect(headings()).toEqual(["Waiting on you (1)", "Snoozed (2)"]);
     expect(drawnChanges(fromPick())).toEqual(["Snooze held, Snooze held", "(no row), (no row)"]);
   } finally {
     unmount();
@@ -7530,7 +7530,7 @@ test("a press on the Snooze of a row the bar's Snooze is saving writes nothing, 
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
   try {
     await screen.findByText("Which approach?");
-    await user.click(screen.getByRole("button", { name: /^Later \(1\)/ }));
+    await user.click(screen.getByRole("button", { name: /^Snoozed \(1\)/ }));
     await screen.findByText("Which format?");
     for (const [askId] of marked) {
       await user.click(within(rowOf(askId)).getByRole("checkbox", { name: /^Select / }));
@@ -7550,7 +7550,7 @@ test("a press on the Snooze of a row the bar's Snooze is saving writes nothing, 
     // The bar's own snooze of each row is all that was sent.
     expect(snoozeAsk).toHaveBeenCalledTimes(2);
     expect(unsnoozeAsk).not.toHaveBeenCalled();
-    await waitFor(() => expect(headings()).toEqual(["Later (2)"]));
+    await waitFor(() => expect(headings()).toEqual(["Snoozed (2)"]));
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -7605,7 +7605,7 @@ test("a refused bar Snooze leaves its refused row where it was, with its own Sno
     });
     await screen.findByText("Could not snooze 1 of 2: snoozed_until must be in the future.");
     await waitFor(() => expect(rowIds()).toEqual(["ask-b", "ask-c"]));
-    expect(headings()).toEqual(["Waiting on you (2)", "Later (1)"]);
+    expect(headings()).toEqual(["Waiting on you (2)", "Snoozed (1)"]);
     const row = rowOf("ask-b");
     expect(within(row).getByRole("checkbox", { name: /^Select / })).toBeChecked();
     await waitFor(() => expect(drawnSnooze("ask-b", label)).toBe("Snooze free"));
@@ -7950,7 +7950,7 @@ test("a refused snooze holds nothing, so a read in which another device snoozed 
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
     });
 
-    await waitFor(() => expect(headings()).toEqual(["Waiting on you (1)", "Later (1)"]));
+    await waitFor(() => expect(headings()).toEqual(["Waiting on you (1)", "Snoozed (1)"]));
     expect(rowIds()).toEqual(["ask-a"]);
   } finally {
     unmount();
@@ -9181,7 +9181,7 @@ test("?item= naming a row in the folded Later band opens the band and selects it
     // A folded band renders no rows at all, so the row being there is the band being open.
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-later"]));
     expect(selectedIds()).toEqual(["ask-later"]);
-    expect(screen.getByRole("button", { name: /^Later \(1\)/ })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: /^Snoozed \(1\)/ })).toHaveAttribute(
       "aria-expanded",
       "true"
     );
@@ -9210,7 +9210,7 @@ test("?item= naming a row in a band the reader folded opens the band for this vi
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox("/?item=ask-later");
-  const toggle = () => screen.getByRole("button", { name: /^Later \(1\)/ });
+  const toggle = () => screen.getByRole("button", { name: /^Snoozed \(1\)/ });
 
   try {
     await screen.findByTestId("inbox-pane");
@@ -12708,7 +12708,7 @@ test("a snooze from the column's head moves its row into Later once it lands aft
       await landing.promise;
     });
 
-    await waitFor(() => expect(headings()).toEqual(["Waiting on you (1)", "Later (1)"]));
+    await waitFor(() => expect(headings()).toEqual(["Waiting on you (1)", "Snoozed (1)"]));
     expect(rowIds()).toEqual(["ask-b"]);
     expect(selectedIds()).toEqual(["ask-b"]);
   } finally {
@@ -13991,7 +13991,7 @@ test("a row the reader defers hands the selection to the next one, and the last 
     await waitFor(() => expect(address()).toBe("/"));
     expect(selectedIds()).toEqual([]);
     expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
-    expect(headings()).toEqual(["Later (2)"]);
+    expect(headings()).toEqual(["Snoozed (2)"]);
   } finally {
     unmount();
     narrow();

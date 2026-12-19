@@ -865,7 +865,7 @@ test("a snoozed row leaves Later, the Blocked on you control and the Inbox count
 
     // Folded away, and off both counts: the viewer is not asked about it again until it
     // returns. This is the point of the feature, not a side effect of the band.
-    const later = page.getByRole("button", { name: /^Later \(1\)/ });
+    const later = page.getByRole("button", { name: /^Snoozed \(1\)/ });
     await expect(later).toBeVisible();
     await expect(row).toBeHidden();
     await expect(blockedOnYou).toBeHidden();
@@ -878,7 +878,7 @@ test("a snoozed row leaves Later, the Blocked on you control and the Inbox count
     // counts. Only the moment passing or the reader's own un-snooze returns it.
     await createComment(issue.key, { ask_id: ask.id, body: "Here is what I found." }, session);
     await page.reload();
-    await expect(page.getByRole("button", { name: /^Later \(1\)/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Snoozed \(1\)/ })).toBeVisible();
     await expect(row).toBeHidden();
     await expect(blockedOnYou).toBeHidden();
     await expectInboxCount(page, 0);
@@ -2063,7 +2063,7 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await expect(inboxRow(page, declined.id)).toHaveCount(0);
     // The snoozed row is in Later, a band folded at rest, so its heading is what shows.
     await expect(inboxRow(page, snoozed.id)).toHaveCount(0);
-    await expect(inboxList(page).getByRole("button", { name: "Later (1)" })).toBeVisible();
+    await expect(inboxList(page).getByRole("button", { name: "Snoozed (1)" })).toBeVisible();
     await assertPageFits(page);
   } finally {
     await alice.close();
@@ -2099,7 +2099,7 @@ test("a chip clicked with nothing taken off hands no focus on when a narrowing f
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 2400 });
     await page.goto(`/?agent=${planner.session_id}`);
-    await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+    await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
     await selectRow(page, first.id);
     await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
     const bar = controlRow(page.getByTestId("main-content"));

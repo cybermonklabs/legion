@@ -32,7 +32,7 @@ test("the seeded workspace fills every surface the person scope opens @pr", asyn
       "aria-label",
       "Urgency: Blocking"
     );
-    await expect(page.getByRole("button", { name: /^Later \(1\)/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Snoozed \(1\)/ })).toBeVisible();
     await expect(inboxRow(page, seeded.asks.snoozed)).toBeHidden();
     await expect(
       (await askCard(page, seeded.asks.rotate)).getByRole("button", {
