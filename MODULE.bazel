@@ -178,6 +178,11 @@ single_version_override(
 # the first that names it (apt/extensions.bzl's _fetch_and_parse_sources), so a suite has one line
 # here. A line marked `# relock:<entry>` holds the snapshot date of a shipped image's lock, which
 # the weekly relock moves (bazel/image/relock).
+# That move changes every set resolved from the line. So a fixture whose test compares bytes it
+# holds fixed takes its package from a row of its own, as cacerts_bookworm and cacerts_trixie below
+# do: rules_distroless names a version by its suite alone, whatever its source's date, so a second
+# source of a release at a fixed date cannot hold a set apart. A fixture whose tests read its
+# versions from the set, as closure_fixture's do, stays a set.
 apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
 apt.sources_list(
     architectures = [
@@ -220,18 +225,29 @@ apt.install(
     packages = ["curl"],
     suites = ["trixie"],
 )
+use_repo(apt, "closure_fixture")
 
 # ca-certificates of each Debian release an image builds on, bookworm and trixie, whose bundle
-# //bazel/image:cacerts_test holds to the one that release's update-ca-certificates writes.
-apt.install(
-    dependency_set = "cacerts_bookworm",
-    packages = ["ca-certificates"],
-    suites = ["bookworm"],
+# //bazel/image:cacerts_test holds to the one that release's update-ca-certificates writes
+# (bazel/image/testdata/ca-certificates-<release>.crt): the .deb that bundle was written from, at
+# its snapshot URL and sha256, with its tars as :data and :control, the form of a row apt_set takes
+# (bazel/image/dpkg.bzl).
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "cacerts_bookworm",
+    build_file_content = 'filegroup(name = "control", srcs = ["control.tar.xz"], visibility = ["//visibility:public"])\nfilegroup(name = "data", srcs = ["data.tar.xz"], visibility = ["//visibility:public"])',
+    sha256 = "0d5f444f594e48c1e16a41d8fc628a09b24c658916a1274025c2330f2a802bed",
+    type = "deb",
+    urls = ["https://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/c/ca-certificates/ca-certificates_20230311+deb12u1_all.deb"],
 )
-apt.install(
-    dependency_set = "cacerts_trixie",
-    packages = ["ca-certificates"],
-    suites = ["trixie"],
+
+http_archive(
+    name = "cacerts_trixie",
+    build_file_content = 'filegroup(name = "control", srcs = ["control.tar.xz"], visibility = ["//visibility:public"])\nfilegroup(name = "data", srcs = ["data.tar.xz"], visibility = ["//visibility:public"])',
+    sha256 = "c10585ac22c7f617a73d394eea29ba71d0356f350ae973b19043d1b017f80f54",
+    type = "deb",
+    urls = ["https://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1_all.deb"],
 )
 
 # The packages the listener image (//packages/envoy/image) installs over its bookworm base, from
@@ -249,7 +265,7 @@ apt.install(
         "bookworm-updates",
     ],
 )
-use_repo(apt, "cacerts_bookworm", "cacerts_trixie", "closure_fixture", "envoy_listener")
+use_repo(apt, "envoy_listener")
 
 # The tools tests run as declared inputs, one repository for each CPU type, which
 # bazel/tools/BUILD.bazel picks between by the target platform and bazel/tools/defs.bzl names as
@@ -894,8 +910,6 @@ use_repo(postgres, "pgbouncer_aarch64", "pgbouncer_x86_64", "postgresql16_aarch6
 # archive for each CPU type, each checked by the sha256 GitHub shows for the release's asset (the
 # release publishes only .md5 files). The binary is static: the release builds it with
 # CGO_ENABLED=0 and -extldflags -static. //bazel/seaweedfs:weed picks the host's.
-http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-
 http_archive(
     name = "seaweedfs_linux_amd64",
     build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
