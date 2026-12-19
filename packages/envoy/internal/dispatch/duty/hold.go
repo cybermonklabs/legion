@@ -70,7 +70,11 @@ const (
 	// in one statement, and records the take's write id ($6, Hold.write). A live row of another
 	// holder leaves the statement affecting no row, and so does a row whose token is not the take's
 	// when $5 (HoldOptions.CompareToken) is true. Two processes taking one name at once queue on the
-	// row: the second re-reads the first's row once it commits and finds it live.
+	// row: the second re-reads the first's row once it commits and finds it live. A take of the
+	// same holder that TryHold gave up on can reach the database after a later take and record its
+	// own write id over the later one's; with CompareToken, as a delivery intake takes, it takes
+	// only a row that still records the token it read, so the token stays, and the live hold then
+	// loses its next SetToken, and so its hold, and no start it recorded.
 	takeHold = `insert into duty_holds (name, holder, token, expires_at, token_write)
 		values ($1, $2, $3, now() + make_interval(secs => $4), $6)
 		on conflict (name) do update
@@ -233,10 +237,7 @@ func (h *Hold) Deadline() time.Time {
 // recorded: a later write that puts back the very token the late one expected leaves it no way in.
 // A row of this holder's that has lapsed is written while nobody has taken it since: its token is
 // what the next holder reads. A row that names another holder, or records a write this hold did not
-// make, answers ErrHoldLost and closes Lost. A take of the same holder that TryHold gave up on can
-// reach the database after a later take and record its own id over the later one's; with
-// CompareToken, as a delivery intake takes, it takes only a row that still records the token it
-// read, so the token stays, and the live hold loses its next SetToken and so its hold, not a start.
+// make, answers ErrHoldLost and closes Lost.
 func (h *Hold) SetToken(ctx context.Context, token string) error {
 	h.tokenMu.Lock()
 	defer h.tokenMu.Unlock()
