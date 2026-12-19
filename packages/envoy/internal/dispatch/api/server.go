@@ -1189,7 +1189,6 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// Every context taken from lifetime - the hub's, the relay's, the mention sender's, each run
 	// detached onto it (postContext) - is the server's own work, whose statements on the request
 	// store run on the system pool; a request clears the mark (routeContext, trackTransactions).
-	lifetime = store.WithSystemWork(lifetime)
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime,
