@@ -1133,7 +1133,7 @@ bunx playwright test --config=e2e/playwright.config.ts --project=iphone --worker
 The multiprocess file runs every page on Dispatch A of the suite's two processes, whatever Dispatch B runs, and holds the head to itself.
 A compact surface's words must equal the head's drawing of a copy of its own answer with exactly one identified comment atom removed, and that atom's ordinal taken out of a cut's eligible ordinals beside it (`serveReference`, `e2e/task-drawing/builds.ts`), so the copy hides nothing: the card question in one piece and in slices, the Inbox short row and its title and control name, the palette's document and ask hits with an answer's start, a reference's hover card and the `[[` picker's ask row.
 A negative shape or a control, of which the reference takes nothing out, must draw as the reference does.
-The graph excerpts and the editors' reads are the one-process file's: the server leaves a graph excerpt's hidden comment out of its tree, so a copy would take nothing out of it.
+The graph-excerpt and editor rows keep their checks of the head; the server leaves a graph excerpt's hidden comment out of its tree, so a reference copy would take nothing out of it.
 Each transition seeds the fixture's own tree and block ids through Dispatch A's stored-version hook, which refuses a tree the head does not accept and records the task count.
 A fresh reader of the document's socket holds no editor and sends an empty state vector.
 It applies the server's updates through the first SyncStep2, which ends that first sync answer, and the full decoded tree must equal the fixture's tree before the first key.

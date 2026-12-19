@@ -142,19 +142,19 @@ fi
 if dispatch_task_form_selected writers; then dispatch_task_form_check history dispatch_driver_fetch_history; fi
 if dispatch_task_form_selected drawing; then
   # Both processes serve this tree: the multiprocess file holds the head to itself.
+  unset DISPATCH_E2E_BINARY_B DISPATCH_E2E_WEB_DIST_B
   export DISPATCH_E2E_PROCESSES=2
   dispatch_task_form_check drawing-two dispatch_task_form_playwright drawing-two chromium e2e/task-comment-drawing.multiprocess.e2e.ts
   dispatch_task_form_check results-drawing-two dispatch_task_form_keep_results drawing-two
   unset DISPATCH_E2E_PROCESSES
-  for report in drawing-one drawing-two; do
-    dispatch_task_form_check "slow-rows-$report" dispatch_driver_in_dir "$root/packages/dispatch" bun e2e/tools/check-slow-rows.ts "$out/$report-report.json"
-  done
-  # The graph excerpt rows are the one-process file's. A run that --grep narrows may select none
-  # of them; a whole run's rows owe events.
+  # A run that --grep narrows may select no excerpt row; a whole run's rows owe events.
   whole_run=()
   if [[ -z $pattern ]]; then whole_run=(--require-events); fi
-  dispatch_task_form_check server-log-drawing-one dispatch_driver_in_dir "$root/packages/dispatch" bun e2e/tools/excerpt-log-lines.ts \
-    --report "$out/drawing-one-report.json" --log "$out/drawing-one.log" --out "$out/drawing-one-server-log.json" "${whole_run[@]}"
+  for report in drawing-one drawing-two; do
+    dispatch_task_form_check "slow-rows-$report" dispatch_driver_in_dir "$root/packages/dispatch" bun e2e/tools/check-slow-rows.ts "$out/$report-report.json"
+    dispatch_task_form_check "server-log-$report" dispatch_driver_in_dir "$root/packages/dispatch" bun e2e/tools/excerpt-log-lines.ts \
+      --report "$out/$report-report.json" --log "$out/$report.log" --out "$out/$report-server-log.json" "${whole_run[@]}"
+  done
 fi
 if dispatch_task_form_selected writers; then
   dispatch_task_form_check writers-base dispatch_task_form_archive_base
