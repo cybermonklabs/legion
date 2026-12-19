@@ -39,12 +39,12 @@ begin
     end if;
   end if;
   if tg_op = 'INSERT' then
-    perform agent_activity_owe(new.author->>'id', true, null);
+    perform agent_activity_owe(new.author->>'id', true);
   elsif tg_op = 'DELETE' then
-    perform agent_activity_owe(old.author->>'id', true, null);
+    perform agent_activity_owe(old.author->>'id', true);
   else
-    perform agent_activity_owe(case when old.author->>'kind' = 'session' then old.author->>'id' end, true, null);
-    perform agent_activity_owe(case when new.author->>'kind' = 'session' then new.author->>'id' end, true, null);
+    perform agent_activity_owe(case when old.author->>'kind' = 'session' then old.author->>'id' end, true);
+    perform agent_activity_owe(case when new.author->>'kind' = 'session' then new.author->>'id' end, true);
   end if;
   return null;
 end;

@@ -18,10 +18,10 @@
 -- reader on another connection sees the new activity exactly when it sees the event.
 --
 -- A new event moves its session's newest activity to the later of the two, and changes no count,
--- so it owes its created_at alone, which the settle writes without a count. An update that moves
--- an event's created_at or actor, and a delete, can move a newest event earlier or away, so those
--- owe the old and the new actor a count. A truncate fires no row trigger: its statement trigger
--- counts again every session whose row names an activity, from what is left.
+-- so it owes its session a read of its newest event, which the settle writes without a count. An
+-- update that moves an event's created_at or actor, and a delete, can move a newest event earlier
+-- or away, so those owe the old and the new actor a count. A truncate fires no row trigger: its
+-- statement trigger counts again every session whose row names an activity, from what is left.
 --
 -- Functions and triggers alone: no statement reads a row of events, the largest table a
 -- deployment holds. Its own migration, so its transaction holds that table's lock alone: create
@@ -31,12 +31,12 @@
 create function agent_activity_events_owed() returns trigger language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    perform agent_activity_owe(new.actor->>'id', false, new.created_at);
+    perform agent_activity_owe(new.actor->>'id', false);
   elsif tg_op = 'DELETE' then
-    perform agent_activity_owe(old.actor->>'id', true, null);
+    perform agent_activity_owe(old.actor->>'id', true);
   else
-    perform agent_activity_owe(case when old.actor->>'kind' = 'session' then old.actor->>'id' end, true, null);
-    perform agent_activity_owe(case when new.actor->>'kind' = 'session' then new.actor->>'id' end, true, null);
+    perform agent_activity_owe(case when old.actor->>'kind' = 'session' then old.actor->>'id' end, true);
+    perform agent_activity_owe(case when new.actor->>'kind' = 'session' then new.actor->>'id' end, true);
   end if;
   return null;
 end;

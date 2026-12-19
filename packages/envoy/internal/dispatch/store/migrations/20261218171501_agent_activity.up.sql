@@ -164,12 +164,15 @@ $$;
 -- 20261218171506's user_agent_unread's: what the transaction's writes owe each, written by the
 -- immediate triggers and settled at the commit by kept_values_settle. Each set is a temporary
 -- table, the connection's own, made on its first write and emptied at each commit
--- (`on commit delete rows`), whose primary key merges a key owed twice, so a statement that writes
--- a thousand rows of one session owes it one count. It marks the transaction as owing in the
--- setting dispatch.kept_values_owed, local to the transaction (set_config's is_local), which a
--- rollback to a savepoint takes back with the rows the savepoint undid. A settle that finds it
--- unset returns at once: a read of the set would instead pass over every row an earlier settle
--- deleted, which stay in the table until the commit, once for each row the transaction wrote.
+-- (`on commit delete rows`), whose primary key merges a debt owed twice, so a statement that
+-- writes a thousand rows of one session owes it one count. A debt owed again inserts nothing and
+-- updates nothing (`on conflict do nothing`): within one transaction no version of a row can be
+-- pruned, so a row updated for each row a statement writes grows a chain that every later
+-- conflict walks, once for each row. It marks the transaction as owing in the setting
+-- dispatch.kept_values_owed, local to the transaction (set_config's is_local), which a rollback to
+-- a savepoint takes back with the rows the savepoint undid. A settle that finds it unset returns
+-- at once: a read of the set would instead pass over every row an earlier settle deleted, which
+-- stay in the table until the commit, once for each row the transaction wrote.
 create function kept_values_owed_ready() returns void language plpgsql as $$
 begin
   if coalesce(pg_catalog.current_setting('dispatch.kept_values_owed', true), '') = 'on' then
@@ -177,9 +180,9 @@ begin
   end if;
   if pg_catalog.to_regclass('pg_temp.agent_activity_owed') is null then
     create temporary table agent_activity_owed (
-      session_id text primary key,
+      session_id text not null,
       counted boolean not null,
-      active timestamptz
+      primary key (session_id, counted)
     ) on commit delete rows;
   end if;
   if pg_catalog.to_regclass('pg_temp.user_agent_unread_owed') is null then
@@ -194,20 +197,17 @@ end;
 $$;
 
 -- agent_activity_owe records in the transaction's owed set that of_session's row is owed a count
--- (agent_activity_refresh) where recount is true, or, for a new event, a newest activity no
--- earlier than at. A count covers any date owed beside it, and of two dates the later stays. A
--- null session owes nothing.
-create function agent_activity_owe(of_session text, recount boolean, at timestamptz) returns void language plpgsql as $$
+-- (agent_activity_refresh) where recount is true, or else, for a new event, its newest activity.
+-- Each kind of debt is a row of its own, so a session owed both holds two, and a count covers
+-- the other. A null session owes nothing.
+create function agent_activity_owe(of_session text, recount boolean) returns void language plpgsql as $$
 begin
   if of_session is null then
     return;
   end if;
   perform kept_values_owed_ready();
-  insert into pg_temp.agent_activity_owed as owed (session_id, counted, active)
-    values (of_session, recount, at)
-    on conflict (session_id) do update
-      set counted = excluded.counted, active = greatest(owed.active, excluded.active)
-      where not owed.counted and (excluded.counted or excluded.active > owed.active);
+  insert into pg_temp.agent_activity_owed (session_id, counted) values (of_session, recount)
+    on conflict do nothing;
 end;
 $$;
 
@@ -226,44 +226,42 @@ $$;
 -- order and each immediate trigger's name sorts before its deferred one's: the settle then settles
 -- what that row owes, and a later write owes again and is settled in turn.
 --
--- A session owed new events alone takes no count: its newest activity moves to the later of its
--- row's and the latest owed, so where it has a row the settle sets the row to that time in one
--- statement where that is later (or the row has none), which an update applies to the row's latest
--- version once a writer holding it has committed: no change is lost and none is counted. Where it
--- finds the row already as late, it writes no new version of the row: it takes the row
--- `for update`, the lock a written row would hold to the commit, and looks again once it holds it,
--- since a writer that held the row may have moved it earlier. A session with no row is counted
--- whole, since the row it lacks may be one the fill owes.
+-- A session owed new events alone takes no count of its asks. Its newest activity is its newest
+-- event's (agent_last_activity, one index entry), which the settle reads once it holds the
+-- session's row `for update`, the lock a written row holds to the commit: a writer that held the
+-- row, having deleted or moved the newest event and counted the row again, has then committed, and
+-- the read sees what it left. The settle sets the row to that time where it is later (or the row
+-- has none), and otherwise writes no new version of the row. A writer that deletes an event after
+-- the read counts the row again at its own commit, under the same lock. A session with no row is
+-- counted whole, since the row it lacks may be one the fill owes.
 --
 -- user_agent_unread_refresh is 20261218171506's: until 20261218171507 creates the first trigger
 -- that owes a pair, that set stays empty and the settle never calls it.
 create function kept_values_settle() returns trigger language plpgsql as $$
 declare
   owed record;
+  active timestamptz;
 begin
   if coalesce(pg_catalog.current_setting('dispatch.kept_values_owed', true), '') <> 'on' then
     return null;
   end if;
   perform pg_catalog.set_config('dispatch.kept_values_owed', '', true);
   for owed in
-    with taken as (delete from pg_temp.agent_activity_owed returning session_id, counted, active)
-    select session_id, counted, active from taken order by session_id
+    with taken as (delete from pg_temp.agent_activity_owed returning session_id, counted)
+    select session_id, bool_or(counted) as counted from taken group by session_id order by session_id
   loop
     if owed.counted then
       perform agent_activity_refresh(array[owed.session_id]);
       continue;
     end if;
-    update agent_activity set last_activity = owed.active
-     where session_id = owed.session_id and (last_activity is null or last_activity < owed.active);
+    perform 1 from agent_activity where session_id = owed.session_id for update;
     if not found then
-      perform 1 from agent_activity where session_id = owed.session_id for update;
-      if found then
-        update agent_activity set last_activity = owed.active
-         where session_id = owed.session_id and (last_activity is null or last_activity < owed.active);
-      else
-        perform agent_activity_refresh(array[owed.session_id]);
-      end if;
+      perform agent_activity_refresh(array[owed.session_id]);
+      continue;
     end if;
+    active := agent_last_activity(owed.session_id);
+    update agent_activity set last_activity = active
+     where session_id = owed.session_id and (last_activity is null or last_activity < active);
   end loop;
   for owed in
     with taken as (delete from pg_temp.user_agent_unread_owed returning login, session_id)

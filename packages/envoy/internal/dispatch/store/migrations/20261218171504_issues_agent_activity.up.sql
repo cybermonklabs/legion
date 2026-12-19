@@ -21,7 +21,7 @@
 -- trigger takes SHARE ROW EXCLUSIVE on issues and reads none of its rows.
 create function agent_activity_issue_closed_owed() returns trigger language plpgsql as $$
 begin
-  perform agent_activity_owe(a.author->>'id', true, null)
+  perform agent_activity_owe(a.author->>'id', true)
      from asks a
     where a.issue_key = new.key and a.state = 'open' and a.author->>'kind' = 'session';
   return null;
