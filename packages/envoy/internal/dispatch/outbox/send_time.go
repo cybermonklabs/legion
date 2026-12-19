@@ -109,9 +109,18 @@ func requestAt(deps Deps, sender bus.Sender, subject string, item contracts.Enve
 	return stampAnswer(deps, sender.Request(subject, item, opts))
 }
 
-// stampAnswer is plain's answer, stamped with the broker's clock as it is taken.
+// stampAnswer is plain's answer, stamped with the broker's clock as it is taken. An answer already
+// in when the send returns is in at once here too, as the bus's own timed answer of a send that
+// failed before anything waited is (bus.timedOutcomeOf): the batch takes the answers already in
+// first, in the order its chains were planned (firstAnswered), so a late copy would reorder it.
 func stampAnswer(deps Deps, plain <-chan error) <-chan bus.Answer {
 	answer := make(chan bus.Answer, 1)
+	select {
+	case err := <-plain:
+		answer <- bus.Answer{Err: err, At: deps.Broker.Now()}
+		return answer
+	default:
+	}
 	go func() {
 		err := <-plain
 		answer <- bus.Answer{Err: err, At: deps.Broker.Now()}
