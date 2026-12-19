@@ -952,9 +952,8 @@ cmd_ordinary() {
     done
   ) &
   local watch=$! status=0 started=$SECONDS pid last signals=0 cut='' timer
-  # Each test's cores and memory every 2 s, which the leg's artifact keeps: the test-times table
-  # takes each test's cores from them (tools/bazelci/cmd/test-times), and the targets job reserves
-  # at least those when it packs legs.
+  # Each test's cores and memory every 2 s, which the leg's artifact keeps: they show which tests use
+  # more CPUs than they reserve, which then take a cpu:<n> tag (ci-job-test-arm64.md).
   python3 "$script_dir/proc_sampler.py" "$legdir/ordinary/proc-samples.jsonl" < /dev/null > /dev/null 2>&1 &
   local sampler=$!
   # One command, never restarted: a restart after a lost input truncates the BEP file, so a test

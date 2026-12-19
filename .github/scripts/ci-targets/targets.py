@@ -19,7 +19,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      .github/scripts/ci-targets/impacted.sh wrote on the pull_request route (all of them, //...,
      where it wrote that pattern), and //... on every other route: group (a merge group, the
      train or the merge bot's dispatch) requests every required test, and Bazel's test cache
-     answers the ones the change did not touch (root R6), so bazel-diff serves pull requests alone.
+     answers the ones the change did not touch (root R6), so bazel-diff chooses the tests of pull
+     requests alone; on the other routes it only tells the packing which tests will execute (4.).
      On the pull_request route an empty answer is a fault, not a pass: every tracked file is data
      of a //:tree check, so a change always reaches a test. The route refuses, as UNKNOWN, an
      impacted file whose lines name no target of this repository, and a change between --base and
@@ -64,16 +65,21 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
      test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
      measurements (or of all rows, or at 60 seconds if there are no measurements), and a notice
-     names it; without the table, 60 seconds each. Bazel runs a leg's tests at once up to its
-     runner, each holding what its tags reserve (needs: cpu:<n>, resources:cpu:<n>,
-     resources:memory:<MB>, else one CPU and its size's memory, and at least the cores its row
-     measured), and its exclusive tests one at a time after the rest, so a leg's expected seconds
-     are Bazel's admission played over its tests (packing.py). A class takes the fewest legs the
-     packing finds in which no leg's expected seconds run past ten minutes, or past the leg's own
-     longest test where that is longer: at least one, never more legs than tests, and never more
-     than its job's maximum in JOBS. Its tests pack onto those legs
-     longest first, each onto the leg it would end soonest, which spreads the tests that cannot run
-     beside each other and, with every estimate equal, deals the sorted labels to the legs in turn.
+     names it; without the table, 60 seconds each. A test Bazel's test cache is expected to answer
+     packs at 0 s (expected_to_execute): on a route but pull_request, given bazel-diff's impacted
+     targets and the base, every selected test that is neither impacted nor tagged external, unless
+     the run is fresh (CI_FRESH), owes the daily pair or edits an option line of .bazelrc; a leg's
+     time limit still counts each of its tests at its estimate. Bazel runs a leg's tests at once up
+     to its runner, each holding what its tags reserve (needs: cpu:<n>, resources:cpu:<n>,
+     resources:memory:<MB>, else one CPU and its size's memory), and its exclusive tests one at a
+     time after the rest, so a leg's expected seconds are the runner time its tests reserve, each
+     one's seconds times its share of the runner, at least its longest test, then its exclusive
+     tests (packing.py). A class takes the fewest legs the packing finds in which no leg's
+     expected seconds run past ten minutes, or past the leg's own longest test where that is
+     longer: at least one, never more legs than tests, and never more than its job's maximum in
+     JOBS. Its tests pack onto those legs longest first, each onto the leg it would end soonest,
+     which spreads the tests that reserve most of the runner, a test of 0 s onto the leg with the
+     fewest tests, and, with every estimate equal, deals the sorted labels to the legs in turn.
      The listener image's
      readers all go to one more leg, test-x86_64's last, the image leg, whose preparation builds
      the image once for them (ci-leg.sh prepare), and the class's other tests to the legs before
@@ -154,7 +160,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from packing import TEST_MEMORY_MB, leg_seconds, partition
+from packing import leg_seconds, partition
 
 # The test jobs of ci.yaml, each the class it runs and the most legs its matrix may take. A job's
 # matrix is the leg numbers this program writes for it (the output `legs`), 1 to the count its
@@ -349,7 +355,7 @@ def query_failure(result, expression, what="bazel query"):
 
 
 def query_xml(expression):
-    """The rules `bazel query` answers for expression, by label: kind, size, tags, data and env_inherit.
+    """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
     A filegroup's data holds its srcs too: they reach a test's runfiles as its data does, and
     //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone. Another rule's
     srcs are its own sources (a test's script, a binary's code), which data_reach does not follow.
@@ -368,8 +374,7 @@ def query_xml(expression):
             data += [value.get("value") for value in lists["srcs"].findall("label")]
         env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
                        if "env_inherit" in lists else [])
-        size = next((item.get("value") for item in element.findall("string") if item.get("name") == "size"), "medium")
-        rules[element.get("name")] = {"kind": element.get("class"), "size": size, "tags": tags, "data": data,
+        rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
                                       "env_inherit": env_inherit}
     return rules
 
@@ -462,6 +467,31 @@ def read_impacted(path):
                       f"({', '.join(others[:5])}{' and more' if len(others) > 5 else ''}), so which tests the change "
                       f"reaches is unknown, not none")
     return sorted(labels)
+
+
+def expected_to_execute(route, impacted, base, fresh, pair):
+    """The selected tests the run is expected to execute, which the packing counts at their seconds;
+    Bazel's test cache answers the others in about no time, so they pack at 0 s. None, every test,
+    where the run executes them all or cannot tell: on pull_request (its selection is the impacted
+    tests, and a change that widens it reaches the rest through what the run executes), on a fresh
+    run (--nocache_test_results), on a run that owes the daily pair (each leg runs its tests again
+    from nothing), with no impacted file or base, with one that names //... or no target of this
+    repository, and where the change edits an option line of .bazelrc, which bazel-diff does not
+    hash. Otherwise the targets bazel-diff's impacted file names; the caller adds every test tagged
+    external, which Bazel keeps no cached pass for. A wrong guess moves only where a test runs,
+    never whether it runs."""
+    if route == "pull_request" or fresh or pair or not impacted or not base:
+        return None
+    try:
+        labels = read_impacted(impacted)
+        if labels is not None and bazelrc_options_changed(base):
+            print("select: the change edits an option line of .bazelrc or of an rc file it imports, which bazel-diff "
+                  "does not hash, so every selected test is expected to execute", file=sys.stderr)
+            labels = None
+    except Refusal as refusal:
+        print(f"select: {refusal}; every selected test is expected to execute", file=sys.stderr)
+        return None
+    return None if labels is None else set(labels)
 
 
 def execution_inputs(path):
@@ -613,13 +643,14 @@ def estimates(labels, table, job):
     return times
 
 
-def needs(label, tags, size="medium", cores=None):
-    """What a test holds of its leg's runner while it runs: as Bazel 8.9.0's TestTargetProperties
-    reserves it, its CPUs (cpu:<n> or resources:cpu:<n>, else one) and its memory in MB
-    (resources:memory:<MB>, else its size's TEST_MEMORY_MB); and at least the cores its table row
-    measured (cores, tools/bazelci/cmd/test-times), since a test that uses more CPUs than it reserves
-    slows the tests Bazel starts beside it, so a new measurement corrects the packing without a tag."""
-    cpus, memory = 1.0, TEST_MEMORY_MB.get(size, TEST_MEMORY_MB["medium"])
+def needs(label, tags):
+    """What a test reserves of its leg's runner while it runs, as Bazel 8.9.0's TestTargetProperties
+    reserves it: its CPUs (cpu:<n> or resources:cpu:<n>, else one) and its memory in MB
+    (resources:memory:<MB>). Only these decide what Bazel starts beside it; a test that uses more
+    CPUs than it reserves takes a cpu:<n> tag, which Bazel then reserves too. A test that names no
+    memory reserves its size's, at most 800 MB, which is less of the runner than its one CPU, so
+    it counts as none."""
+    cpus, memory = 1.0, 0.0
     for tag in tags:
         if not tag.startswith(("cpu:", "resources:cpu:", "resources:memory:")):
             continue
@@ -631,7 +662,7 @@ def needs(label, tags, size="medium", cores=None):
             memory = amount
         else:
             cpus = amount
-    return max(cpus, float(cores)) if is_seconds(cores) else cpus, memory
+    return cpus, memory
 
 
 def data_reach(labels, rules):
@@ -706,6 +737,9 @@ def select(args):
     daily_pair = os.environ.get("CI_DAILY_PAIR", "")
     if daily_pair not in ("", "true", "false"):
         raise Refusal(f"CI_DAILY_PAIR is {daily_pair!r}; want true, false or empty")
+    fresh = os.environ.get("CI_FRESH", "")
+    if fresh not in ("", "true", "false"):
+        raise Refusal(f"CI_FRESH is {fresh!r}; want true, false or empty")
     changed = set()
     unrun = set()
     if args.route == "pull_request":
@@ -790,6 +824,7 @@ def select(args):
     selected = [label for labels in chosen.values() for label in labels]
     reach, inherited = data_reach(selected, tests)
     pair = daily_pair == "true"
+    executes = expected_to_execute(args.route, args.impacted, args.base, fresh == "true", pair)
 
     out = Path(args.out)
     (out / "parts").mkdir(parents=True, exist_ok=True)
@@ -798,22 +833,31 @@ def select(args):
         limit, setup = limit_minutes(table, job, False)
         pair_limit = limit_minutes(table, job, True)[0] if pair else None
         times = estimates(chosen[job], table, job)
-        rows = table["targets"] if table is not None else {}
-        held = {label: needs(label, tests[label]["tags"], tests[label].get("size", "medium"),
-                             (rows.get(label) or {}).get("cores")) for label in times}
+        held = {label: needs(label, tests[label]["tags"]) for label in times}
         exclusive = {label for label in times if "exclusive" in tests[label]["tags"]}
+        # The packing counts a test the run is expected to execute at its seconds, and one Bazel's
+        # test cache is expected to answer at 0 s; a leg's limit still counts every test of it at its
+        # seconds, so a test the cache did not answer cannot run its leg past its limit.
+        packed = times if executes is None else {
+            label: seconds if label in executes or EXTERNAL_TAG in tests[label]["tags"] else 0.0
+            for label, seconds in times.items()}
+        if executes is not None and times:
+            print(f"select: {job}: {sum(1 for seconds in packed.values() if seconds)} of {len(times)} selected tests are "
+                  f"expected to execute (impacted between {args.base} and HEAD, or tagged {EXTERNAL_TAG}); the "
+                  f"packing counts the others at 0 s", file=sys.stderr)
         image = sorted(label for label in readers if label in times)
-        others = {label: seconds for label, seconds in times.items() if label not in image}
+        others = {label: seconds for label, seconds in packed.items() if label not in image}
         started = time.perf_counter()
         parts, predicted = partition(others, held, exclusive, most - 1 if image else most)
         packing[job] = time.perf_counter() - started
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)
-            predicted.append(leg_seconds({label: times[label] for label in image}, held, exclusive))
+            predicted.append(leg_seconds({label: packed[label] for label in image}, held, exclusive))
         if not parts:
             # A class with no test still takes one leg: GitHub fails a job whose matrix has no row.
             parts, predicted = [[]], [0]
+        whole = [leg_seconds({label: times[label] for label in part}, held, exclusive) for part in parts]
         legs[job] = {}
         for number, part in enumerate(parts, start=1):
             (out / "parts" / f"{job}-{number}.txt").write_text("".join(f"{label}\n" for label in part))
@@ -840,15 +884,17 @@ def select(args):
             }
             # A test's `deadline:` is its own run alone: its leg also builds (LEG_BUILD_MINUTES) and
             # keeps its evidence (LEG_TAIL_MINUTES), so the test step's own limit is at least the
-            # deadline and the builds.
+            # deadline and the builds. The limit counts every test of the leg at its seconds (whole),
+            # and is held to the hosted runner's MAX_MINUTES; the warning names only a leg whose
+            # expected run itself would pass that.
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
-            minutes = max([leg_minutes(limit, setup, predicted[number - 1])]
-                          + [math.ceil(seconds / 60) + setup + LEG_BUILD_MINUTES + LEG_TAIL_MINUTES
-                             for seconds in deadlines if seconds])
-            if minutes > MAX_MINUTES:
+            floors = [math.ceil(seconds / 60) + setup + LEG_BUILD_MINUTES + LEG_TAIL_MINUTES
+                      for seconds in deadlines if seconds]
+            minutes = max([leg_minutes(limit, setup, whole[number - 1])] + floors)
+            if max([leg_minutes(limit, setup, predicted[number - 1])] + floors) > MAX_MINUTES:
                 print(f"::warning::{job} leg {number} would need {minutes} minutes, above the {MAX_MINUTES} a hosted "
                       f"runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
-                minutes = MAX_MINUTES
+            minutes = min(minutes, MAX_MINUTES)
             step = minutes - setup - LEG_TAIL_MINUTES
             # ci-leg.sh's own deadline falls 60 s before the step's limit (its
             # CI_LEG_DEADLINE_MARGIN_SECONDS), so the step needs that minute and at least one more.
@@ -862,7 +908,7 @@ def select(args):
             # twice and its builds, with no setup. The leg's limit is the two, so a cut test step and
             # a cut daily step still leave LEG_TAIL_MINUTES for the upload and the verdict.
             if pair:
-                daily = max((pair_limit or 0) - minutes, leg_minutes(None, 0, predicted[number - 1]))
+                daily = max((pair_limit or 0) - minutes, leg_minutes(None, 0, whole[number - 1]))
                 if minutes + daily > MAX_MINUTES:
                     print(f"::warning::{job} leg {number} would need {minutes + daily} minutes with its daily step, "
                           f"above the {MAX_MINUTES} a hosted runner gives a job; it gets {MAX_MINUTES}", file=sys.stderr)
@@ -933,8 +979,9 @@ def main(argv):
     chooser = commands.add_parser("select")
     chooser.add_argument("--route", required=True)
     chooser.add_argument("--job", default="")
-    chooser.add_argument("--impacted")
-    chooser.add_argument("--base", help="the change's base, on the pull_request route")
+    chooser.add_argument("--impacted", help="bazel-diff's impacted targets (impacted.sh): the selection on "
+                                            "pull_request, the tests expected to execute on the other routes")
+    chooser.add_argument("--base", help="the change's base, which --impacted was measured from")
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)

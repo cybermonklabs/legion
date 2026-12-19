@@ -11,8 +11,8 @@ environment, or by its nearest ancestor's (a test's own children, its services a
 need not keep the variable); any other process belongs to its name. A process's cores are its
 utime and stime ticks since the last line, or since it started for one born in the interval; one
 that exits within an interval loses that interval's ticks, so a test's cores read low, never high.
-The test-times table keeps each test's 90th percentile of these cores (tools/bazelci/cmd/test-times),
-and the targets job reserves at least that many for it when it packs legs.
+They show which tests use more CPUs than they reserve; such a test takes a cpu:<n> tag, which Bazel
+then reserves (.github/ci-notes/ci-job-test-arm64.md).
 """
 import json
 import os

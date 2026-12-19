@@ -27,13 +27,9 @@ type tableRuns struct {
 	Pair     []string `json:"pair"`
 }
 
-// row is a target's measurement: the largest uncached seconds of a pack run, and, where a pack
-// run's leg kept process samples, the most cores a pack run measured it holding (the selector
-// reserves at least that many for it when it packs legs).
 type row struct {
 	UncachedSeconds float64  `json:"uncached_seconds"`
 	UncachedRuns    []string `json:"uncached_runs"`
-	Cores           *float64 `json:"cores,omitempty"`
 }
 
 type limit struct {
@@ -48,10 +44,8 @@ type options struct {
 }
 
 type packed struct {
-	seconds  float64
-	cores    float64
-	coresRun string
-	runs     []string
+	seconds float64
+	runs    []string
 }
 
 func runTable(args []string, stdout, stderr io.Writer) int {
@@ -177,12 +171,6 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 				pack[label] = p
 			}
 			p.seconds = max(p.seconds, sample.pack)
-			// The latest run's cores, not the largest: a maximum over runs only ever grows, and a
-			// test that reserves more than it uses takes a leg from the tests that would have run
-			// beside it. The seconds stay the largest: a leg must hold its tests' slowest run.
-			if sample.cores > 0 && (p.coresRun == "" || runLess(p.coresRun, id)) {
-				p.cores, p.coresRun = sample.cores, id
-			}
 			p.runs = append(p.runs, id)
 		}
 	}
@@ -221,11 +209,7 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 	}
 	t := &table{Head: head, Runs: tableRuns{Pack: nonNil(o.pack), Ordinary: nonNil(o.ordinary), Pair: nonNil(o.pair)}, Targets: map[string]*row{}, Limits: map[string]*limit{}}
 	for label, p := range pack {
-		r := &row{UncachedSeconds: math.Round(p.seconds*10) / 10, UncachedRuns: sortedRuns(p.runs)}
-		if p.cores > 0 {
-			r.Cores = new(math.Round(p.cores*100) / 100)
-		}
-		t.Targets[label] = r
+		t.Targets[label] = &row{UncachedSeconds: math.Round(p.seconds*10) / 10, UncachedRuns: sortedRuns(p.runs)}
 	}
 	ordinaryLongest, setup, err := legTimes(o.artifacts, o.ordinary)
 	if err != nil {

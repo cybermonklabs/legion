@@ -237,14 +237,21 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      # bazel-diff's impacted targets: on pull_request they are what the run selects; on the other
+      # routes but release the run selects its whole population and Bazel's test cache answers the
+      # tests the change did not touch, so they are the tests the packing expects to execute. A
+      # fresh run and one that owes the daily pair execute every test, so they skip bazel-diff.
+      # why: .github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning
       - name: Select each leg's tests from the graph
         id: select
         env:
           CI_JOB: ${{ inputs.job }}
+          CI_FRESH: ${{ inputs.fresh == true }}
         run: |
           route=$(cat "$RUNNER_TEMP/route")
           impacted=()
-          if [ "$route" = pull_request ]; then
+          if [ "$route" = pull_request ] ||
+            { [ "$route" != release ] && [ "$CI_FRESH" != true ] && [ "$CI_DAILY_PAIR" != true ]; }; then
             base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
             .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
             impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")

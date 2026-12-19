@@ -23,13 +23,15 @@
 # nothing, each once (a fault Bazel handled, `Evaluation of query "<expr>" failed: <fault>`, kept),
 # continuation lines and a Starlark traceback's closing `Error in` line joined, and on the data
 # walk `<rule> lists <label> in its data`, replayed on targets job 153098762465's own stderr), the
-# legs each class needs (the fewest the packing finds in which no leg's expected seconds, Bazel's
-# admission played over its tests, run past LEG_SECONDS or its own longest test; at least one, never
-# more than the job's maximum, so a tiny selection starts one leg a class and an empty class one
-# empty leg), the bootstrap's dealt partition and the table's packed one (each test onto the leg it
-# would end soonest, so the tests that cannot run beside each other spread), each leg's expected
-# seconds, flags and daily list, the docker fact of a ci-step test (the test Docker's canary: in no
-# part; where the route keeps it and no leg of its class has docker already, exactly one leg of its
+# legs each class needs (the fewest the packing finds in which no leg's expected seconds, the runner
+# time its tests reserve, at least its longest test, then its exclusive tests, run past LEG_SECONDS
+# or its own longest test; at least one, never more than the job's maximum, so a tiny selection
+# starts one leg a class and an empty class one empty leg), the bootstrap's dealt partition and the
+# table's packed one (each test onto the leg it would end soonest, so the tests that reserve most of
+# the runner spread, and on a group route only the tests it is expected to execute counted), each
+# leg's expected seconds, flags and daily list, the docker fact of a ci-step test (the test Docker's
+# canary: in no part; where the route keeps it and no leg of its class has docker already, exactly
+# one leg of its
 # class gets it, the leg that ends soonest, which is the class's one empty leg where it selected no
 # test; an unimpacted canary, or one of a class the route leaves out, gives none), the time limits
 # (from expected seconds), the `legs` output every test job builds its matrix from, and the manifest
@@ -161,8 +163,6 @@ FAKE_BAZEL = textwrap.dedent(r'''
             print(f'    <source-file name={quoteattr(label)}/>')
             continue
         print(f'    <rule class={quoteattr(rule["kind"])} name={quoteattr(label)}>')
-        if rule.get("size"):
-            print(f'        <string name="size" value={quoteattr(rule["size"])}/>')
         if rule.get("tags"):
             print('        <list name="tags">' + "".join(f'<string value={quoteattr(t)}/>' for t in rule["tags"]) + '</list>')
         if rule.get("data"):
@@ -343,12 +343,14 @@ class Graph:
             handle.write(text)
         git("commit", "-q", "-am", f"change {path}", cwd=self.root)
 
-    def env(self, event="pull_request", ref="refs/pull/1/merge", daily_pair=""):
+    def env(self, event="pull_request", ref="refs/pull/1/merge", daily_pair="", fresh=""):
         return {**os.environ, "BAZEL": str(self.bazel), "FAKE_GRAPH": str(self.graph_path), "FAKE_LOG": str(self.log),
                 "GITHUB_OUTPUT": str(self.output), "GITHUB_RUN_ID": "46000000001", "GITHUB_RUN_ATTEMPT": "2",
-                "GITHUB_SHA": SHA, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_DAILY_PAIR": daily_pair}
+                "GITHUB_SHA": SHA, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_DAILY_PAIR": daily_pair,
+                "CI_FRESH": fresh}
 
-    def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge", daily_pair=""):
+    def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge", daily_pair="",
+               fresh=""):
         args = ["select", "--route", route, "--out", str(self.out)]
         if job:
             args += ["--job", job]
@@ -356,7 +358,7 @@ class Graph:
             path = self.tmp / "impacted.txt"
             path.write_text("".join(f"{line}\n" for line in impacted))
             args += ["--impacted", str(path), "--base", self.base]
-        return self.run(args, event=event, ref=ref, daily_pair=daily_pair)
+        return self.run(args, event=event, ref=ref, daily_pair=daily_pair, fresh=fresh)
 
     def run(self, args, **env):
         if args[0] == "select":
@@ -1070,8 +1072,8 @@ class Browser(unittest.TestCase):
 
 class Partition(unittest.TestCase):
     def test_bootstrap_deals_the_sorted_labels_in_turn(self):
-        # 45 tests at the default 60 s, four at a time, take twelve waves (720 s) on one leg, past
-        # LEG_SECONDS, so two legs, dealt in turn: six waves (360 s) each.
+        # 45 tests at the default 60 s, each holding a quarter of the runner, hold 675 s of it on one
+        # leg, past LEG_SECONDS, so two legs, dealt in turn: 345 s and 330 s.
         labels = [f"//extra:test_{n:02d}" for n in range(45)]
         graph = Graph(graph={label: {"kind": "sh_test"} for label in labels})
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
@@ -1087,7 +1089,7 @@ class Partition(unittest.TestCase):
         self.assertIn("//extra:test_00", graph.stderr)
         self.assertIn("no table", graph.stderr)
         for leg in legs.values():
-            self.assertEqual(leg["predicted_test_seconds"], 60 * math.ceil(len(leg["labels"]) / 4))
+            self.assertEqual(leg["predicted_test_seconds"], 60 * len(leg["labels"]) / 4)
 
     def table(self, **overrides):
         rows = {label: {"uncached_seconds": 10} for label in EVERYTHING}
@@ -1140,15 +1142,16 @@ class Partition(unittest.TestCase):
     def test_a_count_that_overruns_hides_no_smaller_count_that_fits(self):
         # A count that fits does not make the next one fit: a leg may run as long as its own
         # longest test, so repacking moves short tests off the long test's leg onto a leg that then
-        # overruns. These four fit on 1, 3 and 4 legs and not on 2, and one leg is the answer: the
-        # 900 s test runs the leg, and the three short ones run inside its time. A search that
-        # stops at the first count that fits, or bisects, gives 3 legs and two more setups.
+        # overruns. These three fit on 1 and 3 legs and not on 2, and one leg is the answer: the
+        # 900 s test runs the leg, and the two that hold the whole runner (350 + 300 s) fit inside its
+        # time beside its quarter (225 s). On two legs those two share a leg and hold it 650 s, past
+        # LEG_SECONDS. A search that bisects, or stops at the first count that fits from the top,
+        # gives 3 legs and two more setups.
         fixture = {"//probe:long_test": {"kind": "sh_test"},
-                   "//probe:wide_test": {"kind": "sh_test", "tags": ["cpu:3", "resources:memory:1500"]},
-                   "//probe:narrow_test": {"kind": "sh_test", "tags": ["cpu:3"]},
-                   "//probe:whole_test": {"kind": "sh_test", "tags": ["cpu:4", "resources:memory:3000"]}}
+                   "//probe:wide_test": {"kind": "sh_test", "tags": ["cpu:4"]},
+                   "//probe:narrow_test": {"kind": "sh_test", "tags": ["cpu:4"]}}
         rows = {"//probe:long_test": {"uncached_seconds": 900}, "//probe:wide_test": {"uncached_seconds": 350},
-                "//probe:narrow_test": {"uncached_seconds": 150}, "//probe:whole_test": {"uncached_seconds": 120}}
+                "//probe:narrow_test": {"uncached_seconds": 300}}
         graph = Graph(graph=fixture, table={"targets": rows})
         self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
         legs = graph.selection()["legs"]["test-arm64"]
@@ -1156,26 +1159,23 @@ class Partition(unittest.TestCase):
         self.assertEqual(legs["1"]["labels"], sorted(rows))
 
     def test_a_ceiling_that_overruns_hides_no_smaller_count_that_fits(self):
-        # The same four tests where the class may take two legs: two overruns, and one fits. A
+        # The same three tests where the class may take two legs: two overruns, and one fits. A
         # search that takes the ceiling once the ceiling overruns gives two legs, each with its own
         # setup, and the same 900 s slowest leg.
         import packing
-        times = {"//probe:long_test": 900.0, "//probe:wide_test": 350.0,
-                 "//probe:narrow_test": 150.0, "//probe:whole_test": 120.0}
-        held = {"//probe:long_test": (1.0, 100.0), "//probe:wide_test": (3.0, 1500.0),
-                "//probe:narrow_test": (3.0, 100.0), "//probe:whole_test": (4.0, 3000.0)}
-        self.assertEqual([round(seconds) for seconds in packing.pack(times, held, set(), 2)[1]], [900, 620])
+        times = {"//probe:long_test": 900.0, "//probe:wide_test": 350.0, "//probe:narrow_test": 300.0}
+        held = {"//probe:long_test": (1.0, 100.0), "//probe:wide_test": (4.0, 100.0),
+                "//probe:narrow_test": (4.0, 100.0)}
+        self.assertEqual([round(seconds) for seconds in packing.pack(times, held, set(), 2)[1]], [900, 650])
         parts, predicted = packing.partition(times, held, set(), 2)
         self.assertEqual((len(parts), [round(seconds) for seconds in predicted]), (1, [900]))
 
     def test_tests_that_hold_the_whole_runner_spread_across_the_legs(self):
         # Two exclusive tests, one cpu:4 test and one test whose memory reservation fills Bazel's
-        # budget each hold the whole runner, so a test beside one waits for it; twelve one-CPU
-        # tests share the runner four at a time. Longest first, each whole-runner test goes to a leg
-        # of its own, which ends sooner than one that holds another, and three short tests follow it
-        # on each: four legs of 500 s. The packing is greedy: three legs would do (both exclusive
-        # tests, the cpu:4 and memory tests, the twelve short tests, 600 s each), which it does not
-        # find.
+        # budget each hold the whole runner for their 300 s; twelve one-CPU tests of 200 s hold a
+        # quarter of it each, 600 s in all. 1,800 s of runner time over LEG_SECONDS: three legs. The
+        # cpu:4 and memory tests share one (600 s), and each exclusive test takes one with six short
+        # tests, which run before it (300 + 300 s).
         whole = {"//w:exclusive_a_test": ["exclusive"], "//w:exclusive_b_test": ["exclusive"],
                  "//w:cpu_test": ["cpu:4"], "//w:memory_test": ["resources:memory:8000"]}
         light = [f"//l:light_{n:02d}_test" for n in range(12)]
@@ -1186,46 +1186,32 @@ class Partition(unittest.TestCase):
         graph = Graph(graph=fixture, table={"targets": rows})
         self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
         legs = graph.selection()["legs"]["test-arm64"]
-        self.assertEqual(sorted(legs, key=int), [str(n) for n in range(1, 5)])
-        for entry in legs.values():
-            self.assertEqual(len(set(entry["labels"]) & set(whole)), 1, entry)
-            self.assertEqual(len(set(entry["labels"]) & set(light)), 3, entry)
-            self.assertEqual(entry["predicted_test_seconds"], 500)
+        self.assertEqual({n: (entry["labels"], entry["predicted_test_seconds"]) for n, entry in legs.items()},
+                         {"1": (["//w:cpu_test", "//w:memory_test"], 600),
+                          "2": (light[0::2] + ["//w:exclusive_a_test"], 600),
+                          "3": (light[1::2] + ["//w:exclusive_b_test"], 600)})
 
-    def test_a_cpu_request_counts_at_six_tenths_beside_a_running_test(self):
-        # Bazel counts a CPU request at 0.6 against the CPUs in use (MIN_NECESSARY_RATIO): beside a
-        # running one-CPU test, a cpu:4 test starts, since 1 + 0.6 x 4 <= 4, so a 300 s and a 200 s
-        # test end together at 300 s on one leg. A strict sum, 1 + 4 > 4, would run them one after the
-        # other, 500 s.
-        fixture = {"//c:one_test": {"kind": "sh_test"}, "//c:four_test": {"kind": "sh_test", "tags": ["cpu:4"]}}
-        rows = {"//c:one_test": {"uncached_seconds": 300}, "//c:four_test": {"uncached_seconds": 200}}
-        graph = Graph(graph=fixture, table={"targets": rows})
-        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
-        legs = graph.selection()["legs"]["test-arm64"]
-        self.assertEqual({n: entry["predicted_test_seconds"] for n, entry in legs.items()}, {"1": 300})
-
-    def test_a_rows_measured_cores_count_where_they_pass_the_tag(self):
-        # Two tests that reserve one CPU each run side by side: one leg of 600 s. Where the table
-        # measured each at 3 cores, the second waits for the first (3 + 0.6 x 3 > 4), 1,100 s, past
-        # the bound, so each takes a leg. Cores below the tag change nothing.
-        fixture = {"//m:a_test": {"kind": "sh_test"}, "//m:b_test": {"kind": "sh_test", "tags": ["cpu:2"]}}
-        for cores, expected in ((None, {"1": 600}), (3, {"1": 600, "2": 500}), (0.5, {"1": 600})):
-            with self.subTest(cores=cores):
-                rows = {"//m:a_test": {"uncached_seconds": 600}, "//m:b_test": {"uncached_seconds": 500}}
-                if cores is not None:
-                    for row in rows.values():
-                        row["cores"] = cores
+    def test_a_legs_expected_seconds_are_its_tests_runner_time_at_least_its_longest(self):
+        # A leg's expected seconds are its tests' seconds times their share of the runner, at least
+        # its longest test: a 300 s one-CPU test and a 200 s cpu:4 test hold 75 + 200 s, so the leg
+        # ends with the 300 s test; two cpu:4 tests of 300 and 200 s each hold the whole runner, so
+        # they run one after the other, 500 s.
+        for tags, expected in ((([], ["cpu:4"]), 300), ((["cpu:4"], ["cpu:4"]), 500)):
+            with self.subTest(tags=tags):
+                fixture = {"//c:long_test": {"kind": "sh_test", "tags": tags[0]},
+                           "//c:short_test": {"kind": "sh_test", "tags": tags[1]}}
+                rows = {"//c:long_test": {"uncached_seconds": 300}, "//c:short_test": {"uncached_seconds": 200}}
                 graph = Graph(graph=fixture, table={"targets": rows})
                 self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
                 legs = graph.selection()["legs"]["test-arm64"]
-                self.assertEqual({n: entry["predicted_test_seconds"] for n, entry in legs.items()}, expected)
+                self.assertEqual({n: entry["predicted_test_seconds"] for n, entry in legs.items()}, {"1": expected})
 
     def test_a_full_selection_packs_in_a_few_seconds(self):
         # 760 one-CPU tests and a dozen that reserve more, as a full arm64 selection holds: packing
         # them took about 10 s when each leg was simulated again for each test at each count
-        # (targets job 154358720476), and takes about 3 s now, since no count of a merge group's
-        # selection keeps every leg within ten minutes, so the search tries each count up to the
-        # job's maximum. The targets job logs each class's packing time.
+        # (targets job 154358720476), and takes about 12 ms now that a leg's expected seconds are a
+        # sum, though no count of this selection keeps every leg within ten minutes, so the search
+        # tries each count up to the job's maximum. The targets job logs each class's packing time.
         heavy = {f"//h:t{n}_test": tags for n, tags in enumerate(
             [["cpu:4"]] * 3 + [["cpu:8"]] * 3 + [["resources:memory:5000"]] * 2 + [["cpu:3", "resources:memory:7500"]] * 2)}
         fixture = {label: {"kind": "sh_test", "tags": tags} for label, tags in heavy.items()}
@@ -1237,26 +1223,13 @@ class Partition(unittest.TestCase):
         self.assertIsNotNone(packed, graph.stderr)
         self.assertLess(int(packed.group(1)), 8000)
 
-    def test_an_untagged_tests_memory_follows_its_size(self):
-        # Bazel reserves 20 MB for a small test and 100 MB for a medium one (TestTargetProperties):
-        # beside a test that reserves 7,975 MB, the small one fits (7,995 MB) and the medium one waits
-        # for it (8,075 MB), so the pair takes one leg of 600 s or, 1,100 s together being past the
-        # bound, two.
-        for size, expected in (("small", {"1": 600}), ("medium", {"1": 600, "2": 500})):
-            with self.subTest(size=size):
-                fixture = {"//z:big_test": {"kind": "sh_test", "tags": ["resources:memory:7975"]},
-                           "//z:other_test": {"kind": "sh_test", "size": size}}
-                rows = {"//z:big_test": {"uncached_seconds": 600}, "//z:other_test": {"uncached_seconds": 500}}
-                graph = Graph(graph=fixture, table={"targets": rows})
-                self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
-                legs = graph.selection()["legs"]["test-arm64"]
-                self.assertEqual({n: entry["predicted_test_seconds"] for n, entry in legs.items()}, expected)
-
-    def test_tests_whose_memory_overflows_the_budget_run_one_after_another(self):
+    def test_tests_whose_memory_fills_the_budget_hold_the_runner(self):
         # Two tests that each reserve 7,500 MB of the 8,000 MB Bazel hands out cannot run at once:
         # the second waits for the first (api_dispatch_cli_test waited 750 s for api_test in test-arm64
-        # leg 1 of run 49969380027). Two one-CPU tests of the same lengths run side by side.
-        for tags, expected in ((["resources:memory:7500"], 500), ([], 300)):
+        # leg 1 of run 49969380027). Each holds 15/16 of the runner, so the pair holds it 469 s of the
+        # 500 s Bazel takes. Two one-CPU tests of the same lengths run side by side: the leg ends with
+        # the 300 s one.
+        for tags, expected in ((["resources:memory:7500"], 468.75), ([], 300)):
             with self.subTest(tags=tags):
                 fixture = {"//m:long_test": {"kind": "sh_test", "tags": tags},
                            "//m:short_test": {"kind": "sh_test", "tags": tags}}
@@ -1266,6 +1239,14 @@ class Partition(unittest.TestCase):
                 legs = graph.selection()["legs"]["test-arm64"]
                 self.assertEqual(list(legs), ["1"])
                 self.assertEqual(legs["1"]["predicted_test_seconds"], expected)
+
+    def test_what_a_test_reserves_is_read_from_its_tags_alone(self):
+        # A test that names no memory reserves its size's (TestTargetProperties: at most 800 MB),
+        # less of the runner than the 2,000 MB of its one CPU's quarter, so needs counts none.
+        import targets
+        self.assertEqual(targets.needs("//z:plain_test", ["block-network"]), (1.0, 0.0))
+        self.assertEqual(targets.needs("//z:big_test", ["cpu:3", "resources:memory:7500"]), (3.0, 7500.0))
+        self.assertEqual(targets.needs("//z:cpu_test", ["resources:cpu:2"]), (2.0, 0.0))
 
     def test_a_new_test_with_no_row_is_packed_at_its_jobs_p90(self):
         # //a:arm2_test is a test a change adds: the table holds no row for it. It runs, packed at
@@ -1287,7 +1268,8 @@ class Partition(unittest.TestCase):
     def test_a_new_tests_estimate_sets_its_legs_expected_seconds(self):
         # Ten one-CPU tests measured at 10 to 100 s and a new exclusive test with no row: the new one
         # is packed at their nearest-rank 90th percentile, 90 s, and runs alone after the ten, which
-        # run four at a time, so its estimate is part of the leg's expected seconds.
+        # hold a quarter of the runner each (550 / 4 s), so its estimate is part of the leg's
+        # expected seconds.
         measured = {f"//n:t{n:02d}_test": 10 * n for n in range(1, 11)}
         fixture = {label: {"kind": "sh_test"} for label in measured}
         fixture["//n:new_test"] = {"kind": "sh_test", "tags": ["exclusive"]}
@@ -1296,11 +1278,48 @@ class Partition(unittest.TestCase):
         self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
         legs = graph.selection()["legs"]["test-arm64"]
         self.assertEqual(list(legs), ["1"])
-        slots = [0] * 4
-        for seconds in sorted(measured.values(), reverse=True):
-            slots[slots.index(min(slots))] += seconds
-        self.assertEqual(legs["1"]["predicted_test_seconds"], max(slots) + 90)
+        self.assertEqual(legs["1"]["predicted_test_seconds"], sum(measured.values()) / 4 + 90)
         self.assertIn("is packed at 90 s, the 90th percentile of the job's rows this run: //n:new_test", graph.stderr)
+
+    def test_a_group_run_packs_only_the_tests_it_is_expected_to_execute(self):
+        # Nine one-CPU tests of 400 s hold 900 s of a runner, past LEG_SECONDS: two legs. On the group
+        # route Bazel's test cache answers the tests the change did not reach, so with bazel-diff's
+        # impacted targets the packing counts only the two impacted tests and the one tagged external
+        # (300 s of runner time): one leg, which ends with a 400 s test. The cached tests still run on
+        # it, so its time limit counts all nine (900 s). A fresh run, a run that owes the daily pair,
+        # and a run with no impacted file execute every test: two legs.
+        labels = [f"//e:t{n}_test" for n in range(8)]
+        fixture = {label: {"kind": "sh_test"} for label in labels}
+        fixture["//e:ext_test"] = {"kind": "sh_test", "tags": ["external"]}
+        rows = {label: {"uncached_seconds": 400} for label in fixture}
+        cases = {"impacted": ({"impacted": labels[:2]}, 1), "fresh": ({"impacted": labels[:2], "fresh": "true"}, 2),
+                 "daily pair": ({"impacted": labels[:2], "daily_pair": "true"}, 2), "no impacted file": ({}, 2)}
+        limits = {}
+        for name, (kwargs, count) in cases.items():
+            with self.subTest(name):
+                graph = Graph(graph=fixture, table={"targets": rows})
+                self.assertEqual(graph.select("group", event="merge_group", **kwargs).returncode, 0, graph.stderr)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertEqual(len(legs), count, legs)
+                self.assertEqual(sorted(label for leg in legs.values() for label in leg["labels"]), sorted(fixture))
+                limits[name] = graph.timeouts()["test-arm64-1"]
+                if name == "impacted":
+                    self.assertEqual(legs["1"]["predicted_test_seconds"], 400)
+                    self.assertIn("test-arm64: 3 of 9 selected tests are expected to execute", graph.stderr)
+        # The limit of the one leg counts its nine tests at their seconds: longer than a leg of the
+        # two-leg packing, which holds half of them.
+        self.assertGreater(limits["impacted"], limits["no impacted file"])
+
+    def test_cached_tests_spread_evenly_across_the_legs(self):
+        # A test the cache is expected to answer packs at 0 s and changes no leg's seconds, so it
+        # goes to the leg with the fewest tests: twelve of them split six and six beside two long
+        # impacted tests, one on each leg, not twelve onto the first.
+        import packing
+        times = {"//s:long_a_test": 900.0, "//s:long_b_test": 900.0, **{f"//s:c{n:02d}_test": 0.0 for n in range(12)}}
+        held = {label: (1.0, 0.0) for label in times}
+        parts, predicted = packing.pack(times, held, set(), 2)
+        self.assertEqual([len(part) for part in parts], [7, 7])
+        self.assertEqual(predicted, [900.0, 900.0])
 
     def test_all_legs_cover_each_selected_target_once_when_targets_outnumber_legs(self):
         # Dropping a leg, duplicating a label, or omitting a part file must fail this check.
