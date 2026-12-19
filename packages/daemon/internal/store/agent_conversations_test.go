@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -177,8 +178,8 @@ func TestRoleConversationsAreNewestFirstWithRegisteredBeforeScanned(t *testing.T
 
 // The boot's restore records every session the history lacks in one scan (agenthistory's
 // Recorder.Restore), so a scan of a project of production size, 7,508 claims and half as many
-// abandoned sessions again, is one transaction of one statement whatever its size, begin, the
-// insert and commit, and records every one.
+// abandoned sessions again, is one transaction holding one insert whatever its size, and records
+// every one. The transaction's own statements (begin, the read of its id, commit) are not inserts.
 func TestAScanOfAProjectOfProductionSizeIsOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -187,13 +188,22 @@ func TestAScanOfAProjectOfProductionSizeIsOneStatement(t *testing.T) {
 	for n := range cap(cs) {
 		cs = append(cs, testerConversation(fmt.Sprintf("ses-%05d", n), at(n%60)))
 	}
-	tracer := &statementTracer{}
-	recorded, err := statementTracedStore(t, s, tracer).ScanConversations(ctx, cs)
+	sent := &sentStatements{}
+	recorded, err := statementTracedStore(t, s, sent).ScanConversations(ctx, cs)
 	if err != nil || recorded != len(cs) {
 		t.Fatalf("the scan recorded %d of %d conversations, %v; want every one", recorded, len(cs), err)
 	}
-	if sent := tracer.sent.Load(); sent != 3 {
-		t.Fatalf("the scan of %d conversations sent %d statements; want three: begin, the insert and commit", len(cs), sent)
+	var inserts, transaction []string
+	for _, statement := range sent.statements() {
+		if strings.Contains(statement, "insert into agent_conversations") {
+			inserts = append(inserts, statement)
+		} else {
+			transaction = append(transaction, statement)
+		}
+	}
+	t.Logf("the scan's transaction sent %q besides its inserts", transaction)
+	if len(inserts) != 1 || len(transaction) > 3 {
+		t.Fatalf("the scan of %d conversations sent %d inserts and %d other statements %q; want one insert in one transaction", len(cs), len(inserts), len(transaction), transaction)
 	}
 }
 

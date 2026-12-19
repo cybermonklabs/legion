@@ -255,7 +255,10 @@ func (m *Mirror) writeAll(ctx context.Context) registrywrite.Outcome {
 	if !m.booted {
 		rows, err := m.cfg.Store.AgentConversations(ctx, m.cfg.Project)
 		if err != nil {
-			m.cfg.Log.Warn("legion daemon could not read its conversation history for the agent registry; trying again", "error", err)
+			// A read the stop ended, by cancelling ctx, is no failure: Run returns next.
+			if ctx.Err() == nil {
+				m.cfg.Log.Warn("legion daemon could not read its conversation history for the agent registry; trying again", "error", err)
+			}
 			return registrywrite.Failed
 		}
 		batches := m.batchesOf(rows)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/registrywrite"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -104,6 +106,44 @@ func (s *fakeStore) AgentConversations(_ context.Context, project string) ([]sto
 		}
 	}
 	return rows, nil
+}
+
+// unreadStore is a history whose read ends with its context, as the store's does, and otherwise
+// fails with failure.
+type unreadStore struct {
+	fakeStore
+	failure error
+}
+
+func (s *unreadStore) AgentConversations(ctx context.Context, _ string) ([]store.AgentConversation, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("read the conversations: %w", err)
+	}
+	return nil, s.failure
+}
+
+// A read of the history that the daemon's stop ended, by cancelling the context the mirror runs on,
+// is no failure: the mirror logs nothing of it, and stops. The control is a read that fails under a
+// live context, logged at WARN to be tried again.
+func TestAHistoryReadTheStopEndedLogsNothing(t *testing.T) {
+	_, server := newStandIn(t)
+	log := &logs{}
+	st := &unreadStore{failure: errors.New("the database did not answer")}
+	m := NewMirror(MirrorConfig{BaseURL: server.URL + "/", Token: listenerToken, Project: legionProject, Store: st, Clock: newFakeClock(), Log: log.logger()})
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	if result := m.writeAll(stopped); result != registrywrite.Failed {
+		t.Fatalf("a read the stop ended came to %v, want it tried again (Failed)", result)
+	}
+	if lines := log.lines("could not read its conversation history"); len(lines) != 0 {
+		t.Fatalf("a read the stop ended was logged: %q", lines)
+	}
+	if result := m.writeAll(context.Background()); result != registrywrite.Failed {
+		t.Fatalf("a failed read came to %v, want it tried again (Failed)", result)
+	}
+	if lines := log.lines("level=WARN", "could not read its conversation history"); len(lines) != 1 {
+		t.Fatalf("a failed read under a live context logged %q, want one WARN line", lines)
+	}
 }
 
 // beat is one heartbeat the stand-in took.
