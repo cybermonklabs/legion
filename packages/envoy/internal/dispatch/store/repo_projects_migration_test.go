@@ -3,13 +3,13 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // repoProjectsDefaultVersion is the migration that adds a project's default repository and an
@@ -116,20 +116,21 @@ func isSQLState(err error, code string) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == code
 }
 
-// awaitMigrationLockWait waits until a backend of store's database other than the pool's own
-// poll waits on a lock: the migration, queued behind a writer's open transaction. Its one bound is
-// the test binary's deadline less testwait's margin (testwait.Until).
-func awaitMigrationLockWait(t *testing.T, store *Store) {
+// awaitMigrationLockWait waits until the runner's backend (runnerBackend) waits on a lock the
+// backend writer holds or is queued for ahead of it (pg_blocking_pids): the migration, queued
+// behind a writer's open transaction. A session of any other call waiting on a lock is never taken
+// for it. Its one bound is the test binary's deadline less testwait's margin (testwait.Until).
+func awaitMigrationLockWait(t *testing.T, store *Store, writer uint32) {
 	t.Helper()
-	testwait.Until(t, "the migration to wait on the writer's lock (a backend of this database waiting on a Lock)", func() (int, bool) {
-		var waiting int
+	testwait.Until(t, fmt.Sprintf("the runner's backend to wait on the writer's lock (backend %d)", writer), func() (bool, bool) {
+		var waiting bool
 		if err := store.Pool.QueryRow(context.Background(), `
-			select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and pid <> pg_backend_pid()
-		`).Scan(&waiting); err != nil {
+			select exists (select 1 from pg_stat_activity
+			where pid in (`+runnerBackend+`) and $2 = any(pg_blocking_pids(pid)))
+		`, migrationLockKey, int32(writer)).Scan(&waiting); err != nil {
 			t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 		}
-		return waiting, waiting > 0
+		return waiting, waiting
 	})
 }
 
@@ -154,7 +155,7 @@ func TestMigrationCountsAnOverDeepIssueCommittedWhileItWaits(t *testing.T) {
 	}
 	applied := make(chan error, 1)
 	go func() { applied <- store.migrate(ctx, migrationsThrough(t, repoProjectsDefaultVersion)) }()
-	awaitMigrationLockWait(t, store)
+	awaitMigrationLockWait(t, store, writer.Conn().PgConn().PID())
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the writer: %v", err)
 	}

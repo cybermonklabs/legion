@@ -13,21 +13,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// waitForQueuedLock waits until some session is queued, not yet granted, for mode on relation: a
-// migration the test started, which the test then holds up or races. Its one bound is the test
-// binary's deadline less testwait's margin (testwait.Until).
-func waitForQueuedLock(t *testing.T, store *Store, relation, mode string) {
+// waitForQueuedLock waits until the runner's backend (runnerBackend) is queued, not yet granted,
+// for mode on relation, and returns that backend's pid: the migration the test started, which the
+// test then holds up or races. A session of any other call queued for the same lock is never taken
+// for it. Its one bound is the test binary's deadline less testwait's margin (testwait.Until).
+func waitForQueuedLock(t *testing.T, store *Store, relation, mode string) uint32 {
 	t.Helper()
 	ctx := context.Background()
-	testwait.Until(t, fmt.Sprintf("a session to queue for %s's %s", relation, mode), func() (bool, bool) {
-		var waiting bool
+	return testwait.Until(t, fmt.Sprintf("the runner's backend to queue for %s's %s", relation, mode), func() (uint32, bool) {
+		var pid int32
 		if err := store.Pool.QueryRow(ctx, `
-			select exists(select 1 from pg_locks where relation = $1::regclass and mode = $2 and not granted
-				and database = (select oid from pg_database where datname = current_database()))
-		`, relation, mode).Scan(&waiting); err != nil {
+			select coalesce((select pid from pg_locks where relation = $2::regclass and mode = $3 and not granted
+				and database = (select oid from pg_database where datname = current_database())
+				and pid in (`+runnerBackend+`) limit 1), 0)
+		`, migrationLockKey, relation, mode).Scan(&pid); err != nil {
 			t.Fatalf("read pg_locks: %v", err)
 		}
-		return waiting, waiting
+		return uint32(pid), pid != 0
 	})
 }
 
