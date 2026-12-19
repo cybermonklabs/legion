@@ -112,6 +112,7 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.TellCloseHolds(ctx, tx, issue)
 	}},
+	workflow.EffectCarryOwe: {carry: Core.carryOwe},
 }
 
 // awaitAgent carries an await_agent: the busy start the engine handed the core (Events.AwaitAgent)
@@ -122,6 +123,40 @@ func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workf
 		return c.keepAgentWait(ctx, tx, subject, f, h.begun)
 	}
 	return c.oweTask(ctx, tx, subject, f)
+}
+
+// carryOwe carries an owe of the generation a re-admission left to the generation subject stands
+// in (the core's carry_owe): the live projection of its step obligation names that generation, so
+// the loader reads it as the generation's own (owedOn), and its queued start serves it, with the
+// start error recorded against it (record.Store.CarryOwedStart). Its episode stays open, so its
+// deadline and its points stand. The subject of an open step obligation names one live
+// projection; none, or more than one, is an error.
+func (c Core) carryOwe(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+	issue, err := c.issue(ctx, tx, subject)
+	if err != nil {
+		return err
+	}
+	obligation := fmt.Sprintf("%s/%s/%d/%s/%d", subject, f.Owe.Task, f.Owe.Place, f.Owe.Role, f.Owe.Entry)
+	rows, err := tx.Query(ctx, `update core_live_obligations o set generation = $5
+		from core_live_obligations old
+		where o.core = $1 and o.project = $2 and o.issue = $3 and o.kind = $4 and o.subject = $6
+			and old.core = o.core and old.project = o.project and old.kind = o.kind and old.subject = o.subject and old.episode = o.episode
+		returning o.episode, old.generation`, Name, issue.Project, subject, workflow.ObligationStep, int64(issue.Generation), obligation)
+	if err != nil {
+		return fmt.Errorf("carry the owe %s to run %d: %w", obligation, issue.Generation, err)
+	}
+	type carried struct{ episode, from int64 }
+	moved, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (carried, error) {
+		var m carried
+		return m, row.Scan(&m.episode, &m.from)
+	})
+	if err != nil {
+		return fmt.Errorf("carry the owe %s to run %d: %w", obligation, issue.Generation, err)
+	}
+	if len(moved) != 1 {
+		return fmt.Errorf("carry the owe %s to run %d: %d live obligations hold that subject, want one", obligation, issue.Generation, len(moved))
+	}
+	return c.store.CarryOwedStart(ctx, tx, issue.Project, subject, moved[0].episode, uint64(moved[0].from), issue.Generation, issue.Tree)
 }
 
 // queueMessage carries a notice, a post, a role message or a tell: behind the apply's queued

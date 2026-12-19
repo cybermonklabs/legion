@@ -31,7 +31,8 @@ import (
 // than its linger (TreeWaits, read from the tree's root at each Load, never kept), its waits for an
 // agent (AgentWaiters), and, for a settle, the pull request of its task at its merge's gate, else of
 // its task held before its retro (settleSubject); and,
-// from what the runner keeps, the tasks still owed and the last effect id minted. Applied is left
+// from what the runner keeps, the tasks still owed, of the issue's generation but at the opening of
+// a generation, which reads every generation's (owedOn), and the last effect id minted. Applied is left
 // empty: the runner
 // answers every spent key before the step, so the key of the event it loads for is never one the
 // issue applied. A task that breaks the core's contract on the tasks that merge is refused, naming
@@ -77,7 +78,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
-	owed, err := owedOn(ctx, tx, issue.Project, issue.Key, kept.Effects)
+	owed, err := owedOn(ctx, tx, *issue, kept.Effects, e.Kind == workflow.EventReadmitted)
 	if err != nil {
 		return workflow.State{}, err
 	}

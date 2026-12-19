@@ -121,6 +121,44 @@ func settleStart(s State, at core.Time, starting StartPlace) (State, []Effect) {
 	return st.s, st.effects
 }
 
+// readmitted is the opening of the issue's generation (EventReadmitted): the record holds the new
+// generation, its carried plan, and the open runs it carries moved to it, and every owe the state
+// holds is one the generation it left made. Each owe whose task the new generation holds running
+// at the owe's place is carried to it (carry_owe), keeping its episode; every other owe is
+// withdrawn as run end. Then each open run that is over ends (endOverRuns), each of another
+// generation among them, so no owe and no run of the generation left stays open. A start held on a
+// wait of that generation is left to the next agent_available, which withdraws it as run end
+// (invalidAgentWait).
+//
+// Obligations (C5): it withdraws, as run end, the step obligation of each owe it does not carry and
+// of each task Owed still holds for a run it ends; it opens and closes none, and the obligation of a
+// carried owe stays open.
+func readmitted(s State, at core.Time) (State, []Effect) {
+	st := &stepping{s: s, at: at}
+	var kept []Owed
+	for _, o := range s.Owed {
+		if !carries(s, o.Task, o.Place) {
+			st.emit(Effect{Kind: EffectMoot, Moot: core.Moot{Kind: ObligationStep, Subject: subjectOf(s.Issue, o.Task, o.Place, o.Role, o.Entry),
+				Episode: int64(o.Effect), By: core.RunEnd}})
+			continue
+		}
+		st.emit(Effect{Kind: EffectCarryOwe, Owe: Owe{Claim: o.Claim, Role: o.Role, Task: o.Task, Place: o.Place, Entry: o.Entry}})
+		kept = append(kept, o)
+	}
+	if len(kept) != len(s.Owed) {
+		st.s.Owed = kept
+	}
+	st.endOverRuns(nil)
+	return st.s, st.effects
+}
+
+// carries says whether the state holds task running at place: an owe of an earlier generation there
+// is the new generation's to keep (readmitted).
+func carries(s State, task string, place int64) bool {
+	ti, ok := taskIndex(s.Tasks, task)
+	return ok && s.Tasks[ti].At == place && s.Tasks[ti].State == TaskRunning
+}
+
 // endOverRuns ends each of the issue's own open runs that is over (runOver, with starting the place a
 // start is about to begin at, nil for none), in OpenRuns' order, and drops it from OpenRuns (the
 // engine's settleRuns, of the loaded issue alone): end_step names the run, its Generation among it,

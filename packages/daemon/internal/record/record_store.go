@@ -543,6 +543,11 @@ type Store interface {
 	// CarryRunRetro copies the run's start and its retro's start from generation fromGen to toGen
 	// of the same issue, in toTree, for an orphan carried into a tree of its own.
 	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
+	// CarryOpenRuns moves each open run of issue at generation fromGen whose task the plan of
+	// generation toGen holds running at the run's place to toGen, for an orphan carried into a tree
+	// of its own: its run goes on in that tree. The run keeps its count of starts and the step
+	// record its start wrote (Run.Kept).
+	CarryOpenRuns(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64) error
 	// SessionClaimsTree says whether the agent session holds a claim in the tree.
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
@@ -1679,6 +1684,10 @@ type Store interface {
 	RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error)
 	StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error)
 	ClearStartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) error
+	// CarryOwedStart moves the queued start of the workflow core's owed effect owedEffect, and the
+	// start error recorded against it, from generation from to generation to, in tree: a
+	// re-admission carries that owe (the core's carry_owe).
+	CarryOwedStart(ctx context.Context, tx pgx.Tx, project, issue string, owedEffect int64, from, to uint64, tree string) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the

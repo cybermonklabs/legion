@@ -247,6 +247,29 @@ func (s *Postgres) ClearStartFailure(ctx context.Context, tx pgx.Tx, project, is
 	return err
 }
 
+// CarryOwedStart moves the start of the workflow core's owed effect owedEffect from generation
+// from to generation to, in tree, where a re-admission carries that owe (the core's carry_owe):
+// each queued start of issue that carries the owed effect and that no live lease holds serves the
+// new generation and the tree the issue roots, its obligation of that generation, so the outbox's
+// generation fence runs it; and the start error recorded against the owed start at from is kept
+// against it at to, which the obligation's end clears (ClearStartFailure). A start a live lease
+// holds is a lane's already, which runs it as it read it.
+func (s *Postgres) CarryOwedStart(ctx context.Context, tx pgx.Tx, project, issue string, owedEffect int64, from, to uint64, tree string) error {
+	if _, err := tx.Exec(ctx, `update outbox set payload = payload || jsonb_build_object('generation', $3::bigint, 'tree', $4::text)
+			|| case when payload ? 'obligationGeneration' then jsonb_build_object('obligationGeneration', $3::bigint) else '{}'::jsonb end
+		where kind = $5 and issue = $1 and payload->>'op' = 'start' and (payload->>'owedEffect')::bigint = $2
+			and not coalesce(lease_token <> '' and lease_until > now(), false)`,
+		issue, owedEffect, int64(to), tree, string(OutboxKindSupervise)); err != nil {
+		return fmt.Errorf("carry the start of %s's owed effect %d to run %d: %w", issue, owedEffect, to, err)
+	}
+	if _, err := tx.Exec(ctx, `update core_start_errors set generation = $4
+		where project = $1 and issue = $2 and generation = $3 and owed_effect = $5`,
+		project, issue, int64(from), int64(to), owedEffect); err != nil {
+		return fmt.Errorf("carry the start error of %s's owed effect %d to run %d: %w", issue, owedEffect, to, err)
+	}
+	return nil
+}
+
 // RecordRefusedStart records why the engine queued no start of an owed step (the workflow's
 // refuseLostStart: the deployment no longer defines its role or model), against that step's owed
 // effect at the obligation's generation, as the start error StartFailure reads and the obligation's

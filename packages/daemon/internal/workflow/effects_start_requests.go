@@ -226,6 +226,11 @@ type startMarks struct {
 	// obligation is the original episode of an owed start, not a resend's newer effect.
 	obligation           *record.ObligationRef
 	obligationGeneration uint64
+	// carried says the start is one the opening of a generation hands the core on the state that
+	// opening carried (StartCarriedSteps): the fact's settle gives it with no settle of the issue's
+	// runs before it (giveStarts), so the run and the owe the opening carried at its place stand,
+	// and the core answers a carried owe with nothing. It rides on no request.
+	carried bool
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one

@@ -24,6 +24,11 @@ type CoreEvents interface {
 	// attestations, its own runs that are over, its own retro held for its children, and its own
 	// carried join waits.
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
+	// Readmitted has the core open the generation issue stands in once the fact wrote it (a
+	// re-admission, a next change, a child's re-entry, an adoption), with its carried plan and the
+	// open runs it carries: the core carries each owe the generation left whose task it carries at
+	// the owe's place, withdraws every other, and ends the runs left open. key names the opening.
+	Readmitted(ctx context.Context, tx pgx.Tx, issue, key string) error
 	// AgentAvailable has the core hand on each agent the fact freed of issue (SettleFact, after the
 	// starts the settle of the fact's turn made are given): the earliest start held for an agent
 	// that no running step holds starts.
