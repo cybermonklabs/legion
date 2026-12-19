@@ -72,20 +72,6 @@ const stampTaskProgress = `
 	select key, tasks_version, '` + TaskProgressRule + `' from counted
 	on conflict (issue_key) do update set counted_version = excluded.counted_version, rule = excluded.rule`
 
-// RecordTaskProgressMarkdown is RecordTaskProgress for a caller that holds the canonical markdown
-// of a version rather than the tree it was rendered from: the seed, which writes its rows itself
-// (cmd/dispatch-seed), and the test hook that stores a version directly (testhooks.go). A write
-// through the document service counts the tree it stored instead (Stored, RecordTaskProgress). The
-// markdown is read for its task items alone (pmdoc.CountTasksMarkdown): a count never needs the
-// whole document to fit the Proof schema.
-func RecordTaskProgressMarkdown(ctx context.Context, tx pgx.Tx, artifactID, markdown string) error {
-	progress, err := pmdoc.CountTasksMarkdown(markdown)
-	if err != nil {
-		return fmt.Errorf("count the stored document's task items: %w", err)
-	}
-	return recordTaskProgress(ctx, tx, artifactID, progress)
-}
-
 // latestPrimaryVersion is the number of the latest version of issue i's primary document, in a
 // query whose `from issues i` is in scope: the greatest artifact_versions.number of that document,
 // or 0 for an issue whose document has no version row, which a count taken from no version
