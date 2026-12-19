@@ -278,7 +278,10 @@ func (g CloudSQL) read(ctx context.Context, rec *recorder) (Reading, error) {
 		return Reading{}, err
 	}
 	settingsBytes := instance.Settings.DataDiskSizeGB << 30
-	provisioned := Provisioned(int64(math.Round(quota)), settingsBytes)
+	provisioned, err := Provisioned(int64(math.Round(quota)), settingsBytes)
+	if err != nil {
+		return Reading{}, fmt.Errorf("%s of %s: %w", diskQuotaMetric, g.databaseID(), err)
+	}
 	return Reading{
 		ProvisionedBytes: provisioned,
 		FreeBytes:        provisioned - int64(math.Round(used)),

@@ -61,7 +61,10 @@ func (f Fixed) Read(ctx context.Context) (Reading, error) {
 	if err != nil {
 		return Reading{}, fmt.Errorf("the fixed gauge's file %s: %w", f.Path, err)
 	}
-	provisioned := Provisioned(file.QuotaBytes, file.SettingsBytes)
+	provisioned, err := Provisioned(file.QuotaBytes, file.SettingsBytes)
+	if err != nil {
+		return Reading{}, fmt.Errorf("the fixed gauge's file %s: %w", f.Path, err)
+	}
 	return Reading{
 		ProvisionedBytes: provisioned,
 		FreeBytes:        provisioned - file.UsedBytes,
