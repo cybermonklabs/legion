@@ -41,7 +41,8 @@ download() {
   mkdir -p "$work/targets"
   gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name ci-targets --dir "$work/targets"
 }
-if ! gh_read download; then
+# To stderr: gh_read puts gh's output inside a stop-commands block only where stdout is stderr.
+if ! gh_read download >&2; then
   note "ci-ok untouched: UNKNOWN: the ci-targets artifact of run $GITHUB_RUN_ID could not be downloaded"
   finish
 fi

@@ -68,7 +68,7 @@ jobs:
         run: |
           . .github/scripts/ci-log-guard.sh
           ci_log_guard bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
-          runtime_inputs="$(bazel info --config=ci execution_root)/$(ci_log_guard_stderr bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)"
+          runtime_inputs="$(ci_log_guard_stderr bazel info --config=ci execution_root)/$(ci_log_guard_stderr bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)"
           "$runtime_inputs" browser full >> "$GITHUB_ENV"
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         timeout-minutes: 34
@@ -231,7 +231,7 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#what-the-legs-take-from-bazel
       - name: Find this tree's web dist, which the build above downloaded
         id: web-dist
-        run: . .github/scripts/ci-log-guard.sh && echo "dir=$(bazel info --config=ci execution_root)/$(ci_log_guard_stderr bazel cquery --config=ci --output=files //packages/dispatch:web_dist)" >> "$GITHUB_OUTPUT"
+        run: . .github/scripts/ci-log-guard.sh && echo "dir=$(ci_log_guard_stderr bazel info --config=ci execution_root)/$(ci_log_guard_stderr bazel cquery --config=ci --output=files //packages/dispatch:web_dist)" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/dispatch-browser.md#retention-pair
       - name: Find the retention pair the roll rows need
         id: retention

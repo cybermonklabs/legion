@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The role-takeover smoke clients (`scripts/role-takeover/clients.sh`) print what a network command's server
+  says inside a stop-commands block of `.github/scripts/ci-log-guard.sh`, so a server's text in a CI log cannot
+  become a workflow command.
+time: 2026-12-19T05:10:35Z
+custom:
+    Issue: INFRA-8091

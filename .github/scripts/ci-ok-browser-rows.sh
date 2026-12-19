@@ -53,7 +53,8 @@ download() {
   gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$1" --dir "$2"
 }
 
-gh_read download ci-targets "$work/targets" ||
+# To stderr: gh_read puts gh's output inside a stop-commands block only where stdout is stderr.
+gh_read download ci-targets "$work/targets" >&2 ||
   fail "the ci-targets artifact of run $GITHUB_RUN_ID could not be downloaded"
 expected="$work/targets/browser-expected.json"
 selection="$work/targets/selection.json"
@@ -81,7 +82,7 @@ names=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB
 count=0
 while IFS= read -r name; do
   [[ $name == bazel-bep-test-browser-* ]] || continue
-  gh_read download "$name" "$work/records/$name" ||
+  gh_read download "$name" "$work/records/$name" >&2 ||
     fail "the artifact $name of run $GITHUB_RUN_ID could not be downloaded"
   count=$((count + 1))
 done <<< "$names"
