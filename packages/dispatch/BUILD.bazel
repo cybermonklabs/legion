@@ -327,7 +327,9 @@ bun_script_test(
 # runs there over the directory, which it searches itself, and it exits 2 where the directory
 # holds no patch: a check that applied nothing has shown nothing. A fault mutates a spec or a
 # harness module as well as the app, so the copy holds every TypeScript file of e2e/ beside the
-# app program's files. Each fault applies with the declared patch.
+# app program's files, and the concurrent witness's faults mutate the document service's
+# schema-admission re-check, so it holds that package's files too. Each fault applies with the
+# declared patch.
 bun_script_test(
     name = "e2e_planted_faults_apply",
     command = [
@@ -344,6 +346,7 @@ bun_script_test(
     ) + [
         "e2e/tools/apply-planted-faults.sh",
         ":typecheck_web_files",
+        "//packages/envoy/internal/dispatch/docs:all_files",
     ],
     directory = ".",
     overlay = API_GENERATED,
