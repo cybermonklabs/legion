@@ -40,7 +40,7 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"the slot holders' read gives each claim its own start", holderClaimsReadEachClaimsOwnStart},
 		{"the pause's stops ask the stop of the second claim of a role", pauseStopsReachSecondClaim},
 		{"the close's suspension waits for the second claim of a role that may still run", issueStopFencesWaitsForSecondClaim},
-		{"the tree's cleanup waits for the second claim of a role that has not retired", pendingTreeClaimsWaitsForSecondClaim},
+		{"the tree's cleanup waits for the second claim of a role that may still run", pendingTreeClaimsWaitsForSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
 	}

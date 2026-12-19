@@ -270,9 +270,9 @@ func TestAnOperatorsStopOfASlottedWorkerHolds(t *testing.T) {
 }
 
 // workingPane is the process a claim at work records, as a launch under the tmux runtime leaves
-// it. A claim restored with no process of its own is put back to launch_uncertain, whatever state
-// it was stored in (supervisor.restore), and a worker the operator is about to stop is one whose
-// process is up.
+// it. A claim restored with no process of its own is put back to launching with no process, an
+// unfinished launch, whatever state it was stored in (supervisor.restore), and a worker the
+// operator is about to stop is one whose process is up.
 func workingPane(token claim.Token) *runtime.Locator {
 	return &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "pane-" + string(token),
 		Tmux: &runtime.TmuxLocator{Window: "legion", Pane: "%1"}}

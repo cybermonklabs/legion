@@ -731,7 +731,7 @@ func (r *controllerExchangeRun) listed(l *controllerExchangeLeg, token claim.Tok
 
 func (r *controllerExchangeRun) stopClaim(l *controllerExchangeLeg, token claim.Token) {
 	r.operator(l, token, "stop", nil)
-	r.await("claim-stopped", func() bool { return r.listed(l, token)["state"] == "retired" })
+	r.await("claim-stopped", func() bool { return r.listed(l, token)["state"] == "queued" })
 }
 
 func (r *controllerExchangeRun) agent(l *controllerExchangeLeg, token claim.Token, role string, after uint64) controllerExchangeAgent {

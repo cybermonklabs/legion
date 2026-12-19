@@ -402,10 +402,9 @@ func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
 // pause has ended finishes and asks nothing; a role with no machine ends `failed`; a queued claim,
 // which runs nothing and launches nothing while the pause holds its start, ends `stopped` with no
 // launch owed; and a launch under way is ended at once, as the daemon's end ends every launch
-// whose agent has not come ready (supervise's endSession), and ends `stopped` too. Before the
-// claim words (INFRA-3570) a launch the previous daemon left unfinished stood launch_uncertain, the
-// end left it to the boot's reconciliation, and its stop row waited; no claim is launch_uncertain
-// now (supervise.Claim.UnfinishedLaunch is restored launching, a launch under way).
+// whose agent has not come ready (supervise's endSession), and ends `stopped` too. A launch the
+// previous daemon left unfinished is restored launching (supervise.Claim.UnfinishedLaunch), a
+// launch under way, and its stop row ends the same way.
 func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleMerger}

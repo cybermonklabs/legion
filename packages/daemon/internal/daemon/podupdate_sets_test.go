@@ -66,7 +66,6 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 	}
 	rows := []roundShape{
 		{name: "queued", claim: member(supervise.StateQueued), want: inBoth},
-		{name: "launch_uncertain", claim: member(supervise.StateLaunching), want: inBoth},
 		{name: "launching", claim: member(supervise.StateLaunching), want: inBoth},
 		{name: "shim_connected", claim: member(supervise.StateShimConnected), want: inBoth},
 		{name: "registered", claim: member(supervise.StateRegistered), want: inBoth},
@@ -74,7 +73,6 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 		{name: "working", claim: member(supervise.StateWorking), want: inBoth},
 		{name: "idle", claim: member(supervise.StateIdle), want: inBoth},
 		{name: "failed", claim: member(supervise.StateFailed), want: inNeither},
-		{name: "retired", claim: member(supervise.StateQueued), want: inNeither},
 		{name: "queued after a launch, its session ended", claim: member(supervise.StateQueued, func(c *supervise.Claim) {
 			c.Generation = 1
 		}), want: inNeither},
@@ -110,7 +108,7 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 				return slices.ContainsFunc(claims, func(of supervise.Claim) bool { return of.Token == c.Token })
 			}
 			// The background hold is a wait on the pod's processes, not on an answer, and it never
-			// names a suspended or failed claim (backgroundClaims): the answer side is what R2 sets.
+			// names a queued or failed claim (backgroundClaims): the answer side is what R2 sets.
 			unanswered, _, _ := readRoundEnd(group, round, clock).holding()
 			waiting, holding := named(waitingClaims(group, round, clock)), named(unanswered)
 			t.Logf("over %d claims: waitingClaims %t, holding %t", len(group), waiting, holding)

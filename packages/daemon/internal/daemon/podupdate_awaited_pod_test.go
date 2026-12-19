@@ -93,7 +93,7 @@ func (r *podUpdateRig) refuseUntilReplaced(role claim.Role) {
 
 // refusedFirstLaunch is role's first launch, as a claim the boot restored queued with no process
 // makes it, answered with the runtime's wait for its pod's round: the release of the boot's
-// launch_uncertain settles the claim before its start, as the daemon's unfinished-launch path
+// unfinished launch settles the claim before its start, as the daemon's unfinished-launch path
 // does (launchUnfinishedClaim), and the spawn that follows is refused. A test makes the runtime
 // refuse it first (refuseUntilReplaced, refuseLaunches). It holds the claim to no session and no
 // process after it, waiting on the pod the refusal named.

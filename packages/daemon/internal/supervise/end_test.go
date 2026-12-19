@@ -235,7 +235,7 @@ func TestAQueuedClaimIsNoUnfinishedLaunch(t *testing.T) {
 
 // A restart in the middle of a start: a claim the previous daemon left launching with its process
 // recorded is that process's, and its agent's registration and ready record it running; one left
-// with no process recorded is restored launch_uncertain, released to queued by the boot once its
+// with no process recorded is restored launching with no process, released to queued by the boot once its
 // orphan sweep has run, and relaunched; and a queued claim that recorded a session is not released,
 // so nothing of the boot's unfinished launches relaunches it.
 func TestARestartMidStartRecordsTheProcessOrRelaunchesTheLaunch(t *testing.T) {

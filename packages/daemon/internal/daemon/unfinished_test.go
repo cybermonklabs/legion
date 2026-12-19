@@ -349,7 +349,7 @@ func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, err
 // stored claim has its machine (TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterTheTimeout),
 // but no longer until the boot's relaunches have written their next generation, so the pre-restart
 // process of an unfinished launch, still running, can be admitted before its claim relaunches.
-// Admitted, it moves nothing: its claim, launch_uncertain until the release, ignores its hello and
+// Admitted, it moves nothing: its claim, launching with no process until the release, ignores its hello and
 // refuses its registration. Its connection holds the claim's stream slot only while its process
 // lives, and the relaunch ends that process before it starts the next generation, so the next
 // generation's hello is admitted and registers, and the old process's token is refused as stale.
@@ -371,13 +371,13 @@ func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocks
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: oldBootToken, SessionID: "old-session", OmpSessionFile: "/sessions/old.jsonl", AgentID: "old-agent", PluginContract: api.DaemonAPIVersion(),
 	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(body), "previous launch") {
+	if status != http.StatusConflict || !strings.Contains(string(body), "the launch records no process") {
 		t.Fatalf("the pre-restart process's registration = %d %s, want a named 409", status, body)
 	}
 	// The store, not the listing: the listing's view shows a release in flight as queued, and the
 	// refused release is retried at every 20 ms sweep.
 	if c := storedClaim(t, cfg, token); c.State != supervise.StateLaunching || c.Locator != nil || c.Generation != 1 {
-		t.Fatalf("the admitted pre-restart hello left the claim stored %s at generation %d with locator %+v, want launch_uncertain at 1 with none",
+		t.Fatalf("the admitted pre-restart hello left the claim stored %s at generation %d with locator %+v, want launching at 1 with none",
 			c.State, c.Generation, c.Locator)
 	}
 	rt.mu.Lock()

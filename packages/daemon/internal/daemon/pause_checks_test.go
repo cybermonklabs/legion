@@ -311,8 +311,10 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	r.parkRelaunch(worker(parked))
 
 	r.pauseProject()
+	// The operator's pause stops the controller too, so the count is of the roles' claims alone.
 	testwait.WithinPolling(t, 3*time.Minute, 100*time.Millisecond, "the pause to stop all 101 roles", func() bool {
-		return r.count(`select count(*) from claims where project = $1 and state = 'queued' and locator is null`, r.project) == roles
+		return r.count(`select count(*) from claims where project = $1 and role = $2 and state = 'queued' and locator is null`,
+			r.project, string(claim.RoleImplementer)) == roles
 	})
 	for n := 1; n <= woken; n++ {
 		r.applyFact("listener", fmt.Sprintf("wake-%d", n), intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(worker(n)),

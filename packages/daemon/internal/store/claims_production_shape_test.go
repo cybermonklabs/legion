@@ -131,7 +131,9 @@ func TestStepAgentClaimsOnATableOfProductionsShape(t *testing.T) {
 	source := emptyDatabase(t)
 	seed := meteredStore(t, source, nil)
 	applyProductionShapeMigrations(t, seed, baseMigrations)
-	seedDatabase(t, source, claimseed.Visible)
+	// The seed is written on the 0aa49c56 schema, where a claim no live read names is retired; the
+	// head's later migrations, claims_over among them, turn each into a queued claim that is over.
+	seedDatabase(t, source, claimseed.VisibleRetired)
 	seedStats := readProductionShapeStats(t, seed)
 	var visible, live int64
 	_, err := ReadOnly(ctx, seed.pool, "count the visible seed", func(ctx context.Context, tx pgx.Tx) (struct{}, error) {

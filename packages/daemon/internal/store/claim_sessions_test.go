@@ -148,7 +148,7 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 		}
 	})
 
-	t.Run("a hold survives its claim's retirement and its row", func(t *testing.T) {
+	t.Run("a hold survives its claim's session end and its row", func(t *testing.T) {
 		ctx := context.Background()
 		store := migratedStore(t)
 		retired := tmuxClaim(first)
@@ -161,10 +161,10 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 		}
 		retired.State, retired.Locator, retired.CapabilityHash = supervise.StateQueued, nil, nil
 		if err := store.PutClaim(ctx, retired); err != nil {
-			t.Fatalf("write the retirement: %v", err)
+			t.Fatalf("write the session's end: %v", err)
 		}
 		if holder := holdOne(ctx, t, store, project, second, sessionHold("ses_retired")); holder != first {
-			t.Fatalf("another claim holding the retired claim's session answers %q; want %s", holder, first)
+			t.Fatalf("another claim holding the ended claim's session answers %q; want %s", holder, first)
 		}
 		if _, err := store.Pool().Exec(ctx, `delete from claims where token = $1`, string(first)); err != nil {
 			t.Fatalf("delete the claim's row: %v", err)

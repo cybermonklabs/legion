@@ -52,8 +52,8 @@ const (
 	owedProject = "legion"
 	owedIssue   = "LEGION-1132"
 	// owedPod is the pod every role of the issue runs in, as a sandbox locator records it. Each
-	// seeded claim records a process: a live claim restored with none is taken up as
-	// launch_uncertain (supervisor.restore), which is not the claim these tests are about.
+	// seeded claim records a process: a live claim restored with none is taken up as an unfinished
+	// launch, launching with no process (supervisor.restore), which is not the claim these tests are about.
 	owedPod = "0f2d4a6b-8c1e-4f33-9a57-1d2b3c4e5f60"
 	// owedWriteFailedLine and owedWriteMadeLine are the two lines supervise writes about a claim
 	// write the database did not take: the Warn where the write failed or a repair of it failed

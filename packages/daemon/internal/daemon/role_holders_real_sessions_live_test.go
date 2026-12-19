@@ -1459,7 +1459,7 @@ func (r *rhrRun) stopBeforePut(issue string) {
 	r.note("%s after the stop: the store holds %s; %s; PUTs that reached the proxy since the stop: %d (held, never forwarded); Dispatch lists %v; the pane's process %s",
 		time.Since(start).Round(time.Millisecond), stored, r.rowLease(issue), len(r.putsOf(issue, start)), r.listed(issue), r.processOf(c.Token))
 	r.check(inFlight, "%s: no role-holder PUT of the stop reached the proxy within 10 s, so the daemon would stop with nothing in flight", issue)
-	r.check(stored == "retired", "%s: the stop's claim write did not commit: the store holds %s", issue, stored)
+	r.check(stored == "queued", "%s: the stop's claim write did not commit: the store holds %s", issue, stored)
 	r.d.stop()
 	r.note("the daemon stopped with the PUT in flight; then: %s; Dispatch lists %v", r.rowLease(issue), r.listed(issue))
 	r.setFault(nil)
@@ -1657,9 +1657,9 @@ func (r *rhrRun) claimFails(issue string) {
 
 // restartAfterRefusedStop is r4-4b's end carried across a restart: a stop whose outbox insert the
 // store refused (500), the same stop asked again with the insert allowed, and then the daemon stops
-// and boots again. The store must hold the claim retired after the second stop, the restarted
-// daemon must start it nowhere and list it in no live state, and Dispatch must list its session no
-// more.
+// and boots again. The store must hold the claim queued after the second stop, its session ended,
+// the restarted daemon must start it nowhere and list it in no live state, and Dispatch must list
+// its session no more.
 func (r *rhrRun) restartAfterRefusedStop(issue string) {
 	c := r.idleUp(issue)
 	r.refuseRolePublications()
@@ -1674,7 +1674,7 @@ func (r *rhrRun) restartAfterRefusedStop(issue string) {
 	before := r.newestGeneration(c.Token)
 	r.note("2 s later: the store holds %s with session %q; the daemon's listing shows %s; the pane's process %s; newest launch generation %d; Dispatch lists %v",
 		stored, storedSession, held.State, r.processOf(c.Token), before, r.listed(issue))
-	r.check(stored == "retired", "%s: after the second stop answered %d the store holds %s, not retired", issue, status, stored)
+	r.check(stored == "queued", "%s: after the second stop answered %d the store holds %s, not queued", issue, status, stored)
 
 	r.d.stop()
 	stored, _ = r.storedState(c.Token)
