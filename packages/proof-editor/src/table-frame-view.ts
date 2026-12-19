@@ -48,7 +48,8 @@ import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { isRecordMarkStep } from "./record-mark-history";
-import { frameHeaderCell, frameParts, TABLE_FRAME_MARKS, tableParts } from "./table-frame-dom";
+import { frameHeaderCell, frameParts, tableParts } from "./table-frame-dom";
+import { TABLE_FRAME_MARKS } from "./table-frame-marks";
 
 /** One header cell of a table, with the places its controls go in. */
 export interface TableFrameHeaderSlot {

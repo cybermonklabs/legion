@@ -1,4 +1,4 @@
-import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-marks";
 
 import { dispatchOrigins } from "../../api/origins";
 import { statusGlyphElement } from "../../components/status-glyph";

@@ -4,7 +4,7 @@ import {
   type ProseMirrorNode,
 } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-marks";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   lazy,
@@ -20,10 +20,8 @@ import { createPortal } from "react-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
-import { focusLost } from "../../components/focus-place";
-import type { FramedTableCopy } from "../../components/markdown-table-copy";
 import type { MarkdownTableFrameHost } from "../../components/markdown-table-frame-host";
-import { OUTLINE_ROW } from "../../components/table-scroll-label";
+import type { PaintedTables } from "../../components/markdown-table-paint";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
   type AskBlockHost,
@@ -78,182 +76,8 @@ const NO_PICTURES: readonly PictureAnchor[] = [];
 /** The same, for a body with no decision card to mount. */
 const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
 
-/** The tables of a complete paint, each in its frame: the host the frame's controls are drawn
- *  into (`MarkdownTableFrames`), and what a copy of what they show reads (`copyFramedTables`). */
-interface PaintedTables {
-  readonly hosts: readonly MarkdownTableFrameHost[];
-  readonly copies: readonly FramedTableCopy[];
-}
-
 /** The same, for a paint that framed no table. */
 const NO_TABLES: PaintedTables = { copies: [], hosts: [] };
-
-/** The element inside one of `hosts`'s portal containers that holds the focus now, or null:
- *  a repaint that replaces the body takes those containers off the page for the length of the
- *  paint before putting them into the new frames (`keepFrameControls`), and the browser drops
- *  focus from an element that leaves the page. */
-function focusedFrameControl(hosts: readonly MarkdownTableFrameHost[]): HTMLElement | null {
-  const active = document.activeElement;
-  if (!(active instanceof HTMLElement)) return null;
-  for (const host of hosts) {
-    if (
-      host.bar.contains(active) ||
-      host.headers.some(({ controls }) => controls.contains(active))
-    ) {
-      return active;
-    }
-  }
-  return null;
-}
-
-/** Gives `control` its focus back (with its text selection where it is a field) once a paint has
- *  put its container back in `element`, and nothing else took the focus meanwhile. */
-function restoreFrameFocus(control: HTMLElement | null, element: HTMLElement): void {
-  if (control === null || !control.isConnected || !element.contains(control) || !focusLost()) {
-    return;
-  }
-  const text =
-    control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement
-      ? {
-          direction: control.selectionDirection ?? undefined,
-          end: control.selectionEnd,
-          start: control.selectionStart,
-        }
-      : null;
-  control.focus({ preventScroll: true });
-  if (text !== null && text.start !== null && text.end !== null) {
-    try {
-      (control as HTMLInputElement | HTMLTextAreaElement).setSelectionRange(
-        text.start,
-        text.end,
-        text.direction
-      );
-    } catch {
-      // Input types that do not support selection ranges throw InvalidStateError.
-    }
-  }
-}
-
-/**
- * The tables `paint` framed under `element` (`MarkdownBody`'s `finishBlock`), each paired with
- * the table node of the parsed document its frame names (`TABLE_FRAME_MARKS.node`, which the paint
- * wrote from the node itself), with its frame host (`domTableFrameHost`): its view kept in the
- * page's store under `${tableKey}:${n}` for the n-th table node, its columns and the table read
- * from its node, and the box that scrolls it the frame's own tab stop except inside a row of the
- * new issue page. A frame that names no node of the document is reported and gets no host. A
- * paint that framed none - a one-line paint - gets none. Each host is the paint's (`revision`),
- * and its id is its view's key. Where `previous` holds a host for the same view key whose portal
- * containers left the page with the replaced paint, those containers move into the new frame
- * (`keepFrameControls`), so no portal changes its container and nothing in the frame mounts again.
- */
-function collectTables(
-  element: HTMLElement,
-  parsed: ProseMirrorNode,
-  tableKey: string,
-  revision: number,
-  previous: readonly MarkdownTableFrameHost[],
-  swapped?: Map<HTMLElement, HTMLElement>
-): PaintedTables {
-  const frames = element.querySelectorAll<HTMLElement>(`[${TABLE_FRAME_MARKS.frame}]`);
-  if (frames.length === 0) {
-    return NO_TABLES;
-  }
-  const priorByKey =
-    previous.length === 0
-      ? undefined
-      : new Map(previous.map((prior) => [prior.stateKey, prior] as const));
-  const {
-    domTableFrameHost,
-    keepFrameControls,
-    readMarkdownTable,
-    readTableColumns,
-    tableNodesOf,
-  } = loadedTablePart();
-  const nodes = tableNodesOf(parsed);
-  const ownsScrollStop = element.closest(OUTLINE_ROW) === null;
-  const hosts: MarkdownTableFrameHost[] = [];
-  const copies: FramedTableCopy[] = [];
-  for (const frame of frames) {
-    const mark = frame.getAttribute(TABLE_FRAME_MARKS.node);
-    const ordinal = mark === null || !/^\d+$/.test(mark) ? -1 : Number(mark);
-    const node = nodes[ordinal];
-    if (node === undefined) {
-      console.error(
-        "Drawing a table's controls, its frame names no table node of the document",
-        frame
-      );
-      continue;
-    }
-    const stateKey = `${tableKey}:${ordinal}`;
-    const prior = priorByKey?.get(stateKey);
-    if (prior !== undefined) keepFrameControls(frame, prior, swapped);
-    hosts.push(
-      domTableFrameHost(frame, {
-        columns: readTableColumns(node),
-        id: stateKey,
-        ownsScrollStop,
-        readTable: () => readMarkdownTable(node),
-        revision,
-        stateKey,
-      })
-    );
-    // A post moves its own rows into the order that shows and hides the others
-    // (`domTableFrameHost`), so the rows of the frame are what the copy reads.
-    copies.push({ frame, order: null, readNode: () => node });
-  }
-  return hosts.length === 0 ? NO_TABLES : { copies, hosts };
-}
-
-/** What each place that frames tables on the page hands the page's one copy handler for them
- *  (`copyShownTables`), by the place: each frame it holds now that a copy writes what shows of,
- *  read at the copy. */
-const framedTables = new Map<object, () => readonly FramedTableCopy[]>();
-
-/**
- * The copy of a selection that covers a framed table anywhere on the page - a post's or a frozen
- * one of a document editor's - whole or in part, wherever it starts: the rows that show, in the
- * order they show, in place of the rows the page holds (`copyFramedTables`), and the rest of what
- * the selection covers as it is, so a selection over tables of both kinds is written once. It is
- * one handler on the document, in the capture phase, so it writes the copy before the editor's
- * own copy and the page's copy of references (`copy-references.ts`) read the selection, which
- * both leave a copy written already alone; a selection that covers no such table it leaves to
- * them and the browser. A cut of such a selection writes the same copy and deletes nothing: the
- * editor's own cut would write every row in the order of the document, then delete the selection,
- * which a frozen table refuses whole, the words around the table with it.
- */
-function copyShownTables(event: ClipboardEvent): void {
-  const engine = loadedEngine();
-  if (event.defaultPrevented || engine === undefined) {
-    return;
-  }
-  const tables = [...framedTables.values()].flatMap((read) => read());
-  if (tables.length > 0) {
-    loadedTablePart().copyFramedTables(event, tables, engine);
-  }
-}
-
-/** Hands the page's copy handler for framed tables (`copyShownTables`) the tables `read` answers,
- *  for `owner` - a painted element, an editor's frames - and answers the call that takes them off
- *  again. The handler is on the document while at least one owner is registered. */
-export function registerFramedTables(
-  owner: object,
-  read: () => readonly FramedTableCopy[]
-): () => void {
-  if (framedTables.size === 0) {
-    document.addEventListener("copy", copyShownTables, true);
-    document.addEventListener("cut", copyShownTables, true);
-  }
-  framedTables.set(owner, read);
-  return () => {
-    if (framedTables.get(owner) === read) {
-      framedTables.delete(owner);
-    }
-    if (framedTables.size === 0) {
-      document.removeEventListener("copy", copyShownTables, true);
-      document.removeEventListener("cut", copyShownTables, true);
-    }
-  };
-}
 
 /** A running watch of an element's table cells' one-line widths (`drawCellLineWidths`). */
 interface CellLineWatch {
@@ -1000,7 +824,10 @@ export function useRenderedMarkdown(
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
       drawing.current?.();
       drawing.current = undefined;
-      let focusedControl = focusedFrameControl(drawnTables.current.hosts);
+      let focusedControl =
+        drawnTables.current.hosts.length === 0
+          ? null
+          : loadedTablePart().focusedFrameControl(drawnTables.current.hosts);
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
       const first =
@@ -1058,29 +885,29 @@ export function useRenderedMarkdown(
         // preserving paint kept as well as those it put in.
         tablePaints.current += 1;
         const swapped = new Map<HTMLElement, HTMLElement>();
+        // Only a paint that framed a table reads the table's code (`loadedTablePart`).
         const nextTables =
-          tableKey === undefined || !hostLinksReferences(host)
+          tableKey === undefined ||
+          !hostLinksReferences(host) ||
+          element.querySelector(`[${TABLE_FRAME_MARKS.frame}]`) === null
             ? NO_TABLES
-            : collectTables(
+            : (loadedTablePart().collectTables(
                 element,
                 parsed,
                 tableKey,
                 tablePaints.current,
                 drawnTables.current.hosts,
                 swapped
-              );
+              ) ?? NO_TABLES);
         if (swapped.size > 0 && blockPaint.current?.element === element) {
-          const outlets = new Map(blockPaint.current.outlets);
-          for (const [fresh, kept] of swapped) {
-            const outlet = outlets.get(fresh);
-            if (outlet !== undefined) {
-              outlets.delete(fresh);
-              outlets.set(kept, outlet);
-            }
-          }
-          blockPaint.current = { ...blockPaint.current, outlets };
+          blockPaint.current = {
+            ...blockPaint.current,
+            outlets: loadedTablePart().movedOutlets(blockPaint.current.outlets, swapped),
+          };
         }
-        restoreFrameFocus(focusedControl, element);
+        if (focusedControl !== null) {
+          loadedTablePart().restoreFrameFocus(focusedControl, element);
+        }
         drawnTables.current = nextTables;
         setTables(nextTables);
         setAnchors(anchors);
@@ -1182,7 +1009,10 @@ export function useRenderedMarkdown(
           outlets.set(part, { opaque: true });
         }
         yield;
-        focusedControl = focusedFrameControl(drawnTables.current.hosts);
+        focusedControl =
+          drawnTables.current.hosts.length === 0
+            ? null
+            : loadedTablePart().focusedFrameControl(drawnTables.current.hosts);
         reconciling = true;
         const kept = yield* reconcileMarkdown(
           element,
@@ -1306,7 +1136,7 @@ export function useRenderedMarkdown(
       return;
     }
     const { copies } = tables;
-    return registerFramedTables(element, () => copies);
+    return loadedTablePart().registerFramedTables(element, () => copies, loadedEngine);
   }, [root, tables]);
 
   const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
@@ -1326,7 +1156,6 @@ export function useRenderedMarkdown(
     ],
   };
 }
-
 /** The controls React draws into the frames of tables (`MarkdownTableFrame.tsx`): a chunk of
  *  their own, apart from the page's first load, loaded under the app's policy for a chunk that
  *  fails (`importWhenOnline`) once a page first draws a table. */

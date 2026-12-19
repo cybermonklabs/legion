@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-marks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";

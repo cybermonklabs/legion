@@ -2,8 +2,8 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 import { createPortal } from "react-dom";
 
 import { ColumnFilter } from "./ColumnFilter";
-import type { ColumnsMenuEntry } from "./ColumnsMenu";
 import { ControlRow } from "./ControlRow";
+import { type ColumnsMenuEntry, ColumnWidthRows } from "./column-width-rows";
 import type { RowNoun } from "./DataTable";
 import { columnFilterChips, filterChips } from "./filter-chips";
 import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
@@ -128,7 +128,7 @@ export function MarkdownTableModelParts({
               className="min-w-0 grow basis-80"
               clear={() => update(clearedView)}
               clearLabel="Clear"
-              columns={{ entries }}
+              columns={{ rows: () => <ColumnWidthRows entries={entries} /> }}
               search={{
                 label: "Search this table",
                 onChange: (text) => update((current) => ({ ...current, search: text })),

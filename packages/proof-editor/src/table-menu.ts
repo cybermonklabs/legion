@@ -16,7 +16,7 @@ import {
 } from "./editor-menu";
 import { insertHostOf } from "./file-insertion";
 import { runTableAction, type TableItem, tableItems } from "./table-commands";
-import { TABLE_FRAME_MARKS } from "./table-frame-dom";
+import { TABLE_FRAME_MARKS } from "./table-frame-marks";
 import {
   type EditorTableFrame,
   editorTableFrames,

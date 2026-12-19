@@ -3,8 +3,8 @@ import type { ColumnDef, VisibilityState } from "@tanstack/react-table";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
-import { COLUMN_WIDTH_STEP, ColumnsMenu, type ColumnsMenuEntry } from "./ColumnsMenu";
+import { ColumnsMenu } from "./ColumnsMenu";
+import { COLUMN_WIDTH_STEP, type ColumnsMenuEntry, ColumnWidthRows } from "./column-width-rows";
 import { createHeadlessTable, getCoreRowModel } from "./DataTable";
 
 interface SampleRow {
@@ -83,7 +83,7 @@ test("plain-value entries render column width controls without checkboxes and fi
     },
   ];
 
-  const view = render(<ColumnsMenu entries={entries} />);
+  const view = render(<ColumnsMenu rows={() => <ColumnWidthRows entries={entries} />} />);
   try {
     await user.click(screen.getByRole("button", { name: "Columns" }));
 
@@ -140,7 +140,7 @@ function StatefulWidthsMenu({
       },
     },
   ];
-  return <ColumnsMenu entries={entries} />;
+  return <ColumnsMenu rows={() => <ColumnWidthRows entries={entries} />} />;
 }
 
 test("held width controls stay focusable, ignore presses, and keep focus on the pressed button", async () => {
@@ -200,7 +200,7 @@ test("keyboard Tab, arrow keys, Enter, and Escape traverse and operate width con
     },
   ];
 
-  const view = render(<ColumnsMenu entries={entries} />);
+  const view = render(<ColumnsMenu rows={() => <ColumnWidthRows entries={entries} />} />);
   try {
     const trigger = screen.getByRole("button", { name: "Columns" });
     trigger.focus();

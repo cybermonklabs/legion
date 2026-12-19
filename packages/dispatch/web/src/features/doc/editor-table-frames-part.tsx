@@ -1,5 +1,5 @@
 import type { EditorTableFrame, ProseMirrorNode } from "@legion/proof-editor";
-import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-marks";
 import {
   type ReactNode,
   useCallback,
@@ -13,6 +13,7 @@ import { MarkdownTableFrames } from "../../components/MarkdownTableFrame";
 import { readMarkdownTable, readTableColumns } from "../../components/markdown-table-cells";
 import { type FramedTableCopy, withoutBlockIds } from "../../components/markdown-table-copy";
 import type { MarkdownTableFrameHost } from "../../components/markdown-table-frame-host";
+import { registerFramedTables } from "../../components/markdown-table-paint";
 import { restingLineIn } from "../../components/markdown-table-resting-line";
 import { OUTLINE_ROW } from "../../components/table-scroll-label";
 import { registerBodyReferences } from "../refs/copy-references";
@@ -24,7 +25,7 @@ import {
   warmMarkdownRenderer,
 } from "../refs/markdown-engine";
 import { collectReferenceAnchors, linkifyDispatchRefs, WordedLinksMarked } from "../refs/RefLink";
-import { anchorPortals, registerFramedTables } from "../refs/useRenderedMarkdown";
+import { anchorPortals } from "../refs/useRenderedMarkdown";
 import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import type { EditorFramesProps, Projection } from "./editor-table-frames";
 
@@ -197,7 +198,10 @@ export function EditorFrames({
       : [];
   }, [store]);
 
-  useLayoutEffect(() => registerFramedTables(store, readShownTables), [readShownTables, store]);
+  useLayoutEffect(
+    () => registerFramedTables(store, readShownTables, loadedEngine),
+    [readShownTables, store]
+  );
 
   const framed = useMemo(() => {
     const kept = new Map<number, Framed>();

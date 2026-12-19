@@ -68,6 +68,11 @@
       "bun": "./src/table-frame-dom.ts",
       "default": "./src/table-frame-dom.ts"
     },
+    "./table-frame-marks": {
+      "types": "./src/table-frame-marks.ts",
+      "bun": "./src/table-frame-marks.ts",
+      "default": "./src/table-frame-marks.ts"
+    },
     "./testing": {
       "types": "./src/testing.ts",
       "bun": "./src/testing.ts",

@@ -1,6 +1,5 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
 import { type ReactNode, useCallback, useId, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
@@ -24,26 +23,6 @@ import {
 } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
-/**
- * Only a table marked by the serializer has a node to supply its frame's controls.
- * Tables already held by a frame must not acquire a second frame.
- */
-function frameTables(element: HTMLElement): void {
-  for (const table of element.querySelectorAll("table")) {
-    if (
-      table.querySelector(":scope > tbody > tr") === null ||
-      table.closest(`[${TABLE_FRAME_MARKS.frame}]`) !== null
-    ) {
-      continue;
-    }
-    if (table.hasAttribute(TABLE_FRAME_MARKS.node)) {
-      loadedTablePart().frameTableElement(table);
-    } else {
-      console.error("Framing a painted table, it is no table node of the document painted", table);
-    }
-  }
-}
-
 /** Draw task checkboxes, unwrap tight list paragraphs and frame tables, on either paint path; the
  *  snippet pass's test draws its lists through it too (`github-snippets.test.ts`). */
 export function finishBlock(element: HTMLElement): void {
@@ -54,7 +33,8 @@ export function finishBlock(element: HTMLElement): void {
       paragraph.replaceWith(...paragraph.childNodes);
     }
   }
-  frameTables(element);
+  // Only a paint that drew a table reads the table's code (`loadedTablePart`).
+  if (element.querySelector("table") !== null) loadedTablePart().frameTables(element);
 }
 
 // Chromium reports text paint for a layout container, not every ancestor of the text.

@@ -1,6 +1,6 @@
 import type { ReactNode, Ref } from "react";
-
-import { ColumnsMenu, type ColumnsMenuEntry } from "./ColumnsMenu";
+import { ColumnsMenu } from "./ColumnsMenu";
+import { type ColumnsMenuEntry, ColumnWidthRows } from "./column-width-rows";
 import { CONTROL } from "./control-names";
 import { BAR_BUTTON, BAR_COUNT, rowsText } from "./markdown-table-bar";
 import { panelTriggerLook } from "./PanelTrigger";
@@ -35,7 +35,7 @@ export function RestingLine({
   return (
     <div className="flex flex-wrap items-center gap-2">
       <span className={BAR_COUNT}>{rowsText(rowCount)}</span>
-      <ColumnsMenu entries={entries} size="compact" />
+      <ColumnsMenu rows={() => <ColumnWidthRows entries={entries} />} size="compact" />
       <button className={BAR_BUTTON} onClick={onOpen} ref={triggerRef} type="button">
         Search and filter
       </button>

@@ -31,7 +31,7 @@
  * composition's end: nothing is put in the editor's DOM meanwhile.
  */
 
-import { TABLE_FRAME_MARKS } from "./table-frame-dom";
+import { TABLE_FRAME_MARKS } from "./table-frame-marks";
 
 /** The custom property a body's cell holds its one-line width in, in pixels. */
 const CELL_LINE = "--proof-cell-line";

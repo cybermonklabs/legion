@@ -1,4 +1,4 @@
-import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-marks";
 import { type RefObject, useLayoutEffect } from "react";
 
 import { SCROLLER_LABELS } from "./scroller-labels";

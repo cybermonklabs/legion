@@ -1,4 +1,4 @@
-import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-marks";
 import { type RefObject, useEffect, useRef } from "react";
 
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";

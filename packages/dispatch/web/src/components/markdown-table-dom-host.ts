@@ -3,12 +3,8 @@ import type {
   ProseMirrorNode,
   RenderSpecWithAttrs,
 } from "@legion/proof-editor/display";
-import {
-  frameHeaderCell,
-  frameParts,
-  TABLE_FRAME_MARKS,
-  tableParts,
-} from "@legion/proof-editor/table-frame-dom";
+import { frameHeaderCell, frameParts, tableParts } from "@legion/proof-editor/table-frame-dom";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-marks";
 
 import type { MarkdownTableColumn, ParsedMarkdownTable } from "./markdown-table-cells";
 import type { MarkdownTableFrameHost } from "./markdown-table-frame-host";
@@ -230,4 +226,25 @@ export function domTableFrameHost(
     table: partOf<HTMLTableElement>(scrollBox, "table"),
     takesEdits: false,
   };
+}
+
+/**
+ * Frames each table a block paint drew under `element` (`MarkdownBody`'s `finishBlock`). Only a
+ * table marked by the serializer has a node to supply its frame's controls. Tables already held
+ * by a frame must not acquire a second frame.
+ */
+export function frameTables(element: HTMLElement): void {
+  for (const table of element.querySelectorAll("table")) {
+    if (
+      table.querySelector(":scope > tbody > tr") === null ||
+      table.closest(`[${TABLE_FRAME_MARKS.frame}]`) !== null
+    ) {
+      continue;
+    }
+    if (table.hasAttribute(TABLE_FRAME_MARKS.node)) {
+      frameTableElement(table);
+    } else {
+      console.error("Framing a painted table, it is no table node of the document painted", table);
+    }
+  }
 }

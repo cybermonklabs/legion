@@ -1,4 +1,4 @@
-import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-marks";
 import {
   lazy,
   memo,
@@ -17,7 +17,7 @@ import { createPortal, flushSync } from "react-dom";
 import { importWhenOnline } from "../features/shell/DeploymentResilience";
 
 import { Chip } from "./Chip";
-import { COLUMN_WIDTH_STEP, type ColumnsMenuEntry } from "./ColumnsMenu";
+import { COLUMN_WIDTH_STEP, type ColumnsMenuEntry } from "./column-width-rows";
 import type { FocusAfter, ViewUpdate } from "./markdown-table-bar";
 import type { MarkdownTableFrameHost } from "./markdown-table-frame-host";
 import type { MarkdownTableModelParts as ModelParts } from "./markdown-table-model-parts";
