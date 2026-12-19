@@ -122,7 +122,6 @@ export function useDwell({ enabled, resetKey, shouldDwell, onDwell }: DwellOptio
   const latest = useRef({ onDwell, shouldDwell });
   latest.current = { onDwell, shouldDwell };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: resetKey is a trigger the effect does not read.
   useEffect(() => {
     if (!enabled) {
       return;

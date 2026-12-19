@@ -16,7 +16,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 4. `src/editor/schema/block-ids.ts` extends the upstream code-block and frontmatter schemas itself (`codeBlockSchemaExt`, `frontmatterSchema`) and reads `withDomAttributes` from `./dom-attributes`.
 
-5. `src/editor/schema/block-ids.ts`'s default id generator is `uuidV4` from `./uuid`, in place of `crypto.randomUUID`.
+5. `src/editor/schema/block-ids.ts`'s default id generator is `uuidV4` from `@legion/contracts/ids`, in place of `crypto.randomUUID`, which only a secure context has: a document opened over plain HTTP by a LAN address or host name still mints its block ids.
 
 6. The copy-attributes fix in `src/block-schema.ts` and `src/tests/block-schema.test.ts`: `typedBlockSpec` moved out of `blockSchemaPlugins`'s `$nodeSchema` callback and exported, `attributeText` lifted out of `markdownAttrs`, the new `domAttributeName`, `domAttrs` and `parsedDomAttrs`, the parse rule's `getAttrs` and `contentElement`, the `withDomAttributes` wrapper on `toDOM`, and the suite's cases for all of it.
 
@@ -335,6 +335,13 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 90. A load that no Undo takes back.
     `src/lib.ts`'s `setMarkdown` and `setDocumentJSON` put their document in place through `loadDocument` from `./document-load`, legion's own, which empties both undo histories and keeps the load out of them, in place of dispatching the load themselves.
     `setMarkdown` takes `options` (`DocumentLoadOptions`, imported from the same module), whose `undoable` makes the load an undo step for a text the person chose, and the handle's doc comments on both say so.
+
+91. Biome's warnings in a copied file, fixed as Biome asks: a checked read in place of each non-null assertion, and an optional chain where Biome asks for one; a failed read still fails its test.
+    A read is checked by an assertion that narrows its value: an `assert` whose signature is `asserts condition`, or an `if` that throws that assertion's message.
+    A read through an optional chain or call is checked by the case's own assertion on its result, which a missing value fails.
+    `src/tests/dispatch-links.test.ts` takes the link's `toDOM` from the mark the case found to be a link, in place of the schema's `link` mark.
+    `src/tests/block-schema.test.ts` reads a typed block's parse rule through `parseRuleOf`, which asserts that the spec has one; its `assert` takes an `unknown` condition, so an optional chain stands as a condition unchanged.
+    `src/editor/schema/block-ids.ts`'s `isIdentifiedBlock` reads `node.type.spec.attrs ?? {}` in place of `node.type.spec.attrs!`, so a type that declares no attrs answers false where `in` threw a TypeError.
 
 ## The two micromark copies
 

@@ -1,6 +1,6 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, type SubmitEvent, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/types";
@@ -217,7 +217,7 @@ export function MachineLoginPage(): ReactNode {
 
   useDocumentTitle("Machine login · Dispatch");
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     submitGuard.guard(() => {
       approve.reset();

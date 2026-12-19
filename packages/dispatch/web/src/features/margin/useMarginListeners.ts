@@ -118,7 +118,6 @@ export function useMarginListeners({
 
   // The margin sheet stays mounted while comments change, so listeners must re-attach when the
   // tab or artifact changes; the ref itself is not reactive.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: tab and artifact gate the cards' existence
   useEffect(() => {
     const container = margin.current;
     if (container === null) {

@@ -111,7 +111,9 @@
         "web/src/__tests__/hold-lazy-loads.ts",
         "web/src/__tests__/hold-read-answers.ts",
         // web/scripts/census/census.ts imports each group file it finds in web/scripts/census/groups.
-        "web/scripts/census/groups/*.ts"
+        "web/scripts/census/groups/*.ts",
+        // web/scripts/ratchets/ratchets.ts loads each.
+        "web/scripts/ratchets/readers/*.ts"
       ]
     },
     "packages/dispatch/e2e": {

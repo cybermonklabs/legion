@@ -1,8 +1,8 @@
 import {
-  type FormEvent,
   type ReactNode,
   type Ref,
   type RefCallback,
+  type SubmitEventHandler,
   useEffect,
   useRef,
   useState,
@@ -30,7 +30,7 @@ interface TitleFieldsProps {
 type TitleControl =
   | {
       readonly title: string;
-      readonly onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+      readonly onSubmit: SubmitEventHandler<HTMLFormElement>;
       readonly onTitleChange: (title: string) => void;
       readonly onTitleSubmit?: never;
     }

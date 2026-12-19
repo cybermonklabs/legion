@@ -10,12 +10,7 @@ import {
 import type { Decoration, EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyDomWindow } from "happy-dom";
 import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
-import {
-  prosemirrorToYXmlFragment,
-  yDocToProsemirrorJSON,
-  ySyncPluginKey,
-  yUndoPluginKey,
-} from "y-prosemirror";
+import { prosemirrorToYXmlFragment, ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import { OUTLINE_HIDDEN_ATTR } from "../src/fold-anchor";
 import { constructProofEditor } from "../src/lib";
@@ -43,7 +38,7 @@ import { withDomWindow } from "./dom-window";
 import { press, withMarksEditor } from "./marks-editor";
 import { pastePlainText, withHTMLElementGlobal } from "./paste";
 import { everyBlockText, paragraphs } from "./progressive-build-fixture";
-import { withTwoEditors } from "./two-editors";
+import { sharedDocument, withTwoEditors } from "./two-editors";
 
 function paragraph(doc: Node, text: string): { node: Node; pos: number } {
   let result: { node: Node; pos: number } | undefined;
@@ -817,9 +812,7 @@ for (const action of ["move", "link", "task"] as const) {
             Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
             expect(view.state.doc.toJSON()).toEqual(expected.toJSON());
             for (const doc of [ydoc, peer]) {
-              expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(doc)).toJSON()).toEqual(
-                expected.toJSON()
-              );
+              expect(sharedDocument(doc, view.state.schema).toJSON()).toEqual(expected.toJSON());
             }
           };
           expectShared(withPeerEdit(after));
@@ -950,7 +943,7 @@ for (const pending of ["Undo", "Redo"] as const) {
           expect(root.style.display).not.toBe("none");
           expect(view.editable).toBe(true);
           expect(view.state.doc.childCount).toBeLessThan(fragment.length);
-          const before = view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc));
+          const before = sharedDocument(ydoc, view.state.schema);
           const folded = Y.encodeStateAsUpdate(ydoc);
           expect(toggleFold(view, 0)).toBe(true);
           expect(toggleFold(view, 0)).toBe(true);
@@ -969,7 +962,7 @@ for (const pending of ["Undo", "Redo"] as const) {
           }
           expect(view.state.doc.child(0).textContent).toBe("HeadingXYZ");
           expect(view.state.doc.child(0).attrs.id).toBe("headingxyz");
-          const after = view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc));
+          const after = sharedDocument(ydoc, view.state.schema);
           Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
           const peerBlock = peer.getXmlFragment("prosemirror").get(2);
           if (!(peerBlock instanceof Y.XmlElement)) throw new Error("Missing peer paragraph");
@@ -989,9 +982,7 @@ for (const pending of ["Undo", "Redo"] as const) {
             const prefix = expected.copy(expected.content.cut(0, end));
             expect(view.state.doc.toJSON()).toEqual(prefix.toJSON());
             for (const doc of [ydoc, peer]) {
-              expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(doc)).toJSON()).toEqual(
-                expected.toJSON()
-              );
+              expect(sharedDocument(doc, view.state.schema).toJSON()).toEqual(expected.toJSON());
             }
           };
           const beforeInput = (inputType: "historyUndo" | "historyRedo") => {
@@ -1091,9 +1082,7 @@ test("shared move Undo recreates an emptied list using current peer text, and Re
           Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
           expect(view.state.doc.toJSON()).toEqual(doc.toJSON());
           for (const shared of [ydoc, peer])
-            expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(shared)).toJSON()).toEqual(
-              doc.toJSON()
-            );
+            expect(sharedDocument(shared, view.state.schema).toJSON()).toEqual(doc.toJSON());
         };
         appendPeer(" plus peer");
         expectShared(expected(after, " plus peer"));
@@ -1135,7 +1124,7 @@ test("Undo of a move after a peer reversed the moved blocks puts each back once 
         expect(blockTexts(view.state.doc)).toEqual(["First", "Two", "One", "Last"]);
         Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
         for (const shared of [ydoc, peer]) {
-          expect(view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(shared)).toJSON()).toEqual(
+          expect(sharedDocument(shared, view.state.schema).toJSON()).toEqual(
             view.state.doc.toJSON()
           );
         }
@@ -1987,9 +1976,7 @@ for (const { name, rest, hidden } of [
           await building;
           expect(blockTexts(view.state.doc)).toEqual(blockTexts(full));
           expect(everyBlockText(fragment)).toEqual(blockTexts(full));
-          expect(view.state.doc.toJSON()).toEqual(
-            view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)).toJSON()
-          );
+          expect(view.state.doc.toJSON()).toEqual(sharedDocument(ydoc, view.state.schema).toJSON());
           expect(foldedAt(view)).toEqual([folded]);
           expect(hiddenTexts(view)).toEqual(hidden);
         } finally {

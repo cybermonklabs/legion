@@ -64,9 +64,9 @@
       "default": "./src/sync-wire.mjs"
     },
     "./testing": {
-      "types": "./src/testing.ts",
-      "bun": "./src/testing.ts",
-      "default": "./src/testing.ts"
+      "types": "./tests/testing.ts",
+      "bun": "./tests/testing.ts",
+      "default": "./tests/testing.ts"
     },
     "./pending-store": {
       "types": "./src/pending-edits.ts",

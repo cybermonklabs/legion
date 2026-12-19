@@ -1,4 +1,4 @@
-import { type FormEvent, type KeyboardEvent, type MouseEvent, useRef } from "react";
+import { type KeyboardEvent, type MouseEvent, type SubmitEvent, useRef } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { rumTracking } from "./rum";
@@ -42,11 +42,11 @@ export function usePressCapture(enabled = true) {
         remember(event.nativeEvent);
       }
     },
-    take(event?: FormEvent<HTMLFormElement>): Event | undefined {
+    take(event?: SubmitEvent<HTMLFormElement>): Event | undefined {
       const native = press.current;
       press.current = undefined;
       if (!enabled || event?.defaultPrevented) return;
-      const submitter = (event?.nativeEvent as SubmitEvent | undefined)?.submitter;
+      const submitter = event?.nativeEvent.submitter;
       if (submitter != null && !submitter.matches(SUBMIT_BUTTON)) return;
       return native;
     },

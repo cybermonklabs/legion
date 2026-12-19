@@ -98,6 +98,7 @@ class InsertMenu {
       return;
     }
     if (!empty) return slashQuery($head)?.toLowerCase();
+    return undefined;
   }
 
   /** Whether the Insert button or its key opened the menu, still open on the empty line. */

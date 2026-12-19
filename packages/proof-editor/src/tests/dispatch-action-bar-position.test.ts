@@ -473,8 +473,8 @@ await test("coarse-pointer selections dock after the selection settles", async (
   try {
     const controller = await createActionBarController(fixture.view);
     controller.update(fixture.view);
-    const bar = fixture.actionBar()!;
-    assert(bar !== undefined, "Expected action bar element to be attached");
+    const bar = fixture.actionBar();
+    if (bar === undefined) throw new Error("Expected action bar element to be attached");
     assert(
       bar.style.display === "none",
       "Expected touch selection bar to stay hidden before selection settles"
@@ -514,8 +514,8 @@ await test("fine-pointer selections show immediately and are positioned above th
   try {
     const controller = await createActionBarController(fixture.view);
     controller.update(fixture.view);
-    const bar = fixture.actionBar()!;
-    assert(bar !== undefined, "Expected action bar element to be attached");
+    const bar = fixture.actionBar();
+    if (bar === undefined) throw new Error("Expected action bar element to be attached");
     assert(bar.style.display === "flex", "Expected fine-pointer selection bar to show immediately");
     assert(
       bar.dataset.touch === undefined,
@@ -580,8 +580,8 @@ await test("hides the selection bar when focus leaves the editor", async () => {
     const controller = await createActionBarController(fixture.view);
     controller.update(fixture.view);
     fixture.runTimers();
-    const bar = fixture.actionBar()!;
-    assert(bar !== undefined, "Expected action bar element to be attached");
+    const bar = fixture.actionBar();
+    if (bar === undefined) throw new Error("Expected action bar element to be attached");
     assert(bar.style.display === "flex", "Expected the settled touch selection bar to be visible");
 
     const editorDom = fixture.view.dom as unknown as FakeElement;
@@ -602,8 +602,8 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
   try {
     const controller = await createActionBarController(fixture.view);
     controller.update(fixture.view);
-    const bar = fixture.actionBar()!;
-    assert(bar !== undefined, "Expected action bar element to be attached");
+    const bar = fixture.actionBar();
+    if (bar === undefined) throw new Error("Expected action bar element to be attached");
 
     const editorDom = fixture.view.dom as unknown as FakeElement;
     editorDom.dispatch("focusout", {
@@ -627,8 +627,8 @@ await test("a touch view that turns read-only with comment access offers Comment
     const controller = await createActionBarController(fixture.view);
     controller.update(fixture.view);
     fixture.runTimers();
-    const bar = fixture.actionBar()!;
-    assert(bar !== undefined, "Expected action bar element to be attached");
+    const bar = fixture.actionBar();
+    if (bar === undefined) throw new Error("Expected action bar element to be attached");
     assert(bar.style.display === "flex", "Expected the settled touch selection bar to be visible");
 
     const editorDom = fixture.view.dom as unknown as FakeElement;
@@ -674,8 +674,8 @@ await test("a mouse selection overrides a coarse-pointer media query", async () 
   try {
     const controller = await createActionBarController(fixture.view);
     controller.update(fixture.view);
-    const bar = fixture.actionBar()!;
-    assert(bar !== undefined, "Expected action bar element to be attached");
+    const bar = fixture.actionBar();
+    if (bar === undefined) throw new Error("Expected action bar element to be attached");
 
     const editorDom = fixture.view.dom as unknown as FakeElement;
     editorDom.dispatch("pointerdown", { pointerType: "mouse" } as PointerEvent);
@@ -703,8 +703,8 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
   try {
     const controller = await createActionBarController(fixture.view);
     controller.update(fixture.view);
-    const bar = fixture.actionBar()!;
-    assert(bar !== undefined, "Expected action bar element to be attached");
+    const bar = fixture.actionBar();
+    if (bar === undefined) throw new Error("Expected action bar element to be attached");
 
     controller.destroy();
     fixture.runLastTimer();

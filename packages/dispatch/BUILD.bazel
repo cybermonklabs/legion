@@ -118,10 +118,14 @@ bun_test(
 # server.
 # e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading
 # surface's proof is a test one declares). e2e/__tests__/program-membership.test.ts asks git which
-# files of the package it tracks and which it ignores, so the copy is a repository whose index holds
-# what the checkout's does, with the root's .gitignore; editor-import-rule.test.ts copies biome.json
-# into each tree it lints; manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as
-# tsc does. stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
+# files of the package it tracks and which it ignores, and module-rules.test.ts inventories tracked
+# files and directories, so the copy is a repository whose index holds what the checkout's does,
+# with the root's .gitignore. module-rules.test.ts and check-modules-fixture.ts read the root's
+# .dependency-cruiser.json; check-modules.test.ts also reads its committed dependency baseline
+# (//:reads_dispatch_harness). editor-import-rule.test.ts uses check-modules-fixture.ts for its gate
+# rows and copies biome.json and the length file it extends into its Biome tree;
+# manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as tsc does.
+# stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy assembles it first (GEN_API).
 _BLACKHOLE_TESTS = [
@@ -148,7 +152,7 @@ bun_test(
         "web/**/*.test.ts",
         "web/**/*.test.tsx",
     ]) + [
-        # Workflow files and scripts the lane's tests read as text.
+        # Workflow files, module-rule inputs and testing guides the lane's tests read.
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
@@ -162,8 +166,8 @@ bun_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/scripts:reads_dispatch",
         "//scripts/e2e/lib:reads_dispatch",
-        # Biome's configuration with the .gitignore git reads, and pmdoc's generator's
-        # tsconfig.json (the comment above says which tests read them).
+        # Biome's configuration and the length file it extends, the .gitignore git reads, and
+        # pmdoc's generator's tsconfig.json (the comment above says which tests read them).
         "//:biome_config",
         "//packages/envoy/internal/dispatch/pmdoc/gen:tsconfig.json",
     ],
@@ -347,35 +351,101 @@ bun_script_test(
     script = "check:programs",
 )
 
-# Job test-arm64: "Refuse an editor library imported in the dashboard outside its editor widget
-# module" (`bun packages/dispatch/web/scripts/check-editor-imports.ts` from the root), the AST half
-# of the editor import rule, which Biome does not see. It parses every script of web/src, test files
-# among them, with the install's typescript, and reads nothing else.
+# Job test-arm64: the lint of the dashboard and the proof editor (`bun run lint`): Biome with
+# --error-on-warnings over web/src, e2e, scripts and the proof editor, under the root's
+# configuration (//:biome_config, which extends biome-lengths.json), then ESLint over web/src, e2e
+# and the proof editor's src and tests (web/scripts/lint-eslint.ts). ESLint's type-aware rules read
+# the programs the typecheck targets compile, so the data holds every input of those targets, and
+# they read @legion/contracts' generated API modules, which the install's postinstall writes and
+# Bazel's install runs none of, so the copy writes them first (GEN_API). ESLint took 297.8 s over
+# the four roots in a build Job, past Bazel's default 300 s for a short test, so its timeout is
+# long.
 bun_script_test(
-    name = "check_editor_imports",
-    command = [
-        "bun",
-        "packages/dispatch/web/scripts/check-editor-imports.ts",
+    name = "lint",
+    timeout = "long",
+    before = GEN_API + "\n",
+    data = _TYPECHECK_DATA + [
+        "//:biome_config",
+        "//packages/proof-editor:all_files",
     ],
-    data = glob(["web/src/**"]) + ["web/scripts/check-editor-imports.ts"],
-    directory = "",
+    script = "lint:code",
 )
 
-# The guidance group finds citations in every tracked file; the names group
-# (web/scripts/census/groups/names.ts) reads the imports of every tracked file and greps them all
-# for the package's old name, since a file anywhere in the repository can break two of its rules;
-# the scripts group reads workflows, guides and both packages. Keep the whole tree and its index,
-# as the native census does, with the install, whose typescript the names group parses imports
-# with, in this test's private copy.
+# Job test-arm64: the module rules (`bun run check:modules`, web/scripts/check-modules.ts): the
+# root's .dependency-cruiser.json over the tracked scripts of this package and of the proof editor,
+# with its two known-breach files, and the feature-directory cycles. It reads the change base's
+# move registry for the move exception, so it runs in the checkout with the base that
+# with-legion-base.sh hands it (BASELINES_BASE); git fetches a file of the base that the blobless
+# checkout lacks as it reads it (requires-network). Under the no-base fact it takes the merge base
+# of HEAD and origin/main for the move exception, and grants none where there is no such base.
+step_test(
+    name = "check_modules",
+    command = [
+        "bash",
+        ".github/scripts/with-legion-base.sh",
+        "BASELINES_BASE",
+        "bash",
+        "packages/dispatch/scripts/baselines-ci.sh",
+        "check:modules",
+    ],
+    data = [
+        "scripts/baselines-ci.sh",
+        "//.github/scripts:with-legion-base.sh",
+        "//:tree",
+    ],
+    env_inherit = [
+        "CI_COMPARISON_KIND",
+        "LEGION_BASE_SHA",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: "Check the baselines only shrink" (`bun run ratchets -- --base <base>`,
+# web/scripts/ratchets/ratchets.ts): each reader of web/scripts/ratchets/readers/ over the head and
+# a worktree of the change base, which with-legion-base.sh hands it; a count, an entry or a size
+# above the base's fails. It runs in the checkout, since it makes that worktree from the checkout's
+# history (requires-network, as above). Under the no-base fact it says it compared nothing.
+step_test(
+    name = "ratchets",
+    command = [
+        "bash",
+        ".github/scripts/with-legion-base.sh",
+        "BASELINES_BASE",
+        "bash",
+        "packages/dispatch/scripts/baselines-ci.sh",
+        "ratchets",
+    ],
+    data = [
+        "scripts/baselines-ci.sh",
+        "//.github/scripts:with-legion-base.sh",
+        "//:tree",
+    ],
+    env_inherit = [
+        "CI_COMPARISON_KIND",
+        "LEGION_BASE_SHA",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Every group of web/scripts/census/groups/ but design, which census_design runs, so a group file
+# added there runs here with no edit to this target. The guidance group finds citations in every
+# tracked file; the names group (web/scripts/census/groups/names.ts) reads the imports of every
+# tracked file and greps them all for the package's old name, since a file anywhere in the
+# repository can break two of its rules; the scripts group reads workflows, guides and both
+# packages; the shims group reads the scripts of both packages for files that only re-export. Keep
+# the whole tree and its index, as the native census does, with the install, whose typescript the
+# names and shims groups parse with, in this test's private copy.
 bun_script_test(
     name = "census_structure",
     bun_args = [
-        "--group",
-        "guidance",
-        "--group",
-        "names",
-        "--group",
-        "scripts",
+        "--skip",
+        "design",
     ],
     data = ["//:tree"],
     git_index = True,
@@ -1368,10 +1438,12 @@ filegroup(
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package: this one's and that of
-# @legion/dispatch-e2e, the workspace e2e/ is.
+# @legion/dispatch-e2e, the workspace e2e/ is. //:biome_config holds the length file the root
+# biome.json extends.
 exports_files(
     [
         "ARCHITECTURE.md",
+        "biome-lengths.json",
         "e2e/package.json",
         "package.json",
     ],

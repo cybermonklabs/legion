@@ -78,9 +78,11 @@ test("Define anchors a hidden selection endpoint at its fold and reads no hidden
     page.locator(".dispatch-action-bar").getByRole("button", { name: "Define", exact: true })
   ).toBeVisible();
   const visiblePopover = await define();
-  const visibleEnd = await page.evaluate(
-    () => window.getSelection()!.getRangeAt(0).getBoundingClientRect().bottom
-  );
+  const visibleEnd = await page.evaluate(() => {
+    const selection = window.getSelection();
+    if (!selection) throw new Error("The page has no selection to measure");
+    return selection.getRangeAt(0).getBoundingClientRect().bottom;
+  });
   const gap = visiblePopover.y - visibleEnd;
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-define-popover]")).toHaveCount(0);
@@ -131,7 +133,9 @@ test("Define anchors a hidden selection endpoint at its fold and reads no hidden
     const w = window as unknown as { defineHiddenBoxReads: string[] };
     w.defineHiddenBoxReads = [];
     const range = document.createRange();
-    range.selectNodeContents(document.querySelector("[data-outline-hidden]")!);
+    const folded = document.querySelector("[data-outline-hidden]");
+    if (!folded) throw new Error("The fold hides no block");
+    range.selectNodeContents(folded);
     range.getBoundingClientRect();
     return w.defineHiddenBoxReads.length;
   });

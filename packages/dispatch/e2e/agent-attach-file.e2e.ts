@@ -88,6 +88,7 @@ test("reloading during a chosen attachment keeps the live draft without sending 
     if (route.request().method() !== "POST") return route.fallback();
     // Leave the browser's multipart POST unanswered through the reload.
     held.resolve();
+    return undefined;
   });
   page.on("dialog", (dialog) => void dialog.accept());
   // This row listens for the chooser before the load for the reason the row above gives.

@@ -114,9 +114,9 @@ export function loadRum(config: RumConfig): void {
   if (loading) return;
   loading = true;
   void importRumSDK()
-    .then(({ datadogRum }) => {
+    .then(({ startRum }) => {
       const build = runningBuild();
-      datadogRum.init({
+      const datadogRum = startRum({
         ...config,
         beforeSend: (event, context) => scrubRumEvent(event, resourceSince, context),
         betaTrackSoftNavigations: true,

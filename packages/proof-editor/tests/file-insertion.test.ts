@@ -3,13 +3,13 @@ import { isPendingPictureAddress, pictureCaption } from "@legion/contracts";
 import type { Node } from "@milkdown/kit/prose/model";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { yDocToProsemirrorJSON, yUndoPluginKey } from "y-prosemirror";
+import { yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import type { FileInsertion, PendingPicture, ProofEditorHandle } from "../src/lib";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { pressKey } from "./marks-editor";
 import { DOM_GLOBALS, drag, pasteHtml, placeCaret, withDomGlobals } from "./paste";
-import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
+import { endOfParagraph, SHARED_UNDO, sharedDocument, withTwoEditors } from "./two-editors";
 
 const STORED = "dispatch://EXAMPLE-1/artifact/shot-png@v1";
 const REFERENCE = "dispatch://EXAMPLE-1/artifact/file";
@@ -257,7 +257,7 @@ for (const outcome of ["refusal and Retry", "PDF settlement"] as const) {
           for (const doc of [
             alice.state.doc,
             bob.state.doc,
-            alice.state.schema.nodeFromJSON(yDocToProsemirrorJSON(server)),
+            sharedDocument(server, alice.state.schema),
           ]) {
             expect(attrs(doc)).toEqual(expected);
             expect(doc.child(1).child(0).textContent).toBe(question);

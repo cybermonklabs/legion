@@ -881,9 +881,7 @@ export function usePaneSelection({
     revealNext.current = true;
     const handed = selectedByHandOff.current;
     selectedByHandOff.current = undefined;
-    if (!columns || selectedId === undefined || selectedId === handed) {
-      return;
-    }
+    if (!columns || selectedId === undefined || selectedId === handed) return;
     if (reveal) {
       const row = selectedRow();
       if (row !== null) {
@@ -901,6 +899,7 @@ export function usePaneSelection({
         };
       }
     }
+    return undefined;
   }, [columns, drawUndrawnRow, selectedId, selectedRow]);
 
   // Below the column's width, the commit that closes a row's reading view brings the list back

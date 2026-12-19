@@ -1,5 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { type ReactNode, type SubmitEventHandler, useRef, useState } from "react";
 
 import { primaryButtonDisabled, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -47,7 +47,9 @@ export function EpicNameDialog({
   });
   const [name, setName] = useState(initial);
   const trimmed = name.trim();
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  // Typed by React's handler type and not by React's `SubmitEvent`, so that `SubmitEvent` below
+  // is the DOM's constructor.
+  const submit: SubmitEventHandler<HTMLFormElement> = (event) => {
     event.preventDefault();
     const { currentTarget, nativeEvent } = event;
     const submitter = nativeEvent instanceof SubmitEvent ? nativeEvent.submitter : null;

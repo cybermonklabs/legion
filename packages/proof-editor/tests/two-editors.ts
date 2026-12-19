@@ -1,6 +1,10 @@
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import type { Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { prosemirrorToYXmlFragment, yCursorPluginKey } from "y-prosemirror";
+import {
+  prosemirrorToYXmlFragment,
+  yCursorPluginKey,
+  yXmlFragmentToProseMirrorRootNode,
+} from "y-prosemirror";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import {
@@ -135,4 +139,9 @@ export function endOfParagraph(doc: ProseMirrorNode, index: number): number {
   let pos = 0;
   for (let i = 0; i < index; i += 1) pos += doc.child(i).nodeSize;
   return pos + doc.child(index).nodeSize - 1;
+}
+
+/** The document a replica's Yjs state holds, read with `schema`. */
+export function sharedDocument(doc: Y.Doc, schema: Schema): ProseMirrorNode {
+  return yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment("prosemirror"), schema);
 }

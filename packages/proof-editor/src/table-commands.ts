@@ -37,6 +37,7 @@ export type TableItem = (typeof ITEMS)[number];
 export function caretParagraph(state: EditorState): ResolvedPos | undefined {
   const { $head, empty } = state.selection;
   if (empty && $head.parent.type === state.schema.nodes.paragraph) return $head;
+  return undefined;
 }
 
 /** An empty paragraph, or a slash query with the caret at its end. */
@@ -46,6 +47,7 @@ export function slashQuery({ parent, parentOffset }: ResolvedPos): string | unde
   if (parentOffset !== size) return;
   const text = parent.textContent;
   if (text.length === size && text.startsWith("/")) return text.slice(1);
+  return undefined;
 }
 
 function paragraphForTable(state: EditorState) {
@@ -59,6 +61,7 @@ function paragraphForTable(state: EditorState) {
   } catch {
     // A collaborative edit can leave a typed block off its content rule.
   }
+  return undefined;
 }
 
 export function tableFitsAt(state: EditorState): boolean {

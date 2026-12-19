@@ -115,7 +115,6 @@ export function useEditBlocks({
     };
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the edited comment and the body it opened on are the triggers; the reads and the field are read as they stand
   useEffect(() => {
     if (editId === undefined || editBody === undefined) return;
     // A read already holds this body - the one that gave it to the field - and the blocks followed
@@ -125,7 +124,6 @@ export function useEditBlocks({
     return read(editId);
   }, [editBody, editId]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a save that waits beside the comment and a Retry are the triggers; the comment is read as it stands
   useEffect(() => {
     if (editId === undefined || (changedSave === undefined && retries === 0)) return;
     return read(editId);

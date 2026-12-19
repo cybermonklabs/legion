@@ -257,4 +257,5 @@ export const nonInterruptingSublistJoin: NonNullable<RemarkStringifyOptions["joi
   // Before another block, the block's first line follows the marker's on the next line. A
   // paragraph there and a task's box are the two exceptions the doc comment names.
   if (next.type !== "paragraph" && typeof first?.checked !== "boolean") return 1;
+  return undefined;
 };

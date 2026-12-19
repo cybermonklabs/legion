@@ -6,7 +6,7 @@ import { createTypedBlockCommands } from "../lib.js";
 import { createHeadlessProof } from "../lib-headless.js";
 import { test } from "./harness.js";
 
-function assert(condition: boolean, message: string): void {
+function assert(condition: boolean, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
@@ -96,7 +96,7 @@ await test("retypeBlock keeps the block id and moves a paragraph into the typed 
     const blockId = blockIdOf(state().doc.child(0));
     assert(blockId === "parsed-1", `source blockId = ${blockId}`);
     assert(
-      commands.retypeBlock(blockId!, "ask", { urgency: "high" }),
+      commands.retypeBlock(blockId, "ask", { urgency: "high" }),
       "retypeBlock did not dispatch"
     );
     const ask = state().doc.child(0);
@@ -120,7 +120,7 @@ await test("retypeBlock leaves a block its typed body rule refuses as it is", as
   const before = state().doc;
   const blockId = blockIdOf(before.child(0));
   assert(blockId === "parsed-1", `source blockId = ${blockId}`);
-  assert(!commands.retypeBlock(blockId!, "ask"), "retypeBlock dispatched for a heading");
+  assert(!commands.retypeBlock(blockId, "ask"), "retypeBlock dispatched for a heading");
   assert(state().doc.eq(before), "retypeBlock changed the document");
   assert(
     state().doc.child(0).type.name === "heading",
@@ -135,7 +135,7 @@ await test("retypeBlock leaves a block its typed body rule refuses as it is", as
 await test("undoing a retypeBlock restores the original plain block and its id", async () => {
   const { commands, state, apply } = await commandsFor("Which transport?");
   const blockId = blockIdOf(state().doc.child(0));
-  assert(commands.retypeBlock(blockId!, "ask"), "retypeBlock did not dispatch");
+  assert(blockId !== null && commands.retypeBlock(blockId, "ask"), "retypeBlock did not dispatch");
   assert(undo(state(), apply), "undo did not dispatch");
   const restored = state().doc.child(0);
   assert(restored.type.name === "paragraph", `restored node type = ${restored.type.name}`);
@@ -146,9 +146,9 @@ await test("undoing a retypeBlock restores the original plain block and its id",
 await test("setBlockAttributes updates client-owned attributes and rejects server-owned ones", async () => {
   const { commands, state } = await commandsFor("Which transport?");
   const blockId = blockIdOf(state().doc.child(0));
-  assert(commands.retypeBlock(blockId!, "ask"), "retypeBlock did not dispatch");
+  assert(blockId !== null && commands.retypeBlock(blockId, "ask"), "retypeBlock did not dispatch");
   assert(
-    commands.setBlockAttributes(blockId!, { urgency: "blocking", multiple: true }),
+    commands.setBlockAttributes(blockId, { urgency: "blocking", multiple: true }),
     "setBlockAttributes did not dispatch"
   );
   const ask = state().doc.child(0);
@@ -156,7 +156,7 @@ await test("setBlockAttributes updates client-owned attributes and rejects serve
   assert(ask.attrs.multiple === true, `multiple = ${ask.attrs.multiple}`);
   let thrown: unknown;
   try {
-    commands.setBlockAttributes(blockId!, { state: "answered" });
+    commands.setBlockAttributes(blockId, { state: "answered" });
   } catch (error) {
     thrown = error;
   }

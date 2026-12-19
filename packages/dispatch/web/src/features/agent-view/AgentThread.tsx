@@ -2,7 +2,7 @@ import {
   ComposerPrimitive,
   type DataMessagePartComponent,
   MessagePrimitive,
-  type MessageState,
+  type MessageRuntimeState,
   type ReasoningMessagePartComponent,
   type TextMessagePartComponent,
   type ThreadComposerRuntime,
@@ -1204,7 +1204,7 @@ export function AgentThread({
     viewport,
   });
   const renderMessage = useCallback(
-    ({ message }: { message: MessageState }) => {
+    ({ message }: { message: MessageRuntimeState }) => {
       if (message.role !== "user" && message.role !== "assistant") return null;
       const gap = gapControls?.get(turnKey(message.metadata.custom, message.id));
       const Turn = message.role === "user" ? UserMessage : AssistantMessage;

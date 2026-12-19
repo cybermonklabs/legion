@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, type Ref, useCallback, useEffect, useRef } from "react";
+import { type ReactNode, type Ref, type SubmitEvent, useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { TruncatedText } from "../../components/TruncatedText";
@@ -111,7 +111,7 @@ export function IssueRouteForm({
   saving,
 }: HeaderFormProps): ReactNode {
   const input = useFocusOnOpen();
-  const save = (event: FormEvent<HTMLFormElement>) => {
+  const save = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (drafts.requestRouteSubmit()) onSaved();
   };
@@ -172,7 +172,7 @@ export function IssueParentForm({
   saving,
 }: HeaderFormProps & { project: string }): ReactNode {
   const input = useFocusOnOpen();
-  const save = (event: FormEvent<HTMLFormElement>) => {
+  const save = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (drafts.requestParentSubmit()) onSaved();
   };

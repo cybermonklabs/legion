@@ -9,6 +9,6 @@ import { safeExternalHref } from "../../../lib/external-href";
  *  page names none, and the Inbox row then renders its summary with no link, since Dispatch
  *  decides no secret request of its own any more.
  */
-export function brokerPage(approveUrl: string | undefined): string | null {
+export function brokerApprovalUrl(approveUrl: string | undefined): string | null {
   return approveUrl === undefined ? null : safeExternalHref(approveUrl);
 }
