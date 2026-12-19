@@ -72,6 +72,16 @@ func nonTransactionalLanded() supersedeFixture {
 	return supersedeFixture{mode: "non-transactional", name: name, text: text, made: "supersede_held_note", nonTransactional: true, recorded: identity(name, text)}
 }
 
+// nonTransactionalUniqueLanded is the non-transactional L that builds a unique index: one CREATE
+// UNIQUE INDEX CONCURRENTLY IF NOT EXISTS on t, the index supersede_held_id_unique. A runner
+// applies it through the same ExecNonTransactional as the non-unique build, with the leftover
+// check a unique build adds, so a runner that skips L must skip it before that path as well.
+func nonTransactionalUniqueLanded() supersedeFixture {
+	const name = "0002_landed_unique_index.up.sql"
+	const text = "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists supersede_held_id_unique on supersede_held (id)\n"
+	return supersedeFixture{mode: "non-transactional unique", name: name, text: text, made: "supersede_held_id_unique", nonTransactional: true, recorded: identity(name, text)}
+}
+
 // superseding is the text of N, which supersedes l: its supersedes line, naming l's identity, and
 // the one statement that creates supersedingMade.
 func (l supersedeFixture) superseding() string {
@@ -82,9 +92,9 @@ func (l supersedeFixture) superseding() string {
 // (pgmigrate.SkipSuperseded), against the version table table of each empty database fresh opens,
 // with the runner fresh answers for it under the lock_timeout it is given. Each set is 0001, which
 // creates t with a seeded row, L and N, which supersedes L. Each fixture runs in a subtest named for
-// its mode: the transactional L, which creates a marker table and alters t, and the
-// non-transactional L, one concurrent index build on t, since both runners apply non-transactional
-// files. For each:
+// its mode: the transactional L, which creates a marker table and alters t, and two
+// non-transactional Ls, one concurrent index build on t and one concurrent unique index build on t,
+// since both runners apply non-transactional files, unique builds among them. For each:
 //
 //   - on a database migrated through 0001 alone, the version before L, as a database that has not
 //     applied L is, migrate with the full set runs none of L's text (what L makes does not exist),
@@ -148,7 +158,7 @@ func RunSupersedeChecks(t *testing.T, table string, fresh func(t *testing.T, loc
 		return found
 	}
 
-	for _, landed := range []supersedeFixture{transactionalLanded(), nonTransactionalLanded()} {
+	for _, landed := range []supersedeFixture{transactionalLanded(), nonTransactionalLanded(), nonTransactionalUniqueLanded()} {
 		superseding := landed.superseding()
 		superseder := identity(supersedingName, superseding)
 		withL := map[string]string{supersedeHeldName: supersedeHeld, landed.name: landed.text}
