@@ -109,3 +109,69 @@ func TestEveryDecisionSiteAdmitsAMember(t *testing.T) {
 		}
 	}
 }
+
+// The roster group, the group it holds and that group's member, of the roster wiring test.
+const (
+	wiredRoster       = "engineering@example.com"
+	wiredTeam         = "team@example.com"
+	wiredNestedMember = "nested@example.com"
+)
+
+// TestTheRosterGroupsAreReadAsMainWiresThem boots the reader, the person pods' decision, the
+// policy's loader and the first load as main wires them (newGroupReader, newPersons, policyLoader,
+// loadFirstPolicy), with BROKER_PERSON_ROSTER_GROUPS naming engineering's roster group and no
+// secret naming any group. The Directory stand-in lists wiredNestedMember in the roster group only
+// among its derived members, through the group it holds. The first load reads the roster group,
+// though no secret names it, so the decision admits the nested member as a person's pod of
+// engineering and nobody else; a full reload names it again, so it is still read and still admits
+// the member.
+func TestTheRosterGroupsAreReadAsMainWiresThem(t *testing.T) {
+	t.Parallel()
+	iam, _ := groupStands(t)
+	directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+readerBearer || r.URL.Path != "/admin/directory/v1/groups/"+wiredRoster+"/members" {
+			http.Error(w, `{"error":{"code":403,"errors":[{"reason":"forbidden"}]}}`, http.StatusForbidden)
+			return
+		}
+		members := []map[string]string{{"email": wiredTeam, "type": "GROUP", "role": "MEMBER"}}
+		if r.URL.Query().Get("includeDerivedMembership") == "true" {
+			members = append(members, map[string]string{"email": wiredNestedMember, "type": "USER", "role": "MEMBER"})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"members": members})
+	}))
+	t.Cleanup(directory.Close)
+	cfg := config.Config{
+		Secrets: awsSecretsConfig(t, policytest.Prefix), DirectoryURL: directory.URL, DirectoryAccount: wiredReader,
+		PersonRosters: map[string]string{"engineering": wiredRoster}, PersonPodIssuer: "central", PersonPodAPI: "https://central.cluster.example",
+		PersonPodAccount: "pod-reader@example-project.iam.gserviceaccount.com", PersonDomain: "example.com",
+	}
+	own := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: podBearer})
+	reader := newGroupReader(cfg, iam.URL, own)
+	persons := newPersons(cfg, iam.URL, own, reader)
+	if persons == nil {
+		t.Fatal("newPersons with a roster = nil, want the person pods' decision")
+	}
+	const account = "system:serviceaccount:engineering:agent-session"
+	local := memory.New(policytest.Secret("DEEL_API_KEY", "ada@example.com", policy.TierAgent, "v1"))
+	current, err := loadFirstPolicy(t.Context(), policyLoader(cfg, local, policy.Profiles{}, metrics.New(), reader, secrets.GitHubApp{}), reader, metrics.New(), firstGroupReadsWait)
+	if err != nil {
+		t.Fatalf("loadFirstPolicy: %v", err)
+	}
+	check := func(when string) {
+		t.Helper()
+		if !persons.Admits("central", account, wiredNestedMember) {
+			t.Errorf("%s: Admits(engineering, %s) = false, want true: engineering's roster group holds them through %s", when, wiredNestedMember, wiredTeam)
+		}
+		if persons.Admits("central", account, wiredOutsider) {
+			t.Errorf("%s: Admits(engineering, %s) = true, want false: the roster group does not list them", when, wiredOutsider)
+		}
+	}
+	check("after the first load")
+	if err := current.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	check("after a full reload")
+	if newPersons(config.Config{}, iam.URL, own, reader) != nil {
+		t.Error("newPersons with no roster is not nil, want no person pods' decision")
+	}
+}

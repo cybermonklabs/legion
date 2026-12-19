@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
@@ -23,6 +24,7 @@ func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID stri
 	enrollmentID, requesterKey = newEnrollment(t, st, "session", "box-a-"+t.Name(), new(fixtureOperator), nil)
 	m = &Machine{
 		Store:             st,
+		Persons:           &enroll.Service{},
 		Policy:            policytest.ProfiledCurrent(t, local, file, fixtureService),
 		Secrets:           local,
 		PendingTTL:        12 * time.Hour,

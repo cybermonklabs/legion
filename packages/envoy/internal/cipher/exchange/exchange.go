@@ -647,6 +647,18 @@ func LaunchedBy(accountPrincipal, launcher string) string {
 	return accountPrincipal + " launched-by " + launcher
 }
 
+// BoundToPod is the principal a pod's enrollment carries its grants under when the pod is a
+// person's pod of a role namespace (podperson): accountPrincipal, the principal of the account its
+// own projected token proved, bound to podUID, the UID of the pod that token is bound to. Every
+// person's pod of a namespace runs as one account, and a pod's name is whoever made it's choice,
+// so a grant keyed on the account or the name alone would pass to a pod its person never saw;
+// bound to the UID, a replacement pod is a new session, and the same pod enrolling again takes its
+// own grants back. It is never a name's holder, as LaunchedBy is not. No principal and no pod UID
+// holds a space, so it spells no string LaunchedBy spells.
+func BoundToPod(accountPrincipal, podUID string) string {
+	return accountPrincipal + " pod-uid " + podUID
+}
+
 // SessionRule is the one sentence that says what a session name may be, so an entry refused at
 // build time and a request refused at exchange time are refused in the same words, and the cap it
 // quotes is the cap ValidSession applies.

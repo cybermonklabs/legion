@@ -39,9 +39,12 @@ var ErrNoDirectoryAccount = errors.New("no directory account")
 // client with a 30-second timeout when nil, and follows no redirect either way. Default, which is
 // required, is the broker pod's own credential (secrets.OwnGoogleCredential in cmd/cipherd), which
 // must hold Token Creator on Account: the Admin SDK refuses that credential's own token, and IAM
-// takes it to mint the one the Directory reads.
+// takes it to mint the one the Directory reads. Scope is the one scope the token carries, the
+// directory's Scope when empty: the broker mints the account it reads a person's pods' cluster
+// as (podperson.Scope) the same way.
 type TokenOptions struct {
 	Account           string
+	Scope             string
 	IAMCredentialsURL string
 	HTTP              *http.Client
 	Default           oauth2.TokenSource
@@ -74,7 +77,7 @@ func (d directoryToken) Token() (*oauth2.Token, error) {
 	// builds its URL: an escaped colon reads to Google as a resource of its own.
 	endpoint := cmp.Or(d.o.IAMCredentialsURL, secrets.GoogleIAMCredentialsURL) +
 		"/v1/projects/-/serviceAccounts/" + url.PathEscape(d.o.Account) + ":generateAccessToken"
-	body, _ := json.Marshal(secrets.GenerateAccessTokenRequest{Scope: []string{Scope}, Lifetime: secrets.GoogleAccessTokenLifetime})
+	body, _ := json.Marshal(secrets.GenerateAccessTokenRequest{Scope: []string{cmp.Or(d.o.Scope, Scope)}, Lifetime: secrets.GoogleAccessTokenLifetime})
 	request, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("the token mint: %w", err)

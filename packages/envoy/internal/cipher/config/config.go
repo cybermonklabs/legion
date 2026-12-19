@@ -39,10 +39,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -943,11 +945,47 @@ type Config struct {
 	// principal, its from, because a handover lets the person's account's session names cross
 	// with another principal's. Unset, the setting maps no account.
 	PodOperators map[string]string
+	// BROKER_PERSON_ROSTER_GROUPS: the role namespaces of the cluster a person's pods run on, each
+	// with the Google group whose members are that role's people, whitespace-separated
+	// <namespace>=<group address> entries (podperson.ParseRosters), such as
+	// engineering=engineering@example.com research=research@example.com. A pod of such a namespace,
+	// running as an account no other setting names, logs in with `agent-secrets enroll --pod` and
+	// no --service, under the login service podperson.LoginService, person, which no other setting
+	// may name, and acts for the person its pod's owner label (podperson.OwnerLabel) names in
+	// BROKER_PERSON_DOMAIN, as an account BROKER_POD_OPERATORS maps does: the broker serves the
+	// person's own agent-tier secrets to the pod with no approval, and a request for one of the
+	// person's human-tier secrets waits for the person. The broker asks the cluster
+	// (BROKER_PERSON_POD_API) at the pod's login, its enrolment and each renewal whether it accepts
+	// the pod's token now and whom the pod's label names, and admits the person only while the
+	// group of the pod's namespace lists them in a read two hours old or newer, at every decision.
+	// The pod's session is named for its UID, pod/<UID>, and its grants are bound to that UID.
+	// Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API, BROKER_PERSON_POD_ACCOUNT,
+	// BROKER_PERSON_DOMAIN and BROKER_DIRECTORY_ACCOUNT, and refuses the namespace trial. Unset,
+	// no pod acts for a person but by BROKER_POD_OPERATORS.
+	PersonRosters map[string]string
+	// BROKER_PERSON_POD_ISSUER: the name, in BROKER_K8S_OIDC_ISSUER, of the issuer of the cluster
+	// a person's pods run on: an account of a namespace BROKER_PERSON_ROSTER_GROUPS names is a
+	// person's pod's only in a token of that issuer, since the same namespace in another cluster
+	// is another namespace.
+	PersonPodIssuer string
+	// BROKER_PERSON_POD_API: the base URL of that cluster's API server, an absolute https URL with
+	// no path, or http to a loopback host for a run on one machine, since the reader account's
+	// token goes to it. The broker creates a TokenReview there for each person's pod token it
+	// takes, and reads the pod the review names.
+	PersonPodAPI string
+	// BROKER_PERSON_POD_ACCOUNT: the Google service account the broker reads that cluster as, by
+	// its email: a user-managed account on which the broker's own credential holds
+	// roles/iam.serviceAccountTokenCreator, whose cluster rights are create of tokenreviews and
+	// get of pods in the roster namespaces alone. The broker mints its access token at IAM's
+	// generateAccessToken, as it mints the directory reader's.
+	PersonPodAccount string
 	// BROKER_PERSON_DOMAIN: the one domain whose people the broker writes containers for
-	// (BROKER_PERSON_CONTAINERS), a lowercase domain name such as example.com. A person signed in
-	// as <local>@<this domain> stores a credential in <kind>.<local>; a person of any other domain
-	// stores none, since two domains can hold one local part and a container's name holds only
-	// that part. Required with BROKER_PERSON_CONTAINERS, and refused without it.
+	// (BROKER_PERSON_CONTAINERS) and whose people a person's pod acts for
+	// (BROKER_PERSON_ROSTER_GROUPS), a lowercase domain name such as example.com. A person signed
+	// in as <local>@<this domain> stores a credential in <kind>.<local>; a person of any other
+	// domain stores none, since two domains can hold one local part and a container's name holds
+	// only that part. Required with BROKER_PERSON_CONTAINERS or BROKER_PERSON_ROSTER_GROUPS, and
+	// refused with neither.
 	PersonDomain string
 	// BROKER_PERSON_CONTAINERS: the kinds of a person's container the broker writes for a person
 	// signed in on their own machine (api's PUT /v1/operator/containers/{name}), a JSON list
@@ -1462,6 +1500,9 @@ func parseServiceAccounts(setting, value string, namesIssuers bool) ([]serviceAc
 		service, subject, ok := strings.Cut(head, "=")
 		if !ok || !record.ValidService(service) || service == policy.OwnerShared {
 			return nil, entryForm(text)
+		}
+		if service == podperson.LoginService {
+			return nil, fmt.Errorf("%s names the service %q, got %q: it is the login service of every person's pod, which no setting may name, so a secret never names it as its owner and no launcher logs in as it; name another service", setting, service, text)
 		}
 		if _, err := boot.ParseServiceAccount(setting, text, subject); err != nil {
 			if errors.Is(err, boot.ErrAccountForm) {
@@ -2018,11 +2059,13 @@ func parsePodOperators(setting, value string) (map[string]string, error) {
 var personDomainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 // parsePersonContainers reads BROKER_PERSON_CONTAINERS (policy.ParseContainerKinds) and
-// BROKER_PERSON_DOMAIN beside it. A domain is required with kinds, since without it any person
-// whose local part is a container's namespace would own it, and refused without them, since it
-// would then say the broker writes containers it does not; one that is no lowercase domain name is
-// refused, since no person's canonical login would end in it.
-func parsePersonContainers(containers, domain string) ([]policy.ContainerKind, string, error) {
+// BROKER_PERSON_DOMAIN beside it; pods is whether BROKER_PERSON_ROSTER_GROUPS names a namespace.
+// A domain is required with kinds, since without it any person whose local part is a container's
+// namespace would own it, and with pods, since a pod's owner label names the local part of an
+// address of that domain; it is refused with neither, since it would then say the broker writes
+// containers it does not; one that is no lowercase domain name is refused, since no person's
+// canonical login would end in it.
+func parsePersonContainers(containers, domain string, pods bool) ([]policy.ContainerKind, string, error) {
 	kinds, err := policy.ParseContainerKinds("BROKER_PERSON_CONTAINERS", containers)
 	if err != nil {
 		return nil, "", err
@@ -2031,12 +2074,79 @@ func parsePersonContainers(containers, domain string) ([]policy.ContainerKind, s
 	switch {
 	case len(kinds) > 0 && domain == "":
 		return nil, "", errors.New("BROKER_PERSON_CONTAINERS needs BROKER_PERSON_DOMAIN: the domain whose people own the containers, since a container's name holds only the part of a person's email before its @")
-	case len(kinds) == 0 && domain != "":
-		return nil, "", errors.New("BROKER_PERSON_DOMAIN is set and BROKER_PERSON_CONTAINERS declares no kind: the broker writes no person's container without one, so set both or neither")
+	case pods && domain == "":
+		return nil, "", fmt.Errorf("%s needs BROKER_PERSON_DOMAIN: a pod's %s label names the part of its person's email before its @, of that domain", podperson.RosterSetting, podperson.OwnerLabel)
+	case len(kinds) == 0 && !pods && domain != "":
+		return nil, "", fmt.Errorf("BROKER_PERSON_DOMAIN is set and neither BROKER_PERSON_CONTAINERS declares a kind nor %s names a namespace: the broker writes no person's container and serves no person's pod without one, so set one of them or unset the domain", podperson.RosterSetting)
 	case domain != "" && !personDomainPattern.MatchString(domain):
 		return nil, "", fmt.Errorf("BROKER_PERSON_DOMAIN must be one lowercase domain name, such as example.com, got %q", domain)
 	}
 	return kinds, domain, nil
+}
+
+// parsePersonPods reads BROKER_PERSON_ROSTER_GROUPS (podperson.ParseRosters) and the cluster
+// settings that serve it: BROKER_PERSON_POD_ISSUER, which must name one issuer of
+// BROKER_K8S_OIDC_ISSUER (the pod provider's EntryIssuers); BROKER_PERSON_POD_API, an absolute
+// https URL with no path, or http to a loopback host; and BROKER_PERSON_POD_ACCOUNT, a
+// user-managed Google service account that is no service agent and that no secret binds, the rule
+// BROKER_DIRECTORY_ACCOUNT is held to. Each is required with the rosters, and so is
+// BROKER_DIRECTORY_ACCOUNT, since a roster group the broker cannot read admits nobody; each is
+// refused without them. Load calls it once the identity providers, BROKER_SERVICE_ACCOUNT_SECRETS
+// and the directory settings are read.
+func parsePersonPods(cfg *Config, getenv func(string) string) error {
+	const (
+		issuerSetting  = "BROKER_PERSON_POD_ISSUER"
+		apiSetting     = "BROKER_PERSON_POD_API"
+		accountSetting = "BROKER_PERSON_POD_ACCOUNT"
+	)
+	rosters, err := podperson.ParseRosters(getenv(podperson.RosterSetting))
+	if err != nil {
+		return err
+	}
+	issuer := strings.TrimSpace(getenv(issuerSetting))
+	api := strings.TrimSpace(getenv(apiSetting))
+	account := strings.TrimSpace(getenv(accountSetting))
+	if len(rosters) == 0 {
+		for _, set := range []struct{ name, value string }{{issuerSetting, issuer}, {apiSetting, api}, {accountSetting, account}} {
+			if set.value != "" {
+				return fmt.Errorf("%s is set and %s names no namespace: it serves a person's pods alone, so set both or neither", set.name, podperson.RosterSetting)
+			}
+		}
+		return nil
+	}
+	for _, need := range []struct{ name, value string }{
+		{issuerSetting, issuer}, {apiSetting, api}, {accountSetting, account}, {"BROKER_DIRECTORY_ACCOUNT", cfg.DirectoryAccount},
+	} {
+		if need.value == "" {
+			return fmt.Errorf("%s needs %s: the broker reads a person's pod from its cluster's API server as its own account, at the issuer that cluster signs with, and admits its person only through the roster group the directory account reads", podperson.RosterSetting, need.name)
+		}
+	}
+	pods, held := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
+	if !held {
+		return fmt.Errorf("%s needs the Kubernetes identity provider, which this build of cipherd does not hold", podperson.RosterSetting)
+	}
+	if strings.Contains(issuer, ",") {
+		return fmt.Errorf("%s must name one issuer of BROKER_K8S_OIDC_ISSUER, got %q", issuerSetting, issuer)
+	}
+	if _, err := pods.EntryIssuers(issuerSetting, issuer, issuer); err != nil {
+		return err
+	}
+	if parsed, err := url.Parse(api); err != nil || !signInIssuerOK(api) || strings.TrimRight(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("%s must be an absolute https URL with no path, or http to a loopback host", apiSetting)
+	}
+	switch {
+	case !secrets.ValidServiceAccountEmail(account):
+		return fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", accountSetting, account)
+	case secrets.IsServiceAgent(account):
+		return fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", accountSetting, account)
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.ServiceAccountSecrets)) {
+		if cfg.ServiceAccountSecrets[name] == account {
+			return fmt.Errorf("%s names %s, which BROKER_SERVICE_ACCOUNT_SECRETS binds to the secret %s: a grant of that secret would release the token the broker reads every person's pod with; name an account no secret binds", accountSetting, account, name)
+		}
+	}
+	cfg.PersonRosters, cfg.PersonPodIssuer, cfg.PersonPodAPI, cfg.PersonPodAccount = rosters, issuer, strings.TrimRight(api, "/"), account
+	return nil
 }
 
 // mappedAccountRefusal refuses an account that BROKER_POD_OPERATORS maps (cfg.PodOperators) when
@@ -3420,6 +3530,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.ServiceLogins, err = serviceLogins(cfg.Identity, logins); err != nil {
 		return Config{}, err
 	}
+	if slices.Contains(cfg.Identity.Services(), podperson.LoginService) {
+		return Config{}, fmt.Errorf("BROKER_VM_SERVICES names the service %q, the login service of every person's pod, which no setting may name: a secret could then name it as its owner, so name another service", podperson.LoginService)
+	}
 	if len(cfg.SessionHandovers) > 0 {
 		reserved, err := cfg.Identity.Reservations()
 		if err != nil {
@@ -3533,7 +3646,12 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := mappedAccountRefusal(&cfg); err != nil {
 		return Config{}, err
 	}
-	if cfg.PersonContainers, cfg.PersonDomain, err = parsePersonContainers(getenv("BROKER_PERSON_CONTAINERS"), getenv("BROKER_PERSON_DOMAIN")); err != nil {
+	// The person pods' settings, once the identity providers, the secrets' service-account
+	// bindings and the directory account are read; the domain the pods' owners are of after them.
+	if err := parsePersonPods(&cfg, getenv); err != nil {
+		return Config{}, err
+	}
+	if cfg.PersonContainers, cfg.PersonDomain, err = parsePersonContainers(getenv("BROKER_PERSON_CONTAINERS"), getenv("BROKER_PERSON_DOMAIN"), len(cfg.PersonRosters) > 0); err != nil {
 		return Config{}, err
 	}
 	var sessionSeconds int

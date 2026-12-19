@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -868,12 +869,18 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 // could not be read, or its discovery document has not been read, is no refusal: 503
 // ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable).
 //
-// A verified account that BROKER_POD_OPERATORS maps to a person (machine.ServiceAccount.Person)
-// is 403 PERSON_ACCOUNT, and the refusal names the account. A mapped account is a person's
-// account, and it is never a service's caller. So a person's pod calls no route of this class.
-// The refusal is the same for a token bound to a pod and for a token bound to no pod.
+// A verified account that BROKER_POD_OPERATORS maps to a person, or a person's pod's account of a
+// role namespace (machine.ServiceAccount.Person), is 403 PERSON_ACCOUNT, and the refusal names the
+// account. Such an account is a person's account, and it is never a service's caller. So a
+// person's pod calls no route of this class. The refusal is the same for a token bound to a pod
+// and for a token bound to no pod, and for a person's pod whatever the cluster or the roster said
+// of it (any podperson refusal), whose account is a person's all the same.
 func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	account, err := s.deps.MachineLogin.VerifyServiceToken(r.Context(), bearer(r))
+	if personPodRefusal(err) {
+		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT", "this ServiceAccount is a person's pod's, and a person's account calls no service route")
+		return caller{}, false
+	}
 	switch {
 	case errors.Is(err, machine.ErrTokenLoginsOff):
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKENS_OFF", "this broker trusts no Kubernetes token issuer, so no service authenticates with a ServiceAccount token")
@@ -885,7 +892,7 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_TOO_LONG_LIVED", "the ServiceAccount token lives longer than an hour from its issue")
 		return caller{}, false
 	case errors.Is(err, machine.ErrAccountNotListed):
-		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this ServiceAccount is not in BROKER_SERVICE_LOGINS for the issuer that signed its token")
+		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this ServiceAccount is not in BROKER_SERVICE_LOGINS for the issuer that signed its token, and is no person's pod's")
 		return caller{}, false
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the caller's ServiceAccount token", err)
@@ -896,10 +903,20 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 	}
 	if account.Person != "" {
 		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT",
-			fmt.Sprintf("BROKER_POD_OPERATORS maps the ServiceAccount %s to a person, and a person's account calls no service route", account.Subject))
+			fmt.Sprintf("BROKER_POD_OPERATORS maps the ServiceAccount %s to a person, or it is a person's pod's, and a person's account calls no service route", account.Subject))
 		return caller{}, false
 	}
 	return caller{service: account}, true
+}
+
+// personPodRefusal reports whether err is a refusal podperson made of a person's pod's account.
+func personPodRefusal(err error) bool {
+	for _, refusal := range []error{podperson.ErrNotBoundToPod, podperson.ErrPodGone, podperson.ErrPodUnowned, podperson.ErrNotEntitled, podperson.ErrClusterUnavailable} {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	return false
 }
 
 // proofSubject verifies r's Proof header and returns who it authenticates, unwrapped: authLauncher

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -53,8 +54,9 @@ var (
 	ErrNoCredential    = errors.New("no such machine login")
 	// ErrNotApprover refuses a revoke of a machine login by anyone the rule does not admit: a
 	// person's machine login is the person's who approved it, and a person's pod login is the
-	// person's that BROKER_POD_OPERATORS maps the pod's account to, although it carries a service.
-	ErrNotApprover = errors.New("only the person who approved a person's machine login may revoke it, and only the person BROKER_POD_OPERATORS maps a pod's account to may revoke that pod's login")
+	// person's that BROKER_POD_OPERATORS maps the pod's account to, or, for a person's pod of a
+	// role namespace, its owner's, although it carries a service.
+	ErrNotApprover = errors.New("only the person who approved a person's machine login may revoke it, and only the person a pod acts for (BROKER_POD_OPERATORS' person, or the owner of a person's pod) may revoke that pod's login")
 	// ErrInvalidClaim refuses a claim stated on an enrollment that is not a pod's, a claim that
 	// does not match ^[a-z][a-z0-9-]{0,127}$, and a claim from a pod enrolling itself, which may
 	// state no more of whose it is than it may state a session name (ErrPodSelfEnrollNoSession
@@ -85,8 +87,10 @@ var (
 	// pod of the account holds, and this enrollment would take that sibling's grants and pending
 	// requests off it while the sibling is still running (adopt). A pod enrolling itself registers
 	// no agent session and needs no name: `agent-secrets enroll --pod` refuses --session-id by
-	// name. A launcher's enrolment of a pod it launches is another case and states a session name
-	// as before.
+	// name. A person's pod of a role namespace (podperson) gets a session name all the same,
+	// which the broker gives it from its own token (Create), and never one it states. A
+	// launcher's enrolment of a pod it launches is another case and states a session name as
+	// before.
 	ErrPodSelfEnrollNoSession = errors.New("a pod enrolling itself states no session name")
 	// ErrPodNotLaunched refuses a pod enrollment under a token login that neither belongs to that
 	// pod nor launches the pods of the account its token proves: BROKER_SERVICES binds that
@@ -181,13 +185,17 @@ type Credential struct {
 	// belongs to. "" for a token bound to no pod, such as one `kubectl create token` mints, for a
 	// VM's login, and for every login a person approved.
 	PodUID string
+	// Issuer is the URL of the issuer whose token a Kubernetes ServiceAccount's login presented
+	// (launcher_credentials.issuer), nil for a login that records none. A person's pod is one only
+	// of the person pods' cluster (podperson.Persons.Rostered).
+	Issuer *string
 }
 
 // LiveCredential is one of the machine logins a person may revoke, as their machine-login page
 // lists it: a launcher credential of one of their own machines, of a pod login of theirs (a token
-// login of an account that BROKER_POD_OPERATORS maps to them), or of any service's login whoever
-// approved it, not revoked, and either unexpired or still holding a live session it enrolled
-// (Lookup's live: not revoked, its lease not lapsed).
+// login of an account that BROKER_POD_OPERATORS maps to them, or of a person's pod they own), or
+// of any service's login whoever approved it, not revoked, and either unexpired or still holding a
+// live session it enrolled (Lookup's live: not revoked, its lease not lapsed).
 type LiveCredential struct {
 	ID   uuid.UUID
 	Host string
@@ -200,10 +208,8 @@ type LiveCredential struct {
 	Subject *string
 	// DispatchScopes is non-nil only for a Dispatch sign-in, including one approved with none.
 	DispatchScopes *[]string
-	// Person is the person a person's pod login acts for: the person BROKER_POD_OPERATORS maps
-	// the login's subject to now, which is the person whose list holds it. It is nil for every
-	// other login. liveCredentials sets it from the setting after the query, so the query reads
-	// no column for it.
+	// Person is the person a person's pod login acts for (PersonOf), which is the person whose
+	// list holds it. It is nil for every other login. liveCredentials sets it after the query.
 	Person *string `db:"-"`
 	// Reason is the reason the login's request object signed, so a person tells several logins
 	// of one host apart: "" when it signed none, for every token login, which signs no request
@@ -220,6 +226,10 @@ type LiveCredential struct {
 	// session, whose renewal is held to its login being live (Renew) — so it stays listed until
 	// they end or lapse, or it is revoked.
 	Expired bool
+	// Issuer is the URL of the issuer whose token made a token login (launcher_credentials.issuer),
+	// and Operator the person the login's row records; nil for a login that records none.
+	// liveCredentials reads both to decide whose a person's pod login is (loginPerson).
+	Issuer, Operator *string
 }
 
 type Enrollment struct {
@@ -275,6 +285,10 @@ type Enrollment struct {
 	// names this issuer. Create sets it from the token, as it sets Subject, so it is never a
 	// caller's to state either.
 	issuer *string
+	// bound is a person's pod of a role namespace, enrolled by its own login: its session is named
+	// for the pod's UID and its grants follow that UID (Create, carryPrincipal), so adopt takes
+	// nothing a pod of another UID held.
+	bound bool
 }
 
 // SessionBinder binds a session name to the principal that holds it and refuses it to every other
@@ -371,6 +385,13 @@ type Service struct {
 	// credential of a mapped subject to that person alone, whatever its row's operator. Unset,
 	// the setting maps no account.
 	PodOperators map[string]string
+	// Persons decides whom a person's pod of a role namespace acts for (podperson): an account of
+	// such a namespace that no setting this service reads names (podPersonAccount) logs in with no
+	// BROKER_SERVICE_LOGINS entry, under podperson.LoginService, as the person its pod's owner
+	// label names, while that namespace's roster group lists them. Its pod enrols under a session
+	// named for the pod's UID, its grants bound to that UID (Create), and every decision that lets
+	// it act asks the roster again (ActingPerson). Nil serves no person's pod.
+	Persons *podperson.Persons
 	// ServicesByAccount is BROKER_SERVICES: each ServiceAccount a service's pods run as, answering
 	// that service. It is the deployment's own statement of which pods a service launches, and so,
 	// with ServiceEnrollers, of which pods a service's token login may enrol besides its own
@@ -510,9 +531,10 @@ type TokenLogin struct {
 	//
 	//   - A person's sign-in on a machine. Its sessions are that person's sessions, exactly as a
 	//     dev box's machine login makes them (authorized).
-	//   - A Kubernetes token login of an account that BROKER_POD_OPERATORS maps, from a token
-	//     bound to a pod (machine.Service.TokenLogin). The credential is then a person's pod
-	//     login (PersonPodLogin). It enrols its own pod alone, and that pod acts as the person.
+	//   - A Kubernetes token login, from a token bound to a pod (machine.Service.TokenLogin), of an
+	//     account that BROKER_POD_OPERATORS maps, or of a person's pod of a role namespace, whose
+	//     owner label names the person (podperson). The credential is then a person's pod login
+	//     (PersonPodLogin). It enrols its own pod alone, and that pod acts as the person.
 	//
 	// A machine's own credential and every other Kubernetes login act for no person. Their
 	// enrollments reach their service's secrets alone.
@@ -709,11 +731,11 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 		return "", false, nil
 	}
 	var thumbprint string
-	var recordID, service, subject, issuer *string
+	var recordID, service, subject, issuer, operator *string
 	var dispatchScopes *[]string
 	var expiresAt time.Time
-	err := s.Store.Pool.QueryRow(ctx, `select key_thumbprint, record_id, service, subject, issuer, dispatch_scopes, expires_at from launcher_credentials where id=$1 and revoked_at is null`, lid).
-		Scan(&thumbprint, &recordID, &service, &subject, &issuer, &dispatchScopes, &expiresAt)
+	err := s.Store.Pool.QueryRow(ctx, `select key_thumbprint, record_id, service, subject, issuer, operator, dispatch_scopes, expires_at from launcher_credentials where id=$1 and revoked_at is null`, lid).
+		Scan(&thumbprint, &recordID, &service, &subject, &issuer, &operator, &dispatchScopes, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -724,7 +746,7 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 		return "", false, nil
 	}
 	if subject != nil {
-		if !s.tokenLoginListed(*subject, *service, issuer) {
+		if !s.tokenLoginListed(*subject, *service, issuer, operator) {
 			return "", false, nil
 		}
 		return thumbprint, true, nil
@@ -762,13 +784,29 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 // but the revoke itself, which ends that credential in the transaction it revokes the sign-in in
 // (RevokePersonSignIn): "listed" is a question about the configuration, and a revoke is a fact
 // about the row.
-func (s *Service) tokenLoginListed(subject, service string, issuer *string) bool {
+//
+// A ServiceAccount BROKER_SERVICE_LOGINS does not name logs in as podperson.LoginService as a
+// person's pod (podPersonAccount), and its credential authenticates while the roster group of its
+// namespace lists the person its row records (ActingPerson), so it ends at its next call once the
+// roster drops them or its namespace leaves BROKER_PERSON_ROSTER_GROUPS.
+func (s *Service) tokenLoginListed(subject, service string, issuer, operator *string) bool {
 	if read := s.Subjects.ReadSubject(subject); read.Kind != identity.SubjectOther {
 		listing, listed := s.Policy.Listed(read.Principal)
 		return listed && listing.Service == service
 	}
 	login, found := s.ServiceLogins[subject]
-	return found && login.Service == service && s.loginIssuerNamed(login.Issuers, issuer)
+	if !found {
+		return service == podperson.LoginService && s.ActingPerson(s.issuerName(issuer), service, subject, loginOperator(operator)) != ""
+	}
+	return login.Service == service && s.loginIssuerNamed(login.Issuers, issuer)
+}
+
+// issuerName is the name, in BROKER_K8S_OIDC_ISSUER, of the issuer whose URL a token login's
+// credential or a pod's enrollment records (oidc.IssuerName): the first issuer's for a row that
+// records none, and "" for a URL the setting no longer holds, of which no pod is a person's.
+func (s *Service) issuerName(url *string) string {
+	name, _ := oidc.IssuerName(s.Issuers, url)
+	return name
 }
 
 // loginIssuerNamed reports whether issuer, the URL a token login's credential records, is the URL
@@ -815,8 +853,8 @@ func (s *Service) IssuerURL(name string) (url string, ok bool) {
 // acting under another pod's identity.
 func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (Credential, error) {
 	var cred Credential
-	err := s.Store.Pool.QueryRow(ctx, `select id, operator, service, host, subject, coalesce(pod_uid,'') from launcher_credentials where id=$1 and key_thumbprint=$2`, id, thumbprint).
-		Scan(&cred.ID, &cred.Operator, &cred.Service, &cred.Host, &cred.Subject, &cred.PodUID)
+	err := s.Store.Pool.QueryRow(ctx, `select id, operator, service, host, subject, coalesce(pod_uid,''), issuer from launcher_credentials where id=$1 and key_thumbprint=$2`, id, thumbprint).
+		Scan(&cred.ID, &cred.Operator, &cred.Service, &cred.Host, &cred.Subject, &cred.PodUID, &cred.Issuer)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Credential{}, ErrNoCredential
 	}
@@ -829,7 +867,8 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 // Create enrolls in under cred. An enrollment's operator is its credential's, recorded whether or
 // not the launcher states one. For a person's machine login it is the email of the person who
 // approved that login (machine.Service.ApplyDecision). For a person's pod login (PersonPodLogin)
-// it is the person that BROKER_POD_OPERATORS mapped the pod's account to when the pod logged in.
+// it is the person that BROKER_POD_OPERATORS mapped the pod's account to, or that a person's pod's
+// owner label named, when the pod logged in.
 // A stated operator that names anyone else, or any operator stated under a service credential, is
 // ErrOperatorMismatch. A live enrollment is unique per
 // launcher credential, runtime id and slot: the same key in the same slot gets its live enrollment
@@ -849,9 +888,22 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 // launches states one as before; podUnderTokenLogin holds both rules and says why. A person's pod
 // login enrols its own pod alone and states no session name. It reads neither BROKER_SERVICES nor
 // BROKER_SERVICE_ENROLLERS, and a pod of any other account is ErrPodSelfEnrollOnly. It enrols no
-// other kind, and it enrols nothing once BROKER_POD_OPERATORS no longer maps its account to its
-// person (authorized, ErrOperatorMismatch). It names its projects as its person's session does
-// (checkProjects). A machine whose
+// other kind, and it enrols nothing once it no longer acts for its person (authorized,
+// ErrOperatorMismatch). It names its projects as its person's session does (checkProjects).
+//
+// A person's pod of a role namespace (podPersonLogin) is asked again, at its enrolment, whom it
+// acts for (podOwnerNow): the cluster must still accept its token for that pod, its owner label
+// must still name its login's person, and its namespace's roster group must list them, or the
+// enrolment is refused with the podperson error that says which. It is its person's session, which
+// the broker names from the pod's own verified token, pod/<UID> (podperson.SessionName), never
+// from a name the pod states or the pod's name, which whoever creates a pod chooses; its grants
+// also follow that UID (carryPrincipal, exchange.BoundToPod). So a replacement pod is a new
+// session, which takes none of them and asks its person again for each human-tier secret, the
+// same pod enrolling again takes them back, and no other pod, of any person, can hold its name. A
+// UID that makes no session name (exchange.ValidSession) is ErrPodIdentity. A pod whose account
+// BROKER_POD_OPERATORS maps names no session, as before.
+//
+// A machine whose
 // Google identity token the exchange
 // accepted enrolls a session under the credential that exchange minted it, which is why it
 // needs no kind and no token of its own here: the credential is the proof. Such a session
@@ -936,6 +988,16 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 			return Enrollment{}, fmt.Errorf("enroll: the pod's token is of the issuer %q, which the broker's BROKER_K8S_OIDC_ISSUER issuers do not hold, so its enrollment cannot record its issuer", claims.Issuer)
 		}
 		in.Subject, in.issuer = &claims.Subject, &issuer
+		if s.podPersonLogin(cred) {
+			if err := s.podOwnerNow(ctx, in.PodToken, claims, *cred.Operator); err != nil {
+				return Enrollment{}, err
+			}
+			name := podperson.SessionName(claims.PodUID)
+			if !exchange.ValidSession(name) {
+				return Enrollment{}, fmt.Errorf("%w: a person's pod enrols under a session named for its UID, and the token's pod UID %q makes no session name (%s)", ErrPodIdentity, claims.PodUID, exchange.SessionRule)
+			}
+			in.SessionID, in.bound = &name, true
+		}
 	}
 	// The list is held sorted, the one order a credential's list takes (oauthwire.ValidProjects),
 	// so a caller's order is no refusal and two spellings of one list are one list.
@@ -1224,9 +1286,12 @@ func (s *Service) bindSessionName(ctx context.Context, tx pgx.Tx, in Enrollment)
 //     of its own, so a role of one daemon's pod that names a session of another daemon's pod
 //     takes none of its grants (plan E's t-e-54). A pod enrolled under a
 //     login that proved no account, one a person approved through a machine-login code, carries
-//     nothing: no such login says which launcher it is. The one credential with an operator that
-//     enrols a pod, a person's pod login (PersonPodLogin), enrols its own pod under no session
-//     name (podUnderTokenLogin), so that pod carries nothing either.
+//     nothing: no such login says which launcher it is. A person's pod login (PersonPodLogin)
+//     of an account BROKER_POD_OPERATORS maps enrols its own pod under no session name
+//     (podUnderTokenLogin), so that pod carries nothing either. A person's pod of a role
+//     namespace is the one pod whose session the broker names (Create), and its grants follow its
+//     account bound to its pod's UID (exchange.BoundToPod), so they never reach a pod of another
+//     UID, of whichever person, though every person's pod of the namespace runs as one account.
 //   - A session under a credential that carries an operator — a person's own box, and that
 //     person's sign-in on a machine — belongs to that person (exchange.PersonPrincipal), so it
 //     follows them from one box to the next.
@@ -1241,8 +1306,11 @@ func (s *Service) carryPrincipal(cred Credential, in Enrollment) *string {
 		return nil
 	}
 	if in.Kind == "pod" && in.Subject != nil {
-		if cred.Subject == nil {
+		switch {
+		case cred.Subject == nil:
 			return nil
+		case in.bound:
+			return nullable(exchange.BoundToPod(s.Subjects.PodPrincipal(*in.Subject), in.RuntimeID))
 		}
 		return nullable(exchange.LaunchedBy(s.Subjects.PodPrincipal(*in.Subject), s.Subjects.PodPrincipal(*cred.Subject)))
 	}
@@ -1518,12 +1586,14 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 	// an older broker wrote a row a login of the same account enrolled, and launcher is that
 	// login's account. A null array matches no row: an enrollment that carries nothing sends no
 	// carries, and legacy and launcher are nil off a pod, where the legacy arm of ofThisSession
-	// matches nothing.
+	// matches nothing. A person's pod of a role namespace (bound) takes from its own pod's rows
+	// alone, the rows of its account bound to its UID: no older broker wrote a row of that
+	// spelling, and a paired account's row is another pod's.
 	var carries, legacy []string
 	var launcher *string
 	if in.carry != nil {
 		carries = []string{*in.carry}
-		if in.Kind == "pod" && in.launcher != nil {
+		if in.Kind == "pod" && in.launcher != nil && !in.bound {
 			legacy, launcher = slices.Concat([]string{*in.name}, paired), in.launcher
 			for _, account := range paired {
 				carries = append(carries, exchange.LaunchedBy(account, s.Subjects.PodPrincipal(*in.launcher)))
@@ -2181,13 +2251,30 @@ func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodC
 // the token (an old-image issue pod between role generations holds no enrollment, so the count and
 // the log miss it, yet its next phase enrolls an unmarked row). That release also drops
 // podTokenRatcheted and its partial index, which only the ratchet needs.
+//
+// A person's pod of a role namespace (podPersonLogin) renews only with its token, and only while
+// the cluster still accepts that token for that pod, the pod's owner label still names the person
+// the enrollment acts for, and its namespace's roster group lists them (podperson.Persons.PersonOfPod,
+// asked before the transaction so no row is held across the call). So a deleted pod's enrollment
+// renews no more, and lapses one lease later at most. A cluster that does not answer refuses the
+// renewal too (podperson.ErrClusterUnavailable); the pod renews again, and its enrollment lapses
+// only if the cluster stays silent for a whole lease.
 func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, error) {
 	withToken := podToken != ""
 	var claims identity.PodClaims
+	// podOwner is whom the cluster says the pod the token proves acts for now, asked when the
+	// token's account is a person's pod's; podChecked says it was asked, and podErr is its refusal.
+	var podOwner string
+	var podChecked bool
+	var podErr error
 	if withToken {
 		var err error
 		if claims, err = s.verifyPodToken(ctx, podToken); err != nil {
 			return Renewal{}, err
+		}
+		if s.PodPersonAccount(claims.Issuer, claims.Subject) {
+			podOwner, podErr = s.Persons.PersonOfPod(ctx, podToken, claims)
+			podChecked = true
 		}
 	}
 	tx, err := s.Store.Pool.Begin(ctx)
@@ -2197,15 +2284,15 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 	defer tx.Rollback(ctx)
 
 	var kind string
-	var subject *string
+	var subject, operator *string
 	var cred Credential
 	var credLive bool
 	renewal := Renewal{}
-	err = tx.QueryRow(ctx, `select e.kind, e.runtime_id, e.slot, e.subject,
+	err = tx.QueryRow(ctx, `select e.kind, e.runtime_id, e.slot, e.subject, e.operator,
 			c.operator, c.service, c.subject, c.revoked_at is null and c.expires_at > now()
 		from enrollments e join launcher_credentials c on c.id = e.launcher_credential_id
 		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) for update of e`, id).
-		Scan(&kind, &renewal.RuntimeID, &renewal.Slot, &subject, &cred.Operator, &cred.Service, &cred.Subject, &credLive)
+		Scan(&kind, &renewal.RuntimeID, &renewal.Slot, &subject, &operator, &cred.Operator, &cred.Service, &cred.Subject, &credLive)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Renewal{}, ErrNotLive
 	}
@@ -2222,6 +2309,8 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		if claims.PodUID != renewal.RuntimeID || subject == nil || claims.Subject != *subject {
 			return Renewal{}, ErrPodIdentity
 		}
+	case kind == "pod" && s.podPersonLogin(cred):
+		return Renewal{}, fmt.Errorf("%w: a person's pod renews only with its token, which the broker shows the cluster", ErrPodTokenRequired)
 	case kind == "pod":
 		ratcheted, err := podTokenRatcheted(ctx, tx, renewal.RuntimeID)
 		if err != nil {
@@ -2231,6 +2320,16 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 			return Renewal{}, ErrPodTokenRequired
 		}
 		renewal.WithoutPodToken = true
+	}
+	if kind == "pod" && s.podPersonLogin(cred) {
+		switch {
+		case !podChecked:
+			return Renewal{}, fmt.Errorf("%w: the enrollment is a person's pod's, and its account %s is no person's pod's now", ErrOperatorMismatch, claims.Subject)
+		case podErr != nil:
+			return Renewal{}, podErr
+		case operator == nil || podOwner != *operator:
+			return Renewal{}, fmt.Errorf("%w: the owner label of the pod %s names %s now, and its enrollment acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, podOwner, loginOperator(operator))
+		}
 	}
 	renewal.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond) // as stored, as in Create
 	if _, err := tx.Exec(ctx, `update enrollments set lease_expires_at=$2,
@@ -2264,42 +2363,125 @@ func podTokenRatcheted(ctx context.Context, tx pgx.Tx, podUID string) (bool, err
 
 // PersonPodLogin reports whether cred is a person's pod login: a token login of a Kubernetes
 // ServiceAccount that carries an operator. Only machine.Service.TokenLogin writes one, for a
-// pod-bound token of an account that BROKER_POD_OPERATORS maps to a person. The answer reads the
-// credential's row alone, so it holds whatever the setting says now. No other credential is one.
-// A person's machine login has no subject. The subject of a person's sign-in reads
-// identity.SubjectSignIn. A machine's own credential has no operator.
+// pod-bound token of an account that BROKER_POD_OPERATORS maps to a person, or of a person's pod
+// of a role namespace, as the person its owner label names. The answer reads the credential's row
+// alone, so it holds whatever the settings say now. No other credential is one. A person's machine
+// login has no subject. The subject of a person's sign-in reads identity.SubjectSignIn. A
+// machine's own credential has no operator.
 //
 // Each rule of this package that sets a person's pod login apart keys on this test. So no rule
 // reads a stale one as a person's machine login. A stale one is a person's pod login whose entry
-// the setting dropped, or moved to another person. Only livePersonPodLogin admits a person's pod
-// login to anything.
+// the setting dropped, or moved to another person, or whose person the roster no longer lists.
+// Only livePersonPodLogin admits a person's pod login to anything.
 func (s *Service) PersonPodLogin(cred Credential) bool {
 	return cred.Operator != nil && cred.Subject != nil && s.Subjects.ReadSubject(*cred.Subject).Kind == identity.SubjectOther
 }
 
+// podPersonLogin reports whether cred is a person's pod login under podperson.LoginService, the
+// one a person's pod of a role namespace logs in as (machine.Service.TokenLogin), which no other
+// setting may name (config.Load). Its pod's session is named for the pod's UID and bound to it,
+// and its enrolment and renewals ask the cluster again (Create, Renew).
+func (s *Service) podPersonLogin(cred Credential) bool {
+	return s.PersonPodLogin(cred) && cred.Service != nil && *cred.Service == podperson.LoginService
+}
+
+// podOwnerNow asks the cluster whom the pod token proves acts for now
+// (podperson.Persons.PersonOfPod: the cluster accepts the token for a live pod of the token's UID,
+// whose owner label names a person its namespace's roster group lists), and refuses with that
+// error, or ErrOperatorMismatch where the pod's owner is now another person than operator, the
+// person its login recorded.
+func (s *Service) podOwnerNow(ctx context.Context, token string, claims identity.PodClaims, operator string) error {
+	person, err := s.Persons.PersonOfPod(ctx, token, claims)
+	if err != nil {
+		return err
+	}
+	if person != operator {
+		return fmt.Errorf("%w: the owner label of the pod %s names %s now, and its login acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, person, operator)
+	}
+	return nil
+}
+
 // livePersonPodLogin reports whether cred is a person's pod login (PersonPodLogin) that the
-// setting still admits: it names a pod, and BROKER_POD_OPERATORS maps its subject to its operator
-// now. After the setting drops the entry or moves it to another person, the row keeps the first
-// person until the pod logs in again. Until then, this answers false.
+// settings still admit: it names a pod, and its person now (ActingPerson: the mapping, held to
+// the roster for a person's pod of a role namespace) is its operator. After the setting drops the
+// entry or moves it to another person, or the roster stops listing its person, the row keeps the
+// first person until the pod logs in again. Until then, this answers false.
 func (s *Service) livePersonPodLogin(cred Credential) bool {
 	if !s.PersonPodLogin(cred) || cred.PodUID == "" {
 		return false
 	}
-	owner := s.PodOperator(cred.Subject)
+	owner := s.ActingPerson(s.issuerName(cred.Issuer), loginOperator(cred.Service), *cred.Subject, *cred.Operator)
 	return owner != "" && owner == *cred.Operator
 }
 
-// PodOperator answers the person that BROKER_POD_OPERATORS maps subject to now, in
-// record.CanonicalLogin's form. It answers "" for no subject and for a subject that the setting
-// does not map. A caller that compares the answer with an operator tests for "" first.
-// liveCredentials compares it with a person only after it refuses an empty person. So an
-// unmapped subject never matches an operator or a person. machine.Service reads it as the person
-// of a token login (ServiceAccount.Person), where "" is no person.
-func (s *Service) PodOperator(subject *string) string {
+// loginPerson is PersonOf of a credential's row: its service, its subject, the URL of the issuer
+// whose token made it and the person it records, any of them nil. A row with no subject maps to
+// no person.
+func (s *Service) loginPerson(service, subject, issuer, operator *string) string {
 	if subject == nil {
 		return ""
 	}
-	return record.CanonicalLogin(s.PodOperators[*subject])
+	return s.PersonOf(s.issuerName(issuer), loginOperator(service), *subject, loginOperator(operator))
+}
+
+// loginOperator is *value, "" for nil: a row's service or operator.
+func loginOperator(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+// PersonOf answers the person a token login of the ServiceAccount subject under service, from a
+// token of the issuer named issuer, whose row records operator, acts for, in
+// record.CanonicalLogin's form: the person BROKER_POD_OPERATORS maps subject to now, or, for a
+// login under podperson.LoginService of a person's pod (podPersonAccount), operator, the person its
+// pod's owner label named when it logged in. A login under any other service is the login of an
+// account no person's pod runs as, whose person, where it has one, is BROKER_POD_OPERATORS' alone.
+// "" is no person, and a caller that compares the answer with a person tests for "" first.
+//
+// It is the mapping alone, the one answer to whose a login is: it decides who lists a login and
+// who may end it (liveCredentials, revokeCredential), and it never asks the roster, so a person
+// the roster refuses still owns their own login. Every decision that lets the person act reads
+// ActingPerson.
+func (s *Service) PersonOf(issuer, service, subject, operator string) string {
+	if person := record.CanonicalLogin(s.PodOperators[subject]); person != "" {
+		return person
+	}
+	if service != podperson.LoginService || !s.PodPersonAccount(issuer, subject) {
+		return ""
+	}
+	return record.CanonicalLogin(operator)
+}
+
+// ActingPerson is PersonOf held to the roster: a person's pod of a role namespace acts for its
+// person only while that namespace's roster group lists them in a fresh read
+// (podperson.Persons.Admits), and for nobody otherwise. A person BROKER_POD_OPERATORS maps is not
+// asked. Every decision after the login that lets such a person act reads it: each call of a token
+// login's credential (tokenLoginListed), an enrolment under it (livePersonPodLogin), each signed
+// call of its pod (Lookup) and each decision of the request machine about a pod's person
+// (requests.Machine.Persons), since an enrolled pod's calls prove its enrollment key and never its
+// login. The token login, the enrolment and each renewal ask the cluster as well
+// (podperson.Persons.PersonOfPod).
+func (s *Service) ActingPerson(issuer, service, subject, operator string) string {
+	person := s.PersonOf(issuer, service, subject, operator)
+	if person == "" || record.CanonicalLogin(s.PodOperators[subject]) != "" || s.Persons.Admits(issuer, subject, person) {
+		return person
+	}
+	return ""
+}
+
+// PodPersonAccount reports whether subject, the account of a token of the issuer named issuer, is
+// a person's pod's (podperson.Persons.Rostered) that no setting this service reads names:
+// BROKER_POD_OPERATORS, BROKER_SERVICE_LOGINS or BROKER_SERVICES. An account a setting names is
+// that setting's, its exact person's or a service's, at every decision, so the settings a decision
+// reads decide it, whatever namespace the account is in. machine.Service's token login reads it
+// too.
+func (s *Service) PodPersonAccount(issuer, subject string) bool {
+	_, mapped := s.PodOperators[subject]
+	_, logsIn := s.ServiceLogins[subject]
+	_, bound := s.ServicesByAccount[subject]
+	return !mapped && !logsIn && !bound && s.Persons.Rostered(issuer, subject)
 }
 
 // authorized reports whether cred may act on an enrollment of the given kind and operator. It is
@@ -2309,7 +2491,7 @@ func (s *Service) PodOperator(subject *string) string {
 //   - A person's pod login (PersonPodLogin) may act only on a pod enrollment of its own operator,
 //     and only while livePersonPodLogin holds. It may act on no session. So it never enrols under
 //     the session name of its person's box, and never takes that session's grants (adopt). Once
-//     BROKER_POD_OPERATORS no longer maps its subject to its operator, it may act on nothing.
+//     it no longer acts for its operator (livePersonPodLogin), it may act on nothing.
 //   - Any other operator credential, a person's own machine login or that person's sign-in on a
 //     machine, may only act on that same operator's own sessions, and never on a pod.
 //   - A service credential (no operator) may only act on an enrollment that carries no operator
@@ -2519,7 +2701,7 @@ func (s *Service) heldCredentialEnded(kind string, cred Credential, credLive boo
 	default:
 		return nil
 	}
-	if credLive && cred.Service != nil && s.tokenLoginListed(*cred.Subject, *cred.Service, nil) {
+	if credLive && cred.Service != nil && s.tokenLoginListed(*cred.Subject, *cred.Service, nil, nil) {
 		return nil
 	}
 	return ended
@@ -2665,6 +2847,14 @@ func (s *Service) Revoke(ctx context.Context, cred Credential, id, by string) er
 // to no operator and no pod. Read by the row, the login would then be every person's to revoke,
 // and that revoke would end the person's pod enrollments (endCredential).
 //
+// A token login of a person's pod of a role namespace, under podperson.LoginService, is listed to
+// the person its row records (loginPerson), the owner its pod's label named when it logged in,
+// alone, with that person as its Person, as a mapped account's login is, also while the roster
+// refuses them. One of an account no longer a person's pod's (its namespace left
+// BROKER_PERSON_ROSTER_GROUPS, or a setting names it now) acts for nobody and authenticates
+// nothing (tokenLoginListed), and it is listed as a service's login is, so that anyone signed in
+// may end what it enrolled.
+//
 // A person's sign-in on a machine holds a launcher credential too, and that one is never listed
 // here: it is one person's, it is already listed as that person's sign-in
 // (store.Store.PersonSignIns), and ending it alone would end nothing, since the sign-in row
@@ -2676,8 +2866,8 @@ func (s *Service) LiveCredentials(ctx context.Context, person string) ([]LiveCre
 
 // OwnLiveCredentials is LiveCredentials without any service's login: the logins of the person's
 // own machines, those minted from a launcher_credential record that names them, and the token
-// logins of the accounts that BROKER_POD_OPERATORS maps to the person, as the person's own
-// machine lists them (GET /v1/operator/machines).
+// logins of the accounts that BROKER_POD_OPERATORS maps to the person and of the person's pods, as
+// the person's own machine lists them (GET /v1/operator/machines).
 func (s *Service) OwnLiveCredentials(ctx context.Context, person string) ([]LiveCredential, error) {
 	return s.liveCredentials(ctx, person, false)
 }
@@ -2695,42 +2885,41 @@ func (s *Service) signInCredential(subject *string) bool {
 }
 
 // podAccounts answers the subjects BROKER_POD_OPERATORS maps to person, a login as
-// record.CanonicalLogin spells it (mine), and every subject it maps (mapped).
-func (s *Service) podAccounts(person string) (mine, mapped []string) {
-	mine, mapped = []string{}, make([]string, 0, len(s.PodOperators))
-	for subject := range s.PodOperators {
-		mapped = append(mapped, subject)
-		if s.PodOperator(&subject) == person {
+// record.CanonicalLogin spells it.
+func (s *Service) podAccounts(person string) []string {
+	mine := []string{}
+	for subject, operator := range s.PodOperators {
+		if record.CanonicalLogin(operator) == person {
 			mine = append(mine, subject)
 		}
 	}
-	return mine, mapped
+	return mine
 }
 
 // liveCredentials is LiveCredentials, every service's login among them only when services is set.
-// It gives the statement two arrays: the subjects that BROKER_POD_OPERATORS maps to person ($3),
-// and every subject that the setting maps ($4) (podAccounts). So one statement holds the whole
-// rule. A credential with no subject matches neither array, and the rule of an unmapped credential
-// decides it.
+// The statement reads each candidate: the logins of the subjects BROKER_POD_OPERATORS maps to
+// person ($3, podAccounts), every token login under the person login service ($4), whatever
+// services is, a login person approved, and, when services is set, every service's login. Then
+// each row is decided once, by the person its login is mapped to now (loginPerson, the mapping
+// alone): a login mapped to a person is that person's alone, listed with them as its Person; a
+// person login no rule or entry maps any more is a service's login; every other row is as the
+// statement read it.
 func (s *Service) liveCredentials(ctx context.Context, person string, services bool) ([]LiveCredential, error) {
 	person = record.CanonicalLogin(person)
 	if person == "" || person == record.AnyoneApprover {
 		return nil, nil
 	}
-	mine, mapped := s.podAccounts(person)
-	// c.subject = any(...) is null for a credential with no subject, and coalesce reads that
-	// null as "not mapped". So a login a person approved, which has no subject, keeps the rule of
-	// an unmapped credential.
 	rows, err := s.Store.Pool.Query(ctx, `select c.id, c.host, c.service, c.subject, c.dispatch_scopes,
 			coalesce((select ev.login from credential_request_events ev where ev.record_id = r.id and ev.event = 'approved'), ''),
-			c.created_at, c.expires_at, c.expires_at <= now() from launcher_credentials c
+			c.created_at, c.expires_at, c.expires_at <= now(), c.issuer, c.operator from launcher_credentials c
 		left join credential_requests r on r.id = c.record_id and r.kind = 'launcher_credential'
 		where (coalesce(c.subject = any($3::text[]), false)
-				or (not coalesce(c.subject = any($4::text[]), false)
-					and ((c.service is null and r.approver = $1) or ($2 and c.service is not null and (r.id is not null or c.subject is not null)))))
+				or (c.service = $4 and c.subject is not null)
+				or (c.service is null and r.approver = $1)
+				or ($2 and c.service is not null and (r.id is not null or c.subject is not null)))
 			and c.revoked_at is null
 			and (c.expires_at > now() or exists (select 1 from enrollments e where e.launcher_credential_id = c.id and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)))
-		order by c.created_at desc, c.id`, person, services, mine, mapped)
+		order by c.created_at desc, c.id`, person, services, s.podAccounts(person), podperson.LoginService)
 	if err != nil {
 		return nil, err
 	}
@@ -2741,20 +2930,29 @@ func (s *Service) liveCredentials(ctx context.Context, person string, services b
 	// A sign-in's credential names its fleet's service, so the query above would take it for a
 	// service's login. Which list a credential belongs on is its subject's to say, and the
 	// subject is read here rather than matched in SQL so that the sign-in subject's shape is
-	// written down once, by the identity provider that mints it.
-	live = slices.DeleteFunc(live, func(c LiveCredential) bool { return s.signInCredential(c.Subject) })
-	// A login whose subject the setting maps is in this list only as person's own ($3), so its
-	// Person is person. It is read from the setting, as the statement's arrays are, and not from
-	// the row's operator, which can name no one or a person the setting no longer names.
-	for i := range live {
-		if owner := s.PodOperator(live[i].Subject); owner != "" {
-			live[i].Person = &owner
+	// written down once, by the identity provider that mints it. The person is read from the
+	// settings as they are now (loginPerson), and from the row's operator only for a person's pod,
+	// whose owner its label named at its login.
+	kept := live[:0]
+	for _, c := range live {
+		if s.signInCredential(c.Subject) {
+			continue
 		}
+		switch owner := s.loginPerson(c.Service, c.Subject, c.Issuer, c.Operator); {
+		case owner != "":
+			if owner != person {
+				continue
+			}
+			c.Person = &owner
+		case !services && c.Service != nil && *c.Service == podperson.LoginService:
+			continue
+		}
+		kept = append(kept, c)
 	}
-	if err := s.requestReasons(ctx, live); err != nil {
+	if err := s.requestReasons(ctx, kept); err != nil {
 		return nil, err
 	}
-	return live, nil
+	return kept, nil
 }
 
 // requestReasons sets each of live's Reason from the request object its login's record signed, read
@@ -2813,8 +3011,9 @@ func (s *Service) requestReasons(ctx context.Context, live []LiveCredential) err
 // service logs in again with its token under a new credential unless BROKER_SERVICE_LOGINS no
 // longer names its account), a person's own machine's only as the approver of the
 // launcher_credential record it was minted from, and a token login of an account that
-// BROKER_POD_OPERATORS maps only as the person it maps that account to (ErrNotApprover); the
-// sentinel record.AnyoneApprover and an empty login revoke nothing. An unknown id, like a
+// BROKER_POD_OPERATORS maps, or of a person's pod, only as the person it acts for (loginPerson,
+// ErrNotApprover); the sentinel record.AnyoneApprover and an empty login revoke
+// nothing. An unknown id, like a
 // credential with neither a record nor a token login's subject, is ErrNoCredential, and so is a
 // person's sign-in's credential, which is no machine login: it is ended whole, with the sign-in
 // row that mints it, by RevokePersonSignIn, and ending it here would leave that row to mint it
@@ -2828,20 +3027,20 @@ func (s *Service) requestReasons(ctx context.Context, live []LiveCredential) err
 // the credential revoked; and it takes those enrollments' rows, so a launcher's own Revoke of one
 // either commits first, leaving it out of the list here, or waits and finds it ended.
 //
-// A token login whose subject BROKER_POD_OPERATORS maps is its person's own machine login,
-// whatever its row's operator, as LiveCredentials lists it. Only that person revokes it, and
-// RevokeOwnCredential revokes it too. The pod logs in again with its token under a new
-// credential while BROKER_SERVICE_LOGINS names its account (machine.Service.verifyKubernetes);
-// BROKER_POD_OPERATORS decides only whether that new login acts for the person. So the revoke
-// ends the enrollments that the login made, but it does not keep the pod out.
+// A token login whose subject BROKER_POD_OPERATORS maps, or of a person's pod under
+// podperson.LoginService, is its person's own machine login, as LiveCredentials lists it. Only
+// that person revokes it, and RevokeOwnCredential revokes it too. The pod logs in again with its
+// token under a new credential while BROKER_SERVICE_LOGINS names its account or it is a person's
+// pod (machine.Service.verifyKubernetes). So the revoke ends the enrollments that the login made,
+// but it does not keep the pod out.
 func (s *Service) RevokeCredential(ctx context.Context, id, person, actor string) error {
 	return s.revokeCredential(ctx, id, person, actor, true)
 }
 
 // RevokeOwnCredential is RevokeCredential for the logins OwnLiveCredentials lists: a service's
 // login is ErrNoCredential, as an unknown id is, and ends nothing. A token login whose subject
-// BROKER_POD_OPERATORS maps is its person's own login and no service's, so this revokes it as
-// RevokeCredential does.
+// BROKER_POD_OPERATORS maps, or of a person's pod, is its person's own login and no service's, so this
+// revokes it as RevokeCredential does.
 func (s *Service) RevokeOwnCredential(ctx context.Context, id, person, actor string) error {
 	return s.revokeCredential(ctx, id, person, actor, false)
 }
@@ -2854,15 +3053,15 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor string
 	}
 	defer tx.Rollback(ctx)
 	var approver, host string
-	var service, subject *string
+	var service, subject, issuer, operator *string
 	var revokedAt *time.Time
 	// A token login's credential has no record, so no approver. Anyone signed in may revoke a
 	// service's token login, as for every service's login (record.MayDecide). Its service logs in
 	// again with its token at its next call, under a new credential, unless BROKER_SERVICE_LOGINS
 	// no longer names its account. A token login of a mapped account is the exception below.
-	err = tx.QueryRow(ctx, `select coalesce(r.approver, ''), c.service, c.subject, c.host, c.revoked_at from launcher_credentials c
+	err = tx.QueryRow(ctx, `select coalesce(r.approver, ''), c.service, c.subject, c.issuer, c.operator, c.host, c.revoked_at from launcher_credentials c
 		left join credential_requests r on r.id = c.record_id and r.kind = 'launcher_credential'
-		where c.id = $1 and (r.id is not null or c.subject is not null) for no key update of c`, id).Scan(&approver, &service, &subject, &host, &revokedAt)
+		where c.id = $1 and (r.id is not null or c.subject is not null) for no key update of c`, id).Scan(&approver, &service, &subject, &issuer, &operator, &host, &revokedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNoCredential
 	}
@@ -2878,12 +3077,11 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor string
 		return ErrNoCredential
 	}
 	var svc string
-	if owner := s.PodOperator(subject); owner != "" {
-		// BROKER_POD_OPERATORS maps the credential's subject, so the credential is its person's
-		// own machine login, as liveCredentials lists it. The setting decides and the row does not:
-		// a login from a token bound to no pod moves the row to no operator (LiveCredentials says
-		// why that matters). The person is the approver and no service decides it. So anyone else
-		// is ErrNotApprover, and RevokeOwnCredential finds it.
+	if owner := s.loginPerson(service, subject, issuer, operator); owner != "" {
+		// BROKER_POD_OPERATORS maps the credential's subject, or the credential is a person's pod's,
+		// so it is its person's own machine login, as liveCredentials lists it. The person is the
+		// approver and no service decides it. So anyone else is ErrNotApprover, and
+		// RevokeOwnCredential finds it.
 		approver = owner
 	} else if service != nil {
 		if !services {
@@ -3134,19 +3332,32 @@ func endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *str
 // Postgres, whose uuid column would otherwise reject it with a type-mismatch error (SQLSTATE
 // 22P02) that propagates out as a Lookup error instead of ("", false, nil), which
 // proof.Verifier.Verify would in turn surface as a 500 instead of the 401 a forged eid deserves.
+//
+// Every signed call of an enrollment comes here, and reads no launcher credential again. So a
+// person's pod of a role namespace (an enrollment its pod's login under podperson.LoginService
+// made) is live here only while it still acts for its person (ActingPerson: that namespace's
+// roster group lists them in a fresh read). Once the roster drops the person, or goes stale, each
+// call of the pod is refused as an enrollment that is not live, its renewal among them, until the
+// roster lists them again.
 func (s *Service) Lookup(ctx context.Context, id string) (string, bool, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", false, nil
 	}
 	var thumbprint string
 	var live bool
-	err := s.Store.Pool.QueryRow(ctx, `select thumbprint, revoked_at is null and enrollment_lease_live(lease_expires_at)
-		from enrollments where id=$1`, id).Scan(&thumbprint, &live)
+	var service, subject, operator, issuer *string
+	err := s.Store.Pool.QueryRow(ctx, `select e.thumbprint, e.revoked_at is null and enrollment_lease_live(e.lease_expires_at),
+			c.service, e.subject, e.operator, e.issuer
+		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id
+		where e.id=$1`, id).Scan(&thumbprint, &live, &service, &subject, &operator, &issuer)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, err
+	}
+	if live && loginOperator(service) == podperson.LoginService && subject != nil && operator != nil {
+		live = s.ActingPerson(s.issuerName(issuer), podperson.LoginService, *subject, *operator) == record.CanonicalLogin(*operator)
 	}
 	return thumbprint, live, nil
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -60,7 +61,8 @@ type tokenLoginResponse struct {
 // included.
 // A token that has expired is 401 TOKEN_EXPIRED, one that does not verify 401 TOKEN_INVALID, one
 // that lives longer than an hour from its issue 401 TOKEN_TOO_LONG_LIVED, one whose account
-// BROKER_SERVICE_LOGINS does not name for the requested service 403 ACCOUNT_NOT_LISTED, a request
+// BROKER_SERVICE_LOGINS does not name for the requested service 403 ACCOUNT_NOT_LISTED, and for a
+// person's pod of a role namespace each refusal writePodPersonRefusal answers, a request
 // object that does not verify or repeats a jti 400 REQUEST_INVALID, a key another live credential
 // holds 409 KEY_HOLDS_LIVE_CREDENTIAL, a key a live read token is bound to 409
 // KEY_BINDS_READ_TOKEN, and a broker that trusts no Kubernetes token issuer answers 404
@@ -83,7 +85,7 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 	account, err := login.VerifyServiceToken(r.Context(), body.Token)
 	if err != nil {
 		writeTokenLoginRefusal(w, err)
-		if errors.Is(err, oidc.ErrIssuerUnavailable) {
+		if errors.Is(err, oidc.ErrIssuerUnavailable) || errors.Is(err, podperson.ErrClusterUnavailable) {
 			giveBackAddress()
 		}
 		return
@@ -113,6 +115,9 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 // report: it gives back the address's request for oidc.ErrIssuerUnavailable alone, and any other
 // 5xx keeps it.
 func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete bool) {
+	if refused, unavailable := writePodPersonRefusal(w, err); refused {
+		return unavailable
+	}
 	switch {
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the token login's ServiceAccount token", err)
@@ -138,4 +143,34 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 		return true
 	}
 	return false
+}
+
+// writePodPersonRefusal answers a refusal of a person's pod that the cluster or the roster made
+// (podperson.Persons.PersonOfPod), at its login, its enrolment or its renewal, and reports whether
+// it answered and whether its answer was 503: a pod whose owner the namespace's roster group does
+// not list now is 403 PERSON_NOT_ENTITLED, a pod whose owner label names no person 403
+// POD_UNOWNED, a token the cluster no longer accepts for a live pod 403 POD_GONE (the token login
+// answers this one 401 TOKEN_INVALID, machine.ErrTokenInvalid wrapping it), an account the
+// rosters do not hold 403 POD_IDENTITY_MISMATCH, and a cluster that did not answer 503
+// CLUSTER_UNAVAILABLE, which the pod sends again. Each names the pod and never the token.
+func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavailable bool) {
+	switch {
+	case err == nil || errors.Is(err, machine.ErrTokenInvalid) || errors.Is(err, machine.ErrAccountNotListed):
+		return false, false
+	case errors.Is(err, podperson.ErrClusterUnavailable):
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusServiceUnavailable, "CLUSTER_UNAVAILABLE", err.Error())
+		return true, true
+	case errors.Is(err, podperson.ErrNotEntitled):
+		writeError(w, http.StatusForbidden, "PERSON_NOT_ENTITLED", err.Error())
+	case errors.Is(err, podperson.ErrPodUnowned):
+		writeError(w, http.StatusForbidden, "POD_UNOWNED", err.Error())
+	case errors.Is(err, podperson.ErrPodGone):
+		writeError(w, http.StatusForbidden, "POD_GONE", err.Error())
+	case errors.Is(err, podperson.ErrNotRostered), errors.Is(err, podperson.ErrNotBoundToPod):
+		writeError(w, http.StatusForbidden, "POD_IDENTITY_MISMATCH", err.Error())
+	default:
+		return false, false
+	}
+	return true, false
 }

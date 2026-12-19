@@ -396,16 +396,19 @@ type Machine struct {
 	// (serviceOf), and never as E when S is another service. It is read on every call, as
 	// ServicesByAccount is, so a pod whose pair leaves the setting loses S's secrets at its next one.
 	ServiceEnrollers map[string][]string
-	// PodOperators is BROKER_POD_OPERATORS: each Kubernetes ServiceAccount subject that the
-	// deployment maps to a person, answering that person's login. A pod enrollment's operator
-	// is the person its pod acts for only while this map still names that person for the
-	// account the enrollment recorded (unmappedPersonPod). While it does, the pod asks as that
-	// person (requester), and its requests are that person's to read and cancel (owner). The map
-	// is read on every request, decision, release, read of a request and cancel, as
-	// ServicesByAccount is. So when an entry is removed, or names another person, an enrolled pod
-	// of that account acts as its account's own at its next call. From then on, its requests are
-	// its own enrollment's alone.
-	PodOperators map[string]string
+	// Persons is the enroll service whose ActingPerson says whom a pod enrollment acts for now:
+	// the person BROKER_POD_OPERATORS maps the account the enrollment recorded to, or, for a
+	// person's pod of a role namespace (enrolled under podperson.LoginService), the person the
+	// enrollment records while that namespace's roster group lists them. A pod enrollment's
+	// operator is the person its pod acts for only while that answer still names that person
+	// (unmappedPersonPod). While it does, the pod asks as that person (requester), and its
+	// requests are that person's to read and cancel (owner). It is read on every request,
+	// decision, release, read of a request and cancel, as ServicesByAccount is, and an enrolled
+	// pod's calls prove its enrollment key and never its login, so this is where a change of the
+	// settings or of the roster reaches a pod already enrolled: at its next call it acts as its
+	// account's own, and from then on its requests are its own enrollment's alone. Nil maps no pod
+	// to a person.
+	Persons *enroll.Service
 	// AzureLoginSecret is BROKER_AZURE_LOGIN_SECRET: the stored azure-login secret whose release,
 	// and each profile's, needs a person's approval (release), since its minter releases the
 	// broker's own projected token (secrets.AzureLogin.SecretName, the same setting), which any
@@ -693,8 +696,8 @@ type enrollmentRow struct {
 // requester is enrollment e as the policy sees it, read through q: the person it acts for (none
 // for a machine's own session), its service (serviceOf), and the names that person withheld from
 // it (RevokeByApprover's withhold).
-// A pod acts for its enrollment's operator only while `BROKER_POD_OPERATORS` (PodOperators)
-// still maps the account the enrollment recorded to that same person (unmappedPersonPod).
+// A pod acts for its enrollment's operator only while the enroll service's ActingPerson (Persons)
+// still names that same person for the account the enrollment recorded (unmappedPersonPod).
 // Otherwise the pod acts for no person: it is its account's own, and its service is read as
 // serviceOf reads it. A pod whose login carried no person acts for no person.
 // Every other session acts for its enrollment's operator. The enrollment row keeps the person it
@@ -3458,21 +3461,26 @@ func personPodGrant(enr enrollmentRow) bool {
 	return enr.Kind == "pod" && enr.Operator != nil
 }
 
-// unmappedPersonPod reports whether enr is a person's pod (personPodGrant) that
-// BROKER_POD_OPERATORS (PodOperators) no longer maps to its operator. The setting must map the
-// account the enrollment recorded to that same person, both compared through
-// record.CanonicalLogin. Otherwise the pod acts for no person. It is false for every other
-// enrollment. requester and owner both read this one test, so the person a pod asks as and the
-// person whose requests it reads and cancels cannot differ.
+// unmappedPersonPod reports whether enr is a person's pod (personPodGrant) that does not act for
+// its operator any more: the enroll service's ActingPerson (Persons) of the account, the login
+// service, the issuer and the operator the enrollment recorded must name that same person, both
+// compared through record.CanonicalLogin. Otherwise the pod acts for no person. It is false for
+// every other enrollment. requester and owner both read this one test, so the person a pod asks
+// as and the person whose requests it reads and cancels cannot differ.
 func (m *Machine) unmappedPersonPod(enr enrollmentRow) bool {
 	if !personPodGrant(enr) {
 		return false
 	}
-	var mapped string
-	if enr.Subject != nil {
-		mapped = record.CanonicalLogin(m.PodOperators[*enr.Subject])
+	if m.Persons == nil || enr.Subject == nil {
+		return true
 	}
-	return mapped == "" || mapped != record.CanonicalLogin(*enr.Operator)
+	issuer, _ := oidc.IssuerName(m.Issuers, enr.Issuer)
+	service := ""
+	if enr.Service != nil {
+		service = *enr.Service
+	}
+	acting := m.Persons.ActingPerson(issuer, service, *enr.Subject, *enr.Operator)
+	return acting == "" || acting != record.CanonicalLogin(*enr.Operator)
 }
 
 // auditDetail is an audit row's non-secret detail object; audit writes it as JSON.
