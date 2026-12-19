@@ -17,6 +17,11 @@
 -- It also serves reads built on asof.AskEventsAtCut: ask edits and answers (api.askEventsSource),
 -- opening event ids (events.openedEventIDsQuery), a copied ask's history
 -- (docs.copiedAskHistoryStatement) and a session's answers (sessionanswers.cutAnswerEvents).
+-- The asks shadow reads an ask's state through it only until the asks history fill is done
+-- (store.HistoryGate); from then on its history reader reads it from asks_history, through
+-- asks_history_state. The ask_followers shadow's payload derivation reads an ask's opening through
+-- it, and asof.AsksWordingUnknownStatement and asof.AskAnchorBlocksNotGivenStatement read each
+-- ask's events through it whatever the fills.
 --
 -- The predicate is the shadow's type list and `created_at is not null`. The types must stay the
 -- shadow's word for word: they are asof.AskStateTypes (internal/dispatch/asof/shadows_asks.go),
@@ -49,6 +54,7 @@
 -- This change did not measure the build's time, which depends on the machine.
 --
 -- replaces: 20261120004316_events_ask_state.up.sql sha256:131fd3f971eb36c33c2b99213d8cedbefd10a3085168b1f509e73c8ad48df223
+-- replaces: 20261120004316_events_ask_state.up.sql sha256:a98c6f0d37510a6bd59f75ce41178e56894eec17d567ffe3afca432d22ba99f0
 -- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
 -- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
 -- EXCLUSIVE on events, which no

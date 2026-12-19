@@ -26,8 +26,7 @@
 -- event_id makes the trigger's rows and the fill's one to one, whatever their times.
 --
 -- A new table that the release before neither reads nor writes, so the two builds run over it
--- together (cmd/dispatch/README.md, "Database migrations"), and rolling back past it is an image
--- rollback alone.
+-- together, and rolling back past it is an image rollback alone.
 create table public.issue_components_history (
     event_id bigint not null,
     -- events.seq, which this copies, is integer.

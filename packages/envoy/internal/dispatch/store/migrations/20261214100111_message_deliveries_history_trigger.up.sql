@@ -29,6 +29,10 @@
 -- Only a function and a trigger, so the migration holds the lock of events alone: create trigger
 -- takes SHARE ROW EXCLUSIVE on events, which waits for the transactions that have inserted an event
 -- and holds back new inserts for as long as it waits, under the runner's five-second bound.
+--
+-- A rollback to the release before leaves the function and the trigger in place: that release
+-- reads no history, and each event it appends still fires the trigger, so the history stays whole
+-- for a release that reads it again.
 create or replace function public.message_deliveries_history_capture() returns trigger language plpgsql as $$
 begin
   if (new.issue_key is not null or (new.issue_key is null and new.seq = 0 and new.artifact_id is null and new.project_key is null)) is not true then return null; end if;
