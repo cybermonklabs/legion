@@ -26,18 +26,26 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { restoreEnvironment } from "@legion/test-fixtures/environment";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
 import {
-  buildShfmtIn,
   controlPlantMark,
+  fetchShfmtIn,
   parseShellFile,
   parseShellText,
   type ShellNode,
@@ -47,11 +55,11 @@ import {
 
 rowWaits(libRowBoundMs);
 
-// The parser is built in this file's own directory, which its afterAll removes: bun test runs no
-// `exit` handler, so a directory of the scan's own would outlive the run.
+// The parser is fetched into this file's own directory, which its afterAll removes: bun test runs
+// no `exit` handler, so a directory of the scan's own would outlive the run.
 const shfmtHome = temporaryDirectory("source-scan-shfmt");
-beforeAll(() => buildShfmtIn(shfmtHome));
-afterAll(() => buildShfmtIn(undefined));
+beforeAll(() => fetchShfmtIn(shfmtHome));
+afterAll(() => fetchShfmtIn(undefined));
 
 const repoRoot = join(import.meta.dir, "..", "..", "..");
 /** The password no setting of this repository holds, so a hit is this row's own leak. */
@@ -102,6 +110,11 @@ function cmdlines(pid: number): string[] {
   return seen;
 }
 
+/** What the recorders run, read before any row puts a directory of its own first on PATH
+ *  (docs/testing/bun-tests.md). The rows that drive them run only where hostGate finds both. */
+const realPython = hostTool("python3");
+const realEnv = hostTool("env");
+
 /** The scratch of each drive, removed after its row whatever the row did. */
 const driveDirs = temporaryDirectories("start-settings-drive");
 
@@ -110,16 +123,23 @@ const driveDirs = temporaryDirectories("start-settings-drive");
  *  environment (/proc/<pid>/environ, which this user reads), and the driver's output. The service
  *  writes its own pid to `pid`. */
 function drive(label: string, body: string): { argv: string[]; environ: string[]; out: string } {
+  if (realPython === null || realEnv === null) {
+    throw new Error("a drive runs only where hostGate found python3 and env");
+  }
   const dir = driveDirs(label);
   const bin = join(dir, "bin");
   const record = join(dir, "record");
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(dir, "evidence", "logs"), { recursive: true });
   writeFileSync(record, "");
-  for (const name of ["python3", "env"] as const) {
-    const real = execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
-    recorder(bin, name, real, record);
-  }
+  recorder(bin, "python3", realPython, record);
+  recorder(bin, "env", realEnv, record);
+  // Under the recorder's `exec -a "$0"`, CPython takes the recorder's path for its own and looks for
+  // its libraries from there. A standalone CPython 3.10 finds none and stops; 3.11 and later warn.
+  // A pyvenv.cfg beside the recorder's directory names the interpreter's own directory as its home,
+  // where CPython then finds them, as it does for a virtual environment, and sys.executable stays
+  // the recorder's path.
+  writeFileSync(join(dir, "pyvenv.cfg"), `home = ${dirname(realpathSync(realPython))}\n`);
   const driver = join(dir, "driver.sh");
   writeFileSync(
     driver,
@@ -240,9 +260,9 @@ until_true 30 "the service to write its pid" test -s "$work/pid"`
 
   // The held shape, through the real held-port.py: the helper holds the port, writes it and execs
   // the service, and the setting is its environment, named to it alone (--pass).
-  test("a held start gives its settings through the environment alone, naming them to held-port.py", () => {
+  const heldStart = (label: string) => {
     const { argv, environ, out } = drive(
-      "held",
+      label,
       `start_held service service_port LISTEN_FD --setting PATH="$PATH" \\
   --setting DATABASE_URL="$database_url" -- "$service" "$work/pid"
 until_true 30 "the service to write its pid" test -s "$work/pid"`
@@ -261,6 +281,29 @@ until_true 30 "the service to write its pid" test -s "$work/pid"`
       given: true,
       descriptor: true,
       inherited: [],
+    });
+  };
+  test("a held start gives its settings through the environment alone, naming them to held-port.py", () =>
+    heldStart("held"));
+
+  // The same start where this process's first python3 on PATH is a version manager's shim. Under a
+  // HOME with none of its configuration, as the driver's is, such a shim looks python3 up on PATH
+  // again, where the recorder is first, and stops that recursion, as mise's does.
+  describe("with a version manager's shim first on this process's PATH", () => {
+    restoreEnvironment(["PATH"]);
+    test("a held start gives its settings the same way", () => {
+      const shim = driveDirs("held-shim");
+      writeFileSync(
+        join(shim, "python3"),
+        `#!/bin/bash
+if [ "\${SHIM_DEPTH:-0}" -ge 3 ]; then echo "shim fallback recursion detected for python3" >&2; exit 1; fi
+export SHIM_DEPTH=$(( \${SHIM_DEPTH:-0} + 1 ))
+exec python3 "$@"
+`
+      );
+      chmodSync(join(shim, "python3"), 0o755);
+      process.env.PATH = `${shim}:${process.env.PATH ?? ""}`;
+      heldStart("held-through-shim");
     });
   });
 
@@ -2210,6 +2253,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "psql_env in dispatch-historical-search-two-builds.sh reads DATABASE_URL through database_url, then pg_url_run removes its password from psql's arguments. pg_url_decode's callers name only pg_url_split_password or key (pg-url.sh:114, :167-168); its printf -v at :199 fills that shell variable, never a process argument. The reader merges positional taints and cannot resolve the output-variable name through these calls.",
+        refused: [
+          'packages/envoy/scripts/lib/pg-url.sh:199: printf -v "$1": a write whose target name this reader cannot read, of a tainted value',
+        ],
+      },
+      {
         why: "in_workspace's literal program (issue-pod-start-kind.sh:160) changes to the workspace, shifts its path, then execs the caller's command. Its callers run true (:293) or read_in_workspace (:165), which receives jj/git metadata queries (:300-307, :322) and sh -c programs counting tracked and present files (:309-311). Those inspected calls supply metadata commands and paths, not secret-named settings; the reader combines argument taints rather than reconstructing the command forwarded through $@.",
         refused: [
           'scripts/e2e/issue-pod-start-kind.sh:160: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
@@ -2228,15 +2277,40 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "checkpoint's callers (hnsw-freeze.sh:80, :123, :132, :152, :167, :209) pass closed evidence files (stage records, identities, hashes and proof results) and their names. checkpoint constructs name from cf-$mode and that evidence name (:41), then launches RT_STORE put with only PATH and TMPDIR in its environment (:44). The $1 and $name words are file/name inputs, not shell source or secret-named settings; these exceptions cover only that forwarding site.",
+        refused: [
+          'scripts/e2e/lib/hnsw-freeze.sh:44: ""$1"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+          'scripts/e2e/lib/hnsw-freeze.sh:44: ""$name"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
+        why: "run_stage shifts its label and log (hnsw-freeze.sh:70) before forwarding the remaining arguments (:72). Its inspected callers run go build/clean, rm, freeze-test, or the local fetch_baseline/archive_baseline functions (:97-101, :129-130, :147-163, :195-203). Those literal commands take build options, scratch/evidence paths, proof modes and commit identities, not secret-named settings; DATABASE_URL stays in the environment. This exception covers the forwarding site, not arbitrary shell programs.",
+        refused: [
+          'scripts/e2e/lib/hnsw-freeze.sh:72: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
         why: "plan-pointer-drive.sh:414-416 gives start_process bash and packages/dispatch/e2e/run-server.sh, with DATABASE_URL and its other settings as prefix environment assignments. start_process runs its remaining arguments at rig.sh:438. The reader retains bash in the combined arguments but does not bind its script operand; no secret-named setting is in these command arguments.",
         refused: [
           'scripts/e2e/lib/rig.sh:438: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {
-        why: "dispatch-github-verified.sh's step (:379-411) runs each step as bash -c 'unexported \"$@\"' _ \"$@\" under timeout (:388); unexported (:532-539) stops exporting the driver's dgv_ variables and functions, then runs its remaining arguments (:538). Every caller of step, directly or through need (:464-470) and spec (:875-878), names a function of the driver (fetch_commits, add_tree, toolchain, dashboard, verified_binaries, listener_build, static_binaries, read_connections, postgres_start, file_store_start, chromium_launch, go_tests, pw_list, pw_run), bun with literal words, or env RUNNER_TEMP=<the run's store directory> sh <a script of the checkout> (:904-905); the driver uses no credential, and no secret-named setting is among those words. The reader does not bind the command that step forwards through $@.",
+        why: "isolated_exec (envoy-session-delivery.sh:669-679) exports the settings before -- (:676), then execs the remaining words (:678). The word that reads as a shell is bash, the name of Oh My Pi's tool in --tools bash (:1487), which start_pi passes to omp after -- setsid $omp (:1493-1494): an argument of omp, not a program. The settings reach the process through the export, not its arguments; this exception covers the forwarding site, not arbitrary programs run through it.",
         refused: [
-          ...[388, 538].map(
+          'scripts/e2e/envoy-session-delivery.sh:678: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
+        why: "dispatch_driver_log_check shifts a step label and runs the remaining arguments. dispatch_task_form_check and dispatch_witness_check pass dispatch_driver_in_dir, dispatch_driver_fetch_history, dispatch_driver_playwright, dispatch_driver_keep_results, dispatch_task_form_playwright, dispatch_task_form_keep_results, dispatch_task_form_archive_base, dispatch_task_form_strict, dispatch_task_form_start_pg, dispatch_task_form_no_go_skips, dispatch_witness_prepare_source, go_tests_passed, cp, pg_ctl, env with bun and lib/witness-closure.ts, or bash with packages/envoy/scripts/build-dispatch-build.sh. These programs and functions run bun, bunx, go, git, jq, tar, find and cp with paths, revisions, test names and non-secret settings; no secret-named setting is in those arguments. The reader combines the forwarded positions rather than reconstructing the shell program they may name. dispatch_driver_in_dir's forwarding is read through its callers' literal bun, bunx, go and env programs and needs no exception entry.",
+        refused: [
+          'scripts/e2e/lib/dispatch-driver.sh:49: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
+        why: "dispatch-github-verified.sh's step (:387-419) runs each step as bash -c 'unexported \"$@\"' _ \"$@\" under timeout (:396); unexported (:540-547) stops exporting the driver's dgv_ variables and functions, then runs its remaining arguments (:546). Every caller of step, directly or through need (:472-478) and spec (:916-919), names a function of the driver (fetch_commits, add_tree, toolchain, dashboard, verified_binaries, listener_build, static_binaries, read_connections, postgres_start, file_store_start, chromium_launch, go_tests, pw_list, pw_run), bun with literal words, or env RUNNER_TEMP=<the run's store directory> sh <a script of the checkout> (:945-946); the driver uses no credential, and no secret-named setting is among those words. The reader does not bind the command that step forwards through $@.",
+        refused: [
+          ...[396, 546].map(
             (line) =>
               "scripts/e2e/dispatch-github-verified.sh:" +
               line +
@@ -2475,12 +2549,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           ),
           'scripts/e2e/lib/process-tree.sh:57: ps "$3=": a setting whose name is a variable, known only at run time',
           'scripts/e2e/lib/process-tree.sh:71: "$(proc_stat_field \\"$1\\" 3 state)": a substitution whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
-          ...[78, 679, 726].map(
-            (line) =>
-              "scripts/e2e/lib/process-tree.sh:" +
-              line +
-              ': "${fields[0]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"'
-          ),
+          'scripts/e2e/lib/process-tree.sh:787: "${fields[0]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
+          'scripts/e2e/lib/process-tree.sh:729: "${fields[20]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
           'scripts/e2e/lib/process-tree.sh:726: "${fields[19]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
           'scripts/e2e/lib/process-tree.sh:690: "${fields[1]}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',
           'scripts/e2e/lib/process-tree.sh:730: "${fields[23]:-0}": an array whose words come at run time, from "$name=$dir" "${BASH_REMATCH[1]}"',

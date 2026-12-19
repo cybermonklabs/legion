@@ -1,28 +1,30 @@
 #!/usr/bin/env bash
-# The newest attempt of each leg's blob report, and no other, for
-# .github/actions/dispatch-browser-report/action.yml.
+# The newest attempt of each leg's blob report, and no other, for the merge job of
+# .github/workflows/dispatch-browser.yaml.
 #
 # A run's artifact list holds every attempt's artifacts. A leg re-run by `gh run rerun --failed`
-# can have two artifacts matching the pattern (`dispatch-browser-blob-shard-1-1` and
-# `dispatch-browser-blob-shard-1-2`), with identical inner paths. Extracting both over each other
-# would let download order decide which attempt the report reads.
+# has two artifacts matching the download pattern (`dispatch-browser-blob-shard-1-1` and
+# `dispatch-browser-blob-shard-1-2`), whose inner paths are the same file names (the leg's
+# manifest `rows/shard-1.targets`, and its groups' `blob-report/report-full-shard-12.zip` and
+# `rows/full-shard-12.txt`), so downloaded with `merge-multiple: true` the two attempts overwrite
+# one another in an order nothing fixes. Driven with real Playwright 1.64.1 blobs, one copy order
+# gave a merged report of {"expected":2,"unexpected":0,"flaky":0} and the other
+# {"expected":0,"unexpected":1,"flaky":0}: a green re-run could be published red, or a red one
+# green.
 #
-# The report action downloads without `merge-multiple`, which leaves each artifact in a directory
+# So the merge job downloads without `merge-multiple`, which leaves each artifact in a directory
 # named for it whenever more than one matches, and this script picks the directories to merge.
-# The semantics are the ones .github/scripts/ci-ok-report.sh already gives the same problem for
-# the jobs' ci-ok reports (`group_by(.job) | map(max_by(.attempt | tonumber))`): the highest
-# attempt of a leg wins, and a leg the re-run did not run keeps the artifact of the attempt that
-# ran it, since a failed-only re-run uploads nothing for the legs that were green.
+# The highest attempt of a leg wins (`group_by(.job) | map(max_by(.attempt | tonumber))`), and a
+# leg the re-run did not run keeps the artifact of the attempt that ran it, since a failed-only
+# re-run uploads nothing for the legs that were green.
 #
 # It takes the directory `actions/download-artifact` filled, the directory to write, and the id
-# of the caller or reference selection, the report action's `${{ inputs.prefix || inputs.job }}`:
+# of the job that calls the workflow, the merge job's `${{ inputs.job }}`:
 #   .github/scripts/dispatch-browser-latest-blobs.sh <download-dir> <out-dir> <job>
 # Every artifact name starts with that id, and the download step's pattern is `<job>-blob-*`, so
-# a caller's report reads only its own blobs. The `-blob-` is what keeps apart two ids that
+# a caller's merge job reads only its own blobs. The `-blob-` is what keeps apart two ids that
 # share a prefix: dispatch-browser's pattern, `dispatch-browser-blob-*`, does not match
-# `dispatch-browser-pr-blob-shard-1-1`, and dispatch-browser-pr's own pattern matches none of its
-# reference rows' `dispatch-browser-pr-references-blob-shard-1-1`, whose report passes
-# `dispatch-browser-pr-references` as <job> and so downloads and selects those alone.
+# `dispatch-browser-pr-blob-shard-1-1`.
 #
 # That directory comes in one of two layouts, and which one is the run's, not this job's: it is
 # how many artifacts the download's pattern matches that decides it, and a run's artifact list
@@ -39,26 +41,29 @@
 # .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in.
 # So <download-dir> holds that artifact's blob-report/ and rows/ at its top. A run whose pattern
 # matches one artifact - one leg uploaded a blob, on one attempt - downloads it so, and read as
-# an entry's name, blob-report/ is no leg's artifact, though it holds a blob to merge.
-# No artifact the pattern matches is named blob-report or rows, so
+# an entry's name, blob-report/ is no leg's artifact: the step failed that run's merge job when
+# it had a blob to merge. No artifact the pattern matches is named blob-report or rows, so
 # either of those at the top is this layout, and any other entry beside them is a failure. One
 # artifact is one leg at one attempt, so there is nothing to choose and it is taken whole; its
 # name, which holds the attempt, is not on disk, so the line this prints names the files it took.
-# This layout reads no prefix: the report action's download pattern is its own caller's
+# This layout reads no prefix: the merge job's download pattern is its own caller's
 # (`<job>-blob-*`), so the one artifact it matched is that caller's.
 #
 # It writes <out-dir>/blob-report and <out-dir>/rows, holding each leg's selected attempt's files
-# and no other's. Where several artifacts matched it prints one line per leg saying which attempt
-# it took and which it passed over - the report job's log is where a reader looks when a re-run's
-# number surprises them; where one matched it prints one line naming the files it took.
+# and no other's. A file that two selected legs both supply, such as one group's blob report in
+# two legs' artifacts, fails the step by name rather than let one leg's copy replace the other's.
+# Where several artifacts matched it prints one line per leg saying which attempt it took and
+# which it passed over - the merge job's log is where a reader looks when a re-run's number
+# surprises them; where one matched it prints one line naming the files it took.
 #
 # An empty or absent <download-dir> is not a failure here: it writes the two empty directories
 # and says so. The merge step after it already fails when there is nothing to merge, and the
-# report action's reading one names the legs that owed a blob.
+# merge job's reading one names the legs that owed a blob.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-latest-blobs.sh <download-dir> <out-dir> <job>
-# CI runs it in the report action's step "Take the newest attempt of each leg's blob report",
-# and its tests in ci.yaml's test job.
+# CI runs it in dispatch-browser.yaml's merge job, at the step "Take the newest attempt of each
+# leg's blob report", and its tests as //.github/scripts:dispatch_browser_latest_blobs_test, in a
+# test leg of ci.yaml.
 set -euo pipefail
 # Each listing is read through a pipeline whose last part, the loop that reads it, runs in this
 # shell (lastpipe); pipefail gives the status of find and sort, so a listing that failed is refused
@@ -184,18 +189,31 @@ if [ "${#unreadable[@]}" -gt 0 ]; then
   exit 1
 fi
 
-# Each leg's selected directory, copied whole: its blob report and the row count that travels
-# with it come from the one attempt, so a leg contributes both or neither.
+# Each leg's selected directory, copied whole: its blob reports, its row counts and lists, and a
+# shard leg's manifest come from the one attempt, so a leg contributes all of them or none. A file
+# another selected leg already supplied is refused by name, as the head says, before the copy.
 #
 # One leg per line, not `for leg in $(…)`: a leg name is an artifact name's tail and a project
 # may be named with a space, which word splitting would read as two legs. A here-string rather
-# than a pipe only to match reading one's own loop, where it is load-bearing because that loop
+# than a pipe only to match the merge job's own loop, where it is load-bearing because that loop
 # accumulates its totals; this loop accumulates nothing, so a pipe would have served as well.
 while IFS= read -r leg; do
   [ -n "$leg" ] || continue
   src=${taken_dir[$leg]}
   for part in blob-report rows; do
     if [ -d "$src/$part" ]; then
+      collision=0
+      if ! find "$src/$part" -type f -print0 |
+        while IFS= read -r -d '' file; do
+          relative=${file#"$src/$part/"}
+          if [ -e "$out_dir/$part/$relative" ]; then
+            echo "::error::multiple selected legs supplied $part/$relative; refusing to overwrite it" >&2
+            collision=1
+          fi
+        done; then
+        list_failed "$src/$part"
+      fi
+      [ "$collision" -eq 0 ] || exit 1
       cp -R "$src/$part/." "$out_dir/$part/"
     fi
   done

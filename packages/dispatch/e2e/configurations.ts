@@ -174,13 +174,16 @@ function collectRows(suite: ListingSuite, titles: readonly string[], rows: Liste
       });
     }
   }
+  // A `describe` with no title is no part of a row's title, as in Playwright's own title path
+  // (`Suite.titlePath`, playwright/lib/common/index.js:2617-2622 at 1.64.1).
   for (const child of suite.suites ?? []) {
-    collectRows(child, [...titles, child.title ?? ""], rows);
+    collectRows(child, child.title ? [...titles, child.title] : titles, rows);
   }
 }
 
 /** Every row the listing names, one per project a spec runs in. A top-level suite is a file and
- *  its title is that file's path, so a row's title starts at the `describe` blocks below it. */
+ *  its title is that file's path, so a row's title starts at the titled `describe` blocks below
+ *  it. */
 export function rowsOfListing(listing: Listing): ListedRow[] {
   const rows: ListedRow[] = [];
   for (const file of listing.suites ?? []) collectRows(file, [], rows);
@@ -240,6 +243,24 @@ export const stubSpecs = /\.stub\.e2e\.ts$/;
 // the proxy's own routes; two-process mode (DISPATCH_E2E_PROCESSES=2, `bun run e2e:multiprocess`)
 // runs them alone, in Chromium, since every other spec runs against one server already.
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
+
+/** The specs of the verified OIDC two-process profile beside `e2e/signin.multiprocess.e2e.ts`,
+ *  each by the part of its file name that is its own: the GitHub line snippets' access and
+ *  display rows, the account-link rows and the shared-cache rows. Each needs a verified issuer
+ *  and subject, two Dispatch processes behind the round-robin proxy and the fake GitHub's OAuth,
+ *  so it runs only under `DISPATCH_E2E_SIGNIN=oidc` with `DISPATCH_E2E_PROCESSES=2`
+ *  (e2e/harness-signin.ts), and every other project ignores it: the one-process projects, which
+ *  would otherwise see the snippet spec, and the dev-sign-in two-process project, which would see
+ *  the other two. A row then runs in one profile, never in two. */
+export const verifiedGithubSpecNames: readonly string[] = [
+  "github-line-snippets",
+  "github-account-link.multiprocess",
+  "github-snippet-cache.multiprocess",
+];
+
+export const verifiedGithubSpecs = new RegExp(
+  `/(${verifiedGithubSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
+);
 
 /** The projects the pull-request lane runs, which is what
  *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
@@ -400,6 +421,19 @@ const busSpecNames: readonly string[] = ["answer-parties.bus"];
 export const busSpecPattern = new RegExp(
   `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`
 );
+
+/** The complete nesting-layout specs, which `chromium-layout` alone runs, in the full lane's
+ *  layout target: the `testMatch` of that project in `e2e/playwright.config.ts` and the `testIgnore`
+ *  of `chromium`, `iphone`, `webkit` and `firefox`, so the files the one takes are the files the
+ *  others drop. The tests that check that ownership read a listed row's file with this one value.
+ *  The pattern matches a whole file name, after a `/` or at the start of the path. */
+export const nestingLayoutSpecs =
+  /(?:^|\/)(?:deep-layout|margin-ask-layout|shallow-layout)\.e2e\.ts$/;
+
+/** The one project of `nestingLayoutSpecs`: the name `e2e/playwright.config.ts` gives it, the
+ *  project the layout target runs, and one of the projects `e2e/harness-real-broker.ts` knows
+ *  select no row of its spec. */
+export const nestingLayoutProjectName = "chromium-layout";
 
 /** Whether a run of `projects` - the names of Playwright's `config.filteredProjects`, the
  *  projects the run selected - is a bus run: true when every one of them is a bus project

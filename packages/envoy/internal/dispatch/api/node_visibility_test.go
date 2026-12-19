@@ -161,8 +161,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	// both people, because its own body holds the phrase, so its own windows are read, the private
 	// block's window among them (searchOwnWindowLegs); for the second person no result is either
 	// private node and none names the private block as the block it matched, and the author finds
-	// both. The same search at a past time reads the document's windows through its document arm
-	// (step 2b).
+	// both. At a past time the document matches by its body too, but neither reader gets a block.
 	searchTarget := "/api/v1/search?q=" + url.QueryEscape(privateNodePhrase)
 	searches := map[string]displaymodel.SearchResponse{}
 	for _, who := range []string{"bob", "alice"} {
@@ -209,14 +208,9 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 			searches["bob"].Total, never)
 	}
 
-	// 2b. The same search at a past time, a cut after every window was embedded: its document arm
-	// reads the document's window, which covers the private block (searchAsOfMeaningBody), so the
-	// author's hit of the document names the private block as the block it matched, the block
-	// whose text holds the phrase. The second person's hit of the document names a block of that
-	// window too, and never the private one: the page's test of each covered block
-	// (searchPageAndTailReading's visible block) leaves it out for them alone. The second person's
-	// search at the cut is recorded as every read of theirs is, so each statement it issues is held
-	// to binding the registry's predicate (requirePredicatesInSQL).
+	// The present-time author hit above proves the fixture has a matching private block. At a cut
+	// a document has no meaning arm or own-window scoring, so its keyword hit names no block for
+	// either reader. The recorded second-person read still has to bind every visibility predicate.
 	cut := databaseCut(t, held.database)
 	fillTextVersionsPast(t, held.database, cut)
 	pastTarget := withAsOf(t, "/api/v1/search/results?q="+url.QueryEscape(privateNodePhrase), cut)
@@ -248,12 +242,10 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 			t.Fatalf("search at the cut as %s names no hit of the document, and the document's own body holds the phrase: %+v", who, found.Results)
 		}
 	}
-	if !namesPrivateBlock(*past["alice"], held) {
-		t.Errorf("the author's search at the cut names block %q of the document, want the private block %q, which holds the phrase",
-			*cmp.Or(past["alice"].BlockID, new("none")), privateBlockID)
-	}
-	if past["bob"].BlockID == nil {
-		t.Errorf("the second person's search at the cut names no block of the document, so its meaning arm never reached the window that covers the private block")
+	for _, who := range []string{"alice", "bob"} {
+		if past[who].BlockID != nil {
+			t.Errorf("search at the cut as %s names block %q of the document, want none for a historical keyword hit", who, *past[who].BlockID)
+		}
 	}
 
 	// 3. The tuples of each public neighbour, in both directions, through the route a
@@ -335,7 +327,7 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	} else if authored[held.last] == 0 || authored[held.private] == 0 {
 		t.Errorf("the author counts %v, want a backlink of the last block from the private one and of the private one from the chain", authored)
 	}
-	var parts []model.GraphEdge
+	var parts []refs.Edge
 	recordReader("the walk down the document", func(ctx context.Context) {
 		var err error
 		if parts, err = refs.Edges(ctx, pool, reader, refs.Query{Direction: "in", Kind: "artifact", ID: held.refKey}); err != nil {
@@ -349,24 +341,24 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	}
 	if authored, err := refs.Edges(t.Context(), pool, author, refs.Query{Direction: "in", Kind: "artifact", ID: held.refKey}); err != nil {
 		t.Fatalf("walk down the document's part_of tuples as its author: %v", err)
-	} else if !privateNodeAmong(authored, held.private) {
+	} else if !privateNodeAmong(graphEdgesOf(authored), held.private) {
 		t.Errorf("the author's walk down the document does not answer the private node")
 	}
 
 	// 6. The walk up from the public comment: its replies_to edge names the block it answers.
-	var up []model.GraphEdge
+	var up []refs.Edge
 	recordReader("the walk up from the public comment", func(ctx context.Context) {
 		var err error
 		if up, err = refs.Edges(ctx, pool, reader, refs.Query{Direction: "out", Kind: "comment", ID: held.comment}); err != nil {
 			t.Fatalf("walk up from the public comment: %v", err)
 		}
 	})
-	if privateNodeAmong(up, held.private) {
+	if privateNodeAmong(graphEdgesOf(up), held.private) {
 		t.Errorf("the walk up from the public comment answers the private node")
 	}
 	if authored, err := refs.Edges(t.Context(), pool, author, refs.Query{Direction: "out", Kind: "comment", ID: held.comment}); err != nil {
 		t.Fatalf("walk up from the public comment as the author: %v", err)
-	} else if !privateNodeAmong(authored, held.private) {
+	} else if !privateNodeAmong(graphEdgesOf(authored), held.private) {
 		t.Errorf("the author's walk up from the public comment does not answer the private node")
 	}
 
@@ -503,7 +495,8 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	for name, statement := range map[string]string{
 		"the keyword statement of the present": present.keyword,
 		"the meaning statement of the present": present.meaningEvery,
-		"the bm25 read":                        present.bm25Read,
+		"the wide bm25 read":                   present.bm25Read[searchBM25Wide],
+		"the narrow bm25 read":                 present.bm25Read[searchBM25Narrow],
 	} {
 		if !strings.Contains(statement, refs.VisibilityMarker) {
 			t.Errorf("%s binds no predicate of the registry's", name)

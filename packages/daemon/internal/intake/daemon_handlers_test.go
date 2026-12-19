@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -41,9 +42,9 @@ func seedRunningTree(t *testing.T, pool *pgxpool.Pool, project, root, repo strin
 	}
 	records := record.NewStore()
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: root, Tree: root, Project: project, Title: "the root", Phase: phase.Implementing,
+		if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: root, Tree: root, Project: project, Title: "the root", Phase: phase.Implementing,
 			Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "M", HandedOver: true, LastDispatchSeq: 1,
-			Repo: repo, DefaultBranch: "main", GitHubRepo: repo}); err != nil {
+			Repo: repo, DefaultBranch: "main", GitHubRepo: repo}, phase.Implementing); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now()}); err != nil {

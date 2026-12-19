@@ -13,8 +13,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,10 +32,7 @@ import (
 func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, answered(t,
-		WithReplicas(1),
-		WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
-	)...)
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -57,7 +52,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := observer.Flush(); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	transports := []struct {

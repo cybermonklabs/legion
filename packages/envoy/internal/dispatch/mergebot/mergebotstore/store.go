@@ -13,21 +13,43 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Store is the merge bot's Store (mergebot.Store) on Dispatch's database.
+// Store implements the bot's group/outcome, staging, tree-check and report dependencies.
 type Store struct {
 	pool *store.Pool
 }
 
 var _ mergebot.Store = (*Store)(nil)
+var _ mergebot.BotStore = (*Store)(nil)
+var _ mergebot.StagingStore = (*Store)(nil)
+var _ mergebot.PersonOrderStore = (*Store)(nil)
 
 // New returns the Store on pool.
 func New(pool *store.Pool) *Store { return &Store{pool: pool} }
 
 // memberRow is one mergebot.Member as merge_bot_groups.members keeps it.
 type memberRow struct {
-	Number int     `json:"number"`
-	Head   string  `json:"head"`
-	Rank   rankRow `json:"rank"`
+	Number       int     `json:"number"`
+	Head         string  `json:"head"`
+	Rank         rankRow `json:"rank"`
+	Lower        int     `json:"lower,omitempty"`
+	OrderLink    string  `json:"order_link,omitempty"`
+	OrderHolders []int   `json:"order_holders,omitempty"`
+}
+
+func memberRowsOf(members []mergebot.Member) []memberRow {
+	rows := make([]memberRow, len(members))
+	for i, m := range members {
+		rows[i] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower, OrderLink: m.OrderLink, OrderHolders: m.OrderHolders}
+	}
+	return rows
+}
+
+func membersOf(rows []memberRow) []mergebot.Member {
+	members := make([]mergebot.Member, len(rows))
+	for i, m := range rows {
+		members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower, OrderLink: m.OrderLink, OrderHolders: m.OrderHolders}
+	}
+	return members
 }
 
 // rankRow is a pull request's mergewindow.DeliveryRank as merge_bot_groups.members and left_out
@@ -61,6 +83,7 @@ func (r rankRow) rank() mergewindow.DeliveryRank {
 // names none.
 type leftOutRow struct {
 	Number int     `json:"number"`
+	Head   string  `json:"head,omitempty"`
 	Rank   rankRow `json:"rank"`
 	Reason string  `json:"reason"`
 	Check  string  `json:"check,omitempty"`
@@ -140,19 +163,16 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 			return false, err
 		}
 	}
-	members := make([]memberRow, len(g.Members))
-	for k, m := range g.Members {
-		members[k] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank)}
-	}
+	members := memberRowsOf(g.Members)
 	leftOut := make([]leftOutRow, len(g.LeftOut))
 	for k, l := range g.LeftOut {
-		leftOut[k] = leftOutRow{Number: l.Number, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
+		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
 	}
 	tag, err := tx.Exec(ctx, `
-		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (repo, id) do nothing`,
-		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement)
+		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement, string(g.Waits))
 	if err != nil {
 		return false, err
 	}
@@ -162,25 +182,24 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	return tag.RowsAffected() == 1, nil
 }
 
-const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement`
+const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits`
 
 func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	var (
 		g       mergebot.Group
 		members []memberRow
 		leftOut []leftOutRow
+		waits   string
 	)
-	if err := row.Scan(&g.Repo, &g.ID, &g.PassAt, &g.BaseSHA, &members, &g.Size, &leftOut, &g.Mode, &g.Judgement); err != nil {
+	if err := row.Scan(&g.Repo, &g.ID, &g.PassAt, &g.BaseSHA, &members, &g.Size, &leftOut, &g.Mode, &g.Judgement, &waits); err != nil {
 		return mergebot.Group{}, err
 	}
+	g.Waits = mergebot.LandingWait(waits)
 	g.PassAt = g.PassAt.UTC()
-	g.Members = make([]mergebot.Member, len(members))
-	for k, m := range members {
-		g.Members[k] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank()}
-	}
+	g.Members = membersOf(members)
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
 	for k, l := range leftOut {
-		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
+		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
 	}
 	return g, nil
 }

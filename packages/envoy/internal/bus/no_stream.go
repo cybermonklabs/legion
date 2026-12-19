@@ -129,7 +129,8 @@ func streamGone(ctx context.Context, owner *Client, read func() error, listed fu
 	return !streamAssigned(ctx, limit, owner, listed)
 }
 
-// streamWillNotTake reports whether read, one read of the notification stream's info, made within
+// streamWillNotTake reports whether read, one read of the info of the stream a stored publish
+// expects (the notification stream, or topology.CIEventsStream for a CI publish; sendStored), made within
 // ctx and its run's read limit (limitedRead), says a publish to subject that no stream took will
 // not be taken by sending it again (sentAgainWhileNoStream): the read is answered with the
 // stream's configuration, none of whose subjects captures subject (subjectsCapture), or with

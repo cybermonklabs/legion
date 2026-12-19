@@ -79,6 +79,8 @@ type FetchedRun struct {
 	Status              string
 	Repository          string
 	ReferencedWorkflows []ReferencedWorkflow
+	DisplayTitle        string
+	Actor               string // GitHub's actor.login, the account whose event started the run; empty where it names none
 }
 
 // ReferencedWorkflow is one reusable workflow a run called, as GitHub's referenced_workflows names
@@ -117,16 +119,6 @@ type FetchedStep struct {
 	Conclusion *string
 }
 
-// workflowRunsPageSize bounds one page of the Actions run listing, so that a page fits inside
-// githubapp's 1 MiB response cap even when the largest runs land together. A run object carries
-// its head commit's whole message, which GitHub truncates at 65,536 characters, so one run
-// measures up to about 80 KB: measured against the live API over 300 runs of a busy deploy
-// repository, a run is 13.7 KB at its smallest, 16 KB at the median, 77 KB at the 99th
-// percentile and 79,943 bytes at its largest. Ten runs is 800 KB at that worst case and
-// 148-208 KB in practice; 40 is past the cap whenever a handful of long squash-merge messages
-// fall in one page.
-const workflowRunsPageSize = 10
-
 // runJobsPageSize bounds one page of a run's jobs listing, which is a different shape and sized
 // separately: measured live, one job with its steps is at most 12,376 bytes and a run carries
 // 27-33 jobs, so 40 jobs is 33-55 KB in practice and under 500 KB at that worst case -- one
@@ -151,6 +143,7 @@ type workflowRunItem struct {
 	HeadSHA             string               `json:"head_sha"`
 	HTMLURL             string               `json:"html_url"`
 	Status              string               `json:"status"`
+	DisplayTitle        string               `json:"display_title"`
 	Conclusion          *string              `json:"conclusion"`
 	RunStartedAt        *time.Time           `json:"run_started_at"`
 	CreatedAt           time.Time            `json:"created_at"`
@@ -166,6 +159,9 @@ type workflowRunItem struct {
 	HeadCommit *struct {
 		Timestamp time.Time `json:"timestamp"`
 	} `json:"head_commit"`
+	Actor *struct {
+		Login string `json:"login"`
+	} `json:"actor"`
 }
 
 // repositoryItem is a repository a run names, as far as the run reads read it.
@@ -194,8 +190,12 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 		Event:               nonEmpty(item.Event),
 		Path:                item.Path,
 		Status:              item.Status,
+		DisplayTitle:        item.DisplayTitle,
 		Repository:          item.Repository.fullName(),
 		ReferencedWorkflows: item.ReferencedWorkflows,
+	}
+	if item.Actor != nil {
+		run.Actor = item.Actor.Login
 	}
 	if item.HeadCommit != nil {
 		run.HeadCommitAt = item.HeadCommit.Timestamp
@@ -239,27 +239,16 @@ func nonEmpty(s string) *string {
 // how much work one window is, and so how much a failed pass redoes. Every completed run costs
 // its own jobs request, so a window is far more work than its listing pages alone.
 //
-// beforePage, where it is not nil, is called before each page is asked for, so a caller can pace
-// the listing's requests and count them; an error it answers ends the walk with that error,
-// wrapped, as a failed page does. nil asks every page with no pause.
+// beforePage, where it is not nil, is called before each page's installation token is minted, so
+// a caller can pace the listing's requests and count them, and a page it refuses sends nothing;
+// an error it answers ends the walk with that error, wrapped, as a failed page does. nil asks
+// every page with no pause.
 //
-// Each page asks for its own installation token (fetchWorkflowRunsPage), as every read of more
-// than one page does: readGitHubPage states the rule. Each page waits between its tries on waits.
+// Each listing page asks for its own installation token before its request and retries.
+// Each page waits between its tries on waits.
 func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns int, beforePage func() error, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
 	scope := fmt.Sprintf("%s workflow runs for %s/%s", workflowPath, owner, repo)
-	newFetcher := func(since, until time.Time) func() ([]FetchedRun, int, error) {
-		page := 0
-		return func() ([]FetchedRun, int, error) {
-			if beforePage != nil {
-				if err := beforePage(); err != nil {
-					return nil, 0, err
-				}
-			}
-			page++
-			return fetchWorkflowRunsPage(ctx, waits, client, owner, repo, workflowPath, "", since, until, page)
-		}
-	}
-	return walkWindowed(since, until, scope, maxRuns, newFetcher, visit)
+	return walkWindowed(since, until, scope, maxRuns, workflowRunsWindows(ctx, client, pageRetry(waits), beforePage, owner, repo, workflowPath, "", maxRuns), visit)
 }
 
 // ListWorkflowEventRuns answers every run of the workflow at workflowPath in owner/repo that event
@@ -269,21 +258,20 @@ func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Cl
 // refuses a window whose pages end before the runs GitHub named for it, so a reader that judges a
 // day by its runs reads every one of them or none. A range that ends before the request is made
 // is a closed listing: a run created later is outside it, so no page moves under the walk. Its
-// pages wait between their tries on the real clock (readGitHubPage): the merge bot's shadow read,
-// its one caller, passes none.
+// pages wait between their tries on the real clock (pageRetry): the merge bot's shadow read, its
+// one caller, passes none.
 func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time) ([]FetchedRun, error) {
 	scope := fmt.Sprintf("%s %s runs for %s/%s", workflowPath, event, owner, repo)
-	// named is the total GitHub gave on the first page of the window being paged. walkWindowed
-	// pages a window whole and visits it before it asks for the next window's first page, so at
-	// each visit it is the visited window's own.
+	windows := workflowRunsWindows(ctx, client, pageRetry(clock.Real()), nil, owner, repo, workflowPath, event, githubResultCap)
+	// named is the total GitHub gave for the window being listed. walkWindowed lists a window and
+	// visits it before it lists the next window, so at each visit it is the visited window's own.
 	named := 0
 	newFetcher := func(since, until time.Time) func() ([]FetchedRun, int, error) {
-		page := 0
+		fetch, first := windows(since, until), true
 		return func() ([]FetchedRun, int, error) {
-			page++
-			runs, total, err := fetchWorkflowRunsPage(ctx, clock.Real(), client, owner, repo, workflowPath, event, since, until, page)
-			if page == 1 {
-				named = total
+			runs, total, err := fetch()
+			if first {
+				named, first = total, false
 			}
 			return runs, total, err
 		}
@@ -303,36 +291,33 @@ func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner,
 	return runs, nil
 }
 
-// fetchWorkflowRunsPage reads one page of the workflow's runs created in [since, until], of the
-// runs event started where event is not empty and of every event where it is, waiting between its
-// tries on waits.
-func fetchWorkflowRunsPage(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time, page int) ([]FetchedRun, int, error) {
-	token, err := client.RepositoryToken(ctx, owner, repo)
-	if err != nil {
-		return nil, 0, fmt.Errorf("page %d: mint installation token: %w", page, err)
+// workflowRunsWindows is walkWindowed's fetcher of the workflow's runs that event started, or of
+// every event where it is empty: each window's first call lists the window through the client's
+// listing helper, and a later call answers nothing. A window holding more runs than walkWindowed
+// visits whole (wholeWindowLimit) stops after its first page, since walkWindowed then halves it.
+func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage githubapp.PageRetry, beforePage func() error, owner, repo, workflowPath, event string, maxRuns int) func(since, until time.Time) func() ([]FetchedRun, int, error) {
+	return func(since, until time.Time) func() ([]FetchedRun, int, error) {
+		splitAt := wholeWindowLimit(since, until, maxRuns)
+		consumed := false
+		return func() ([]FetchedRun, int, error) {
+			if consumed {
+				return nil, 0, nil
+			}
+			consumed = true
+			var runs []FetchedRun
+			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, event, since, until, splitAt, beforePage, askPage, func(body []byte) (int, int, error) {
+				var payload workflowRunsPayload
+				if err := json.Unmarshal(body, &payload); err != nil {
+					return 0, 0, err
+				}
+				for _, item := range payload.WorkflowRuns {
+					runs = append(runs, fetchedRunFromItem(item))
+				}
+				return len(payload.WorkflowRuns), payload.TotalCount, nil
+			})
+			return runs, total, err
+		}
 	}
-	created := since.UTC().Format(time.RFC3339) + ".." + until.UTC().Format(time.RFC3339)
-	path := fmt.Sprintf("/repos/%s/%s/actions/workflows/%s/runs?created=%s&per_page=%d&page=%d",
-		url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(workflowPath), url.QueryEscape(created), workflowRunsPageSize, page)
-	if event != "" {
-		path += "&event=" + url.QueryEscape(event)
-	}
-	body, status, header, err := readGitHubPage(ctx, waits, client, token, path)
-	if err != nil {
-		return nil, 0, fmt.Errorf("page %d (%s): %w", page, pageAttemptsNote(), err)
-	}
-	if err := githubapp.CheckResponse(status, header, body); err != nil {
-		return nil, 0, fmt.Errorf("page %d (%s): %w", page, pageAttemptsNote(), err)
-	}
-	var payload workflowRunsPayload
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, 0, fmt.Errorf("decode page %d: %w", page, err)
-	}
-	runs := make([]FetchedRun, len(payload.WorkflowRuns))
-	for i, item := range payload.WorkflowRuns {
-		runs[i] = fetchedRunFromItem(item)
-	}
-	return runs, payload.TotalCount, nil
 }
 
 // FetchWorkflowRun fetches one run by id via GET /repos/{owner}/{repo}/actions/runs/{run_id} --
@@ -368,14 +353,17 @@ func FetchWorkflowRun(ctx context.Context, waits pageClock, client *githubapp.Cl
 // the *githubapp.StatusError CheckResponse makes of the answer; and any other answer is
 // CheckResponse's error, a rate limit's *githubapp.RateLimitError at a 403 among them.
 func checkActionsAnswer(status int, header http.Header, body []byte, notFound error) error {
-	err := githubapp.CheckResponse(status, header, body)
-	var limited *githubapp.RateLimitError
-	switch {
-	case err == nil, errors.As(err, &limited):
+	return classifyActionsRead(githubapp.CheckResponse(status, header, body), status, notFound)
+}
+
+func classifyActionsRead(err error, status int, notFound error) error {
+	if _, limited := githubapp.AsRateLimit(err); err == nil || limited {
 		return err
-	case status == http.StatusNotFound:
+	}
+	switch status {
+	case http.StatusNotFound:
 		return fmt.Errorf("%w: %w", notFound, err)
-	case status == http.StatusForbidden:
+	case http.StatusForbidden:
 		return fmt.Errorf("%w: %w", ErrRunRefused, err)
 	default:
 		return err
@@ -407,73 +395,42 @@ type stepItem struct {
 }
 
 // ListWorkflowRunJobs lists every job of one run's latest attempt via GET
-// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest, paginated fully (readRunPages),
-// a short listing taken as it stands. Named distinctly from store.go's ListRunJobs (a Postgres read
-// of already-stored jobs): this is the GitHub fetch that feeds it.
+// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest. A short listing
+// is taken as it stands. Unlike store.go's ListRunJobs, this reads from GitHub.
+// Each page waits between its tries on waits.
 func ListWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, error) {
-	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/jobs?filter=latest&", url.PathEscape(owner), url.PathEscape(repo), runID)
-	return readRunPages(ctx, waits, client, owner, repo, fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID), path, runJobsPageSize, false, DecodeJobsPage)
+	return readActionsItems(DecodeJobsPage, func(decode githubapp.ActionsPageDecode) error {
+		return client.ListWorkflowRunJobs(ctx, owner, repo, runID, runJobsPageSize, pageRetry(waits), decode)
+	})
 }
 
 // ListWorkflowRunAttemptJobs lists every job of one attempt of a run, whichever attempt is the
 // run's latest, via GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs,
-// paginated fully as ListWorkflowRunJobs is (readRunPages), each job with its check run's id and
-// its commit. A listing that ends short of the total GitHub names, or whose total changes between
-// its pages, is an error.
+// each with its check run's id and commit. A listing that ends short of the total
+// GitHub names, or whose total changes between pages, is an error.
+// Each page waits between its tries on waits.
 func ListWorkflowRunAttemptJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64, attempt int) ([]FetchedJob, error) {
-	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/attempts/%d/jobs?", url.PathEscape(owner), url.PathEscape(repo), runID, attempt)
-	return readRunPages(ctx, waits, client, owner, repo, fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt), path, runJobsPageSize, true, DecodeJobsPage)
+	return readActionsItems(DecodeJobsPage, func(decode githubapp.ActionsPageDecode) error {
+		return client.ListWorkflowRunAttemptJobs(ctx, owner, repo, runID, attempt, runJobsPageSize, pageRetry(waits), decode)
+	})
 }
 
-// readRunPages reads every page of one of a run's listings whose answer names how many items it
-// holds in all (total_count): path is the listing's, its query ending in `?` or `&`, what names
-// the listing in errors, and decode reads one page's items and that count. Each page asks for its
-// own token, by readGitHubPage's rule, and waits between its tries on waits. A 404 is
-// ErrRunNotFound and a 403 that is no rate limit ErrRunRefused (checkActionsAnswer).
-//
-// The listing ends at the first empty page. Where whole, an empty page that comes before the
-// listing holds the total GitHub named is an error that names the page and the items listed of
-// that total; a total of 0 with an empty first page is a whole, empty listing. Where whole, a page
-// whose total differs from the first page's is also an error, which names the page and both
-// totals: the listing changed between the reads of its pages, and an item gone from or added to a
-// page already read moves each later item a place, so that one item is on neither page read or on
-// both, even where the items listed add up to the new total. Where not whole, each page's total
-// replaces the one before, and the listing is what the pages before the empty one held. The reads
-// of a CI-results run (ListWorkflowRunAttemptJobs, ListWorkflowRunArtifacts) read it whole, since
-// their reader judges a run on every job and artifact it has, and a listing short of one would
-// judge it on part of it. ListWorkflowRunJobs does not: intake, the jobs read and the reconcile
-// pass read with it a run that may still be running, and take a short listing as it stands, as
-// they always have.
-func readRunPages[Item any](ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, what, path string, pageSize int, whole bool, decode func([]byte) ([]Item, int, error)) ([]Item, error) {
+func readActionsItems[Item any](decode func([]byte) ([]Item, int, error), list func(githubapp.ActionsPageDecode) error) ([]Item, error) {
 	var items []Item
-	total := -1
-	for page := 1; total < 0 || len(items) < total; page++ {
-		token, err := client.RepositoryToken(ctx, owner, repo)
+	err := list(func(body []byte) (int, int, error) {
+		page, total, err := decode(body)
 		if err != nil {
-			return nil, fmt.Errorf("mint installation token for %s (page %d): %w", what, page, err)
+			return 0, 0, err
 		}
-		body, status, header, err := readGitHubPage(ctx, waits, client, token, fmt.Sprintf("%sper_page=%d&page=%d", path, pageSize, page))
-		if err != nil {
-			return nil, fmt.Errorf("list %s (page %d, %s): %w", what, page, pageAttemptsNote(), err)
+		items = appendPage(items, page)
+		return len(page), total, nil
+	})
+	if err != nil {
+		var refused *githubapp.ActionsPageStatusError
+		if errors.As(err, &refused) {
+			err = classifyActionsRead(err, refused.Status, ErrRunNotFound)
 		}
-		if err := checkActionsAnswer(status, header, body, ErrRunNotFound); err != nil {
-			return nil, fmt.Errorf("list %s (page %d): %w", what, page, err)
-		}
-		fetched, pageTotal, err := decode(body)
-		if err != nil {
-			return nil, fmt.Errorf("decode %s (page %d): %w", what, page, err)
-		}
-		if whole && page > 1 && pageTotal != total {
-			return nil, fmt.Errorf("list %s (page %d): GitHub counts %d items, and counted %d on page 1", what, page, pageTotal, total)
-		}
-		total = pageTotal
-		if len(fetched) == 0 {
-			if whole && len(items) < total {
-				return nil, fmt.Errorf("list %s (page %d): the page is empty with %d of the %d items GitHub counts listed", what, page, len(items), total)
-			}
-			break
-		}
-		items = append(items, fetched...)
+		return nil, err
 	}
 	return items, nil
 }
@@ -545,18 +502,15 @@ type artifactsPayload struct {
 }
 
 // ListWorkflowRunArtifacts lists the artifacts of one run via GET
-// /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts, paginated fully (readRunPages); name,
-// where it is not empty, keeps the artifacts of that name alone (GitHub's name filter). An expired
+// /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts; name, where it is not
+// empty, keeps the artifacts of that name alone (GitHub's name filter). An expired
 // artifact is listed as GitHub lists it, with Expired set. A listing that ends short of the total
 // GitHub names, or whose total changes between its pages, is an error.
+// Each page waits between its tries on waits.
 func ListWorkflowRunArtifacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64, name string) ([]FetchedArtifact, error) {
-	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/artifacts?", url.PathEscape(owner), url.PathEscape(repo), runID)
-	what := fmt.Sprintf("artifacts of %s/%s run %d", owner, repo, runID)
-	if name != "" {
-		path += "name=" + url.QueryEscape(name) + "&"
-		what += fmt.Sprintf(" named %q", name)
-	}
-	return readRunPages(ctx, waits, client, owner, repo, what, path, artifactsPageSize, true, decodeArtifactsPage)
+	return readActionsItems(decodeArtifactsPage, func(decode githubapp.ActionsPageDecode) error {
+		return client.ListWorkflowRunArtifacts(ctx, owner, repo, runID, name, artifactsPageSize, pageRetry(waits), decode)
+	})
 }
 
 // decodeArtifactsPage decodes one page of a run's artifacts listing: its artifacts, and how many

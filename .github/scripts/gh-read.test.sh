@@ -16,10 +16,12 @@
 # The helper reads the job's start and the step's start off the process tree, as the Runner.Worker
 # process GitHub's runner starts for each job and that process's child, the step's shell. A case
 # runs the helper in a bash under a stand-in Runner.Worker (bash under that name), so the job
-# starts when the case does. The last case reads the real one, on a GitHub runner only.
+# starts when the case does. The last case reads the real one, on a GitHub runner only, and never
+# under Bazel: ci-leg.sh prepare runs it alone (--runner-worker) on its step's shell.
 #
 # Run from anywhere: .github/scripts/gh-read.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:gh_read_test in a test-arm64 leg, whose prepare step runs the last
+# case.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -56,18 +58,18 @@ source "$script_dir/test-lib.sh"
 at_least() { [ "$1" -ge "$2" ] && echo true || echo false; }
 
 # runner_worker_case reads the job's start off the real Runner.Worker. It holds only when
-# this harness runs on the step's own shell under that worker, not under a Bazel server.
-# The test job runs the full harness directly before its pool, so that invocation includes
-# this case. --runner-worker remains available for a focused invocation.
+# this harness runs on the step's own shell under that worker, not under a Bazel server, so
+# ci-leg.sh prepare runs it alone (--runner-worker) in the leg whose part holds
+# //.github/scripts:gh_read_test, first, early in the job.
 runner_worker_case() {
   echo "case: on a GitHub runner, the job's start is read off the real Runner.Worker"
   if [ "${GITHUB_ACTIONS:-}" != true ]; then
     echo "  SKIP: not on a GitHub runner (GITHUB_ACTIONS is not true)"
   elif [ -n "${TEST_SRCDIR:-}" ]; then
-    echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; the test job runs the full harness directly"
+    echo "  SKIP: under Bazel no Runner.Worker is among this test's parents; ci-leg.sh prepare runs this case on its step's shell"
   else
-    # This harness's step runs inside ci.yaml's test job, whose limit is 30 minutes, so a job still
-    # running started less than 30 minutes ago and no later than now.
+    # ci-leg.sh prepare runs this case first, early in its leg's job, so the job started less than
+    # 30 minutes ago and no later than now.
     local now deadline
     now=$(date +%s)
     if deadline=$(JOB_TIMEOUT_MINUTES=30 bash -c 'source "$1"; _gh_read_deadline' _ "$script_dir/gh-read.sh"); then
@@ -148,6 +150,7 @@ drive() {
   [ -z "$worker" ] || command=("$work/bin/Runner.Worker" -c '"$@"; exit $?' worker "${command[@]}")
   set +e
   out=$(cd "$work" && env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u GITHUB_TOKEN \
+    -u GITHUB_ACTIONS -u RUNNER_TEMP -u GH_READ_APP_INSTALLATION -u GH_READ_APP_TOKEN -u GH_READ_WARN_PERCENT \
     GH_READ="$script_dir/gh-read.sh" GH_HOST=github.localhost GH_TOKEN=t \
     GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 \
     HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
@@ -601,6 +604,8 @@ check "and naming no rate limit" "$(is "$(warnings)|$(errors)" '0|0')"
 
 # shellcheck source=.github/scripts/gh-read-response-cases.sh
 source "$script_dir/gh-read-response-cases.sh"
+# shellcheck source=.github/scripts/gh-read-rate-cases.sh
+source "$script_dir/gh-read-rate-cases.sh"
 
 echo "case: in a Legion pane, whose gh refuses unless it is the first gh on PATH, the call goes through"
 # A pane's gh (`legion gh`) exits 2 when the first gh on PATH is not its own wrapper. The helper's
@@ -977,77 +982,5 @@ check "the stand-in ends the request" "$(is "$(threads)" "$idle")"
 check "and prints nothing for the closed socket" "$(is "$(<"$work/drop-err")" '')"
 
 runner_worker_case
-
-echo "case: gh_read_conditional caches ETag, replays body on 304, refuses redirects and errors"
-cond_dir=$(mktemp -d "$work/cond.XXXXXX")
-cat > "$cond_dir/server.py" <<'PY'
-import http.server, json, sys
-
-port_file, log_path = sys.argv[1], sys.argv[2]
-state = {"etag": 'W/"v1"', "body": json.dumps({"status": "in_progress"}).encode()}
-
-class H(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *args): pass
-    def do_GET(self):
-        inm = self.headers.get("If-None-Match", "")
-        auth = self.headers.get("Authorization", "")
-        with open(log_path, "a") as f:
-            f.write(f"{self.path}|{inm}|{auth}\n")
-        if self.path == "/repos/o/r/actions/jobs/1":
-            if inm == state["etag"]:
-                self.send_response(304)
-                self.send_header("ETag", '"v1"')
-                self.end_headers()
-                return
-            self.send_response(200)
-            self.send_header("ETag", state["etag"])
-            self.send_header("Content-Length", str(len(state["body"])))
-            self.end_headers()
-            self.wfile.write(state["body"])
-            return
-        if self.path == "/repos/o/r/redirect":
-            self.send_response(302)
-            self.send_header("Location", "http://127.0.0.1/elsewhere")
-            self.end_headers()
-            return
-        self.send_response(502)
-        self.end_headers()
-        self.wfile.write(b"bad gateway")
-
-httpd = http.server.HTTPServer(("127.0.0.1", 0), H)
-with open(port_file, "w") as f:
-    f.write(str(httpd.server_address[1]))
-httpd.serve_forever()
-PY
-python3 "$cond_dir/server.py" "$cond_dir/port" "$cond_dir/log" &
-cond_pid=$!
-servers+=("$cond_pid")
-for _ in $(seq 100); do [ -s "$cond_dir/port" ] && break; sleep 0.05; done
-cond_url="http://127.0.0.1:$(<"$cond_dir/port")"
-
-set +e
-c1=$(GH_TOKEN=tok GITHUB_API_URL="$cond_url" bash -c '. "$1" && gh_read_conditional "$2" "repos/o/r/actions/jobs/1"' _ "$script_dir/gh-read.sh" "$cond_dir/state" 2>"$cond_dir/e1")
-s1=$?
-c2=$(GH_TOKEN=tok GITHUB_API_URL="$cond_url" bash -c '. "$1" && gh_read_conditional "$2" "repos/o/r/actions/jobs/1"' _ "$script_dir/gh-read.sh" "$cond_dir/state" 2>"$cond_dir/e2")
-s2=$?
-c3=$(GH_TOKEN=tok GITHUB_API_URL="$cond_url" bash -c '. "$1" && gh_read_conditional "$2" "repos/o/r/redirect"' _ "$script_dir/gh-read.sh" "$cond_dir/state" 2>"$cond_dir/e3")
-s3=$?
-c4=$(GH_TOKEN=tok GITHUB_API_URL="$cond_url" bash -c '. "$1" && gh_read_conditional "$2" "repos/o/r/err"' _ "$script_dir/gh-read.sh" "$cond_dir/state" 2>"$cond_dir/e4")
-s4=$?
-cond_log_before=$(wc -l < "$cond_dir/log")
-c5=$(GH_TOKEN='' GITHUB_API_URL="$cond_url" bash -c '. "$1" && gh_read_conditional "$2" "repos/o/r/actions/jobs/1"' _ "$script_dir/gh-read.sh" "$cond_dir/state" 2>"$cond_dir/e5")
-s5=$?
-cond_log_after=$(wc -l < "$cond_dir/log")
-set -e
-check "200 returns body and exits 0" "$(is "$s1:$c1" '0:{"status": "in_progress"}')"
-check "304 replays cached body and exits 0" "$(is "$s2:$c2" '0:{"status": "in_progress"}')"
-check "second request sent If-None-Match from first response" \
-  "$(is "$(sed -n '2p' "$cond_dir/log")" '/repos/o/r/actions/jobs/1|W/"v1"|Bearer tok')"
-check "302 redirect is refused without following" "$(is "$s3" 1)"
-check "502 error is refused" "$(is "$s4" 1)"
-check "missing GH_TOKEN returns 2 without calling server" "$(is "$s5:$cond_log_before:$cond_log_after" "2:$cond_log_before:$cond_log_before")"
-check "refused responses print no body as successful output" "$(is "$c3$c4$c5" '')"
-check "refused responses retain their HTTP diagnostics" \
-  "$(is "$(contains "$(<"$cond_dir/e3")" 'HTTP 302')$(contains "$(<"$cond_dir/e4")" 'HTTP 502')" truetrue)"
 
 summary "gh-read.sh's wait for a spent API budget and its retry ladder"

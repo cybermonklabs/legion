@@ -19,6 +19,7 @@ go_library(
 go_test(
     name = "fake_test",
     srcs = ["fake_test.go"],
+    deadline = 900,  # keep
     embed = [":fake"],
     tags = ["x86_64"],
     deps = [

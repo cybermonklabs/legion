@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -52,6 +53,9 @@ type routeTour struct {
 	secrets *tourSecretsBroker
 	// brokerTokens decides a broker-issued token a step presents (ciphertokentest).
 	brokerTokens *ciphertokentest.StubBroker
+	// serviceTokens signs the service-account tokens the server verifies, among them the
+	// projectRepositoryReader's, which the server lists as a project repository reader.
+	serviceTokens *serviceTokenIssuer
 	// personToken and scopelessToken are alice's personal tokens, one holding the person scope
 	// and one holding no scope: an agent of alice's acting with and without her authority.
 	personToken, scopelessToken string
@@ -85,17 +89,25 @@ func newRouteTour(t *testing.T) *routeTour {
 	)
 	agentStream := agentstream.NewMemory()
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
+	serviceTokens := newServiceTokenIssuer(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		testHooks:       true,
-		envoyURL:        listenerURL,
-		app:             &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
-		githubAPIBase:   githubURL,
-		agentSecretsURL: secrets.server.URL,
-		brokerTokens:    stubBrokerTokens(t, brokerTokens),
-		agentStream:     agentStream,
-		rewriteDefine:   NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		dashboardAssets: holdingSourceMap(tourSourceMap),
+		testHooks:                true,
+		envoyURL:                 listenerURL,
+		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
+		githubAPIBase:            githubURL,
+		agentSecretsURL:          secrets.server.URL,
+		brokerTokens:             stubBrokerTokens(t, brokerTokens),
+		oidc:                     serviceTokens.verifier(t),
+		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
+		agentStream:              agentStream,
+		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		dashboardAssets:          holdingSourceMap(tourSourceMap),
+		identity:                 principals,
+		ciStamps:                 stampedCIStamps{},
 	})
+	// The database exists once the server does, and no request has been sent yet.
+	principals.header = headerIdentity(database)
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
 		if route.v2Bound() {
@@ -105,11 +117,20 @@ func newRouteTour(t *testing.T) *routeTour {
 	return &routeTour{
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
+		serviceTokens:  serviceTokens,
 		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
 	}
+}
+
+// stampedCIStamps is the listener's CI bucket as the route tour and the read drives read it:
+// every head they ask for holds one verification stamp.
+type stampedCIStamps struct{}
+
+func (stampedCIStamps) Stamp(context.Context, string, string, string, string) (CIStamp, bool, error) {
+	return CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
 }
 
 // requireMounted is the route /api/v2 serves at method and pattern (version-free), and fails t for

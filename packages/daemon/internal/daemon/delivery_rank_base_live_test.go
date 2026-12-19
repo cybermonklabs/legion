@@ -3,16 +3,10 @@
 package daemon
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/cgi"
@@ -32,7 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -56,10 +51,17 @@ func rankWriteFile(t *testing.T, name, body string) string {
 	return path
 }
 
+// buildBase builds the base of the proof: DELIVERY_RANK_BASE_COMMIT, else main's first commit
+// before the delivery-rank reader (buildBaseAt).
 func (p *deliveryRankProof) buildBase() {
+	p.buildBaseAt(os.Getenv("DELIVERY_RANK_BASE_COMMIT"))
+}
+
+// buildBaseAt archives rev and builds its legion and Dispatch, the old processes a step runs
+// beside the current build's; an empty rev is main's first commit before the delivery-rank reader.
+func (p *deliveryRankProof) buildBaseAt(rev string) {
 	t := p.t
 	started := time.Now()
-	rev := os.Getenv("DELIVERY_RANK_BASE_COMMIT")
 	if rev == "" {
 		main := "refs/remotes/origin/main"
 		shallow := rankRun(t, p.root, "git", "rev-parse", "--is-shallow-repository") == "true"
@@ -122,10 +124,16 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 	}))
 }
 
-// startBase runs the archived executable with the same daemon database the new build can open
-// after it stops. An isolated tmux server runs the repository's OMP stand-in, not a model.
+// startBase runs the archived executable on an empty database of r's own, which its boot migrates
+// to its release's schema, as a daemon of that release does. The clone the project began with holds
+// this build's schema, which the archived statements need not read: every daemon of one database
+// moves to a release together (docs/rollbacks/20261207052831_step_runs.md), and that release drops
+// plan_tasks columns the archived build reads. A step that boots this build on r after the archived
+// one stops upgrades that database, as a deployment's roll does. An isolated tmux server runs the
+// repository's OMP stand-in, not a model.
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	t := p.t
+	r.useDatabase(testdb.Database(t, "legion_rank_base"))
 	home := shortTempDir(t)
 	wrapper, standinLog := standinOMP(t, home, p.baseContract, p.baseStandin)
 
@@ -139,7 +147,7 @@ func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	git.Run(home, fixturegit.InitBare(local, "main")...)
 	git.Run(local, "git", "fetch", "--depth=1", p.seedRepo, "refs/heads/main:refs/heads/main")
 	proxy, ca := loopbackGitHub(t, gitRoot, p.seedSHA, nil)
-	ln, err := testnats.ListenLoopback()
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,16 +316,8 @@ exec `+shellQuote(standin)+` "$@" 2>>`+shellQuote(standinLog)+`
 // additional API records. It answers the CONNECT proxy's URL and the certificate's file.
 func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.ResponseWriter, *http.Request) bool) (string, string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"api.github.com", "github.com"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ca := rankWriteFile(t, "github-fixture.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	cert, pem := githubFixtureCert(t)
+	ca := rankWriteFile(t, "github-fixture.pem", string(pem))
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -375,7 +375,7 @@ func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.Respons
 			http.Error(w, "fixture does not serve "+r.URL.Path, http.StatusNotFound)
 		}
 	}))
-	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -383,25 +383,7 @@ func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.Respons
 			http.Error(w, "only the fixture GitHub address is available", http.StatusBadGateway)
 			return
 		}
-		upstream, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
-		if err != nil {
-			http.Error(w, "fixture GitHub did not answer", http.StatusBadGateway)
-			return
-		}
-		defer upstream.Close()
-		downstream, rw, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			return
-		}
-		defer downstream.Close()
-		if _, err = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil || rw.Flush() != nil {
-			return
-		}
-		done := make(chan struct{})
-		go func() { _, _ = io.Copy(upstream, rw); _ = upstream.Close(); close(done) }()
-		_, _ = io.Copy(downstream, upstream)
-		_ = downstream.Close()
-		<-done
+		relayConnect(w, server.Listener.Addr().String(), "fixture GitHub did not answer")
 	}))
 	t.Cleanup(proxy.Close)
 	return proxy.URL, ca
@@ -441,8 +423,18 @@ func (p *deliveryRankProof) upgrade() {
 	p.note("branch daemon uses the same durable, with ack floor %+v and project subject", after.AckFloor)
 }
 
+// legionState runs this checkout's `legion state` with args against r's daemon, as an operator's
+// shell runs it, and answers what it printed; a run that fails fails the step. It presents the
+// daemon's operator bearer (--operator-token-file), which every state read needs (contract entry
+// 20261130025255).
+func (p *deliveryRankProof) legionState(r *rankProject, args ...string) string {
+	p.t.Helper()
+	argv := []string{"env", "LEGION_DAEMON_URL=" + r.d.base, p.legion, "state", "--operator-token-file", r.d.cfg.OperatorTokenFile}
+	return rankRun(p.t, p.root, append(argv, args...)...)
+}
+
 func (p *deliveryRankProof) cliRank(r *rankProject) json.RawMessage {
-	out := rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, p.legion, "state", "--json")
+	out := p.legionState(r, "--json")
 	var s struct {
 		Admission struct {
 			Rank json.RawMessage `json:"rank"`

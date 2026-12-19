@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@legion/design/theme.css";
 @plugin "@tailwindcss/typography";
 
 /* A screen too narrow or too short for a wide sticky panel: a phone in either orientation, or a
@@ -1117,6 +1118,64 @@ html:has([data-issue-page])
    description cannot lower it; this rule (0,4,0) outranks the one above (0,3,0). */
 .dispatch-doc.dispatch-description .milkdown .editor {
   min-height: 6rem;
+}
+
+/* A level of a document nested deeper than its column leaves room for stops indenting
+   (`nesting-room.css` in `@legion/proof-editor`, which gates the library's own list and quote
+   indents). The room is twenty zeros of the widest font a text block inside the level is drawn
+   in, the blocks of the levels it holds included, which the library's `nesting-room.ts` gives the
+   level as `--proof-nesting-room` where it is not twenty characters of the level's own font
+   (`20ch`). In a document a list item also takes Tailwind Typography's own indent (`prose`'s
+   `ul > li` and `ol > li`, `padding-inline-start: 0.375em`), so its text starts 1.875em past the
+   content of the level that holds it: the list's 1.5em (`.milkdown ul, .milkdown ol` in the
+   library's `lib.css`) and the item's 0.375em. This gate counts the item's indent too, and takes
+   it away with the list's where the item's text would have less than that room, so such an item
+   starts its text where the level that holds it starts its text. The item's percentages are of
+   its list's content box, whose width the gate does not change. Where the item has the room, both
+   values are the ones the item had without this rule. (0,3,2) outranks the library's gate
+   (0,2,2). */
+.dispatch-doc .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
+  margin-left: clamp(-1.5em, calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000), 0px);
+  padding-left: clamp(
+    0px,
+    calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000),
+    0.375em
+  );
+}
+
+/* A decision block's frame takes its content in by its borders and padding (`border border-l-4
+   px-4`, `askBlockShell` in `features/doc/typed-block-drawing.ts`): 4px and 1rem at its left,
+   1rem and 1px at its right. Where the box that holds the frame leaves less than those and the
+   room of its text (`--proof-nesting-room`, as above), the frame steps back over its left border
+   and padding as the library's quote does, so its content starts where the content of the level
+   that holds it starts, and its accent lies over that level's own indent. It also gives up its
+   right padding and lets its 1px right border stand past the holder's edge, so its content takes
+   the holder's whole width, which the levels above leave at that room or more. The percentages
+   are of the holder's content box. The rule is unlayered, so it outranks the frame's utilities. */
+.dispatch-doc .milkdown .editor .proof-typed-block-ask:not(:where(.not-prose, .not-prose *)) {
+  margin-left: clamp(
+    calc(-4px - 1rem),
+    calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
+    0px
+  );
+  margin-right: clamp(
+    -1px,
+    calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
+    0px
+  );
+  padding-right: clamp(
+    0px,
+    calc(1rem + (100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
+    1rem
+  );
+}
+
+/* A link preview (`@legion/proof-editor`'s link-previews.ts, a GitHub line link's snippet) is a
+   widget the editor places just after its paragraph, outside it, so a paragraph hidden through the
+   standard `hidden` attribute, an outline fold's `hidden="until-found"` among them, hides its
+   preview too, and the preview shows again once the paragraph does. */
+.milkdown [hidden] + [data-link-preview] {
+  display: none;
 }
 
 /* A document's own headings are content, not the page's identity. `@legion/proof-editor` sizes

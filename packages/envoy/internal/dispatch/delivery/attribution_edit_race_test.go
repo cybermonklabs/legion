@@ -53,7 +53,7 @@ func TestAnEditDuringAReadOfADeliveryRowIsReadAgain(t *testing.T) {
 			})
 
 			// The head row read before the edit, and the delivery row as the read races it.
-			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
 				t.Fatalf("read #%d: %v", tc.number, err)
 			}
 			if tc.partial {
@@ -92,7 +92,7 @@ func TestAnEditDuringAReadOfADeliveryRowIsReadAgain(t *testing.T) {
 			if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
 				t.Fatalf("read the unread attribution inputs again: %v", err)
 			}
-			if _, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+			if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 				t.Fatalf("attribute the stored rows: %v", err)
 			}
 			head := creditedTo(readHead(t, ctx, pool, "acme/gadgets", tc.number).IssueKey)
@@ -136,7 +136,7 @@ func TestARateLimitedEditAfterTheMergeLeavesTheHeadRowUnread(t *testing.T) {
 	// The moment of the read before the edit and of the pass below, read once.
 	now := time.Now()
 	// The merge as Dispatch stores it: both rows credited to the issue the body's trailer names.
-	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/gadgets", number, now); err != nil {
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, "acme/gadgets", number, now); err != nil {
 		t.Fatalf("read #%d: %v", number, err)
 	}
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.bystander)
@@ -161,7 +161,7 @@ func TestARateLimitedEditAfterTheMergeLeavesTheHeadRowUnread(t *testing.T) {
 	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
 		t.Fatalf("read the unread attribution inputs: %v", err)
 	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
 	head := creditedTo(readHead(t, ctx, pool, "acme/gadgets", number).IssueKey)

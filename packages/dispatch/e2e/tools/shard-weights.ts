@@ -5,8 +5,8 @@
  *
  * Run it from packages/dispatch, with `gh` signed in to a token that reads this repository's
  * Actions artifacts. It lists the artifacts named `dispatch-browser-report-1` - the merged report
- * the browser caller's separate report job uploads on a run's first attempt, whose report.json
- * holds every row of every shard and alone leg with its time - a hundred to a
+ * the merge job of .github/workflows/dispatch-browser.yaml uploads on a run's first attempt,
+ * whose report.json holds every row of every shard and alone leg with its time - a hundred to a
  * call, until it has <count> of main's, and downloads each report it reads: about <count> + 3
  * calls of the repository's shared hourly budget, and two more for each run `--run` names. It
  * keeps the reports of a merge group's run (branch `gh-readonly-queue/main/...`) and of main's
@@ -62,7 +62,7 @@ const usage =
   "           before main's reports hold them; a pull request's run is read only when named\n" +
   "  --cache  a directory that keeps each report as <run id>.json between runs";
 
-/** The full browser lane's merged report artifact on a run's first attempt (the report action). */
+/** The merged report's artifact on a run's first attempt (dispatch-browser.yaml's merge job). */
 const artifactName = "dispatch-browser-report-1";
 
 interface ReportSuite {
@@ -80,9 +80,10 @@ interface ReportSpec {
   }[];
 }
 
-/** One report's rows that ran, each keyed by `project`, `file`, its `describe` titles and its own
- *  title as one JSON array, to the seconds all its attempts took. JSON is the separator-free way
- *  to key strings: a title may hold a newline, which Playwright allows, and it stays one title. */
+/** One report's rows that ran, each keyed by `project`, `file`, its titled `describe`s' titles and
+ *  its own title as one JSON array, to the seconds all its attempts took. JSON is the
+ *  separator-free way to key strings: a title may hold a newline, which Playwright allows, and it
+ *  stays one title. */
 export function rowTimes(report: {
   readonly suites?: readonly ReportSuite[];
 }): Map<string, number> {
@@ -99,7 +100,11 @@ export function rowTimes(report: {
         );
       }
     }
-    for (const child of suite.suites ?? []) walk(child, [...path, child.title ?? ""]);
+    // A `describe` with no title is no part of a row's key, as a listing reads it
+    // (`rowsOfListing`, e2e/configurations.ts).
+    for (const child of suite.suites ?? []) {
+      walk(child, child.title ? [...path, child.title] : path);
+    }
   };
   // A report's top-level suites are its files, whose title is the file: no part of a row's title.
   for (const file of report.suites ?? []) walk(file, []);
