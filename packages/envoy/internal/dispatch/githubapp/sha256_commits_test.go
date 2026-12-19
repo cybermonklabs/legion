@@ -34,7 +34,7 @@ func TestEachReadOfASHA256RepositoryTakesItsCommits(t *testing.T) {
 	t.Run("CheckRun", func(t *testing.T) {
 		t.Parallel()
 		client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprintf(w, `{"id":97,"name":"go-checks","head_sha":%q,"app":{"id":15368}}`, sha256Commit)
+			_, _ = fmt.Fprintf(w, `{"id":97,"name":"go-checks","head_sha":%q,"app":{"id":15368}}`, sha256Commit)
 		})
 		if run, err := client.CheckRun(context.Background(), "installation-token", "acme", "web", 97); err != nil || run.HeadSHA != sha256Commit {
 			t.Fatalf("CheckRun = %+v, %v; want the run at %s", run, err, sha256Commit)
