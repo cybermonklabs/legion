@@ -124,6 +124,30 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 	}))
 }
 
+// rolledBoard runs the base's Dispatch beside this build's on one database, as a rolling update
+// does: the base's Dispatch creates the database and migrates it to its release's schema, with no
+// bus since it serves nothing then, and stops; this build's Dispatch migrates it forward at its
+// first start and serves the board. It answers the board and the stopped base server, which a
+// step starts again on the same database to serve beside the board. The order is a rollout's
+// because Dispatch refuses an earlier release on a database a later release created once a
+// migration file changed between them, even in a comment (packages/envoy/cmd/dispatch/README.md,
+// "A recorded version under another file").
+func (p *deliveryRankProof) rolledBoard() (*rankBoardRig, *scratchDispatch) {
+	database := testdb.PlainDatabase(p.t, "dispatch_scratch_test")
+	old := newScratchDispatch(p.t, p.baseRoot, p.baseDispatch, database, p.t.TempDir())
+	old.log = p.dispatchLog
+	p.t.Cleanup(func() { old.stop() })
+	old.start()
+	if !old.stop() {
+		p.t.Fatal("the base's Dispatch did not stop cleanly after it migrated the board's database")
+	}
+	old.natsURL = p.broker
+	board := p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{
+		root: p.root, natsURL: p.broker, log: p.dispatchLog, database: database,
+	}))
+	return board, old
+}
+
 // startBase runs the archived executable on an empty database of r's own, which its boot migrates
 // to its release's schema, as a daemon of that release does. The clone the project began with holds
 // this build's schema, which the archived statements need not read: every daemon of one database

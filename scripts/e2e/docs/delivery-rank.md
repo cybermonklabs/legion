@@ -17,6 +17,8 @@ Each step uses fresh projects and isolated databases.
 The daemon runs with a fake claim runtime, or with the OMP stand-in when the proof starts the archived `legion` executable.
 The archived `legion` executable starts on an empty database of its own, which its boot migrates to its release's schema, since every daemon of one database moves to a release together.
 A step that starts the current build on that database after the archived one stops upgrades it, as a deployment's roll does.
+`c-event-legacy-during-read` runs the Dispatch of main at `7a913c8d`, the last one that writes no rank revision, beside the current Dispatch on one database, in a rollout's order: the archived Dispatch creates and migrates the database, then the current one migrates it forward and serves it.
+Dispatch refuses an earlier release on a database that a later release created once a migration file changed between them (`packages/envoy/cmd/dispatch/README.md`, "A recorded version under another file").
 The compatibility steps start a local Envoy listener so Dispatch receives the actual state messages on JetStream.
 No agent, Docker, live GitHub App or deployed Dispatch is required.
 
