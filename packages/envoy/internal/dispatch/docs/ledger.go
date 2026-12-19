@@ -1238,14 +1238,16 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 // publishes the events they appended, so a caller's own events, published after Commit returns,
 // follow them. A statement of the write phase that fails, a callback that refuses its result,
 // or a step after the batch that fails, stops it: the transaction rolls back, nothing reaches a
-// room, and Commit returns the first such error unchanged. So does a step the transaction takes
-// just before its COMMIT that refuses it (store.RolledBackBeforeCommit, the Legion fence's among
-// them): the transaction was rolled back and sent no COMMIT, so the outcome is known, the room
-// cursors the commit had advanced are set back to where they stood before the rollback lets go of
-// the document's advisory lock (roomCursorMarks.setBack, store.WithStepRefused), its live writes
-// are dropped and their slots released, and no room fails. When the commit itself returns any
-// other error its outcome is unknown, so the rooms the transaction wrote are failed and reload the
-// durable document.
+// room, and Commit returns the first such error unchanged. A step the transaction takes just
+// before its COMMIT that refuses it (store.RolledBackBeforeCommit, the Legion fence's among them)
+// stops it too, and Commit returns its error unchanged: the transaction was rolled back and sent no
+// COMMIT, so the outcome is known, the room cursors the commit had advanced are set back to where
+// they stood before the rollback lets go of the document's advisory lock (roomCursorMarks.setBack,
+// store.WithStepRefused), its live writes are dropped and their slots released, and the only rooms
+// failed are those whose load started its instance during the refused commit and so took in its
+// versions (roomCursorMarks.failStarted). When the commit itself returns any other error its
+// outcome is unknown, so the rooms the transaction wrote are failed and reload the durable
+// document.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }

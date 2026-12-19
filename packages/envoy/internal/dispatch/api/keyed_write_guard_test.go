@@ -93,6 +93,9 @@ var keyedWriteGuardAllowed = map[string]string{
 	// and an admission deletes the rows of every process that is no member, so a count a crash
 	// left behind is cleared rather than replayed.
 	"docs.Service.releaseConditionalEdit": "writes the queue's own count after the edit, which no key marks",
+	// The mention sender's release of the claims its lane held on a committed comment's deliveries
+	// (mentionSender.release): delivery bookkeeping of that comment, which no key marks.
+	"api.server.releaseMentionClaims": "releases the lane's claims on a committed comment's deliveries, which no key marks",
 }
 
 // keyedWriteOffence is one statement a keyed route's handler can reach that commits a write outside

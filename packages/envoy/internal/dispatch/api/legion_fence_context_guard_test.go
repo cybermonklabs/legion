@@ -508,14 +508,13 @@ func (c *fenceContexts) offences() []keyedWriteOffence {
 }
 
 // beginsOnSharedPool reports whether call begins a transaction of the shared pool, its context its
-// first argument: a Begin, BeginTx or BeginFunc of the pool, or pgx's BeginFunc or BeginTxFunc
-// handed the pool.
+// first argument: the pool's Begin or BeginTx, or pgx's BeginFunc or BeginTxFunc handed the pool.
 func (c *fenceContexts) beginsOnSharedPool(call *ast.CallExpr) bool {
 	if len(call.Args) == 0 {
 		return false
 	}
 	if receiver, method := c.guard.poolMethod(call); receiver == sharedPool {
-		return method == "Begin" || method == "BeginTx" || method == "BeginFunc" || method == "BeginTxFunc"
+		return method == "Begin" || method == "BeginTx"
 	}
 	fn := c.function(call)
 	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/jackc/pgx/v5" || (fn.Name() != "BeginFunc" && fn.Name() != "BeginTxFunc") {

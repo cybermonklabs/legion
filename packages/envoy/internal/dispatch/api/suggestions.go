@@ -1276,9 +1276,10 @@ func (s *server) execRecord(ctx context.Context, statement string, args ...any) 
 }
 
 // insertRelatedChecks writes inserts' related_checks rows in a transaction of its own, in one
-// round trip between its BEGIN and its COMMIT. A batch is built for each attempt: pgx keeps what it
-// learned of a statement on the batch's queued queries, which belongs to the connection that sent
-// it. The rows are no write of the request that ran the check: they record a write that has
+// round trip between its BEGIN and its COMMIT, and one more for a Legion daemon's write, whose
+// fence step sends its own batch before the COMMIT. A batch is built for each attempt: pgx keeps
+// what it learned of a statement on the batch's queued queries, which belongs to the connection
+// that sent it. The rows are no write of the request that ran the check: they record a write that has
 // already committed and marked its key, so they are made outside its transaction, under a context
 // with the request's commit step taken off (store.WithoutBeforeCommit), so that the record never
 // marks the request's Idempotency-Key, and a failure is only logged.

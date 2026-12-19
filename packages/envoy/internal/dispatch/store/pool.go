@@ -1317,12 +1317,13 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // takes its bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits
 // before the request's write and a crash between the two must leave the key for the repeat to run
 // rather than answer it KEY_COMMITTED for a write nobody made, and so do the records of a write's
-// related checks and suggestions (api's insertRelatedChecks and persistSuggestions). The writing
-// check's events log opens the transaction of each row with it (Store.InsertWritingCheckEvent): the
-// row is the check's record of the request's write and no part of that write, so its transaction
-// must not take the step that marks the request's key committed. It leaves the fence's step
-// (WithFenceStep): the conditional-edit queue's and the records' transactions still commit for the
-// request, so a daemon write's transaction of each kind checks the Legion fence before it commits. The writing-check
+// related checks and suggestions (api's insertRelatedChecks and persistSuggestions) and of a going
+// run's posts and searches (api's execRecord). The writing check's events log opens the
+// transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record of
+// the request's write and no part of that write, so its transaction must not take the step that
+// marks the request's key committed. It leaves the fence's step (WithFenceStep): the
+// conditional-edit queue's and the records' transactions still commit for the request, so a daemon
+// write's transaction of each kind checks the Legion fence before it commits. The writing-check
 // log uses a detached context without the request's fence.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))

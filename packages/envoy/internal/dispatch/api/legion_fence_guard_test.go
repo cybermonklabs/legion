@@ -148,15 +148,15 @@ var fenceGuardStops = map[string]string{
 // fenceGuardAllowed are the functions whose bare writes of the store's pool a daemon route may
 // make outside a transaction, or that make the context of a transaction from no request
 // (fenceContexts), each with the reason it is no change of the write's own that a raise must order
-// (what can follow a raise is not the write's own change: the display and version trees of a
-// document version, sent outside a transaction to complete a write that committed).
+// (what can follow a raise is not the write's own change: the display trees of a text a committed
+// write stored, sent outside a transaction).
 var fenceGuardAllowed = map[string]string{
 	// The display trees of a text a committed write stored, written after that write's fenced
-	// transaction committed (api's storeDisplayTrees, docs' storeVersionTrees), and the trees a
-	// read made for itself, written after its answer (api's displayTreeReader): the reading of a
-	// text, keyed by the text itself and inserted `on conflict do nothing`, so a row never written
-	// costs a reader one markdown parse; a failure is only logged, and no write is undone for it.
-	"texttrees.Table.StoreModeTrees": "the display and version trees of a text a committed write stored, after its fenced commit",
+	// transaction committed (api's storeDisplayTrees), and the trees a read made for itself,
+	// written after its answer (api's displayTreeReader): the reading of a text, keyed by the text
+	// itself and inserted `on conflict do nothing`, so a row never written costs a reader one
+	// markdown parse; a failure is only logged, and no write is undone for it.
+	"texttrees.Table.StoreModeTrees": "the display trees of a text a committed write stored, after its fenced commit",
 	// This process's count of a document's queued conditional edits, written again as an edit leaves
 	// the queue: the queue's own bookkeeping, never the daemon's change, and a failure is only
 	// logged (keyedWriteGuardAllowed says the same for the key).
@@ -181,6 +181,13 @@ var fenceGuardAllowed = map[string]string{
 	// in its Replay (replayComment): delivery bookkeeping that completes a write that was fenced and
 	// committed, by a repeat that passed the fence's first check itself.
 	"api.server.claimQueuedMention": "delivery bookkeeping completing a comment a fenced write committed, on a repeat that passed the first check",
+	// The mention sender's lanes, which deliver the mentions of a comment a fenced transaction
+	// committed: each lane's transactions run on the sender's own context (mentionSender.serve
+	// hands m.ctx to its send, sendCommentMention), and it releases the claims it held
+	// (releaseMentionClaims). A raise after that commit leaves the comment, whose mentions are
+	// still owed.
+	"api.mentionSender.serve":         "the lane's context, delivering mentions of a comment a fenced write committed",
+	"api.server.releaseMentionClaims": "delivery bookkeeping: the lane's release of its claims on a committed comment's deliveries",
 	// The keyed layer's own record of a request's key, a layer inside the fence's check: claimed
 	// before the handler, renewed while it runs, settled or released once it has answered. The
 	// write's own change and the key's commit mark commit in the handler's fenced transaction; a
@@ -222,6 +229,17 @@ func daemonWriteRoutes(routes []apiRoute) map[string]bool {
 // pool begun on a context that is not the request's (fenceContexts), but those fenceGuardStops and
 // fenceGuardAllowed name with their reasons. It must see each route's handler and the writes
 // behind them, or it would pass by seeing nothing.
+//
+// Its known limits, through none of which anyone has shown a write: a Replay built by a call
+// whose argument is itself a call (replayKeptOrRecovered(s, s.replayUpload(...)) walks
+// replayKeptOrRecovered but not what replayUpload returns), and so any function a call returns
+// that is handed straight to another call; a function returned more than three calls deep
+// (lockGraph.returnedBy); a field written from another field, or from a variable that is no
+// parameter of a declared function; the first root the context rule finds among a field's
+// writers, a call's bodies or a variable's assignments, where another could be a context that is
+// not the request's; a transaction or batch begun through an interface rather than store.Pool or
+// pgx's BeginFunc and BeginTxFunc; and SQL read as a write by writeStatement's pattern, which a
+// write hidden from it passes.
 func TestNoDaemonRouteWritesOutsideAFencedTransaction(t *testing.T) {
 	t.Parallel()
 	routes := (&server{deps: Deps{}}).routes()
@@ -257,7 +275,11 @@ func TestNoDaemonRouteWritesOutsideAFencedTransaction(t *testing.T) {
 			t.Errorf("the Legion daemon's client writes through %s, which the guard does not walk", route.Name)
 		}
 	}
-	for _, function := range []string{"api.server.writeIssue", "api.server.storeArtifact", "api.server.createStoredMessage", "api.server.claimWrite"} {
+	for _, function := range []string{
+		"api.server.writeIssue", "api.server.storeArtifact", "api.server.createStoredMessage", "api.server.claimWrite",
+		"api.server.recordGoingPosts", "api.server.insertSearchRecord", "api.server.sendCommentMention",
+		"api.server.releaseMentionClaims",
+	} {
 		if !guard.reaches(function) {
 			t.Errorf("the guard does not follow a daemon route's handler to %s", function)
 		}

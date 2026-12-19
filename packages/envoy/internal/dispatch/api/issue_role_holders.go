@@ -687,7 +687,8 @@ func putIssueRoleHoldersFrom[A any](
 	}
 	defer tx.Rollback(r.Context())
 	// Mark this transaction as a write of this release, so the migration's mirror trigger over
-	// issue_role_holders does not fire for the fold this write stores there. set local is scoped to
+	// issue_role_holders, which fires on each row, mirrors nothing of the fold this write stores
+	// there. set local is scoped to
 	// the transaction and takes no transaction id, so it is outside the xid window the first write
 	// below opens.
 	if _, err := tx.Exec(r.Context(), `set local legion.role_holders_by_session = 'on'`); err != nil {

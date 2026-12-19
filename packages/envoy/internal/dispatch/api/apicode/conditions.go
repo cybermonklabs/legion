@@ -551,9 +551,9 @@ var (
 	FenceRaisedByAnother = Condition{"fence raised by another than the project's daemon"}
 	// FenceEpochInvalid is a raise whose epoch is no whole number from 1 (FenceInput).
 	FenceEpochInvalid = Condition{"fence epoch invalid"}
-	// FenceGateHeld is a raise whose wait for a lock outlasted its bound: the gate, held by
-	// transactions of an older epoch, or the activation lock, held by a server process's
-	// registration (FenceBusy).
+	// FenceGateHeld is a raise whose wait for a lock outlasted its bound: the gate, held by a
+	// daemon write's transaction, or the activation lock, held by a server process's registration
+	// (FenceBusy).
 	FenceGateHeld = Condition{"fence gate held past the raise's bound"}
 	// FenceUncheckedBuildServes is a raise while a server process of a build that does not check
 	// the fence may still serve (FenceNotChecked).

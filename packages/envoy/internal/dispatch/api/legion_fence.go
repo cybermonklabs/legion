@@ -409,9 +409,9 @@ const (
 // activation lock, outlasted its bound (legion.ErrFenceBusy), and
 // 503 FENCE_NOT_CHECKED with Retry-After 30, naming each process, where a server process of a
 // build that does not check the fence may still serve. Neither 503 changes the fence, and the
-// keyed layer keeps no 5xx, so a repeat of either runs again. Each raise that gets one of those
-// answers is logged with the project, the epoch and the fence, and counted; one whose read of the
-// fence or of its caller fails is answered that failure alone.
+// raise keeps no failure in the keyed layer (keepKeyedFailure), so a repeat of either runs again.
+// Each raise that gets one of those answers is logged with the project, the epoch and the fence,
+// and counted; one whose read of the fence or of its caller fails is answered that failure alone.
 func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
 	epoch := int64(v2Body[putLegionFenceInput](r).Epoch)
@@ -444,7 +444,7 @@ func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, legion.ErrFenceBusy):
 		s.judgedRaise(project, raiseOutcomeBusy, "epoch", epoch, "fence", fence.Epoch, "error", err)
 		refusal := errorf(apicode.FenceBusy,
-			"the raise of the Legion fence of %s to %d waited longer than %s for a lock (a daemon write's transaction holding the fence's gate, of an older epoch or of another project whose key shares the gate, or a server process's registration holding its activation lock), and changed nothing; send it again",
+			"the raise of the Legion fence of %s to %d waited longer than %s for a lock (a daemon write's transaction holding the fence's gate, or a server process's registration holding its activation lock), and changed nothing; send it again",
 			project, epoch, legion.RaiseLockTimeout)
 		refusal.retryAfter = fenceBusyRetryAfter
 		s.writeHandlerError(w, r, refusal)
