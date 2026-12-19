@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { fileLimit, ROW_MARGIN_MS } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -33,6 +34,7 @@ async function read(...flags: string[]): Promise<string[]> {
   const child = Bun.spawn([process.execPath, entry, "results", "--issue", "ACME-1", ...flags], {
     cwd: home,
     env: {
+      ...bunCacheOff,
       PATH: process.env.PATH ?? "",
       HOME: home,
       DISPATCH_STATE_DIR: home,

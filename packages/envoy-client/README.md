@@ -59,7 +59,7 @@ No row's own guard is shorter than a shared wait inside it. Each says why beside
 Bun reads the guard from the command line alone.
 `bunfig.toml` has no `[test] timeout` key, a preload that calls `jest.setTimeout` governs the first test file of a run only, and `BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4.
 So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms default. Bun kills each row at that guard, except in the files that call `setDefaultTimeout(HANG_GUARD_MS)`, whose rows it kills at 120,000 ms. A row's shared waits end at the row's start plus the command-line guard less the shared wait's margin, in those files too (`bunfig.toml` preloads the row-deadline marks).
-The rows that run past 5,000 ms by design take a guard of their own (their command's, from `test/command-guards.ts`, or their file's `HANG_GUARD_MS` through `useRowGuard`), so they pass a bare run too; for the whole suite, run the package's script.
+The rows that run past 5,000 ms by design take a guard of their own (their command's, from `test/command-guards.ts`, their file's `HANG_GUARD_MS`, or one sized on their readings, which package.json's notes give, each through `useRowGuard`), so they pass a bare run too; for the whole suite, run the package's script.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row

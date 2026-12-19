@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
@@ -207,6 +208,7 @@ describe.skipIf(!dispatchStackEnabled)(
             HOME: cliState,
             DISPATCH_STATE_DIR: cliState,
             ...running().jobEnv(run),
+            ...bunCacheOff,
           },
           stdout: "pipe",
           stderr: "pipe",
