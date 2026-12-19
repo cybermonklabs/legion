@@ -955,8 +955,9 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff(t *te
 		text := p.documentText(t, issue.PrimaryArtifactID)
 		for _, shape := range rollShapes() {
 			for line := range strings.Lines(shape.plain("-m")) {
-				// The asked shape's ask was written alone and answered, so its fences are not plain's.
-				if shape.asked && strings.HasPrefix(line, ":::") && !strings.HasPrefix(line, ":::reading") {
+				// The served text writes each block's attributes in full, so a fence line is not
+				// plain's; the lines inside the fences are compared.
+				if strings.HasPrefix(line, ":::") {
 					continue
 				}
 				if !strings.Contains(text, strings.TrimSpace(line)) {
