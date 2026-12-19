@@ -444,7 +444,10 @@ var keptCountKeysSQL = func() string {
 // document block by its tuples, by each tuple whose target it is and by each block_refs row whose
 // target it is and whose types block_ref_listed reads, an artifact by its links, and a link to a
 // part by the part's ask. The worker marks what they name (keptCountExpandSQL), and a read takes
-// an ask they name for marked (keptAskCountStatement), so the two reach the same asks.
+// an ask they name for marked (keptAskCountStatement), so the two reach the same asks. With no
+// pending row taken, the joins run under a one-time filter that is false, so a read of exact stored
+// counts reads no row of the counted tables whatever join the planner picks: a join can read its
+// other side before it finds the taken side empty.
 func keptPendingReach(taken string) string {
 	linked := []string{
 		`select r.to_kind, r.to_id from pending_node n join refs r on r.from_kind = n.kind and r.from_id = n.id`,
@@ -485,7 +488,7 @@ func keptPendingReach(taken string) string {
 				union all
 				select p.ask_id::text from pending_linked l join ask_blocks p on p.node_id = l.to_id where l.to_kind = 'ask_block'
 			) named
-			where named.ask is not null
+			where named.ask is not null and exists (select 1 from pending_taken)
 		)`
 }
 

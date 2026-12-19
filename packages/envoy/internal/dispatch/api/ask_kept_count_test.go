@@ -20,6 +20,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+func init() {
+	askCountFill = func(t *testing.T, database *store.Store) {
+		t.Helper()
+		worker := &refs.KeptCounts{Pool: database.Pool}
+		for range 500 {
+			worked, err := worker.Pass(t.Context())
+			if err != nil {
+				t.Fatalf("a worker's unit: %v", err)
+			}
+			if !worked {
+				return
+			}
+		}
+		t.Fatal("the worker still had work after 500 units")
+	}
+}
+
 // keptServers is two processes of one database, each a server and its kept count worker.
 type keptServers struct {
 	t        *testing.T

@@ -1088,6 +1088,7 @@ go_test(
         "ask_node_reads_test.go",
         "ask_parts_test.go",
         "ask_reach_test.go",
+        "ask_read_stored_count_test.go",
         "ask_reads_test.go",
         "ask_reply_race_test.go",
         "ask_rows_test.go",
