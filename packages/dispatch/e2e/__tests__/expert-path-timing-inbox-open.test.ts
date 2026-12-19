@@ -129,25 +129,6 @@ const missedPaint: InboxOpenMissedPaint = {
   targets: 1,
   unpainted: ["body"],
 };
-/** The record as a page wrote it while the open still renewed its bodies, which a record's event
- *  evidence can hold. */
-const renewedMissedPaint = {
-  changes: [{ at_ms: 12, change: "added", id: "body" }],
-  checked_ms: 90,
-  checks: { before_renewal: 1, not_visible: 1 },
-  commit_ms: 9,
-  entries: [
-    { check: "before_renewal", id: "body", render_ms: 20 },
-    { check: "not_visible", id: "body", render_ms: 30.5 },
-  ],
-  incomplete: "target_unpainted",
-  layout_changes: 3,
-  recover: { bodies: 0, clipped: 2, unreported: 0 },
-  renewals: [{ at_ms: 10, id: "body", outcome: "moved", reason: "complete" }],
-  renewals_more: 1,
-  targets: 1,
-  unpainted: ["body"],
-};
 const heldPastTarget: Pick<InboxOpenMissedPaint, "lower_bound"> = {
   lower_bound: { hold: "pending_markdown", kept_view: true, ms: 300 },
 };
@@ -534,6 +515,7 @@ test("a missing observation keeps its page's missed-paint record as event eviden
     ...missedPaint,
     ambiguous_scroll: { at_ms: 80, limit: "mixed_frame" as const },
   };
+  const moved = { ...missedPaint, moved_unpainted: ["body"] };
   const garbled = [
     { ...missedPaint, incomplete: "elsewhere" },
     { ...missedPaint, lower_bound: undefined },
@@ -543,7 +525,8 @@ test("a missing observation keeps its page's missed-paint record as event eviden
     { ...missedPaint, reader_resize: { at_ms: "soon" } },
     { ...missedPaint, ambiguous_scroll: { at_ms: 80, limit: "elsewhere" } },
     { ...missedPaint, ambiguous_scroll: { at_ms: "soon", limit: "first_scroll" } },
-    renewedMissedPaint,
+    { ...missedPaint, moved_unpainted: "body" },
+    { ...moved, moved_unpainted_more: -1 },
   ];
   const marks = [
     ...fast(),
@@ -551,6 +534,7 @@ test("a missing observation keeps its page's missed-paint record as event eviden
     open("scrolled", { ...estimate, missed_paint: scrolled }),
     open("resized", { ...estimate, missed_paint: resized }),
     open("ambiguous", { ...estimate, missed_paint: ambiguous }),
+    open("moved", { ...estimate, missed_paint: moved }),
     ...garbled.map((record, i) => open(`garbled-${i}`, { ...estimate, missed_paint: record })),
     open("native", { missed_paint: missedPaint }),
     open("unsupported", { ...estimate, element_timing: "unsupported", missed_paint: missedPaint }),
@@ -562,9 +546,10 @@ test("a missing observation keeps its page's missed-paint record as event eviden
   expect(kept.get("scrolled")).toEqual(scrolled);
   expect(kept.get("resized")).toEqual(resized);
   expect(kept.get("ambiguous")).toEqual(ambiguous);
+  expect(kept.get("moved")).toEqual(moved);
   for (const id of [...garbled.map((_, i) => `garbled-${i}`), "native", "unsupported"])
     expect(kept.get(id)).toBeUndefined();
-  expect(result.cohorts.configured).toMatchObject({ missing: 13, native: 21, unsupported: 1 });
+  expect(result.cohorts.configured).toMatchObject({ missing: 15, native: 21, unsupported: 1 });
   const markdown = renderReport(summary, [], []);
   const lines = markdown.split("\n");
   const line = required(lines.find((each) => each.startsWith("Inbox missing observation missed:")));
@@ -584,6 +569,9 @@ test("a missing observation keeps its page's missed-paint record as event eviden
   expect(lines.find((each) => each.startsWith("Inbox missing observation resized:"))).toContain(
     "The reader resized the window before completion, 70 ms after the press."
   );
+  expect(lines.find((each) => each.startsWith("Inbox missing observation moved:"))).toContain(
+    "1 unpainted, 1 of them moved into view by the page's layout in a frame that painted no entry of the open."
+  );
   expect(lines.some((each) => each.startsWith("Inbox missing observation garbled"))).toBeFalse();
   checkRecord(markdown);
   for (const [from, to] of [
@@ -594,39 +582,6 @@ test("a missing observation keeps its page's missed-paint record as event eviden
     ['"limit":"mixed_frame"', '"limit":"elsewhere"'],
   ])
     expect(() => checkRecord(markdown.replace(from, to))).toThrow(/missed-paint record/);
-});
-
-test("a record whose evidence holds a missed-paint record from before the lower bound still checks", async () => {
-  const markdown = renderReport(
-    makeReport(input([...fast(), frameEstimate("renewed", missedPaint)])),
-    [],
-    []
-  );
-  const renewed = (record: unknown) =>
-    withEvidence(
-      // The reader of that record wrote no line of lower bounds and view changes.
-      markdown
-        .split("\n")
-        .filter((line) => !line.includes(" lower bounds and view changes: "))
-        .join("\n"),
-      (events) => {
-        required(events.find((event) => event.id === "renewed")).missedPaint = record;
-      }
-    );
-  const earlier = renewed(renewedMissedPaint);
-  checkRecord(earlier);
-  const record = join(dirs(), "record.md");
-  await Bun.write(record, earlier);
-  expect(await cli(["--check-record", record])).toMatchObject({ status: 0, stderr: "" });
-  const [renewal] = renewedMissedPaint.renewals;
-  for (const garbled of [
-    { ...renewedMissedPaint, renewals: [{ ...renewal, outcome: "elsewhere" }] },
-    { ...renewedMissedPaint, renewals: [{ ...renewal, reason: "elsewhere" }] },
-    { ...renewedMissedPaint, recover: { bodies: 0, clipped: -1, unreported: 0 } },
-    { ...renewedMissedPaint, renewals_more: "one" },
-    { ...renewedMissedPaint, entries: [{ check: "before_insertion", id: "body", render_ms: 20 }] },
-  ])
-    expect(() => checkRecord(renewed(garbled))).toThrow(/missed-paint record/);
 });
 
 test("a missing observation whose hold kept its view past 200 ms counts above the target in the p90 verdict alone, apart from over-the-bound presses", () => {
@@ -672,82 +627,209 @@ test("a lower bound of 200 ms or less, or one whose hold only delayed the mark, 
   }
 });
 
-test("opens the reader scrolled before completion stay counted with unknown time, each cohort gives their share, and a verdict they could change is unknown", () => {
-  const scrolled = (n: number, lower_bound = missedPaint.lower_bound) =>
-    Array.from({ length: n }, (_, i) =>
-      frameEstimate(`scrolled-${i}`, { ...missedPaint, lower_bound, reader_scroll: { at_ms: 60 } })
-    );
-  expect(judged([...fast(), ...scrolled(2)]).cohorts.configured).toMatchObject({
-    verdict: "pass",
-    total: 22,
-    readerScroll: 2,
-    missing: 2,
-    unknownTime: 2,
-  });
-  expect(judged([...fast(), ...scrolled(3)]).cohorts.all).toMatchObject({
-    verdict: "unknown",
-    total: 23,
-    readerScroll: 3,
-    missing: 3,
-    unknownTime: 3,
-  });
-  expect(
-    judged([...fast(), ...scrolled(3, heldPastTarget.lower_bound)]).cohorts.configured
-  ).toMatchObject({ verdict: "miss", readerScroll: 3, byLowerBound: 3 });
-});
+test.each([
+  ["scrolled by the reader", "reader_scroll", { at_ms: 60 }, "readerScroll"],
+  ["resized by the reader", "reader_resize", { at_ms: 70 }, "readerResize"],
+  [
+    "scrolled in a way the page could not tell from its own",
+    "ambiguous_scroll",
+    { at_ms: 80, limit: "first_scroll" },
+    "ambiguousScroll",
+  ],
+] as const)(
+  "opens %s before completion stay counted with unknown time, each cohort gives their share, and a verdict they could change is unknown",
+  (_, field, act, share) => {
+    const acted = (n: number, lower_bound = missedPaint.lower_bound) =>
+      Array.from({ length: n }, (_, i) =>
+        frameEstimate(`acted-${i}`, { ...missedPaint, lower_bound, [field]: act })
+      );
+    const none = { ambiguousScroll: 0, readerResize: 0, readerScroll: 0 };
+    expect(judged([...fast(), ...acted(2)]).cohorts.configured).toMatchObject({
+      ...none,
+      [share]: 2,
+      verdict: "pass",
+      total: 22,
+      missing: 2,
+      unknownTime: 2,
+    });
+    expect(judged([...fast(), ...acted(3)]).cohorts.all).toMatchObject({
+      ...none,
+      [share]: 3,
+      verdict: "unknown",
+      total: 23,
+      missing: 3,
+      unknownTime: 3,
+    });
+    expect(
+      judged([...fast(), ...acted(3, heldPastTarget.lower_bound)]).cohorts.configured
+    ).toMatchObject({ verdict: "miss", [share]: 3, byLowerBound: 3 });
+  }
+);
 
-test("opens whose reader resized the window before completion stay counted with unknown time, each cohort gives their share, and a verdict they could change is unknown", () => {
-  const resized = (n: number, lower_bound = missedPaint.lower_bound) =>
-    Array.from({ length: n }, (_, i) =>
-      frameEstimate(`resized-${i}`, { ...missedPaint, lower_bound, reader_resize: { at_ms: 70 } })
-    );
-  expect(judged([...fast(), ...resized(2)]).cohorts.configured).toMatchObject({
-    verdict: "pass",
-    total: 22,
-    readerResize: 2,
-    readerScroll: 0,
-    missing: 2,
-    unknownTime: 2,
-  });
-  expect(judged([...fast(), ...resized(3)]).cohorts.all).toMatchObject({
-    verdict: "unknown",
-    total: 23,
-    readerResize: 3,
-    missing: 3,
-    unknownTime: 3,
-  });
-  expect(
-    judged([...fast(), ...resized(3, heldPastTarget.lower_bound)]).cohorts.configured
-  ).toMatchObject({ verdict: "miss", readerResize: 3, byLowerBound: 3 });
-});
-
-test("opens with a scroll the page could not tell from its own stay counted with unknown time, each cohort gives their share, and a verdict they could change is unknown", () => {
-  const ambiguous = (n: number, lower_bound = missedPaint.lower_bound) =>
-    Array.from({ length: n }, (_, i) =>
-      frameEstimate(`ambiguous-${i}`, {
-        ...missedPaint,
-        ambiguous_scroll: { at_ms: 80, limit: "first_scroll" },
-        lower_bound,
+test.each([
+  ["unknown", "unknown", { verdict: "miss", byLowerBound: 3, missing: 3, unsupported: 0 }],
+  ["absent", undefined, { verdict: "miss", byLowerBound: 3, missing: 3, unsupported: 0 }],
+  [
+    "unsupported",
+    "unsupported",
+    { verdict: "unknown", byLowerBound: 0, missing: 0, unsupported: 3 },
+  ],
+] as const)(
+  "the lower bound of a missing observation whose page measured Element Timing support as %s decides as a supported one's does, and a valid unsupported estimate stays unknown time",
+  (_, support, expected) => {
+    const held = [1, 2, 3].map((i) =>
+      open(`held-${i}`, {
+        duration_ms: 320,
+        press_to_mark_ms: 330,
+        render_source: "frame_bound",
+        render_bound_ms: 16,
+        element_timing: support,
+        missed_paint: { ...missedPaint, ...heldPastTarget },
       })
     );
-  expect(judged([...fast(), ...ambiguous(2)]).cohorts.configured).toMatchObject({
-    verdict: "pass",
-    total: 22,
-    ambiguousScroll: 2,
-    readerScroll: 0,
-    missing: 2,
-    unknownTime: 2,
+    const summary = makeReport(input([...fast(), ...held]));
+    for (const cohort of ["configured", "all"] as const)
+      expect(required(summary.inboxOpen).cohorts[cohort]).toMatchObject({
+        ...expected,
+        judged: 20,
+        unknownTime: 3,
+      });
+    checkRecord(renderReport(summary, [], []));
+  }
+);
+
+const movedBody = [{ entered_ms: 90.5, id: "body:root", paint_id: "turn:2", render_ms: 99.5 }];
+/** A native open of `elapsed` ms whose page took its end from the frame that moved an element
+ *  painted out of view into view. */
+function credited(id: string, elapsed = 100, movedIntoView: unknown = movedBody) {
+  return open(id, {
+    duration_ms: elapsed,
+    press_to_mark_ms: elapsed,
+    moved_into_view: movedIntoView,
   });
-  expect(judged([...fast(), ...ambiguous(3)]).cohorts.all).toMatchObject({
+}
+
+test("a credited end counts as a native end, and each cohort's record gives how many native ends were credited", () => {
+  const marks = [...fast(18), credited("credited-1"), credited("credited-2", 300)];
+  const summary = makeReport(input(marks));
+  const result = required(summary.inboxOpen);
+  for (const cohort of ["configured", "all"] as const)
+    expect(result.cohorts[cohort]).toMatchObject({
+      credited: 2,
+      judged: 20,
+      native: 20,
+      measuredP90: 100,
+      unknownTime: 0,
+      verdict: "pass",
+    });
+  expect(result.events.find((event) => event.id === "credited-1")?.movedIntoView).toEqual({
+    moved_into_view: movedBody,
+  });
+  const markdown = renderReport(summary, [], []);
+  for (const cohort of ["configured", "all"])
+    expect(markdown).toContain(
+      `Inbox open ${cohort} credited ends: 2 of 20 native ends took their time from the frame whose layout moved an element painted out of view into view, and each counts as a native end.`
+    );
+  checkRecord(markdown);
+  expect(() =>
+    checkRecord(
+      markdown.replace("credited ends: 2 of 20 native ends", "credited ends: 0 of 20 native ends")
+    )
+  ).toThrow(/Inbox open credited ends/);
+  expect(() =>
+    checkRecord(
+      withEvidence(markdown, (events) => {
+        for (const event of events) delete event.movedIntoView;
+      })
+    )
+  ).toThrow(/Inbox open credited ends/);
+});
+
+test("a native mark whose credit is out of its shape has unknown time, never a direct native end", () => {
+  const garbled = [
+    "body:root",
+    [],
+    [{ ...movedBody[0], entered_ms: "soon" }],
+    [{ ...movedBody[0], paint_id: undefined }],
+    Array.from({ length: 21 }, () => movedBody[0]),
+  ];
+  const result = judged([
+    ...fast(),
+    ...garbled.map((movedIntoView, i) => credited(`garbled-${i}`, 300, movedIntoView)),
+  ]);
+  expect(result.cohorts.configured).toMatchObject({
+    credited: 0,
+    native: 20,
+    unusable: 5,
+    unknownTime: 5,
     verdict: "unknown",
-    total: 23,
-    ambiguousScroll: 3,
-    missing: 3,
-    unknownTime: 3,
   });
-  expect(
-    judged([...fast(), ...ambiguous(3, heldPastTarget.lower_bound)]).cohorts.configured
-  ).toMatchObject({ verdict: "miss", ambiguousScroll: 3, byLowerBound: 3 });
+});
+
+test("a missing observation's line says what the verdict does with its lower bound, by the open's provenance", () => {
+  const held = (id: string, asset: string) =>
+    open(
+      id,
+      {
+        duration_ms: 320,
+        press_to_mark_ms: 330,
+        render_source: "frame_bound",
+        render_bound_ms: 16,
+        missed_paint: { ...missedPaint, ...heldPastTarget },
+      },
+      asset
+    );
+  const markdown = renderReport(
+    makeReport(
+      input([
+        ...fast(),
+        held("repaired", build),
+        held("pre-repair", olderAsset),
+        held("uncertain", unknownAsset),
+      ])
+    ),
+    [],
+    []
+  );
+  const line = (id: string) =>
+    required(
+      markdown.split("\n").find((each) => each.startsWith(`Inbox missing observation ${id}:`))
+    );
+  expect(line("repaired")).toEndWith(
+    "Its lower bound counts it above the 200 ms target in the p90 verdict only; its time is unknown."
+  );
+  expect(line("pre-repair")).toEndWith(
+    "It is a known pre-repair open, so neither its lower bound nor its time decides anything."
+  );
+  expect(line("uncertain")).toEndWith(
+    "Its provenance is uncertain, so its lower bound counts it above the 200 ms target only in the miss-favouring p90; its time is unknown."
+  );
+});
+
+test("the record check refuses an event whose Element Timing support contradicts its observation", () => {
+  const markdown = renderReport(
+    makeReport(input([...fast(), estimated("missing"), estimated("unsupported", "unsupported")])),
+    [],
+    []
+  );
+  checkRecord(markdown);
+  const changed = (id: string, patch: Record<string, unknown>) =>
+    withEvidence(markdown, (events) => {
+      Object.assign(required(events.find((event) => event.id === id)), patch);
+    });
+  for (const [id, patch] of [
+    ["missing", { observation: "unsupported" }],
+    ["missing", { support: "unsupported" }],
+    ["unsupported", { support: "supported" }],
+    ["unsupported", { observation: "missing" }],
+  ] as const)
+    expect(() => checkRecord(changed(id, patch))).toThrow(
+      /Inbox open event's Element Timing support contradicts its observation/
+    );
+  for (const support of ["sometimes", undefined])
+    expect(() => checkRecord(changed("fast-0", { support }))).toThrow(
+      /Inbox open record has invalid or duplicated event evidence/
+    );
 });
 
 test("format 6 gives the lower-bound count and the reader-scroll, reader-resize and ambiguous-scroll shares a line of their own, and no row of formats 3 to 5 changes", () => {

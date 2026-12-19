@@ -10,6 +10,7 @@ import {
   type Turn,
   type Window,
 } from "./expert-path-inputs";
+import type { MovedIntoView } from "./expert-path-paint-records";
 
 export const STEPS = {
   "inbox-first": { title: "Inbox first screen", target: 2500 },
@@ -501,11 +502,16 @@ export interface InboxEvent {
   /** A missing observation's page record of why its mark ended at an estimate. Only its lower
    *  bound decides anything (`aboveByLowerBound`). */
   missedPaint?: InboxOpenMissedPaint;
+  /** A native end's page record of the elements its end credited: a native time all the same,
+   *  counted apart (`InboxCohort.credited`). */
+  movedIntoView?: MovedIntoView;
 }
 export interface InboxCohort {
   total: number;
   judged: number;
   native: number;
+  /** Judged native ends whose page credited an element its own layout moved into view. */
+  credited: number;
   bound: number;
   /** Missing observations counted above the target by their lower bound, never as a time. */
   byLowerBound: number;

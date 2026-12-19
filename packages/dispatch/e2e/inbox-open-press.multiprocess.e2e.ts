@@ -44,6 +44,12 @@
  * thread figure's row that names no members, as the API read them once seeded. A press that
  * reaches the bound keeps the pane's state and a screenshot.
  *
+ * Every run keeps, from before each press until its record is read, the read-only record of the
+ * result (`LAYOUT_MOVE_SCRIPT`): its element paints, the insertions of their elements, and, for
+ * each element Chromium painted out of view, the frames and the entering transitions that place
+ * the page's own move of it into view, against which the report checks a mark whose end the
+ * application credited from such a move. It writes nothing to the page.
+ *
  * `INBOX_OPEN_PRESS_MODE=gate` adds nothing else to the page. `profile` adds a CPU profile and a
  * Chromium trace of each press, an Element Timing probe of the result (which tags its elements
  * with `elementtiming`, so it decides no gate), a timeline of what the result showed at each frame,
@@ -84,9 +90,12 @@ import {
   type InsertionProbeRecord,
   insertionProbePrefix,
   insertionProbeScript,
+  LAYOUT_MOVE_SCRIPT,
   LAYOUT_NAMES,
   LAYOUTS,
   type Layout,
+  type LayoutMoveRecord,
+  type LayoutMoveRecorder,
   MARK_END_SCRIPT,
   type MarkEndEntry,
   type Mode,
@@ -207,6 +216,8 @@ declare global {
     __resultShown: (results: readonly Element[], visible: (element: Element) => boolean) => boolean;
     /** Installed by `MARK_END_SCRIPT`, from the page's navigation. */
     __markEnd: () => MarkEndEntry[];
+    /** Installed by `LAYOUT_MOVE_SCRIPT`, in every run. */
+    __layoutMoveRecord: LayoutMoveRecorder;
     __probe:
       | {
           found: number | null;
@@ -541,6 +552,7 @@ async function openSession(
   await context.addInitScript({ content: DRAWN_THREAD_SCRIPT });
   await context.addInitScript({ content: RESULT_SHOWN_SCRIPT });
   await context.addInitScript({ content: MARK_END_SCRIPT });
+  await context.addInitScript({ content: LAYOUT_MOVE_SCRIPT });
   if (probeSide !== null) {
     await context.addInitScript({ content: insertionProbeScript(probeSide) });
   }
@@ -765,6 +777,7 @@ async function press(
   await page.evaluate((selector: string) => {
     window.__press.target = selector;
   }, row.drawn);
+  await page.evaluate((target: string) => window.__layoutMoveRecord.arm(target), row.drawn);
   if (probeSetting === "insertion") {
     await page.evaluate(({ prefix, target }) => window.__insertionProbe?.arm(target, prefix), {
       prefix: insertionProbePrefix(where.layout, where.kind, where.sequence, where.index),
@@ -926,6 +939,9 @@ async function press(
       mark?.at ?? null
     );
   }
+  const layoutMoves: LayoutMoveRecord | null = await page.evaluate(() =>
+    window.__layoutMoveRecord.stop()
+  );
   // CDP response-body reads must run after the mark or bound and after profile capture has stopped.
   await drainResponseBodies(session.pending);
   const inputAt =
@@ -954,6 +970,7 @@ async function press(
     input,
     inputAt,
     insertionProbe,
+    layoutMoves,
     landed: selectedRow(page),
     longTasks: state.longTasks.slice(session.from.longTasks),
     mark: mark === undefined ? null : { at: mark.at, context: mark.context },

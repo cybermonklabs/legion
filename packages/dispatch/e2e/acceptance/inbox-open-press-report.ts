@@ -40,7 +40,14 @@
  *   the open's own generation, is one a holder kind names: a mark that ended on a header, or on
  *   any element no holder kind names, fails, and so does one whose page kept no such entry. A
  *   frame estimate, or a mark the production reader reads no timing from, has no element paint:
- *   a missing observation, counted with unknown time, never dropped.
+ *   a missing observation, counted with unknown time, never dropped. A mark whose end the page
+ *   credited from the frame that moved an element painted out of view into view
+ *   (`moved_into_view`) is held to the press's read-only record (`PressRecord.layoutMoves`,
+ *   `creditOf`): each credited element painted out of view after its latest insertion, its first
+ *   entering record after that paint at `entered_ms`, and `paint_id`'s entry painted in the frame
+ *   of that record, between the frame's sample and the record, at `render_ms`. A credit the
+ *   record refutes fails, and one it cannot check, as in a record made before the recorder kept
+ *   it, leaves the press of unknown time, never a pass.
  * - `membership`: a comment read that holds any comment of the selected thread holds no other,
  *   whether the page made it from the press's input or before it.
  * - `bound`: a run over the bound (a mark at the bound, or, with no copy the receiver took, the
@@ -80,12 +87,14 @@
  *
  * A run with the insertion probe (`PROBE=insertion`: the base's gates, the eligibility control's)
  * takes each press's time from the probe's record through the shared end rule
- * (`insertionProbeEnd`), with the same lower-bound rule; its own mark gives only the moment the
- * rule reads the view at, and a frame estimate there is not compared. The base records no holds,
- * so a missing observation there has no evidenced bound and keeps unknown time. Only a repeated
- * press whose view held nothing put in for its open (a card the base keeps mounted) has no figure
- * by the probe; every other press with no valid entry in view, one with no demanded element in
- * view (`nothing_in_view`) included, is a missing observation of unknown time and stays counted.
+ * (`insertionProbeEnd`), with the same lower-bound rule and the rule's credit from what the probe
+ * saw the page's layout move into view; a probe record made before the probe kept moves gives no
+ * credit, so such an open is a missing observation of unknown time. Its own mark gives only the
+ * moment the rule reads the view at, and a frame estimate there is not compared. The base records
+ * no holds, so a missing observation there has no evidenced bound and keeps unknown time. Only a
+ * repeated press whose view held nothing put in for its open (a card the base keeps mounted) has no
+ * figure by the probe; every other press with no valid entry in view, one with no demanded element
+ * in view (`nothing_in_view`) included, is a missing observation of unknown time and stays counted.
  * Such a run's percentiles are figures, never a verdict.
  *
  * <dist>, the web build the stack served with its source maps in `source-maps/`, adds the
@@ -115,6 +124,7 @@ import {
 import { INBOX_OPEN_HOLDER_KINDS, INBOX_OPEN_MISSING } from "../../web/src/lib/inbox-open-end";
 import {
   type InboxOpenIncomplete,
+  type InboxOpenMovedIntoView,
   type InboxOpenReaderAct,
   RENDER_SOURCE,
   TIMING_MARK,
@@ -130,6 +140,7 @@ import {
   insertionProbeEnd,
   LAYOUT_NAMES,
   type Layout,
+  type LayoutMoveRecord,
   type ListSize,
   type MarkEndEntry,
   type Mode,
@@ -149,6 +160,7 @@ import {
   type RumActionEvent,
   type RunHead,
   type RunShape,
+  SCROLL_KEYS,
   SEQUENCES,
   type Sequence,
   SIZING_LABELS,
@@ -263,6 +275,17 @@ interface PressJudgement {
   readonly missedCheck: InboxOpenIncomplete | null;
   /** A probe run's reading of the press; null in a run without the insertion probe. */
   readonly probe: ProbeJudgement | null;
+  /** How the native mark's credited end stands against the press's read-only record
+   *  (`creditOf`); null where the mark credits nothing. */
+  readonly credit: CreditJudgement | null;
+}
+
+/** A credited end, against its press's read-only record: `borne out`; `not borne out`, which
+ *  fails `native`, with why; or `unchecked`, where the record cannot tell, with why, which leaves
+ *  the press of unknown time. */
+interface CreditJudgement {
+  readonly verdict: "borne out" | "not borne out" | "unchecked";
+  readonly why: string | null;
 }
 
 /** An open of another row whose mark the page made in a press's interval, placed by its receiver
@@ -463,9 +486,167 @@ function projected(event: RumActionEvent, index: number): Mark | undefined {
 
 function markClassOf(mark: Mark | undefined): MarkClass {
   if (mark?.overBound === true) return "bound";
+  // A credit record out of its shape cannot be told from a direct end.
+  if (mark?.movedIntoView === "out of shape") return "invalid";
   if (mark?.elapsed !== undefined && mark.render === RENDER_SOURCE.element) return "native";
   if (mark?.elapsed !== undefined && mark.render === RENDER_SOURCE.frameBound) return "estimate";
   return "invalid";
+}
+
+/** How far a credited element's entering record may stand from where its mark's times put it:
+ *  the mark gives ms from the press to a tenth, and the press is read from the frame's entry. */
+const CREDIT_TOLERANCE_MS = 1;
+
+/** How a native mark's credited end (`moved_into_view`) stands against its press's read-only
+ *  record (`PressRecord.layoutMoves`): null where the mark credits nothing; `unchecked` where the
+ *  press kept no such record, as one made before the recorder kept it, or the mark names only some
+ *  of its credited elements; else `borne out` only where the record bears out every credited
+ *  element (`creditProblem`). */
+function creditOf(press: PressRecord, mark: Mark | undefined): CreditJudgement | null {
+  const credit = mark?.movedIntoView;
+  if (credit === undefined || credit === "out of shape") return null;
+  const record = press.layoutMoves;
+  if (record === undefined || record === null) {
+    return {
+      verdict: "unchecked",
+      why: "the press's record keeps no frame samples or entering records",
+    };
+  }
+  const named = credit.moved_into_view.length;
+  const more = credit.moved_into_view_more ?? 0;
+  if (more > 0) {
+    return {
+      verdict: "unchecked",
+      why: `the mark names ${named} of ${named + more} credited elements`,
+    };
+  }
+  // The press minted the newest generation the result carries (`openGeneration`).
+  const own = record.entries.filter(({ identifier }) =>
+    Number.isFinite(openGeneration(identifier))
+  );
+  const newest = Math.max(...own.map(({ identifier }) => openGeneration(identifier)));
+  const prefix = own
+    .find(({ identifier }) => openGeneration(identifier) === newest)
+    ?.identifier.split(":")
+    .slice(0, 3)
+    .join(":");
+  const problems = credit.moved_into_view.flatMap((item) => {
+    const why =
+      prefix === undefined
+        ? "the record holds no entry of the open"
+        : creditProblem(record, `${prefix}:`, item);
+    return why === null ? [] : [`${item.id}: ${why}`];
+  });
+  return problems.length === 0
+    ? { verdict: "borne out", why: null }
+    : { verdict: "not borne out", why: problems.join("; ") };
+}
+
+/** Why `record` refutes one credited element of a mark whose identifiers stand under `prefix`, or
+ *  null where it bears it out: an element carrying the credited identifier, painted out of view
+ *  after its latest insertion (`p`), whose first entering record after `p` (`t`) stands where the
+ *  mark's `entered_ms` puts it, and an entry of `paint_id` painted in the frame of `t`, at or after
+ *  the frame's sample and at or before `t`, whose render time is the mark's `render_ms`. */
+function creditProblem(
+  record: LayoutMoveRecord,
+  prefix: string,
+  item: InboxOpenMovedIntoView
+): string | null {
+  const elements = new Set(
+    record.entries
+      .filter(({ identifier }) => identifier === `${prefix}${item.id}`)
+      .map(({ element }) => element)
+  );
+  if (elements.size === 0) return "the record holds no entry of the credited element";
+  const paints = record.entries.filter(
+    ({ identifier, paintTime }) =>
+      identifier === `${prefix}${item.paint_id}` && paintTime !== undefined
+  );
+  if (paints.length === 0) return `the record holds no entry of ${item.paint_id} with a paint time`;
+  const reasons = [
+    "the record holds no entering record of it",
+    "the record holds no paint of it out of view after its latest insertion and before it entered view",
+    "the record holds no frame sample at or before its entering record",
+    `no entry of ${item.paint_id} was painted in the frame that moved it`,
+    `its entering record stands elsewhere than ${item.entered_ms} ms after the press`,
+  ];
+  let reached = 0;
+  for (const element of elements) {
+    const entered = record.entered.filter((each) => each.element === element).map(({ at }) => at);
+    for (const at of entered) {
+      const inserted = Math.max(
+        Number.NEGATIVE_INFINITY,
+        ...record.insertions
+          .filter((each) => each.element === element && each.at <= at)
+          .map((each) => each.at)
+      );
+      const paintedOut = Math.max(
+        Number.NEGATIVE_INFINITY,
+        ...record.entries
+          .filter(
+            (entry) =>
+              entry.element === element &&
+              (entry.intersectionRect.width <= 0 || entry.intersectionRect.height <= 0)
+          )
+          .map((entry) => entry.paintTime ?? entry.renderTime)
+          .filter((paintedAt) => paintedAt > inserted && paintedAt < at)
+      );
+      if (
+        paintedOut === Number.NEGATIVE_INFINITY ||
+        entered.some((each) => each > paintedOut && each < at)
+      ) {
+        reached = Math.max(reached, 1);
+        continue;
+      }
+      let sampled: number | undefined;
+      for (const sample of record.frameSamples) if (sample <= at) sampled = sample;
+      if (sampled === undefined) {
+        reached = Math.max(reached, 2);
+        continue;
+      }
+      const frame = sampled;
+      const inFrame = paints.filter(
+        ({ paintTime = Number.NaN }) => paintTime >= frame && paintTime <= at
+      );
+      if (inFrame.length === 0) {
+        reached = Math.max(reached, 3);
+        continue;
+      }
+      const placed = inFrame.some(
+        ({ renderTime }) =>
+          Math.abs(at - (renderTime - item.render_ms) - item.entered_ms) <= CREDIT_TOLERANCE_MS
+      );
+      if (placed) return null;
+      reached = Math.max(reached, 4);
+    }
+  }
+  return reasons[reached] ?? null;
+}
+
+/** The times of the reader's acts a press's record names (page clock): a scroll key among the
+ *  driver's keys, at its input, and each act the page's mark names that came after Chromium's
+ *  out-of-view paint. The lab's driver scrolls nothing, so the end rule's credit is refused only
+ *  for an act the record shows. */
+function readerActsOf(press: PressRecord, mark: Mark | undefined): number[] {
+  const keyed =
+    press.input.kind === "keys" &&
+    press.inputAt !== null &&
+    press.input.keys.some((key) => Object.hasOwn(SCROLL_KEYS, key))
+      ? [press.inputAt]
+      : [];
+  const missed = mark?.missedPaint;
+  const pressedAt =
+    press.mark === null || mark?.pressToMark === undefined
+      ? undefined
+      : press.mark.at - mark.pressToMark;
+  if (missed === undefined || pressedAt === undefined) return keyed;
+  const acts = [missed.reader_scroll, missed.reader_resize, missed.ambiguous_scroll];
+  return [
+    ...keyed,
+    ...acts.flatMap((act) =>
+      act === undefined || act.before_paint === true ? [] : [pressedAt + act.at_ms]
+    ),
+  ];
 }
 
 function boundClassOf({ atBound, inputAt, probe }: PressRecord): BoundClass {
@@ -678,7 +859,7 @@ function probeJudgementOf(
   const taggedNothing = Object.values(record.tagged).every((count) => count === 0);
   const decisionMs =
     record.decision === null ? null : fromInput(probeDecisionMoment(record.decision, press.mark));
-  const end = insertionProbeEnd(record, press.mark);
+  const end = insertionProbeEnd(record, press.mark, readerActsOf(press, mark));
   if (end === null) {
     return {
       cause:
@@ -898,6 +1079,7 @@ function judgePress(
   const { completeness, thread } =
     markClass === "native" ? threadAtMark(press, seed) : { completeness: [], thread: null };
   const endedOn = markClass === "native" && press.atMark !== null ? endingOf(press.atMark) : null;
+  const credit = markClass === "native" ? creditOf(press, mark) : null;
   const probe = probed ? probeJudgementOf(press, mark, cannotComplete) : null;
   const noFigure =
     cannotComplete !== undefined
@@ -920,6 +1102,7 @@ function judgePress(
     boundOffence: boundOffence(press, mark, boundClass, boundCause, base),
     byLowerBound: missingObservation && bound?.kept_view === true && bound.ms > GATE_P90_MS,
     completeness,
+    credit,
     endedOn,
     index: press.index,
     kind: press.kind,
@@ -937,7 +1120,7 @@ function judgePress(
             ? boundRun
               ? null
               : probe.ms
-            : markClass === "native"
+            : markClass === "native" && (credit === null || credit.verdict === "borne out")
               ? (mark?.elapsed ?? null)
               : null,
     native: readinessOf(press, markClass, seed.members[press.row.row], completeness, endedOn),
@@ -1011,14 +1194,21 @@ function judgeSequence(
       ])
     ),
     native: counted.flatMap((press): [PressJudgement, string][] => {
-      if (press.native === null || press.native === "ready") return [];
+      const refuted: [PressJudgement, string][] =
+        press.credit?.verdict === "not borne out"
+          ? [[press, `credited end not borne out by the press's record: ${press.credit.why}`]]
+          : [];
+      if (press.native === null || press.native === "ready") return refuted;
       const why = [
         ...press.completeness,
         ...(press.endedOn?.holder === null
           ? [`${press.endedOn.tag} ${JSON.stringify(press.endedOn.words)}`]
           : []),
       ];
-      return [[press, why.length === 0 ? press.native : `${press.native}: ${why.join("; ")}`]];
+      return [
+        [press, why.length === 0 ? press.native : `${press.native}: ${why.join("; ")}`],
+        ...refuted,
+      ];
     }),
     ambiguous: counted.flatMap((press) =>
       press.ambiguousScroll === null
@@ -2339,6 +2529,15 @@ function attemptLines(
         ...(press.boundCause === null ? [] : [press.boundCause]),
         ...(press.missedCheck === null ? [] : [`the page's watch stopped at ${press.missedCheck}`]),
         ...(press.byLowerBound ? ["counted above the target by its lower bound"] : []),
+        ...(press.credit === null
+          ? []
+          : [
+              press.credit.verdict === "borne out"
+                ? "a credited end the press's record bears out"
+                : press.credit.verdict === "unchecked"
+                  ? `a credited end the press's record cannot check, so its time is unknown: ${press.credit.why}`
+                  : `a credited end the press's record refutes: ${press.credit.why}`,
+            ]),
         ...(press.readerScroll === null
           ? []
           : [

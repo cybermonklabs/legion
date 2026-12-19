@@ -707,6 +707,9 @@ export interface PressRecord {
   readonly probe: ProbeRecord | null;
   /** The insertion probe's record of the press, in a run whose probe setting is `insertion`. */
   readonly insertionProbe?: InsertionProbeRecord | null;
+  /** The read-only record of the press's result (`LAYOUT_MOVE_SCRIPT`), which every run keeps;
+   *  absent from a record made before the recorder kept it. */
+  readonly layoutMoves?: LayoutMoveRecord | null;
   /** Only after a mark that is not the result's own paint: the element entries the page received
    *  in the 3 s after the driver drew one frame outside the result. It says whether the result's
    *  paint was reported late or never; it decides nothing. */
@@ -837,6 +840,138 @@ export interface InsertionProbeRecord {
    *  whose view differed from the last kept. The base sends its mark at its decision moment, so
    *  its page keeps none. */
   readonly frames?: readonly InsertionProbeView[];
+  /** What the probe saw of the result's elements painted out of view (`watchMoves`); absent from a
+   *  record made before the probe kept it. */
+  readonly moves?: MovesSeen;
+}
+
+/** What `watchMoves` saw of a press's elements Chromium painted out of view (page clock): the
+ *  time of each animation frame from the first such paint on (`frameSamples`), and each entering
+ *  transition of such an element (`entered`). */
+export interface MovesSeen {
+  readonly frameSamples: readonly number[];
+  readonly entered: readonly { readonly element: number; readonly at: number }[];
+}
+
+/** The read-only record of one press's result (`LAYOUT_MOVE_SCRIPT`): every element entry of an
+ *  element inside the result, each time an element an entry names, or an element around it, was
+ *  put into the page since the press, and what `watchMoves` saw. It writes nothing to the page,
+ *  so every run keeps it, the candidate's gates included. */
+export type LayoutMoveRecord = MovesSeen & {
+  readonly entries: readonly InsertionProbeEntry[];
+  readonly insertions: readonly { readonly element: number; readonly at: number }[];
+};
+
+/** The read-only recorder's handle in a page, `window.__layoutMoveRecord`. */
+export interface LayoutMoveRecorder {
+  /** Starts the record of one press of the result `target` names, and stops an earlier press's. */
+  arm(target: string): void;
+  /** Stops the press's record and gives it; null where no press is armed. */
+  stop(): LayoutMoveRecord | null;
+}
+
+/** A watch of the elements a record names as painted out of view (`paintedOut`), and what it saw
+ *  once stopped. */
+export interface MoveWatch {
+  paintedOut(element: Element, number: number): void;
+  stop(): MovesSeen;
+}
+
+/**
+ * Watches, read only, the elements `paintedOut` names: those Chromium painted out of view. As the
+ * application's watch does, one `IntersectionObserver` observes each from the arrival of that
+ * paint's entry, and keeps each entering transition: a record that shows the element (it
+ * intersects with some area) after one of it that did not, its first record never counting, since
+ * it may have come into view before it was observed. A record counts only where the element showed
+ * in the frame the record was made in: read as the record arrives, its box stands where the record
+ * found it and it is in view by `inView`, the shared rule, and nothing that could move the layout
+ * came since the record (a mutation, a scroll of a scroller around it, the page's own included, or
+ * a resize of the window); its box can reach into the view while its words lie outside it. While
+ * one is observed it takes the time of every animation frame (`performance.now()` in the frame's
+ * callback, which runs before the frame's layout and paint), so the end rule places a move in its
+ * frame (`frameSampledAt`). Serialized into a page with the scripts that call it, so it names
+ * nothing outside itself and its arguments.
+ */
+export function watchMoves(
+  page: Window & typeof globalThis,
+  inView: (element: Element) => boolean
+): MoveWatch {
+  const numbers = new Map<Element, number>();
+  const shown = new Map<Element, boolean>();
+  const entered: { element: number; at: number }[] = [];
+  const frameSamples: number[] = [];
+  const shifts: { readonly at: number; readonly scroller?: EventTarget }[] = [];
+  let frame: number | undefined;
+  let watching = false;
+  let stopped = false;
+  const sample = () => {
+    frameSamples.push(page.performance.now());
+    frame = page.requestAnimationFrame(sample);
+  };
+  const shifted = () => shifts.push({ at: page.performance.now() });
+  const scrolled = (event: Event) => {
+    if (event.target !== null) shifts.push({ at: page.performance.now(), scroller: event.target });
+  };
+  const changes = new page.MutationObserver(shifted);
+  const shownAsRecorded = (record: IntersectionObserverEntry): boolean => {
+    const { target } = record;
+    const moved = shifts.some(
+      ({ at, scroller }) =>
+        at > record.time && (!(scroller instanceof page.Node) || scroller.contains(target))
+    );
+    if (moved) return false;
+    const box = target.getBoundingClientRect();
+    const was = record.boundingClientRect;
+    return (
+      box.left === was.left &&
+      box.top === was.top &&
+      box.width === was.width &&
+      box.height === was.height &&
+      inView(target)
+    );
+  };
+  const take = (records: readonly IntersectionObserverEntry[]) => {
+    for (const record of records) {
+      const number = numbers.get(record.target);
+      if (number === undefined) continue;
+      const { height, width } = record.intersectionRect;
+      const shows = record.isIntersecting && width > 0 && height > 0;
+      if (shows && shown.get(record.target) === false && shownAsRecorded(record)) {
+        entered.push({ at: record.time, element: number });
+      }
+      shown.set(record.target, shows);
+    }
+  };
+  const crossings = new page.IntersectionObserver(take);
+  return {
+    paintedOut(element, number) {
+      if (stopped || numbers.has(element)) return;
+      numbers.set(element, number);
+      crossings.observe(element);
+      if (watching) return;
+      watching = true;
+      changes.observe(page.document.documentElement, {
+        attributes: true,
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+      page.document.addEventListener("scroll", scrolled, { capture: true, passive: true });
+      page.addEventListener("resize", shifted);
+      frame = page.requestAnimationFrame(sample);
+    },
+    stop() {
+      stopped = true;
+      if (changes.takeRecords().length > 0) shifted();
+      take(crossings.takeRecords());
+      crossings.disconnect();
+      changes.disconnect();
+      page.document.removeEventListener("scroll", scrolled, { capture: true });
+      page.removeEventListener("resize", shifted);
+      if (frame !== undefined) page.cancelAnimationFrame(frame);
+      return { entered, frameSamples };
+    },
+  };
 }
 
 /** The insertion probe's handle in a page, `window.__insertionProbe`. */
@@ -860,7 +995,8 @@ export type BuildSide = "candidate" | "base";
  * names nothing outside itself and its arguments: `kinds`, the shared holder list, `side`, the
  * build the page runs, `shown` and `demanded`, the shared in-view and demand rules, `head` and
  * `headTimed`, the pane's head and the one part of it the application times (`PANE_HEAD`,
- * `PANE_HEAD_TIMED`), and `changes`, what changes those rules' answers (`VIEW_CHANGES`).
+ * `PANE_HEAD_TIMED`), `changes`, what changes those rules' answers (`VIEW_CHANGES`), and `moves`,
+ * the read-only watch of what the page's layout moves into view (`watchMoves`).
  *
  * Its `MutationObserver` runs in the microtask after each insertion, before the frame that first
  * paints what was put in, and gives each element inside the result that a kind names on `side`'s
@@ -869,9 +1005,9 @@ export type BuildSide = "candidate" | "base";
  * build does not time (`main`'s Send button holds its words; the candidate's holds a text box that
  * does), so it is not read. In the pane's head it tags only Approve and what it holds, as the
  * application does, whether or not the head is part of the result yet. It notes when each tagged
- * element inside the result was put in, observes element paints and nothing else, and reads the
- * view at each mark of the page and, on the candidate, at its arming and in each frame after a
- * change.
+ * element inside the result was put in, observes element paints, watches each element painted
+ * out of view as it moves into view, and reads the view at each mark of the page and, on the
+ * candidate, at its arming and in each frame after a change.
  */
 function installInsertionProbe(
   page: Window & typeof globalThis,
@@ -881,7 +1017,8 @@ function installInsertionProbe(
   demanded: (element: Element) => boolean,
   head: string,
   headTimed: string,
-  changes: { readonly attributes: readonly string[]; readonly events: readonly string[] }
+  changes: { readonly attributes: readonly string[]; readonly events: readonly string[] },
+  moves: (page: Window & typeof globalThis, inView: (element: Element) => boolean) => MoveWatch
 ): void {
   const named = kinds.map((kind) => ({ part: kind.part, selector: kind[side] }));
   const watched = `${named.map(({ selector }) => selector).join(", ")}, [elementtiming]`;
@@ -905,6 +1042,7 @@ function installInsertionProbe(
       const entries: InsertionProbeEntry[] = [];
       const decisions: InsertionProbeView[] = [];
       let written = 0;
+      const moving = moves(page, shown);
       // When each element the list names was put in since the press, inside the result or not,
       // and the pieces of the result already read: those standing at the press, and each read
       // since. A block can become a piece of the result after its words were put in, as `main`'s
@@ -968,20 +1106,21 @@ function installInsertionProbe(
           paintTime?: number;
           renderTime: number;
         })[]) {
-          const { element } = entry;
+          const { element, intersectionRect } = entry;
           if (element === null || element.closest(target) === null) continue;
+          const number = numberOf(element);
           entries.push({
-            element: numberOf(element),
+            element: number,
             identifier: entry.identifier,
-            intersectionRect: {
-              height: entry.intersectionRect.height,
-              width: entry.intersectionRect.width,
-            },
+            intersectionRect: { height: intersectionRect.height, width: intersectionRect.width },
             ...(typeof entry.paintTime === "number" && entry.paintTime > 0
               ? { paintTime: entry.paintTime }
               : {}),
             renderTime: entry.renderTime || entry.loadTime,
           });
+          if (intersectionRect.width <= 0 || intersectionRect.height <= 0) {
+            moving.paintedOut(element, number);
+          }
         }
       };
       const painted = new page.PerformanceObserver((list) => take(list.getEntries()));
@@ -1070,6 +1209,7 @@ function installInsertionProbe(
             entries,
             ...(keepsFrames ? { frames } : {}),
             insertions: insertions.filter(({ element }) => named.has(element)),
+            moves: moving.stop(),
             prefix,
             tagged,
           };
@@ -1092,10 +1232,107 @@ const VIEW_CHANGES = {
 
 /** The source text that installs the insertion probe in a page of the build `side` runs
  *  (`installInsertionProbe`) with the shared holder list, the shared in-view and demand rules,
- *  the pane's head and what changes those rules' answers, for an init script. */
+ *  the pane's head, what changes those rules' answers and the move watch, for an init script. */
 export function insertionProbeScript(side: BuildSide): string {
-  return `(${installInsertionProbe.toString()})(window, ${JSON.stringify(INBOX_OPEN_HOLDER_KINDS)}, ${JSON.stringify(side)}, ${inboxOpenInView.toString()}, ${inboxOpenDemanded.toString()}, ${JSON.stringify(PANE_HEAD)}, ${JSON.stringify(PANE_HEAD_TIMED)}, ${JSON.stringify(VIEW_CHANGES)});`;
+  return `(${installInsertionProbe.toString()})(window, ${JSON.stringify(INBOX_OPEN_HOLDER_KINDS)}, ${JSON.stringify(side)}, ${inboxOpenInView.toString()}, ${inboxOpenDemanded.toString()}, ${JSON.stringify(PANE_HEAD)}, ${JSON.stringify(PANE_HEAD_TIMED)}, ${JSON.stringify(VIEW_CHANGES)}, ${watchMoves.toString()});`;
 }
+
+/**
+ * Installs the read-only press record in `page` as `__layoutMoveRecord` (`LayoutMoveRecord`).
+ * Serialized into the page, so it names nothing outside itself and its arguments: `shown`, the
+ * shared in-view rule, and `moves`, the move watch (`watchMoves`). From its arming at a press
+ * until it stops, it observes element paints and keeps each of an element inside the result
+ * `target` names, notes when each node was put into the page, and watches each element of the
+ * result painted out of view as the page's layout moves it into view. It writes nothing to the
+ * page.
+ */
+function installLayoutMoveRecord(
+  page: Window & typeof globalThis,
+  shown: (element: Element) => boolean,
+  moves: (page: Window & typeof globalThis, inView: (element: Element) => boolean) => MoveWatch
+): void {
+  let armed: Pick<LayoutMoveRecorder, "stop"> | undefined;
+  const recorder: LayoutMoveRecorder = {
+    arm(target) {
+      armed?.stop();
+      const moving = moves(page, shown);
+      const entries: InsertionProbeEntry[] = [];
+      const elements: Element[] = [];
+      const numbers = new Map<Element, number>();
+      const numberOf = (element: Element): number => {
+        let number = numbers.get(element);
+        if (number === undefined) {
+          number = elements.push(element);
+          numbers.set(element, number);
+        }
+        return number;
+      };
+      const insertedAt = new WeakMap<Node, number[]>();
+      const inserted = new page.MutationObserver((records) => {
+        const at = page.performance.now();
+        for (const record of records) {
+          for (const node of record.addedNodes)
+            insertedAt.set(node, [...(insertedAt.get(node) ?? []), at]);
+        }
+      });
+      inserted.observe(page.document.documentElement, { childList: true, subtree: true });
+      const take = (list: PerformanceEntryList) => {
+        for (const entry of list as (PerformanceEntry & {
+          element: Element | null;
+          identifier: string;
+          intersectionRect: DOMRectReadOnly;
+          loadTime: number;
+          paintTime?: number;
+          renderTime: number;
+        })[]) {
+          const { element, intersectionRect } = entry;
+          if (element === null || element.closest(target) === null) continue;
+          const number = numberOf(element);
+          entries.push({
+            element: number,
+            identifier: entry.identifier,
+            intersectionRect: { height: intersectionRect.height, width: intersectionRect.width },
+            ...(typeof entry.paintTime === "number" && entry.paintTime > 0
+              ? { paintTime: entry.paintTime }
+              : {}),
+            renderTime: entry.renderTime || entry.loadTime,
+          });
+          if (intersectionRect.width <= 0 || intersectionRect.height <= 0) {
+            moving.paintedOut(element, number);
+          }
+        }
+      };
+      const painted = new page.PerformanceObserver((list) => take(list.getEntries()));
+      painted.observe({ type: "element" });
+      armed = {
+        stop() {
+          take(painted.takeRecords());
+          painted.disconnect();
+          inserted.disconnect();
+          armed = undefined;
+          const insertions: { element: number; at: number }[] = [];
+          for (const number of new Set(entries.map(({ element }) => element))) {
+            // Moving an element puts everything inside it into the page again.
+            for (
+              let node: Node | null = elements[number - 1] ?? null;
+              node !== null;
+              node = node.parentNode
+            ) {
+              for (const at of insertedAt.get(node) ?? []) insertions.push({ at, element: number });
+            }
+          }
+          return { ...moving.stop(), entries, insertions };
+        },
+      };
+    },
+    stop: () => armed?.stop() ?? null,
+  };
+  Object.assign(page, { __layoutMoveRecord: recorder });
+}
+
+/** The source text that installs the read-only press record (`installLayoutMoveRecord`), for an
+ *  init script of every run. */
+export const LAYOUT_MOVE_SCRIPT = `(${installLayoutMoveRecord.toString()})(window, ${inboxOpenInView.toString()}, ${watchMoves.toString()});`;
 
 /** A press's end by its insertion probe's record: the end the shared end rule gives (page clock),
  *  or why there is none: the elements in view at the decision with no valid entry and why, the
@@ -1152,12 +1389,49 @@ function probeViewAt(
   return view;
 }
 
+/** The keys that scroll the scroller they act in, as a reader's scroll keys do. */
+export const SCROLL_KEYS: Readonly<Record<string, true>> = {
+  " ": true,
+  ArrowDown: true,
+  ArrowUp: true,
+  End: true,
+  Home: true,
+  PageDown: true,
+  PageUp: true,
+};
+
+/** The end rule's credit inputs (`inboxOpenEnd`) from what `watchMoves` saw of a press, and from
+ *  `readerActs`, the times of the reader's acts the press's record names (page clock): none where
+ *  the record kept no moves, so an element painted out of view stays missing. */
+export function movesInputs(
+  moves: MovesSeen | undefined,
+  readerActs: readonly number[]
+): Pick<
+  Parameters<typeof inboxOpenEnd<number>>[0],
+  "enteredView" | "frameSampledAt" | "readerActed"
+> {
+  if (moves === undefined) return {};
+  return {
+    enteredView: (element, after, moment) =>
+      moves.entered.find((each) => each.element === element && each.at > after && each.at <= moment)
+        ?.at,
+    frameSampledAt: (time) => {
+      let sampled: number | undefined;
+      for (const at of moves.frameSamples) if (at <= time) sampled = at;
+      return sampled;
+    },
+    readerActed: (_element, from, to) => readerActs.some((at) => at > from && at <= to),
+  };
+}
+
 /** The end rule over the elements in view at the press's decision moment (`probeDecisionMoment`,
  *  `probeViewAt`) that carry this open's application identifier or the press's probe identifier,
- *  on either build; null where the page made no mark. */
+ *  on either build, with its credit from what the probe saw move into view and `readerActs`, the
+ *  times of the reader's acts the press's record names; null where the page made no mark. */
 export function insertionProbeEnd(
-  { decision, entries, frames, insertions, prefix }: InsertionProbeRecord,
-  mark?: PressRecord["mark"]
+  { decision, entries, frames, insertions, moves, prefix }: InsertionProbeRecord,
+  mark?: PressRecord["mark"],
+  readerActs: readonly number[] = []
 ): InsertionProbeEnd | null {
   if (decision === null) return null;
   const moment = probeDecisionMoment(decision, mark);
@@ -1215,6 +1489,7 @@ export function insertionProbeEnd(
     latestInsertion,
     moment,
     prefix: open,
+    ...movesInputs(moves, readerActs),
   });
   if ("end" in result || "reason" in result) return result;
   const names = new Map(inView.map(({ element, name }) => [element, name]));

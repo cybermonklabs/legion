@@ -81,7 +81,7 @@ export function validInboxTiming(mark: Mark): boolean {
       (mark.requestPending === true
         ? mark.overBound === true
         : mark.requestMs === undefined || (mark.requestMs > 0 && mark.requestMs <= pressToMark)));
-  return draw && request;
+  return draw && request && mark.movedIntoView !== "out of shape";
 }
 
 export function inboxEvent(
@@ -117,6 +117,9 @@ export function inboxEvent(
     ...(hasServer && serverPart !== undefined ? { serverPart } : {}),
     ...(observation === "missing" && mark.missedPaint !== undefined
       ? { missedPaint: mark.missedPaint }
+      : {}),
+    ...(observation === "native" && typeof mark.movedIntoView === "object"
+      ? { movedIntoView: mark.movedIntoView }
       : {}),
   };
 }
@@ -246,6 +249,9 @@ function judgeInboxCohort(
     total: events.length,
     judged: known.length,
     native,
+    credited: known.filter(
+      (event) => event.observation === "native" && event.movedIntoView !== undefined
+    ).length,
     bound: known.length - native,
     byLowerBound: eligible.filter((event) => aboveByLowerBound(event, target)).length,
     readerScroll: caused((missed) => missed.reader_scroll),

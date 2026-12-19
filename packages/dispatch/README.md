@@ -782,10 +782,10 @@ For named presses, **Draw estimate width** reports `render_bound_ms`, the time b
 That interval does not bound the paint time or measure the estimate's error.
 The error is unknown without a native paint time for the same draw.
 
-An Inbox open's frame estimate in a page that measured `element_timing: "supported"` also carries `missed_paint`, the page's record of why no native paint ended the open.
-It names the commit that armed the result watch (`commit_ms`), the completion check the watch's last pass stopped at (`incomplete`: `pending_markdown`, `picture_loading`, `held_back`, `body_without_target`, `no_body`, `later_shown`, `names_pending`, `target_unpainted` or `nothing_in_view`, a pass that got past every hold with no element demanded in view) and that pass's time (`checked_ms`), and the visible timed targets the pass found (`targets`), with the identifiers of those that had no accepted paint (`unpainted`).
+An Inbox open's frame estimate in a page that did not measure `element_timing: "unsupported"` also carries `missed_paint`, the page's record of why no native paint ended the open: where support is `supported`, and where it is `unknown`, as in a page whose decision step failed.
+It names the commit that armed the result watch (`commit_ms`), the completion check the watch's last pass stopped at (`incomplete`: `pending_markdown`, `picture_loading`, `body_without_target`, `no_body`, `later_shown`, `names_pending`, `target_unpainted` or `nothing_in_view`, a pass that got past every hold with no element demanded in view) and that pass's time (`checked_ms`), and the visible timed targets the pass found (`targets`), with the identifiers of those that had no accepted paint (`unpainted`).
+`moved_unpainted` names those of them that Chromium painted out of view and the page's own layout then moved into view in a frame that painted no entry of the open, so no paint of that frame can time it.
 A picture that has not finished loading and whose box lies in view stops the pass at `picture_loading`, as pending Markdown does, whatever its size: Chromium makes no entry for an image until it has loaded, and a picture nothing sizes lays out 0 × 0 until then, so no frame estimate is taken while one loads; a loading picture whose box lies outside the view holds nothing.
-What a selected thread holds back unpainted while it opens, after a block still settling (`data-inbox-open-held`), stops the pass at `held_back` while its box lies in view, whatever its visibility: it shows, and is first painted, only once the hold lets it go, so the open ends at or after that paint, and no frame estimate is taken while it holds; a held box that lies outside the view holds nothing.
 `names_pending` is a result with a session's byline in view whose session the agent registry has not yet settled (`data-inbox-open-naming`): its bodies' paints are kept, none of them completes the open until that session settles, and no frame estimate is taken while the byline holds (an estimate taken before it began to hold stands).
 A byline out of view, or in a folded reply, holds nothing.
 Where settling changes what a byline in view draws, its name or its state mark, the byline draws its name as a new element, whose paint the open's end counts; no body is drawn again.
@@ -801,8 +801,11 @@ The page tells anchoring apart by what the column shows: anchoring moves the col
 Chromium makes no later entry for such an element, so an act after that paint is why the open has no measured time, and an act before it cannot have brought the element into view.
 Where no act of a kind came after that paint, its field names the latest one before it instead, marked `before_paint: true`: that act explains nothing, and a field without `before_paint` names an act after the paint.
 Times are ms from the press. Each list keeps at most 20 items, and its `_more` field counts the rest.
-A native mark, a bound mark and an estimate whose support is `unsupported` or `unknown` carry none.
+A native mark, a bound mark and an estimate whose support is `unsupported` carry none.
 `web/src/lib/timing-contract.ts` (`InboxOpenMissedPaint`) names each check.
+
+Chromium makes no new entry for an element it painted out of view that the page's own layout then moves into view, so the end rule credits such an element with the frame that moved it: the presentation of an entry of the open painted in that frame, placed by the element's first entering-view record after that paint and the animation frame that held it, and never for a move a reader's scroll or resize could have made.
+A native mark whose end took such a credit carries `moved_into_view`: for each credited element, its identifier (`id`), when it entered the view (`entered_ms`), and the entry painted in that frame whose presentation the open took (`paint_id`, `render_ms`), at most 20 items, with `moved_into_view_more` counting the rest (`InboxOpenMovedIntoView`).
 
 Only custom RUM actions contribute timing rows. The Inbox includes `/credentials/*`, but not
 the separate `/credentials/machine` page. The named presses are opening an Inbox row,
@@ -1066,6 +1069,7 @@ Each qualifying client asset has its own cohort counts, median, p90 and maximum,
 Other steps keep the selected deployment assets and their existing rules.
 
 Native element paints and actual bound runs supply judged times.
+A native end whose page credited an element its layout moved into view (`moved_into_view`) is a native time like any other; each cohort's `credited ends` line gives how many of its native ends took such a credit, so a credited end is never hidden among direct ones, and a mark whose credit record is out of its shape has unusable timing, never a direct end.
 Bounds rank above native durations, never as a measured 15,000 ms paint.
 Frame-bound opens have unknown result times.
 Only `element_timing: "unsupported"` establishes an unsupported-browser estimate.
@@ -1077,12 +1081,15 @@ Support is measured on the page independently of entry success; absent or invali
 An estimate or browser measurement limitation is never an external latency cause.
 `request_start_ms` and `estimate_ms` have separate diagnostic rows and decide nothing.
 A missing observation keeps its mark's `missed_paint` in the record's event evidence and gives one `Inbox missing observation` line, and a record out of its shape is left out.
-Only its lower bound decides anything: a missing observation whose `lower_bound` has `kept_view: true` and `ms` over 200 counts above the 200 ms target in the p90 verdict alone, never as a measured time, and stays out of the judged count.
+Only its lower bound decides anything, whatever the page measured of its support, `unknown` included: a missing observation whose `lower_bound` has `kept_view: true` and `ms` over 200 counts above the 200 ms target in the p90 verdict alone, never as a measured time, and stays out of the judged count.
+A valid `unsupported` estimate carries no `missed_paint` and stays unknown time.
 A lower bound of 200 ms or less, or one whose hold only delayed the mark, leaves the open's time unknown.
+An open of uncertain provenance whose lower bound passes 200 ms counts above the target in the miss-favouring p90 alone, and a known pre-repair open's bound decides nothing; its line says which.
 An open that carries `reader_scroll`, `reader_resize` or `ambiguous_scroll` stays counted with unknown time and is never dropped, so a verdict such opens could change is unknown.
 Each cohort's `lower bounds and view changes` line gives the number of missing observations counted by their lower bound and the shares of the cohort's eligible opens that carry `reader_scroll`, `reader_resize` and `ambiguous_scroll` without `before_paint`, an act made before the out-of-view paint being no cause; the verdict line's `bound` counts only runs over the 15 s bound.
-`--check-record` also reads a `missed_paint` that has `renewals` and `recover`, and the entry check `before_renewal`, in place of `lower_bound`; it decides nothing.
-It also reads a format 6 record without the `lower bounds and view changes` lines.
+`--check-record` refuses an event whose `support` contradicts its observation: an `unsupported` observation needs `unsupported` support, and a missing observation cannot have it.
+It also refuses a `missed_paint` that is not whole or stands on another observation than a missing one, and a `moved_into_view` that is not whole or stands on another than a native end.
+It reads a format 6 record without the `lower bounds and view changes` lines, and without the `credited ends` lines where none of its ends is credited.
 An element-sourced mark supplies no draw-estimate width.
 
 A valid repaired whole-press timing survives a missing, ambiguous or mismatched server join.
