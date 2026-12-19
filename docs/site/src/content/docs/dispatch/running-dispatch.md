@@ -910,7 +910,7 @@ Fourteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record e
 Each loop runs once per period across the servers.
 Together with three leased woken loops, they make seventeen leased loops among twenty-seven leased names.
 Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
-The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three intakes' holds and the two callers of the keyword fill's hold.
+The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three intakes' holds, the two callers of the keyword fill's hold, the two callers of search upkeep's hold and the two callers of the embedding queue's hold.
 
 A second server also costs connections, and Postgres counts them per server.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
