@@ -15,6 +15,7 @@ A build older than a map's kind or one of its fields refuses that map as `bad-mo
 
 The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, on `PATH`, built from the `tools/` module at the commit of its build.
 Build it yourself only when the pod has no `legion-carry`, when that binary refuses a map as `unsupported-kind`, or when it refuses a map that `main` holds as `bad-move-map`, with a reason that says the map's kind is none of the kinds it knows, or that the map is not the manifest schema because of an unknown field.
+Build it too when that binary refuses a map that `main` holds as `malformed-split`, with a reason that says the starts name the entries in a list that holds one path twice in a row: a build that reads one start for each entry, not one for each run of an entry, refuses a joiner whose entries hold several runs.
 
 Build it from cybermonklabs/legion's `main`, not from the branch you carry, which may predate the tool or a transform a newer move needs.
 When you carry a branch of cybermonklabs/legion, build in a worktree of the fetched `origin/main`:
@@ -195,8 +196,9 @@ Each refusal lists every offending line or path at once.
 A map that is not a file split the carry can run (more than one shared file, no splitter, an empty joiner, an unknown settle rule, a glob destination that is no pattern beside the shared file) is refused as `bad-move-map`, and a splitter or a joiner that cannot start at all stops the carry with a `FAILED` line naming its command.
 
 The joiner reads a split on standard input as the splitter writes it: a path and a content for each entry, and last the skeleton at the shared file's path, each followed by a NUL byte.
-It writes, each followed by a NUL byte, the shared file, then a path and a start line for each entry, in the order it read the entries.
-The start line is the line of the shared file, counted from 1 and written in decimal, at which the entry's content starts.
+It writes, each followed by a NUL byte, the shared file, then, for each entry in the order it read the entries, a path and a start line for each run of the entry.
+A run is a stretch of the entry's content that stands in one place of the shared file: an entry of one run names its path once, and an entry of several runs names it once for each run, in ascending order of their start lines.
+A start line is the line of the shared file, counted from 1 and written in decimal, at which the run starts.
 It is deterministic, and the skeleton it reads keeps the real syntax of its file: a Python skeleton, for one, keeps its `import` lines.
 `tools/moves/internal/splittest/testdata/join.go` is one: it puts each entry back at the skeleton line that names it.
 
@@ -214,7 +216,7 @@ So after the merge, and before the settle rules, the carry merges the shared fil
    The merge base's and the branch's are the copies their splits read.
 
 2. The target's and the branch's whole files are each aligned to the merge base's by the hunks of `git diff --histogram -U0`.
-   An anchor is an entry start of the merge base that both keep: its line is unchanged on both sides, and each side's joiner names an entry of the same path that starts at that line.
+   An anchor is an entry start of the merge base that both keep: its line is unchanged on both sides, and each side's joiner names a start of the same path at that line.
    The start and the end of the file are anchors too, and two entries that start at one line with different paths are two starts.
 
 3. The map merges whole when, between two adjacent anchors, the target or the branch has an entry start that is not one of the merge base's, or lacks one of the merge base's, and both change lines there.
@@ -275,18 +277,33 @@ A map copies both into its registry directory beside `manifest.json` and a table
 `go run` builds each leading argument that ends in `.go`, so `-local` and the table come before the shared path.
 Each program starts with `//go:build ignore`: no package of the `tools` module builds the copy in a registry directory, and `go run` of the file still builds it.
 
-The table is a file of the registry directory with one line per run, `<part file name> <start declaration>`; blank lines and lines that start with `#` are left out.
-A start declaration is the name of a top-level func, type, const or var, or `T.M` for the method `M` of the type `T`; any name of a parenthesized `const`, `var` or `type` group names the whole group.
+The table is a file of the registry directory with one line per start, `<part file name> <start declaration>`; blank lines and lines that start with `#` are left out.
+A start declaration is the name of a top-level func, type, const or var, or `T.M` for the method `M` of the type `T`; any name of a parenthesized `type` group names the whole group.
+Each spec of a parenthesized `var` or `const` block is a declaration of its own, which its first name names, and a const or var declaration with no parentheses is one declaration.
 A part file name is a file name of the shared file's directory, which the destination must select, and the part `-` keeps a run in the skeleton.
-A run begins at the first line of its start's doc comment, or at the declaration where it has none, and ends where the next run begins or at the end of the file.
+A start begins at the first line of its declaration's doc comment, or at the declaration where it has none.
+A run begins at a start and ends where a start of another part begins or at the end of the file, so starts of one part with no start of another part between them make one run.
 The lines before the first run stay in the skeleton, and a start the file does not hold has no run.
+A map's table lists its lines in the shared file's order, so adjacent lines of one part make one run: the joiner, which does not see the file's order, reads the table's (below).
+A table may, and a map's table should, name every top-level declaration and every spec of a block, so that a declaration that a branch renames or adds, which the table does not name, goes with the declaration above it and moves no other.
 A part may hold several runs, so the split takes no line out of its order: a part file holds its runs in file order, one blank line between two.
 The skeleton holds one line, `//carry:part <part file name>`, in place of each run of a part, followed by the run's trailing blank lines.
 
+A run may begin and end inside a block.
+Where a block holds runs of more than one part, or of a part and `-`, the skeleton keeps the block's doc comment, its parentheses and its specs of `-`, and a `//carry:part` line in place of each run of a part: gofmt indents that line inside a block that keeps a spec, and not inside one that keeps none.
+The part holds such a run's specs in a `var` or `const` block of its own, with no doc comment.
+A comment group inside such a block that stands alone, with a blank line above it and no spec it documents, goes with the spec below it.
+A run inside a block ends at the block's closing parenthesis, so starts of one part at the end of one block and at the start of the next, or at the end of a block and after it, make two runs.
+A block that one part holds whole goes to that part with its doc comment and all its lines.
+
 Each part is a whole Go file of the shared file's package: `package <name>`, a blank line, the import declaration of the imports its own runs use and a blank line where they use any, then its runs.
-So the skeleton, the parts and the package's other files compile together, and each part is gofmt-clean.
-The joiner cuts each part at its starts and puts its k-th run in place of the part's k-th `//carry:part` line.
+So the skeleton, the parts and the package's other files compile together.
+Both programs write each file as `go/format` writes it, so each part and the skeleton align their own blocks, and a spec that a branch adds to a block realigns only its own part's lines.
+The joiner cuts each part at its starts, and takes two starts that follow each other in the part as one run unless a start of another part, or of `-`, that the split holds comes between their lines in the table.
+A block of the part with no doc comment, of the kind of a block that one of the part's `//carry:part` lines is inside, is one run on its own, whose specs go back between the parentheses of that line's block.
+It puts a part's k-th run in place of the part's k-th `//carry:part` line, formats the file it joins with `go/format`, so each block's alignment comes back as gofmt computes it, and writes a start line for each run.
 A split joins back into the shared file's bytes, and the skeleton split again is the skeleton alone.
+A copy whose declarations are not in the table's order, such as a branch's copy that moves a declaration past one of another part, may not join back: the carry then refuses its split as `malformed-split`.
 
 The shared file's import declaration must be the canonical one, which `split.go` checks before it splits, naming the first line that differs, so you can fix the file before the move.
 The canonical import declaration is one parenthesized `import (...)` block after the package clause and a blank line, with the standard library's paths (whose first element holds no dot), then the other paths, then the paths under `-local`, each group sorted by path and then by name, and a blank line between two groups; each import keeps its own line text, a trailing comment included.
@@ -295,10 +312,13 @@ A blank `_` import, and an import no code uses, stays in the skeleton.
 Code uses an import where it selects a name from an identifier that no declaration of the file shadows and that is the import's name: its explicit name, or the name `goimports` assumes from its path.
 A wrong guess, such as a package whose name is not the one its path suggests, shows as a compile error of a part, not as a silent change.
 
-`split.go` also refuses a file that does not parse, a NUL byte, a build constraint (a `//go:build` line, or a file name that only some systems build), cgo, a dot import, a table line that is not two fields, a part file name that is no Go file name every system builds, the shared file's own name, or a test file's where the shared file is none (or the other way), a start of two table lines, a start that names two declarations, two starts of one declaration or group, a `//carry:part` line in a file it takes runs from, and a run of a part, or a run after one, that does not begin after a blank line, where `gofmt` would add one before the `//carry:part` line.
+`split.go` also refuses a file that does not parse, a file that `go/format` would change (naming the first line that differs), a NUL byte, a build constraint (a `//go:build` line, or a file name that only some systems build), cgo, a dot import, a table line that is not two fields, a part file name that is no Go file name every system builds, the shared file's own name, or a test file's where the shared file is none (or the other way), a start of two table lines, a start that names two declarations, two starts of one declaration or group, a `//carry:part` line in a file it takes runs from, and a run of a part, or a run after one, that does not begin after a blank line.
+A `//carry:part` line has the form of a directive, which gofmt moves to the end of a doc comment that it touches outside a block, so each one outside a block keeps a blank line on both sides; inside a block, gofmt leaves it in place.
+It refuses a `const` block that the table cuts where a value uses `iota` or a spec repeats the values above it, naming the block's line: such a value depends on its place in the block.
+It refuses a block with no doc comment that a part holds whole beside a run of that part inside a cut block of the same kind, since the part file could not tell the two apart: give that block a doc comment.
 It names every problem on standard error and exits 1, so the carry refuses the split as `splitter-failed`.
-A part whose header is not the form above, or whose runs and `//carry:part` lines differ in number, fails the join: an edit of a part on `main` can do that, and the carry then merges that map's files one by one (above), while `legion-carry apply` refuses it as `malformed-split`.
-Their tests, `go -C tools test ./moves/gosplit`, split, join and compile a fixture, and carry a branch across a move made with them.
+A part whose header is not the form above, or whose runs and `//carry:part` lines differ in number or in which of them stand inside a block, fails the join: an edit of a part on `main` can do that, and the carry then merges that map's files one by one (above), while `legion-carry apply` refuses it as `malformed-split`.
+Their tests, `go -C tools test ./moves/gosplit`, split, join and compile two fixtures, and carry branches across moves made with them.
 
 ### A `go_decl_extract` map
 
@@ -435,7 +455,7 @@ bin=$(command -v legion-carry) || bin=
 ```
 
 If `bin` is empty, [build it from cybermonklabs/legion's `main`](#build-legion-carry) before you run the command.
-If the selected binary refuses a map as `unsupported-kind`, or refuses a map that `main` holds as `bad-move-map` with a reason that says the map's kind is none of the kinds it knows or that the map is not the manifest schema because of an unknown field, build it the same way and run the same command again with the new `"$bin"`.
+If the selected binary refuses a map as `unsupported-kind`, refuses a map that `main` holds as `bad-move-map` with a reason that says the map's kind is none of the kinds it knows or that the map is not the manifest schema because of an unknown field, or refuses a map that `main` holds as `malformed-split` with a reason that says the starts name the entries in a list that holds one path twice in a row, build it the same way and run the same command again with the new `"$bin"`.
 Build at most once for one carry.
 For any other refusal, failure or conflict, follow the handling below, and do not build.
 

@@ -28,6 +28,10 @@ var (
 	model string
 	//go:embed testdata/table
 	table string
+	//go:embed testdata/blocks.go
+	blocks string
+	//go:embed testdata/blocks.table
+	blocksTable string
 )
 
 // splitBin and joinBin are split.go and join.go, each built once for the package's tests.
@@ -161,6 +165,114 @@ func Label(t Task) string {
 	return other.Name() + lib.Prefix + t.Name
 }
 `
+
+	// everyTable names every top-level declaration and spec of the fixture, as a map's table
+	// should. It splits the fixture as testdata/table does: a start after one of the same part is
+	// in that one's run.
+	everyTable = `- Version
+model_asks.go Ask
+model_text.go Ask.Trimmed
+model_asks.go AskOpen
+model_asks.go AskClosed
+model_asks.go Describe
+model_tasks.go Task
+model_tasks.go ErrNoTask
+- Keep
+model_tasks.go Label
+model_asks.go Close
+`
+
+	// The split of testdata/blocks.go by testdata/blocks.table.
+	blocksSkeleton = `// Package model is the file the block tests of split.go and join.go split: its table,
+// testdata/blocks.table, cuts a var block and a const block between parts, and gives another
+// const block whole to one part.
+package model
+
+import (
+	"errors"
+	"fmt"
+)
+
+// Version comes before the first start, so the skeleton keeps it.
+const Version = "1"
+
+// The refusals of the package, which three parts and the skeleton share.
+var (
+	//carry:part model_asks.go
+	//carry:part model_tasks.go
+
+	//carry:part model_notes.go
+	ErrUnknown = errors.New("unknown")
+	//carry:part model_asks.go
+)
+
+//carry:part model_tasks.go
+
+// The limits of a note and of an ask, which two parts share.
+const (
+//carry:part model_notes.go
+//carry:part model_asks.go
+)
+
+// Describe names a task's kind.
+func Describe(kind string) string {
+	return fmt.Sprint("task ", kind)
+}
+`
+	blocksAsks = `package model
+
+import (
+	"errors"
+)
+
+var (
+	// ErrAskMissing is an ask no row holds.
+	ErrAskMissing = errors.New("ask missing")
+	ErrAskClosed  = errors.New("ask closed") // a closed ask takes no answer
+)
+
+var (
+	ErrAskStale = errors.New("ask stale")
+)
+
+const (
+	AskMax = 200
+)
+`
+	blocksTasks = `package model
+
+import (
+	"errors"
+	"fmt"
+)
+
+var (
+	ErrTask     = errors.New("task")
+	ErrTaskLate = fmt.Errorf("%w: late", ErrTask) // past its due date
+)
+
+// The kinds of a task, which its part holds whole.
+const (
+	TaskOpen = "open"
+	TaskDone = "done"
+)
+`
+	blocksNotes = `package model
+
+import (
+	"errors"
+)
+
+var (
+	// ErrNoteEmpty is a note with no text.
+	ErrNoteEmpty      = errors.New("note empty")
+	ErrNoteTooLongNow = errors.New("note too long")
+)
+
+const (
+	NoteMax = 4000
+)
+`
 )
 
 // record is one <path> <content> pair of the split protocol.
@@ -291,41 +403,10 @@ func vet(t *testing.T, files map[string]string) {
 	}
 }
 
-// split.go splits the fixture into its parts beside it and a skeleton, each a gofmt-clean Go
-// file, which compile together as the fixture's package; join.go joins them back into the
-// fixture's bytes; and the skeleton split again is the skeleton alone.
-func TestSplitAndJoin(t *testing.T) {
-	records := splitOf(t, table, shared, model)
-	want := []record{
-		{"pkg/model/model_asks.go", wantAsks},
-		{"pkg/model/model_text.go", wantText},
-		{"pkg/model/model_tasks.go", wantTasks},
-		{shared, wantSkeleton},
-	}
-	if !slices.Equal(records, want) {
-		t.Fatalf("split.go wrote\n%q\nwant\n%q", records, want)
-	}
-
-	whole, starts := joinOf(t, table, shared, records)
-	if whole != model {
-		t.Fatalf("join.go wrote\n%s\nwant the fixture\n%s", whole, model)
-	}
-	wantStarts := []start{
-		{"pkg/model/model_asks.go", lineOf(t, model, "// Ask is one ask.")},
-		{"pkg/model/model_text.go", lineOf(t, model, "// Trimmed is")},
-		{"pkg/model/model_tasks.go", lineOf(t, model, "// Task is one task.")},
-	}
-	if !slices.Equal(starts, wantStarts) {
-		t.Fatalf("join.go names the starts %v, want %v", starts, wantStarts)
-	}
-
-	if again := splitOf(t, table, shared, wantSkeleton); !slices.Equal(again, []record{{shared, wantSkeleton}}) {
-		t.Fatalf("the skeleton split again gives\n%q\nwant the skeleton alone", again)
-	}
-	if whole, starts := joinOf(t, table, shared, []record{{shared, model}}); whole != model || len(starts) != 0 {
-		t.Fatalf("join.go of the unsplit file alone wrote\n%s\n%v\nwant the file and no start", whole, starts)
-	}
-
+// compiles checks that each of records is a whole Go file as go/format writes it, and that they
+// compile together.
+func compiles(t *testing.T, records []record) {
+	t.Helper()
 	files := map[string]string{}
 	for _, r := range records {
 		if _, err := parser.ParseFile(token.NewFileSet(), r.path, r.content, parser.ParseComments); err != nil {
@@ -339,21 +420,268 @@ func TestSplitAndJoin(t *testing.T) {
 	vet(t, files)
 }
 
-// A Go file whose last line has no newline joins back to its own bytes: the skeleton's
-// //carry:part line in place of the last run has no newline either.
-func TestSplitAndJoinAFileWithNoFinalNewline(t *testing.T) {
-	src := "package model\n\n// A is a.\nfunc A() {}\n\n// B is b.\nfunc B() {}"
-	records := splitOf(t, "a.go A\nb.go B\n", shared, src)
+// split.go splits the fixture, by its table or by one that names every declaration, into its
+// parts beside it and a skeleton, each a gofmt-clean Go file, which compile together as the
+// fixture's package; join.go joins them back into the fixture's bytes, naming the start of each
+// run; and the skeleton split again is the skeleton alone.
+func TestSplitAndJoin(t *testing.T) {
 	want := []record{
-		{"pkg/model/a.go", "package model\n\n// A is a.\nfunc A() {}\n"},
-		{"pkg/model/b.go", "package model\n\n// B is b.\nfunc B() {}\n"},
-		{shared, "package model\n\n//carry:part a.go\n\n//carry:part b.go"},
+		{"pkg/model/model_asks.go", wantAsks},
+		{"pkg/model/model_text.go", wantText},
+		{"pkg/model/model_tasks.go", wantTasks},
+		{shared, wantSkeleton},
+	}
+	wantStarts := []start{
+		{"pkg/model/model_asks.go", lineOf(t, model, "// Ask is one ask.")},
+		{"pkg/model/model_asks.go", lineOf(t, model, "// The states of an ask.")},
+		{"pkg/model/model_asks.go", lineOf(t, model, "// Close closes")},
+		{"pkg/model/model_text.go", lineOf(t, model, "// Trimmed is")},
+		{"pkg/model/model_tasks.go", lineOf(t, model, "// Task is one task.")},
+		{"pkg/model/model_tasks.go", lineOf(t, model, "// Label names")},
+	}
+	for _, tab := range []string{table, everyTable} {
+		records := splitOf(t, tab, shared, model)
+		if !slices.Equal(records, want) {
+			t.Fatalf("split.go wrote, by the table\n%s\n%q\nwant\n%q", tab, records, want)
+		}
+		whole, starts := joinOf(t, tab, shared, records)
+		if whole != model {
+			t.Fatalf("join.go wrote, by the table\n%s\n%s\nwant the fixture\n%s", tab, whole, model)
+		}
+		if !slices.Equal(starts, wantStarts) {
+			t.Fatalf("join.go names the starts %v by the table\n%s\nwant %v", starts, tab, wantStarts)
+		}
+	}
+
+	if again := splitOf(t, table, shared, wantSkeleton); !slices.Equal(again, []record{{shared, wantSkeleton}}) {
+		t.Fatalf("the skeleton split again gives\n%q\nwant the skeleton alone", again)
+	}
+	if whole, starts := joinOf(t, table, shared, []record{{shared, model}}); whole != model || len(starts) != 0 {
+		t.Fatalf("join.go of the unsplit file alone wrote\n%s\n%v\nwant the file and no start", whole, starts)
+	}
+
+	compiles(t, want)
+}
+
+// split.go cuts a var block and a const block between parts: the skeleton keeps each block's doc
+// comment, its parentheses and its specs of "-", and a //carry:part line in place of each run of a
+// part, and the part holds the run's specs in a block of its own. A block one part holds whole
+// goes to it with its doc comment. Every file is as go/format writes it, aligned on its own, and
+// they compile together. join.go puts each run back in its place and formats the file, so the
+// fixture's alignment comes back, naming the start of each run; the skeleton split again is the
+// skeleton alone.
+func TestSplitAndJoinBlocks(t *testing.T) {
+	asks, tasks, notes := "pkg/model/model_asks.go", "pkg/model/model_tasks.go", "pkg/model/model_notes.go"
+	records := splitOf(t, blocksTable, shared, blocks)
+	want := []record{{asks, blocksAsks}, {tasks, blocksTasks}, {notes, blocksNotes}, {shared, blocksSkeleton}}
+	if !slices.Equal(records, want) {
+		t.Fatalf("split.go wrote\n%q\nwant\n%q", records, want)
+	}
+	whole, starts := joinOf(t, blocksTable, shared, records)
+	wantStarts := []start{
+		{asks, lineOf(t, blocks, "\t// ErrAskMissing is")}, {asks, lineOf(t, blocks, "\tErrAskStale")}, {asks, lineOf(t, blocks, "\tAskMax")},
+		{tasks, lineOf(t, blocks, "\tErrTask ")}, {tasks, lineOf(t, blocks, "// The kinds of a task")},
+		{notes, lineOf(t, blocks, "\t// ErrNoteEmpty is")}, {notes, lineOf(t, blocks, "\tNoteMax")},
+	}
+	if whole != blocks || !slices.Equal(starts, wantStarts) {
+		t.Fatalf("join.go wrote\n%s\nand the starts %v, want the fixture and %v", whole, starts, wantStarts)
+	}
+	if again := splitOf(t, blocksTable, shared, blocksSkeleton); !slices.Equal(again, []record{{shared, blocksSkeleton}}) {
+		t.Fatalf("the skeleton split again gives\n%q\nwant the skeleton alone", again)
+	}
+	compiles(t, records)
+}
+
+// A branch copy that adds a spec with a longer name inside a block cut between parts, for which
+// gofmt realigns the block's other specs, splits with the new spec in the part of the spec above
+// it: only that part's file differs from the split of the fixture, and the split joins back into
+// the copy.
+func TestASpecAddedInACutBlockChangesOnlyItsPart(t *testing.T) {
+	added, err := format.Source([]byte(strings.Replace(blocks, "// past its due date\n", "// past its due date\n\tErrTaskOverdueForLong = errors.New(\"task overdue\")\n", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := string(added)
+	if strings.Contains(copied, "\tErrAskClosed  = ") {
+		t.Fatalf("gofmt did not realign the block for the added spec:\n%s", copied)
+	}
+	tasks := `package model
+
+import (
+	"errors"
+	"fmt"
+)
+
+var (
+	ErrTask               = errors.New("task")
+	ErrTaskLate           = fmt.Errorf("%w: late", ErrTask) // past its due date
+	ErrTaskOverdueForLong = errors.New("task overdue")
+)
+
+// The kinds of a task, which its part holds whole.
+const (
+	TaskOpen = "open"
+	TaskDone = "done"
+)
+`
+	want := []record{{"pkg/model/model_asks.go", blocksAsks}, {"pkg/model/model_tasks.go", tasks}, {"pkg/model/model_notes.go", blocksNotes}, {shared, blocksSkeleton}}
+	records := splitOf(t, blocksTable, shared, copied)
+	if !slices.Equal(records, want) {
+		t.Fatalf("split.go wrote\n%q\nwant\n%q", records, want)
+	}
+	if whole, _ := joinOf(t, blocksTable, shared, records); whole != copied {
+		t.Fatalf("join.go wrote\n%s\nwant the copy\n%s", whole, copied)
+	}
+}
+
+// splitsAndJoins checks that split.go writes want for src by tab, each file as go/format writes
+// it, and that join.go joins want back into src, naming starts.
+func splitsAndJoins(t *testing.T, tab, src string, want []record, starts []start) {
+	t.Helper()
+	records := splitOf(t, tab, shared, src)
+	if !slices.Equal(records, want) {
+		t.Fatalf("split.go wrote\n%q\nwant\n%q", records, want)
+	}
+	for _, r := range records {
+		if formatted, err := format.Source([]byte(r.content)); err != nil || string(formatted) != r.content {
+			t.Fatalf("go/format changes %s (%v):\n%s", r.path, err, formatted)
+		}
+	}
+	if whole, got := joinOf(t, tab, shared, records); whole != src || !slices.Equal(got, starts) {
+		t.Fatalf("join.go wrote\n%s\nand the starts %v, want\n%s\nand %v", whole, got, src, starts)
+	}
+}
+
+// A comment group inside a cut block that stands alone, with a blank line above it and attached to
+// no spec, goes with the spec below it: it moves with that spec's run.
+func TestACommentAloneInABlockGoesWithTheSpecBelow(t *testing.T) {
+	const src = "package model\n\n// The codes.\nvar (\n\tA = 1\n\tB = 2\n\n" +
+		"\t// The codes of the second part, which stand apart.\n\n\t// C is c.\n\tC = 3\n\tD = 4\n)\n"
+	splitsAndJoins(t, "a.go A\nb.go C\n", src, []record{
+		{"pkg/model/a.go", "package model\n\nvar (\n\tA = 1\n\tB = 2\n)\n"},
+		{"pkg/model/b.go", "package model\n\nvar (\n\t// The codes of the second part, which stand apart.\n\n\t// C is c.\n\tC = 3\n\tD = 4\n)\n"},
+		{shared, "package model\n\n// The codes.\nvar (\n//carry:part a.go\n\n//carry:part b.go\n)\n"},
+	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 8}})
+}
+
+// A run inside a block ends at the block's closing parenthesis: starts of one part that follow
+// each other in the table, at the end of one block and the start of the next, or at the end of a
+// block and after it, make two runs.
+func TestARunEndsAtItsBlock(t *testing.T) {
+	const src = "package model\n\n// The first codes.\nvar (\n\tA = 1\n\tB = 2\n)\n\n" +
+		"// The second codes.\nvar (\n\tC = 3\n\tD = 4\n)\n\n// E is e.\nfunc E() {}\n"
+	splitsAndJoins(t, "a.go A\nb.go B\nb.go C\na.go D\na.go E\n", src, []record{
+		{"pkg/model/a.go", "package model\n\nvar (\n\tA = 1\n)\n\nvar (\n\tD = 4\n)\n\n// E is e.\nfunc E() {}\n"},
+		{"pkg/model/b.go", "package model\n\nvar (\n\tB = 2\n)\n\nvar (\n\tC = 3\n)\n"},
+		{shared, "package model\n\n// The first codes.\nvar (\n//carry:part a.go\n//carry:part b.go\n)\n\n" +
+			"// The second codes.\nvar (\n//carry:part b.go\n//carry:part a.go\n)\n\n//carry:part a.go\n"},
+	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/a.go", 12}, {"pkg/model/a.go", 15}, {"pkg/model/b.go", 6}, {"pkg/model/b.go", 11}})
+}
+
+// A //carry:part line has the form of a directive, which gofmt moves to the end of a doc comment
+// outside a block that it touches. So each one outside a block keeps a blank line on both sides,
+// while one inside a block touches the doc comment of the spec below it, and go/format leaves
+// both where they are.
+func TestGofmtLeavesEachPlaceWhereItIs(t *testing.T) {
+	const src = "package model\n\n// The codes.\nvar (\n\tA = 1\n\t// B is b, which the skeleton keeps.\n\tB = 2\n)\n\n" +
+		"// F is f.\nfunc F() {}\n\n// G is g, which the skeleton keeps.\nfunc G() {}\n"
+	splitsAndJoins(t, "a.go A\n- B\na.go F\n- G\n", src, []record{
+		{"pkg/model/a.go", "package model\n\nvar (\n\tA = 1\n)\n\n// F is f.\nfunc F() {}\n"},
+		{shared, "package model\n\n// The codes.\nvar (\n\t//carry:part a.go\n\t// B is b, which the skeleton keeps.\n\tB = 2\n)\n\n" +
+			"//carry:part a.go\n\n// G is g, which the skeleton keeps.\nfunc G() {}\n"},
+	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/a.go", 10}})
+}
+
+// Adjacent starts of one part make one run, with no blank line needed between them: the skeleton
+// holds one //carry:part line for the run, and join.go names one start for it.
+func TestAdjacentStartsOfOnePartAreOneRun(t *testing.T) {
+	const (
+		src      = "package model\n\n// A is a.\nfunc A() {}\n\n// B is b.\nvar b = 2\nvar c = 1\n\n// D is d.\nfunc D() {}\n"
+		adjacent = "a.go A\na.go b\na.go c\nd.go D\n"
+	)
+	records := splitOf(t, adjacent, shared, src)
+	want := []record{
+		{"pkg/model/a.go", "package model\n\n// A is a.\nfunc A() {}\n\n// B is b.\nvar b = 2\nvar c = 1\n"},
+		{"pkg/model/d.go", "package model\n\n// D is d.\nfunc D() {}\n"},
+		{shared, "package model\n\n//carry:part a.go\n\n//carry:part d.go\n"},
 	}
 	if !slices.Equal(records, want) {
 		t.Fatalf("split.go wrote\n%q\nwant\n%q", records, want)
 	}
-	if whole, _ := joinOf(t, "a.go A\nb.go B\n", shared, records); whole != src {
-		t.Fatalf("join.go wrote %q, want %q", whole, src)
+	whole, starts := joinOf(t, adjacent, shared, records)
+	if wantStarts := []start{{"pkg/model/a.go", 3}, {"pkg/model/d.go", 10}}; whole != src || !slices.Equal(starts, wantStarts) {
+		t.Fatalf("join.go wrote %q and the starts %v, want %q and %v", whole, starts, src, wantStarts)
+	}
+}
+
+// Where the table names every declaration, a branch copy that renames one moves that declaration
+// alone: in the middle of a run it stays in its run, and at the start of a run it goes with the
+// declaration above it, while the rest of its run stays in its part. The split joins back into the
+// copy.
+func TestARenamedDeclarationMovesAlone(t *testing.T) {
+	asks, text, tasks := "pkg/model/model_asks.go", "pkg/model/model_text.go", "pkg/model/model_tasks.go"
+	renamed := strings.NewReplacer("// Task is one task.\ntype Task struct", "// Job is one job.\ntype Job struct", "Label(t Task)", "Label(t Job)").Replace(model)
+	for _, tc := range []struct {
+		name, src string
+		want      []record
+		starts    []string
+	}{
+		{
+			name: "in the middle of a run",
+			src:  strings.ReplaceAll(model, "Describe", "Explain"),
+			want: []record{{asks, strings.ReplaceAll(wantAsks, "Describe", "Explain")}, {text, wantText}, {tasks, wantTasks}, {shared, wantSkeleton}},
+			starts: []string{
+				asks, "// Ask is one ask.", asks, "// The states of an ask.", asks, "// Close closes",
+				text, "// Trimmed is", tasks, "// Task is one task.", tasks, "// Label names",
+			},
+		},
+		{
+			name: "at the start of a run",
+			src:  renamed,
+			want: []record{
+				{asks, strings.Replace(wantAsks, "\n// Close closes", "\n// Job is one job.\ntype Job struct {\n\tName string\n}\n\n// Close closes", 1)},
+				{text, wantText},
+				{tasks, strings.NewReplacer("// Task is one task.\ntype Task struct {\n\tName string\n}\n\n", "", "Label(t Task)", "Label(t Job)").Replace(wantTasks)},
+				{shared, wantSkeleton},
+			},
+			starts: []string{
+				asks, "// Ask is one ask.", asks, "// The states of an ask.", asks, "// Close closes",
+				text, "// Trimmed is", tasks, "// ErrNoTask is", tasks, "// Label names",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			records := splitOf(t, everyTable, shared, tc.src)
+			if !slices.Equal(records, tc.want) {
+				t.Fatalf("split.go wrote\n%q\nwant\n%q", records, tc.want)
+			}
+			var wantStarts []start
+			for i := 0; i < len(tc.starts); i += 2 {
+				wantStarts = append(wantStarts, start{tc.starts[i], lineOf(t, tc.src, tc.starts[i+1])})
+			}
+			if whole, starts := joinOf(t, everyTable, shared, records); whole != tc.src || !slices.Equal(starts, wantStarts) {
+				t.Fatalf("join.go wrote\n%s\nand the starts %v, want the copy and %v", whole, starts, wantStarts)
+			}
+		})
+	}
+}
+
+// join.go reads the table's order as the order of the runs: two starts of a part that no start
+// of another part the split holds comes between in the table are one run, whatever their order in
+// the part. So a part that main reorders inside one run still joins, the run in its own order.
+func TestJoinKeepsARunReorderedInItsPart(t *testing.T) {
+	describe := "// Describe names an ask through a local variable that has an import's name.\nfunc Describe(a Ask) string {\n\tfmt := a\n\treturn fmt.ID + \": \" + fmt.Title\n}\n\n"
+	reorder := func(s string) string {
+		return strings.Replace(strings.Replace(s, describe, "", 1), "// The states of an ask.", describe+"// The states of an ask.", 1)
+	}
+	records := splitOf(t, everyTable, shared, model)
+	for i, r := range records {
+		if r.path == "pkg/model/model_asks.go" {
+			records[i].content = reorder(r.content)
+		}
+	}
+	if whole, _ := joinOf(t, everyTable, shared, records); whole != reorder(model) {
+		t.Fatalf("join.go wrote\n%s\nwant\n%s", whole, reorder(model))
 	}
 }
 
@@ -361,7 +689,8 @@ func TestSplitAndJoinAFileWithNoFinalNewline(t *testing.T) {
 // join back, naming every problem.
 func TestSplitRefuses(t *testing.T) {
 	const small = "package model\n\nimport (\n\t\"fmt\"\n)\n\n// A is a.\nfunc A() { fmt.Println() }\n\n// B is b.\nfunc B() {}\n"
-	group := "package model\n\n// The letters.\nconst (\n\tX = 1\n\tY = 2\n)\n\n// Z is z.\nvar Z = 3\n"
+	group := "package model\n\n// The letters.\ntype (\n\tX int\n\tY int\n)\n\n// Z is z.\nvar Z = 3\n"
+	cut := func(values string) string { return "package model\n\n// The kinds.\nconst (\n" + values + ")\n" }
 	for _, tc := range []struct {
 		name, shared, src, table string
 		says                     []string
@@ -369,6 +698,10 @@ func TestSplitRefuses(t *testing.T) {
 		{name: "input that is no whole Go file", src: "package model\n\nfunc {\n", table: "a.go A",
 			says: []string{"pkg/model/model.go is no whole Go file: pkg/model/model.go:3:6: expected 'IDENT'"}},
 		{name: "a NUL byte", src: small + "\x00", table: "a.go A", says: []string{fmt.Sprintf("pkg/model/model.go: a NUL byte at offset %d", len(small))}},
+		{name: "a file go/format would change", src: "package model\n\nvar a = 1\n\nvar  b = 2\n", table: "a.go a",
+			says: []string{"pkg/model/model.go:5: the file is not as go/format writes it from this line on"}},
+		{name: "a last line with no newline", src: "package model\n\nvar a = 1", table: "a.go a",
+			says: []string{"pkg/model/model.go:3: the file is not as go/format writes it from this line on"}},
 		{name: "a build constraint", src: "//go:build linux\n\n" + small, table: "a.go A",
 			says: []string{"pkg/model/model.go:1: a build constraint"}},
 		{name: "a file name only some systems build", shared: "pkg/model/model_linux.go", src: small, table: "a.go A",
@@ -393,6 +726,13 @@ func TestSplitRefuses(t *testing.T) {
 			says: []string{"table line 2: start Y names the declaration at line 4, which start X of table line 1 names"}},
 		{name: "a start that names two declarations", src: "package model\n\nfunc init() {}\n\nfunc init() {}\n", table: "a.go init",
 			says: []string{"table line 1: start init names 2 declarations, at lines 3, 5"}},
+		{name: "a cut inside a const block whose value uses iota", src: cut("\tA = iota\n\tB = 10\n"), table: "a.go A\nb.go B",
+			says: []string{"pkg/model/model.go:4: a const block the table cuts between parts, where a value uses iota or a spec repeats the values above it"}},
+		{name: "a cut inside a const block with an implicit value", src: cut("\tA = 1\n\tB\n"), table: "a.go A\nb.go B",
+			says: []string{"pkg/model/model.go:4: a const block the table cuts between parts, where a value uses iota or a spec repeats the values above it"}},
+		{name: "a block with no doc comment that a part holds whole beside its run in a cut block",
+			src: "package model\n\n// The codes.\nvar (\n\tA = 1\n\tB = 2\n)\n\nvar (\n\tC = 3\n)\n", table: "a.go A\nb.go B\na.go C",
+			says: []string{"pkg/model/model.go:9: a var block with no doc comment that part a.go holds whole, beside a run of that part inside a var block the table cuts"}},
 		{name: "part file names", src: small, table: "a/b.go A\nb.txt B\n_c.go A\nd_linux.go B\ne_test.go A\nmodel.go B",
 			says: []string{
 				"table line 1: part a/b.go is no Go file name of the shared file's directory",
@@ -408,6 +748,8 @@ func TestSplitRefuses(t *testing.T) {
 			says: []string{"pkg/model/model.go:5: a run that follows line 4 with no blank line between"}},
 		{name: "a //carry:part line in a file it splits", src: small + "\n//carry:part c.go\n", table: "a.go A",
 			says: []string{"pkg/model/model.go:13: a //carry:part line"}},
+		{name: "a //carry:part line in a block of a file it splits", src: "package model\n\n// The codes.\nvar (\n\t//carry:part c.go\n\tA = 1\n)\n", table: "a.go A",
+			says: []string{"pkg/model/model.go:5: a //carry:part line"}},
 		{name: "every problem at once", src: "//go:build linux\n\npackage model\n\nimport (\n\t. \"fmt\"\n)\n\n// A is a.\nfunc A() { Println() }\n", table: "a.go A\nb.go A",
 			says: []string{"pkg/model/model.go:1: a build constraint", "pkg/model/model.go:6: a dot import", "table line 2: start A again"}},
 	} {
@@ -429,9 +771,9 @@ func TestSplitRefuses(t *testing.T) {
 // join.go fails, exiting 1 and naming why, a split whose parts it cannot put back in their
 // places: the carry then merges the map's files one by one.
 func TestJoinFails(t *testing.T) {
-	split := splitOf(t, table, shared, model)
-	edit := func(p string, change func(string) string) []record {
-		out := slices.Clone(split)
+	split, blockSplit := splitOf(t, table, shared, model), splitOf(t, blocksTable, shared, blocks)
+	editOf := func(records []record, p string, change func(string) string) []record {
+		out := slices.Clone(records)
 		for i, r := range out {
 			if r.path == p {
 				out[i].content = change(r.content)
@@ -439,6 +781,7 @@ func TestJoinFails(t *testing.T) {
 		}
 		return out
 	}
+	edit := func(p string, change func(string) string) []record { return editOf(split, p, change) }
 	replace := func(old, new string) func(string) string {
 		return func(s string) string {
 			if !strings.Contains(s, old) {
@@ -449,9 +792,9 @@ func TestJoinFails(t *testing.T) {
 	}
 	text, asks, tasks := "pkg/model/model_text.go", "pkg/model/model_asks.go", "pkg/model/model_tasks.go"
 	for _, tc := range []struct {
-		name    string
-		records []record
-		says    string
+		name, tab string
+		records   []record
+		says      string
 	}{
 		{name: "a part whose header is not the form", records: edit(text, replace("package model\n\n", "package model\n")),
 			says: "part pkg/model/model_text.go: line 2 is not the blank line after its package clause"},
@@ -474,9 +817,12 @@ func TestJoinFails(t *testing.T) {
 			says: "entry pkg/other/model_extra.go is not in pkg/model, the shared file's directory"},
 		{name: "a skeleton whose import declaration is not the canonical one", records: edit(shared, replace("\t_ \"embed\"\n\t\"fmt\"\n", "\t\"fmt\"\n\t_ \"embed\"\n")),
 			says: `the skeleton pkg/model/model.go: the import declaration is not the canonical one (-local "example.com/m"): line 6 holds "\t\"fmt\"", and the canonical form holds "\t_ \"embed\"" there`},
+		{name: "a run inside a block that its part file holds outside one", tab: blocksTable,
+			records: editOf(blockSplit, "pkg/model/model_notes.go", replace("const (\n", "// NoteMax is a note's limit.\nconst (\n")),
+			says:    "part pkg/model/model_notes.go: run 2 is outside a block, and its place, skeleton line 28, is inside a const block"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			o := run(t, joinBin, table, shared, encode(tc.records))
+			o := run(t, joinBin, cmp.Or(tc.tab, table), shared, encode(tc.records))
 			if o.code != 1 || len(o.stdout) != 0 {
 				t.Fatalf("join.go exited %d and wrote %q, want exit 1 and nothing:\n%s", o.code, o.stdout, o.stderr)
 			}

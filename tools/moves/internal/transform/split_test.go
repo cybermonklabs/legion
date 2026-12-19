@@ -272,3 +272,56 @@ func TestSplitTransform(t *testing.T) {
 		}
 	})
 }
+
+// A joiner names a start for each run of an entry: an entry of several runs names its path once
+// per run, in ascending line order, and the join gives back every start. Starts of one path out of
+// that order, and a path the starts name again after another path, fail the join.
+func TestJoinNamesAStartForEachRun(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
+	const whole = "entry alpha\nentry beta\nentry alpha, again\n"
+	records := []transform.Record{
+		{Path: "docs/entry-alpha", Content: []byte("entry alpha\nentry alpha, again\n")},
+		{Path: "docs/entry-beta", Content: []byte("entry beta\n")},
+		{Path: "docs/guide.md", Content: []byte("@entry docs/entry-alpha\n@entry docs/entry-beta\n@entry docs/entry-alpha\n")},
+	}
+	// join runs a joiner that writes whole and then starts, each followed by a NUL byte.
+	join := func(t *testing.T, starts ...string) ([]byte, []transform.EntryStart, error) {
+		t.Helper()
+		m := besideMap()
+		m.Joiner = append([]string{"sh", "-c", `cat > /dev/null; printf '%s\0' "$@"`, "joiner", whole}, starts...)
+		_, m = splittest.WithRegistry(t, r, tree, m)
+		return transform.Join(ctx, r, m, records)
+	}
+
+	t.Run("a start for each run", func(t *testing.T) {
+		got, starts, err := join(t, "docs/entry-alpha", "1", "docs/entry-alpha", "3", "docs/entry-beta", "2")
+		if err != nil || string(got) != whole {
+			t.Fatalf("Join = %q, %v; want the joiner's file", got, err)
+		}
+		want := []transform.EntryStart{{Path: "docs/entry-alpha", Line: 1}, {Path: "docs/entry-alpha", Line: 3}, {Path: "docs/entry-beta", Line: 2}}
+		if !slices.Equal(starts, want) {
+			t.Fatalf("Join gives the starts %v, want %v", starts, want)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		starts []string
+		says   string
+	}{
+		{name: "starts of one path out of order", starts: []string{"docs/entry-alpha", "3", "docs/entry-alpha", "1", "docs/entry-beta", "2"},
+			says: "start 2 (docs/entry-alpha): line 1 does not follow line 3, the start of docs/entry-alpha before it"},
+		{name: "a path named again after another path", starts: []string{"docs/entry-alpha", "1", "docs/entry-beta", "2", "docs/entry-alpha", "3"},
+			says: `the starts name the entries ["docs/entry-alpha", "docs/entry-beta", "docs/entry-alpha"], and the joiner was given ["docs/entry-alpha", "docs/entry-beta"], in that order`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := join(t, tc.starts...)
+			var failed *transform.JoinFailure
+			if !errors.As(err, &failed) || !strings.Contains(failed.Reason, "not the joiner protocol's") || !strings.Contains(failed.Reason, tc.says) {
+				t.Fatalf("Join = %v, want a failed join saying %q", err, tc.says)
+			}
+		})
+	}
+}

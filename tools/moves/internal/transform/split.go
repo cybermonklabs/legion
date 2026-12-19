@@ -90,16 +90,16 @@ func (entries SplitEntries) invalidateChangedPaths(ctx context.Context, r *gitx.
 	return nil
 }
 
-// EntryStart is where an entry starts in its shared file: the entry's path, and the 1-based line
-// of the shared file at which the entry's content starts.
+// EntryStart is where a run of an entry starts in its shared file: the entry's path, and the
+// 1-based line of the shared file at which the run starts.
 type EntryStart struct {
 	Path string
 	Line int
 }
 
 // Joined is a whole shared file that a map with a joiner split: the blob and the mode the splitter
-// read, and the start of each entry in it, in the split's order, as the join check read them from
-// the joiner; none where the file holds no entry.
+// read, and the start of each run of each entry in it, in the split's order of the entries, as the
+// join check read them from the joiner; none where the file holds no entry.
 type Joined struct {
 	OID, Mode string
 	Starts    []EntryStart
@@ -374,7 +374,7 @@ func splitNext(ctx context.Context, m manifest.Manifest, oid, role string) strin
 
 // checkJoin runs m's joiner on the records m's splitter wrote for the blob oid, and refuses the
 // split as malformed-split unless the joiner gives back the blob's bytes and names the split's
-// entries in their order. It returns where each entry starts in the blob.
+// entries in their order. It returns where each run of each entry starts in the blob.
 func checkJoin(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid string, records []Record) ([]EntryStart, error) {
 	whole, starts, err := Join(ctx, r, m, records)
 	var failed *JoinFailure
@@ -415,11 +415,11 @@ func (f *JoinFailure) Error() string { return f.Reason }
 
 // Join runs m's joiner on records, in the splitter's form: each entry in the order given, then,
 // last, the skeleton at the shared path. The joiner writes, each part followed by a NUL byte, the
-// shared file, then one <path> <start line> pair for each entry, in the order of records, the start
-// line 1-based and decimal. Join returns the shared file and the entries' starts. A joiner that
-// exits non-zero, writes output that is not this form, or names other entries than records', in
-// their order, has failed the join: a *JoinFailure. One that cannot start is an error naming its
-// command.
+// shared file, then, for each entry in the order of records, one <path> <start line> pair for each
+// run of the entry, in ascending line order, the start line 1-based and decimal. Join returns the
+// shared file and the runs' starts. A joiner that exits non-zero, writes output that is not this
+// form, or names other entries than records', in their order, has failed the join: a
+// *JoinFailure. One that cannot start is an error naming its command.
 func Join(ctx context.Context, r *gitx.Repo, m manifest.Manifest, records []Record) ([]byte, []EntryStart, error) {
 	if len(records) == 0 {
 		return nil, nil, fmt.Errorf("join map %s's split: the records end with the skeleton, and there are none", m.ID)
@@ -446,9 +446,9 @@ func Join(ctx context.Context, r *gitx.Repo, m manifest.Manifest, records []Reco
 	return whole, starts, nil
 }
 
-// parseJoin reads a joiner's output, for the split's entries, as the shared file and one start for
-// each entry: problems are parts that break the protocol, a start named by its number, from 1, and
-// its path.
+// parseJoin reads a joiner's output, for the split's entries, as the shared file and the start of
+// each run of each entry: problems are parts that break the protocol, a start named by its number,
+// from 1, and its path.
 func parseJoin(out []byte, entries []Record) (whole []byte, starts []EntryStart, problems []string) {
 	if len(out) == 0 {
 		return nil, nil, []string{"the joiner wrote nothing: its output starts with the shared file"}
@@ -465,9 +465,12 @@ func parseJoin(out []byte, entries []Record) (whole []byte, starts []EntryStart,
 	}
 	lines := LineCount(whole)
 	named := make([]string, 0, len(pairs)/2)
+	last := map[string]int{}
 	for i := 0; i < len(pairs); i += 2 {
 		p, line := string(pairs[i]), string(pairs[i+1])
-		named = append(named, p)
+		if len(named) == 0 || named[len(named)-1] != p {
+			named = append(named, p)
+		}
 		name := fmt.Sprintf("start %d (%s)", i/2+1, p)
 		number, err := strconv.Atoi(line)
 		switch {
@@ -475,7 +478,10 @@ func parseJoin(out []byte, entries []Record) (whole []byte, starts []EntryStart,
 			problems = append(problems, fmt.Sprintf("%s: %q is no decimal line number", name, line))
 		case number < 1 || number > lines+1:
 			problems = append(problems, fmt.Sprintf("%s: line %d is outside the shared file's %d lines", name, number, lines))
+		case number <= last[p]:
+			problems = append(problems, fmt.Sprintf("%s: line %d does not follow line %d, the start of %s before it", name, number, last[p], p))
 		default:
+			last[p] = number
 			starts = append(starts, EntryStart{Path: p, Line: number})
 		}
 	}

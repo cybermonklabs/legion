@@ -13,15 +13,26 @@
 //
 // Each line of the table is "<part file name> <start declaration>"; blank lines and lines that
 // start with # are left out. A start declaration is the name of a top-level func, type, const or
-// var, or T.M for the method M of the type T; a name of a parenthesized const, var or type group
-// names the whole group. A run begins at the first line of its start's doc comment, or at the
-// declaration where it has none, and ends where the next run begins or at the end of the file.
-// The lines before the first run stay in the skeleton, as do the runs of the part "-". A start the
-// file does not hold has no run. The skeleton holds, in place of each other run, one line
+// var, or T.M for the method M of the type T; a name of a parenthesized type group names the whole
+// group. Each spec of a parenthesized var or const block is a declaration of its own, which its
+// first name names. A start begins at the first line of its declaration's doc comment, or at the
+// declaration where it has none. A run begins at a start and ends where a start of another part
+// begins or at the end of the file, so starts of one part that follow each other in the file make
+// one run. The lines before the first run stay in the skeleton, as do the runs of the part "-". A
+// start the file does not hold has no run. The skeleton holds, in place of each other run, one line
 // "//carry:part <part file name>" followed by the run's trailing blank lines. A part file is
 // "package <name>", a blank line, the import declaration of the imports its runs use and a blank
 // line where they use any, and its runs in file order, each without its trailing blank lines,
 // separated by one blank line.
+//
+// A run may begin and end inside a block. Where a block holds runs of more than one part, or of a
+// part and "-", the skeleton keeps the block's doc comment, its parentheses and its specs of "-",
+// and a //carry:part line in place of each run of a part, and the part holds the run's specs in a
+// var or const block of its own with no doc comment. A comment group inside such a block that
+// stands alone, with a blank line above it, goes with the spec below it, and a run inside it ends
+// at its closing parenthesis. A block one part holds whole goes to that part with its doc comment.
+// Each file is written as go/format writes it, so the joiner, which formats the file it joins,
+// gives back each block's alignment.
 //
 // The shared file's import declaration is the canonical one: one parenthesized block after the
 // package clause and a blank line, with the standard library's paths, then the other paths, then
@@ -32,15 +43,19 @@
 // its explicit name, or the name goimports assumes from its path.
 //
 // It refuses, naming every problem on standard error and exiting 1: input that is no whole Go
-// file, a NUL byte, a build constraint (a //go:build or // +build line, or a file name that only
-// some systems build), cgo, a dot import, an import declaration that is not the canonical one
-// (naming its first line that differs), a table line that is not two fields, a part file name
-// that is not a Go file name of the shared file's directory that every system builds, that is the
-// shared file's own name, or that is a test file's where the shared file is none (or the other
-// way), a start of two table lines, a start that names two declarations, two starts of one
-// declaration, a //carry:part line in a file it splits runs from, and a run of a part, or a run
-// after one, that does not begin after a blank line, where gofmt would add one before the
-// //carry:part line.
+// file, a file that go/format would change (naming its first line that differs), a NUL byte, a
+// build constraint (a //go:build or // +build line, or a file name that only some systems build),
+// cgo, a dot import, an import declaration that is not the canonical one (naming its first line
+// that differs), a table line that is not two fields, a part file name that is not a Go file name
+// of the shared file's directory that every system builds, that is the shared file's own name, or
+// that is a test file's where the shared file is none (or the other way), a start of two table
+// lines, a start that names two declarations, two starts of one declaration, a //carry:part line
+// in a file it splits runs from, a run of a part, or a run after one, that does not begin after a
+// blank line (a //carry:part line has the form of a directive, which gofmt moves to the end of a
+// doc comment it touches outside a block, so each one outside a block keeps a blank line on both
+// sides), a const block it cuts where a value uses iota or a spec repeats the values above it, and
+// a block with no doc comment that a part holds whole beside a run of that part inside a cut block
+// of the same kind, which the part file could not tell apart.
 //
 // join.go holds a copy of each helper below the split function that it also needs: go run builds
 // each program from its one file.
@@ -54,6 +69,7 @@ import (
 	"go/ast"
 	"go/build"
 	"go/build/constraint"
+	"go/format"
 	"go/parser"
 	"go/token"
 	"io"
@@ -86,11 +102,21 @@ func main() {
 	}
 }
 
-// run is the run of lines of the shared file that begins at line start (0-based) and ends at the
-// next run's start: part's, or the skeleton's where part is "-".
-type run struct {
+// The kinds of a piece of the shared file.
+const (
+	outside = iota // a declaration, or a block one part holds whole
+	header         // a cut block's lines up to its first spec
+	inside         // a spec of a cut block
+	closer         // a cut block's closing parenthesis
+)
+
+// piece is the lines of the shared file that begin at line start (0-based) and end where the next
+// piece begins: part's, or the skeleton's where part is "-". A piece inside a cut block names it.
+type piece struct {
 	start int
 	part  string
+	kind  int
+	block *ast.GenDecl
 }
 
 // split splits src, the shared file at shared, by the table's rows, into the protocol's output,
@@ -108,6 +134,9 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 	line := func(p token.Pos) int { return fset.Position(p).Line - 1 }
 
 	var problems []string
+	if formatted, err := format.Source(src); err != nil || !bytes.Equal(formatted, src) {
+		problems = append(problems, fmt.Sprintf("%s:%d: the file is not as go/format writes it from this line on, so its parts would not join back into its bytes: run gofmt on it", shared, firstDifference(src, formatted)))
+	}
 	for _, g := range file.Comments {
 		for _, c := range g.List {
 			if c.Pos() < file.Package && (constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text)) {
@@ -132,9 +161,8 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 		problems = append(problems, fmt.Sprintf("%s: the import declaration is not the canonical one (-local %q): %s", shared, local, diff))
 	}
 
-	declsOf := declsByName(file)
-	claimed := map[ast.Decl]row{}
-	var runs []run
+	unitsOf := unitsByName(file)
+	claimed := map[ast.Node]row{}
 	for i, r := range rows {
 		if problem := partProblem(r.part, shared); problem != "" {
 			problems = append(problems, fmt.Sprintf("table line %d: part %s %s", r.line, r.part, problem))
@@ -143,54 +171,132 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 			problems = append(problems, fmt.Sprintf("table line %d: start %s again, first at table line %d", r.line, r.start, rows[j].line))
 			continue
 		}
-		decls := declsOf[r.start]
-		if len(decls) > 1 {
+		units := unitsOf[r.start]
+		if len(units) > 1 {
 			var at []string
-			for _, d := range decls {
-				at = append(at, strconv.Itoa(line(d.Pos())+1))
+			for _, u := range units {
+				at = append(at, strconv.Itoa(line(u.node.Pos())+1))
 			}
-			problems = append(problems, fmt.Sprintf("table line %d: start %s names %d declarations, at lines %s", r.line, r.start, len(decls), strings.Join(at, ", ")))
+			problems = append(problems, fmt.Sprintf("table line %d: start %s names %d declarations, at lines %s", r.line, r.start, len(units), strings.Join(at, ", ")))
 			continue
 		}
-		if len(decls) == 0 {
+		if len(units) == 0 {
 			continue
 		}
-		if o, ok := claimed[decls[0]]; ok {
-			problems = append(problems, fmt.Sprintf("table line %d: start %s names the declaration at line %d, which start %s of table line %d names", r.line, r.start, line(decls[0].Pos())+1, o.start, o.line))
+		if o, ok := claimed[units[0].node]; ok {
+			problems = append(problems, fmt.Sprintf("table line %d: start %s names the declaration at line %d, which start %s of table line %d names", r.line, r.start, line(units[0].node.Pos())+1, o.start, o.line))
 			continue
 		}
-		claimed[decls[0]] = r
-		runs = append(runs, run{start: line(firstPos(decls[0])), part: r.part})
+		claimed[units[0].node] = r
 	}
-	slices.SortFunc(runs, func(a, b run) int { return a.start - b.start })
+
+	// Each unit belongs to its start's part, or to the part of the unit above it, and the units
+	// before the first start to the skeleton.
+	partOf := map[ast.Node]string{}
+	current := "-"
+	var decls []ast.Decl
+	for _, d := range file.Decls {
+		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.IMPORT {
+			continue
+		}
+		decls = append(decls, d)
+		nodes := []ast.Node{d}
+		if isBlock(d) {
+			nodes = nil
+			for _, s := range d.(*ast.GenDecl).Specs {
+				nodes = append(nodes, s)
+			}
+		}
+		for _, n := range nodes {
+			if r, ok := claimed[n]; ok {
+				current = r.part
+			}
+			partOf[n] = current
+		}
+	}
+	// below is the line at which a spec of a cut block begins that the spec above it ends at line
+	// above, and whose doc comment, or itself, begins at line own: the first comment group between
+	// the two with a blank line above it, which stands alone, goes with the spec below it.
+	below := func(above, own int) int {
+		for _, c := range file.Comments {
+			if l := line(c.Pos()); l > above && l < own && isBlank(lines[l-1]) {
+				return l
+			}
+		}
+		return own
+	}
+	var pieces []piece
+	var cut []*ast.GenDecl
+	for _, d := range decls {
+		if !isBlock(d) {
+			pieces = append(pieces, piece{start: line(firstPos(d)), part: partOf[d]})
+			continue
+		}
+		g := d.(*ast.GenDecl)
+		first := partOf[g.Specs[0]]
+		if !slices.ContainsFunc(g.Specs, func(s ast.Spec) bool { return partOf[s] != first }) {
+			pieces = append(pieces, piece{start: line(firstPos(g)), part: first})
+			continue
+		}
+		cut = append(cut, g)
+		pieces = append(pieces, piece{start: line(firstPos(g)), part: "-", kind: header})
+		for k, s := range g.Specs {
+			start := line(firstPos(s))
+			if k > 0 {
+				start = below(line(g.Specs[k-1].End()), start)
+			}
+			pieces = append(pieces, piece{start: start, part: partOf[s], kind: inside, block: g})
+		}
+		pieces = append(pieces, piece{start: line(g.Rparen), part: "-", kind: closer})
+	}
+	pieces = slices.CompactFunc(pieces, func(a, b piece) bool { return a.part == b.part })
+
 	splits := false
-	for i, r := range runs {
-		splits = splits || r.part != "-"
-		if (r.part != "-" || i > 0 && runs[i-1].part != "-") && !isBlank(lines[r.start-1]) {
-			problems = append(problems, fmt.Sprintf("%s:%d: a run that follows line %d with no blank line between, where gofmt would add one before the //carry:part line: start the run at a declaration after a blank line", shared, r.start+1, r.start))
+	for i, pc := range pieces {
+		splits = splits || pc.part != "-"
+		if (pc.kind == outside || pc.kind == header) && (pc.part != "-" || i > 0 && pieces[i-1].part != "-") && !isBlank(lines[pc.start-1]) {
+			problems = append(problems, fmt.Sprintf("%s:%d: a run that follows line %d with no blank line between, so a //carry:part line, which gofmt moves as a directive, would touch a declaration: start the run at a declaration after a blank line", shared, pc.start+1, pc.start))
 		}
 	}
 	for i, l := range lines {
-		if splits && strings.HasPrefix(l, "//carry:part") {
+		if splits && strings.HasPrefix(strings.TrimSpace(l), "//carry:part") {
 			problems = append(problems, fmt.Sprintf("%s:%d: a //carry:part line, which the joiner would read as the place of a part", shared, i+1))
+		}
+	}
+	for _, g := range cut {
+		if g.Tok == token.CONST && slices.ContainsFunc(g.Specs, placeBound) {
+			problems = append(problems, fmt.Sprintf("%s:%d: a const block the table cuts between parts, where a value uses iota or a spec repeats the values above it: such a value depends on its place in the block", shared, line(g.Pos())+1))
+		}
+	}
+	cutKinds := map[string]map[token.Token]bool{}
+	for _, pc := range pieces {
+		if pc.kind == inside && pc.part != "-" {
+			if cutKinds[pc.part] == nil {
+				cutKinds[pc.part] = map[token.Token]bool{}
+			}
+			cutKinds[pc.part][pc.block.Tok] = true
+		}
+	}
+	for _, d := range decls {
+		if g, ok := d.(*ast.GenDecl); ok && isBlock(g) && g.Doc == nil && !slices.Contains(cut, g) && cutKinds[partOf[g.Specs[0]]][g.Tok] {
+			problems = append(problems, fmt.Sprintf("%s:%d: a %s block with no doc comment that part %s holds whole, beside a run of that part inside a %s block the table cuts: its part file could not tell the two apart, so give the block a doc comment", shared, line(g.Pos())+1, g.Tok, partOf[g.Specs[0]], g.Tok))
 		}
 	}
 	if len(problems) > 0 {
 		return nil, problems
 	}
 
-	ends := make([]int, len(runs))
 	owner := make([]string, len(lines))
 	for i := range owner {
 		owner[i] = "-"
 	}
-	for i, r := range runs {
-		ends[i] = len(lines)
-		if i+1 < len(runs) {
-			ends[i] = runs[i+1].start
+	for i, pc := range pieces {
+		e := len(lines)
+		if i+1 < len(pieces) {
+			e = pieces[i+1].start
 		}
-		for l := r.start; l < ends[i]; l++ {
-			owner[l] = r.part
+		for l := pc.start; l < e; l++ {
+			owner[l] = pc.part
 		}
 	}
 	byName := map[string][]int{}
@@ -201,9 +307,9 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 	}
 	uses := map[string]map[int]bool{}
 	used := map[int]bool{}
-	for _, d := range file.Decls {
-		part := owner[line(d.Pos())]
-		ast.Inspect(d, func(n ast.Node) bool {
+	inspect := func(n ast.Node) {
+		part := owner[line(n.Pos())]
+		ast.Inspect(n, func(n ast.Node) bool {
 			if sel, ok := n.(*ast.SelectorExpr); ok {
 				if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil {
 					for _, i := range byName[id.Name] {
@@ -216,6 +322,15 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 			}
 			return true
 		})
+	}
+	for _, d := range decls {
+		if g, ok := d.(*ast.GenDecl); ok && slices.Contains(cut, g) {
+			for _, s := range g.Specs {
+				inspect(s)
+			}
+			continue
+		}
+		inspect(d)
 	}
 	importsOf := func(part string) []spec {
 		var out []spec
@@ -231,43 +346,79 @@ func split(src []byte, rows []row, shared, local string) ([]byte, []string) {
 	skeleton.WriteString(strings.Join(lines[:pkg], ""))
 	skeleton.WriteString(importRegion(importsOf("-"), local))
 	first := len(lines)
-	if len(runs) > 0 {
-		first = runs[0].start
+	if len(pieces) > 0 {
+		first = pieces[0].start
 	}
 	skeleton.WriteString(strings.Join(lines[end:first], ""))
 	var parts []string
 	bodies := map[string][]string{}
-	for i, r := range runs {
-		body := lines[r.start:ends[i]]
-		if r.part == "-" {
-			skeleton.WriteString(strings.Join(body, ""))
+	for i, pc := range pieces {
+		e := len(lines)
+		if i+1 < len(pieces) {
+			e = pieces[i+1].start
+		}
+		if pc.part == "-" {
+			skeleton.WriteString(strings.Join(lines[pc.start:e], ""))
 			continue
 		}
-		content, trailing := trimBlank(body)
-		if strings.HasSuffix(content, "\n") {
-			skeleton.WriteString("//carry:part " + r.part + "\n" + trailing)
-		} else {
-			// The file's last line has no newline: neither has the line in the run's place.
-			skeleton.WriteString("//carry:part " + r.part)
-			content += "\n"
+		content, trailing := trimBlank(lines[pc.start:e])
+		place := "//carry:part " + pc.part + "\n"
+		if pc.kind == inside {
+			place = "\t" + place
+			content = pc.block.Tok.String() + " (\n" + content + ")\n"
 		}
-		if bodies[r.part] == nil {
-			parts = append(parts, r.part)
+		skeleton.WriteString(place + trailing)
+		if bodies[pc.part] == nil {
+			parts = append(parts, pc.part)
 		}
-		bodies[r.part] = append(bodies[r.part], content)
+		bodies[pc.part] = append(bodies[pc.part], content)
 	}
 
 	var out bytes.Buffer
+	write := func(p, content string) []string {
+		formatted, err := format.Source([]byte(content))
+		if err != nil {
+			return []string{fmt.Sprintf("%s: go/format does not format the file it would write at %s: %v", shared, p, err)}
+		}
+		fmt.Fprintf(&out, "%s\x00%s\x00", p, formatted)
+		return nil
+	}
 	for _, part := range parts {
 		content := "package " + file.Name.Name + "\n\n"
 		if block := importBlock(importsOf(part), local); block != "" {
 			content += block + "\n"
 		}
-		content += strings.Join(bodies[part], "\n")
-		fmt.Fprintf(&out, "%s\x00%s\x00", path.Join(path.Dir(shared), part), content)
+		problems = append(problems, write(path.Join(path.Dir(shared), part), content+strings.Join(bodies[part], "\n"))...)
 	}
-	fmt.Fprintf(&out, "%s\x00%s\x00", shared, skeleton.String())
+	problems = append(problems, write(shared, skeleton.String())...)
+	if len(problems) > 0 {
+		return nil, problems
+	}
 	return out.Bytes(), nil
+}
+
+// placeBound reports whether s, a spec of a const block, has a value that depends on its place in
+// the block: it repeats the values of the spec above it, or a value uses iota.
+func placeBound(s ast.Spec) bool {
+	v := s.(*ast.ValueSpec)
+	return len(v.Values) == 0 || slices.ContainsFunc(v.Values, func(e ast.Expr) bool {
+		uses := false
+		ast.Inspect(e, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			uses = uses || ok && id.Name == "iota"
+			return !uses
+		})
+		return uses
+	})
+}
+
+// firstDifference is the 1-based line at which a and b first differ.
+func firstDifference(a, b []byte) int {
+	n := 0
+	for n < len(a) && n < len(b) && a[n] == b[n] {
+		n++
+	}
+	return bytes.Count(a[:n], []byte{'\n'}) + 1
 }
 
 // partProblem says why a table may not name part, a part file name, for the shared file shared,
@@ -350,11 +501,25 @@ func readTable(file string) ([]row, []string) {
 	return rows, problems
 }
 
-// declsByName indexes the top-level declarations of file other than its imports by each name a
-// start may give them: a func's name, a method's T.M, and each name a const, var or type
-// declaration, or group, declares.
-func declsByName(file *ast.File) map[string][]ast.Decl {
-	out := map[string][]ast.Decl{}
+// unit is a declaration a start may name: a top-level declaration other than an import, or a spec
+// of a parenthesized var or const block, its block.
+type unit struct {
+	node  ast.Node
+	block *ast.GenDecl
+}
+
+// isBlock reports whether d is a parenthesized var or const declaration of at least one spec,
+// whose specs are each a unit.
+func isBlock(d ast.Decl) bool {
+	g, ok := d.(*ast.GenDecl)
+	return ok && g.Lparen.IsValid() && (g.Tok == token.VAR || g.Tok == token.CONST) && len(g.Specs) > 0
+}
+
+// unitsByName indexes the units of file by each name a start may give them: a func's name, a
+// method's T.M, each name a type declaration or group, or a const or var declaration that is no
+// block, declares, and the first name of a spec of a block.
+func unitsByName(file *ast.File) map[string][]unit {
+	out := map[string][]unit{}
 	for _, d := range file.Decls {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
@@ -362,15 +527,19 @@ func declsByName(file *ast.File) map[string][]ast.Decl {
 			if d.Recv != nil && len(d.Recv.List) > 0 {
 				name = receiver(d.Recv.List[0].Type) + "." + name
 			}
-			out[name] = append(out[name], d)
+			out[name] = append(out[name], unit{node: d})
 		case *ast.GenDecl:
 			for _, s := range d.Specs {
 				switch s := s.(type) {
 				case *ast.TypeSpec:
-					out[s.Name.Name] = append(out[s.Name.Name], d)
+					out[s.Name.Name] = append(out[s.Name.Name], unit{node: d})
 				case *ast.ValueSpec:
+					if isBlock(d) {
+						out[s.Names[0].Name] = append(out[s.Names[0].Name], unit{node: s, block: d})
+						continue
+					}
 					for _, n := range s.Names {
-						out[n.Name] = append(out[n.Name], d)
+						out[n.Name] = append(out[n.Name], unit{node: d})
 					}
 				}
 			}
@@ -399,19 +568,22 @@ func receiver(e ast.Expr) string {
 	}
 }
 
-// firstPos is where d's run begins: at its doc comment, or at d where it has none.
-func firstPos(d ast.Decl) token.Pos {
-	switch d := d.(type) {
+// firstPos is where n, a declaration or a spec, begins as a start: at its doc comment, or at n
+// where it has none.
+func firstPos(n ast.Node) token.Pos {
+	var doc *ast.CommentGroup
+	switch n := n.(type) {
 	case *ast.FuncDecl:
-		if d.Doc != nil {
-			return d.Doc.Pos()
-		}
+		doc = n.Doc
 	case *ast.GenDecl:
-		if d.Doc != nil {
-			return d.Doc.Pos()
-		}
+		doc = n.Doc
+	case *ast.ValueSpec:
+		doc = n.Doc
 	}
-	return d.Pos()
+	if doc != nil {
+		return doc.Pos()
+	}
+	return n.Pos()
 }
 
 // spec is an import spec: its path, its explicit name ("" for none), and its text, from its name

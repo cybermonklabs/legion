@@ -1,8 +1,8 @@
-# The parts of testdata/model.go. AskClosed names its whole const group; the file holds no
-# Removed, so that line has no run.
+# The parts of testdata/model.go. AskOpen, the first spec of its const block, takes the block's
+# other spec with it; the file holds no Removed, so that line has no run.
 model_asks.go Ask
 model_text.go Ask.Trimmed
-model_asks.go AskClosed
+model_asks.go AskOpen
 model_tasks.go Task
 
 - Keep
