@@ -129,6 +129,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.MeaningVectorArms, err = meaningVectorArms(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.MeaningVectorArms && boot.SearchHedgeAfter > 0 {
+		return bootConfig{}, errHedgeBesideTheArms
+	}
 	if boot.MeaningVectorsFillPacing, err = meaningVectorsFillPacing(env); err != nil {
 		return bootConfig{}, err
 	}
@@ -306,6 +309,14 @@ func meaningVectorArms(env settingValues) (bool, error) {
 		return false, fmt.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q (expected on or off)", value)
 	}
 }
+
+// errHedgeBesideTheArms refuses the boot of a process that sets both DISPATCH_SEARCH_HEDGE_AFTER
+// and DISPATCH_MEANING_VECTOR_ARMS=on. With the arms on, a search of the present runs its vector
+// arms on a second connection beside its keyword read (api's search_meaning_vectors_parallel.go),
+// and the hedge starts a keyword read of its own on a third, which repeats the one the meaning
+// transaction already runs: one search would hold three of the pool's connections. Production sets
+// no hedge.
+var errHedgeBesideTheArms = errors.New("DISPATCH_SEARCH_HEDGE_AFTER and DISPATCH_MEANING_VECTOR_ARMS=on are both set: with the arms on, a search already runs its keyword read beside its vector arms on a second connection, and the hedge would repeat that read on a third; unset DISPATCH_SEARCH_HEDGE_AFTER or set DISPATCH_MEANING_VECTOR_ARMS=off")
 
 // searchHedgeAfter reads DISPATCH_SEARCH_HEDGE_AFTER, a Go duration with whitespace at either end
 // ignored: how long a search of the present lets its meaning statement run before it starts its

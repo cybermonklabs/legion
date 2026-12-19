@@ -62,3 +62,22 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 })
+
+// The boot refuses DISPATCH_SEARCH_HEDGE_AFTER beside DISPATCH_MEANING_VECTOR_ARMS=on, naming both
+// (errHedgeBesideTheArms): with the arms on, a search already runs its keyword read beside its
+// vector arms on a second connection, and the hedge's keyword read would take a third. The controls
+// are each setting alone, and the hedge beside the arms off, each of which boots.
+func TestTheBootRefusesTheHedgeBesideTheVectorArms(t *testing.T) {
+	t.Parallel()
+	refusedWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": "9s", "DISPATCH_MEANING_VECTOR_ARMS": "on"},
+		"DISPATCH_SEARCH_HEDGE_AFTER and DISPATCH_MEANING_VECTOR_ARMS=on are both set")
+	for _, overrides := range []map[string]string{
+		{"DISPATCH_SEARCH_HEDGE_AFTER": "9s"},
+		{"DISPATCH_MEANING_VECTOR_ARMS": "on"},
+		{"DISPATCH_SEARCH_HEDGE_AFTER": "9s", "DISPATCH_MEANING_VECTOR_ARMS": "off"},
+	} {
+		if _, err := resolveBootConfig(bootEnvironment(overrides)); err != nil {
+			t.Errorf("control: resolveBootConfig(%v) refused the boot: %v, want it to boot", overrides, err)
+		}
+	}
+}
