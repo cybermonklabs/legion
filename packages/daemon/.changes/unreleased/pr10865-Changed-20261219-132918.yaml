@@ -6,4 +6,4 @@ body: |-
     The answer loop's gh tool refuses `--attach` by name.
 time: 2026-12-19T13:29:18Z
 custom:
-    Issue: gh-guard-gh-2107
+    Issue: pr10865
