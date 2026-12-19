@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 
 import { type Listing, outOfDefaultProjectNames, rowsOfListing } from "../configurations";
 import {
   type Exemption,
   exemptions,
-  rowsOfFiles,
   type SuiteRow,
   specFiles,
   staleExemptions,
@@ -13,6 +13,7 @@ import {
 } from "../no-browser-rows";
 import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
+import type { RowsOfFilesRequest } from "./rows-of-files.worker";
 
 // Unlike e2e/__tests__/row-configurations.test.ts, this file imports no Playwright config: it
 // reads the suite from the specs' own source and the listings from subprocesses.
@@ -67,8 +68,29 @@ const clockListing = retained(
   )
 );
 
+/** `rowsOfFiles(e2eDirectory, files)`, built in a worker thread (`rows-of-files.worker.ts`).
+ *  The four listings' pipes are read by this thread's event loop, and building a scan's program
+ *  holds the thread it runs on until it ends: built on this thread, a scan would stop the reads,
+ *  so a listing that filled a pipe would wait for the scan while its bound kept counting. */
+function rowsOfFilesOnAWorker(files: readonly string[]): Promise<SuiteRow[]> {
+  const worker = new Worker(new URL("./rows-of-files.worker.ts", import.meta.url), {
+    workerData: { directory: e2eDirectory, files } satisfies RowsOfFilesRequest,
+  });
+  const { promise, resolve, reject } = Promise.withResolvers<SuiteRow[]>();
+  worker.once("message", (rows: SuiteRow[]) => {
+    resolve(rows);
+    void worker.terminate();
+  });
+  worker.once("error", reject);
+  // Bun delivers a worker's messages before its exit, so after an answer this changes nothing.
+  worker.once("exit", (code) =>
+    reject(new Error(`the scan's worker exited ${code} before it answered`))
+  );
+  return promise;
+}
+
 const scannedFiles = specFiles(e2eDirectory);
-const realRows = rowsOfFiles(e2eDirectory, scannedFiles);
+const realRows = await rowsOfFilesOnAWorker(scannedFiles);
 // Each rule is run over the suite once, here, because two tests below read each result: the one
 // that asserts it and the one that prints the evidence line only when every rule held.
 const realUnexplained = unexplainedRows(realRows, exemptions);
@@ -90,7 +112,7 @@ const compilerOptionsFixture = "__tests__/fixtures/compiler-options.fixture.ts";
 // One scan over all ten, because a scan is a program: read one file at a time it would build
 // ten of them, and each fixture's imports — the callbacks four of them pass by name out of a
 // module beside them — are resolved the same way either way.
-const fixtureRows = rowsOfFiles(e2eDirectory, [
+const fixtureRows = await rowsOfFilesOnAWorker([
   noBrowserFixture,
   browserFixture,
   unreadShapesFixture,
