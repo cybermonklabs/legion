@@ -248,7 +248,12 @@ const server = Bun.serve({
       ].map((ask) => ({ kind: "ask", type: "question", at: AT, ask }));
       return Response.json({
         items,
-        counts: { asks_waiting: items.length, threads_unread: 0, needs_you: items.length, by_type: {} },
+        counts: {
+          asks_waiting: items.length,
+          threads_unread: 0,
+          needs_you: items.length,
+          by_type: {},
+        },
         total: items.length,
       });
     }

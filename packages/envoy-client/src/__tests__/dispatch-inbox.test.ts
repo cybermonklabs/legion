@@ -196,7 +196,12 @@ function meInboxBody(
   ];
   return {
     items,
-    counts: { asks_waiting: asks.length, threads_unread: threads.length, needs_you: items.length, by_type: {} },
+    counts: {
+      asks_waiting: asks.length,
+      threads_unread: threads.length,
+      needs_you: items.length,
+      by_type: {},
+    },
     total: items.length,
   };
 }
@@ -204,7 +209,10 @@ function meInboxBody(
 /** The time of a thread row's newest reply, the moment its entry is ordered by. */
 function replyTime(thread: Record<string, unknown>): string {
   const reply = thread.reply;
-  return reply !== null && typeof reply === "object" && "created_at" in reply && typeof reply.created_at === "string"
+  return reply !== null &&
+    typeof reply === "object" &&
+    "created_at" in reply &&
+    typeof reply.created_at === "string"
     ? reply.created_at
     : "";
 }
@@ -263,7 +271,9 @@ const server = Bun.serve({
         }
       }
       const asks = (inboxAnswer === LISTED ? ROWS : inboxAnswer.body) as Record<string, unknown>[];
-      const replies = (repliesAnswer === LISTED ? repliesBody(threadRows(now), now) : repliesAnswer.body) as {
+      const replies = (
+        repliesAnswer === LISTED ? repliesBody(threadRows(now), now) : repliesAnswer.body
+      ) as {
         rows: Record<string, unknown>[];
       };
       return Response.json(meInboxBody(asks, replies.rows));

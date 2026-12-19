@@ -638,7 +638,12 @@ function inbox(when: When): Answered {
   return {
     body: {
       items,
-      counts: { asks_waiting: 3, threads_unread: threads.length, needs_you: 3 + threads.length, by_type: {} },
+      counts: {
+        asks_waiting: 3,
+        threads_unread: threads.length,
+        needs_you: 3 + threads.length,
+        by_type: {},
+      },
       total: items.length,
     },
     absent: [

@@ -86,9 +86,27 @@ const server = Bun.serve({
     if (pathname === "/api/v2/me/inbox") {
       const items = [
         mentionEntry(Date.now()),
-        askEntry("11111111-1111-4111-8111-111111111111", "DSP-1", "question", "human", "Which store?"),
-        askEntry("22222222-2222-4222-8222-222222222222", "DSP-2", "decision", "human", "Keep the cache?"),
-        askEntry("33333333-3333-4333-8333-333333333333", "DSP-3", "approval", "agent", "Approve spec.md?"),
+        askEntry(
+          "11111111-1111-4111-8111-111111111111",
+          "DSP-1",
+          "question",
+          "human",
+          "Which store?"
+        ),
+        askEntry(
+          "22222222-2222-4222-8222-222222222222",
+          "DSP-2",
+          "decision",
+          "human",
+          "Keep the cache?"
+        ),
+        askEntry(
+          "33333333-3333-4333-8333-333333333333",
+          "DSP-3",
+          "approval",
+          "agent",
+          "Approve spec.md?"
+        ),
       ];
       return Response.json({
         items,
@@ -142,7 +160,9 @@ describe("dispatch inbox reads the one Inbox read", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    const inboxReads = requests.filter((line) => line.includes("/inbox") || line.includes("/me/replies"));
+    const inboxReads = requests.filter(
+      (line) => line.includes("/inbox") || line.includes("/me/replies")
+    );
     expect(inboxReads).toEqual(["GET /api/v2/me/inbox?state=unread"]);
     expect(stdout.trimEnd().split("\n")).toEqual([
       "Needs you 2",
