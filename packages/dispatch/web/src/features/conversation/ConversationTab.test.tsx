@@ -2603,7 +2603,11 @@ test("on a return to the tab, each part that judges a delivery's capabilities is
     ],
     messages: [
       thread(message("message-1", { deliveries: [attempt()], target: "session:s1" }), [
-        message("reply-1", { created_at: "2026-09-09T00:01:00Z", in_reply_to: "message-1" }),
+        message("reply-1", {
+          created_at: "2026-09-09T00:01:00Z",
+          deliveries: [attempt({ message_id: "reply-1" })],
+          in_reply_to: "message-1",
+        }),
       ]),
     ],
   });
@@ -2618,14 +2622,16 @@ test("on a return to the tab, each part that judges a delivery's capabilities is
 
     view = render(tab({ "CORE-1": issueState() }, true, queryClient));
     expect(screen.getByText(wholeText("Worker no longer supports Send."))).toBeTruthy();
-    expect(screen.getByText(wholeText("Planner does not support Send — use BTW."))).toBeTruthy();
+    expect(screen.getAllByText(wholeText("Planner does not support Send — use BTW."))).toHaveLength(
+      2
+    );
     expect(
       within(screen.getByRole("list", { name: "Replies" })).getAllByRole("listitem")
     ).toHaveLength(1);
     expect(
       drawn,
-      "the draws of the targeted message's retry row and the comment's mention list"
-    ).toHaveBeenCalledTimes(2);
+      "the draws of the targeted message's retry row, its reply's and the comment's mention list"
+    ).toHaveBeenCalledTimes(3);
   } finally {
     view.unmount();
     drawn.mockRestore();
