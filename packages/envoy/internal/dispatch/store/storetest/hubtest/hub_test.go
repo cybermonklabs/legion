@@ -15,8 +15,8 @@ func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 // meanwhile reaches no wake, and once released the hub listens again on a new backend and signals
 // the wake, the catch-up a loop's missed notification rests on.
 //
-// Control: with Drop ending no connection, the notification reaches the wake while the dial is said
-// to be held, and the test fails there.
+// Control: with Drop ending no connection, the hub never redials, so Drop's wait for the hub to
+// wait on its held dial gives up, and the test fails there.
 func TestDropHoldsTheListenerHubsRedialUntilItsRelease(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
