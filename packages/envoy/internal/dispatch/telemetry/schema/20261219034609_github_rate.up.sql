@@ -126,7 +126,7 @@ SELECT
         if(arrayExists(w -> JSONType(w, 'used') NOT IN ('Int64', 'UInt64'), JSONExtractArrayRaw(message, 'windows')), 'windows.used', ''),
         if(arrayExists(c -> arrayExists(x -> JSONType(x, 'count') NOT IN ('Int64', 'UInt64'), JSONExtractArrayRaw(c, 'calls')), JSONExtractArrayRaw(message, 'callers')),
             'callers.calls.count', ''),
-        if(arrayExists(c -> arrayExists(x -> tupleElement(x, 'status_class') NOT IN ('2xx', '304', '3xx', '4xx', '5xx', 'error'), tupleElement(c, 'calls')), callers),
+        if(arrayExists(c -> arrayExists(x -> tupleElement(x, 'status_class') NOT IN ('2xx', '304', '3xx', '4xx', '5xx', 'error', 'refused'), tupleElement(c, 'calls')), callers),
             'callers.calls.status_class', ''),
         if(arrayExists(h -> tupleElement(h, 'scope_kind') NOT IN ('installation', 'app', 'user'), holds_set), 'holds_set.scope_kind', ''),
         if(arrayExists(h -> tupleElement(h, 'stops') NOT IN ('all', 'resource', 'caller'), holds_set), 'holds_set.stops', ''),

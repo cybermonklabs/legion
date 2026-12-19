@@ -53,6 +53,7 @@ type githubRateIdentity struct {
 	Seq              uint64 `json:"seq"`
 	Callers          []struct {
 		Calls []struct {
+			StatusClass string `json:"status_class"`
 			// Count is any JSON value: a test sends a count that is no number on purpose, and the
 			// route builds that message too, counting only the counts that are numbers.
 			Count any `json:"count"`
@@ -62,13 +63,15 @@ type githubRateIdentity struct {
 }
 
 // summary is the envelope's payload_summary of a message of identity, as the lane's example of the
-// kind words it (INFRA-3663's ci-lane-examples-json, version 1): "github rate dispatch
-// installation 171974194 seq 157: 57 calls, 1 hold".
+// kind words it (INFRA-3663's ci-lane-examples-json, version 7): "github rate dispatch
+// installation 171974194 seq 157: 57 calls, 1 hold". A call of status class refused, which the
+// program refused locally under a hold, never reached GitHub, so it is no call: the example's 57
+// calls leave its 3 refused out.
 func (identity githubRateIdentity) summary() string {
 	calls := uint64(0)
 	for _, caller := range identity.Callers {
 		for _, each := range caller.Calls {
-			if count, ok := each.Count.(float64); ok && count > 0 {
+			if count, ok := each.Count.(float64); ok && count > 0 && each.StatusClass != "refused" {
 				calls += uint64(count)
 			}
 		}
