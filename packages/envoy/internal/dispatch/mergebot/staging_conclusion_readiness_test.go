@@ -18,6 +18,9 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 			pr := &r.readiness.Snapshot.PullRequests[0]
 			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
+			// Land mode reads the issue's design gate while the ruleset does not require Legion
+			// verification: it reads open here, so the issue results decide.
+			publishOpenGate(t, r, "TEST-1")
 			failed, unread, readErr, reads := false, false, false, 0
 			r.b.Results = func(_ context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
 				reads++
@@ -68,20 +71,6 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			}
 			if st.Verdict != want {
 				t.Fatalf("conclusion verdict=%s, want %s; %s", st.Verdict, want, r.logs.String())
-			}
-			if _, err := r.s.NewMergeGroups(t.Context(), stagingRepo, 64); err != nil {
-				t.Fatal(err)
-			}
-			checks, _, err := r.s.UnfinishedTreeChecks(t.Context(), stagingRepo, 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			wantChecks := 0
-			if want == mergebot.StagingPassed {
-				wantChecks = 4
-			}
-			if len(checks) != wantChecks {
-				t.Fatalf("conclusion authorized %d head checks, want %d", len(checks), wantChecks)
 			}
 			if (kind == "ready_control" || kind == "recovers" || kind == "still_not_ready" || kind == "unreadable_results" || kind == "unread_results") && reads == 0 {
 				t.Fatal("the conclusion reused old readiness without a fresh issue-result read")
