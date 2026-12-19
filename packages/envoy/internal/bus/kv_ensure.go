@@ -64,7 +64,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	case errors.Is(err, nats.ErrBucketNotFound):
 		var unread atomic.Bool
 		note := func(sent bool, err error) {
-			if sent && (unanswered(err) || errors.Is(err, nats.ErrConnectionClosed) ||
+			if sent && (unanswered(err) || noLeader(err) || errors.Is(err, nats.ErrConnectionClosed) ||
 				errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrDisconnected)) {
 				unread.Store(true)
 			}

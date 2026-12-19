@@ -1,9 +1,10 @@
 kind: Fixed
 body: |-
   A bus start no longer ends its program when a member answers one of its stream or bucket
-  requests "JetStream system temporarily unavailable" (10008), which a member answers while the
-  cluster's JetStream has no leader. The start sends the request again until the leader answers it,
-  within the start's hang guard, and an error at that guard names the answer.
+  requests, a raise of a stream's copies among them, "JetStream system temporarily unavailable"
+  (10008), which a member answers while the cluster's JetStream has no leader. The start asks again
+  a few times a second until the leader answers, within the start's hang guard, and an error at that
+  guard names the answer.
 time: 2026-12-19T11:43:51Z
 custom:
     Issue: pr10834

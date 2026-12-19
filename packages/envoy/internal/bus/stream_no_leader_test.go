@@ -2,6 +2,7 @@ package bus
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -10,40 +11,59 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // noLeaderWaitLine is the line a start logs once a request of its stream ensure draws the answer
-// of a cluster with no JetStream leader (sentAgain). The test reads it as text, not through the
-// product's name, so that the rows also build against code without the wait.
+// of a cluster with no JetStream leader (sentAgain, updateStream). The test reads it as text, not
+// through the product's name, so that the rows also build against code without the wait.
 const noLeaderWaitLine = "envoy nats stream request answered that JetStream has no leader yet; sending it again"
 
-// noLeaderReply is a member's answer to a JetStream API request it cannot serve because the
-// cluster's meta group has no leader: nats-server's JSClusterNotAvailErr, which a member sends
-// once its meta group has had no leader for longer than its lost-quorum interval
-// (server/jetstream_cluster.go, isLeaderless).
-const noLeaderReply = `{"type":"io.nats.jetstream.api.v1.stream_create_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`
+// noLeaderReply is a member's answer to a JetStream API request of kind (create, update) it
+// cannot serve because the cluster's metadata group has no leader: nats-server's
+// JSClusterNotAvailErr, which a member sends once its metadata group is older than its lost-quorum
+// interval and it sees no leader (server/jetstream_cluster.go, isLeaderless).
+func noLeaderReply(kind string) []byte {
+	return fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.stream_%s_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`, kind)
+}
 
 // noStreamAnswer is a member's answer to a read of a stream the cluster does not hold.
 const noStreamAnswer = `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`
 
+// noLeaderForcing is what startMeetingNoLeader answers a start with: read, its answer to the start's
+// reads of the notification stream (STREAM.INFO), and refused, the kind of the request (create or
+// update) whose first send it answers 10008 (noLeaderReply).
+type noLeaderForcing struct {
+	read    []byte
+	refused string
+}
+
+// atCreate is the forcing of a start that creates the notification stream: its read finds none, and
+// its create draws 10008.
+var atCreate = noLeaderForcing{read: []byte(noStreamAnswer), refused: "create"}
+
+// atRaise is the forcing of a start that raises the notification stream as it stood at read: its
+// read finds that stream, and its update draws 10008.
+func atRaise(read []byte) noLeaderForcing { return noLeaderForcing{read: read, refused: "update"} }
+
 // startMeetingNoLeader runs a start of a deployed program (ConnectOwningStream with options) on
-// cluster through one member that does not lead its meta group, while that member hears no other
-// (testnats.Cluster.FreezeRoutes), so it answers nothing that needs the meta leader. The start's
-// read of the stream is answered "stream not found" and its first create of it the answer of a
-// cluster with no JetStream leader (noLeaderReply), both from a subscriber on that member
-// that then stops answering, as nats-server answers once its meta group has lost its leader for
-// longer than its lost-quorum interval (the member itself answers so too a few seconds into the
-// freeze). With elect, the routes are thawed as soon as the start has logged that it waits for a
-// leader (noLeaderWaitLine) or has returned, so the members elect one; without it, they stay
-// frozen and no member ever leads. It answers what the start returned.
-func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, elect bool, options ...ConnectOption) (*Client, error) {
+// cluster through one member that does not lead its metadata group, while that member hears no other
+// (testnats.Cluster.FreezeRoutes), so nothing that needs the metadata leader is answered by the
+// cluster. A subscriber on that member answers the start's reads of the stream and the first send of
+// the request forcing names with 10008, as a member whose metadata group has no leader answers, and
+// then stops answering. With thaw, the routes are thawed as soon as the start has logged that it
+// waits for a leader (noLeaderWaitLine) or has returned, so the cluster's own leader answers; the
+// freeze is usually shorter than raft's 4 s minimum election timeout, so no election need follow.
+// Without thaw, the routes stay frozen and no member ever answers as a leader. It answers what the
+// start returned.
+func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, forcing noLeaderForcing, thaw bool, options ...ConnectOption) (*Client, error) {
 	t.Helper()
 	member := (max(cluster.MetaLeader(), 0) + 1) % len(cluster.Servers)
 	if member == cluster.MetaLeader() {
-		t.Fatalf("control: member %d leads the JetStream meta group, want a member that does not", member)
+		t.Fatalf("control: member %d leads the JetStream metadata group, want a member that does not", member)
 	}
 	answering := testnats.Connect(t, cluster.Servers[member].URL())
 	t.Cleanup(answering.Close)
@@ -57,28 +77,28 @@ func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, elect bool, o
 			}
 		})
 	}
-	read, err := answering.Subscribe("$JS.API.STREAM.INFO."+Stream, func(msg *nats.Msg) { _ = msg.Respond([]byte(noStreamAnswer)) })
+	read, err := answering.Subscribe("$JS.API.STREAM.INFO."+Stream, func(msg *nats.Msg) { _ = msg.Respond(forcing.read) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	create, err := answering.Subscribe("$JS.API.STREAM.CREATE."+Stream, func(msg *nats.Msg) {
+	refuse, err := answering.Subscribe("$JS.API.STREAM."+strings.ToUpper(forcing.refused)+"."+Stream, func(msg *nats.Msg) {
 		select {
 		case <-refused:
 			return
 		default:
 		}
-		_ = msg.Respond([]byte(noLeaderReply))
+		_ = msg.Respond(noLeaderReply(forcing.refused))
 		close(refused)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	subs = []*nats.Subscription{read, create}
+	subs = []*nats.Subscription{read, refuse}
 	if err := answering.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	thaw := cluster.FreezeRoutes(t)
-	t.Cleanup(thaw)
+	unfreeze := cluster.FreezeRoutes(t)
+	t.Cleanup(unfreeze)
 
 	logs := &logtest.Buffer{}
 	type started struct {
@@ -91,10 +111,10 @@ func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, elect bool, o
 			slices.Concat(options, []ConnectOption{WithLogger(slog.New(slog.NewJSONHandler(logs, nil)))})...)
 		done <- started{client, err}
 	}()
-	testwait.Receive(t, "the start's create to draw the answer of a cluster with no JetStream leader", refused)
+	testwait.Receive(t, fmt.Sprintf("the start's %s to draw the answer of a cluster with no JetStream leader", forcing.refused), refused)
 	stopAnswering()
 	var result started
-	if elect {
+	if thaw {
 		testwait.Until(t, "the start to say it waits for a JetStream leader, or to return", func() (string, bool) {
 			select {
 			case result = <-done:
@@ -103,7 +123,7 @@ func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, elect bool, o
 			}
 			return logs.String(), strings.Contains(logs.String(), noLeaderWaitLine)
 		})
-		thaw()
+		unfreeze()
 	}
 	if result.client == nil && result.err == nil {
 		result = testwait.Receive(t, "the start to return", done)
@@ -114,11 +134,11 @@ func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, elect bool, o
 	return result.client, result.err
 }
 
-// startOnClusterAfterNoLeader is startOnCluster through a cluster whose JetStream elects a leader
-// only after the start's create drew the answer that it has none (startMeetingNoLeader).
+// startOnClusterAfterNoLeader is startOnCluster through a cluster whose leader answers only after
+// the start's create drew the answer that JetStream has none (startMeetingNoLeader, atCreate).
 func startOnClusterAfterNoLeader(t *testing.T, cluster *testnats.Cluster, options ...ConnectOption) *Client {
 	t.Helper()
-	client, err := startMeetingNoLeader(t, cluster, true, options...)
+	client, err := startMeetingNoLeader(t, cluster, atCreate, true, options...)
 	if err != nil {
 		t.Fatalf("start with %d options: %v", len(options), err)
 	}
@@ -126,14 +146,14 @@ func startOnClusterAfterNoLeader(t *testing.T, cluster *testnats.Cluster, option
 }
 
 // A start whose create of the notification stream draws the answer of a cluster with no JetStream
-// leader (10008, "JetStream system temporarily unavailable") creates the stream once the cluster
-// has a leader again, within its hang guard: that answer is a cluster between leaders, which a
-// loaded machine's missed heartbeats bring about, not a refusal of the create. A start on a cluster
-// that never elects one ends at its hang guard, with an error that still names that answer. The
-// rows run the start through a member cut off from the others (startMeetingNoLeader).
-func TestAStartWhoseCreateMeetsAClusterWithNoLeaderCreatesTheStreamOnceOneIsElected(t *testing.T) {
+// leader (10008, "JetStream system temporarily unavailable") creates the stream once a leader
+// answers, within its hang guard: that answer is a cluster between leaders, which a loaded machine's
+// missed heartbeats bring about, not a refusal of the create. A start on a cluster where no leader
+// ever answers ends at its hang guard, with an error that still names that answer. The rows run the
+// start through a member cut off from the others (startMeetingNoLeader).
+func TestAStartWhoseCreateMeetsAClusterWithNoLeaderCreatesTheStreamOnceALeaderAnswers(t *testing.T) {
 	t.Parallel()
-	t.Run("a leader is elected", func(t *testing.T) {
+	t.Run("a leader answers", func(t *testing.T) {
 		t.Parallel()
 		cluster, js := startClusterJetStream(t)
 		startOnClusterAfterNoLeader(t, cluster, WithReplicas(1))
@@ -141,19 +161,69 @@ func TestAStartWhoseCreateMeetsAClusterWithNoLeaderCreatesTheStreamOnceOneIsElec
 			t.Fatalf("the stream the start created has %d copies, want 1", info.Config.Replicas)
 		}
 	})
-	t.Run("no leader is elected", func(t *testing.T) {
+	t.Run("no leader answers", func(t *testing.T) {
 		t.Parallel()
 		cluster := testnats.StartCluster(t, 3)
 		guard := 15 * time.Second
-		_, err := startMeetingNoLeader(t, cluster, false, WithReplicas(1), WithStartHangGuard(guard))
+		_, err := startMeetingNoLeader(t, cluster, atCreate, false, WithReplicas(1), WithStartHangGuard(guard))
 		var refusal *nats.APIError
 		switch {
 		case err == nil:
-			t.Fatal("the start on a cluster that never elected a JetStream leader returned no error")
+			t.Fatal("the start on a cluster where no JetStream leader answered returned no error")
 		case !errors.Is(err, errHangGuard):
-			t.Fatalf("the start on a cluster that never elected a JetStream leader answered %v, want its hang guard of %s to end it", err, guard)
+			t.Fatalf("the start on a cluster where no JetStream leader answered answered %v, want its hang guard of %s to end it", err, guard)
 		case !errors.As(err, &refusal) || refusal.ErrorCode != nats.JSErrCodeJetStreamNotAvailable:
 			t.Fatalf("the start that its hang guard ended answered %v, want the error to name the cluster's answer that it had no leader (%d)", err, nats.JSErrCodeJetStreamNotAvailable)
 		}
 	})
+}
+
+// A start whose raise of the notification stream's copies draws the answer of a cluster with no
+// JetStream leader raises the stream once a leader answers, as a create does: the update is read
+// back and sent again (updateStream), the shape of stream_replicas_test.go's raise of a one-copy
+// stream to three copies. The first start creates the stream with one copy; the second, with three,
+// reads that stream and sends its raise through a member cut off from the others
+// (startMeetingNoLeader, atRaise), whose read answers the stream as the first start left it.
+func TestAStartWhoseRaiseMeetsAClusterWithNoLeaderRaisesTheStreamOnceALeaderAnswers(t *testing.T) {
+	t.Parallel()
+	cluster, js := startClusterJetStream(t)
+	startOnCluster(t, cluster, WithReplicas(1))
+	testnats.AwaitSettledStream(t, js, Stream)
+	reader := testnats.Connect(t, cluster.Servers[0].URL())
+	t.Cleanup(reader.Close)
+	read, err := reader.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+Stream, nil)
+	if err != nil {
+		t.Fatalf("read the one-copy stream: %v", err)
+	}
+	if _, err := startMeetingNoLeader(t, cluster, atRaise(read.Data), true, WithReplicas(3)); err != nil {
+		t.Fatalf("the start that raises the stream to three copies: %v", err)
+	}
+	if info := testnats.AwaitSettledStream(t, js, Stream); info.Config.Replicas != 3 {
+		t.Fatalf("the stream the start raised has %d copies, want 3", info.Config.Replicas)
+	}
+}
+
+// noLeader reads the 10008 of either client's JetStream error, wrapped or not, and no other code:
+// the legacy context's *nats.APIError, which a start's stream requests answer, and the jetstream
+// package's *jetstream.APIError, which a bucket's handle open answers (EnsureKeyValue).
+func TestNoLeaderReadsTheNoLeaderAnswerOfEitherClient(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"the legacy context's 10008", &nats.APIError{Code: 503, ErrorCode: nats.JSErrCodeJetStreamNotAvailable}, true},
+		{"the jetstream package's 10008", &jetstream.APIError{Code: 503, ErrorCode: jetstream.ErrorCode(nats.JSErrCodeJetStreamNotAvailable)}, true},
+		{"the legacy context's 10008, wrapped", fmt.Errorf("KV_x STREAM.CREATE: %w", &nats.APIError{Code: 503, ErrorCode: nats.JSErrCodeJetStreamNotAvailable}), true},
+		{"the jetstream package's 10008, wrapped", fmt.Errorf("open KV_x: %w", &jetstream.APIError{Code: 503, ErrorCode: jetstream.ErrorCode(nats.JSErrCodeJetStreamNotAvailable)}), true},
+		{"another 503, insufficient resources", &nats.APIError{Code: 503, ErrorCode: 10023}, false},
+		{"the jetstream package's other 503", &jetstream.APIError{Code: 503, ErrorCode: 10023}, false},
+		{"no JetStream error", errors.New("nats: timeout"), false},
+		{"no error", nil, false},
+	} {
+		if got := noLeader(row.err); got != row.want {
+			t.Errorf("%s: noLeader(%v) = %t, want %t", row.name, row.err, got, row.want)
+		}
+	}
 }
