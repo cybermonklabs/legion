@@ -112,7 +112,7 @@ In a repository in check mode, a checks settlement at the head of a pull request
 Each run id asks at most once and a newer one asks again, so a run of that name by another App, which no read returns, asks at most once.
 No read writes `approval_check_asked`, so a read that stored a run still running stops no ask of that run's completion.
 The refresh reads the asked pull requests with the approvals it reads, and ends each ask it took, whether the read wrote, failed, or found no pull request.
-An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, and no wake repeats the read of that run: a settlement of a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next complete pass reads it.
+An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, with that pull request's own answer or failure as its reason, never another pull request's (`answerApprovalCheckAsks`), and no wake repeats the read of that run: a settlement of a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next complete pass reads it.
 An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
 The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
 A pull request whose reviews are unread is not read again by a refresh: the next complete pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
@@ -125,6 +125,8 @@ An agreeing row needs no GitHub read for attribution.
 If an issue link already owes a read, that read repairs the row instead.
 An incomplete attribution read leaves the rank unread and records the retry with the head row.
 The complete pass takes old retries before repairs can add new ones, so it does not retry a failed repair in the same pass.
+A repair that fails while the head row and the facts hold different heads marks the pull request's state unread, with that failure as its reason (`WindowReconcile.headRow`).
+The reason stands, in every write of the facts a later pass makes, until a repair succeeds or the head row agrees with a read, also through a pass that leaves the repair to a read an issue link owes; the same failure on a later pass writes nothing.
 If GitHub answers that a lower layer is closed or merged, the window omits it from the stack even when the attribution read cannot repair its open row.
 This observation does not record a merge or change issue attribution.
 An authoritative open read or a newer event that says the pull request is open clears it.
@@ -197,8 +199,12 @@ A review GitHub answers with no author, commit or time is no opinion and is left
 A pull request's opinionated reviews are read at most ten pages deep; one with more, or whose further review page answers null, fails or does not advance, is still recorded, with its head and facts from the read and its reviews marked unread, so it stays in the window as Not judged on its reviews, unless it is outside the merge queue and GitHub answers it `CONFLICTING` at its head and base, which refuses it before its reviews are read.
 That write has a one-second bound of its own, so a review page that the pass's deadline or a cancellation cut short still records the pull request.
 After a rate limit, the pass's deadline or a cancellation, its head row waits for the next pass, since only a GitHub read of the pull request writes a missing head row.
-Of the reads that leave reviews unread, only a review query that fails fails the pass: more pages than the bound, a null page or a page cursor that does not advance leave that one pull request's reviews unread and fail nothing.
-A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then fails; a rate limit, the pass's deadline or a cancellation stops the list at once.
+Of the reads that leave reviews unread, only a review query that fails fails the pass: more pages than the bound, a null page or a page cursor that does not advance leave that one pull request's reviews unread and fail nothing, though each keeps its cause beside the mark and puts the pull request in the pass's WARN line (below), as a failed query does.
+A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then the retained pull requests (`readRetained`), then fails, and `read_at` stays at the last complete read.
+Nor does a GraphQL error GitHub answers for one pull request of the list, other than for its stack or its approval check: where GitHub names the pull request's number, its state and reviews are marked unread with GitHub's answer as their reason and the pass reads it no further, and the pass reads the rest of the list and the retained pull requests, then fails (`acceptWindowErrors`, `readOpen`).
+A direct read of a retained pull request that fails does not stop the direct reads either: the pass reads the pull requests after it, then fails.
+A GraphQL error GitHub answers for one pull request of a direct read, other than for its stack or its approval check, marks that pull request's state and reviews unread with GitHub's answer, and a query of the direct read that GitHub refuses whole marks the reviews of its own pull requests unread; either way the direct read goes on to the rest and the pass fails, but GitHub's answer that no such pull request exists (`NOT_FOUND`) is an answer and fails nothing (`readDirect`).
+A rate limit, the pass's deadline or a cancellation stops the list or the direct reads at once.
 One repository's failed read, a rate limit's included, does not stop the next one's: GitHub budgets each installation of the App apart, its GraphQL points as well as its REST calls, so a limit met on one repository's installation leaves another installation's repository to be read, and a repository on the limited installation has its reads held by the [shared ledger](/legion/dispatch/server/processes/#running-more-than-one-process) before any is sent (`github_rate_limits`).
 The pass's error names each repository whose read failed, and only the pass's deadline or a cancellation ends it.
 
@@ -210,7 +216,8 @@ On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of
 The same day it priced the approval check's selection alone on a list page of 100 of that repository's open pull requests: 4 points with two suites and two runs in each, which the read asks (`windowApprovalCheckPage`), 4 with two suites and one run, 3 with one of each and 7 with five of each, against 1 point for the page without the selection.
 An installation has 5,000 primary points an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
 Each pass logs its queries, points, open pull request list pages (`open_pages`), GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
-It counts head lookups that returned or stamped a row separately: missing heads (`heads_written`), mismatched heads or branches (`heads_repaired`), and completed owed attribution reads (`heads_read`).
+It counts head lookups GitHub answered separately: missing heads (`heads_written`), mismatched heads or branches (`heads_repaired`), and completed owed attribution reads (`heads_read`); a lookup GitHub refused counts in none of them.
+Each pass and each refresh also logs one WARN line for each pull request a read left a fact of unread (`dispatch: merge window reconcile: a pull request's facts are left unread`): the repository, the number, and under `unread` each fact with the whole answer that left it so, GitHub's own or the read's failure (`WindowReconcile.logUnread`).
 The `requests` field in each pass and refresh log counts HTTP attempts by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It includes retries, attribution reads, installation lookups, and token mints.
 An empty installation ID means the client did not know it, and status `0` means the attempt received no HTTP response.
@@ -358,12 +365,15 @@ Every verdict is `completed`:
 | Waiting for the queue cap | failure | `Waiting for the queue cap: #<n> waits for a place in a queue capped at <cap>` |
 | Waiting for a layer below it | failure | `Waiting for #<lower>, a layer below it, to enter first` |
 
-A fact not read can be an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), `the delivery rank of #<n>`, `the state of #<n> at <sha7>`, `the reviews of #<n>`, `the checks of #<n> at <sha7>`, `the queue of #<n>`, a holder's readiness (`the state of #<q>`), `the stack of #<n>`, `the approval carry of #<n>`, a conflict the worker did not answer (`the conflict of #<x> with #<q>`), or GitHub itself.
+A fact not read can be an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), `the delivery rank of #<n>`, a fact of a pull request's readiness that a read did not answer (`the state of #<n> at <sha7>`, `the reviews of #<n>`, `the checks of #<n> at <sha7>`, `the approval check of #<n> at <sha7>` or `the queue of #<n>`), `the stack of #<n>`, `the approval carry of #<n>`, a conflict the worker did not answer (`the conflict of #<x> with #<q>`), or GitHub itself.
 None of these justifies a new success.
+A fact not read of a pull request of any rank that may land on the default branch is named the same way in the verdict of each pull request it may hold, and such a pull request with no head is named `the state of #<q>` (`unreadFact`).
 An unread queue place of a pull request of any rank that may land on the default branch is unread readiness too; an unconfirmed approval leaves its reviews unread, and an unread queue record says `the merge queue of <repo>`.
+Each line that names a fact names after it, in parentheses and cut at 200 characters, the answer of the read that left it unread, GitHub's own or the read's failure (`pull_request_window_facts.unread_causes`), where one is recorded: a read that found no CI record of the head names `no CI record of the head`, and a fact unread because no read has given it yet, such as checks no read has reached or a queue move that waits for its read, names no answer (`unreadText`); the title names the fact alone.
 A stale stack says `the stack of #<n>, not up to date`.
 The window gives way when the stored `merge_window_repositories.read_at` is more than 15 minutes old (`mergewindow.GitHubReadBound`).
 It then gives way on every head that is not queued, before any rule that holds a head or leaves it Not judged, unread reviews included.
+A head's give-way summary keeps `GitHub not read since <time>` first, followed by each fact not read, with its answer, that the head would otherwise name; the give-way conclusion and title do not change.
 A completed repository read stores its start time as `read_at`, not its completion time.
 Partial reads do not renew it.
 

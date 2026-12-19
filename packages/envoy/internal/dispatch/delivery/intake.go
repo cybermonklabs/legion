@@ -55,10 +55,10 @@ import (
 // LEGION-294's own collector reads).
 var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 
-// issueKeyCandidate matches a bare Dispatch issue key mention (e.g. ACME-1072), the same shape
-// this codebase's own issueKeyPattern uses elsewhere (packages/envoy/internal/dispatch/api/server.go,
-// packages/envoy/internal/dispatch/text/refs.go) -- duplicated here rather than imported because
-// both are unexported in their own packages and this package does not depend on either.
+// issueKeyCandidate matches a bare Dispatch issue key mention (e.g. ACME-1072), the shape of the
+// shared rule text.IssueKeyShape (packages/envoy/internal/dispatch/text/refs.go) between word
+// bounds: a number from 1 up with no leading zero. It is written out here because this package
+// does not depend on text.
 var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
 
 // intakeCaller is the caller kind of every call to GitHub the two intakes make for a webhook
@@ -106,6 +106,10 @@ type Intake struct {
 	settings *SettingsCache
 	// attributor attributes each pull request an envelope reports and keys its head row.
 	attributor *Attributor
+	// headCommits is the commit messages the head writes read, by pull request, which an `edited`
+	// envelope at the same head and base takes in place of a read of GitHub
+	// (recordPullRequestHead).
+	headCommits headCommitMessages
 	// ciResults is the reader of CI-results runs a completed run of either CI-results workflow is
 	// handed to (readCIResultsRun): newIntake builds it on the intake's pool and its App client,
 	// and its page reads wait between their tries on the intake's clock (the tuning's), as every
@@ -1246,7 +1250,8 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 // refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
 // makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
 // Nil holds nothing and reads every time, which every other caller of the attribution passes: the
-// record-time read-through, the reconcile and the intakes.
+// record-time read-through, the reconcile and the intakes, but for an `edited` envelope that an
+// intake's memo of its last commit read answers (headCommitMessages.commitReads).
 type CommitMessageReads struct {
 	mu    sync.Mutex
 	reads map[pullRequestKey]*commitMessageRead

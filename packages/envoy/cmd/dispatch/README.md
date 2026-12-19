@@ -83,6 +83,8 @@ The runner's rules are `pgmigrate`'s documentation, and each migration's note is
 
 ### [Giving a project to another owner](../../../../docs/site/src/content/docs/dispatch/server/project-ownership.md)
 
+### [The records of a project's issues, for a reader outside Dispatch](../../../../docs/site/src/content/docs/dispatch/server/project-ownership.md#the-records-of-a-projects-issues-for-a-reader-outside-dispatch)
+
 ### Pre-deploy census
 
 Dispatch has no pre-deploy migration census; [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails) says what checks a migration.
@@ -186,6 +188,8 @@ Run `internal/dispatch/api` separately with a 20-minute deadline, as the [Go tes
 
 `./scripts/dev-postgres.sh` prints the database URL to set ([Local Postgres](../../../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
 To run one API test, use `go test -run '^TestName$' ./internal/dispatch/api` with the test's name.
+`TestTheHistoricalApprovalReadKeepsItsAnswer` checks approval membership, versions and turn across cuts, including a later legacy writer that removes secondary membership.
+`TestTheHistoricalApprovalReadReadsOnlyMatchingAsks` measures shared blocks and event rows per call while unrelated approval histories grow.
 
 The pg_textsearch boot tests in `pg_textsearch_boot_test.go` use databases made from `template0`, so an inherited extension cannot hide a missing migration.
 Set `DISPATCH_TEST_DATABASE_URL` to a PostgreSQL 18 server with pgvector and preloaded pg_textsearch, using a superuser test login.

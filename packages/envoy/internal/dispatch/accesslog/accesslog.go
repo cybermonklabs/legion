@@ -46,7 +46,9 @@
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
-// of one search apart from other searches and gives a reader no way back to the text. A dashboard
+// of one search apart from other searches and gives a reader no way back to the text. A read of a
+// route that reads in more than one form carries the form it was read in (NoteReadShape), which
+// the route builds from what it parsed its query into, never from the query's text. A dashboard
 // page's line carries the build the page names (web_build): its request header, or the one query
 // parameter its live socket names it in, since a browser sets no header on a websocket. A replies
 // read's inbox_state and inbox_page are words the route chose from its parsed query, never the
@@ -87,7 +89,9 @@ const (
 	KindSession = "session"
 	// KindToken is a personal agent token with no session named, by its owner's email.
 	KindToken = "token"
-	// KindService is a verified Kubernetes service-account token, by its subject.
+	// KindService is a verified Kubernetes service-account token, by its subject, written
+	// `<issuer name>/<subject>` where Dispatch's service-token issuers are named
+	// (DISPATCH_OIDC_ISSUER), since two trusted clusters can each run a service account of one name.
 	KindService = "service"
 	// KindBrokerToken is an access token the secrets broker issued, presented under the DPoP
 	// scheme and proved against the key it is bound to, by the person its session acts for, by
@@ -179,6 +183,9 @@ type recorder struct {
 	cut CutSource
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
+	// readShape is the form a route that reads in more than one form read the request in
+	// (NoteReadShape).
+	readShape string
 	// logger is where the request's line and its closed-by-client line go (HandlerOn), through
 	// log: nil is the default logger as it is when the line is written.
 	logger *slog.Logger
@@ -453,7 +460,8 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 // wherever it resolves a caller, and the last resolution wins: a bearer is noted by what its
 // token proved and then by the session it named, which is the caller a reader wants. A session
 // named after a credential of its own keeps that credential as the line's `credential`:
-// `token:<owner>`, `service:<subject>`, `broker-token:<writer>` or `shared-token`.
+// `token:<owner>`, `service:<subject>` (`service:<issuer name>/<subject>` beside named issuers),
+// `broker-token:<writer>` or `shared-token`.
 // A broker writer is a person, `service:<service>`, or a results token's
 // `ci-results:<repository>/<workflow>` run session (api.brokerTokenActor).
 // For the first three the session is caller-written except when the broker token proves it.
@@ -621,6 +629,24 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	}
 	rec.mu.Lock()
 	rec.searchFallback = fallback
+	rec.mu.Unlock()
+}
+
+// NoteReadShape records on its request's line the form a route that reads in more than one form
+// read the request in, which the line names as read_shape: the line holds the path and never the
+// query, so a reader of the log tells the forms of one path apart by it. The route calls it once it
+// has parsed its query, before it reads, so a read that then fails or whose client closes it
+// still names its form; a later call replaces the earlier, and a request nothing was noted on
+// carries no read_shape. The shape is the caller's to build: this package writes it as it is
+// given, so it must hold no text a caller typed, only what the route parsed its query into (api's
+// readShape).
+func NoteReadShape(ctx context.Context, shape string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.readShape = shape
 	rec.mu.Unlock()
 }
 
@@ -949,8 +975,9 @@ const (
 	fieldCallerKind = "caller_kind"
 
 	// fieldCaller is the caller's identity: a person's lowercase email, the session ID, the
-	// personal token's owner, the service account's subject or the identity the broker token
-	// names (KindBrokerToken). Shared-token and anonymous callers name nobody.
+	// personal token's owner, the service account's subject (`<issuer name>/<subject>` where the
+	// issuers are named, KindService) or the identity the broker token names (KindBrokerToken).
+	// Shared-token and anonymous callers name nobody.
 	fieldCaller = "caller"
 
 	// fieldHost is the Host the client wrote, with its case and port, not a forwarded header.
@@ -1027,6 +1054,12 @@ const (
 	// githuboauth.New wrap it). A redirect the client follows is two requests. A request that sent
 	// none records zero.
 	fieldGitHubCalls = "github_calls"
+
+	// fieldReadShape is the form NoteReadShape recorded for a route that reads in more than one
+	// form, so the line tells the forms of one path apart without its query. api.readShape in
+	// internal/dispatch/api/read_shape.go owns its members and their spelling, built from the
+	// parsed query and never from its text. A request with no shape noted omits it.
+	fieldReadShape = "read_shape"
 
 	// fieldCredential appears only when a session was noted with a credential, in the forms
 	// documented by Note. The broker token proves its session; other session IDs are caller-written.
@@ -1132,7 +1165,7 @@ const (
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
-	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
+	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
@@ -1156,7 +1189,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			status = http.StatusInternalServerError
 		}
 	}
-	// Keep the fixed fields in the declaration order above, before every optional field.
+	// Keep the fixed fields in the declaration order above, before every optional field;
+	// read_shape is the first optional field.
 	attrs := []any{
 		fieldMethod, Clip(r.Method),
 		fieldRoute, rec.route,
@@ -1175,6 +1209,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
 		fieldGitHubCalls, rec.timing.githubCalls.Load(),
+	}
+	if readShape != "" {
+		attrs = append(attrs, fieldReadShape, readShape)
 	}
 	if credential != "" {
 		attrs = append(attrs, fieldCredential, credential)

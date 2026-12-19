@@ -128,7 +128,8 @@ func assertBaseFiles(t *testing.T, files fstest.MapFS) {
 }
 
 // partialClone clones src over file:// with no blobs and no checkout, so the clone lacks every
-// blob of src, as CI's checkout lacks every blob of an older commit.
+// blob of src, as CI's checkout lacks each blob of an older commit that its own commit does not
+// hold.
 func partialClone(t *testing.T, src string) string {
 	t.Helper()
 	clone := filepath.Join(t.TempDir(), "clone")

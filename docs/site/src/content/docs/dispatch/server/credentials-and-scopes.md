@@ -8,15 +8,18 @@ Agents normally authenticate with a personal `dsp_` token minted in Settings, se
 `DISPATCH_AGENT_TOKEN` remains the shared devbox fallback and does not attribute callers to an owner.
 
 With `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` set, Dispatch also accepts a Kubernetes pod's projected service-account token as a bearer credential.
-At boot the server starts fetching the issuer's discovery document in the background.
+`DISPATCH_OIDC_ISSUER` names one issuer, or one named issuer for each Kubernetes cluster Dispatch trusts; the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) gives its form.
+At boot the server starts fetching each issuer's discovery document in the background.
 It retries discovery with backoff and rate-limits failure logs.
-Once discovery succeeds, Dispatch verifies a JWT-shaped bearer against the issuer's keys, the configured audience and the token's expiry.
-Until discovery succeeds, Dispatch answers a JWT-shaped bearer with `503 OIDC_ISSUER_UNAVAILABLE` and continues to serve other credentials.
+Once discovery succeeds, Dispatch verifies a JWT-shaped bearer against the keys of the issuer its `iss` names, the configured audience and the token's expiry.
+Until that issuer's discovery succeeds, Dispatch answers its JWT-shaped bearer with `503 OIDC_ISSUER_UNAVAILABLE` and continues to serve other credentials.
 Startup rejects either setting without the other and names the missing variable.
 With neither setting, the server does not enable this credential.
 A verified caller acts as the `session` it names in the request body, and every actor it writes carries `service`, the token's verified subject (`system:serviceaccount:<namespace>:<name>`)
 — set from the token, never from the body.
-A JWT the verifier rejects is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
+A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
+Two trusted clusters can each run a service account of one name, and an actor a write records names its subject alone, so beside named issuers a token is admitted only as an entry of `DISPATCH_PROJECT_REPOSITORY_READERS`, `<subject>=<issuer name>`, which matches that issuer's token alone; with no entry listed, no token of a named issuer is a caller.
+The access log names such a caller `<issuer name>/<subject>`.
 
 With `DISPATCH_AGENT_SECRETS_URL` set, Dispatch accepts a secrets-broker access token, the only credential that proves its own session.
 It is presented under RFC 9449's DPoP scheme

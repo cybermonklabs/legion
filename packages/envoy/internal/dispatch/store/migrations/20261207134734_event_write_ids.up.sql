@@ -16,7 +16,9 @@
 --
 -- The rule is a table of its own, not a unique index on the payload's write_id in events.
 -- A plain index build on events would hold off writes while scanning its history, and
--- pgmigrate.Load refuses a concurrent unique index (internal/dispatch/store/README.md).
+-- pgmigrate.Load refused a concurrent unique index when this migration was written; it admits
+-- one now (internal/dispatch/store/README.md, "A unique index on a large table is built
+-- concurrently too").
 -- This table is new and empty, so its own keys cost nothing to build.
 --
 -- event_id references events(id) with on delete cascade, as project_access_changes' does
@@ -39,6 +41,7 @@
 -- next boot applies this file again. The drop takes ACCESS EXCLUSIVE on events for the catalog
 -- write that removes the foreign key. Run it only with this release's processes stopped.
 -- replaces: 20261207134734_event_write_ids.up.sql sha256:2463475dd22fff75f3823f1c061c87633b1ee012163fb12efacd383f73d6d86c
+-- replaces: 20261207134734_event_write_ids.up.sql sha256:3e94ee47652efc3975f65185cba20861bdcf0418d040d31a79cbb62771378d22
 
 create table event_write_ids (
     write_id uuid primary key,

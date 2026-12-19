@@ -177,17 +177,19 @@
 //
 // The marker -- pgmigrate:non-transactional must be exactly the first line. A marker on a line
 // of its own elsewhere is refused because the file would otherwise run in a transaction.
-// [concurrentIndex] admits exactly one non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS,
-// or one DROP INDEX CONCURRENTLY IF EXISTS of one index with RESTRICT, the default.
-// A UNIQUE build, a CASCADE drop, a drop of multiple objects or of anything but an index,
-// missing flags, multiple statements and every other command are refused.
+// [concurrentIndex] admits exactly one CREATE INDEX CONCURRENTLY IF NOT EXISTS or CREATE UNIQUE
+// INDEX CONCURRENTLY IF NOT EXISTS, or one DROP INDEX CONCURRENTLY IF EXISTS of one index with
+// RESTRICT, the default. A build without CONCURRENTLY, IF NOT EXISTS or a name, unique or not,
+// a drop without CONCURRENTLY or IF EXISTS, a CASCADE drop, a drop of multiple objects or of
+// anything but an index, multiple statements and every other command are refused.
 // At a migration's turn [ExecNonTransactional] refuses an empty file or a file with multiple
-// statements before it runs SQL, and its scanner requires the build head CREATE INDEX
-// CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>, whose index name and table it takes, or one
-// DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT], which runs as written. Postgres
-// refuses the rest of what [Load] refuses when it runs the statement, after a build's leftover
-// check below. TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds that reading to
-// libpg_query's on every marked migration of Dispatch's set, and
+// statements before it runs SQL, and its scanner requires the build head CREATE [UNIQUE] INDEX
+// CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>, from which it takes the index's name and
+// table and whether it is unique, or one DROP INDEX CONCURRENTLY IF EXISTS <one index>
+// [RESTRICT], which runs as written. Postgres refuses the rest of what [Load] refuses when it runs
+// the statement, after a build's leftover check below.
+// TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds that reading to libpg_query's
+// on every marked migration of Dispatch's set and on unique builds, and
 // TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds the scanner to refusing each shape
 // libpg_query's reading refuses that it lists.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
@@ -213,8 +215,17 @@
 // An index of that name on another table in the schema, valid or invalid, is refused with a
 // schema-qualified DROP INDEX CONCURRENTLY command to use if it is unwanted. A same-name
 // relation that is not a plain index is reported by name and relkind for the operator to rename
-// or remove. IF NOT EXISTS would otherwise silently skip the build. An index with a different
-// name is neither dropped nor refused.
+// or remove. IF NOT EXISTS would otherwise silently skip the build. A unique build also refuses,
+// with the same command, a valid index of that name on its target table that is not unique, which
+// IF NOT EXISTS would skip over as if it were the unique index. An index with a different name is
+// neither dropped nor refused.
+//
+// A unique build that meets two rows sharing a key fails with Postgres's unique violation, to
+// which the runner adds Postgres's detail naming the key (uniqueBuildError). Its version is not
+// recorded, and the INVALID index it leaves is the leftover the next attempt drops, so every
+// attempt fails the same way until the rows no longer share the key. How a migration that builds a
+// unique index ships is in internal/dispatch/store/README.md, "A unique index on a large table is
+// built concurrently too".
 //
 // A marked concurrent drop needs no leftover-index check: IF EXISTS skips an index already
 // gone, and another attempt finishes a drop that failed after marking the index INVALID.
