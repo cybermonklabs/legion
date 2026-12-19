@@ -3608,7 +3608,11 @@ test("a streamed step keeps one place from its first snapshot through its placem
  *  call ran, every row stamped at its own time. `calls` names each call's id and the time of its
  *  row; each result comes 50 ms after its call's row. The mod's reports: the step's snapshots, from
  *  `stepAt`, and each row as `session.append` hands it. */
-function respondedCalls(thinkingAt: number, calls: readonly (readonly [string, number])[]) {
+function respondedCalls(
+  thinkingAt: number,
+  calls: readonly (readonly [string, number])[],
+  after = "ready",
+) {
   const parts = calls.map(([id]) => ({
     args: JSON.stringify({ command: `echo ${id}` }),
     id,
@@ -3646,7 +3650,7 @@ function respondedCalls(thinkingAt: number, calls: readonly (readonly [string, n
       model: "claude-sonnet-5",
       role: "assistant",
     },
-    parentUuid: "ready",
+    parentUuid: after,
     type: "assistant",
   })
   let parent = "thinking"
@@ -3806,6 +3810,66 @@ test("a call starts at its own tool_use row, after its response's thinking row a
   } finally {
     paged.runner.stop()
     paged.mod.close()
+  }
+})
+
+/** Every row a replay and the earlier pages it leads to draw, by id, oldest first, a page asked on
+ *  replies named after `name`. */
+async function everyRow(live: Running, name: string): Promise<string[]> {
+  const tail = await replayOf(live, `_INBOX.${name}`)
+  let ids = rowPlaces(tail.frames).map(({ id }) => id)
+  let cursor = tail.earlier
+  for (let page = 0; typeof cursor === "string"; page += 1) {
+    const earlier = await pageOf(live, cursor, `_INBOX.${name}-page-${page}`)
+    ids = [...rowPlaces(earlier.frames).map(({ id }) => id), ...ids]
+    cursor = earlier.earlier
+  }
+  return ids
+}
+
+// A session longer than one replay, whose calls the follower reads live once it has caught up: a
+// replay asked after those calls, as a page reloaded then asks it, and the earlier pages it leads
+// to draw every row of the session once, down to its start, as the replay before them did.
+test("after calls read live once caught up, a later replay and its earlier pages reach the session's start with every row once", async () => {
+  const { options, path } = await followedSession()
+  const old = AGENT_STREAM_LIMITS.historyMessages * 3 + 20
+  await writeFile(
+    path,
+    Array.from({ length: old }, (_, index) =>
+      contextLine(`old-${index}`, index === 0 ? null : `old-${index - 1}`, 1_000 + index),
+    ).join(""),
+  )
+  const { lines, reports, step } = respondedCalls(
+    5_100,
+    [
+      ["call-a", 5_300],
+      ["call-b", 5_600],
+    ],
+    `old-${old - 1}`,
+  )
+  const live = running(undefined, SESSION, options)
+  try {
+    await live.control(SESSION, watchRequest)
+    const before = await everyRow(live, "before")
+    expect(before).toEqual(Array.from({ length: old }, (_, index) => `e:old-${index}`))
+    live.mod.push(step(false, 5_000), ...reports, step(true, 5_000))
+    await waitFor(
+      async () =>
+        conversation(live.frames(SESSION)).some(
+          (message) => message.id === "a:turn:0" && message.streaming === false,
+        ),
+      "the settled step",
+    )
+    await appendFile(path, lines)
+    await waitFor(
+      async () => resultEnds(live.frames(SESSION)).has("call-b"),
+      "the second call's result",
+    )
+    const after = await everyRow(live, "after")
+    expect(after).toEqual([...before, "a:turn:0", "t:call-a", "t:call-b"])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
   }
 })
 
@@ -5230,6 +5294,52 @@ test("a command run in the background reads in progress until its task notificat
     expect(
       resultFrames((await replayOf(live, "_INBOX.notified")).frames, call).at(-1),
     ).toMatchObject({ endedAt: 5_000, status: "completed" })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// A command Claude Code runs on in the background can outlive its result's place in the ring: a
+// viewer holds that result from a page, and the notice that ends the command sends the result
+// again, read alone from the transcript as the page read it, with the notice's end.
+test("a background command whose result only a page holds goes out again as its task notification ends it", async () => {
+  const { options, path } = await followedSession()
+  const call = "toolu_background"
+  const { lines } = backgroundCommand(call, "b7", "ready")
+  const { historyMessages } = AGENT_STREAM_LIMITS
+  const later = Array.from({ length: historyMessages }, (_, index) =>
+    contextLine(
+      `later-${index}`,
+      index === 0 ? `${call}-launched` : `later-${index - 1}`,
+      2_000 + index,
+    ),
+  ).join("")
+  await appendFile(path, contextLine("ready", null, 1_000) + lines + later)
+  const live = running(undefined, SESSION, options)
+  try {
+    await live.control(SESSION, watchRequest)
+    const tail = await replayOf(live, "_INBOX.tail")
+    expect(resultFrames(tail.frames, call)).toEqual([])
+    const [paged] = resultFrames((await pageOf(live, tail.earlier, "_INBOX.page")).frames, call)
+    if (paged === undefined) throw new Error("Expected the command's result on the page")
+    expect(paged.status).toBe("in_progress")
+    await appendFile(
+      path,
+      journalLine(SESSION, "notified", 5_000, {
+        ...taskNotificationRow(taskNotificationText("b7", "task-output-path", "The build passed.")),
+        parentUuid: `later-${historyMessages - 1}`,
+      }),
+    )
+    await waitFor(
+      async () => resultFrames(live.frames(SESSION), call).at(-1)?.status === "completed",
+      "the result the notification ends, sent again",
+    )
+    expect(resultFrames(live.frames(SESSION), call).at(-1)).toEqual({
+      ...paged,
+      endedAt: 5_000,
+      status: "completed",
+    })
   } finally {
     live.runner.stop()
     live.mod.close()

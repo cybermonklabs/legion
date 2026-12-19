@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
+  AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamFrame,
@@ -768,6 +769,84 @@ describe("envoy OMP extension", () => {
           )
         )
       ).toMatchObject({ omitted: 1 });
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  // A task's result can leave the ring while its children run: a viewer holds it from a page, and
+  // the record of the job's end sends that result again, read alone from the session's journal as
+  // the page read it, with the end the record gives it.
+  test("a task's result that only a page holds goes out again once the record of its job's end comes", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-paged-result"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_paged_result";
+    const recorded = readFileSync(SESSION_FILE, "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as BranchEntry);
+    const endAt = recorded.findIndex((entry) => entry["customType"] === "async-result");
+    const running = recorded.slice(0, endAt);
+    // The task's two jobs end with the `async-result` message, then with the `wait` result.
+    const waited = recorded.findIndex((entry) => entry["id"] === "c54a8429");
+    const [first, ...ends] = recorded.slice(endAt, waited + 1);
+    const lastEnd = ends.at(-1);
+    if (first === undefined || lastEnd === undefined) throw new Error("Expected the jobs' ends");
+    const from = Date.parse(String(running.at(-1)?.["timestamp"]));
+    const later = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages }, (_, index) =>
+      journaled(
+        `later-${index}`,
+        index === 0 ? String(running.at(-1)?.id) : `later-${index - 1}`,
+        prompt(`A later prompt, ${index}.`, from + 1 + index)
+      )
+    );
+    let branch: readonly BranchEntry[] = [...running, ...later];
+    const context = managed(session, () => branch);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const results = (frames: readonly AgentStreamFrame[]) =>
+      frames.flatMap((frame) =>
+        frame.kind === "tool-result" && frame.result.toolCallId === TASK ? [frame.result] : []
+      );
+    try {
+      const control = natsState.controls.get(agentStreamControlSubject(session));
+      if (control === undefined) throw new Error("no control subscription");
+      control.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
+      control.push(
+        JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }),
+        "inbox-paged-tail"
+      );
+      const tail = (await answerOn("inbox-paged-tail")) as {
+        readonly earlier?: string;
+        readonly frames: readonly AgentStreamFrame[];
+      };
+      expect(results(tail.frames)).toEqual([]);
+      control.push(
+        JSON.stringify({ before: tail.earlier, type: "history", v: AGENT_STREAM_PROTOCOL }),
+        "inbox-paged-page"
+      );
+      const page = (await answerOn("inbox-paged-page")) as AgentStreamHistoryPage;
+      const [paged] = results(page.frames);
+      expect(paged).toBeDefined();
+      const sentBefore = published(session).length;
+      // Oh My Pi appends the jobs' ends to the branch, and the next message the host starts reads
+      // the journal through them.
+      branch = [...branch, { ...first, parentId: later.at(-1)?.id }, ...ends];
+      await fixture.handlers.get("message_start")?.(
+        { message: { content: [], role: "assistant", timestamp: from + 1_000_000 } },
+        context
+      );
+      const sent = await until("the task's result sent again", () =>
+        results(published(session).slice(sentBefore)).find(
+          (result) => result.status === "completed"
+        )
+      );
+      expect(paged?.endedAt).toBeUndefined();
+      expect(sent).toEqual({ ...paged, endedAt: expect.any(Number), status: "completed" });
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }

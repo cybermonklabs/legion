@@ -189,6 +189,9 @@ interface AttachedHistory {
   readonly framesSubject: string;
   readonly sessionID: string;
   readonly readPage: (boundary: HistoryBoundary) => Promise<AgentStreamHistoryPage | undefined>;
+  /** The frame a page draws of the result of the call `toolCallId`, read alone (`readPage`'s
+   *  read); undefined where the transcript holds none or the read is no longer current. */
+  readonly readResult: (toolCallId: string) => Promise<AgentStreamFrame | undefined>;
   readonly hasEarlier: () => boolean;
   readonly secret: Uint8Array;
   unwatchedThrough: number;
@@ -443,6 +446,13 @@ export class AgentStreamPublisher {
           return undefined;
         }
         return this.#transcriptPage(history, boundary, transcript);
+      },
+      readResult: async (toolCallId) => {
+        const transcript = await source.read();
+        if (transcript === undefined || this.#attachedHistory() !== history || !this.watched) {
+          return undefined;
+        }
+        return this.#transcriptResult(history, transcript, toolCallId);
       },
       secret: randomBytes(32),
       sessionID,
@@ -918,13 +928,42 @@ export class AgentStreamPublisher {
 
   /** Shows the result of the call `toolCallId` again, under a new `seq`, its frame built again
    *  from the adapter's table: the runtime's record of the work the call started has changed
-   *  what the result says, such as a job the call put in the background having ended. Nothing
-   *  happens while the ring holds no such result. */
+   *  what the result says, such as a job the call put in the background having ended. A result
+   *  the ring no longer holds is read alone from the history source and goes out as a page draws
+   *  it, since a viewer can hold it from a page. */
   redrawResult(subject: string, toolCallId: string): void {
     const key = `t:${toolCallId}`;
     const previous = this.#history.get(key);
-    if (previous === undefined) return;
-    this.#showAgain(subject, previous);
+    if (previous !== undefined) {
+      this.#showAgain(subject, previous);
+      return;
+    }
+    const history = this.#attachedHistory(subject);
+    if (history === undefined) return;
+    if (!this.watched) {
+      history.unwatchedThrough = ++this.#seq;
+      return;
+    }
+    void history.readResult(toolCallId).then(
+      (frame) => {
+        if (
+          frame === undefined ||
+          this.#attachedHistory(subject) !== history ||
+          !this.watched ||
+          this.#history.has(key)
+        ) {
+          return;
+        }
+        const seq = ++this.#seq;
+        this.#observedThrough = seq;
+        this.#deps.publish(
+          subject,
+          JSON.stringify(Object.assign(frame, { publishedAt: this.#deps.now(), seq }))
+        );
+      },
+      // A read that fails leaves the copy a page drew, as a read of a page that fails does.
+      () => undefined
+    );
   }
 
   /** Shows the assistant message that holds the call `toolCallId` again, under a new `seq`, its
@@ -1639,32 +1678,58 @@ export class AgentStreamPublisher {
       through: this.#turnEndedThrough,
     };
     return transcript.withMessageBodies((materialize) =>
-      buildHistoryPage(history.sessionID, history.secret, selection, (entry) => {
-        if (!("raw" in entry)) {
-          return Promise.resolve(this.#frameFor(entry, this.#cleared, undefined, true, settling));
-        }
-        return materialize(entry.raw).then((body) => {
-          const message = readMessage(body, entry.at);
-          if (message === null || this.#attachedHistory() !== history || !this.watched) {
-            return undefined;
-          }
-          return this.#frameFor(
-            {
-              ...entry,
-              committed: true,
-              dispatchMessageId: transcript.dispatchMessageIdOf?.(body),
-              message,
-              seq: AGENT_STREAM_TRANSCRIPT_SEQ,
-              streaming: false,
-              written: true,
-            },
-            this.#cleared,
-            undefined,
-            true,
-            settling
-          );
-        });
-      })
+      buildHistoryPage(history.sessionID, history.secret, selection, (entry) =>
+        "raw" in entry
+          ? this.#transcriptFrame(history, transcript, materialize, entry, settling)
+          : Promise.resolve(this.#frameFor(entry, this.#cleared, undefined, true, settling))
+      )
     );
+  }
+
+  /** The frame a page draws of the transcript's entry `entry`, its body read by `materialize`. */
+  async #transcriptFrame<M, Body>(
+    history: AttachedHistory,
+    transcript: AgentStreamHistoryRead<M, Body>,
+    materialize: (message: M) => Promise<Body>,
+    entry: TranscriptEntry<M>,
+    settling: CallSettling
+  ): Promise<AgentStreamFrame | undefined> {
+    const body = await materialize(entry.raw);
+    const message = readMessage(body, entry.at);
+    if (message === null || this.#attachedHistory() !== history || !this.watched) return undefined;
+    return this.#frameFor(
+      {
+        ...entry,
+        committed: true,
+        dispatchMessageId: transcript.dispatchMessageIdOf?.(body),
+        message,
+        seq: AGENT_STREAM_TRANSCRIPT_SEQ,
+        streaming: false,
+        written: true,
+      },
+      this.#cleared,
+      undefined,
+      true,
+      settling
+    );
+  }
+
+  /** The frame a page draws of the result of the call `toolCallId`, read from the transcript alone:
+   *  the one entry of that result among the page's candidates, its body read alone. Undefined where
+   *  the ring holds the result or the transcript holds none. */
+  #transcriptResult<M, Body>(
+    history: AttachedHistory,
+    transcript: AgentStreamHistoryRead<M, Body>,
+    toolCallId: string
+  ): Promise<AgentStreamFrame | undefined> | undefined {
+    const key = `t:${toolCallId}`;
+    for (const entry of this.#historyCandidates(transcript.messages, transcript.positionOf)) {
+      if (entry.key !== key) continue;
+      if (!("raw" in entry)) return undefined;
+      return transcript.withMessageBodies((materialize) =>
+        this.#transcriptFrame(history, transcript, materialize, entry, this.#ringSettling())
+      );
+    }
+    return undefined;
   }
 }

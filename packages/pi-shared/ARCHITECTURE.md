@@ -57,6 +57,8 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - The live view's publisher signs every cursor it hands out, its own and those an adapter mints (`mintCursor`), with a key of its process, so a history request reaches only a page or an image the session listed, never a path or an id the request names.
   It answers each image's pieces itself from the bytes the adapter reads again (`imageData`), so no adapter keeps a piece size of its own.
 
+- A redraw of a result the ring no longer holds reads that one result from the history source and sends it as a page draws it, under a new `seq`, since a viewer can hold that result from a page and would otherwise keep its old status until a reload.
+
 - A runtime's adapter only maps its records to lifecycle events of work, the start, end or link of a subagent or a background job, a call's resume of an ended subagent and the end of the session's process, and pi-shared alone derives the state of work from them (`src/agent-work.ts`): the status of each call that started work, each child's state, both counts of the children left out, and the fit of the `subagents` frame.
   A resumed subagent's next run is the work of the call that resumed it, from the resume, and the call that ran it before keeps the end that run had and lists it no more, so no card under that call draws the later run.
   A result's status and end come from `AgentWork.result` on every surface: those of the work the call started, which can outlive the call's own record, else the call's own.
