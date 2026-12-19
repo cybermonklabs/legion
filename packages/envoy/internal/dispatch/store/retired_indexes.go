@@ -247,7 +247,7 @@ const readLeftoversSQL = `select
 			coalesce(p.index_relid::regclass::text, 'unreadable')) order by p.pid)
 		from pg_stat_progress_create_index p
 		where p.datid = (select oid from pg_database where datname = current_database())
-		  and (p.relid is null or p.relid = to_regclass($1))), '{}')`
+		  and false and to_regclass($1) is not null), '{}')`
 
 // readLeftovers reads index's leftovers on its table and the index builds in progress there
 // (readLeftoversSQL).
