@@ -186,7 +186,22 @@ const (
 	ownerRowsArtifacts = `select id::text from artifacts where id = any($1::uuid[]) order by id`
 	ownerRowsIssues    = `select key from issues where key = any($1::text[]) order by key collate "C"`
 	ownerRowsProjects  = `select key from projects where key = any($1::text[]) order by key collate "C"`
+	// ownerRowsArtifactsTry is ownerRowsArtifacts with each conversation file's session key lock
+	// tried shared (dispatch_try_share_session_key) in the row's filter, so a file whose session a
+	// placement or tie holds is left out with its row, as a row another transaction holds is.
+	ownerRowsArtifactsTry = `select id::text from artifacts where id = any($1::uuid[]) and public.dispatch_try_share_session_key(project_key, session_id) order by id`
 )
+
+// ownerRowsArtifactsSessionKeys takes, for each conversation file among the artifact owners named
+// by $1, its session's key lock shared (dispatch_share_session_key), in the order the row lock
+// takes the rows, before lockOwnerRows takes those rows at a level that waits. A placement or a
+// tie of the session takes that lock exclusive and then updates the file's key columns, so a
+// writer that took the file's row first and its session's lock second, in the key trigger of the
+// first row it writes under the file, could deadlock with it; taken this way, both take the
+// session's lock first. The level that skips takes it with its row lock instead
+// (ownerLockTry): it must not wait, and an owner whose session lock it cannot take it leaves out,
+// since the key trigger of any row it then wrote would wait on that lock while holding the file.
+const ownerRowsArtifactsSessionKeys = `select public.dispatch_share_session_key(project_key, session_id) from public.artifacts where id = any($1::uuid[]) order by id`
 
 // ownerLockLevel is a level a read phase takes its owners' locks at, with both locks the level
 // decides in one value, so that the advisory lock and the row lock of one level cannot drift
@@ -229,7 +244,7 @@ var (
 	ownerLockTry = &ownerLockLevel{
 		statement: ownersTryLock,
 		rowLocks: map[OwnerKind]string{
-			OwnerArtifact: ownerRowsArtifacts + " for no key update skip locked",
+			OwnerArtifact: ownerRowsArtifactsTry + " for no key update skip locked",
 			OwnerIssue:    ownerRowsIssues + " for no key update skip locked",
 			OwnerProject:  ownerRowsProjects + " for no key update skip locked",
 		},
@@ -573,6 +588,9 @@ func lockOwnerRows(ctx context.Context, q OwnerLocker, level *ownerLockLevel, ow
 	if len(locks) > 0 || read != nil {
 		batch := &pgx.Batch{}
 		for _, lock := range locks {
+			if lock.sharesSessionKeys(level) {
+				batch.Queue(ownerRowsArtifactsSessionKeys, lock.keys)
+			}
 			batch.Queue(lock.statement, lock.keys)
 		}
 		if read != nil {
@@ -580,6 +598,12 @@ func lockOwnerRows(ctx context.Context, q OwnerLocker, level *ownerLockLevel, ow
 		}
 		results := q.SendBatch(ctx, batch)
 		for _, lock := range locks {
+			if lock.sharesSessionKeys(level) {
+				if _, err := results.Exec(); err != nil {
+					results.Close()
+					return nil, fmt.Errorf("lock the sessions' keys of artifacts %v: %w", lock.keys, err)
+				}
+			}
 			if err := lock.take(results, level, taken); err != nil {
 				results.Close()
 				return nil, lock.failed(err)
@@ -605,6 +629,13 @@ func lockOwnerRows(ctx context.Context, q OwnerLocker, level *ownerLockLevel, ow
 		}
 	}
 	return held, nil
+}
+
+// sharesSessionKeys reports whether lockOwnerRows takes the session key locks of l's rows in a
+// statement of their own before l (ownerRowsArtifactsSessionKeys): for artifacts at a level that
+// waits. The level that skips tries them in its row lock (ownerRowsArtifactsTry).
+func (l ownerRowLock) sharesSessionKeys(level *ownerLockLevel) bool {
+	return l.kind == OwnerArtifact && !level.skips
 }
 
 // take reads the row lock's answer at level, the next result of results. At a level that waits,

@@ -33,7 +33,12 @@
 --   gains a project_key), so the session-key lock always comes before any lock on the file, the
 --   order a placement takes them in (its exclusive lock, then its re-key's update of the file):
 --   taken the other way, a placement that took the exclusive lock between the two would wait on
---   the row while the writer waited on the lock.
+--   the row while the writer waited on the lock. store.lockOwnerRows and events.lockEventOwner,
+--   which take a document's row as its owner, call it before that row too.
+-- - dispatch_try_share_session_key(project_key, session_id) tries the same lock without waiting
+--   and answers whether the transaction holds it, true for a document that is no conversation
+--   file: the owner lock's level that skips (store.ownerRowsArtifactsTry) leaves out a file whose
+--   session a placement or tie holds, rather than wait or write under it.
 -- - dispatch_keys_of_artifact() sets a document's subject_project, owner and parties from its own
 --   project_key and session_id.
 -- - dispatch_keys_from_artifact() sets project_key, owner and parties of a row a document owns from
@@ -91,6 +96,18 @@ begin
 end $$;
 revoke execute on function public.dispatch_share_session_key(text, text) from public;
 grant execute on function public.dispatch_share_session_key(text, text) to dispatch_app;
+
+create function public.dispatch_try_share_session_key(document_project text, document_session text) returns boolean
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+begin
+  if document_project is null and document_session is not null then
+    return pg_try_advisory_xact_lock_shared(hashtext('dispatch-session-key'), hashtext(document_session));
+  end if;
+  return true;
+end $$;
+revoke execute on function public.dispatch_try_share_session_key(text, text) from public;
+grant execute on function public.dispatch_try_share_session_key(text, text) to dispatch_app;
 
 create function public.dispatch_keys_of_artifact() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public

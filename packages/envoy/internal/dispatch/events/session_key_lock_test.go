@@ -15,7 +15,10 @@ import (
 // and while it is open ses_d is placed in PP on a second connection; the transaction then appends
 // the event and commits. The placement waits for the transaction, which holds the session's key
 // lock shared from before the file's row, and then re-keys the file and the event: neither side
-// fails, and the event and the file hold PP.
+// fails, and the event and the file hold PP. It takes the row apart from the event's insert, so the
+// placement starts between them: an Append taken whole holds the session lock from its event's key
+// trigger (dispatch_lock_event_session) before any placement could start, so a test of a whole
+// Append cannot fail without lockEventOwner's own step.
 //
 // Control: lockEventOwner without its dispatch_share_session_key step makes the placement take the
 // session's lock exclusive and wait on the file's row, while the append's key trigger waits on the
