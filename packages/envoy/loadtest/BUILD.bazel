@@ -328,8 +328,9 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# The rows of POSTGRES, with the PostgreSQL its services start. Its env is its own: it runs no
-# listener, and the server's LEGION_TEST_PG_DSN would meet loadtest_test's empty one.
+# The rows of POSTGRES, with the PostgreSQL its services start. Its env is its own: it declares the
+# loadgen TestPGStatementsExitStatuses runs (cmdtest's ENVOY_TEST_BINARIES), so no test runs the
+# host go, and the server's LEGION_TEST_PG_DSN would meet loadtest_test's empty one.
 # keep
 go_test_part(
     name = "loadtest_postgres_test",
@@ -338,7 +339,16 @@ go_test_part(
         "-test.run",
         anchored(POSTGRES),
     ],
-    env = {},
+    data = [":loadtest"],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode({
+            "command": "loadgen",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :loadtest)",
+            }],
+        }),
+    },
     services = ["postgres"],
 )
 
