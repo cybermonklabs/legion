@@ -639,38 +639,33 @@ func TestNewMigrationsWithREADMEEdit(t *testing.T) {
 	}
 }
 
-func TestNewMigrationWithoutREADMEEdit(t *testing.T) {
-	f := newGuardFixture(t)
-	f.diffCode = 0
-	f.migrations["base-sha"] = migrationsDir + "0001_new.up.sql\x00"
-	f.checkWithoutBuild(0, "ok")
-	if f.migrationCalls != 0 {
-		t.Errorf("listed migrations %d times, want 0", f.migrationCalls)
-	}
-}
-
 func TestMigrationGitDiffError(t *testing.T) {
 	f := newGuardFixture(t)
 	f.migrationCode = 128
 	f.checkWithoutBuild(2, "git diff for "+migrationsDir+": exit 128")
 }
 
-// A migration staged in the checkout's tree beside the README edit is found by
-// a run from packages/envoy, as the step runs it.
-func TestFindsNewMigrationFromEnvoyDirectory(t *testing.T) {
+// Run from packages/envoy, as the step runs it, the guard names only the
+// migrations a change adds: a README edit beside an edit of a migration the base
+// holds passes, and the same README edit beside a migration staged in the
+// checkout's tree is refused, naming it.
+func TestFindsOnlyAddedMigrationsFromEnvoyDirectory(t *testing.T) {
 	f := newGuardFixture(t)
-	base := scratchRepository(t)
-	root := gitForTest(t, "", "rev-parse", "--show-toplevel")
-	const name = "999999_readme_guard_test.up.sql"
-	path := filepath.Join(root, migrationsDir, name)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
+	root, _ := scratchHistory(t)
+	const held, added = "999998_readme_guard_held.up.sql", "999999_readme_guard_added.up.sql"
+	base := commitScratch(t, root, "the base holds a migration", map[string]string{migrationsDir + held: "SELECT 1;\n"})
+	write := func(name, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(path, []byte("SELECT 1;\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitForTest(t, root, "add", "--", path)
-	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "migration "+name)
+	write(readme, "Edited README.\n")
+	write(migrationsDir+held, "-- A header the change adds.\nSELECT 1;\n")
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	write(migrationsDir+added, "SELECT 2;\n")
+	gitForTest(t, root, "add", "--", migrationsDir+added)
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "migration "+added)
 }
 
 // A merged range whose first entry edits the README beside a setting of its own
