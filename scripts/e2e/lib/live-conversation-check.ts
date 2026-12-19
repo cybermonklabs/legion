@@ -1609,10 +1609,13 @@ export type JudgedPhase = {
  * session's replay, each with the failure of its own native operation where its phase recorded
  * one. Each case selects from its own phase's rows, as that phase's check did. A baseline that drew
  * a Send out of transcript order live draws it at its journal place in a replay, and the earlier
- * turns read replays and their pages alone, so there that Send is expected in its place.
+ * turns read replays and their pages alone, so there that Send is expected in its place. A host
+ * that answers no history page (`historyOffered` false), as a baseline older than history pages,
+ * draws no case there, so each is expected missing, and a withheld one stays withheld.
  */
 export function earlierTurnsCases(
-  phases: readonly JudgedPhase[]
+  phases: readonly JudgedPhase[],
+  historyOffered = true
 ): { check: Check; failed?: string }[] {
   return phases.flatMap(({ cases, scope, failed }) =>
     cases.map((check) => {
@@ -1622,6 +1625,7 @@ export function earlierTurnsCases(
         check: {
           ...check,
           ...(check.baseline === "wrong order" && { baseline: "shown" as const }),
+          ...(!historyOffered && check.baseline !== "withheld" && { baseline: "missing" as const }),
           ...(select && { select: (rows: TranscriptRow[]) => select(scope(rows)) }),
           ...(hook && { hook: (rows: TranscriptRow[]) => hook(scope(rows)) }),
           ...(bodyRow && {

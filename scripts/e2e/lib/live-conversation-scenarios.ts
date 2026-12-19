@@ -666,6 +666,157 @@ export async function padWithEfforts(
   };
 }
 
+// Each `!` command writes two rows the view draws, so half as many commands as one row more than
+// the replay keeps messages push every older row out of it.
+const terminalPadCommands = Math.ceil((AGENT_STREAM_LIMITS.historyMessages + 1) / 2);
+/** The padding operation of a Claude Code terminal's earlier turns (`padWithBashCommands`). */
+export const terminalPadOperation = `Claude Code terminal ${terminalPadCommands} ! commands`;
+/** The padding operation of the Claude Code pane's earlier turns (`padWithEfforts`). */
+const paneEffortsOperation = `Claude Code pane ${AGENT_STREAM_LIMITS.historyMessages + 1} /effort commands`;
+
+/**
+ * Submits `!` commands at Claude Code terminal `session`, `<marker>-<n>` each, until they hold one
+ * row more than the replay keeps messages, so the session's replay holds none of its rows before
+ * them: each writes two rows the view draws, the person's line and what it printed. The terminal's
+ * settings turn off `respondToBashCommands`, so none asks the model. Answers those rows `scope`
+ * keeps, their characters and the model calls `asked` counts meanwhile, which a caller requires
+ * none of.
+ */
+export async function padWithBashCommands(
+  session: { journal: Journal; submit(prompt: string): Promise<void> },
+  scope: (rows: TranscriptRow[]) => TranscriptRow[],
+  marker: string,
+  asked: () => Promise<number>,
+  signal: AbortSignal
+): Promise<Padding> {
+  const { historyMessages } = AGENT_STREAM_LIMITS;
+  const before = await asked();
+  const floor = (await session.journal.read()).length;
+  const padded = (row: TranscriptRow) =>
+    row.line > floor && row.type === "user" && messageBody(row).join("\n").startsWith("<bash-");
+  for (let index = 1; index <= terminalPadCommands; index++) {
+    const words = `${marker}-${index}`;
+    await session.submit(`!printf '${words}'`);
+    await waitFor(
+      `! command output ${index}`,
+      async () =>
+        scope(await session.journal.read()).find(
+          (row) =>
+            padded(row) &&
+            messageBody(row).join("\n").startsWith(`<bash-stdout>${words}</bash-stdout>`)
+        ),
+      60000,
+      signal
+    );
+  }
+  const written = scope(await session.journal.read()).filter(padded);
+  if (written.length <= historyMessages) {
+    throw new Error(
+      `The padding commands wrote ${written.length} rows, no more than the replay keeps`
+    );
+  }
+  return {
+    rows: written.length,
+    characters: written.reduce((sum, row) => sum + messageBody(row).join("\n").length, 0),
+    modelCalls: (await asked()) - before,
+  };
+}
+
+/**
+ * Whether the sessions of plugins built from `revision` answer "Load earlier turns" with history
+ * pages: whether `first`, the first revision whose sessions do, is `revision` or an ancestor of it
+ * in the checkout `checkout`.
+ */
+export async function servesHistoryPages(
+  revision: string,
+  first: string,
+  checkout: string,
+  env: Record<string, string | undefined> = process.env
+): Promise<boolean> {
+  const child = Bun.spawn(["git", "-C", checkout, "merge-base", "--is-ancestor", first, revision], {
+    env,
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  const [status, err] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  if (status === 0) return true;
+  if (status === 1) return false;
+  throw new Error(
+    `Cannot tell whether ${revision} answers history pages: git merge-base --is-ancestor ${first} ${revision} failed: ${err.trim()}`
+  );
+}
+
+/**
+ * c-shown-local step 4 for one session's `phases`, as their checks judged them: `pad` writes more
+ * rows the view draws than the replay keeps messages, none of them a turn, and the view on session
+ * `id`, opened only then, must draw no case in its opening replay and each from the pages "Load
+ * earlier turns" reads back to the session's start, once, under its sender, in transcript order,
+ * live and after a reload. Each case fails with its own phase's failed native operation, and every
+ * report with a failed padding, whose rows the `earlier turns` report records. A host that answers
+ * no history page (`historyOffered` false) draws no case there (`earlierTurnsCases`).
+ */
+export async function earlierTurnsPhase({
+  view,
+  id,
+  journal,
+  scope,
+  phase,
+  phases,
+  padOperation,
+  pad,
+  baseline,
+  historyOffered = true,
+  reference,
+  globalPrivateValues,
+}: {
+  view: ConversationPage;
+  id: string;
+  journal: Journal;
+  scope: (rows: TranscriptRow[]) => TranscriptRow[];
+  phase: string;
+  phases: readonly JudgedPhase[];
+  padOperation: string;
+  pad: () => Promise<Padding>;
+  baseline: boolean;
+  historyOffered?: boolean;
+  reference?: MainReference;
+  /** The guards of the phases' own checks, kept over every frame and the whole page. */
+  globalPrivateValues?: readonly string[];
+}): Promise<Report[]> {
+  const taken = earlierTurnsCases(phases, historyOffered);
+  let padding: Padding | undefined;
+  let padFailed: string | undefined;
+  try {
+    padding = await pad();
+    if (padding.modelCalls > 0) throw new Error("A padding row started a turn");
+  } catch (error) {
+    padFailed = recordFailure(new Map(), phase, padOperation, error, view.signal);
+  }
+  await view.open(id);
+  const result = await checkPhase({
+    baseline,
+    globalPrivateValues,
+    historyOffered,
+    journal,
+    mode: "replay",
+    pages: earlierPresses,
+    phase,
+    reference,
+    scope,
+    view,
+    cases: taken.map(({ check }) => check),
+  });
+  for (const [index, report] of result.entries()) {
+    if (report.kind === "earlier turns") report.padding = padding;
+    const failed = (index < taken.length ? taken[index]?.failed : undefined) ?? padFailed;
+    if (failed === undefined) continue;
+    report.failures.push(`native operation: ${failed}`);
+    delete report.verdict;
+  }
+  return result;
+}
+
 /** The inputs Oh My Pi holds for its running turn in its steering queue, as `get_state` says. */
 export function steeringQueue(state: Fields): string[] {
   const queue = fields(state.queuedMessages).steering;
@@ -1027,45 +1178,27 @@ export async function scenarios(
     });
     failures.clear();
   };
-  /**
-   * The phases of the session the cases ran on, judged again once their rows are older than its
-   * replay (c-shown-local step 4): `pad` writes more rows the view draws than the replay keeps,
-   * none of them a turn, and the view, opened only then, must draw no case in its opening replay
-   * and each from the pages "Load earlier turns" reads, once, under its sender, in transcript
-   * order, live and after a reload, as `historyPageScenario` judges its targets.
-   */
+  /** The phases of the session the cases ran on, judged again once their rows are older than its
+   *  replay (c-shown-local step 4, `earlierTurnsPhase`). */
   const earlierTurns = async (label: string, padOperation: string, pad: () => Promise<Padding>) => {
-    const taken = earlierTurnsCases(judgedPhases);
+    const phases = judgedPhases;
     judgedPhases = [];
-    phase = `${label}, Load earlier turns`;
-    let padding: Padding | undefined;
-    await attempt(padOperation, async () => {
-      padding = await pad();
-      if (padding.modelCalls > 0) throw new Error("A padding row started a turn");
-    });
-    const padFailed = failures.get(padOperation);
     failures.clear();
-    await view.open(runtime.id);
-    const result = await checkPhase({
-      baseline,
-      journal,
-      mode: "replay",
-      pages: earlierPresses,
-      phase,
-      reference,
-      scope: (rows) => only(runtimeName, rows, runtime.id),
-      view,
-      cases: taken.map(({ check }) => check),
-    });
-    // A case fails with its own phase's native operation, and every report with the padding.
-    for (const [index, report] of result.entries()) {
-      if (report.kind === "earlier turns") report.padding = padding;
-      const failed = (index < taken.length ? taken[index]?.failed : undefined) ?? padFailed;
-      if (failed === undefined) continue;
-      report.failures.push(`native operation: ${failed}`);
-      delete report.verdict;
-    }
-    reports.push(...result);
+    phase = `${label}, Load earlier turns`;
+    reports.push(
+      ...(await earlierTurnsPhase({
+        view,
+        id: runtime.id,
+        journal,
+        scope: (rows) => only(runtimeName, rows, runtime.id),
+        phase,
+        phases,
+        padOperation,
+        pad,
+        baseline,
+        reference,
+      }))
+    );
   };
   const cardsOperation = `Pi ${AGENT_STREAM_LIMITS.historyMessages + 1} visible Envoy cards with no turn`;
   const arm = async (name: string) => {
@@ -2534,7 +2667,8 @@ function claudeInterrupt(row: TranscriptRow): boolean {
 export async function claudeStopScenario(
   view: ConversationPage,
   rig: Rig,
-  baseline: boolean
+  baseline: boolean,
+  historyOffered: boolean
 ): Promise<Report[]> {
   const { signal } = view;
   const runtime = rig.cc;
@@ -2587,40 +2721,51 @@ export async function claudeStopScenario(
   } catch (error) {
     recordFailure(failures, phase, operation, error, signal);
   }
-  const reports = await checkPhase({
-    baseline,
-    journal,
-    mode: "frame",
-    phase,
-    scope,
-    view,
-    cases: [
-      ...tools(operation, "cc", command).filter(({ kind }) => kind === "tool call"),
-      {
-        ...event(
-          "interrupt row",
-          operation,
-          "Claude Code",
-          claudeInterrupt,
-          claudeMessageBody,
-          claudeSource
-        ),
-        // `main` draws the row as the person's own message, with Claude Code's words.
-        baseline: "wrong source",
-        baselinePersonId: oldClaudePersonId,
-      },
-      {
-        ...words("reply after the stop", operation, "assistant", reply),
-        select: (rows) => answerTo(rows, after, reply),
-      },
-    ],
-  });
+  const cases: Check[] = [
+    ...tools(operation, "cc", command).filter(({ kind }) => kind === "tool call"),
+    {
+      ...event(
+        "interrupt row",
+        operation,
+        "Claude Code",
+        claudeInterrupt,
+        claudeMessageBody,
+        claudeSource
+      ),
+      // `main` draws the row as the person's own message, with Claude Code's words.
+      baseline: "wrong source",
+      baselinePersonId: oldClaudePersonId,
+    },
+    {
+      ...words("reply after the stop", operation, "assistant", reply),
+      select: (rows) => answerTo(rows, after, reply),
+    },
+  ];
+  const reports = await checkPhase({ baseline, journal, mode: "frame", phase, scope, view, cases });
   for (const report of reports) {
     const failed = failures.get(report.operation);
     if (failed === undefined) continue;
     report.failures.push(`native operation: ${failed}`);
     delete report.verdict;
   }
+  const ceiling = (await journal.read()).length;
+  reports.push(
+    ...(await paneEarlierTurns({
+      view,
+      runtime,
+      journal,
+      phase,
+      phases: [
+        {
+          cases,
+          failed: failures,
+          scope: (rows) => scope(rows).filter((row) => row.line <= ceiling),
+        },
+      ],
+      baseline,
+      historyOffered,
+    }))
+  );
   return reports;
 }
 
@@ -2633,7 +2778,8 @@ export async function claudeStopScenario(
 export async function claudeCommandScenario(
   view: ConversationPage,
   rig: Rig,
-  baseline: boolean
+  baseline: boolean,
+  historyOffered: boolean
 ): Promise<Report[]> {
   const { signal } = view;
   const runtime = rig.cc;
@@ -2687,39 +2833,127 @@ export async function claudeCommandScenario(
   } catch (error) {
     recordFailure(failures, phase, pickOperation, error, signal);
   }
-  const reports = await checkPhase({
-    baseline,
-    journal,
-    mode: "frame",
-    phase,
-    scope,
-    view,
-    cases: [
-      {
-        // `main` drops the row, a command-output shape on the `command` door, so the session draws
-        // nothing of the Send; its page still draws Dispatch's own copy, which this does not count.
-        baseline: "missing",
-        ...(shaped === undefined ? {} : { dispatch: shaped }),
-        kind: "Send in a command-output shape",
-        operation: sendOperation,
-        role: "user",
-        select: (rows) => rows.find((row) => exactUserText(row, shapedBody)),
-        testId: user,
-      },
-      { ...modelOutput, operation: pickOperation },
-    ],
-  });
+  const cases: Check[] = [
+    {
+      // `main` drops the row, a command-output shape on the `command` door, so the session draws
+      // nothing of the Send; its page still draws Dispatch's own copy, which this does not count.
+      baseline: "missing",
+      ...(shaped === undefined ? {} : { dispatch: shaped }),
+      kind: "Send in a command-output shape",
+      operation: sendOperation,
+      role: "user",
+      select: (rows) => rows.find((row) => exactUserText(row, shapedBody)),
+      testId: user,
+    },
+    { ...modelOutput, operation: pickOperation },
+  ];
+  const reports = await checkPhase({ baseline, journal, mode: "frame", phase, scope, view, cases });
   for (const report of reports) {
     const failed = failures.get(report.operation);
     if (failed === undefined) continue;
     report.failures.push(`native operation: ${failed}`);
     delete report.verdict;
   }
+  // The padding's `/effort` commands are local commands, so no turn runs on the model picked.
+  const ceiling = (await journal.read()).length;
+  reports.push(
+    ...(await paneEarlierTurns({
+      view,
+      runtime,
+      journal,
+      phase,
+      phases: [
+        {
+          cases,
+          failed: failures,
+          scope: (rows) => scope(rows).filter((row) => row.line <= ceiling),
+        },
+      ],
+      baseline,
+      historyOffered,
+    }))
+  );
   return reports;
 }
 
 /** The most presses of "Load earlier turns" one observation of an earlier-turns phase takes. */
 export const earlierPresses = 8;
+
+/**
+ * The Claude Code pane's `phases`, those of `phase`, judged once their rows are older than the
+ * pane's replay (`earlierTurnsPhase`), behind one `/effort` command more than the replay keeps
+ * messages (`padWithEfforts`).
+ */
+export function paneEarlierTurns({
+  view,
+  runtime,
+  journal,
+  phase,
+  phases,
+  baseline,
+  historyOffered = true,
+}: {
+  view: ConversationPage;
+  runtime: Runtime;
+  journal: Journal;
+  phase: string;
+  phases: readonly JudgedPhase[];
+  baseline: boolean;
+  historyOffered?: boolean;
+}): Promise<Report[]> {
+  const scope = (rows: TranscriptRow[]) => only("cc", rows, runtime.id);
+  return earlierTurnsPhase({
+    view,
+    id: runtime.id,
+    journal,
+    scope,
+    phase: `${phase}, Load earlier turns`,
+    phases,
+    padOperation: paneEffortsOperation,
+    pad: () => padWithEfforts(runtime, journal, scope, view.signal),
+    baseline,
+    historyOffered,
+  });
+}
+
+/**
+ * A Claude Code terminal's `phases`, those of `phase` on `terminal`, whose rows `scope` keeps,
+ * judged once their rows are older than its replay (`earlierTurnsPhase`), behind `!` commands
+ * (`padWithBashCommands`), of which an assistant row written meanwhile is a model call.
+ */
+export function terminalEarlierTurns({
+  view,
+  terminal,
+  scope,
+  phase,
+  phases,
+  baseline,
+  globalPrivateValues,
+}: {
+  view: ConversationPage;
+  terminal: { id: string; journal: Journal; submit(prompt: string): Promise<void> };
+  scope: (rows: TranscriptRow[]) => TranscriptRow[];
+  phase: string;
+  phases: readonly JudgedPhase[];
+  baseline: boolean;
+  globalPrivateValues?: readonly string[];
+}): Promise<Report[]> {
+  const replies = async () =>
+    scope(await terminal.journal.read()).filter((row) => roleOf(row) === "assistant").length;
+  return earlierTurnsPhase({
+    view,
+    id: terminal.id,
+    journal: terminal.journal,
+    scope,
+    phase: `${phase}, Load earlier turns`,
+    phases,
+    padOperation: terminalPadOperation,
+    pad: () =>
+      padWithBashCommands(terminal, scope, "CONVERSATION-CLAUDE-EARLIER-PAD", replies, view.signal),
+    baseline,
+    globalPrivateValues,
+  });
+}
 
 /**
  * Event rows older than the replay window, which the live view draws only once the person presses
@@ -2841,9 +3075,8 @@ export async function historyPageScenario(
     textFrom("user", paneCardMarker)(row) &&
     blocks(fields(row.message).content).every((part) => part.type === "text") &&
     holdsCard(row, paneCardEvent);
-  const panePadOperation = `Claude Code pane ${AGENT_STREAM_LIMITS.historyMessages + 1} /effort commands`;
   let panePadding: Report["padding"];
-  await attempt(panePhase, panePadOperation, async () => {
+  await attempt(panePhase, paneEffortsOperation, async () => {
     panePadding = await padWithEfforts(pane, paneJournal, paneScope, signal);
     if (panePadding.modelCalls > 0) throw new Error("A padding command asked the model");
   });
@@ -2887,7 +3120,7 @@ export async function historyPageScenario(
           },
         ],
       }),
-      panePadOperation,
+      paneEffortsOperation,
       panePadding
     )
   );
@@ -2927,37 +3160,16 @@ export async function historyPageScenario(
         await session.submit("!printf 'CONVERSATION-CLAUDE-HISTORY-%s' BASH");
         await seen("the ! command's output row", bashOutput);
       });
-      // Each `!` command writes two rows the view draws, the person's line and what it printed:
-      // half as many commands as one row more than the replay keeps messages.
-      const { historyMessages } = AGENT_STREAM_LIMITS;
-      const terminalCommands = Math.ceil((historyMessages + 1) / 2);
-      const terminalPadOperation = `Claude Code terminal ${terminalCommands} ! commands`;
       let terminalPadding: Report["padding"];
       await attempt(terminalPhase, terminalPadOperation, async () => {
-        const asked = model.requests();
-        const padFloor = (await session.journal.read()).length;
-        for (let index = 1; index <= terminalCommands; index++) {
-          const marker = `CONVERSATION-CLAUDE-HISTORY-PAD-${index}`;
-          await session.submit(`!printf '${marker}'`);
-          await seen(`! command output ${index}`, (row) => printed(row, `${marker}</bash-stdout>`));
-        }
-        const written = scope(await session.journal.read()).filter(
-          (row) =>
-            row.line > padFloor &&
-            row.type === "user" &&
-            messageBody(row).join("\n").startsWith("<bash-")
+        terminalPadding = await padWithBashCommands(
+          session,
+          scope,
+          "CONVERSATION-CLAUDE-HISTORY-PAD",
+          async () => model.requests(),
+          signal
         );
-        terminalPadding = {
-          rows: written.length,
-          characters: written.reduce((sum, row) => sum + messageBody(row).join("\n").length, 0),
-          modelCalls: model.requests() - asked,
-        };
         if (terminalPadding.modelCalls > 0) throw new Error("A padding command asked the model");
-        if (written.length <= historyMessages) {
-          throw new Error(
-            `The padding commands wrote ${written.length} rows, no more than the replay keeps`
-          );
-        }
       });
       await view.open(session.id);
       reports.push(

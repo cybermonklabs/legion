@@ -299,6 +299,8 @@ It checks both groups again after reload.
 The baseline must omit these rows even though the same native appends exist.
 Both profiles also require a real `prompt_snapshot` append and check that it stays off the wire and page.
 Private path fields stay out of the public text.
+Once both groups are judged, the driver judges every case of both again in the earlier turns (`Claude Code native (<profile>), Load earlier turns`), as [the regular proof](#live-conversationts) does: the pane writes 201 `/effort` commands, and each case must be absent from the opening replay, then drawn once from the pages "Load earlier turns" reads back to the session's start, and again after a reload; the `prompt_snapshot` stays off the wire and page there too.
+Each attachment case's receipt is its first group's alone, so the receipt counts each append UUID once.
 
 Each run prints the directory holding `<head|baseline>-native-<plan|normal>-trace.zip` and `<head|baseline>-native-<plan|normal>-receipt.json`.
 The receipt records the reported binary version, whether it matches the exact pin, and whether the exact append UUIDs were observed.
@@ -310,6 +312,7 @@ The terminal waits for the fixture server to list its resource before it types t
 The model stand-in only replies to that prompt if Claude Code includes the resource text in its request.
 The headless bridge does not use the terminal's resource catalogue.
 Calling `ReadMcpResourceTool` through the bridge returns a tool result, not a resource attachment.
+Its cases are judged again in the earlier turns behind 101 `!` commands, each of which writes two rows the view draws (`padWithBashCommands`); every terminal fixture turns off `respondToBashCommands`, so no `!` command asks the model, and the padding fails on an assistant row written meanwhile.
 
 The `normal` profile primes a native Oh My Pi journal with `bash` and `write` using a synthetic provider bound to `127.0.0.1`.
 A second Oh My Pi process resumes that journal with the selected release's packed Envoy plugin, a changed system section, and `read` added.
@@ -321,6 +324,17 @@ On the baseline, the same native journal appends occur, but the two rows are abs
 Both runs check live frames and replay after reload.
 They require the private section name and words and the three state records to stay off the wire and page.
 The receipt records the provider request count and added tool names, not the private section.
+This Oh My Pi session is not judged in the earlier turns.
+Its provider answers exactly two requests, so no row may come from a turn, and no other padding draws more than 200 rows on both sides: the test extension's `/conversation-history-cards` needs that extension loaded, which changes the resumed session's roster that the `Added tools: read.` case checks, and the Oh My Pi shell rows `main`'s plugin does not send, which would leave the baseline's cases in its replay.
+The kinds it checks, and whether another run reads that kind in "Load earlier turns":
+
+- `system-prompt-change` (`The system prompt changed.` under `Oh My Pi runtime`): no other run reads it.
+
+- `additional-tools` (`Added tools: read.` under `Oh My Pi runtime`): no other run reads it; the regular proof's `runtime tool roster notice` is the other kind `tool-roster-notice`.
+
+- The state records `system-prompt`, `system-prompt-digest` and `openai-responses-prefix`, each withheld: no other run reads them; the regular proof's withheld `instruction-section-notice` is another kind.
+
+- The assistant reply after the resume (`assistant order control`): the regular proof's Oh My Pi replies are judged in its earlier turns.
 
 ## Native file and directory mentions
 
@@ -339,6 +353,7 @@ The browser joins each mention to its distinct native attachment UUID.
 It checks relative names, exact public text, the picture placeholder, folding, truncation, neighboring replies, and order live and after reload.
 Whole-page and all-frame checks exclude all four absolute attachment paths and the PNG bytes.
 The shared terminal's resource and instructions cases run too.
+The mention cases are judged again in the earlier turns behind `!` commands, as the resource cases are, with the same whole-page and all-frame guards.
 
 Each run writes `<head|baseline>-native-mentions-receipt.json` and `<head|baseline>-native-mentions-trace.zip`.
 The receipt includes the model-admission result, attachment UUIDs, and privacy-check counts without copying private content.
@@ -355,6 +370,9 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --claude-stop       
 A bridge prompt starts one foreground Bash call that sleeps, and once the call runs the driver presses the live view's own Stop, waits for `The turn stopped.` and for Claude Code's own `[Request interrupted by user` row in its journal.
 The head must show that row under `Claude Code` with its exact words, between the stopped call and the next reply, live and after reload; the baseline must draw it as the person's own message.
 The baseline builds the plugins and the web app from [main at #7231](https://github.com/cybermonklabs/legion/commit/f038551e7c3440bf5c3a087b4471834a6b65f95a), since the regular proof's pinned revision has no Stop, and each run writes `<head|baseline>-claude-stop-trace.zip` and `report.json`.
+The cases are then judged again in the earlier turns (`Claude Code live view Stop, Load earlier turns`) behind 201 `/effort` commands in the pane, back to the session's start.
+A baseline whose plugins predate [main `5f38fc74`](https://github.com/cybermonklabs/legion/commit/5f38fc74b966fd82f7a4f125c4661574a24e112e), the first whose sessions answer history pages, as #7231's do, expects no press to read a page and every case missing there (`servesHistoryPages` in `lib/live-conversation-scenarios.ts`, from `git merge-base --is-ancestor`).
+`A host that answers no history page draws no case in the earlier turns` (`earlierTurnsCases`) and `Plugins answer history pages where they are built from the first revision that does, or a later one, and an unknown revision is refused by name` (`servesHistoryPages`) in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) check both.
 
 ## Claude Code commands from Dispatch
 
@@ -367,6 +385,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --claude-commands   
 
 The person sends a Dispatch Send whose whole text is a `<local-command-stdout>` block of the driver's own words, and then picks another model in the live view's model picker (or posts the picker's own `/model` line where the page offers no other model); the head must show the Send as the person's own row with its Dispatch tag and exact words, and Claude Code's `/model` output under `Claude Code command output`, in their places, live and after reload.
 The baseline's session draws neither, so both cases expect `missing`; its page still shows Dispatch's own stored copy of the Send, which that case does not count.
+Both cases are then judged again in the earlier turns behind 201 `/effort` commands, which are local commands, so no turn runs on the model picked; the baseline expects them as the Stop's does.
 
 ## Event rows older than the replay
 
@@ -666,6 +685,25 @@ The verdict is `one context` where a reached attempt's context carried both, `sp
 For the second context the caller calls it again.
 Before the next plugin runs, `removeTaken(inbox, { card, message }, destination)` moves out of `<inbox>/taken/` the files of that context's two deliveries, chosen by the card's event id and the message's Dispatch message id from its reached attempt, never by their words, so every earlier context's files stay.
 The rows of [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) that begin `A tool call held on its gate`, `Holding a card and a person's message for one hook`, `An attempt whose call returned before both deliveries waited`, `An attempt that stops before its call returns`, `An attempt's wait for a delivery that never answers` and `A context's taken files are removed` run each verdict, an attempt not reached followed by one reached with the slower delivery first, the gate written when a run stops, the bounded wait, and the removal by ids, on a rollout and an inbox the test writes as Codex and the hook write them, each context before its call's output row.
+
+### Step 6's driver
+
+[`lib/live-conversation-codex-stages.ts`](../lib/live-conversation-codex-stages.ts) drives step 6 as the `--codex-stages` mode of this driver, on a stack already served with `envoy-session-delivery.sh --serve --real-sessions --codex-plugins-from <first parent of #6995's merge>,<#6995's merge>`, whose banner names each input:
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-stages "$STACK_EVIDENCE" \
+  --dispatch "$DISPATCH_URL" --listener "$LISTENER_URL" --codex-thread "$THREAD" \
+  --codex-tmux "$TMUX -S $SOCKET" --codex-bin "$CODEX"  # expect exit 0
+```
+
+`$STACK_EVIDENCE` is the served stack's evidence directory, where the mode finds the thread's rollout, the plugin's state directory and inbox, and writes `codex-next` and `codex-resume`; it takes no other step, starts no stack, and signs in as `--person`, `live-delivery` by default.
+On `main`'s plugin it sends an agent's card, hand-runs `codex queue` of words W and, once that line's turn ended, sends a person's Dispatch message of W, recording the `.queued` records' `afterByte` and both lines' byte offsets.
+It then holds two hook contexts with `holdForOneHook`, each attempt a typed prompt that runs `heldCommand(gate)` once no turn runs, its deliveries an agent's card and a person's Dispatch message, and moves the second context's files out with `removeTaken` by its reached attempt's ids.
+It moves the thread to #6995's plugin (`codex-next`, then `codex-resume`, then Codex's prompt again), hand-runs `codex queue` and sends a card while idle; then to the head's, where it types a line, hand-runs `codex queue`, sends a card and a person's message, and hand-runs that message's words before and after it, each within 30 s of it.
+Last it pads past one replay with a typed prompt of 110 `exec_command` calls, and keeps the rows live, after a reload, whose replay must pass 200 messages or 512 KiB, and from "Load earlier turns" back to the session's start (`s1-live.json` to `s6-earlier.json`, with screenshots, and `step6.jsonl`) for the step's reading of each row's sender.
+Each hook context's verdict maps to the step as `holdProblems` says: `one context` lets the step go on, `split` fails it as the defect, and `not reached` fails it as no proof, with every attempt's timings.
+The mode exits 0 where both contexts were `one context`, every operation passed and the page logged no error, and 2 otherwise, and writes `codex-stages-report.json` and `codex-stages-trace.zip` in the directory it prints after `Evidence:`.
+`Step 6 goes on only from a hook context that carried both deliveries` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) checks that mapping.
 
 ## The order of a person's Send
 

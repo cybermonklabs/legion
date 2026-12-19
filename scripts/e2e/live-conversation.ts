@@ -43,16 +43,23 @@ async function drive(): Promise<number> {
       chromium: { type: "string" },
       "claude-commands": { type: "boolean" },
       "claude-stop": { type: "boolean" },
+      "codex-bin": { type: "string" },
       "codex-history": { type: "boolean" },
       "codex-old-plugin": { type: "boolean" },
+      "codex-stages": { type: "string" },
+      "codex-thread": { type: "string" },
+      "codex-tmux": { type: "string" },
       "codex-reference": { type: "string" },
       "copied-rows": { type: "boolean" },
+      dispatch: { type: "string" },
       help: { short: "h", type: "boolean" },
       "history-page": { type: "boolean" },
+      listener: { type: "string" },
       "main-reference": { type: "string" },
       "native-attachments": { type: "string" },
       "native-codex": { type: "string" },
       "older-dispatch": { type: "boolean" },
+      person: { type: "string" },
       "plugins-from": { type: "string" },
       "send-order": { type: "boolean" },
       "send-order-case": { type: "string" },
@@ -66,6 +73,8 @@ async function drive(): Promise<number> {
                                         | --sender-origin [--native-codex PATH] --send-order [--send-order-case 1|3] --codex-history
                                         | --codex-old-plugin (--codex-reference FILE | --older-dispatch)]
                                        [--older-dispatch] [--main-reference FILE]
+       bun scripts/e2e/live-conversation.ts --codex-stages DIR --dispatch URL --listener URL --codex-thread ID
+                                       --codex-tmux "TMUX -S SOCKET" --codex-bin PATH [--person NAME] [--chromium PATH]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
 --claude-stop: only the step that presses the live view's Stop on a Claude Code turn.
 --claude-commands: only a Send in a command-output shape and a model pick, each from Dispatch.
@@ -111,7 +120,35 @@ head with the restored Send placed at its stored time. The guide's patch makes e
 web.
 Exit 0: head passed, a reference recorded, or the drawing matched the reference. Exit 1: baseline
 omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
-    return 0;
+  }
+  if (values["codex-stages"] !== undefined) {
+    // c-sender-origin step 6 drives a stack already served with --real-sessions and
+    // --codex-plugins-from, whose evidence directory DIR is, and whose banner names the rest.
+    const named = (flag: string, value: string | undefined) => {
+      if (!value)
+        throw new Error(`--codex-stages needs --${flag}, as the served stack's banner names it`);
+      return value;
+    };
+    const scratch = process.env.TMPDIR;
+    if (!scratch) throw new Error("Set TMPDIR to the evidence volume");
+    // Loaded once the arguments are read, as the driver's other modules are: it brings in
+    // Playwright, which `--help` and a refused argument must not need.
+    const { runCodexStages } = await import("./lib/live-conversation-codex-stages");
+    return runCodexStages(
+      {
+        work: resolve(values["codex-stages"]),
+        dispatch: named("dispatch", values.dispatch),
+        person: values.person ?? "live-delivery",
+        thread: named("codex-thread", values["codex-thread"]),
+        listener: named("listener", values.listener),
+        tmux: named("codex-tmux", values["codex-tmux"])
+          .split(" ")
+          .filter((part) => part !== ""),
+        codex: named("codex-bin", values["codex-bin"]),
+      },
+      await realpath(scratch),
+      values.chromium ?? process.env.SESSION_SETTINGS_CHROMIUM
+    );
   }
   const profile = values["native-attachments"];
   if (
@@ -240,7 +277,13 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   }
   const [
     { withBrowser },
-    { claudeCommandScenario, claudeStopScenario, historyPageScenario, scenarios },
+    {
+      claudeCommandScenario,
+      claudeStopScenario,
+      historyPageScenario,
+      scenarios,
+      servesHistoryPages,
+    },
     { codexHistoryScenario, codexOldPluginScenario, driverMergeBase },
     { senderOriginScenario },
     { sendOrderScenario },
@@ -288,6 +331,13 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       throw new Error(`${path} records the plugins of ${mainReference.revision}, not ${rev}`);
     }
   }
+  // A Claude Code step's earlier turns: its sessions answer history pages at the head, and on a
+  // baseline only where its plugins are built from the first `main` whose sessions do, or later.
+  const claudeHistory =
+    !values.baseline ||
+    (rev !== undefined &&
+      (focused.includes("claude-stop") || focused.includes("claude-commands")) &&
+      (await servesHistoryPages(rev, historyMainRevision, resolve(import.meta.dir, "../.."))));
   // The head's plugins on `main`'s server and web (c-old-clients step 2): Dispatch's log, read
   // before the stack stops, must refuse nothing they or the view asked of it. c-codex-old-plugin
   // reads its own step's part of the log the same way (`codexOldPluginScenario`).
@@ -465,7 +515,14 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
           // The Stop first and the commands last: their model pick ends them, and no turn may run
           // on the model it picked, as the pane turns of the history page would.
           if (focused.includes("claude-stop")) {
-            reports.push(...(await claudeStopScenario(view, checkedRig, values.baseline === true)));
+            reports.push(
+              ...(await claudeStopScenario(
+                view,
+                checkedRig,
+                values.baseline === true,
+                claudeHistory
+              ))
+            );
           }
           if (focused.includes("history-page")) {
             reports.push(
@@ -489,7 +546,12 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
           }
           if (focused.includes("claude-commands")) {
             reports.push(
-              ...(await claudeCommandScenario(view, checkedRig, values.baseline === true))
+              ...(await claudeCommandScenario(
+                view,
+                checkedRig,
+                values.baseline === true,
+                claudeHistory
+              ))
             );
           }
           return reports;

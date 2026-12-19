@@ -79,7 +79,7 @@ export function startStandInModel(reply: string): {
 
 /**
  * Start the rig's already installed Claude Code pin without the caller's HOME or credentials.
- * The `history` fixture runs a person's `!` command without a model turn after it
+ * Every fixture runs a person's `!` command without a model turn after it
  * (`respondToBashCommands`).
  */
 export async function startNativeTerminal(options: {
@@ -180,14 +180,13 @@ export async function startNativeTerminal(options: {
       writeFile(join(config, "envoy.json"), envoy, privateFile),
       writeFile(
         join(config, "settings.json"),
-        JSON.stringify(
-          fixture === "resource"
+        JSON.stringify({
+          // Each phase's earlier turns pad its history with `!` commands that ask no model.
+          respondToBashCommands: false,
+          ...(fixture === "resource"
             ? { autoMemoryEnabled: true, autoMemoryDirectory: memory }
-            : {
-                autoMemoryEnabled: false,
-                ...(fixture === "history" && { respondToBashCommands: false }),
-              }
-        ),
+            : { autoMemoryEnabled: false }),
+        }),
         privateFile
       ),
       ...(fixture === "resource"

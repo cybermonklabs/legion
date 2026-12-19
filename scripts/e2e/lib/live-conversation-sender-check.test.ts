@@ -60,6 +60,7 @@ import {
   sessionStartContexts,
   settledOldPluginRefusals,
 } from "./live-conversation-codex";
+import { holdProblems } from "./live-conversation-codex-stages";
 import {
   HOLD_ATTEMPTS,
   type HoldAttempt,
@@ -77,7 +78,12 @@ import {
   text,
   watchPaneInputs,
 } from "./live-conversation-runtime";
-import { pictureSendRow, taskReminder, words } from "./live-conversation-scenarios";
+import {
+  pictureSendRow,
+  servesHistoryPages,
+  taskReminder,
+  words,
+} from "./live-conversation-scenarios";
 import {
   bridgeWaiting,
   cardBoundProblems,
@@ -966,6 +972,28 @@ test("Each phase's cases are judged again in the earlier turns from that phase's
   expect(taken[2]?.check.carriers?.(rows).map(({ line }) => line)).toEqual([3]);
   expect(taken.map(({ check }) => check.baseline)).toEqual(["shown", "shown", "shown"]);
   expect(taken.map(({ failed }) => failed)).toEqual(["the prompt timed out", undefined, undefined]);
+});
+
+test("A host that answers no history page draws no case in the earlier turns: each is expected missing there, and a withheld one stays withheld", () => {
+  const phase = {
+    cases: [
+      words("reply", "first prompt", "assistant", "CONVERSATION-ACK"),
+      {
+        ...words("notice", "first prompt", "user", "CONVERSATION-NOTICE"),
+        baseline: "withheld" as const,
+      },
+    ],
+    failed: new Map<string, string>(),
+    scope: (rows: TranscriptRow[]) => rows,
+  };
+  expect(earlierTurnsCases([phase], false).map(({ check }) => check.baseline)).toEqual([
+    "missing",
+    "withheld",
+  ]);
+  expect(earlierTurnsCases([phase]).map(({ check }) => check.baseline)).toEqual([
+    "shown",
+    "withheld",
+  ]);
 });
 
 test("The replay's size counts the frames and messages the opening replay carried, and their bytes, and no live frame or page", () => {
@@ -2499,6 +2527,24 @@ test("The Codex host's revision is the merge base with origin's main of now, not
   expect(await codexMergeBase(clone, gitEnvironment(home))).toBe(main);
 });
 
+test("Plugins answer history pages where they are built from the first revision that does, or a later one, and an unknown revision is refused by name", async () => {
+  const directory = temporary();
+  const home = join(directory, "home");
+  mkdirSync(home);
+  const repository = join(directory, "repository");
+  git(home, ["init", "--quiet", "--initial-branch=main", repository]);
+  const stop = commit(home, repository, "the live view's Stop\n");
+  const pages = commit(home, repository, "history pages\n", stop);
+  const later = commit(home, repository, "a later main\n", pages);
+  const env = gitEnvironment(home);
+  expect(await servesHistoryPages(later, pages, repository, env)).toBe(true);
+  expect(await servesHistoryPages(pages, pages, repository, env)).toBe(true);
+  expect(await servesHistoryPages(stop, pages, repository, env)).toBe(false);
+  await expect(servesHistoryPages("no-such-revision", pages, repository, env)).rejects.toThrow(
+    "Cannot tell whether no-such-revision answers history pages"
+  );
+});
+
 test("A pasted card's case reads the pane's row written after the Send, never the card's own row or a row the card's inbox line put in", () => {
   const event = "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c";
   const card = [
@@ -3553,6 +3599,45 @@ test("An attempt's wait for a delivery that never answers its id ends with the r
   await until("the driver to write the gate", () => existsSync(turn.gate(1)));
   stop.abort(new Error("the run stopped"));
   await expect(held).rejects.toThrow("the run stopped");
+});
+
+test("Step 6 goes on only from a hook context that carried both deliveries, and fails a split one and an unreached one with each attempt's timings", () => {
+  const attempt: HoldAttempt = {
+    gate: "/evidence/gate-1",
+    call: { line: 4, callId: "call-1" },
+    order: ["card", "message"],
+    card: { id: "event-card-1", started: 0, arrived: 1200 },
+    message: { id: "dispatch-message-1", started: 3 },
+    returned: 900,
+    reached: false,
+  };
+  const context = { line: 5, type: "response_item" };
+  const reached = { ...attempt, reached: true, returned: undefined };
+  expect(
+    holdProblems(1, {
+      verdict: "one context",
+      attempts: [reached],
+      held: [],
+      context,
+      carried: 2,
+      took: 2,
+    })
+  ).toEqual([]);
+  expect(
+    holdProblems(2, {
+      verdict: "split",
+      attempts: [reached],
+      held: [],
+      context,
+      carried: 1,
+      took: 2,
+    })
+  ).toEqual([
+    "hook context 2: the hook carried 1 and took 2 of the card and the person's message, not both in one context",
+  ]);
+  expect(holdProblems(1, { verdict: "not reached", attempts: [attempt] })).toEqual([
+    "hook context 1: no attempt had both deliveries waiting before its call returned (/evidence/gate-1: the card reached the inbox at 1200 ms, the message at never ms, a call returned at 900 ms)",
+  ]);
 });
 
 test("A context's taken files are removed by its deliveries' ids, never by their words", async () => {
