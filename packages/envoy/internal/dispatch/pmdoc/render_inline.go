@@ -711,6 +711,10 @@ func (r *renderer) endLine(continues bool) {
 		judged, rewritten := line, line[:offset]+escape+line[offset+width:]
 		if continues {
 			next := "\n" + candidate.prefix + "x"
+			if r.mode == renderBase {
+				// BaseBytes is main's bytes, and main judged the next line without the prefix.
+				next = "\nx"
+			}
 			judged, rewritten = judged+next, rewritten+next
 		}
 		htmlBlock := candidate.char == '<' && candidate.firstOnLine && htmlBlockStart(line[offset:], candidate.afterLine)
@@ -795,7 +799,8 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 	if alone {
 		nodes, index = nodes[index:index+1], 0
 	}
-	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes, index)
+	value := inlineCodeText(nodes, index)
+	r.inlineCodeFence, r.inlineCodePadded = r.rungs.codeFence(r.topBlock, value), inlineCodePadding(value)
 	r.writeSyntax(r.inlineCodeFence)
 	if r.inlineCodePadded {
 		r.writeSyntax(" ")
@@ -824,6 +829,12 @@ func (r *renderer) closeInlineMark(mark Mark, context inlineContext) {
 }
 
 func inlineCodeFence(nodes []*Node, index int) (string, bool) {
+	value := inlineCodeText(nodes, index)
+	return strings.Repeat("`", longestRun(value, '`')+1), inlineCodePadding(value)
+}
+
+// inlineCodeText is the text of the code span the run of code text nodes from index writes.
+func inlineCodeText(nodes []*Node, index int) string {
 	var content strings.Builder
 	for _, node := range nodes[index:] {
 		if node.Type != "text" || !HasMark(node, "inlineCode") {
@@ -831,8 +842,7 @@ func inlineCodeFence(nodes []*Node, index int) (string, bool) {
 		}
 		content.WriteString(node.Text)
 	}
-	value := content.String()
-	return strings.Repeat("`", longestRun(value, '`')+1), inlineCodePadding(value)
+	return content.String()
 }
 
 // inlineCodePadding reports whether a code span's text is written with a space inside each

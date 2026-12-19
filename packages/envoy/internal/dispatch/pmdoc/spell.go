@@ -1,19 +1,14 @@
 package pmdoc
 
-import (
-	"strings"
-
-	"github.com/reearth/ygo/crdt"
-)
+import "strings"
 
 // The five writers of the renderer that write their text as it stands: a front-matter node's text,
 // an inline HTML node's value, a code block's language, a link's or an image's title (and a linked
 // image's link title), and a code span's text. A tree that markdown spells is written so that both
-// parses read it back as written (the renderer's spellings: spelledLanguage, renderer.writeTitle,
-// heading's setext form). A shape no markdown spells is written in its nearest spelling:
-// spelledTree replaces it, before the render, with what that spelling reads back as, so the render
-// writes the replacement as it writes any tree. Spell is the write's entry: it returns the tree a
-// write stores, its losses and its rendering.
+// parses read it back as written; a shape no markdown spells is written in its nearest spelling.
+// Spell is the write's entry, and proves its spelling by reading it back (spell_check.go): it
+// returns the tree a write stores, which is what its rendering parses to, its losses, its
+// rendering and that rendering's parse.
 
 // The writer a Loss names.
 const (
@@ -46,10 +41,11 @@ type Loss struct {
 
 // DocumentSpelling is what Spell makes of a document: the tree the write stores, which is what its
 // rendering reads back as (the tree given where nothing of it is lost, and the tree as written for
-// an unspelled form, Form.Unspelled), the losses, and the rendering with its offsets and layout.
-// Rendered is false where the tree holds no candidate (holdsCandidate): nothing was rendered, and
-// the caller renders the tree as it always does. Fits is whether the rendering is within the room
-// Spell was given.
+// an unspelled form, Form.Unspelled), the losses, the rendering with its offsets and layout, and
+// that rendering read back (ReadBack, ParseRendering's), which a write that reads its rendering
+// again shares. Rendered is false where the tree holds no candidate (holdsCandidate): nothing was
+// rendered, and the caller renders the tree as it always does. Fits is whether the rendering is
+// within the room Spell was given.
 type DocumentSpelling struct {
 	Tree     *Node
 	Losses   []Loss
@@ -58,16 +54,24 @@ type DocumentSpelling struct {
 	Offsets  []BlockOffset
 	Layout   *Layout
 	Fits     bool
+	ReadBack WrittenReadBack
+	// rounds is how many times Spell rendered the document; missed each top-level block, by its
+	// index in the tree as written, that read back on its own but not in its document's reading;
+	// blocks the ladders Spell stepped, which requireNoListedSpellingReadsBack walks.
+	rounds int
+	missed []int
+	blocks []*blockSpeller
 }
 
 // Spell is doc as a write stores it. Where doc holds no candidate of the five writers
-// (holdsCandidate) it renders nothing and returns doc. Otherwise it replaces each shape no
-// markdown spells with its nearest spelling's tree (spelledTree), keeping each other node and
-// every block's id, and renders that once. Where the rendering is longer than room (room > 0), the
-// nodes holding one of the five writers' shapes take, from the document's end and one node in
-// turn, each its own fallback (fallbackCandidates), until the rendering fits; each node that took
-// one is lost with CauseBound. Where every fallback still does not fit, it returns the spelling
-// with no fallback, and Fits false.
+// (holdsCandidate) it renders nothing and returns doc. Otherwise each node holding a writer's
+// shape goes down its ladder (rung) until its block reads back in both parses, each block on its
+// own, and the tree returned is the parse of the bytes stored (documentSpeller.spelling). Where
+// the rendering is longer than room (room > 0), the nodes take, from the document's end, each its
+// own fallback, each block that took one no longer than main's bytes for it where a later rung
+// makes it so, until the rendering fits (documentSpeller.fit); each node that took one is lost
+// with CauseBound. Where every fallback still does not fit, it returns the spelling with no
+// fallback, and Fits false.
 func Spell(doc ValidDocument, room int) (DocumentSpelling, error) {
 	tree := doc.Node()
 	if tree == nil || !holdsCandidate(tree) {
@@ -76,62 +80,45 @@ func Spell(doc ValidDocument, room int) (DocumentSpelling, error) {
 	return spellWithin(tree, room)
 }
 
-// spellWithin is tree's nearest spelling rendered (renderSpelling) within room as Spell spells it.
-func spellWithin(tree *Node, room int) (DocumentSpelling, error) {
-	faithful, err := renderSpelling(tree)
-	if err != nil {
+// spellWithin is tree spelled within room, as Spell spells it.
+func spellWithin(tree *Node, room int) (spelling DocumentSpelling, err error) {
+	defer recoverPanic(&spelling, &err, "spelling a document")
+	s := newDocumentSpeller(tree, maxSpanCells, true)
+	if err := s.settle(); err != nil {
 		return DocumentSpelling{}, err
 	}
-	if room <= 0 || len(faithful.Markdown) <= room {
-		faithful.Fits = true
-		return faithful, nil
-	}
-	candidates := fallbackCandidates(tree)
-	current := tree
-	var bound []Loss
-	excess := len(faithful.Markdown) - room
-	for next := len(candidates) - 1; next >= 0; {
-		// The candidates are taken from the end until the bytes they can save at most cover what
-		// is over, so no node is taken that a fit before it would have left alone.
-		for saved := 0; next >= 0 && saved < excess; next-- {
-			candidate := candidates[next]
-			current = candidate.apply(current)
-			saved += candidate.upper
-			bound = append(bound, Loss{BlockID: candidate.blockID, Writer: candidate.writer, Shape: candidate.shape, Cause: CauseBound})
-		}
-		spelling, err := renderSpelling(current)
-		if err != nil {
+	fits := room <= 0 || s.r.b.Len() <= room
+	if !fits {
+		faithful := s.save()
+		if fits, err = s.fit(room); err != nil {
 			return DocumentSpelling{}, err
 		}
-		if len(spelling.Markdown) <= room {
-			spelling.Losses = append(spelling.Losses, bound...)
-			spelling.Fits = true
-			return spelling, nil
+		if !fits {
+			s.restore(faithful)
+			if err := s.render(); err != nil {
+				return DocumentSpelling{}, err
+			}
 		}
-		excess = len(spelling.Markdown) - room
 	}
-	return faithful, nil
-}
-
-// renderSpelling is tree's nearest spelling (spelledTree) rendered, with its losses.
-func renderSpelling(tree *Node) (DocumentSpelling, error) {
-	spelled, losses := spelledTree(tree)
-	r, err := renderDocumentWith(spelled, maxSpanCells, false, true, renderSpelled)
-	if err != nil {
+	if spelling, err = s.spelling(true); err != nil {
 		return DocumentSpelling{}, err
 	}
-	return DocumentSpelling{Tree: spelled, Losses: losses, Rendered: true, Markdown: r.b.String(), Offsets: r.blockOffsets, Layout: r.layout}, nil
+	spelling.Fits, spelling.blocks = fits, s.blocks
+	return spelling, nil
 }
 
-// NearestLosses is what a render of doc writes in a nearest spelling (spelledTree): a tree a writer
-// spelled holds none, so a write that stores a rendering holding one names a writer that did not
-// spell (docs' applyLiveOperation).
+// NearestLosses is what a render of doc writes otherwise than doc holds (Spell's losses): a tree a
+// write spelled holds none, so a write that stores a rendering holding one names a writer that did
+// not spell (docs' applyLiveOperation).
 func NearestLosses(doc *Node) []Loss {
 	if doc == nil || !holdsCandidate(doc) {
 		return nil
 	}
-	_, losses := spelledTree(doc)
-	return losses
+	s, err := spellDocument(doc, maxSpanCells, false)
+	if err != nil {
+		return nil
+	}
+	return s.losses()
 }
 
 // Within is f with room, the bytes a write's rendering may hold (Spell): 0 for no bound.
@@ -189,63 +176,42 @@ func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 	return spelling, nil
 }
 
-// BaseBytes is the markdown the release before linked images and the writers' spellings stores
-// tree as: BaseForm's tree, each of the five writers written as that release writes it - a title's
-// line feeds raw, a language's lines after its first in the code, front matter and an HTML value as
-// their text, a code span's line feeds raw, and a heading setext only where it holds a hard break.
-// It is only ever weighed (docs' admission of a write a bound refuses in this build's spelling),
-// never stored: those bytes do not read back as the tree.
-func BaseBytes(tree *Node) (string, error) {
-	r, err := renderDocumentWith(BaseForm.Tree(tree), maxSpanCells, true, false, renderBase)
-	if err != nil {
-		return "", err
-	}
-	return r.b.String(), nil
-}
-
 // LossyAsBaseBytes is the markdown tree is written as with no shape replaced by its nearest
-// spelling (renderAsGiven): each node of the five writers that no markdown spells is written as the
+// spelling (renderAsGiven): each node of the five writers that Spell stores lossy is written as the
 // release before wrote it, which the parser refuses or reads back as another tree, and every other
-// node as this build writes it, a linked image's link and each faithful spelling among them. It is
-// only ever judged (docs' stored-text check of an edit), never stored: a write that leaves a node no
-// markdown spells is refused where, and in the words in which, that release refuses it.
+// node as this build writes it, a linked image's link and each faithful spelling among them, at the
+// rung Spell wrote it at. A level-one or level-two heading's code span holding a line feed is so
+// written setext only where Spell wrote it faithful, and ATX, as the release before writes it,
+// where it is lossy (a carriage return among them). It is only ever judged (docs' stored-text check
+// of an edit), never stored: a write that leaves a node no markdown spells is refused where, and in
+// the words in which, that release refuses it.
 func LossyAsBaseBytes(tree *Node) (string, error) {
-	r, err := renderDocumentWith(tree, maxSpanCells, true, false, renderAsGiven)
+	var rungs *spellRungs
+	if tree != nil && tree.Type == "doc" && tree.Validate() == nil && holdsCandidate(tree) {
+		s, err := spellDocument(tree, maxSpanCells, false)
+		if err != nil {
+			return "", err
+		}
+		rungs = &spellRungs{}
+		for index, b := range s.blocks {
+			if b != nil {
+				b.addRungs(rungs, index, true)
+			}
+		}
+	}
+	r, err := renderWithRungs(tree, maxSpanCells, true, false, renderAsGiven, rungs)
 	if err != nil {
 		return "", err
 	}
 	return r.b.String(), nil
 }
 
-// ItemCount is the clocks a fresh write of block takes: the sum of the state vector of a new
-// document once block alone is written into its fragment (Update). pmdoc.Update's diff, writing a
-// tree whose block replaces another, inserts no more than that for it
-// (TestItemCountBoundsWhatUpdateInserts), so a state vector's clock sum plus the item counts of
-// the blocks a write replaces bounds the clocks after it.
-func ItemCount(block *Node) (int, error) {
-	if block == nil {
-		return 0, nil
-	}
-	tree := &Node{Type: "doc", Children: []*Node{block}}
-	doc := crdt.New()
-	fragment := doc.GetXmlFragment("prosemirror")
-	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		return UpdateHolding(txn, fragment, tree, tree)
-	}); err != nil {
-		return 0, err
-	}
-	var clocks uint64
-	for _, clock := range doc.StateVector() {
-		clocks += clock
-	}
-	return int(clocks), nil
-}
-
-// holdsCandidate reports whether doc holds a node of the five writers that Spell may write
-// otherwise than as it stands: a front-matter node, an HTML node, a code span holding a line feed
-// or a carriage return, a title holding a line feed, or a language holding a character its fence
-// writes escaped (spelledLanguage). A title's carriage return is written as its reference by every
-// render, the base's too (titleText).
+// holdsCandidate reports whether doc holds a node of the five writers that a render may write
+// otherwise than as it stands (ladderNodes): a front-matter node, an HTML node, a code span holding
+// a line break or a run of two backticks (which its first choice's delimiter, three, would open a
+// fence with at a line start), a title holding a line break, an image's link title with no link to
+// write it on (unlinkedTitle), or a language that holds whitespace, a backslash or an ampersand or
+// opens with a tilde (languageCandidate). A tree holding none renders once and reads nothing back.
 func holdsCandidate(doc *Node) bool {
 	held := false
 	Walk(doc, func(node *Node) bool {
@@ -260,18 +226,25 @@ func nodeIsCandidate(node *Node) bool {
 	case "frontmatter", "html":
 		return true
 	case "code_block":
-		language := attrsOf[CodeBlockAttrs](node.Attrs.Core).Language.Value()
-		return language != "" && spelledLanguage(language, codeBlockFence(node)[0]) != language
+		return languageCandidate(attrsOf[CodeBlockAttrs](node.Attrs.Core).Language.Value())
 	case "image":
-		return imageTitleLineFeed(node)
+		image := attrsOf[ImageAttrs](node.Attrs.Core)
+		return holdsLineBreak(image.Title.Value()) || holdsLineBreak(image.LinkTitle.Value()) || unlinkedTitle(image)
 	case "text":
-		if HasMark(node, "inlineCode") && holdsLineBreak(node.Text) {
+		if HasMark(node, "inlineCode") && (holdsLineBreak(node.Text) || strings.Contains(node.Text, "``")) {
 			return true
 		}
-		_, titled := titledLink(node)
+		_, titled := titledLinkBreak(node)
 		return titled
 	}
 	return false
+}
+
+// languageCandidate reports whether a code block's language holds a character its info string may
+// write otherwise (languageCharacterSpelling) or that ends its first word: whitespace, a line
+// break, a backslash, an ampersand, or a leading tilde.
+func languageCandidate(language string) bool {
+	return strings.ContainsAny(language, " \t\n\r\\&") || strings.HasPrefix(language, "~")
 }
 
 func holdsLineBreak(text string) bool {
@@ -286,6 +259,12 @@ func holdsLineFeed(text string) bool {
 func imageTitleLineFeed(node *Node) bool {
 	image := attrsOf[ImageAttrs](node.Attrs.Core)
 	return holdsLineFeed(image.Title.Value()) || holdsLineFeed(image.LinkTitle.Value())
+}
+
+// unlinkedTitle reports whether an image holds a link title but no link, which no markdown writes
+// it on (imageLink).
+func unlinkedTitle(image ImageAttrs) bool {
+	return image.LinkTitle.Value() != "" && image.Link.Value() == ""
 }
 
 // titledLink is the link mark of text node whose title holds a line feed, and whether it has one.

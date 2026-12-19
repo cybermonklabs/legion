@@ -1,14 +1,12 @@
 package pmdoc
 
 import (
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/reearth/ygo/crdt"
+	"time"
 )
 
 // The five writers that write their text as it stands: a front-matter node's text,
@@ -500,6 +498,238 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 		}
 	})
 
+	// A line a paragraph's earlier line reads otherwise than alone, a code span's delimiter at a line
+	// start, an HTML value whose text the paragraph reads otherwise, and fallbacks near the base's
+	// bytes. Each is stored so that both parses read Spell's bytes back as Spell's tree, which Render
+	// writes too; a shape markdown spells is stored as written, and a write within the base's bytes
+	// fits.
+	t.Run("a block read back as the parse reads it", func(t *testing.T) {
+		t.Parallel()
+		spell := func(t *testing.T, tree *Node, room int) DocumentSpelling {
+			t.Helper()
+			valid, err := ValidateDocument(tree, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			spelling, err := Spell(valid, room)
+			if err != nil {
+				t.Fatal(err)
+			}
+			markdown := spelling.Markdown
+			if !spelling.Rendered {
+				if markdown, err = Render(tree); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireReadsBack(t, markdown, spelling.Tree)
+			requireNoListedSpellingReadsBack(t, tree, spelling)
+			if len(spelling.missed) != 0 {
+				t.Fatalf("Spell() missed blocks %v: they read back on their own, not in the document", spelling.missed)
+			}
+			if room == 0 {
+				if rendered, err := Render(tree); err != nil || rendered != markdown {
+					t.Fatalf("Render() = %q, %v, want Spell's %q", rendered, err, markdown)
+				}
+			}
+			return spelling
+		}
+		faithful := func(t *testing.T, tree *Node) {
+			t.Helper()
+			spelling := spell(t, tree, 0)
+			if len(spelling.Losses) != 0 || !asWritten(spelling.Tree).Equal(asWritten(tree)) {
+				got, _ := spelling.Tree.JSON()
+				t.Fatalf("Spell() lost %v, tree %s, want the tree as written: markdown spells it", spelling.Losses, got)
+			}
+		}
+		see := func(title string) *Node {
+			return roundTripDoc(roundTripParagraph(roundTripText("see "), roundTripLink("x", title)))
+		}
+		pipes := strings.Repeat("y", lineBeforeBytes) + " a | b "
+		for _, row := range []struct {
+			name  string
+			tree  *Node
+			spell bool
+		}{
+			{"a title a\\n<span>\\n+ b", see("a\n<span>\n+ b"), true},
+			{"a title a\\n<x>\\n# b", see("a\n<x>\n# b"), true},
+			{"a title after an ordered item 10.", see("a\n10. b\n===\nc"), true},
+			{"a title after a lone complete tag, opening a fence", see("a\n<x>\n~~~\nb"), true},
+			{"text ~~~ see, then a title a\\n# b", roundTripDoc(roundTripParagraph(roundTripText("~~~ see "), roundTripLink("x", "a\n# b"))), true},
+			{"a line past 1,024 bytes holding pipes, then a title holding a delimiter row", roundTripDoc(roundTripParagraph(roundTripText(pipes), roundTripLink("x", "c\n|-|-|\nd"))), true},
+			{"a code span a\\n<x>\\n## c", roundTripDoc(roundTripParagraph(roundTripText("see "), roundTripCode("a\n<x>\n## c"))), false},
+			{"a code span &\\n`` alone", roundTripDoc(roundTripParagraph(roundTripCode("&\n``"))), true},
+			{"a code span &\\n`` alone before a paragraph", roundTripDoc(roundTripParagraph(roundTripCode("&\n``")), roundTripParagraph(roundTripText("after"))), true},
+			{"a code span \\n``\\nb alone", roundTripDoc(roundTripParagraph(roundTripCode("\n``\nb"))), true},
+			{"a code span &\\n`` after a hard break", roundTripDoc(roundTripParagraph(roundTripText("x"), roundTripHardBreak(), roundTripCode("&\n``"))), true},
+			{"an HTML value #\\n after ! and x", roundTripDoc(roundTripParagraph(roundTripText("!"), roundTripText("x "), roundTripHTML("#\n"))), false},
+			{"an HTML value    # b\\r after x and x", roundTripDoc(roundTripParagraph(roundTripText("x "), roundTripText("x "), roundTripHTML("   # b\r"))), false},
+			{"an HTML value ***\\n   in a level-one heading after a hard break", roundTripDoc(roundTripHeading(1, roundTripText("a"), roundTripHardBreak(), roundTripText("x "), roundTripHTML("***\n  "))), false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				if row.spell {
+					faithful(t, row.tree)
+					return
+				}
+				spell(t, row.tree, 0)
+			})
+		}
+		// Each fallback is no longer than the base's bytes for its block, so a write
+		// within the base's bytes fits. A title's blank line takes the room; the node after it,
+		// from the document's end, takes its fallback first.
+		for _, row := range []struct {
+			name string
+			node []*Node
+		}{
+			{"an HTML value ~~~ after x at a paragraph's end", []*Node{roundTripText("x "), roundTripHTML("~~~")}},
+			{"a code span \\r\\na ", []*Node{roundTripCode("\r\na ")}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				tree := roundTripDoc(roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\n\nb")), roundTripParagraph(row.node...))
+				base, err := BaseBytes(tree)
+				if err != nil {
+					t.Fatal(err)
+				}
+				spelling := spell(t, tree, len(base))
+				if !spelling.Fits || len(spelling.Markdown) > len(base) {
+					t.Fatalf("Spell() = %q, %d bytes, fits %v, want within the base's %d bytes %q", spelling.Markdown, len(spelling.Markdown), spelling.Fits, len(base), base)
+				}
+			})
+		}
+	})
+
+	// The last rung: a block whose nodes all stand at their removal and that still reads back
+	// otherwise becomes the block the parse gives only where a parse gives one and its reading runs
+	// past none of its bytes. Its text is read here as the release before writes it, raw, since
+	// this build's renderer escapes each such text: text opening an HTML block of kind 1, which
+	// runs past two paragraphs after it and which the parse refuses, keeps the removal's tree; text
+	// opening a fence takes the code block the parse gives where it ends the document, and keeps the
+	// removal's tree before two paragraphs, into which it runs.
+	t.Run("the last rung", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name, text             string
+			last, crossing, parsed bool
+		}{
+			{"text opening an HTML block of kind 1 before two paragraphs", "<pre>", false, false, false},
+			{"text opening an HTML block of kind 1 ending the document", "<pre>", true, false, false},
+			{"text opening a fence before two paragraphs", "~~~", false, true, false},
+			{"text opening a fence ending the document", "~~~", true, false, true},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				b := newBlockSpeller(roundTripParagraph(roundTripHTML("<b>"), roundTripText(row.text)), false)
+				for _, n := range b.nodes {
+					n.at = n.removal()
+				}
+				b.build()
+				verdict, err := b.check(row.text, false, row.last, footnoteContext{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if verdict.readsBack || verdict.crossing != row.crossing {
+					t.Fatalf("the paragraph's reading of %q reads back %v, runs past its bytes %v, want it read otherwise, running past them %v", row.text, verdict.readsBack, verdict.crossing, row.crossing)
+				}
+				if b.step(verdict) || !b.done || b.parsed != row.parsed {
+					t.Fatalf("the paragraph is done %v, takes the parse's block %v, want done and taking it %v", b.done, b.parsed, row.parsed)
+				}
+				if row.parsed && (len(verdict.parsed) != 1 || verdict.parsed[0].Type != "code_block") {
+					t.Fatalf("the parse gives %d blocks for the paragraph's bytes, want the one code block", len(verdict.parsed))
+				}
+			})
+		}
+	})
+
+	// A one-byte HTML value between `a*` and `*b`, whose removal joins the two texts into a
+	// delimiter run, in a document whose base bytes stand one byte under the bound: the write fits,
+	// and no block of it is longer than the base's bytes for it.
+	t.Run("a one-byte HTML value between a* and *b, one byte under the bound", func(t *testing.T) {
+		t.Parallel()
+		filler := strings.TrimSpace(strings.Repeat("filler ", 140))
+		blocks := []*Node{roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\n\nb"))}
+		for range (MaxDocumentBytes - 4096) / (len(filler) + 2) {
+			blocks = append(blocks, roundTripParagraph(roundTripText(filler)))
+		}
+		pad := roundTripParagraph(roundTripText("p"))
+		blocks = append(blocks, pad, roundTripParagraph(roundTripText("a*"), roundTripHTML("x"), roundTripText("*b")))
+		tree := roundTripDoc(blocks...)
+		EnsureBlockIDs(tree)
+		base, err := BaseBytes(tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pad.Children[0].Text += strings.Repeat("p", MaxDocumentBytes-1-len(base))
+		if base, err = BaseBytes(tree); err != nil || len(base) != MaxDocumentBytes-1 {
+			t.Fatalf("the base writes %d bytes, %v, want %d", len(base), err, MaxDocumentBytes-1)
+		}
+		valid, err := ValidateDocument(tree, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		spelling, err := Spell(valid, MaxDocumentBytes)
+		if err != nil || !spelling.Fits || len(spelling.Markdown) > MaxDocumentBytes {
+			t.Fatalf("Spell() = %d bytes, fits %v, %v, want within %d", len(spelling.Markdown), spelling.Fits, err, MaxDocumentBytes)
+		}
+		requireReadsBack(t, spelling.Markdown, spelling.Tree)
+		_, mainOffsets, err := BaseBytesWithOffsets(tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mainBytes := map[string]int{}
+		for _, offset := range mainOffsets {
+			mainBytes[offset.ID] = offset.To - offset.From
+		}
+		for _, offset := range spelling.Offsets {
+			if main, held := mainBytes[offset.ID]; held && offset.To-offset.From > main {
+				t.Fatalf("block %s is %d bytes, past the base's %d for it", offset.ID, offset.To-offset.From, main)
+			}
+		}
+	})
+
+	// The time of the check: a document near the bound of two thousand paragraphs, each holding a
+	// title whose first choice misreads and an HTML value no markdown spells, takes at most ten
+	// rounds, and both parses read its bytes back as its tree. So does a chain of two thousand
+	// paragraphs, each holding a code span whose first choice opens a fence that runs into the
+	// paragraph after it.
+	t.Run("the time of the check", func(t *testing.T) {
+		t.Parallel()
+		filler := " " + strings.Repeat("words ", 75)
+		for _, row := range []struct {
+			name      string
+			paragraph func() *Node
+		}{
+			{"each paragraph holding a misread title and a lossy HTML value", func() *Node {
+				return roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\n<span>\n+ b"), roundTripText(" and "), roundTripHTML("~~~"), roundTripText(filler))
+			}},
+			{"each paragraph's code span opening a fence into the next", func() *Node {
+				return roundTripParagraph(roundTripCode("&\n``"), roundTripText(filler+strings.Repeat("words ", 5)))
+			}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				blocks := make([]*Node, 0, 2000)
+				for range 2000 {
+					blocks = append(blocks, row.paragraph())
+				}
+				valid, err := ValidateDocument(roundTripDoc(blocks...), "test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				started := time.Now()
+				spelling, err := Spell(valid, 0)
+				took := time.Since(started)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(spelling.Markdown) > MaxDocumentBytes || len(spelling.Markdown) < MaxDocumentBytes*9/10 {
+					t.Fatalf("Spell() wrote %d bytes, want near %d", len(spelling.Markdown), MaxDocumentBytes)
+				}
+				if spelling.rounds > 10 || len(spelling.missed) != 0 {
+					t.Fatalf("Spell() took %d rounds, missed %v, want at most 10 and none", spelling.rounds, spelling.missed)
+				}
+				requireReadsBack(t, spelling.Markdown, spelling.Tree)
+				t.Logf("Spell of %d bytes in 2,000 paragraphs: %d rounds, %v", len(spelling.Markdown), spelling.rounds, took)
+			})
+		}
+	})
+
 	t.Run("front matter that is not the first block is a code block", func(t *testing.T) {
 		t.Parallel()
 		requireSpelling(t,
@@ -612,7 +842,8 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 		// Spell does: the nearest spelling of a shape no markdown spells, lost with the decode cap, and
 		// from the document's end each node's fallback until it fits, lost with both the bound and the
 		// decode cap, on one loss: the room and the history keep that node as written, and the store
-		// its fallback. An HTML value that takes its fallback is lost once, with the fallback's shape.
+		// its fallback. An HTML value that takes its fallback is lost once, with the fallback's shape,
+		// though its text holds nothing a paragraph keeps.
 		for _, row := range []struct {
 			name   string
 			tree   *Node
@@ -655,11 +886,12 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				requireReadsBack(t, spelling.Markdown, row.stored)
 			})
 		}
-		// Each kind of fallback, for one node, is no longer than the base's bytes for that node: a
+		// Each kind of fallback, for one node, takes no write past the base's bytes for it: a
 		// language's fallback is the base's first line of it, so a backtick on a later line forces no
-		// tilde fence the base never wrote, and front matter's and an HTML value's drop a U+FEFF, which
-		// the render writes `&#xFEFF;` where it opens the document.
-		t.Run("each fallback kind against the base's bytes for its node", func(t *testing.T) {
+		// tilde fence the base never wrote, front matter's and an HTML value's drop a U+FEFF, which
+		// the render writes `&#xFEFF;` where it opens the document, and a block whose fallback is
+		// longer than the base's bytes for it takes its removal.
+		t.Run("each fallback kind within the base's bytes", func(t *testing.T) {
 			image := &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("i.png"), Alt: Some("x"), Title: Some("a\n\nb")}}}
 			for _, row := range []struct {
 				name string
@@ -682,65 +914,60 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				{"a code span's carriage return in a quote", roundTripDoc(roundTripQuote(roundTripParagraph(roundTripCode("a\rb"))))},
 			} {
 				t.Run(row.name, func(t *testing.T) {
-					candidates := fallbackCandidates(row.doc)
-					if len(candidates) != 1 {
-						t.Fatalf("fallbackCandidates() = %d candidates, want the one node", len(candidates))
-					}
-					fallen, err := Render(candidates[0].apply(row.doc))
-					if err != nil {
-						t.Fatal(err)
-					}
 					base, err := BaseBytes(row.doc)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if len(fallen) > len(base) {
-						t.Fatalf("the fallback renders %q, %d bytes, past the base's %q, %d", fallen, len(fallen), base, len(base))
+					spelling := spell(t, row.doc, len(base))
+					if len(spelling.Markdown) > len(base) {
+						t.Fatalf("Spell() = %q, %d bytes, past the base's %q, %d", spelling.Markdown, len(spelling.Markdown), base, len(base))
 					}
 				})
 			}
 		})
 		// Over the corpus and layout_test.go's generated documents, each node's fallback changes that
-		// node alone and is no longer than the base's bytes for that node: the document with every
-		// fallback renders no longer than the base writes it with every fallback but that node's (a
-		// document holding no linked image, whose link the base drops).
+		// node alone, and a write within the base's bytes of a document holding no linked image,
+		// whose link the base drops, fits.
 		t.Run("each fallback over the corpus", func(t *testing.T) {
 			documents := roundTripCorpus(t)
 			documents = append(documents, generatedDocument(t, 1<<14))
 			for index, doc := range documents {
-				candidates := fallbackCandidates(doc)
-				for _, candidate := range candidates {
-					applied := candidate.apply(doc)
-					if changed := changedPaths(doc, applied); !pathsOn(changed, candidate) {
-						t.Fatalf("document %d: the fallback of the node at %v changed %v", index, candidate.path, changed)
-					}
-				}
-				if len(candidates) == 0 || BaseFormDiffers(doc) {
+				if !holdsCandidate(doc) {
 					continue
 				}
-				// From the document's end, as Spell takes them, so a fallback that drops an inline
-				// node moves no index an earlier one names.
-				fallenBut := func(kept int) *Node {
-					tree := doc
-					for at := len(candidates) - 1; at >= 0; at-- {
-						if at != kept {
-							tree = candidates[at].apply(tree)
-						}
+				for at, b := range newDocumentSpeller(doc, maxSpanCells, false).blocks {
+					if b == nil {
+						continue
 					}
-					return tree
+					for _, n := range b.nodes {
+						written := b.tree
+						if !n.toFallback() {
+							continue
+						}
+						b.build()
+						if b.tree != nil && written != nil {
+							if changed := changedPaths(written, b.tree); !pathsOn(changed, n) {
+								t.Fatalf("document %d: the fallback of the node at %d/%v changed %v", index, at, n.path, changed)
+							}
+						}
+						n.at = 0
+						b.build()
+					}
 				}
-				fallen, err := Render(fallenBut(-1))
+				if BaseFormDiffers(doc) {
+					continue
+				}
+				base, err := BaseBytes(doc)
 				if err != nil {
 					t.Fatalf("document %d: %v", index, err)
 				}
-				for kept, candidate := range candidates {
-					base, err := BaseBytes(fallenBut(kept))
-					if err != nil {
-						t.Fatalf("document %d: %v", index, err)
-					}
-					if len(fallen) > len(base) {
-						t.Fatalf("document %d: with the fallback of the node at %v the rendering is %d bytes, past the base's %d for that node as written", index, candidate.path, len(fallen), len(base))
-					}
+				valid, err := ValidateDocument(doc, "test")
+				if err != nil {
+					t.Fatalf("document %d: %v", index, err)
+				}
+				spelling, err := Spell(valid, len(base))
+				if err != nil || !spelling.Fits || len(spelling.Markdown) > len(base) {
+					t.Fatalf("document %d: Spell() = %d bytes, fits %v, %v, want within the base's %d", index, len(spelling.Markdown), spelling.Fits, err, len(base))
 				}
 			}
 		})
@@ -773,12 +1000,13 @@ func roundTripCorpus(t *testing.T) []*Node {
 	return documents
 }
 
-// changedPaths is the path of each node of after that is not the node of before at the same place.
+// changedPaths is the path of each node of after that does not hold what the node of before at the
+// same place holds.
 func changedPaths(before, after *Node) [][]int {
 	var changed [][]int
 	var walk func(before, after *Node, path []int)
 	walk = func(before, after *Node, path []int) {
-		if before == after {
+		if before == after || before.EqualWithBlockIDs(after) {
 			return
 		}
 		changed = append(changed, slices.Clone(path))
@@ -793,72 +1021,22 @@ func changedPaths(before, after *Node) [][]int {
 	return changed
 }
 
-// pathsOn reports whether every path is the candidate's node or a node under it (a block's
-// fallback is a node of its own), a path on the way to it, or, for an inline candidate, one of its
+// pathsOn reports whether every path is the ladder node's block or a node under it (a block's
+// fallback is a node of its own), a path on the way to it, or, for an inline node, one of its
 // textblock's inline nodes from to.
-func pathsOn(paths [][]int, candidate fallbackCandidate) bool {
-	target := candidate.path
+func pathsOn(paths [][]int, n *ladderNode) bool {
+	target := n.path
 	for _, path := range paths {
 		switch {
 		case len(path) <= len(target) && slices.Equal(path, target[:len(path)]):
-		case candidate.to == candidate.from && slices.Equal(path[:len(target)], target):
-		case candidate.to > candidate.from && len(path) == len(target)+1 && slices.Equal(path[:len(target)], target) &&
-			path[len(target)] >= candidate.from && path[len(target)] < candidate.to:
+		case n.from < 0 && slices.Equal(path[:len(target)], target):
+		case n.from >= 0 && len(path) == len(target)+1 && slices.Equal(path[:len(target)], target) &&
+			path[len(target)] >= n.from && path[len(target)] < n.to:
 		default:
 			return false
 		}
 	}
 	return true
-}
-
-// TestItemCountBoundsWhatUpdateInserts holds pmdoc.ItemCount to its bound: over the corpus, the
-// clocks pmdoc.Update inserts to bring one tree to another, a block of it replaced, are at most the
-// item count of the block that replaces it (settlement's estimate, repairSpelling).
-func TestItemCountBoundsWhatUpdateInserts(t *testing.T) {
-	t.Parallel()
-	clocks := func(doc *crdt.Doc) uint64 {
-		var sum uint64
-		for _, clock := range doc.StateVector() {
-			sum += clock
-		}
-		return sum
-	}
-	documents := roundTripCorpus(t)
-	rng := rand.New(rand.NewPCG(7, 37))
-	for index, tree := range documents {
-		if len(tree.Children) < 2 {
-			continue
-		}
-		for range min(4, len(tree.Children)) {
-			at := rng.IntN(len(tree.Children))
-			donor := documents[rng.IntN(len(documents))]
-			block := donor.Children[rng.IntN(len(donor.Children))]
-			if spelled, _ := spelledTree(roundTripDoc(block)); spelled.Children[0] != block {
-				block = spelled.Children[0]
-			}
-			next := &Node{Type: "doc", Children: slices.Clone(tree.Children)}
-			next.Children[at] = block
-			if next.Validate() != nil {
-				continue
-			}
-			doc := crdt.New()
-			fragment := doc.GetXmlFragment("prosemirror")
-			if err := doc.TransactE(func(txn *crdt.Transaction) error { return UpdateHolding(txn, fragment, tree, tree) }); err != nil {
-				t.Fatalf("document %d: write it: %v", index, err)
-			}
-			before := clocks(doc)
-			if err := doc.TransactE(func(txn *crdt.Transaction) error { return UpdateHolding(txn, fragment, next, next) }); err != nil {
-				t.Fatalf("document %d: replace block %d: %v", index, at, err)
-			}
-			items, err := ItemCount(block)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if inserted := clocks(doc) - before; inserted > uint64(items) {
-				t.Fatalf("document %d: replacing block %d inserted %d clocks, past its item count %d", index, at, inserted, items)
-			}
-		}
-	}
 }
 
 // LossyAsBaseBytes writes a node no markdown spells as the release before wrote it and every other

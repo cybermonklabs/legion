@@ -24,8 +24,9 @@ import (
 //     heading holding no hard break unless every such line reads on (where the heading is written
 //     setext).
 //
-// The render writes the replacement as it writes any tree, so the rendering reads back as the
-// spelled tree, and the replacement is what a write stores in the room (Spell).
+// This is the line judgement's prediction, never the proof: Spell takes each replacement as a
+// node's nearest spelling (rungNearest) only where the node as written misreads where it stands,
+// and reads every spelling back (blockSpeller.check).
 func spelledTree(doc *Node) (*Node, []Loss) {
 	w := spellWalk{}
 	children := w.blocks(doc.Children, blockContext{topLevel: true})
@@ -35,22 +36,19 @@ func spelledTree(doc *Node) (*Node, []Loss) {
 	return &Node{Type: doc.Type, Attrs: doc.Attrs, Text: doc.Text, Marks: doc.Marks, Children: children}, w.losses
 }
 
-// spelledBlock is spelledTree of one of a document's top-level blocks, first where it opens the
-// document: a splice renders one block as the whole render renders it (Layout.splice).
-func spelledBlock(block *Node, first bool) *Node {
-	w := spellWalk{}
-	return w.block(block, blockContext{topLevel: true, first: first})
-}
-
 type spellWalk struct {
 	losses []Loss
 	// html is each HTML value's verdict (htmlReadsBack), by htmlKey, so a document repeating one
 	// tag parses it once.
 	html map[htmlKey]bool
-	// lossy, where it is not nil, records each front-matter and HTML node the walk wrote in its
-	// nearest spelling, by the node as given: the nodes whose fallback a bound may take
-	// (fallbackCandidates).
-	lossy map[*Node]bool
+	// origin, where it is not nil, records each node the walk wrote in its nearest spelling, by
+	// the node it wrote, as the node as given (a code span's node by node); shapes the shapes each
+	// such spelling loses, by the node as given (a code span's first node); and deleted the losses
+	// of each HTML value written as nothing. Spell steps each node down its ladder from them
+	// (blockSpeller).
+	origin  map[*Node]*Node
+	shapes  map[*Node][]string
+	deleted []Loss
 	// containers are the blocks around the block being walked, outermost first, and indexes the
 	// index in each of the child the walk stands in.
 	containers []*Node
@@ -175,7 +173,7 @@ func (w *spellWalk) frontmatter(node *Node, context blockContext) *Node {
 			code.Children = []*Node{{Type: "text", Text: text.String()}}
 		}
 		w.lose(context.blockID, WriterFrontmatter, "not-first")
-		w.recordLossy(node)
+		w.spelled(node, code, []string{"not-first"})
 		return code
 	}
 	spelled, shapes := nearestFrontmatter(text.String())
@@ -185,14 +183,21 @@ func (w *spellWalk) frontmatter(node *Node, context blockContext) *Node {
 	for _, shape := range shapes {
 		w.lose(context.blockID, WriterFrontmatter, shape)
 	}
-	w.recordLossy(node)
-	return &Node{Type: node.Type, Attrs: node.Attrs, Children: []*Node{{Type: "text", Text: spelled}}}
+	written := &Node{Type: node.Type, Attrs: node.Attrs, Children: []*Node{{Type: "text", Text: spelled}}}
+	w.spelled(node, written, shapes)
+	return written
 }
 
-func (w *spellWalk) recordLossy(node *Node) {
-	if w.lossy != nil {
-		w.lossy[node] = true
+// spelled records that the walk wrote node, as given, as written (nil for nothing), losing shapes
+// (origin, shapes).
+func (w *spellWalk) spelled(node, written *Node, shapes []string) {
+	if w.origin == nil {
+		return
 	}
+	if written != nil {
+		w.origin[written] = node
+	}
+	w.shapes[node] = append(w.shapes[node], shapes...)
 }
 
 // canonicalFrontmatter reports whether front matter holding text reads back as text: it holds no
@@ -338,11 +343,21 @@ func (w *spellWalk) codeLines(node *Node, children []*Node, context blockContext
 		out, keptAny, lost = writtenCodeSpans(children, spans, true, context)
 	}
 	for index, span := range spans {
+		var shapes []string
 		if span.returns {
-			w.lose(context.blockID, WriterCode, "carriage-return")
+			shapes = append(shapes, "carriage-return")
 		}
 		if lost[index] {
-			w.lose(context.blockID, WriterCode, "line-feed")
+			shapes = append(shapes, "line-feed")
+		}
+		for _, shape := range shapes {
+			w.lose(context.blockID, WriterCode, shape)
+		}
+		if len(shapes) > 0 {
+			w.spelled(children[span.from], nil, shapes)
+			for at := span.from; at < span.to; at++ {
+				w.spelled(children[at], out[at], nil)
+			}
 		}
 	}
 	startsLines := !context.inTable && (node.Type == "paragraph" || HeadingLevel(node) <= 2 && (keptAny || holdsWrittenHardBreak(out)))
@@ -663,7 +678,6 @@ func (w *spellWalk) htmlNodes(node *Node, children []*Node, context blockContext
 		for _, shape := range shapes {
 			w.lose(context.blockID, WriterHTML, shape)
 		}
-		w.recordLossy(html)
 		if sameNodes(out, children) {
 			out = slices.Clone(children)
 		}
@@ -672,10 +686,18 @@ func (w *spellWalk) htmlNodes(node *Node, children []*Node, context blockContext
 			attrs := cloneAttrs(html.Attrs)
 			attrs.Core = HTMLAttrs{Value: Some(written)}
 			out[index] = &Node{Type: "html", Attrs: attrs}
+			w.spelled(html, out[index], shapes)
 		case written == "":
 			out = slices.Delete(out, index, index+1)
+			w.spelled(html, nil, shapes)
+			if w.origin != nil {
+				for _, shape := range shapes {
+					w.deleted = append(w.deleted, Loss{BlockID: context.blockID, Writer: WriterHTML, Shape: shape, Cause: CauseNearestSpelling})
+				}
+			}
 		default:
 			out[index] = &Node{Type: "text", Text: written}
+			w.spelled(html, out[index], shapes)
 		}
 	}
 	return out
