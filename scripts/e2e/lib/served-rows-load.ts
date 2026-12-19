@@ -220,7 +220,11 @@ export async function loadStream(ctx: RowContext): Promise<void> {
     let swappedAt = 0;
     let firstGood: { at: number; line: string } | undefined;
     try {
-      pastF = await stream(ctx, session, view, "past", PAST_F);
+      // A Send that never gets past F ends its wait here, so the claim below is what fails.
+      pastF = await stream(ctx, session, view, "past", PAST_F).catch((error: unknown) => {
+        ctx.facts.pastError = String(error);
+        return 0;
+      });
       const firstHanded = session.lines(
         /Envoy delivery \S+ goes to Claude Code once its client records its handoff/,
         streamFrom
@@ -233,6 +237,16 @@ export async function loadStream(ctx: RowContext): Promise<void> {
       ctx.facts.firstHanded = firstHanded;
       ctx.facts.firstHandedAfterMs =
         firstHanded === undefined ? undefined : firstHanded.at - streamFrom;
+      check(
+        pastF === PAST_F && ctx.facts.passed !== undefined,
+        "Sends go past F at its 30 s bound while every read of the transcript fails",
+        {
+          pastF,
+          passed: ctx.facts.passed,
+          firstHandedAfterMs: ctx.facts.firstHandedAfterMs,
+          pastError: ctx.facts.pastError,
+        }
+      );
       const fRows = session.userRows(f).length;
       check(
         fRows === 0,
@@ -298,11 +312,6 @@ export async function loadStream(ctx: RowContext): Promise<void> {
       heldF !== undefined,
       "F stays undecided and held, its row showing the undecided input's line",
       { heldF }
-    );
-    check(
-      pastF === PAST_F && ctx.facts.passed !== undefined,
-      "Sends go past F at its 30 s bound while every read of the transcript fails",
-      { pastF, passed: ctx.facts.passed, firstHandedAfterMs: ctx.facts.firstHandedAfterMs }
     );
     check(
       decidedBefore.length === 0,
