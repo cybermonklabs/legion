@@ -711,6 +711,48 @@ export function claudeTimelineRow(
   }
 }
 
+/** The stop reasons of a response that end its turn: `end_turn`, and the `refusal` of the message
+ *  Claude Code writes in place of a response it refused. Claude Code 2.1.310 runs the calls a
+ *  response holds whatever its stop reason (binary byte 256092127), so `max_tokens` and the others
+ *  end no turn that a call is left open in. */
+const TURN_END_STOP_REASONS: Readonly<Record<string, true>> = { end_turn: true, refusal: true }
+
+/** The words of the rows Claude Code 2.1.310 writes as a row of their own where a turn is stopped
+ *  (its interrupt markers, binary byte 239365186); its other markers are the result of a call. */
+const INTERRUPT_ROWS: Readonly<Record<string, true>> = {
+  "[Request interrupted by user]": true,
+  "[Request interrupted by user for tool use]": true,
+  "[Request interrupted: the session ended before this agent finished. Nobody asked it to stop.]": true,
+}
+
+/** Whether `value` is a key of the table `table`. */
+function listed(table: Readonly<Record<string, true>>, value: unknown): boolean {
+  return typeof value === "string" && Object.hasOwn(table, value)
+}
+
+/**
+ * Whether the row `row` of the session's main chain is a record Claude Code writes where a turn
+ * ends: a response whose stop reason ends it (`TURN_END_STOP_REASONS`), or an interrupt row
+ * (`INTERRUPT_ROWS`). Claude Code writes the result of every call of the turn before either, a
+ * call a stop cut short included, so neither stands between a call and its result. No prompt,
+ * delivery, queued command, meta row or task notification ends a turn: each can come while a call
+ * runs.
+ */
+export function claudeTurnEnds(row: Record<string, unknown>): boolean {
+  const message = fields(row["message"])
+  if (row["type"] === "assistant") return listed(TURN_END_STOP_REASONS, message?.["stop_reason"])
+  if (row["type"] !== "user" || row["isMeta"] === true || message?.["role"] !== "user") {
+    return false
+  }
+  const content = message["content"]
+  if (typeof content === "string") return listed(INTERRUPT_ROWS, content)
+  const blocks = items(content).map(fields)
+  return (
+    blocks.length > 0 &&
+    blocks.every((block) => block?.["type"] === "text" && listed(INTERRUPT_ROWS, block["text"]))
+  )
+}
+
 export interface ClaudeTranscriptFollower {
   /** Cancel discovery as well as an open file follower. */
   stop(): void
@@ -746,6 +788,8 @@ export interface ClaudeTranscriptFollowing {
     row: Record<string, unknown>,
     at: { readonly start: number; readonly length: number },
   ) => void
+  /** Called after the follower places a row of the timeline that ends a turn (`claudeTurnEnds`). */
+  readonly turnEnded?: () => void
   readonly warn: (message: string) => void
   /** Called once if the search for the transcript fails, after which the follower places no row. */
   readonly failed: () => void
@@ -768,6 +812,7 @@ export function followClaudeTranscriptEvents({
   ready,
   record,
   sessionId,
+  turnEnded,
   warn,
 }: ClaudeTranscriptFollowing): ClaudeTranscriptFollower | undefined {
   if (!SESSION_UUID.test(sessionId)) return undefined
@@ -824,6 +869,7 @@ export function followClaudeTranscriptEvents({
             timeline.compaction === "boundary" ||
             (timeline.compaction === undefined && event !== undefined)
           const position = place(id, time, timeline.takesPlace, ownEvent)
+          if (claudeTurnEnds(row)) turnEnded?.()
           if (timeline.compaction === "summary") {
             if (
               position !== undefined &&

@@ -6,12 +6,11 @@ import { open } from "node:fs/promises"
 import {
   type AgentStreamHistoryPage,
   type AgentStreamToolResultView,
-  type AgentStreamToolStatus,
   agentStreamChildrenView,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
-import { AgentWork, type AgentWorkEnd } from "@legion/pi-shared/agent-work"
+import { AgentWork, type AgentWorkEnd, type AgentWorkResult } from "@legion/pi-shared/agent-work"
 import { rememberBoundedEntry } from "./bounded-set"
 import {
   type CallRecord,
@@ -19,7 +18,6 @@ import {
   ClaudeSubagents,
   RECORDS_MAX,
   timeOf,
-  when,
 } from "./claude-subagents"
 import {
   type ClaudeTaskChange,
@@ -43,6 +41,7 @@ import {
   stringOf,
   todoWriteEntries,
 } from "./claude-tool-kinds"
+import { when } from "./record-times"
 
 /** Where a row of the session's transcript is, in bytes. */
 export interface ClaudeRowAt {
@@ -61,12 +60,6 @@ interface Job {
   /** A `Monitor`'s watch, which Claude Code can end with a notice that holds no status
    *  (`taskNotificationWatchEnd`). */
   readonly watch: boolean
-}
-
-/** A result's status and end, as `ClaudeSessionRecords`' `resultStatus` gives them. */
-export interface ClaudeResultStatus {
-  readonly status: AgentStreamToolStatus
-  readonly endedAt?: number
 }
 
 export interface ClaudeSessionRecordsOptions {
@@ -141,8 +134,10 @@ async function rowAt(path: string, at: ClaudeRowAt): Promise<Record<string, unkn
  * `Bash`, `taskId` for a `Monitor`), and in a subagent's rows, which carry no record, the words of
  * the result do (`ClaudeSubagents`' `jobStarted`). It ends with its task notification, with a
  * `TaskStop` call that names its task and has a result that is no error, with the end of the child
- * that started it, or with the end of the session's process. A call whose work moved is drawn
- * again (`callsMoved`).
+ * that started it, or with the end of the session's process. A task notification is read only from
+ * the rows Claude Code hands it to the session or a subagent in, never from the queue's `enqueue`
+ * row, which a prompt a person types while a turn runs is written in too. A call whose work moved
+ * is drawn again (`callsMoved`).
  */
 export class ClaudeSessionRecords {
   readonly #options: ClaudeSessionRecordsOptions
@@ -285,15 +280,11 @@ export class ClaudeSessionRecords {
     return this.#resultViews.get(toolCallId)
   }
 
-  /** The status of the result of the call `toolCallId` that started work, a subagent or a job, as
-   *  the session's work says it (`AgentWork`'s `callStatus`), and when that work ended under it
-   *  (`callEndedAt`), so a call whose child a later call resumed keeps the end of its own run;
-   *  undefined for any other call, whose result's own row says how it ended. */
-  resultStatus(toolCallId: string): ClaudeResultStatus | undefined {
-    const status = this.#work.callStatus(toolCallId)
-    if (status === undefined) return undefined
-    const endedAt = this.#work.callEndedAt(toolCallId)
-    return endedAt === undefined ? { status } : { endedAt, status }
+  /** The status and end the result of the call `toolCallId` goes out with, its own (`own`) or,
+   *  where the call started work, a subagent or a job, that work's (`AgentWork`'s `result`), so a
+   *  call whose child a later call resumed keeps the end of its own run. */
+  result(toolCallId: string, own: AgentWorkResult): AgentWorkResult {
+    return this.#work.result(toolCallId, own)
   }
 
   /** The session's whole list right after the update the call `toolCallId` made. */
@@ -365,7 +356,7 @@ export class ClaudeSessionRecords {
     const watch = call.name === CLAUDE_MONITOR_TOOL
     const task = failed ? undefined : stringOf(record?.[watch ? "taskId" : "backgroundTaskId"])
     if (task !== undefined) this.#jobStarted(toolCallId, { at, owner: undefined, task, watch })
-    this.#taskStopped(call, failed, at)
+    this.#taskStopped(call, failed, at, record)
     if (call.name === "SendMessage" && !failed) {
       this.#resumed(toolCallId, record?.["resumedAgentId"], at)
     }
@@ -412,16 +403,27 @@ export class ClaudeSessionRecords {
     })
   }
 
-  /** A `TaskStop` call's result, the session's or a subagent's: one that is no error stopped the
-   *  job the call's own `task_id` names, at the result's time, since Claude Code writes no notice of
-   *  a job's stop a call asked for (2.1.310). A stop says nothing of how the work went, so the job
-   *  ends `incomplete`, as Claude Code's `killed` does. The result's words never name the task here.
-   *  A child it stops ends as any background child does, with Claude Code's notice of that stop
-   *  (`killed`), which is dated after the child's last rows, so the call ends no child itself. */
-  #taskStopped(call: CallRecord, failed: boolean, at: number | undefined): void {
+  /**
+   * A `TaskStop` call's result, the session's or a subagent's, which is no error: the job the
+   * call's own `task_id` names stopped, at the result's time, since Claude Code writes no notice of
+   * a job's stop a call asked for (2.1.310). A stop says nothing of how the work went, so the job
+   * ends `incomplete`, as Claude Code's `killed` does. The result's words never name the task here.
+   * Where the session's own result's record (`toolUseResult`) says it stopped an agent
+   * (`task_type: local_agent`) and the task is a child this session started, that child stopped,
+   * as `incomplete`: Claude Code hands the session its notice of that stop only once the session's
+   * running call returns.
+   */
+  #taskStopped(
+    call: CallRecord,
+    failed: boolean,
+    at: number | undefined,
+    record?: Record<string, unknown>,
+  ): void {
     if (call.name !== "TaskStop" || failed) return
     const task = stringOf(fieldsOf(call.input)?.["task_id"])
-    const job = task === undefined ? undefined : this.#taskCalls.get(task)
+    if (task === undefined) return
+    if (record?.["task_type"] === "local_agent" && this.#subagents.stopped(task, at)) return
+    const job = this.#taskCalls.get(task)
     if (job !== undefined) this.#work.ended(job, { state: "incomplete", ...when(at) })
   }
 

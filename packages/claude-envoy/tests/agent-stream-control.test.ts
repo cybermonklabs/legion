@@ -36,6 +36,7 @@ import type { BridgeTurn } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
+import { toolCalls } from "./agent-stream-claude-records-harness"
 import {
   CLEARED,
   conversationFrames,
@@ -5052,6 +5053,144 @@ test("a command still running in the background when the session's events end re
     live.runner.stop()
     live.mod.close()
   }
+})
+
+/** The row of a foreground `Bash` call of the session's main chain, stamped `at`, after the row
+ *  `parent`, as Claude Code writes the response that holds it (`stop_reason` `tool_use`). */
+function bashCallLine(call: string, parent: string | null, at: number): string {
+  return journalLine(SESSION, `${call}-call`, at, {
+    message: {
+      content: [{ id: call, input: { command: "make all" }, name: "Bash", type: "tool_use" }],
+      id: `msg_${call}`,
+      model: "claude-haiku-4-5",
+      role: "assistant",
+      stop_reason: "tool_use",
+    },
+    parentUuid: parent,
+    type: "assistant",
+  })
+}
+
+/**
+ * The status a later process draws the call `call` of the transcript at `path` with, once it took
+ * the session up, `processStarted` its own start where given: its replay after its follower read
+ * a row written after the take-up, so every row before it is read.
+ */
+async function takenUpCallStatus(
+  path: string,
+  options: {
+    readonly now: () => number
+    readonly transcript: { readonly configDir: string; readonly sessionId: string }
+  },
+  call: string,
+  processStarted?: number,
+) {
+  const live = running(undefined, SESSION, {
+    ...options,
+    transcript: {
+      ...options.transcript,
+      ...(processStarted === undefined ? {} : { processStarted }),
+    },
+  })
+  try {
+    await watchRestored(live)
+    await appendFile(path, contextLine("read-through", null, 80_000))
+    await waitFor(
+      async () =>
+        conversation(live.frames(SESSION)).some((message) => message.id === "e:read-through"),
+      "the row written after the take-up",
+    )
+    return toolCalls((await replayOf(live, "_INBOX.taken-up")).frames).get(call)?.status
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+}
+
+// A Legion worker's session has no prompt of a person's, so no prompt ends its turns: Claude
+// Code's own record does, the row it writes where a stop interrupts the turn, a response whose stop
+// reason ends it, or the message it writes in place of a response it refused. A later process
+// draws a call before such a row that has no result as incomplete.
+test.each([
+  [
+    "the row a stop that interrupts a call writes",
+    {
+      message: {
+        content: [{ text: "[Request interrupted by user for tool use]", type: "text" }],
+        role: "user",
+      },
+      type: "user",
+    },
+  ],
+  [
+    "a response that ends the turn",
+    {
+      message: {
+        content: [{ text: "Done.", type: "text" }],
+        id: "msg_done",
+        model: "claude-haiku-4-5",
+        role: "assistant",
+        stop_reason: "end_turn",
+      },
+      type: "assistant",
+    },
+  ],
+  [
+    "the message Claude Code writes for a refused response",
+    {
+      isApiErrorMessage: true,
+      message: {
+        content: [{ text: "API Error: refused", type: "text" }],
+        id: "msg_refused",
+        model: "<synthetic>",
+        role: "assistant",
+        stop_reason: "refusal",
+      },
+      type: "assistant",
+    },
+  ],
+] as const)(
+  "a session with no prompt of a person's, taken up after %s, draws a Bash call before it that has no result incomplete",
+  async (_record, row) => {
+    const { options, path } = await followedSession()
+    const call = "toolu_cut"
+    await writeFile(
+      path,
+      bashCallLine(call, null, 1_000) +
+        journalLine(SESSION, "turn-ended", 2_000, { ...row, parentUuid: `${call}-call` }),
+    )
+    expect(await takenUpCallStatus(path, options, call)).toBe("incomplete")
+  },
+)
+
+// A Claude Code process killed while a call runs writes no row of the call's end: the process that
+// takes the session up started after every row of the earlier one, whose end ends the turn it ran.
+test("a session taken up after its process was killed during a Bash call, with no turn running, draws the call incomplete at the earlier process's end", async () => {
+  const { options, path } = await followedSession()
+  const call = "toolu_killed"
+  await writeFile(path, bashCallLine(call, null, 1_000))
+  expect(await takenUpCallStatus(path, options, call, 1_500)).toBe("incomplete")
+})
+
+// A task notification, or any other row a delivery puts in, can come while a call runs, before its
+// result: it ends no turn, so the call it follows stays in progress.
+test("a task notification and a delivery's row written while a Bash call runs leave the call in progress", async () => {
+  const { options, path } = await followedSession()
+  const call = "toolu_running"
+  await writeFile(
+    path,
+    bashCallLine(call, null, 1_000) +
+      journalLine(SESSION, "notified", 2_000, {
+        ...taskNotificationRow(taskNotificationText("b9", "task-output-path", "The build passed.")),
+        parentUuid: `${call}-call`,
+      }) +
+      journalLine(SESSION, "delivered", 3_000, {
+        message: { content: "A message delivered while the command runs.", role: "user" },
+        parentUuid: "notified",
+        type: "user",
+      }),
+  )
+  expect(await takenUpCallStatus(path, options, call)).toBe("in_progress")
 })
 
 /** A `Monitor` call Claude Code answered at once with its watch's task `task`, after the row

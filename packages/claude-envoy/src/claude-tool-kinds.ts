@@ -12,7 +12,6 @@ import {
   type AgentStreamToolCallView,
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
-  type AgentStreamToolStatus,
   agentStreamChildrenView,
   agentStreamFirstLine,
   agentStreamQuestion,
@@ -27,6 +26,7 @@ import type {
   AgentStreamToolCallFields,
   AgentStreamToolDescriber,
 } from "@legion/pi-shared/agent-stream"
+import type { AgentWorkResult } from "@legion/pi-shared/agent-work"
 
 /** Claude Code's built-in tools by kind; every other tool, `ToolSearch` and an MCP server's among
  *  them, is `other`. `TodoWrite` keeps the list where `CLAUDE_CODE_ENABLE_TASKS=0`, the task tools
@@ -391,14 +391,12 @@ export function imageSource(value: unknown): { data: string; mimeType: string } 
 
 /** What the table reads from the session's own records: the view a result row recorded, which a
  *  live result's message does not carry, the session's whole list after a to-do update, and the
- *  status and end of a call that started work that can outlive it, a subagent or a background
- *  job, as the session's work says them, which its result's row does not. */
+ *  status and end a result goes out with (`AgentWork`'s `result`): its own, or those of the work
+ *  the call started, a subagent or a background job, which its result's row does not say. */
 export interface ClaudeToolRecords {
   readonly resultView: (toolCallId: string) => AgentStreamToolResultView | undefined
   readonly planView: (toolCallId: string) => AgentStreamToolResultView | undefined
-  readonly resultStatus: (
-    toolCallId: string,
-  ) => { readonly status: AgentStreamToolStatus; readonly endedAt?: number } | undefined
+  readonly result: (toolCallId: string, own: AgentWorkResult) => AgentWorkResult
 }
 
 /** The fields of a Claude stream message (`ClaudeStreamMessage`) the table reads. */
@@ -415,9 +413,9 @@ interface DescribedMessage {
  * The publisher's table of kinds for a Claude Code session (`AgentStreamToolDescriber`). A call is
  * `pending` while its step streams its arguments and `in_progress` once the step is done, from the
  * step's time; a result is `completed` or `failed` by its `is_error`, at its row's time, but for a
- * call that started work that can outlive it, which reads as the session's work says until that
- * work ends (`resultStatus`). Each image is listed where the session's transcript holds it, and the
- * session's records read its bytes from there.
+ * call that started work that can outlive it, which reads as the session's work says (`result`).
+ * Each image is listed where the session's transcript holds it, and the session's records read its
+ * bytes from there.
  */
 export function claudeToolDescriber(records: ClaudeToolRecords): AgentStreamToolDescriber {
   const at = (message: DescribedMessage): number | undefined =>
@@ -443,14 +441,15 @@ export function claudeToolDescriber(records: ClaudeToolRecords): AgentStreamTool
           : claudeToolKind(toolName) === "plan"
             ? records.planView(toolCallId)
             : (message.resultView ?? records.resultView(toolCallId))
-      const background =
-        toolCallId === undefined || message.isError === true
-          ? undefined
-          : records.resultStatus(toolCallId)
-      const ended = background === undefined ? at(message) : background.endedAt
-      return {
-        status: message.isError === true ? "failed" : (background?.status ?? "completed"),
+      const ended = at(message)
+      const own: AgentWorkResult = {
+        status: message.isError === true ? "failed" : "completed",
         ...(ended === undefined ? {} : { endedAt: ended }),
+      }
+      const { endedAt, status } = toolCallId === undefined ? own : records.result(toolCallId, own)
+      return {
+        status,
+        ...(endedAt === undefined ? {} : { endedAt }),
         ...(view === undefined ? {} : { view }),
         ...(message.images === undefined ? {} : { images: message.images }),
       }

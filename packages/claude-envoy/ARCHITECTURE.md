@@ -29,8 +29,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Each record names only the first row it fits, so a later row that copies a recorded line's id or words is not named by it.
   A row no record names shows a stated unknown that lists every possible sender.
 
-- The live view's state of work is derived in pi-shared alone (`AgentWork`, `packages/pi-shared/ARCHITECTURE.md`): each runtime's adapter here only maps its records to the start, run, end or link of a subagent or a background job, and to the end of the session's process, and keeps no rule of its own for the state of any work, an earlier process's included.
-  Which record means which event is each adapter's choice, made where it reads its runtime's records (`src/claude-session-records.ts`, `src/claude-subagents.ts`, `src/codex/codex-subagents.ts`).
+- The live view's state of work, the status and end of a result whose call started work, and when a call with no result reads incomplete are derived in pi-shared alone (`AgentWork`, the publisher's `turnEnded`, `packages/pi-shared/ARCHITECTURE.md`): each runtime's adapter here only maps its records to the start, run, end or link of a subagent or a background job, to the end of the session's process and to the places where a turn ended, and keeps no rule of its own for any of them, an earlier process's work included.
+  Which record means which event is each adapter's choice, made where it reads its runtime's records (`src/claude-session-records.ts`, `src/claude-subagents.ts`, `src/claude-transcript-events.ts`, `src/codex/codex-subagents.ts`).
+  A turn ends only at a record the runtime writes where it ends, never at a prompt or another row a person or a program puts in, since such a row can come while a call runs.
 
 - The bridge's report crosses its inbox socket (`packages/daemon/internal/claudebridge/inbox.go`), a wire between the daemon and the plugin, which deploy apart.
   An older plugin never asks for the report and works as before, and a plugin beside a bridge that sends none names no pane row from it.

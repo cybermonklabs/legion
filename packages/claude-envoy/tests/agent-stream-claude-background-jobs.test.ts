@@ -5,10 +5,11 @@
  * `queued_command` attachment of a notice delivered mid-turn and a subagent's meta file. A command
  * run with `run_in_background` and a `Monitor`'s watch start a job with their call's result; a
  * `TaskStop` call that names the job's task ends it, incomplete, once a result that is no error
- * answers the call, since Claude Code writes no notice of such a stop; a `TaskStop` call that
- * stops a background subagent ends nothing itself, since Claude Code's notice of that stop does;
- * and a subagent's end ends the jobs its own calls started. Driven through the session's records,
- * each recorded row of the session's fed in order and each of the subagent's written to its file.
+ * answers the call, since Claude Code writes no notice of such a stop; the session's `TaskStop` of
+ * a background subagent ends it, incomplete, at that call's result, as Claude Code hands the
+ * session its notice of that stop only once the session's next call returns; and a subagent's end
+ * ends the jobs its own calls started. Driven through the session's records, each recorded row of
+ * the session's fed in order and each of the subagent's written to its file.
  */
 import { expect, test } from "bun:test"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
@@ -78,6 +79,9 @@ const timeOfRow = (row: Row | undefined): number => Date.parse(String(row?.["tim
 const resultRow = (id: string) => (row: Row) =>
   blocks(row).some((block) => block["type"] === "tool_result" && block["tool_use_id"] === id)
 
+/** What a result's own row says, which `result` gives back for a call that started no work. */
+const OWN = { status: "completed" } as const
+
 /**
  * The records of the recorded session `session`, caught up on its empty transcript, so that each
  * row fed to them is one this process watched Claude Code write; each result the publisher is
@@ -134,10 +138,10 @@ test.each([
     const { fed, records, redrawn } = await watched(started.session)
     try {
       fed(...rows.slice(0, stopped))
-      expect(records.resultStatus(started.call)).toEqual({ status: "in_progress" })
+      expect(records.result(started.call, OWN)).toEqual({ status: "in_progress" })
       const drawn = redrawn.length
       fed(...rows.slice(stopped))
-      expect(records.resultStatus(started.call)).toEqual({
+      expect(records.result(started.call, OWN)).toEqual({
         endedAt: timeOfRow(rows[stopped]),
         status: "incomplete",
       })
@@ -185,9 +189,9 @@ test.each([
     const { fed, records } = await watched(CASE_A.session)
     try {
       fed(...rows.slice(0, stopCall))
-      expect(records.resultStatus(CASE_A.call)).toEqual({ status: "in_progress" })
+      expect(records.result(CASE_A.call, OWN)).toEqual({ status: "in_progress" })
       fed(notified)
-      expect(records.resultStatus(CASE_A.call)).toEqual({
+      expect(records.result(CASE_A.call, OWN)).toEqual({
         endedAt: timeOfRow(notified),
         status: ended,
       })
@@ -222,7 +226,7 @@ test("from a fixture of user, assistant and queue-operation rows, a TaskStop who
   const { fed, records } = await watched(CASE_A.session)
   try {
     fed(...refused)
-    expect(records.resultStatus(CASE_A.call)).toEqual({ status: "in_progress" })
+    expect(records.result(CASE_A.call, OWN)).toEqual({ status: "in_progress" })
   } finally {
     records.stop()
   }
@@ -235,16 +239,16 @@ test("from a fixture of user, assistant and queue-operation rows, two TaskStop c
   const { fed, records } = await watched(SESSION_D)
   try {
     fed(...rows.slice(0, firstStop))
-    expect(records.resultStatus(COMMAND_D)).toEqual({ status: "in_progress" })
-    expect(records.resultStatus(WATCH_D)).toEqual({ status: "in_progress" })
+    expect(records.result(COMMAND_D, OWN)).toEqual({ status: "in_progress" })
+    expect(records.result(WATCH_D, OWN)).toEqual({ status: "in_progress" })
     fed(...rows.slice(firstStop, secondStop))
-    expect(records.resultStatus(COMMAND_D)).toEqual({
+    expect(records.result(COMMAND_D, OWN)).toEqual({
       endedAt: timeOfRow(rows[firstStop]),
       status: "incomplete",
     })
-    expect(records.resultStatus(WATCH_D)).toEqual({ status: "in_progress" })
+    expect(records.result(WATCH_D, OWN)).toEqual({ status: "in_progress" })
     fed(...rows.slice(secondStop))
-    expect(records.resultStatus(WATCH_D)).toEqual({
+    expect(records.result(WATCH_D, OWN)).toEqual({
       endedAt: timeOfRow(rows[secondStop]),
       status: "incomplete",
     })
@@ -289,7 +293,7 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
       async () => child()?.recentCalls?.some(({ toolName }) => toolName === "Bash") === true,
       "the subagent's command",
     )
-    expect(records.resultStatus(COMMAND_C)).toEqual({ status: "in_progress" })
+    expect(records.result(COMMAND_C, OWN)).toEqual({ status: "in_progress" })
     expect(child()).toMatchObject({
       recentCalls: [{ toolName: "ToolSearch" }, { status: "in_progress", toolName: "Bash" }],
       state: "running",
@@ -300,16 +304,16 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
       jsonl(childRows.slice(childRows.findIndex(resultRow(COMMAND_C)) + 1, stopped + 1)),
     )
     await waitFor(
-      async () => records.resultStatus(COMMAND_C)?.status === "incomplete",
+      async () => records.result(COMMAND_C, OWN).status === "incomplete",
       "the command the subagent's TaskStop ends",
     )
     const stop = { endedAt: timeOfRow(childRows[stopped]), status: "incomplete" } as const
-    expect(records.resultStatus(COMMAND_C)).toEqual(stop)
+    expect(records.result(COMMAND_C, OWN)).toEqual(stop)
 
     await appendFile(childFile, jsonl(childRows.slice(stopped + 1)))
     await waitFor(async () => child()?.activity === "CHILD-DONE", "the subagent's final response")
     expect(child()?.state).toBe("running")
-    expect(records.resultStatus(LAUNCH_C)).toEqual({ status: "in_progress" })
+    expect(records.result(LAUNCH_C, OWN)).toEqual({ status: "in_progress" })
 
     fed(...rows.slice(launched + 1))
     const notified = rows.find(
@@ -320,11 +324,11 @@ test("from a fixture of user, assistant and queue-operation rows, a background s
       "the subagent Claude Code says finished",
     )
     expect(child()).toMatchObject({ endedAt: timeOfRow(notified), outcome: "CHILD-DONE" })
-    expect(records.resultStatus(LAUNCH_C)).toEqual({
+    expect(records.result(LAUNCH_C, OWN)).toEqual({
       endedAt: timeOfRow(notified),
       status: "completed",
     })
-    expect(records.resultStatus(COMMAND_C)).toEqual(stop)
+    expect(records.result(COMMAND_C, OWN)).toEqual(stop)
   } finally {
     records.stop()
   }
@@ -364,7 +368,7 @@ test("from a fixture of user, assistant and queue-operation rows whose start wor
       jsonl(childRows.slice(childRows.findIndex(resultRow(COMMAND_C)) + 1)),
     )
     await waitFor(async () => child()?.activity === "CHILD-DONE", "the subagent's final response")
-    expect(records.resultStatus(COMMAND_C)).toEqual({ status: "in_progress" })
+    expect(records.result(COMMAND_C, OWN)).toEqual({ status: "in_progress" })
     const card = () => child()?.recentCalls?.find(({ toolName }) => toolName === "Bash")?.status
     expect(card()).toBe("in_progress")
 
@@ -376,7 +380,7 @@ test("from a fixture of user, assistant and queue-operation rows whose start wor
       async () => child()?.state === "completed",
       "the subagent Claude Code says finished",
     )
-    expect(records.resultStatus(COMMAND_C)).toEqual({
+    expect(records.result(COMMAND_C, OWN)).toEqual({
       endedAt: timeOfRow(notified),
       status: "completed",
     })
@@ -386,46 +390,151 @@ test("from a fixture of user, assistant and queue-operation rows whose start wor
   }
 })
 
-// Case f: Claude Code answers the session's `TaskStop` of its background subagent at once, writes
-// the subagent's own rows of that stop after that answer, and queues its notice of the stop
-// (`killed`) after those; it hands the notice to the session only after the session's next call
-// returns, as a `queued_command` attachment dated when it was queued. The notice alone ends the
-// subagent, at its own time, and the call that started it with it.
-test("from a fixture of user, assistant, queue-operation and queued-notice rows, a background subagent the session's TaskStop stops reads running past that call's result and its own rows of the stop, and incomplete at Claude Code's notice of the stop, and so does its call", async () => {
+/**
+ * Case f's records, its subagent running in this process: the session's rows of the call that
+ * starts the subagent, the subagent's meta file and its rows `childRows` through the row at `last`
+ * written to its file, the subagent's newest entry of each list the records hand on, and the status
+ * its card gives its `Bash` call.
+ */
+async function caseF(childRows: readonly Row[], last: number) {
   const rows = await recordedRows(caseFile("case-f", SESSION_F))
-  const childRows = await recordedRows(caseFile("case-f", SESSION_F, `${CHILD_F}.jsonl`))
   const launched = rows.findIndex(resultRow(LAUNCH_F))
-  const stopped = rows.findIndex(resultRow(STOP_F))
-  const noticed = rows.findIndex((row) => row["type"] === "attachment")
+  const watching = await watched(SESSION_F)
+  await writeFile(
+    join(watching.subagents, `agent-${CHILD_F}.meta.json`),
+    await readFile(caseFile("case-f", SESSION_F, `${CHILD_F}.meta.json`)),
+  )
+  await writeFile(
+    join(watching.subagents, `agent-${CHILD_F}.jsonl`),
+    jsonl(childRows.slice(0, last + 1)),
+  )
+  watching.fed(...rows.slice(0, launched + 1))
+  const child = () => watching.lists.at(-1)?.find(({ id }) => id === CHILD_F)
+  const command = () => child()?.recentCalls?.find(({ toolName }) => toolName === "Bash")?.status
+  return { ...watching, child, command, launched, rows, stopped: rows.findIndex(resultRow(STOP_F)) }
+}
+
+/** Case f's subagent's rows, and where its own `Bash` call stands among them. */
+async function caseFChild() {
+  const childRows = await recordedRows(caseFile("case-f", SESSION_F, `${CHILD_F}.jsonl`))
   const commanded = childRows.findIndex((row) =>
     blocks(row).some((block) => block["id"] === COMMAND_F),
   )
-  const { fed, lists, records, subagents } = await watched(SESSION_F)
-  const childFile = join(subagents, `agent-${CHILD_F}.jsonl`)
-  const child = () => lists.at(-1)?.find(({ id }) => id === CHILD_F)
-  const command = () => child()?.recentCalls?.find(({ toolName }) => toolName === "Bash")?.status
+  return { childRows, commanded }
+}
+
+// Case f: Claude Code answers the session's `TaskStop` of its background subagent at once, with a
+// record that says it stopped an agent (`task_type: local_agent`), and hands the session its notice
+// of the stop (`killed`) only after the session's next call returns. The result ends the
+// subagent, and the call that started it with it, at the result's time; the notice changes
+// nothing, and the subagent's call with no result reads incomplete on its card.
+test("from a fixture of user, assistant, queue-operation and queued-notice rows, a background subagent the session's TaskStop stops reads incomplete from that call's result, and so does its call, which the later notice of the stop does not change", async () => {
+  const { childRows, commanded } = await caseFChild()
+  const { child, command, fed, launched, records, rows, stopped } = await caseF(
+    childRows,
+    commanded,
+  )
   try {
-    await writeFile(
-      join(subagents, `agent-${CHILD_F}.meta.json`),
-      await readFile(caseFile("case-f", SESSION_F, `${CHILD_F}.meta.json`)),
-    )
-    await writeFile(childFile, jsonl(childRows.slice(0, commanded + 1)))
-    fed(...rows.slice(0, launched + 1))
     await waitFor(async () => command() === "in_progress", "the subagent's command")
+    fed(...rows.slice(launched + 1, stopped))
+    expect(records.result(LAUNCH_F, OWN)).toEqual({ status: "in_progress" })
 
-    fed(...rows.slice(launched + 1, stopped + 1))
-    expect(records.resultStatus(LAUNCH_F)).toEqual({ status: "in_progress" })
-    await appendFile(childFile, jsonl(childRows.slice(commanded + 1)))
-    await waitFor(async () => command() === "failed", "the subagent's command Claude Code rejected")
+    fed(...rows.slice(stopped, stopped + 1))
+    const stop = { endedAt: timeOfRow(rows[stopped]), status: "incomplete" } as const
+    expect(records.result(LAUNCH_F, OWN)).toEqual(stop)
+    await waitFor(async () => child()?.state === "incomplete", "the stopped subagent")
+    expect(child()?.endedAt).toBe(stop.endedAt)
+    expect(command()).toBe("incomplete")
+
+    expect(rows.slice(stopped + 1).some((row) => row["type"] === "attachment")).toBe(true)
+    fed(...rows.slice(stopped + 1))
+    expect(records.result(LAUNCH_F, OWN)).toEqual(stop)
+  } finally {
+    records.stop()
+  }
+})
+
+// A process that reads case f whole reads the subagent's own rows of the stop after the session's
+// `TaskStop`: the result of its rejected call and the row the stop writes close the run that
+// stopped, so neither runs the subagent again.
+test("from a fixture of user, assistant, queue-operation and queued-notice rows read whole, a background subagent the session's TaskStop stops stays incomplete from that call's result through its own rows of the stop", async () => {
+  const { childRows } = await caseFChild()
+  const { child, command, fed, launched, records, rows, stopped } = await caseF(
+    childRows,
+    childRows.length - 1,
+  )
+  try {
+    fed(...rows.slice(launched + 1))
+    await waitFor(async () => command() === "failed", "the subagent's rejected command")
+    const stop = { endedAt: timeOfRow(rows[stopped]), status: "incomplete" } as const
+    expect(child()).toMatchObject({ endedAt: stop.endedAt, state: "incomplete" })
+    expect(records.result(LAUNCH_F, OWN)).toEqual(stop)
+  } finally {
+    records.stop()
+  }
+})
+
+// Claude Code answers a `TaskStop` it could not carry out with an error, and stops nothing.
+test("from a fixture of user, assistant and queue-operation rows, a TaskStop of a background subagent whose result is an error ends nothing", async () => {
+  const { childRows, commanded } = await caseFChild()
+  const { child, command, fed, launched, records, rows, stopped } = await caseF(
+    childRows,
+    commanded,
+  )
+  const refused: Row = {
+    ...rows[stopped],
+    message: {
+      content: [
+        {
+          content: `<tool_use_error>No task found with ID: ${CHILD_F}</tool_use_error>`,
+          is_error: true,
+          tool_use_id: STOP_F,
+          type: "tool_result",
+        },
+      ],
+      role: "user",
+    },
+    toolUseResult: `Error: No task found with ID: ${CHILD_F}`,
+  }
+  try {
+    await waitFor(async () => command() === "in_progress", "the subagent's command")
+    fed(...rows.slice(launched + 1, stopped), refused)
+    expect(records.result(LAUNCH_F, OWN)).toEqual({ status: "in_progress" })
+    // The records publish a change they schedule on the next microtask.
+    await Promise.resolve()
     expect(child()?.state).toBe("running")
-    fed(...rows.slice(stopped + 1, noticed))
-    expect(records.resultStatus(LAUNCH_F)).toEqual({ status: "in_progress" })
+  } finally {
+    records.stop()
+  }
+})
 
-    fed(...rows.slice(noticed))
-    const notice = { endedAt: timeOfRow(rows[noticed]), status: "incomplete" } as const
-    expect(records.resultStatus(LAUNCH_F)).toEqual(notice)
-    await waitFor(async () => child()?.state === "incomplete", "the notice of the stop")
-    expect(child()).toMatchObject({ endedAt: notice.endedAt, state: "incomplete" })
+// A prompt a person types while a turn runs is queued in an `enqueue` row of the very shape of the
+// one a notice Claude Code queues is written in: words shaped as a notice of the subagent's stop,
+// typed so, end nothing.
+test("from a fixture of user, assistant and queue-operation rows, a prompt typed while a turn runs whose words are shaped as a notice that a background subagent was killed leaves it running", async () => {
+  const { childRows, commanded } = await caseFChild()
+  const { child, command, fed, records, rows, stopped } = await caseF(childRows, commanded)
+  const typed: Row = {
+    content: [
+      "<task-notification>",
+      `<task-id>${CHILD_F}</task-id>`,
+      `<tool-use-id>${LAUNCH_F}</tool-use-id>`,
+      "<status>killed</status>",
+      '<summary>Agent "child-f" was stopped by Claude</summary>',
+      "</task-notification>",
+    ].join("\n"),
+    operation: "enqueue",
+    sessionId: SESSION_F,
+    // Typed where the recorded session stopped its subagent, after the subagent's rows so far.
+    timestamp: rows[stopped]?.["timestamp"],
+    type: "queue-operation",
+  }
+  try {
+    await waitFor(async () => command() === "in_progress", "the subagent's command")
+    fed(typed)
+    expect(records.result(LAUNCH_F, OWN)).toEqual({ status: "in_progress" })
+    await Promise.resolve()
+    expect(child()?.state).toBe("running")
   } finally {
     records.stop()
   }
@@ -527,19 +636,19 @@ test("a background subagent's own Agent call run in the background reads in prog
       async () => child()?.recentCalls?.some(({ toolName }) => toolName === "Agent") === true,
       "the subagent's own subagent call",
     )
-    expect(records.resultStatus(COMMAND_C)).toEqual({ status: "in_progress" })
+    expect(records.result(COMMAND_C, OWN)).toEqual({ status: "in_progress" })
     await appendFile(
       childFile,
       jsonl(childRows.slice(childRows.findIndex(resultRow(COMMAND_C)) + 1, finished)),
     )
     await waitFor(async () => child()?.activity === "CHILD-DONE", "the subagent's reply")
-    expect(records.resultStatus(COMMAND_C)).toEqual({ status: "in_progress" })
+    expect(records.result(COMMAND_C, OWN)).toEqual({ status: "in_progress" })
     await appendFile(childFile, jsonl(childRows.slice(finished)))
     await waitFor(
-      async () => records.resultStatus(COMMAND_C)?.status === "completed",
+      async () => records.result(COMMAND_C, OWN).status === "completed",
       "the notice that the subagent's own subagent finished",
     )
-    expect(records.resultStatus(COMMAND_C)).toEqual({
+    expect(records.result(COMMAND_C, OWN)).toEqual({
       endedAt: timeOfRow(childRows[finished]),
       status: "completed",
     })
@@ -561,7 +670,7 @@ test("a background subagent's own Agent call run in the background reads in prog
       ]),
     )
     await waitFor(
-      async () => records.resultStatus(COMMAND_C)?.status === "in_progress",
+      async () => records.result(COMMAND_C, OWN).status === "in_progress",
       "the later notice that the subagent's own subagent waits",
     )
   } finally {
@@ -626,19 +735,19 @@ async function movedCommand(words: string): Promise<void> {
   const { childFile, records } = await movedRecords(childRows, moved)
   try {
     await waitFor(
-      async () => records.resultStatus(MOVED_COMMAND)?.status === "in_progress",
+      async () => records.result(MOVED_COMMAND, OWN).status === "in_progress",
       "the command Claude Code runs on in the background",
     )
     await appendFile(childFile, jsonl(childRows.slice(moved + 1, noticed + 1)))
     await waitFor(
-      async () => records.resultStatus(MOVED_COMMAND)?.status === "completed",
+      async () => records.result(MOVED_COMMAND, OWN).status === "completed",
       "the notice of the command's task",
     )
-    expect(records.resultStatus(MOVED_COMMAND)).toEqual({
+    expect(records.result(MOVED_COMMAND, OWN)).toEqual({
       endedAt: timeOfRow(childRows[noticed]),
       status: "completed",
     })
-    expect(records.resultStatus(FOREGROUND_COMMAND)).toBeUndefined()
+    expect(records.result(FOREGROUND_COMMAND, OWN)).toBe(OWN)
   } finally {
     records.stop()
   }
@@ -697,8 +806,8 @@ test("from a fixture of user, assistant and queue-operation rows, a subagent's f
   const { child, records } = await movedRecords(childRows, reply)
   try {
     await waitFor(async () => child()?.activity === "ready", "the subagent's reply")
-    expect(records.resultStatus(FOREGROUND_COMMAND)).toBeUndefined()
-    expect(records.resultStatus(MOVED_COMMAND)).toEqual({ status: "in_progress" })
+    expect(records.result(FOREGROUND_COMMAND, OWN)).toBe(OWN)
+    expect(records.result(MOVED_COMMAND, OWN)).toEqual({ status: "in_progress" })
     expect(child()?.recentCalls?.map(({ status }) => status)).toEqual(["in_progress", "completed"])
   } finally {
     records.stop()

@@ -11,11 +11,12 @@ import {
   type AgentStreamSubagent,
   type AgentStreamSubagentCall,
   type AgentStreamToolStatus,
+  agentStreamSubagentEnded,
   capAgentStreamLine,
   capAgentStreamText,
 } from "@legion/contracts"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
-import type { AgentWork, AgentWorkEnd } from "@legion/pi-shared/agent-work"
+import { type AgentWork, type AgentWorkEnd, settledCallStatus } from "@legion/pi-shared/agent-work"
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import {
   CLAUDE_PROVIDER,
@@ -37,8 +38,9 @@ import {
   isClaudeSubagentTool,
   stringOf,
 } from "./claude-tool-kinds"
-import { claudeResponseRow } from "./claude-transcript-events"
+import { claudeResponseRow, claudeTurnEnds } from "./claude-transcript-events"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
+import { when } from "./record-times"
 
 /** How many calls, result views, image rows and subagent calls the records keep, the newest. */
 export const RECORDS_MAX = 512
@@ -111,7 +113,8 @@ interface StartRecord {
 interface ChildCall extends AgentStreamSubagentCall {
   readonly id: string
   /** In progress until the call's result, then as that result says; the session's work decides
-   *  instead for a call that started work (`list`). */
+   *  instead for a call that started work, and one with no result once the child ended reads
+   *  incomplete (`list`). */
   readonly status: AgentStreamToolStatus
 }
 
@@ -148,11 +151,6 @@ export function timeOf(value: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-/** `at` as the optional time of an event of the session's work. */
-export function when(at: number | undefined): { readonly at?: number } {
-  return at === undefined ? {} : { at }
-}
-
 /** The meta file Claude Code writes beside the subagent `agentId`'s rows in `directory`, or
  *  undefined where it is not there or reads as no object. */
 async function readMeta(
@@ -167,6 +165,16 @@ async function readMeta(
   } catch {
     return undefined
   }
+}
+
+/** Whether the message `message` holds results of calls and nothing else. */
+function resultsAlone(message: Record<string, unknown> | undefined): boolean {
+  const content = message?.["content"]
+  return (
+    Array.isArray(content) &&
+    content.length > 0 &&
+    content.every((block) => fieldsOf(block)?.["type"] === "tool_result")
+  )
 }
 
 /** The background work the child's call `call` started, as its result `content` reads: a
@@ -316,10 +324,10 @@ export interface ClaudeSubagentsOptions {
  * (`toolUseResult.agentId`), and starts at the time of its call's row. Its rows are followed, for
  * its activity, calls and outcome, and each row it writes runs it again. Only Claude Code's own
  * records end it: a child it runs in the background ends with its task notification
- * (`notified`), and one it runs in the foreground with its call's result (`result`), never with
- * its final response. A call that resumes an ended child (`resumed`) runs its next run as that
- * call's work. Past the most a `subagents` frame lists, the work forgets a child, and a later
- * record of it finds it no more.
+ * (`notified`) or with the result of the session's `TaskStop` of it (`stopped`), and one it runs
+ * in the foreground with its call's result (`result`), never with its final response. A call that
+ * resumes an ended child (`resumed`) runs its next run as that call's work. Past the most a
+ * `subagents` frame lists, the work forgets a child, and a later record of it finds it no more.
  */
 export class ClaudeSubagents {
   readonly #options: ClaudeSubagentsOptions
@@ -471,11 +479,21 @@ export class ClaudeSubagents {
     if (work.running(id, at)) this.#options.changed()
   }
 
+  /** The session's `TaskStop` call stopped the agent `task`, at `at`: where that is a child this
+   *  session started, it ends `incomplete`, as a stop says nothing of how its work went. Whether
+   *  `task` names such a child. */
+  stopped(task: string, at: number | undefined): boolean {
+    if (!this.#options.work.linked(task)) return false
+    this.#end(task, "incomplete", at)
+    return true
+  }
+
   list(): AgentStreamSubagent[] {
     const { activityChars, entryChars, outcomeChars } = AGENT_STREAM_TOOL_LIMITS
     const { work } = this.#options
     return work.children().map(({ endedAt, facts: child, id, state, toolCallId }) => {
       const finished = state === "completed" || state === "failed"
+      const ended = agentStreamSubagentEnded(state)
       const transcript = this.#options.publisher.mintCursor(`s:${id}`)
       return {
         id,
@@ -495,12 +513,18 @@ export class ClaudeSubagents {
         ...(child.recent.length === 0
           ? {}
           : {
-              recentCalls: child.recent.map(({ id: callId, title, toolName, ...call }) => ({
-                ...call,
-                status: work.callStatus(callId) ?? call.status,
-                toolName: capAgentStreamLine(toolName),
-                ...(title === undefined ? {} : { title: capAgentStreamLine(title) }),
-              })),
+              recentCalls: child.recent.map(({ id: callId, title, toolName, ...call }) => {
+                const status = settledCallStatus(
+                  work.result(callId, { status: call.status }).status,
+                  ended,
+                )
+                return {
+                  ...call,
+                  ...(status === undefined ? {} : { status }),
+                  toolName: capAgentStreamLine(toolName),
+                  ...(title === undefined ? {} : { title: capAgentStreamLine(title) }),
+                }
+              }),
             }),
         ...(transcript === undefined ? {} : { transcript }),
       }
@@ -508,10 +532,12 @@ export class ClaudeSubagents {
   }
 
   /** The page of a subagent's own rows a cursor's body after `s:` names: `<agentId>` or
-   *  `<agentId>:<end>`. */
+   *  `<agentId>:<end>`; once the subagent has ended, a call of its own with no result has ended
+   *  with it. */
   async page(sessionID: string, rest: string): Promise<AgentStreamHistoryPage | undefined> {
     const [agentId, endText, ...extra] = rest.split(":")
-    const child = agentId === undefined ? undefined : this.#options.work.facts(agentId)
+    const { publisher, work } = this.#options
+    const child = agentId === undefined ? undefined : work.facts(agentId)
     const end = endText === undefined ? undefined : Number(endText)
     if (
       child === undefined ||
@@ -534,9 +560,12 @@ export class ClaudeSubagents {
       }
     })
     const messages = childMessages(rows, child.id)
-    const { publisher } = this.#options
-    return publisher.adapterPage(sessionID, messages.slice(0, end ?? messages.length), (start) =>
-      publisher.mintCursor(`s:${child.id}:${start}`),
+    const state = work.state(child.id)?.state
+    return publisher.adapterPage(
+      sessionID,
+      messages.slice(0, end ?? messages.length),
+      (start) => publisher.mintCursor(`s:${child.id}:${start}`),
+      state !== undefined && agentStreamSubagentEnded(state),
     )
   }
 
@@ -683,11 +712,15 @@ export class ClaudeSubagents {
     const notice = subagentTaskNotification(row)
     // A row of the child's own, also after its final response, as when it is handed a notice of
     // its own background work: it runs from the row's time, which the session's work weighs
-    // against the end of an earlier process. An undated row says nothing of when it ran.
+    // against the end of an earlier process. An undated row says nothing of when it ran, and a row
+    // of results alone or of a stop (`claudeTurnEnds`) closes a run: a stop writes both after the
+    // child stopped.
     if (
       time !== undefined &&
       (row["type"] === "assistant" ||
-        (row["type"] === "user" && (row["isMeta"] !== true || notice !== undefined)))
+        (row["type"] === "user" &&
+          (notice !== undefined ||
+            (row["isMeta"] !== true && !claudeTurnEnds(row) && !resultsAlone(message)))))
     ) {
       work.running(child.id, time)
     }

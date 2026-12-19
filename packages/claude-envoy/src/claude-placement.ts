@@ -240,6 +240,12 @@ export class ClaudePlacement {
     return reportedAt
   }
 
+  /** The newest whole place on the follower's chain: the place of the newest row it read that took
+   *  one. Every row that holds a call takes one, so each call it read stands at or before it. */
+  get placedThrough(): number | undefined {
+    return this.#timeline.placed
+  }
+
   /**
    * Places the row `uuid` the follower has read, of time `time`, and publishes what waits for that
    * place; `takesPlace` says whether the row takes one by itself, and `ownEvent` whether the

@@ -1025,21 +1025,27 @@ short gets no page, and the plugin says why on its standard error.
 The live view draws each of a Claude Code session's tool calls by its kind (`src/claude-tool-kinds.ts`): `Read` reads, `Write`, `Edit`, `MultiEdit` and `NotebookEdit` edit, `Bash` executes, `Grep` and `Glob` search, `WebFetch` and `WebSearch` fetch, the task tools and `TodoWrite` update the to-do list, `Task` and `Agent` start a subagent, `SendMessage` acts on one (titled by its `summary`, else its message), `AskUserQuestion` asks, and every other tool is `other`.
 A call's title is Claude Code's own description where its arguments give one, else its path, pattern or URL; its view comes from its arguments, and its result's from the result row's `toolUseResult`, such as an edit's `structuredPatch`.
 Claude Code 2.1.310 records no exit code for a `Bash` result, so a command's result carries its output alone.
+A call with no result reads incomplete once its turn ended, as Claude Code's own records say: a response that ends the turn, the row a stop that interrupts the turn writes, or the end of the Claude Code process that ran it, read also in a session taken up later; a prompt, a delivery or a task notification that comes while a call runs ends no turn.
+A result whose call started a subagent or background work goes out with the status and end of that work, and any other result with its own.
 The pinned to-do list folds the task tools' updates of the session and of each subagent, in the order Claude Code applied them (`src/claude-session-records.ts`).
 A subagent's create carries no record of its task's id, so the plugin reads it from Claude Code's task store, `<Claude config>/tasks/<native session id>/`, which is also the list a session taken up again pins.
 Each subagent is found by its meta file beside the transcript (`<native session id>/subagents/agent-<agent id>.meta.json`, whose `toolUseId` names its call) or by its call's result (`toolUseResult.agentId`), and its own rows are followed while it runs.
 Its state, and the status of the call that started it, are derived in pi-shared (`AgentWork`) from Claude Code's own records, which the plugin maps to lifecycle events (`src/claude-session-records.ts`, `src/claude-subagents.ts`).
 A subagent run in the background reads running past its final response until a record of Claude Code's says how it ended, its outcome is its own last words, and a `SendMessage` call that resumes it after it ended runs it again as that call's work.
 Background work a call started that runs on past the call's result, such as a command or a watch of the session's or of a subagent's, keeps that call in progress until a record of Claude Code's ends it.
+A subagent the session stops with `TaskStop` reads incomplete from that call's result, since Claude Code hands the session its notice of the stop only once the session's next call returns; a task notification is read only from the rows Claude Code hands it in, never from the words of a queued prompt, which a person can type.
+Once a subagent has ended, a call of its own with no result reads incomplete on its card and on its page.
 Work with no end reads running while the session runs, and incomplete once the session's events end or the Claude Code process that wrote its records is gone; a restart of the plugin inside one Claude Code process ends nothing.
 A subagent's entry carries a cursor that **Load earlier turns** of its transcript sends back, and the plugin answers with pages of the subagent's rows, finding the subagent among the ones the session's records hold.
 An image a prompt or a tool result holds goes out as its type, its size and a cursor, which the plugin answers with its bytes, read from the transcript's row, one piece of a page's budget at a time.
 
-The live view draws each of a Codex session's tool calls by its kind (`src/codex/codex-tool-kinds.ts`); its title and view come from its arguments, and its result's status, end and view from the record Codex completes for it (`item_completed`).
+The live view draws each of a Codex session's tool calls by its kind (`src/codex/codex-tool-kinds.ts`); its title and view come from its arguments, and its result's view from the record Codex completes for it (`item_completed`); its result's status and end come from that record where the call started no work, and from the work where it started some.
 A code-mode script's nested call is a call and a result of its own at its record's place.
 An output Codex writes with no call, such as the thread goal's objective, shows under the name its record gives.
 Each subagent is followed in its own rollout (`src/codex/codex-subagents.ts`), with a cursor for its rows; its state and outcome come from its own rollout and from later wait or close records, never from the spawn call's record, which only links it to its call.
 The plugin maps those records, and each `exec_command` whose output says its process runs on, in a rollout that keeps every command's record, to pi-shared's `AgentWork`, which derives each subagent's state and the status of each call that started work; a `send_message_to_thread` or `wait_threads` result lists only a task this session started.
+A call with no result reads incomplete once its turn ended: the rollout's `task_complete` or `turn_aborted`, or the end of the earlier Codex process that wrote it, read also in a session taken up later; a row that comes while a call runs ends no turn.
+Once a subagent has ended, a call of its own with no result reads incomplete on its card and on its page.
 A picture carries a cursor for its bytes.
 
 The plugin keeps a private row-identity index at

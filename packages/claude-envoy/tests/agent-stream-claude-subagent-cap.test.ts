@@ -107,6 +107,8 @@ test("a subagent forgotten past the cap is linked again by neither its meta file
 
 const childOf = (index: number) => `a${index.toString(16).padStart(16, "0")}`
 const launchOf = (index: number) => `toolu_left_out_${index}`
+/** What a result's own row says, which `result` gives back for a call that started no work. */
+const OWN = { status: "completed" } as const
 
 /**
  * The records of a session, caught up on an empty transcript, that start one running subagent
@@ -238,19 +240,19 @@ test("a background subagent left out while it runs counts as running, and its ca
       omitted: 1,
       runningOmitted: 1,
     })
-    expect(records.resultStatus(launchOf(0))).toEqual({ status: "in_progress" })
+    expect(records.result(launchOf(0), OWN)).toEqual({ status: "in_progress" })
 
     fed(stopped(0, 1_000, `Agent "Task 0" is waiting on its own background work`))
     // The records publish a change they schedule on the next microtask.
     await Promise.resolve()
     expect(lists.at(-1)?.runningOmitted).toBe(1)
-    expect(records.resultStatus(launchOf(0))).toEqual({ status: "in_progress" })
+    expect(records.result(launchOf(0), OWN)).toEqual({ status: "in_progress" })
     expect(redrawn).toEqual([])
 
     fed(stopped(0, 2_000, `Agent "Task 0" finished`))
     await waitFor(async () => lists.at(-1)?.runningOmitted === 0, "the left-out child's end")
     expect(lists.at(-1)?.omitted).toBe(1)
-    expect(records.resultStatus(launchOf(0))).toEqual({
+    expect(records.result(launchOf(0), OWN)).toEqual({
       endedAt: Date.parse("2026-12-18T09:00:02.000Z"),
       status: "completed",
     })
@@ -266,7 +268,7 @@ test("a background subagent left out while it runs, and its call, read incomplet
     expect(lists.at(-1)).toMatchObject({ omitted: 1, runningOmitted: 1 })
     records.ended()
     expect(lists.at(-1)).toMatchObject({ omitted: 1, runningOmitted: 0 })
-    expect(records.resultStatus(launchOf(0))).toEqual({ status: "incomplete" })
+    expect(records.result(launchOf(0), OWN)).toEqual({ status: "incomplete" })
   } finally {
     records.stop()
   }
@@ -279,7 +281,7 @@ test("a foreground subagent left out while it runs counts as running until its c
   try {
     expect(lists.at(-1)).toMatchObject({ omitted: 1, runningOmitted: 1 })
     expect(lists.at(-1)?.ids).not.toContain(childOf(0))
-    expect(records.resultStatus(launchOf(0))).toEqual({ status: "in_progress" })
+    expect(records.result(launchOf(0), OWN)).toEqual({ status: "in_progress" })
     fed(
       chainRow("result-0", "call-0", 3_000, {
         message: {
@@ -292,7 +294,7 @@ test("a foreground subagent left out while it runs counts as running until its c
     )
     await waitFor(async () => lists.at(-1)?.runningOmitted === 0, "the left-out child's end")
     expect(lists.at(-1)?.omitted).toBe(1)
-    expect(records.resultStatus(launchOf(0))).toEqual({
+    expect(records.result(launchOf(0), OWN)).toEqual({
       endedAt: Date.parse("2026-12-18T09:00:03.000Z"),
       status: "completed",
     })

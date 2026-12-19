@@ -236,7 +236,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     answerCursor: async (sessionID, body) => records?.answerCursor(sessionID, body),
     describeTools: claudeToolDescriber({
       planView: (toolCallId) => records?.planView(toolCallId),
-      resultStatus: (toolCallId) => records?.resultStatus(toolCallId),
+      result: (toolCallId, own) => records?.result(toolCallId, own) ?? own,
       resultView: (toolCallId) => records?.resultView(toolCallId),
     }),
     imageData: async (_sessionID, locator) => records?.imageData(locator),
@@ -375,6 +375,17 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       return
     }
     const current = (): boolean => !control.stopped && transcript === owner
+    const { processStarted } = options.transcript
+    /** The place of the newest row the process that ran the session before this one wrote, read
+     *  since that process's end was last reported: the turn it ran ended with it. */
+    let earlierThrough: number | undefined
+    const turnEnded = (through: number | undefined): void => {
+      if (through !== undefined) publisher.turnEnded(framesSubject(), through)
+    }
+    const earlierEnded = (): void => {
+      turnEnded(earlierThrough)
+      earlierThrough = undefined
+    }
     const owned = new ClaudeSessionRecords({
       configDir: options.transcript.configDir,
       framesSubject,
@@ -390,6 +401,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       backfill: (rows, through) => {
         if (!current()) return
         placement.backfill(rows, through)
+        earlierEnded()
         owned.caughtUp()
       },
       configDir: options.transcript.configDir,
@@ -405,13 +417,22 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       observe: (row, at) => {
         if (current()) owned.row(row, at)
       },
-      place: (uuid, time, takesPlace, ownEvent) =>
-        current() ? placement.place(uuid, time, takesPlace, ownEvent) : undefined,
+      place: (uuid, time, takesPlace, ownEvent) => {
+        if (!current()) return undefined
+        const dated = processStarted !== undefined && time !== undefined
+        if (dated && time >= processStarted) earlierEnded()
+        const position = placement.place(uuid, time, takesPlace, ownEvent)
+        if (dated && time < processStarted) earlierThrough = placement.placedThrough
+        return position
+      },
       ready: reader.readIdentities(),
       record: (row) => {
         if (current()) placement.record(row)
       },
       sessionId: runtimeSession,
+      turnEnded: () => {
+        if (current()) turnEnded(placement.placedThrough)
+      },
       warn,
     })
     transcript = owner

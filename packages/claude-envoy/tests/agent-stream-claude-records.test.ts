@@ -479,3 +479,50 @@ test("a subagent of an earlier process that no record of Claude Code's ended rea
     live.mod.close()
   }
 })
+
+// A session taken up by a Claude Code process that started while its subagent's foreground `Bash`
+// ran: the subagent ended with the earlier process, and so did that call, which has no result. Its
+// card and its own page read the call incomplete, as the session's own call that started it does.
+test("a subagent of an earlier process cut during its foreground Bash reads that call incomplete on its card and on its page", async () => {
+  const configDir = temp()
+  await cp(RECORDED, configDir, { recursive: true })
+  const session = await recordedRows(transcriptFile(configDir))
+  const rows = session.slice(0, session.findIndex(resultRow(AGENT_CALL)))
+  const child = await recordedRows(subagentFile(configDir, ".jsonl"))
+  const childRows = child.slice(0, child.findIndex(callRow(CHILD_BASH)) + 1)
+  await writeFile(transcriptFile(configDir), jsonl(rows))
+  await writeFile(subagentFile(configDir, ".jsonl"), jsonl(childRows))
+  const live = running(undefined, SESSION_ID, {
+    transcript: {
+      configDir,
+      processStarted:
+        Math.max(
+          rowTime(rows, (row) => row === rows.at(-1)),
+          rowTime(childRows, (row) => row === childRows.at(-1)),
+        ) + 1,
+      sessionId: SESSION_ID,
+    },
+  })
+  const bash = () =>
+    lastSubagents(live)[0]?.recentCalls?.find(({ toolName }) => toolName === "Bash")?.status
+  try {
+    await live.control(SESSION_ID, watchRequest)
+    await waitFor(async () => bash() !== undefined, "the subagent's Bash call")
+    expect(lastSubagents(live)[0]?.state).toBe("incomplete")
+    expect(bash()).toBe("incomplete")
+
+    await live.control(
+      SESSION_ID,
+      historyRequest(lastSubagents(live)[0]?.transcript ?? ""),
+      "_INBOX.child",
+    )
+    await waitFor(async () => live.answered("_INBOX.child") !== undefined, "the subagent's page")
+    const page = live.answered("_INBOX.child") as AgentStreamHistoryPage
+    expect(toolCalls(page.frames).get(CHILD_BASH)?.status).toBe("incomplete")
+    const replay = await replayNaming(live, "_INBOX.cut", SESSION_ID)
+    expect(toolCalls(replay.frames).get(AGENT_CALL)?.status).toBe("incomplete")
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
