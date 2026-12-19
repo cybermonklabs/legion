@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/laneaccept"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -614,7 +615,7 @@ func keepsTheOrderOnTheSessionsOwnSubject(t *testing.T) {
 // whichever copy comes first and drops the other. Every copy the outbox sends of one event carries
 // the event's event_id (dispatch-<event id>), which a host's dedupe (createDeliveryDedupe in
 // envoy-client) drops a repeat by whatever its key. Its dedupe key names its event
-// (contracts.DedupeKeyNamesTheUpstreamEvent) but is not always that one: it is dispatch-<event id>
+// (laneaccept.DedupeKeyNamesTheUpstreamEvent) but is not always that one: it is dispatch-<event id>
 // here, on the topic copy and on the session's, and on a role forward that key behind the forward
 // prefix, while a new comment's copy for a session whose mention of it failed carries that
 // mention's key (destinations.addSession), as do the forwards resolveRoleHolders keys by a
@@ -700,7 +701,7 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 				if want := fmt.Sprintf("dispatch-%d", written[len(written)-1].ID); copied.EventID != want {
 					t.Fatalf("the copy to %s carries event ID %q, want %q", copied.Topic, copied.EventID, want)
 				}
-				if !contracts.DedupeKeyNamesTheUpstreamEvent(copied) {
+				if !laneaccept.DedupeKeyNamesTheUpstreamEvent(copied) {
 					t.Fatalf("the copy to %s carries dedupe key %q from source %q, which names no event: a host would not drop a second copy by it",
 						copied.Topic, copied.DedupeKey, copied.Source)
 				}

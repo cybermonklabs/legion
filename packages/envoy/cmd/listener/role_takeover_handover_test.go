@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/laneaccept"
 )
 
 const (
@@ -372,5 +373,5 @@ func TestTheHandoverHoldsForEachRoleAndForTheMessagesAPersonSent(t *testing.T) {
 // mintedKey reports whether key is in the minted form every host reads as naming its event
 // (contracts.MintedDedupeKeyPattern), which a takeover's copy carries.
 func mintedKey(key string) bool {
-	return contracts.DedupeKeyNamesTheUpstreamEvent(contracts.Envelope{DedupeKey: key})
+	return laneaccept.DedupeKeyNamesTheUpstreamEvent(contracts.Envelope{DedupeKey: key})
 }

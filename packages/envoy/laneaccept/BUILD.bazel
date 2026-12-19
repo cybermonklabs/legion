@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "laneaccept",
+    srcs = ["laneaccept.go"],
+    importpath = "github.com/sjawhar/envoy/laneaccept",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "laneaccept_test",
+    srcs = [
+        "laneaccept_test.go",
+        "parallel_rule_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/dedupe-keys.json",  # keep
+    ],
+    deps = [
+        ":laneaccept",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/testparallel",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

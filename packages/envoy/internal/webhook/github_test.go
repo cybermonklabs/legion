@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/laneaccept"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -699,7 +700,7 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 			Event: "push", Delivery: guid, Body: body, EventID: "event-" + guid, TraceID: "trace-" + guid,
 		}, "@legion")
-		if len(items) != 1 || !contracts.DedupeKeyNamesTheUpstreamEvent(items[0]) {
+		if len(items) != 1 || !laneaccept.DedupeKeyNamesTheUpstreamEvent(items[0]) {
 			t.Fatalf("a push to %s makes %d envelopes, want one published under a Nats-Msg-Id", branch, len(items))
 		}
 		return items[0]

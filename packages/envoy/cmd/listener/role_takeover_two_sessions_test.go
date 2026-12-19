@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/laneaccept"
 )
 
 // The rows of TestATakeoverCopyThatStopsOrRunsAgainLosesNothing in which one role message reaches
@@ -236,7 +237,7 @@ func crashTakeBackCopyIsTheSameEvent(t *testing.T) {
 	for _, frame := range copies {
 		copied := frame.item
 		copied.DedupeKey = strings.TrimPrefix(copied.DedupeKey, contracts.RoleForwardDedupePrefix)
-		if !strings.HasPrefix(copied.DedupeKey, takenFrameKeyPrefix) || copied.DedupeKey == unread.DedupeKey || !contracts.DedupeKeyNamesTheUpstreamEvent(copied) {
+		if !strings.HasPrefix(copied.DedupeKey, takenFrameKeyPrefix) || copied.DedupeKey == unread.DedupeKey || !laneaccept.DedupeKeyNamesTheUpstreamEvent(copied) {
 			t.Fatalf("the copy A received carries dedupe key %q, want a minted key of its own, apart from the message's %q", frame.item.DedupeKey, unread.DedupeKey)
 		}
 	}

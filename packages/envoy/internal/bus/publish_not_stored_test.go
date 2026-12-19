@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/laneaccept"
 )
 
 // On a three-copy stream with a byte limit (in-process three-server cluster), a GitHub delivery,
@@ -42,7 +43,7 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 		if len(items) != 1 {
 			t.Fatalf("a push to %s makes %d envelopes, want 1", branch, len(items))
 		}
-		if !contracts.DedupeKeyNamesTheUpstreamEvent(items[0]) {
+		if !laneaccept.DedupeKeyNamesTheUpstreamEvent(items[0]) {
 			t.Fatalf("the delivery %s publishes under no MsgId", id)
 		}
 		return items[0]
@@ -158,7 +159,7 @@ func TestAWindowSendTheFullStreamRefusedIsStoredOnceAndAPassedDeadlineSendsNothi
 		EventID: "event-fenced", Source: "dispatch", SourceEventID: "fenced",
 		Topic: "notifications.dispatch.issue.T-1.comment.created", DedupeKey: "dispatch.event.fenced",
 	}
-	if !contracts.DedupeKeyNamesTheUpstreamEvent(item) {
+	if !laneaccept.DedupeKeyNamesTheUpstreamEvent(item) {
 		t.Fatal("the envelope publishes under no MsgId")
 	}
 	testnats.FillStream(t, client.JS(), Stream, "notifications.github.fill")

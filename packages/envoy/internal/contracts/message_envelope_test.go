@@ -2,14 +2,16 @@ package contracts
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 )
 
 // The copy Dispatch queues itself for a session no store of the listener's holds and the send the
 // listener's route stores are one message to the stream and to the session's host only while
-// both go on the session's agent subject under the one dedupe key of that delivery, which the
-// stream counts as naming the event; each build is still an event of its own.
+// both go on the session's agent subject under the one dedupe key of that delivery; each build is
+// still an event of its own. That the stream counts the key as naming the event is
+// laneaccept's TestAnAgentSendsKeyNamesItsEvent.
 func TestAgentSendEnvelopeIsTheSessionsSendUnderItsKey(t *testing.T) {
 	t.Parallel()
 	frame := `{"delivery":{"id":"att-1"}}`
@@ -35,9 +37,6 @@ func TestAgentSendEnvelopeIsTheSessionsSendUnderItsKey(t *testing.T) {
 	if again.EventID == first.EventID || again.SourceEventID == first.SourceEventID || again.TraceID == first.TraceID {
 		t.Errorf("a second build of one delivery reuses an id of the first (event %q, source event %q, trace %q)", again.EventID, again.SourceEventID, again.TraceID)
 	}
-	if !DedupeKeyNamesTheUpstreamEvent(first) {
-		t.Errorf("the stream would not take dedupe key %q from %q as naming its event, so it would store both copies", first.DedupeKey, first.Source)
-	}
 	if err := first.Validate(); err != nil {
 		t.Errorf("Validate() = %v, want the envelope accepted", err)
 	}
@@ -49,17 +48,14 @@ func TestAgentSendEnvelopeIsTheSessionsSendUnderItsKey(t *testing.T) {
 }
 
 // A send that names no idempotency key is given one of its own, in the shape the stream and every
-// host count as a minted key, so a re-send of that envelope is dropped as a repeat and another
-// send is not.
+// host count as a minted key (MintedDedupeKeyPattern), so a re-send of that envelope is dropped as
+// a repeat and another send is not.
 func TestAgentSendEnvelopeMintsAKeyForASendThatNamesNone(t *testing.T) {
 	t.Parallel()
 	first := AgentSendEnvelope("ses_a", "", Message{Text: "hi"})
 	second := AgentSendEnvelope("ses_a", "", Message{Text: "hi"})
-	if !strings.HasPrefix(first.DedupeKey, "agent.ses_a.") || !mintedDedupeKey.MatchString(first.DedupeKey) {
+	if !strings.HasPrefix(first.DedupeKey, "agent.ses_a.") || !regexp.MustCompile(MintedDedupeKeyPattern).MatchString(first.DedupeKey) {
 		t.Errorf("dedupe key = %q, want agent.ses_a. and a minted key", first.DedupeKey)
-	}
-	if !DedupeKeyNamesTheUpstreamEvent(first) {
-		t.Errorf("the stream would not take minted dedupe key %q as naming its event", first.DedupeKey)
 	}
 	if first.DedupeKey == second.DedupeKey {
 		t.Errorf("two sends that name no key share dedupe key %q, so the second would be dropped", first.DedupeKey)

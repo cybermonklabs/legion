@@ -31,7 +31,6 @@ go_test(
         "approval_frame_test.go",
         "ci_lane_test.go",
         "ci_observations_test.go",
-        "dedupe_test.go",
         "dispatch_frame_test.go",
         "envelope_size_test.go",
         "export_test.go",
@@ -54,7 +53,6 @@ go_test(
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
         "//packages/contracts:fixtures/daemon-api/plan-rating-cases.json",  # keep
-        "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep

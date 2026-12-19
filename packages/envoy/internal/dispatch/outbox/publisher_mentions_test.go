@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/laneaccept"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -1686,7 +1687,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 				if err := item.Validate(); err != nil {
 					t.Errorf("%s: envelope invalid: %v", item.Topic, err)
 				}
-				if !contracts.DedupeKeyNamesTheUpstreamEvent(item) {
+				if !laneaccept.DedupeKeyNamesTheUpstreamEvent(item) {
 					t.Errorf("%s: dedupe key %q is not one a host claims", item.Topic, item.DedupeKey)
 				}
 				keys[item.Topic] = item.DedupeKey

@@ -17,7 +17,7 @@ import (
 // subject, which the stream captures, and chooses the forward's MsgId from the envelope before the
 // prefix is added (roleForward.msgID). A forward of an envelope whose key names its event -
 // Dispatch's, or a webhook's, whose key the prefix hides from
-// contracts.DedupeKeyNamesTheUpstreamEvent - is named by that key and is stored once however often
+// laneaccept.DedupeKeyNamesTheUpstreamEvent - is named by that key and is stored once however often
 // it is sent. Any other forward is named by its event id, so two distinct envelopes that share a key
 // their sender chose are two messages, and the stream stores both. Each envelope is delivered by a
 // handler with dedupe and attempt caches of its own, as another listener of the machine's queue
