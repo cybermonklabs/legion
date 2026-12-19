@@ -58,7 +58,7 @@ func TestAClosedAnchorWhoseBlockTheBaseDeletedIsClearedAtTheNextRefresh(t *testi
 	if err != nil {
 		t.Fatalf("connect to the run's database: %v", err)
 	}
-	defer database.Close(ctx)
+	defer func() { _ = database.Close(ctx) }()
 
 	current.call(t, http.MethodPost, "/api/v1/projects", `{"key":"ROLL","name":"A roll"}`, http.StatusCreated)
 	issue, artifact := createCensusIssue(t, current, "ROLL", "A closed anchor over a roll",

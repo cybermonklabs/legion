@@ -217,7 +217,7 @@ func TestAPastVersionKeepsItsBytesAndHashAndReadsTheSameIDsAcrossProcesses(t *te
 	if err != nil {
 		t.Fatalf("connect to the run's database: %v", err)
 	}
-	defer database.Close(ctx)
+	defer func() { _ = database.Close(ctx) }()
 
 	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)

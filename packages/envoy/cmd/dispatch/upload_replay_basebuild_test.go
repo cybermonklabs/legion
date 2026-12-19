@@ -186,7 +186,7 @@ func replayUpload(t *testing.T, binary string, input replayInput) replayFindings
 	if err != nil {
 		t.Fatalf("connect to the run's database: %v", err)
 	}
-	defer database.Close(ctx)
+	defer func() { _ = database.Close(ctx) }()
 	p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	defer stopProcess(t, p)
 	p.waitHealthy(t)

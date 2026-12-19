@@ -167,7 +167,7 @@ func startTimedServer(t *testing.T, ctx context.Context, binary string) timedSer
 	if err != nil {
 		t.Fatalf("connect to the run's database: %v", err)
 	}
-	t.Cleanup(func() { database.Close(ctx) })
+	t.Cleanup(func() { _ = database.Close(ctx) })
 	p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	t.Cleanup(func() { stopProcess(t, p) })
 	p.waitHealthy(t)
