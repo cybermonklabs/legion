@@ -1070,6 +1070,9 @@ cmd_seed() {
         die "existing seed at $SEED_META was created without --polls; reseed with stack.sh seed --force --polls"
       fi
     fi
+    # A seed made before commit-trigger.sql held its doc_updates trigger lacks it, and the editors'
+    # durable probe refuses to start without it. The file is idempotent, so the seed takes it here.
+    sql dispatch_seed "$(loadgen trigger-sql)" >/dev/null || die "could not install commit-trigger.sql on dispatch_seed"
     local have
     have=$(sql dispatch_seed 'select count(*) from events')
     if [ -z "$min_events" ] || ((have >= min_events)); then
@@ -1186,6 +1189,9 @@ cmd_reset() {
   stop_one listener
   sql postgres 'drop database if exists dispatch' >/dev/null
   sql postgres 'create database dispatch template dispatch_seed' >/dev/null
+  # Each step's copy carries commit-trigger.sql's triggers even when its template predates one of
+  # them (the editors' durable probe refuses without the doc_updates trigger); the file is idempotent.
+  sql dispatch "$(loadgen trigger-sql)" >/dev/null || die "could not install commit-trigger.sql on dispatch"
   stop_one nats
   start_nats
   start_listener

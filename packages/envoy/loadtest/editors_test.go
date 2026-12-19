@@ -364,6 +364,8 @@ func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 		return
 	}
 	refused("public.loadtest_doc_update_commits")
+	// Twice, as stack.sh installs it on a seed that may hold it already: the file is idempotent.
+	exec(commitTriggerSQL)
 	exec(commitTriggerSQL)
 	p, err := newDurableProbe(ctx, dsn, []string{doc})
 	if err != nil {
