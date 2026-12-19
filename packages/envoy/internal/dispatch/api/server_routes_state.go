@@ -1,6 +1,10 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+)
 
 // serverRouteState holds route declarations and the catalogs derived from them at registration.
 type serverRouteState struct {
@@ -24,4 +28,8 @@ type serverRouteState struct {
 	// layers of its own route (referenceReadsMux, reference_reads.go), built by register from the
 	// table it mounts; nil on a server a test builds without register.
 	referenceReads *http.ServeMux
+	// recordedSessionTokens holds the session and token digest of each token
+	// recordSessionProject wrote agent_sessions for; nil on a server a test builds without
+	// register, which writes on every request.
+	recordedSessionTokens *bytelru.Cache[string, string]
 }

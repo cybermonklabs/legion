@@ -171,7 +171,9 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 //
 // The store runs under production's Timeout on a fake clock: 0066 sets its own 500 ms, and the
 // runner's pause before its next attempt runs on the store's clock, which the test moves past once
-// the runner has armed it (movePastThePause) and the write has committed.
+// the runner has armed it and the write has committed. That wait also watches the runner's result
+// (movePastThePauseOrFail), so a 0066 that ended in an error the runner does not retry, a 40P01,
+// fails the test at once rather than at the test binary's deadline.
 func TestMigrate0066GivesUpBeforeACommentWriteThatWritesAsksDeadlocks(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the line pgmigrate logs when 0066 gives up its first attempt.
 	ctx := context.Background()
@@ -220,7 +222,7 @@ func TestMigrate0066GivesUpBeforeACommentWriteThatWritesAsksDeadlocks(t *testing
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the comment write: %v", err)
 	}
-	movePastThePause(t, fake, 1)
+	movePastThePauseOrFail(t, fake, 1, migrated)
 	if err := testwait.Receive(t, "the runner to return once the comment write ended", migrated); err != nil {
 		t.Fatalf("the runner should have applied 0066 on a later attempt once the comment write ended, got: %v", err)
 	}

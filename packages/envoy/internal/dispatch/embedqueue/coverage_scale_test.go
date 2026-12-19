@@ -851,8 +851,8 @@ func countsGroupName(group countsGroup) string {
 // timeCountsRun runs run, one fill or one recount on a pool timer traces, failing the test with
 // what when it fails, and answers its whole time and each of its statements' (groupTime): every
 // statement of the refresh of the issues' state rows (staleIssueKeys, goneIssueKeys,
-// refreshIssues), summed as "refresh", then each group's statement (recountStatement over the
-// group's classes) in the order sent, which is countsGroups'.
+// refreshIssues, rekeyIssueStates), summed as "refresh", then each group's statement
+// (recountStatement over the group's classes) in the order sent, which is countsGroups'.
 func timeCountsRun(t *testing.T, timer *statementTimer, what string, run func() error) countsRun {
 	t.Helper()
 	timer.take()
@@ -861,7 +861,7 @@ func timeCountsRun(t *testing.T, timer *statementTimer, what string, run func() 
 		t.Fatalf("%s: %v", what, err)
 	}
 	measured := countsRun{whole: time.Since(started)}
-	names := map[string]string{staleIssueKeys: "refresh", goneIssueKeys: "refresh", refreshIssues: "refresh"}
+	names := map[string]string{staleIssueKeys: "refresh", goneIssueKeys: "refresh", refreshIssues: "refresh", rekeyIssueStates: "refresh"}
 	for _, group := range countsGroups {
 		names[group.statement] = countsGroupName(group)
 	}

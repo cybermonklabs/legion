@@ -357,6 +357,41 @@ The call leaves out each issue of a private project that the credential does not
 The parent status rule still judges an issue of such a project, and the `issues` of a `409 PARENT_STATUS_CONFLICT` leave it out.
 An acceptance write of `PATCH /api/v1/issues/{key}` (`refuse_open_foreign_children`) is still refused while such an issue is an open child of the issue, and the `issues` and `error` of its `409 FOREIGN_CHILD_OPEN` leave that child out.
 
+The sight gate holds every route, read or write, to what its caller sees (`internal/dispatch/api/sight.go`).
+Every route states a sight class, and the server refuses to start with a route that states none.
+It resolves the caller's viewer once a request (`access.Resolve`) and carries it to the prefix layer, the gate and the handler.
+Every class but `sightOwn` and `sightDeployment` reads that viewer, and refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal: no request reaches a handler with a viewer nobody read.
+`GET /ws/doc/{room}` refuses a sign-in it could not read as the document service does, `401`, or `503` where the sign-in issuer cannot be reached.
+A broker token that names a project writes a project's row under the project check, not the gate: its list decides the write, a write that names a private project's document by its id is held to what its person reads too, and a restricted member's token writes the projects it lists alone, so a public project it does not list answers `403 PROJECT_SCOPE`.
+The gate still reads what such a write's person sees, once, in front of the project check, and refuses a caller it could not read, a store error or a timeout among the causes, with that failure, never falling back to the list.
+The project check and every hold of its handler that names another row take that one read, the holds seeing the project the token lists beside it, so such a write is told no more of another project's row its person does not see than of a row nobody holds.
+The gate holds every read by that token, and every write by a credential that names no project, as it holds any other request.
+A deployment that holds no private project and no restricted member answers every request as before: an open viewer sees every row while no project is private, and the gate reads no row for it.
+
+- `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result, or, for the upload into an agent's conversation, the session, held to the rule that reads that conversation's files.
+  For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
+  So the upload's `400 INVALID_SESSION_ID` for a malformed session id reaches only a caller that sees every row.
+  A check result is also held to the project of the issue its check belongs to.
+  A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
+
+- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
+
+- `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
+  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate; what the route's own reads hold they still hold, such as the prefix layer's document clause.
+  A later slice holds each of these rows to the projects its caller sees, which is what an outside collaborator needs and this class does not give.
+  `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only: its heartbeat re-checks the credential alone, until a later slice of INFRA-7414 re-checks the viewer.
+
+- `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
+  The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
+  So do the creates whose path names no row: an issue and a project.
+  Issue create also holds the project its body names to the caller: a project it does not see gets the 404 a project no row holds gets.
+  The answerer request holds its body's project to no viewer: a question about a project the caller does not see is recorded and answered as one about a project no row holds, and the run reads only what the caller sees.
+
+- `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
+
+An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
+A kept comment list or event feed is keyed by the projects its caller sees.
+
 The session check holds the rows classed *the calling session's* whose path names a session
 — the `agents/{session_id}` writes and `PUT /api/v1/me/agents/{session_id}/state` — to the session the caller's credential proved:
 addressing another session's conversation is `403 SESSION_SCOPE`, naming the route and the session addressed and pointing at `GET /api/v1/whoami` for the session the credential acts for.
@@ -3864,6 +3899,46 @@ The caller must read the committed resource, not repeat the write under another 
 A migration that adds such a column names it, in its pull request, to whoever keeps that list, so that it is on the list by then.
 That login reads each table a later migration adds from the moment the table exists, so a column that is not on the list is readable through it from the first deploy of the release that adds it.
 
+**A migration that makes a table classes it in `store.RowSecurityClasses`, and unless its class is N it enables row security on the table and makes the table's three policies.**
+The class says which rule decides the rows of the table that the request role, `dispatch_app`, and the read login see; class N is for a table none of whose rows names a project's row, and keeps row security off with no policy.
+A table of any other class gets `alter table public.<t> enable row level security`, not forced, and three policies, each calling its class's rule wrapper with the columns its entry names (`store.RowSecurityRuleOf`):
+
+- `viewer`, for all commands to `dispatch_app`, using and checking `public.dispatch_rule_<rule>(…)`.
+
+- `other_roles`, for all commands to `public`, using and checking `not public.dispatch_request_role()`, so the table's owner, the release before and the read login read and write as they did.
+
+- `limited_reader`, restrictive and for `select` alone, to `dispatch_row_limited`, the role the read login is a member of, using `public.dispatch_limited_rule_<rule>(…)`.
+
+`store.TestEveryTableIsClassedForRowSecurity` holds the rule over a migrated database: every table in exactly one class, every table but class N's with row security on and exactly those three policies, and class N's with neither.
+A table that already exists gets its row security in a migration of its own, one table per migration, since `enable row level security` and `create policy` each take `ACCESS EXCLUSIVE` on the table;
+`store.TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` admits that lock on a table that long reads hold only to a migration whose every statement enables row security on that one table or makes or alters a policy on it.
+A partition of `meaning_vectors` that Dispatch makes at run time gets row security and the same three policies from `store.EnsureMeaningVectorPartitions`: the attach gives them to the new table before it attaches it, and each pass gives them to an attached partition that lacks them.
+
+**A migration that changes the type or the collation of a column a row-security policy reads drops that policy before the change and makes it again after it, in the same migration.**
+Postgres refuses `alter table … alter column … type` on a column a policy's expression names (`cannot alter type of a column used in a policy definition`, SQLSTATE `0A000`), so each column a table's `viewer` or `limited_reader` passes to its wrapper, the columns `store.RowSecurityClasses` names for the table, is held to its type while the policy stands.
+The migration makes the policy again word for word as the table's row-security migration made it, and its locks are the change's own, since the column change takes `ACCESS EXCLUSIVE` on the table already.
+A test that changes such a column for its own set-up does the same (`api.TestAdvancesListEachPriorityOnceHoweverTheDatabaseCollatesTheIDs`, which puts `priority_tuples.to_id` under a deployment's collation).
+Such a migration, and one that drops such a column, takes a version later than every `*_row_security_*.up.sql` migration: one numbered below them applies after the policies on a database that already ran them, where Postgres refuses it, while a fresh database applies it before the policies exist and CI passes (the rule on concurrent pull requests below).
+
+**A migration that makes a `security definer` function, or alters a function into one, revokes `EXECUTE` on it from `PUBLIC` and grants it to `dispatch_app`.**
+Such a function runs as its owner, past every policy, so a role that may run it reads what it returns, and `PUBLIC`, which the read login is part of, holds `EXECUTE` on every new function by default.
+`store.TestNoOwnerRunFunctionIsOpenToTheReadLogin` holds the rule: no `security definer` function of schema `public` that no extension owns is open to `PUBLIC`, but those `store.ReadLoginHelpers` lists.
+
+**A Dispatch login without CREATEROLE runs the migrations once `dispatch_app` and `dispatch_row_limited` exist and it may set `dispatch_app`.**
+Postgres checks CREATEROLE before it checks whether a role exists, and a grant of a role needs the ADMIN option on it, so `20261216193500` and `20261216193501` make each role only where `pg_roles` lacks it, and grant `dispatch_app` to the login `WITH SET TRUE, INHERIT FALSE` only where the login cannot set it yet.
+A deployment whose Dispatch login lacks CREATEROLE makes the two roles beforehand, as an administrator, and grants `dispatch_app` to that login:
+
+```sql
+CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT;
+CREATE ROLE dispatch_row_limited NOLOGIN;
+GRANT dispatch_app TO <the Dispatch login> WITH SET TRUE, INHERIT FALSE;
+```
+
+`envoy-infra:aws:Dispatch`'s bootstrap does this (`infra/aws/dispatch_bootstrap.sh.tmpl`); a login with CREATEROLE, such as the Cloud SQL user `infra/gcp` makes, lets the migrations make both.
+An `aws:Dispatch` deployment takes the component release whose bootstrap does this before, or with, the Dispatch image that carries these migrations: the bootstrap runs again when its command changes, and the service waits for it, so one `pulumi up` that moves both runs the bootstrap first.
+`dispatch_row_limited` is made as theorem-labs/agent-infra's grants job makes it (`legion/dispatch-read.sh`), so it is the same role whichever makes it first.
+`store.TestTheRoleMigrationsRunAsALoginWithoutCreateRole` holds the rule: both migrations run as a database owner without CREATEROLE once the roles exist.
+
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 The numbered versions are the sequence the set grew up with;
 every one of those files keeps the number it landed with, and no number is added again:
@@ -6325,6 +6400,29 @@ Should a project still have no owner at boot, the boot refuses to serve while an
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
 
+### The key census
+
+Every row of a table the row-security policies will key stores its project's key, set by the table's `before insert` key trigger from its parent and, for the rows stored before the table's key migration, by the key fill (`store.FillKeys`, lease `key-fill`), which the boot runs in the background until every fill reads done in `key_fills`.
+A fill logs `dispatch: key fill <table>: <rows> rows, cursor <cursor>` each minute and `dispatch: key fill <table> done: <rows> rows in <duration>` when it finishes.
+An operator reads where the fills stand, in a `dispatch` pod as for `project-owner`, with:
+
+```sh
+envoy-dispatch key-census
+envoy-dispatch key-census --count <table>…
+```
+
+It reads `DATABASE_URL` as the server's login, which owns every table and which row security does not hold, so no policy filters what it counts, and it writes nothing: a database with a migration of this build still to apply is refused.
+With no flag it prints, for each table a fill keys, the rows whose key and owner are both null or whose key is not its parent's, and when its fill finished, and exits 0 when no table holds such a row and every fill is done, and 1 otherwise or when the database cannot be read.
+With `--count` it prints each named table's row count and exits 0, so the length of a fill is known before a release that adds one goes out.
+It exits 2 for arguments it cannot take.
+A policy that reads a key is altered only once production runs the release that adds that key and `key-census` exits 0 there, since a row its fill has not reached holds no key and the policy would hide it.
+
+A key migration (`<version>_rls_key_<table>.up.sql`) that adds a foreign key to `issues` sets its own `lock_timeout` of 500 ms and then locks `issues` `SHARE ROW EXCLUSIVE`, both before it takes its own table's lock.
+Requests take `issues` and its children in both orders (an issue create writes the issue and then its children; a handoff inserts its row and then its event updates the issue), so no order rules out a cycle with the migration.
+The timeout, shorter than Postgres's 1 s `deadlock_timeout`, makes the migration the side that gives up, with `55P03` and nothing applied, as `0066` does: the request goes on, and the runner tries the migration again within its retry budget.
+It also holds up writes of `issues` for at most 500 ms a wait (`store.readKeyMigration`, `store.TestAKeyMigrationGivesUpBeforeAHandoffWriteThatWritesIssuesDeadlocks`).
+The cost is `0066`'s: a transaction that holds `issues` or the child past 500 ms on every attempt within the runner's retry budget fails that boot, and the next boot applies the migration.
+
 ### The records of a project's issues, for a reader outside Dispatch
 
 An operator reads every record a timeline of each issue of some projects is derived from, in one bulk read, with the database credential alone:
@@ -8718,10 +8816,11 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
 
 - `404 ARTIFACT_NOT_FOUND`, `404 ISSUE_NOT_FOUND`, `404 PROJECT_NOT_FOUND`
 
-  A route whose path names a document (by its id, by its issue's or its project's slug, as one of an issue's or a project's documents, or as the target of a `document` mark at `/api/v2/me/marks/document/{id}`) refuses a caller that cannot see the document's project with the answer it gives a document, an issue or a project that does not exist, built from the caller's own spelling of the path, and does not run its handler (`withinSeenDocument`, `missingDocumentAnswer`, `internal/dispatch/api/document_project.go`).
-  The refusal runs just outside the handler, so authentication, the authority gates, the body's decoder and the Idempotency-Key layer run first, in their own order: a request that one of those refuses gets that refusal, for a hidden document as for a missing one.
-  The check resolves the caller before it reads anything of the path, so a caller whose credential does not resolve gets the 401 or 503 that credential gets everywhere, whether the document, issue or project the path names exists or not.
-  The six routes that answer markdown in the form `Dispatch-Asks` asks for (`GET /api/v1/artifacts/{id}/text`, the two `/api/v1` slug text routes, `GET /api/v2/artifacts/{id}`, `GET /api/v2/issues/{key}/artifacts` and `GET /api/v2/projects/{key}/artifacts`) name `Dispatch-Asks` in `Vary` on every answer the document check or the handler writes, from their route declaration (`VariesOnAsks`).
+  A route whose path names a document (by its id, by its issue's or its project's slug, or as one of an issue's or a project's documents) is `sightPath` on that row, so the sight gate is its one rule: it refuses a caller that cannot see the document's project with the answer the route gives a document, an issue or a project that does not exist, before the project check, the body's decoder, the Idempotency-Key layer or the route read anything (The sight gate, above).
+  Two pairs of routes are held until a project is private (`sightUntilPrivate`), so the gate admits every full member and a check of their own holds the document behind it: the caller's read state of a document (`GET` and `PUT /api/v1/me/documents/{id}/read`) and the target of a `document` mark (`GET` and `PATCH /api/v2/me/marks/{kind}/{id}`).
+  That check runs just outside the handler, so authentication, the authority gates, the body's decoder and the Idempotency-Key layer run first, in their own order, and it answers a document the caller cannot see with the 404 the route gives an id no document has (`withinSeenDocument`, `internal/dispatch/api/document_project.go`).
+  It reads the viewer the gate resolved, so such a request resolves its caller once.
+  The six routes that answer markdown in the form `Dispatch-Asks` asks for (`GET /api/v1/artifacts/{id}/text`, the two `/api/v1` slug text routes, `GET /api/v2/artifacts/{id}`, `GET /api/v2/issues/{key}/artifacts` and `GET /api/v2/projects/{key}/artifacts`) name `Dispatch-Asks` in `Vary` on every answer their handler writes, from their route declaration (`VariesOnAsks`).
   The prefix layer reads no block of such a document for a block written short, and an upload to such an issue is refused as an upload to a missing issue.
   A read whose query or body names a document answers it the same way (`hiddenDocumentRefs`, `documentsHiddenFrom`): `GET /references`, `GET /reference-targets` (a member answered `gone`), `GET /block-links`, `GET /api/v1/references/questions` and `GET /api/v2/asks?source=` for a document's address, a block of it, its id or a source on it, a `document` item of `PATCH /api/v2/me/marks`, and a Define of a document (`POST /definitions` with `document`).
   `GET /reference-targets` holds every target to that rule, not only a document: an issue, an ask, a comment or a message, a block of any of them, a comment or an ask on a project document, and every other node of a project the caller cannot see is answered `gone` with nothing but its `ref` and `kind`, as a reference to a target no row holds is (`unreadProjectTargets`).
