@@ -117,6 +117,8 @@ func containerURL(t testing.TB, command ...string) string {
 			HostConfigModifier: func(hostConfig *container.HostConfig) {
 				hostConfig.NanoCPUs = 2_000_000_000
 				hostConfig.Memory = 2 << 30
+				// A 1 GiB /dev/shm, as CI's Postgres services have (docs/testing/containers-a-test-starts.md).
+				hostConfig.ShmSize = 1 << 30
 			},
 			WaitingFor: wait.ForLog("database system is ready to accept connections").WithOccurrence(2),
 		},
