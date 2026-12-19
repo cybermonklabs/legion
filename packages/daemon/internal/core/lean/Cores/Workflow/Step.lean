@@ -208,8 +208,14 @@ stored claim of the task's own open run at that place where the record holds one
 def startBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :=
   agentBusyUnder s t step claim (startIdentity s t step claim)
 
-def takesMergeAtMove (s : State) : Bool :=
-  s.pullRequest.state == PullRequestMerged && !s.pullRequest.mergedIntoIssueBase && !s.closeHeld
+/-- Go's `takesMergeAtMove`: the move of `t` into its merge takes the merge already made: `t`'s own pull request merged
+to main (`onMainByOwnPullRequest`, so the merge taken is `t`'s own, which `take_merge` names) and no link holds the
+issue's close. LEGION's decision of 2026-12-18 01:51Z (INFRA-3570, on INFRA-6532's 7a(2) finding, planted in
+`Faults/MergeTakenOffMain.lean`): the move into a merge decides from the moving task's own pull request, never from the
+pull request the loader gives the state, which is the pull request of the task the event names (`load.go`'s
+`subjectOf`) and not of a task another task's event moves (the settle's `moveOn`, `settleAttestations`). -/
+def takesMergeAtMove (s : State) (t : Task) : Bool :=
+  onMainByOwnPullRequest t && !s.closeHeld
 
 def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) : Stepping := Id.run do
   let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
@@ -220,7 +226,7 @@ def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (end
   return (emit st { (default : Effect) with
     kind := EffectTakeMerge
     step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim }
-    merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
+    merge := { repo := t.pullRepo, number := t.pullNumber } }).2
 
 def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
     (carried : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
@@ -235,9 +241,9 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     if stands && !row.decision.person && row.decision.state != "" then
       st := { st with s.rows := putRow st.s.rows { row with decision := default } }
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-  if step.phase == Merging && takesMergeAtMove st.s then
+  if step.phase == Merging && takesMergeAtMove st.s t then
     return takeMerge st t step claim ended
-  if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && st.s.pullRequest.mergedIntoIssueBase then
+  if step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase then
     return tellEnded st ended
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
@@ -249,10 +255,10 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     reason, failed, fromAgentWait := fromAgent }
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
-  if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && !st.s.pullRequest.mergedIntoIssueBase then
+  if step.phase == Merging && onMainByOwnPullRequest t then
     st := (emit st { (default : Effect) with
       kind := EffectTellCloseHolds
-      merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
+      merge := { repo := t.pullRepo, number := t.pullNumber } }).2
   return st
 
 def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
@@ -906,10 +912,12 @@ def returnsLacking (s : State) (t : Task) : Bool :=
 
 /-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
 runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
-main and holds no task), `t` passed, or merges and waits for attestation at the merge's gate, implements nothing, and
-cannot be read (`unreadable`; LEGION's decision of 2026-12-17 08:05Z; main's `returnLacking`,
-`workflow/attestation.go:774` and `:800-804` at cybermonklabs/legion#9982's 22fa0ba1, which joins again such a task at
-its gate too). INFRA-3570. -/
+main and holds no task, or as merged at the merge's gate), `t` passed, or merges and waits for attestation at the
+merge's gate, implements nothing, and cannot be read (`unreadable`; LEGION's decisions of 2026-12-17 08:05Z for a
+passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its gate: with no run in the generation no
+read of its head is ever asked, so its gate stays shut, and the rejoin runs its step again, whose run lets the read be
+asked; main's `returnLacking`, `workflow/attestation.go:774` and `:800-804` at cybermonklabs/legion#9982's 22fa0ba1,
+which joins again such a task at its gate too). INFRA-3570. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&

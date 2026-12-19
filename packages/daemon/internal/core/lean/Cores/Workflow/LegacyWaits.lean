@@ -405,14 +405,17 @@ theorem startFrom_effects {B : Stepping} {j : Nat} {s' : State} {effs : List Eff
   unfold StartFrom at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4⟩ := h
-  rcases hr : (retroHoldOf B.s { B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1
-      default with wait := "" }).2 with _ | _
-  · rcases ht : ((stepAt (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
-        (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
-        Merging && takesMergeAtMove B.s) with _ | _
-    · rcases hm : ((stepAt (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
-          (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
-          Merging && B.s.pullRequest.state == PullRequestMerged && B.s.pullRequest.mergedIntoIssueBase) with _ | _
+  generalize B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default = T at h1 h2 h3 h4
+  rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
+  · -- The take rule (LEGION 2026-12-18 01:51Z): the move into a merge reads the moving task's own pull request.
+    rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s
+        (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
+          else { T with wait := "" })) with _ | _
+    · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
+          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
+            else { T with wait := "" }).pullState == PullRequestMerged &&
+          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
+            else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
       · obtain ⟨-, he⟩ := h4 hr ht hm
         exact ⟨_, he⟩
       · obtain ⟨-, he⟩ := h3 hr ht hm

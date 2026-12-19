@@ -1,6 +1,6 @@
 {
   "id": "step-workflow",
-  "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, a stop with its notice, or nothing for an applied retry (internal/core/workflow)",
+  "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, or nothing for an applied retry (internal/core/workflow)",
   "owner": "INFRA-6532",
   "limit": "5m",
   "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
@@ -47,6 +47,10 @@
       "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
       "Cores.Acceptance.Workflow.StartOutputCorrupted",
       "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "Cores.Acceptance.Workflow.AwaitForgedStart",
+      "Cores.Acceptance.Workflow.B1Closed",
+      "Cores.Acceptance.Workflow.B3Closed",
+      "Cores.Acceptance.Workflow.SettleForgedCauses",
       "Cores.Workflow.Witnesses.WorkStandsGap",
       "Cores.Workflow.StartHandedOff",
       "Cores.Workflow.StartOneDecider",
@@ -68,6 +72,14 @@
       "Cores.Workflow.Faults.RerunWithdrawsOwe",
       "Cores.Workflow.MergedNeverBackStep",
       "Cores.Workflow.Faults.MergedSentBack",
+      "Cores.Workflow.DoneKept",
+      "Cores.Workflow.DoneKeptStep",
+      "Cores.Workflow.MergeDoneStep",
+      "Cores.Workflow.Faults.DropsTasks",
+      "Cores.Workflow.Faults.DoneEarly",
+      "Cores.Workflow.Faults.DoneOnStalePass",
+      "Cores.Workflow.Faults.MergeTakenOffMain",
+      "Cores.Workflow.Witnesses.DoneUnattested",
       "Cores.Workflow.Faults.FirstStartRejoin",
       "Cores.Workflow.Faults.OnMainStaleJoinSkips"
     ],
@@ -962,9 +974,14 @@
       "test": "TestLean_Witnesses_MergedGate_merged_unread_moves"
     },
     {
-      "name": "Workflow.Faults.MergedGateUnloaded.unloaded_owes_merger",
-      "module": "Cores.Workflow.Faults.MergedGateUnloaded",
-      "test": "TestLean_Faults_MergedGateUnloaded_unloaded_owes_merger"
+      "name": "Workflow.Witnesses.MergedGateUnloaded.unloaded_takes_merge",
+      "module": "Cores.Workflow.Witnesses.MergedGateUnloaded",
+      "test": "TestLean_Witnesses_MergedGateUnloaded_unloaded_takes_merge"
+    },
+    {
+      "name": "Workflow.Witnesses.MergedGateUnloaded.control",
+      "module": "Cores.Workflow.Witnesses.MergedGateUnloaded",
+      "test": "TestLean_Witnesses_MergedGateUnloaded_control"
     },
     {
       "name": "Workflow.Witnesses.MergedGate.issue_base_passed_returns",
@@ -5820,6 +5837,181 @@
       "name": "Workflow.Faults.LegacyWaitUnconverted.place0_cleared_stuck",
       "module": "Cores.Workflow.Faults.LegacyWaitUnconverted",
       "test": "TestLean_Faults_LegacyWaitUnconverted_place0_cleared_stuck"
+    },
+    {
+      "name": "Workflow.DoneKept.step_keeps_tasks",
+      "module": "Cores.Workflow.DoneKept",
+      "test": "TestLean_DoneKept_step_keeps_tasks"
+    },
+    {
+      "name": "Workflow.DoneKept.run_keeps_tasks",
+      "module": "Cores.Workflow.DoneKept",
+      "test": "TestLean_DoneKept_run_keeps_tasks"
+    },
+    {
+      "name": "Workflow.unattested_done_past_last",
+      "module": "Cores.Workflow.DoneKeptStep",
+      "test": "TestLean_unattested_done_past_last"
+    },
+    {
+      "name": "Workflow.run_done_as_r7",
+      "module": "Cores.Workflow.DoneKeptStep",
+      "test": "TestLean_run_done_as_r7"
+    },
+    {
+      "name": "Workflow.merging_done_on_main",
+      "module": "Cores.Workflow.MergeDoneStep",
+      "test": "TestLean_merging_done_on_main"
+    },
+    {
+      "name": "Workflow.run_merging_done_on_main",
+      "module": "Cores.Workflow.MergeDoneStep",
+      "test": "TestLean_run_merging_done_on_main"
+    },
+    {
+      "name": "Workflow.done_only_as_r7",
+      "module": "Cores.Workflow.MergeDoneStep",
+      "test": "TestLean_done_only_as_r7"
+    },
+    {
+      "name": "Workflow.Faults.DropsTasks.copy_keeps",
+      "module": "Cores.Workflow.Faults.DropsTasks",
+      "test": "TestLean_Faults_DropsTasks_copy_keeps"
+    },
+    {
+      "name": "Workflow.Faults.DropsTasks.undone_fires",
+      "module": "Cores.Workflow.Faults.DropsTasks",
+      "test": "TestLean_Faults_DropsTasks_undone_fires"
+    },
+    {
+      "name": "Workflow.Faults.DropsTasks.unimplemented_fires",
+      "module": "Cores.Workflow.Faults.DropsTasks",
+      "test": "TestLean_Faults_DropsTasks_unimplemented_fires"
+    },
+    {
+      "name": "Workflow.Faults.DoneEarly.copy_moves",
+      "module": "Cores.Workflow.Faults.DoneEarly",
+      "test": "TestLean_Faults_DoneEarly_copy_moves"
+    },
+    {
+      "name": "Workflow.Faults.DoneEarly.fires",
+      "module": "Cores.Workflow.Faults.DoneEarly",
+      "test": "TestLean_Faults_DoneEarly_fires"
+    },
+    {
+      "name": "Workflow.Faults.DoneOnStalePass.copy_keeps_passed",
+      "module": "Cores.Workflow.Faults.DoneOnStalePass",
+      "test": "TestLean_Faults_DoneOnStalePass_copy_keeps_passed"
+    },
+    {
+      "name": "Workflow.Faults.DoneOnStalePass.fires",
+      "module": "Cores.Workflow.Faults.DoneOnStalePass",
+      "test": "TestLean_Faults_DoneOnStalePass_fires"
+    },
+    {
+      "name": "Workflow.Faults.DoneOnStalePass.meets_no_head",
+      "module": "Cores.Workflow.Faults.DoneOnStalePass",
+      "test": "TestLean_Faults_DoneOnStalePass_meets_no_head"
+    },
+    {
+      "name": "Workflow.Faults.DoneOnStalePass.attester_head_accepts",
+      "module": "Cores.Workflow.Faults.DoneOnStalePass",
+      "test": "TestLean_Faults_DoneOnStalePass_attester_head_accepts"
+    },
+    {
+      "name": "Workflow.Faults.DoneOnStalePass.control",
+      "module": "Cores.Workflow.Faults.DoneOnStalePass",
+      "test": "TestLean_Faults_DoneOnStalePass_control"
+    },
+    {
+      "name": "Workflow.Faults.MergeTakenOffMain.one_fires",
+      "module": "Cores.Workflow.Faults.MergeTakenOffMain",
+      "test": "TestLean_Faults_MergeTakenOffMain_one_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergeTakenOffMain.copy_owes_one",
+      "module": "Cores.Workflow.Faults.MergeTakenOffMain",
+      "test": "TestLean_Faults_MergeTakenOffMain_copy_owes_one"
+    },
+    {
+      "name": "Workflow.Faults.MergeTakenOffMain.takes_own_merge",
+      "module": "Cores.Workflow.Faults.MergeTakenOffMain",
+      "test": "TestLean_Faults_MergeTakenOffMain_takes_own_merge"
+    },
+    {
+      "name": "Workflow.Faults.MergeTakenOffMain.two_fires",
+      "module": "Cores.Workflow.Faults.MergeTakenOffMain",
+      "test": "TestLean_Faults_MergeTakenOffMain_two_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergeTakenOffMain.copy_owes_two",
+      "module": "Cores.Workflow.Faults.MergeTakenOffMain",
+      "test": "TestLean_Faults_MergeTakenOffMain_copy_owes_two"
+    },
+    {
+      "name": "Workflow.Witnesses.DoneUnattested.dropped_done",
+      "module": "Cores.Workflow.Witnesses.DoneUnattested",
+      "test": "TestLean_Witnesses_DoneUnattested_dropped_done"
+    },
+    {
+      "name": "Workflow.Witnesses.DoneUnattested.dropped_attested",
+      "module": "Cores.Workflow.Witnesses.DoneUnattested",
+      "test": "TestLean_Witnesses_DoneUnattested_dropped_attested"
+    },
+    {
+      "name": "Workflow.Witnesses.DoneUnattested.retyped_done",
+      "module": "Cores.Workflow.Witnesses.DoneUnattested",
+      "test": "TestLean_Witnesses_DoneUnattested_retyped_done"
+    },
+    {
+      "name": "Workflow.Witnesses.DoneUnattested.retyped_attested",
+      "module": "Cores.Workflow.Witnesses.DoneUnattested",
+      "test": "TestLean_Witnesses_DoneUnattested_retyped_attested"
+    },
+    {
+      "name": "Workflow.Witnesses.DoneUnattested.kept_passed",
+      "module": "Cores.Workflow.Witnesses.DoneUnattested",
+      "test": "TestLean_Witnesses_DoneUnattested_kept_passed"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.gate_attester_unread_rejoins",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_gate_attester_unread_rejoins"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.gate_attester_unread_joins",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_gate_attester_unread_joins"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.rejoinsUnread_iff",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_rejoinsUnread_iff"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.rejoin_cases_disjoint",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_rejoin_cases_disjoint"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.returnLacking_gate_frame",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_returnLacking_gate_frame"
+    },
+    {
+      "name": "Workflow.GateUnreadRules.merged_stays",
+      "module": "Cores.Workflow.GateUnreadRules",
+      "test": "TestLean_GateUnreadRules_merged_stays"
+    },
+    {
+      "name": "Workflow.Witnesses.GateUnreadable.close_rejoins",
+      "module": "Cores.Workflow.Witnesses.GateUnreadable",
+      "test": "TestLean_Witnesses_GateUnreadable_close_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.GateUnreadable.readable_close_reads",
+      "module": "Cores.Workflow.Witnesses.GateUnreadable",
+      "test": "TestLean_Witnesses_GateUnreadable_readable_close_reads"
     }
   ],
   "faults": [
@@ -7028,16 +7220,6 @@
       "valid_test": "TestLean_Faults_MergedGateWaits_control"
     },
     {
-      "id": "merged-gate-unloaded",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.MergedGateUnloaded",
-      "refutes": "Workflow.MergedGate.merged_gate_takes_merge",
-      "witness": "Workflow.Faults.MergedGateUnloaded.refutes",
-      "test": "TestLean_Faults_MergedGateUnloaded_refutes",
-      "valid": "Workflow.Faults.MergedGateUnloaded.control",
-      "valid_test": "TestLean_Faults_MergedGateUnloaded_control"
-    },
-    {
       "id": "unread-waits",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.UnreadWaits",
@@ -7718,6 +7900,66 @@
       "valid_test": "TestLean_Faults_MergedInputTold_control"
     },
     {
+      "id": "drops-undone-tasks",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.DropsTasks",
+      "refutes": "Workflow.DoneKept.StepKeepsTasks",
+      "witness": "Workflow.Faults.DropsTasks.undone_refuted",
+      "test": "TestLean_Faults_DropsTasks_undone_refuted",
+      "valid": "Workflow.Faults.DropsTasks.control",
+      "valid_test": "TestLean_Faults_DropsTasks_control"
+    },
+    {
+      "id": "drops-unimplemented-tasks",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.DropsTasks",
+      "refutes": "Workflow.DoneKept.StepKeepsTasks",
+      "witness": "Workflow.Faults.DropsTasks.unimplemented_refuted",
+      "test": "TestLean_Faults_DropsTasks_unimplemented_refuted",
+      "valid": "Workflow.Faults.DropsTasks.control",
+      "valid_test": "TestLean_Faults_DropsTasks_control"
+    },
+    {
+      "id": "done-before-last-step",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.DoneEarly",
+      "refutes": "Workflow.DoneKept.UnattestedDonePastLast",
+      "witness": "Workflow.Faults.DoneEarly.refuted",
+      "test": "TestLean_Faults_DoneEarly_refuted",
+      "valid": "Workflow.Faults.DoneEarly.control",
+      "valid_test": "TestLean_Faults_DoneEarly_control"
+    },
+    {
+      "id": "done-on-stale-pass",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.DoneOnStalePass",
+      "refutes": "Workflow.done_only_through_attestation",
+      "witness": "Workflow.Faults.DoneOnStalePass.refuted",
+      "test": "TestLean_Faults_DoneOnStalePass_refuted",
+      "valid": "Workflow.Faults.DoneOnStalePass.control_here",
+      "valid_test": "TestLean_Faults_DoneOnStalePass_control_here"
+    },
+    {
+      "id": "merge-taken-off-main-one",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeTakenOffMain",
+      "refutes": "Workflow.DoneKept.MergingDoneOnMain",
+      "witness": "Workflow.Faults.MergeTakenOffMain.one_refuted",
+      "test": "TestLean_Faults_MergeTakenOffMain_one_refuted",
+      "valid": "Workflow.Faults.MergeTakenOffMain.control",
+      "valid_test": "TestLean_Faults_MergeTakenOffMain_control"
+    },
+    {
+      "id": "merge-taken-off-main-two",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeTakenOffMain",
+      "refutes": "Workflow.DoneKept.MergingDoneOnMain",
+      "witness": "Workflow.Faults.MergeTakenOffMain.two_refuted",
+      "test": "TestLean_Faults_MergeTakenOffMain_two_refuted",
+      "valid": "Workflow.Faults.MergeTakenOffMain.control",
+      "valid_test": "TestLean_Faults_MergeTakenOffMain_control"
+    },
+    {
       "id": "late-report-of-merged-work-refused",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.LateReportTaken",
@@ -7786,6 +8028,16 @@
       "test": "TestLean_Faults_LegacyWaitUnconverted_refutes_place0_cleared",
       "valid": "Workflow.Faults.LegacyWaitUnconverted.controls",
       "valid_test": "TestLean_Faults_LegacyWaitUnconverted_controls"
+    },
+    {
+      "id": "gate-unreadable-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.GateUnreadableWaits",
+      "refutes": "Workflow.GateUnreadRules.gate_attester_unread_rejoins",
+      "witness": "Workflow.Faults.GateUnreadableWaits.refutes",
+      "test": "TestLean_Faults_GateUnreadableWaits_refutes",
+      "valid": "Workflow.Faults.GateUnreadableWaits.control",
+      "valid_test": "TestLean_Faults_GateUnreadableWaits_control"
     }
   ]
 }

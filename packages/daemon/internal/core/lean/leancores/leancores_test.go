@@ -23,7 +23,11 @@ func TestModulesBzlIsWhatGenerateWrites(t *testing.T) {
 
 // The check fails on a stale file: here a module whose imports changed after the file was written.
 func TestGenerateCheckRefusesAStaleFile(t *testing.T) {
-	dir := writeProject(t, map[string]string{"Cores/A.lean": "theorem a : True := trivial\n", "Cores/B.lean": "import Cores.A\n"})
+	dir := writeProject(t, map[string]string{
+		"Cores/A.lean":          "theorem a : True := trivial\n",
+		"Cores/B.lean":          "import Cores.A\n",
+		"entries/models/b.json": `{"id": "b", "lean": {"modules": ["Cores.B"]}}`,
+	})
 	out := filepath.Join(dir, "modules.bzl")
 	if err := runGenerate(&bytes.Buffer{}, []string{dir, out}); err != nil {
 		t.Fatal(err)
@@ -73,6 +77,7 @@ func TestReadProjectRefuses(t *testing.T) {
 		{"an entry module with no file", map[string]string{"entries/step-x.json": strings.Replace(stepEntry, `"Cores.A"`, `"Cores.Nope"`, 1)}, "step-x.json names the module Cores.Nope"},
 		{"a theorem of a module the entry does not build", map[string]string{"Cores/B.lean": "\n", "entries/step-x.json": strings.Replace(stepEntry, `"module": "Cores.A"`, `"module": "Cores.B"`, 1)}, "names the module Cores.B, which none of the entry's lean.modules and lean.archive imports"},
 		{"a model without modules", map[string]string{"entries/models/m.json": `{"id": "m"}`}, "a model entry has lean.modules"},
+		{"a module nothing reaches", map[string]string{"Cores/B.lean": "\n"}, "no step entry, model entry or the harness reaches the module Cores.B"},
 	} {
 		files := map[string]string{"Cores/A.lean": "\n"}
 		for name, content := range tc.files {
@@ -80,6 +85,29 @@ func TestReadProjectRefuses(t *testing.T) {
 		}
 		if _, err := readProject(writeProject(t, files)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: readProject = %v, want an error saying %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+// Each root reaches a module, and so does an import of a module a root reaches.
+func TestReadProjectTakesAModuleEachRootReaches(t *testing.T) {
+	harness := `{"id": "harness", "lean": {"modules": ["Cores.A"], "archive": "Cores.B"}, "go": {"packages": ["./internal/core/x"]}}`
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"an import", map[string]string{"Cores/A.lean": "import Cores.B\n"}},
+		{"a step entry's lean.modules", map[string]string{"entries/step-x.json": strings.Replace(stepEntry, `"modules": ["Cores.A"]`, `"modules": ["Cores.A", "Cores.B"]`, 1)}},
+		{"a step entry's lean.archive", map[string]string{"entries/step-x.json": strings.Replace(stepEntry, `"archive": "Cores.A"`, `"archive": "Cores.B"`, 1)}},
+		{"a model entry", map[string]string{"entries/models/m.json": `{"id": "m", "lean": {"modules": ["Cores.B"]}}`}},
+		{"the harness's lean.archive", map[string]string{"entries/harness/harness.json": harness}},
+	} {
+		files := map[string]string{"Cores/A.lean": "\n", "Cores/B.lean": "\n"}
+		for name, content := range tc.files {
+			files[name] = content
+		}
+		if _, err := readProject(writeProject(t, files)); err != nil {
+			t.Errorf("%s: readProject = %v", tc.name, err)
 		}
 	}
 }
