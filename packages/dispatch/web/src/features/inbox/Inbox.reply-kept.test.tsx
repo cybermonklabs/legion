@@ -907,3 +907,105 @@ test("in the drawer, a question card whose own Answer is out when a read drops i
     for (const mock of mocks) mock.mockRestore();
   }
 });
+
+/**
+ * Dispatch lists the open questions `ask-a` and `ask-b`, and the column or the reading view shows
+ * `ask-a` from the address. `leave` has the Inbox read leave `ask-a` out while its own read still
+ * says it is open, as once someone else takes it or the reader snoozes it in another tab.
+ */
+function openQuestions() {
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const second = inboxIssue(NEXT, "CORE-2", "Which format?");
+  let served = [first, second];
+  const mocks = [
+    spyOn(api, "getInbox").mockImplementation(async () => served),
+    mockAskReads([first, second]),
+    mockIssueReads(),
+  ];
+  return {
+    first,
+    leave: async (client: QueryClient) => {
+      served = [second];
+      await act(async () => {
+        await client.refetchQueries({ queryKey: ["inbox"] });
+      });
+      await afterFrameAndTasks();
+    },
+    restore: () => {
+      for (const mock of mocks) mock.mockRestore();
+    },
+  };
+}
+
+// A question kept for the answer typed into it that left the Inbox while still open draws its
+// answer form, not a closed state, so nothing in its card says it left: the page says so, and its
+// head draws no Snooze, which would defer a row the Inbox no longer lists.
+test.each([1440, 1024])(
+  "at %i px, an open question kept for the answer typed into it after it left the Inbox draws no Snooze, and the page says it left",
+  async (px) => {
+    const user = userEvent.setup();
+    const restoreWidth = setInboxViewport({ width: px });
+    const reads = openQuestions();
+    const { queryClient, unmount } = renderInbox("/?group=none&item=ask-a");
+    try {
+      const shown = await waitFor(
+        () => screen.queryByTestId("inbox-pane") ?? screen.getByTestId("inbox-reading-view")
+      );
+      const answer = await within(shown).findByLabelText("Your answer");
+      await user.click(answer);
+      await user.keyboard("The second one");
+      expect(shown.querySelector("[data-inbox-snooze]")).not.toBeNull();
+      expect(screen.queryByText(LEFT_LINE)).toBeNull();
+
+      await reads.leave(queryClient);
+      expect(rowIds()).toEqual([NEXT]);
+      expect(within(shown).getByTestId("ask-ask-a")).toBeTruthy();
+      expect(within(shown).getByLabelText("Your answer")).toHaveValue("The second one");
+      expect(shown.querySelector("[data-inbox-snooze]")).toBeNull();
+      expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
+    } finally {
+      unmount();
+      restoreWidth();
+      reads.restore();
+    }
+  }
+);
+
+// The reader's own Answer takes the question out of the Inbox, and a read may drop it before the
+// answer's response: the column holds it for that write, which is theirs, so the page says
+// nothing left and the head keeps its Snooze.
+test("beside the list, a question whose own Answer is out when a read drops it keeps its Snooze, and the page says nothing left", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = openQuestions();
+  const response = Promise.withResolvers<Ask>();
+  const answerAsk = answerAskAnswers().mockReturnValue(response.promise);
+  const { queryClient, unmount } = renderInbox("/?group=none&item=ask-a");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const answer = await within(pane).findByLabelText("Your answer");
+    await user.click(answer);
+    await user.keyboard("The second one");
+    await user.click(within(pane).getByRole("button", { name: "Answer" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+
+    await reads.leave(queryClient);
+    expect(rowIds()).toEqual([NEXT]);
+    expect(within(pane).getByTestId("ask-ask-a")).toBeTruthy();
+    expect(pane.querySelector("[data-inbox-snooze]")).not.toBeNull();
+    expect(screen.queryByText(LEFT_LINE)).toBeNull();
+  } finally {
+    await act(async () => {
+      response.resolve({
+        ...reads.first,
+        answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "The second one", user: "alice" },
+        state: "answered",
+      });
+      await response.promise;
+    });
+    unmount();
+    width();
+    answerAsk.mockRestore();
+    reads.restore();
+  }
+});

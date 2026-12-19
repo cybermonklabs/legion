@@ -4424,12 +4424,17 @@ function InboxBody({
     credentialElementTiming?: string
   ): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
-    // A thread the column or the reading view keeps for the reader's reply after it left their
-    // view has nothing in it that says so - a kept question's card draws its closed state - so
-    // the page says it, and draws no control that needs the row listed; so for a card of the
-    // drawer the hand holds after its row left (`cardsLeft`).
+    // A row the column or the reading view keeps for the reader's writing after it left their
+    // view - a thread whose reply is under way, a question whose answer they have typed, open
+    // or closed - is no row of the view's any more: the page says it left, and the row draws no
+    // control that needs it listed; so for a card of the drawer the hand holds after its row left
+    // (`cardsLeft`). A question their own answer or decline is taking out, still out
+    // (`ownSend.held`), leaves by their own act.
     const subjectLeft =
-      subject?.kind === "thread" && paneSelection.keptForWriting() && !inInbox(rowId(subject));
+      subject !== undefined &&
+      paneSelection.keptForWriting() &&
+      !(subject.kind === "ask" && ownSend.held(subject)) &&
+      !inInbox(rowId(subject));
     const left: ReadonlySet<string> = subjectLeft
       ? new Set([...cardsLeft, rowId(subject)])
       : cardsLeft;

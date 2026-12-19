@@ -634,14 +634,15 @@ export function usePaneSelection({
    * (none, where it renders none at all). Normally that row, which leaves the column as it
    * leaves the list. The reader's writing outlives its row. A question whose row the server
    * dropped while they had typed an answer into its box stays in the column - the card draws its
-   * closed state, with that text under it. So does a thread whose row left while its reply was
-   * under way in the column (`replyUnderWay`): Dispatch takes a thread out of the Inbox when the
-   * reader dismisses it in another tab or answers or declines its ask there, and its box still
-   * takes the reply, so the box, its words and the focus in it stay, and the letters they type
-   * next land there rather than on the Inbox's single-key bindings. Either stays until they
-   * select another row, so an answer or a reply they are in the middle of writing is never taken
-   * off the screen under their hands. A thread their own write took out - their Dismiss, the
-   * bar's, their landed Send (`leftByReader`) - leaves as they asked.
+   * closed state with that text under it where the question closed, and its answer form where it
+   * is still open. So does a thread whose row left while its reply was under way in the column
+   * (`replyUnderWay`): Dispatch takes a thread out of the Inbox when the reader dismisses it in
+   * another tab or answers or declines its ask there, and its box still takes the reply, so the
+   * box, its words and the focus in it stay, and the letters they type next land there rather
+   * than on the Inbox's single-key bindings. Either stays until they select another row, so an
+   * answer or a reply they are in the middle of writing is never taken off the screen under their
+   * hands. A thread their own write took out - their Dismiss, the bar's, their landed Send
+   * (`leftByReader`) - leaves as they asked.
    *
    * Their own send. An answer's row may leave before the write's response, since Dispatch takes
    * the ask and its thread out of the Inbox as it records the answer, and any row may leave by a
