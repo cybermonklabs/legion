@@ -167,10 +167,12 @@ start_dispatch() {
   taskset -c "$RCPU" "$BIN/intake" sample -dir "$H/cfg" -metrics "$DURL/metrics" -database "$DATABASE" -out "$OUT/intake-samples.jsonl" \
     -every 5s -live-from-seq "$LIVE_FROM" > "$OUT/intake-sample.log" 2>&1 &
   SAMPLER=$!
-  mkdir -p "$DATA/dispatch-web" "$DATA/dispatch-tmp"
+  # An empty home of its own: the server keeps its signing key under it, and reads no envoy.json.
+  local home=$DATA/dispatch-home
+  mkdir -p "$DATA/dispatch-web" "$DATA/dispatch-tmp" "$home/.config" "$home/.cache" "$home/.local/share"
   stamp "dispatch start"
   # shellcheck disable=SC2086 # DISPATCH_ENV is a list of ENV=VALUE words
-  env -i PATH="$PATH" HOME=/nonexistent XDG_CACHE_HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent \
+  env -i PATH="$PATH" HOME="$home" XDG_CACHE_HOME="$home/.cache" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
     TMPDIR="$DATA/dispatch-tmp" GOMAXPROCS=4 DATABASE_URL="$DATABASE" \
     DISPATCH_AGENT_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
     DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$DISPATCH_PORT" DISPATCH_SERVER_URL="$DURL" DISPATCH_WEB_DIST="$DATA/dispatch-web" \
