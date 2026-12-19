@@ -17,9 +17,15 @@ func TestControllerFindsTheSiblingLegion(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("CONTROLLER_SIBLING_CHILD") == "1" {
 		got, err := productionControllerLegionExecutable()
+		if err != nil {
+			t.Fatalf("controller executable: %v", err)
+		}
 		want := filepath.Join(filepath.Dir(os.Args[0]), "legion")
-		if err != nil || got != want {
-			t.Fatalf("controller executable = %q, %v; want sibling %q", got, err, want)
+		resolvedGot, errGot := filepath.EvalSymlinks(got)
+		resolvedWant, errWant := filepath.EvalSymlinks(want)
+		if errGot != nil || errWant != nil || resolvedGot != resolvedWant {
+			t.Fatalf("controller executable = %q (resolved %q, %v); want sibling %q (resolved %q, %v)",
+				got, resolvedGot, errGot, want, resolvedWant, errWant)
 		}
 		return
 	}
@@ -27,7 +33,13 @@ func TestControllerFindsTheSiblingLegion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	// The binaries sit in a directory reached through a symlink, as one under a symlinked TMPDIR
+	// is: the resolver answers the path with the links resolved.
+	target := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(target, dir); err != nil {
+		t.Fatal(err)
+	}
 	child := filepath.Join(dir, "legiond")
 	if err := os.Link(self, child); err != nil {
 		src, err := os.Open(self)

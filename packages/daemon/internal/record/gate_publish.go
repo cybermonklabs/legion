@@ -8,9 +8,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// GateDocuments is the step-to-document pairs of gates, in step order: the set one publication
-// carries (DesignGatesPublish). The order is the one a gate runs the steps in (DesignSteps), the
-// order every other list of steps in this record takes, so a publication reads as the gate runs.
+// GateDocuments is the step-to-document pairs of gates, in DesignSteps' order: the set one
+// publication carries (DesignGatesPublish). The order is that fixed one, not the order a tree is
+// gated in (TreeSteps), so two reads of the same gates give the same slice, which is what
+// PublishChangedGates compares pair by pair.
 // An issue whose gates record no document gives an empty set rather than none, which is the set
 // that clears what Dispatch holds, and which every path writes the same way, so a cleared issue
 // and one published empty again queue the same payload. A `decisions` row an earlier release

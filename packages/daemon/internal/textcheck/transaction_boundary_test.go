@@ -23,9 +23,10 @@ import (
 // The transaction boundary of the daemon: every transaction, every connection taken from a pool
 // and every statement on a pool or a connection goes through store.Transact or
 // store.TransactWith, whatever its SQL. The guard type-checks every package of the module that
-// the legion binary links and lists each call outside that boundary. It parses no SQL: a read
-// outside a write's transaction runs in a read-only TransactWith, where PostgreSQL itself refuses
-// every write to a table or a sequence (store's TestAReadOnlyTransactionRefusesEveryWrite).
+// the legion or the legiond binary links and lists each call outside that boundary. It parses no
+// SQL: a read outside a write's transaction runs in a read-only TransactWith, where PostgreSQL
+// itself refuses every write to a table or a sequence (store's
+// TestAReadOnlyTransactionRefusesEveryWrite).
 
 const (
 	modulePath = "github.com/sjawhar/legion/daemon"
@@ -111,8 +112,9 @@ var excludedPackages = map[string]string{
 // boundaryGuard is the transaction-boundary guard over the module at dir.
 type boundaryGuard struct {
 	dir string
-	// expected lists the module's packages that the binary links: `go list -deps ./cmd/legion`,
-	// run in dir, kept to the module's own import paths. It is read first, and on its own.
+	// expected lists the module's packages that the two binaries link: `go list -deps ./cmd/legion
+	// ./cmd/legiond`, run in dir, kept to the module's own import paths. It is read first, and on
+	// its own.
 	expected func() ([]string, error)
 	// load is packages.Load. TestTheBoundaryGuardRefusesALoadOfNoPackage gives it a loader that
 	// answers no package and no error.
@@ -124,11 +126,11 @@ func newBoundaryGuard(dir string) *boundaryGuard {
 	return &boundaryGuard{
 		dir: dir,
 		expected: func() ([]string, error) {
-			list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion")
+			list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion", "./cmd/legiond")
 			list.Dir = dir
 			out, err := list.Output()
 			if err != nil {
-				return nil, fmt.Errorf("go list -deps ./cmd/legion: %w", err)
+				return nil, fmt.Errorf("go list -deps ./cmd/legion ./cmd/legiond: %w", err)
 			}
 			var own []string
 			for _, path := range strings.Fields(string(out)) {

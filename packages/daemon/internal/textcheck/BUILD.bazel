@@ -51,8 +51,8 @@ go_test(
     ],
 )
 
-# The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and
-# packages.Load of ./cmd/legion, which runs go list too), outside the
+# The tests of this package that run the host's go (`go list -deps ./cmd/legion ./cmd/legiond`,
+# and packages.Load of what it lists, which runs go list too), outside the
 # sandbox: go needs its module cache, its build cache and the network for a module the cache
 # lacks, which .bazelrc's ci config passes
 # through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles
@@ -62,7 +62,7 @@ go_test(
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
-    # packages.Load type-checks the whole of ./cmd/legion, past the default 300 s on 2 busy CPUs.
+    # packages.Load type-checks the whole of both binaries, past the default 300 s on 2 busy CPUs.
     timeout = "long",
     of = "textcheck_test",
     args = [
