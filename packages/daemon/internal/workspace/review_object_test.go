@@ -1215,7 +1215,7 @@ func (r *reviewRepairConnectivity) Run(ctx context.Context, command Command) (Re
 	return result, err
 }
 
-func TestReviewRepairFetchDoesNotWalkTheClonesHistory(t *testing.T) {
+func TestReviewRepairConnectivityDoesNotWalkTheClonesHistory(t *testing.T) {
 	t.Parallel()
 	const commits = 2000
 	h := newReviewHistoryFixture(t, commits, 2)
