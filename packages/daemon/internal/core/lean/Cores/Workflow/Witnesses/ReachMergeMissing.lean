@@ -157,7 +157,7 @@ theorem r0_progressing (reaches : Notice → Prop) : Progressing reaches r0 := b
 def tReport : Report :=
   { (default : Report) with
     key := "test-t2", claim := "qt", role := Tester, task := "t", generation := 3, serving := 3, entry := 2,
-    commit := "h", verdict := VerdictPass, summary := "t passes", body := "{\"test\":2}", write := WriteWritten,
+    commit := "h", verdict := VerdictPass, summary := "t passes", body := "{\"test\":2}",
     record := "rec-t", version := 1, session := "s-t" }
 
 def acts1 : List Act := [.event (NewReport 200 tReport)]

@@ -226,7 +226,7 @@ theorem r0_progressing (reaches : Notice → Prop) : Progressing reaches r0 := b
 def cFail : Report :=
   { (default : Report) with
     key := "test-c3", claim := "qc", role := Tester, task := "c", generation := 3, serving := 3, entry := 3,
-    commit := "hc0", verdict := VerdictFail, summary := "a fails", body := "{\"test\":3}", write := WriteWritten,
+    commit := "hc0", verdict := VerdictFail, summary := "a fails", body := "{\"test\":3}",
     record := "rec-c3", version := 1, session := "s-c" }
 
 def acts1 : List Act := [.event (NewReport 200 cFail)]
@@ -304,7 +304,7 @@ def startedA (s : State) : State := { s with openRuns := s.openRuns ++ [aRun] }
 def aReport : Report :=
   { (default : Report) with
     key := "impl-a2", claim := "i", role := Implementer, task := "a", generation := 3, serving := 3, entry := 2,
-    commit := "h1", summary := "fixed", body := "{\"impl\":2}", write := WriteWritten, record := "rec-a2",
+    commit := "h1", summary := "fixed", body := "{\"impl\":2}", record := "rec-a2",
     version := 1, session := "s-a" }
 
 /-- The run's start, the delivery of `a`'s owed start, and the implementer's report. -/
@@ -371,7 +371,7 @@ def startedC (s : State) : State := { s with openRuns := s.openRuns ++ [cRun] }
 def cPass : Report :=
   { (default : Report) with
     key := "test-c4", claim := "qc", role := Tester, task := "c", generation := 3, serving := 3, entry := 3,
-    commit := "hc1", verdict := VerdictPass, summary := "a passes", body := "{\"test\":4}", write := WriteWritten,
+    commit := "hc1", verdict := VerdictPass, summary := "a passes", body := "{\"test\":4}",
     record := "rec-c4", version := 2, session := "s-c" }
 
 def acts5 (s : State) : List Act :=

@@ -267,7 +267,7 @@ def mergeOwed : State :=
 def mergerReport : Report :=
   { (default : Report) with
     key := "merger-1", claim := "m", role := Merger, task := "m", generation := 3, serving := 3, entry := 1,
-    commit := "hp", write := WriteWritten, record := "rec", version := 1, session := "s" }
+    commit := "hp", record := "rec", version := 1, session := "s" }
 
 /-- The fact: the merger's report at 200, then the close at 300 with no engine acts. -/
 def mergeFact : List Act := [.event (NewReport 200 mergerReport)]
@@ -652,7 +652,7 @@ def roundOwed : State := { (default : State) with
 def reviewerReport : Report :=
   { (default : Report) with
     key := "rev-1", claim := "r", role := Reviewer, task := "r", generation := 1, serving := 1, entry := 2,
-    commit := "h1", write := WriteWritten, record := "rec", version := 1, session := "s", summary := "ok", body := "{}" }
+    commit := "h1", record := "rec", version := 1, session := "s", summary := "ok", body := "{}" }
 
 /-- The fact: the reviewer's report at 200, then the close at 300 with no engine acts. -/
 def roundFact : List Act := [.event (NewReport 200 reviewerReport)]
