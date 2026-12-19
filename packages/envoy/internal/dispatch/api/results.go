@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -41,11 +42,6 @@ import (
 // checkResultRole accepts 1 to 32 lowercase letters, digits or hyphens. The requested role is
 // never stored (resultRoleOf); the response reports when it differs from the held role.
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
-
-const resultCommitHexLength = 40
-
-// resultCommitSHA is the commit a result ran at, as the column's own check spells it.
-var resultCommitSHA = regexp.MustCompile(fmt.Sprintf(`^[0-9a-f]{%d}$`, resultCommitHexLength))
 
 // The two values of a check's `when`, beside before_merge (docs.CheckWhenBeforeMerge), that the
 // closed enum pmdoc/schema/blocks.json declares under `choices`.
@@ -766,9 +762,9 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	at := r.URL.Query().Get("at")
-	if at != noCommitNamed && !resultCommitSHA.MatchString(at) {
+	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
-			"at must be a commit of 40 lowercase hex characters")
+			"at must be a commit of "+commitid.Words)
 		return
 	}
 	issueKey := r.PathValue("key")
@@ -777,7 +773,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, trees)
+	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -793,19 +789,22 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // each compared with what its `when` names, or with the one commit at names, as both versions of
 // the read answer them, and the reader that compared them, which GET /api/v2/issues/{key}/checks
 // asks which kind of nothing a check that compared with nothing met (comparisonReader.repositoryOf).
-// An issue with no Verification document answers no check and a nil reader. trees is the
-// request's own reader of the checks' trees, nil for a caller that asked for none (checkBlocksIn);
-// the caller resolves it. At a cut it reads the checks of the Verification document's version
-// then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and compares nothing,
-// and answers a nil reader (results_as_of.go).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
+// An issue with no Verification document answers no check and a nil reader. snapshot is the merge
+// bot gate's evidence of the pull request at at, from which the read answers each check CI proves
+// and lists no check run (deriveCIResults); nil for every other read, which lists them. The count
+// it answers is the number of heads the read selected for its checks CI proves, 0 where it has
+// none. trees is the request's own reader of the checks' trees, nil for a caller that asked for
+// none (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the Verification
+// document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and
+// compares nothing, and answers a nil reader (results_as_of.go).
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
-		return body, nil, nil
+		return body, nil, 0, nil
 	}
 	_, atCut := asof.CutFrom(ctx)
 	var checks []displaymodel.CheckBlock
@@ -815,15 +814,15 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		checks, err = s.checkBlocksOf(ctx, s.deps.Store.Pool, artifact, trees)
 	}
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, err
+		return issueCheckResults{}, nil, 0, err
 	}
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
@@ -841,20 +840,21 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	// The reader shares one merge-time fill across the comparison and every CI head. A read at a
 	// cut reads nothing from GitHub and derives nothing.
 	var reader *comparisonReader
+	ciHeads := 0
 	if !atCut {
 		if s.deps.GitHub != nil {
 			if err := s.takeResultsRead(ctx); err != nil {
-				return issueCheckResults{}, nil, err
+				return issueCheckResults{}, nil, 0, err
 			}
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at)
 		reader.learn(ctx, checks)
-		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks)
+		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
 		if err != nil {
-			return issueCheckResults{}, nil, err
+			return issueCheckResults{}, nil, 0, err
 		}
-		reader.headCI = headCI
+		reader.headCI, ciHeads = headCI, heads
 	}
 	// Each result's observed text is registered for its tree once no check's results are replaced
 	// any more (deriveCIResults), since what is registered is a pointer into the row.
@@ -871,7 +871,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		}
 	}
 	body.Checks = checks
-	return body, reader, nil
+	return body, reader, ciHeads, nil
 }
 
 // refusal is every refusal a result's own fields earn, before anything is read. The three counts
@@ -888,8 +888,8 @@ func (input checkResultInput) refusal() error {
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return errorf(apicode.ResultInput, "verdict is pass or fail")
 	}
-	if !resultCommitSHA.MatchString(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the 40-character lowercase hex commit the check ran at")
+	if !commitid.Valid(input.Commit) {
+		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
 	}
 	for _, count := range []struct {
 		name  string
@@ -1044,7 +1044,7 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 }
 
 // validCICheck reports whether check, a block the results read loaded with its results, is one
-// CI proves: it carries ci_check and keeps the four rules of such a check, the three of
+// CI proves: it carries ci_check and keeps the five rules of such a check, the four of
 // docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult answers
 // from the rows the read loaded. Only such a check is CI's to the results routes; any other is
 // an ordinary check, whatever its ci_check says.

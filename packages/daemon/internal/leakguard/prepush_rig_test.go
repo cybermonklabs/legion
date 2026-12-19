@@ -363,9 +363,11 @@ func (p *prepushRunning) waitFor(cond func() bool) bool {
 // push runs p from repo and reads back what it did. Its environment is the rig's (environment).
 // Once it ends, no process that carries its mark may be left (leftOf), by ten seconds after its
 // end or by the kit's bound after the step's first line, whichever comes first, and git worktree
-// list in repo must name no worktree but repo's own and those p allows. The step's first line, where
-// it prints one, must name the kit's bound. A process of it that is still there when the test ends
-// is killed then (killMarked).
+// list in repo must name no worktree but repo's own and those p allows; a push started in a session
+// of its own (p.setsid) is waited for, its output and every process it started, until the test
+// binary's deadline less testwait's margin instead. The step's first line, where it prints one,
+// must name the kit's bound. A process of it that is still there when the test ends is killed then
+// (killMarked).
 func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResult {
 	t.Helper()
 	kit := p.kit
@@ -400,19 +402,30 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		}
 		argv = prepushRecorderArgs(recorder, trace, argv)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	// A push started in a session of its own (p.setsid) is one a case signals: git dies of the
+	// signal at once, and the hook it ran goes on to its cleanup. For `git push` the hook holds the
+	// push's output, and for `jj git push`, whose git has pipes of its own, it outlives the output;
+	// either way its cleanup ends only once the step has killed the work's session and removed its
+	// worktrees, which a loaded machine can stretch past any fixed span. So such a push, and the
+	// wait for every process of it after it ends, run to one moment taken now: the test binary's
+	// deadline less testwait's margin (end), where a push whose output is still open fails the case
+	// naming its processes, and a process still there after it is named. There is no WaitDelay,
+	// whose timer starts only at git's exit, and the context outlives end by a second, so that the
+	// timer (expired), not the context's kill of the group, ends a push still open then, and its
+	// processes are listed alive.
+	span, attr, waitDelay := 5*time.Minute, &syscall.SysProcAttr{Setpgid: true}, time.Second
+	var end time.Time
+	var expired <-chan time.Time
+	if p.setsid {
+		end = time.Now().Add(testwait.Remaining(t))
+		expired = time.After(time.Until(end))
+		span, attr, waitDelay = time.Until(end)+time.Second, &syscall.SysProcAttr{Setsid: true}, 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), span)
 	defer cancel()
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	command.Dir, command.Env = repo, env
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Dir, command.Env, command.SysProcAttr, command.WaitDelay = repo, env, attr, waitDelay
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
-	command.WaitDelay = time.Second
-	if p.setsid {
-		// git dies of the case's signal at once, and the hook it ran, which holds the push's
-		// output, goes on to its cleanup: the push has ended once that output closes.
-		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		command.WaitDelay = time.Minute
-	}
 	started := time.Now()
 	var output prepushOutput
 	command.Stdout, command.Stderr = output.streams()
@@ -425,7 +438,17 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		running := &prepushRunning{pid: command.Process.Pid, dir: res.dir, standIn: standIn, output: &output, done: done}
 		acted.Go(func() { p.during(t, running) })
 	}
-	err := command.Wait()
+	waited := make(chan error, 1)
+	go func() { waited <- command.Wait() }()
+	var err error
+	select {
+	case err = <-waited:
+	case <-expired:
+		close(done)
+		acted.Wait()
+		t.Fatalf("%s: the push's output is still open %s before the test binary's deadline; the processes the push started:\n%s",
+			strings.Join(p.args, " "), testwait.Margin, strings.Join(leftOf(t, res.dir, time.Now()), "\n"))
+	}
 	res.ended = time.Now()
 	close(done)
 	acted.Wait()
@@ -454,6 +477,9 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		if bound := res.started.Add(time.Duration(kit.bound.bound) * time.Second); bound.Before(deadline) {
 			deadline = bound
 		}
+	}
+	if p.setsid {
+		deadline = end
 	}
 	if left := leftOf(t, res.dir, deadline); len(left) > 0 {
 		t.Errorf("processes the push started are left after it ended:\n%s", strings.Join(left, "\n"))
@@ -486,11 +512,12 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 var prepushStarted = regexp.MustCompile(`prepush: started at ([0-9]+), bound ([0-9]+) s`)
 
 // A distribution's strace of the same version can lack the correction the push tests need.
-// PATH must not select it in place of the installer's build.
+// PATH must not select it in place of the pinned build: under Bazel the prepush_strace tool's
+// (bazel/tools/defs.bzl), elsewhere install.sh's.
 func prepushRecorderPath() (string, error) {
 	recorder, set := os.LookupEnv(leakguard.PrepushStraceVar)
 	refused := func(why string) error {
-		return fmt.Errorf("%s %s. Run .github/actions/install-strace/install.sh <dir>. Set %[1]s to the absolute recorder path it prints", leakguard.PrepushStraceVar, why)
+		return fmt.Errorf("%s %s. Under Bazel the target names the prepush_strace tool (bazel/tools/defs.bzl), which sets it; elsewhere run .github/actions/install-strace/install.sh <dir> and set %[1]s to the absolute recorder path it prints", leakguard.PrepushStraceVar, why)
 	}
 	switch {
 	case !set:

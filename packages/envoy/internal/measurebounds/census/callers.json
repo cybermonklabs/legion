@@ -61,7 +61,7 @@
   },
   {
     "Package": "cmd/listener",
-    "Function": "edgeStreamPresent",
+    "Function": "streamReader.present",
     "Helper": "bus.namedRequests",
     "Calls": 1,
     "RecoversIn": "bus.credentialStart/newClient; ends the failed start so the runtime can relaunch it",

@@ -2874,13 +2874,13 @@ const legionDeliveryView = z.object({
   deliveredAt: timestamp.optional(),
   confirmedAt: timestamp.optional(),
   interrupted: z.literal(true).optional(),
-  /** How many sends of this task came back without reaching a turn, when the last of them failed
-   * and the error it failed with. The three are a diagnosis record, not a budget: the budget is
-   * `budgets.promptFailures` and `budgets.promptRetires`, which only a charged failure spends,
-   * while these count every send that failed that way, charged or not — a send lost to the
-   * transport costs nothing and is retried for ever, which is the stall they exist to name. A
-   * prompt the agent acknowledged and then refused is charged and read in the budget instead. A
-   * send that reaches a turn clears all three, so a task no send has failed for carries none. */
+  /** How many sends of this task came to nothing without reaching a turn — lost, refused, or
+   * acknowledged and then answered a failure — when the last of them failed and the error it
+   * failed with. The three are a diagnosis record, not a budget: the budget is
+   * `budgets.promptFailures` and `budgets.promptRetires`, which only a prompt the agent
+   * acknowledged and never answered spends, while these count every such failure, none of them
+   * charged and each retried for ever, which is the stall they exist to name. A send that
+   * reaches a turn clears all three, so a task no send has failed for carries none. */
   sendFailures: z.number().int().nonnegative().optional(),
   lastSendFailureAt: timestamp.optional(),
   lastSendError: nonEmptyString.optional(),
@@ -3883,7 +3883,8 @@ export const LegionTaskStopRequest = z.strictObject({
 
 /** `api.DefectReportRequest`, report_defect (the defect-calls entry): a defect of the change of
  * `issue`, found once its task's last step passed, `defect` being what is wrong with its evidence,
- * `head` the 40-character lower-case head of the pull request when the role saw it, and `check`
+ * `head` the whole commit id of the pull request's head when the role saw it (COMMIT_ID_PATTERN,
+ * either length from the sha256-defect-heads entry on), and `check`
  * the block id of the issue's check the defect is about, where it is about one. The implementer
  * in retro, the merger in merging and in verifying until its completion lands, and the owning
  * architect from retro on send it, before the merge as after it; it moves no phase and completes

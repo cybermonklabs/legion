@@ -3,6 +3,7 @@ load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 go_test(
     name = "roleepoch_test",
+    timeout = "moderate",  # new test: its two tests took 53.1 s and 31.7 s in the role-epoch model's run on a build Job (run 20261219T092918Z-7ac8f86052ae-70ed), and short does not hold twice their sum
     srcs = [
         "role_epoch_model_test.go",
         "role_epoch_replay_test.go",
@@ -37,6 +38,7 @@ go_test(
 # keep
 step_test(
     name = "formal_model_role-epoch",
+    timeout = "moderate",  # new test: its passing runs on build Jobs took 80.0 to 104.1 s (runs 20261219T130250Z-419fbaa26044-b0c8, 20261218T180709Z-cd299dcd25c6-145e), and short does not hold twice that
     command = [
         "bash",
         "tests/models/matrix-leg.sh",

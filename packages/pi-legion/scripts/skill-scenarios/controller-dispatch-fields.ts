@@ -58,7 +58,7 @@ const BODY = exclusions(
     "enum choices for workflow steps, results or plan source",
   ],
   [
-    "cleared_before deployed_at dismiss_through ended_at expected_answer_at expected_edited_at newest_reply read_through snoozed_until started_at",
+    "cleared_before deployed_at dismiss_through ended_at expected_answer_at expected_edited_at expires_at newest_reply read_through snoozed_until started_at",
     "timestamps and cursors",
   ],
   [
@@ -245,6 +245,13 @@ const SCOPED_BODY = [
       "holding.[] returned.[] starting.[] waiting.[]",
       "issue keys of a read-only rank request",
     ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/delivery-rank"],
+      ["POST", "/api/v2/delivery-rank"],
+    ]),
+    fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
   },
   {
     match: routes([

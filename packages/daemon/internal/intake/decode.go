@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1002,10 +1003,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 }
 
-// commitHead is the shape of a head a check.state_changed names: a full Git commit id, 40
-// lowercase hex digits, as Dispatch stores a pull request's head.
-var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // checkStateReasons is the closed list the event's schema accepts for why a check's state is not
 // yes (packages/contracts' CheckStateChangedEventPayloadSchema): "" for yes, and four of the
 // reasons Dispatch gives a pass.
@@ -1046,8 +1043,8 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		return nil, fmt.Errorf("Dispatch check.state_changed payload issue %q disagrees with event issue_key %s", payload.Issue, event.IssueKey)
 	case payload.Repo == "":
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
-	case !commitHead.MatchString(payload.Head):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not 40 lowercase hex digits", payload.Head)
+	case !commitid.Valid(payload.Head):
+		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not a whole commit id: %s", payload.Head, commitid.Words)
 	case !slices.Contains(checkStateReasons, payload.Reason):
 		return nil, fmt.Errorf("Dispatch check.state_changed payload reason %q is no reason the event's schema accepts", payload.Reason)
 	case !cicase.Known(payload.CICase):
@@ -1569,7 +1566,8 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 // A push to anything but a branch - a tag - is no fact, and neither is one that names no branch or
 // no commit it left.
 //
-// A push to an issue's branch whose after is record.NoCommit is no fact either. It is GitHub
+// A push to an issue's branch whose after is GitHub's zero commit (commitid.Zero: 40 zeros, or 64 in
+// a SHA-256 repository) is no fact either. It is GitHub
 // deleting the branch, which a repository that deletes a merged pull request's branch
 // (delete_branch_on_merge) does right after every merge. The deletion names no head, so it is no
 // Push. Workflow's push refuses a deletion from any other source too, and says why. A push to a
@@ -1591,14 +1589,14 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 	before, _ := rawString(raw, "before")
 	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
 		linked := false
-		if after != record.NoCommit {
+		if !commitid.Zero(after) {
 			named, linked = links.headLinked(named, branch)
 		}
 		if !linked {
 			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
 		}
 	}
-	if after == record.NoCommit {
+	if commitid.Zero(after) {
 		return nil, nil
 	}
 	pusher, _ := rawString(raw, "pusher")

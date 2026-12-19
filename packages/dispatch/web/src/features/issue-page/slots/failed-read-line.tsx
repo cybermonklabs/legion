@@ -102,3 +102,32 @@ export function FailedReadLine({
     </div>
   );
 }
+
+/** A view's line for one failed read: `key` names the read, and `retry` asks it alone again. */
+export type NamedFailedRead = Pick<FailedReadLineProps, "failure" | "message" | "retrying"> & {
+  readonly key: string;
+  readonly retry: () => void;
+};
+
+/** Each of `lines` as its `FailedReadLine`, in order, each in an element that names its read
+ *  under `attribute`, so one read's line is found by that name. */
+export function NamedFailedReadLines({
+  attribute,
+  className,
+  lines,
+}: {
+  readonly attribute: `data-${string}`;
+  readonly className?: string;
+  readonly lines: readonly NamedFailedRead[];
+}): ReactNode {
+  return lines.map((line) => (
+    <div className={className} {...{ [attribute]: line.key }} key={line.key}>
+      <FailedReadLine
+        failure={line.failure}
+        message={line.message}
+        onRetry={line.retry}
+        retrying={line.retrying}
+      />
+    </div>
+  ));
+}

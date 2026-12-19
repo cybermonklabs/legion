@@ -82,6 +82,26 @@ func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
 	return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %d, below the floor %d", made, floor)}, true
 }
 
+// anotherContract is whether the plugins of the pod of the Sandbox read as s, a pod of the kind
+// and sandbox key names, speak a contract other than this daemon's (Contracts.Daemon): what a
+// Resume with no pair of its own into a pod it keeps installs the pair this daemon pins for
+// (relaunch). The pod's template records the contract of the daemon that
+// made it (contractAnnotation), and that daemon's boot image probe held the pod's image to the same
+// contract, so the record decides: another contract where it is not this daemon's, a record above
+// it, which a pin moved back leaves, included, and a record this daemon cannot read as a number
+// too, since nothing shows the pod's plugins speak this daemon's contract. A template that records
+// none, which a daemon before the record made, is decided by the image the pod was built on
+// (podImageDrift): the configured image carries this daemon's own plugins, which the boot's image
+// probe holds it to.
+func (r *Runtime) anotherContract(s *sandbox, key podShapeKey) bool {
+	raw, recorded := s.Spec.PodTemplate.Metadata.Annotations[contractAnnotation]
+	if !recorded {
+		return podImageDrift(s, r.podShapes[key])
+	}
+	made, err := strconv.Atoi(raw)
+	return err != nil || made != r.contracts.Daemon
+}
+
 // BelowTaskBranch is whether pod, whose template records its maker's contract, was made below c's
 // TaskBranch, so its shim cannot adopt the working copy of a task's own branch: the rule a start of
 // a step on such a branch waits by (Runtime.PodLacksTaskBranch). It reads the record as every
@@ -221,10 +241,12 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 // and PodLacksReviewCommits against the capability whose role-init prepares a review role's recorded
 // review commits (Contracts.ReviewRolesGap).
 // live is false where the Sandbox holds no pod a launch
-// would keep, by the one reading relaunch keeps a pod by (podLiveness): no Sandbox, a suspended
+// would keep, by the reading relaunch keeps a pod by (podLiveness): no Sandbox, a suspended
 // one, no pod of its own, a pod that ended, whose init
 // container failed, or that its node has not started past its start bound, the longer one of a
-// Sandbox that owns a kept volume (startBoundFor). A launch then makes a fresh pod, which records
+// Sandbox that owns a kept volume (startBoundFor). A pod still before its launchers that fills
+// another repository than a launch's, which that launch replaces too, reads live here, since no
+// launch's repository is known here. A launch then makes a fresh pod, which records
 // this daemon's contract. It is the informer's store and no decode (storedObject), as IssuePod is.
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 	name, err := issueSandboxName(r.project, issue)

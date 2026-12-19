@@ -414,9 +414,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // until its progress row reads done. Each holds a connection for its pass and retries after a
 // failed or skipped pass; the meaning fill can pause while an operator takes a backup. Each
 // connection goes back once its pass is done, so each fill is counted like any other caller.
-// The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
-// lease, since the transaction lock each of its batches and each of the fill's batches takes
-// serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
+// The search items worker (api.RunSearchItemsWorker) is not among them: each of its batches holds
+// the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
+// TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
+// connection here, and a process whose try finds it held skips its tick. Nor is the suggestion
+// outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
 //
