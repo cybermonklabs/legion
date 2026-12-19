@@ -8,20 +8,11 @@ import { gitBinary } from "@legion/test-fixtures/version-control-tools"
 const packageRoot = resolve(import.meta.dir, "..")
 const repoRoot = resolve(packageRoot, "..", "..")
 
-/** The row's own limit, and the only bound of the build and the git commands it runs: each waits
- *  for its command to exit until the row's deadline, and no command has a span of its own, so no
- *  guard ends a command the row would still have time for. The build is the slow command, and how
- *  long it takes depends on the machine: the whole row took 3.27 to 4.22 s in 20 runs pinned to two
- *  CPUs beside 16 busy loops (load 15 to 34), at e2eadf3e; the build took 4.7 to 9.4 s in the same
- *  shape on a dev box, where one run at a load of about 2,300 was cut at 120,028 ms by the 120 s
- *  limit this row had, a lower bound of that build's time, so the limit is twice it. Two Bazel
- *  targets run the row (BUILD.bazel): bun_test, the package's `test:main`, whose `--timeout=150000`
- *  it would otherwise take, under Bazel's `long` limit, 900 s; and bun_test_build_inputs, a bare
- *  `bun test` of this file, which would give it Bun's 5 s, under `moderate`, 300 s (`.bazelrc`'s
- *  `test:ci --test_timeout=60,300,900,4200`). That 300 s is the nearer: the whole target took 8.4 s
- *  uncached in CI (`.github/ci/test-times.json`, run 49384048764), and a row that hangs adds its
- *  limit to that, so it has 291 s before Bazel cuts the target, which names no row; 240 s and
- *  `REPORT_MS` leave 41 s of that. So the row sets its guard itself, as `test`'s third argument. */
+/** The row's own limit, and the one deadline of the build and the two git commands it runs: each
+ *  waits for its command to exit until that deadline, and no command has a span of its own, so no
+ *  guard ends a command the row would still have time for. The row sets it itself, as `test`'s
+ *  third argument, and the readings behind 240 s are in the `"//"` note of the package's
+ *  `package.json`. */
 const ROW_LIMIT_MS = 240_000
 
 /** What Bun gives the row past `ROW_LIMIT_MS`: the time for a command killed at the deadline to
@@ -30,18 +21,21 @@ const ROW_LIMIT_MS = 240_000
 const REPORT_MS = 10_000
 
 /** `command` run in `cwd`; its stdout, or an error naming the command and its stderr when it fails,
- *  or naming it, killed, when it has not exited by `deadline` (epoch ms), the row's own. It runs in
- *  a process group of its own, and the kill takes the whole group: a child of the command that
- *  holds its output pipes open would otherwise keep the read waiting past the kill, to Bun's timer.
- *  A command due to start once the deadline has passed is not started: the error says the row's
- *  time was spent before it, so it names no command that did not spend it. */
+ *  or naming it, killed, when it has not exited by `deadline` (a `performance.now()` reading, so a
+ *  step of the wall clock moves no kill), the row's own. It runs in a process group of its own, and
+ *  the kill takes the whole group: a child of the command that holds its output pipes open would
+ *  otherwise keep the read waiting past the kill, to Bun's timer. Only this process kills that
+ *  group: one ended outright (a SIGKILL) runs no code, and Bun 1.4.4's test runner fires no `exit`
+ *  handler, so a group can outlive this process only when the process itself is killed. A command
+ *  due to start once the deadline has passed is not started: the error says the row's time was
+ *  spent before it, so it names no command that did not spend it. */
 async function run(
   command: string[],
   cwd: string,
   deadline: number,
   env?: Record<string, string>,
 ): Promise<string> {
-  if (Date.now() >= deadline) {
+  if (performance.now() >= deadline) {
     throw new Error(
       `the row's ${ROW_LIMIT_MS / 1000} s were spent before ${command.join(" ")} started, so it did not start`,
     )
@@ -57,14 +51,14 @@ async function run(
   let killed = false
   const guard = setTimeout(
     () => {
-      killed = true
       try {
         process.kill(-child.pid, "SIGKILL")
+        killed = true
       } catch {
-        // The group already exited.
+        // The group had already exited.
       }
     },
-    Math.max(0, deadline - Date.now()),
+    Math.max(0, deadline - performance.now()),
   )
   const [exitCode, stdout, stderr] = await Promise.all([
     child.exited,
@@ -159,9 +153,11 @@ async function buildInputPathspecs(): Promise<string[]> {
 // version was bumped for. Git does the matching, in a scratch repository holding an empty file at
 // each path, so the workspace's own git or jj state plays no part, and it is the git binary that
 // `git` on PATH runs (`gitBinary`), so no wrapper a machine puts first on PATH answers instead.
-// The build and both git commands run until the row's one deadline (`ROW_LIMIT_MS`).
+// The build and both git commands run until the row's one deadline (`ROW_LIMIT_MS`). Finding the
+// git binary runs git once before them, through `gitBinary`, which takes no deadline: Bun's timeout
+// of the row (`ROW_LIMIT_MS` and `REPORT_MS`) alone bounds it.
 async function buildInputsMatch(): Promise<void> {
-  const deadline = Date.now() + ROW_LIMIT_MS
+  const deadline = performance.now() + ROW_LIMIT_MS
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-build-inputs-"))
   try {
     const probes = await filesTheBuildReads(join(scratch, "build"), deadline)
