@@ -3,11 +3,13 @@ package topology_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -222,7 +224,8 @@ func (a *answeredCreate) RequestWithContext(ctx context.Context, subject string,
 
 // A create that draws no answer ends CreateOnly with an *UnansweredCreate naming the store it
 // asked for, with the request's own error inside it; a create the server refuses with an error
-// answer ends it with that answer, which is no UnansweredCreate.
+// answer, and one that cannot have reached JetStream (no responder, a denied publish), ends it with
+// that error, which is no UnansweredCreate.
 func TestCreateOnlyNamesACreateThatDrewNoAnswer(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("the request was lost with its connection")
@@ -233,7 +236,11 @@ func TestCreateOnlyNamesACreateThatDrewNoAnswer(t *testing.T) {
 	}{
 		{"no answer", func(string) (*nats.Msg, error) { return nil, lost }, true},
 		{"an error answer", func(subject string) (*nats.Msg, error) {
-			return &nats.Msg{Subject: subject, Data: []byte(`{"error":{"code":500,"err_code":10049,"description":"insufficient resources"}}`)}, nil
+			return &nats.Msg{Subject: subject, Data: []byte(`{"error":{"code":503,"err_code":10023,"description":"insufficient resources"}}`)}, nil
+		}, false},
+		{"no responders", func(string) (*nats.Msg, error) { return nil, nats.ErrNoResponders }, false},
+		{"a denied publish", func(subject string) (*nats.Msg, error) {
+			return nil, fmt.Errorf("bus: request to %q: %w", subject, bus.ErrPublishDenied)
 		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
