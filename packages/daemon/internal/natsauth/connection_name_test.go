@@ -52,8 +52,9 @@ func connectName(t *testing.T) (url string, name <-chan string) {
 }
 
 // TestTheDaemonsConnectionNameTheServerSeesEndsWithItsBuild holds the daemon's connection to its
-// build after its name: legion@<revision>, which legacy-subjects-gate.sh's fact (a2) reads from the
-// end of the name the hub's census of connections lists, for a build of a commit of either format.
+// build after its name: legion@<revision>, for a revision of either format. legacy-subjects-gate.sh's
+// fact (a2) reads a 40-digit one alone from the end of the name the hub's census of connections
+// lists, and every Legion build stamps one, since Legion's own commits have 40 digits.
 // A build nothing stamped names none, and neither does a revision one digit short of a format or
 // one past it.
 func TestTheDaemonsConnectionNameTheServerSeesEndsWithItsBuild(t *testing.T) {

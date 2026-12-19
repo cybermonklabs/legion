@@ -1063,8 +1063,9 @@ type WorkspaceWork struct {
 }
 
 // MaxWorkspaceWorkMergedHeads is the most merged heads one WorkspaceWork carries. A hundred merged
-// pull requests are more than one issue's tree merges, and a hundred ids, about 4 KiB, keep the
-// request one line far inside MaxFrameBytes and the launcher's read's command line short.
+// pull requests are more than one issue's tree merges, and a hundred ids, at most about 7 KB of
+// 64-digit ones, keep the request one line far inside MaxFrameBytes and the launcher's read's
+// command line short.
 const MaxWorkspaceWorkMergedHeads = 100
 
 // MaxWorkspaceWorkCommits is the most work commits one WorkspaceWorkResult lists. Twenty ids are
