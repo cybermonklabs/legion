@@ -6,23 +6,25 @@
 -- issue_key, artifact_id, project, seq, type, actor, payload and created_at. The shadows read the
 -- present tables beside events (decision 2 of INFRA-4620's plan), and an event refers to its
 -- issue, its document and its project. So the file writes, in this order: projects, issues,
--- artifacts, artifact_versions and document_search, events and issue_sessions, asks, comments,
--- messages, agent_activity, user_agent_unread and comment_anchor_artifacts. Each row takes the
--- columns that the shadows and the routes read from the events of its item: its first event for
--- the columns that no write changes, its newest event for the others. No event holds the text of
--- a document, so the markdown of each document version is empty. No event holds an embedding, a
--- delivery's row, a priority tuple, a route_roster row or a link's row, so those tables stay
--- empty.
+-- artifacts, artifact_versions, artifact_version_counts and document_search, events and
+-- issue_sessions, asks, comments, messages, agent_activity, user_agent_unread and
+-- comment_anchor_artifacts. Each row takes the columns that the shadows and the routes read from
+-- the events of its item: its first event for the columns that no write changes, its newest event
+-- for the others. No event holds the text of a document, so the markdown of each document version
+-- is empty. No event holds an embedding, a delivery's row, a priority tuple, a route_roster row or
+-- a link's row, so those tables stay empty.
 --
 -- The test runs the file once, in one transaction, on a migrated database whose events table is
 -- empty. The triggers of these tables are off while the file writes: some of them queue work for
 -- the server's loops (block indexes, reference grammar, search term statistics, embeddings), and
 -- the file writes the columns and kept tables that the others compute (search vectors, ref_key,
--- issue_sessions, agent_activity, user_agent_unread, comment_anchor_artifacts) itself, with the
--- functions those triggers call (issue_sessions is what the insert trigger of events writes,
--- 20261204124951; comment_anchor_artifacts is each anchored comment of an issue's issue_key, its
--- anchor's artifact_id and its created_at, 20261218171513), and clears the three boot-fill cursor
--- tables whose values it filled.
+-- artifact_version_counts, issue_sessions, agent_activity, user_agent_unread,
+-- comment_anchor_artifacts) itself, with the functions those triggers call
+-- (artifact_version_counts is what the triggers of artifact_versions write, 20261203071001;
+-- issue_sessions is what the insert trigger of events writes, 20261204124951;
+-- comment_anchor_artifacts is each anchored comment of an issue's issue_key, its anchor's
+-- artifact_id and its created_at, 20261218171513), and clears the three boot-fill cursor tables
+-- whose values it filled.
 begin;
 set local statement_timeout = 0;
 set local lock_timeout = 0;
@@ -256,6 +258,12 @@ select x.artifact_id,
  where x.version->>'number' ~ '^[0-9]{1,9}$'
  order by x.artifact_id, (x.version->>'number')::integer, x.event_id
     on conflict (artifact_id, number) do nothing;
+
+-- Each document's count of versions, which the triggers of artifact_versions store where they are
+-- on (artifact_version_counts, 20261203071000).
+insert into public.artifact_version_counts (artifact_id, version_count)
+select a.id, (select count(*) from public.artifact_versions v where v.artifact_id = a.id)
+  from public.artifacts a;
 
 insert into public.document_search (artifact_id, number, created_at, search)
 select distinct on (v.artifact_id) v.artifact_id, v.number, v.created_at, v.search
