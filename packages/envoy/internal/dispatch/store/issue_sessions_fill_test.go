@@ -157,42 +157,6 @@ func SameIssueSessionsForTest(got, want map[IssueSessionKey]time.Time) (bool, st
 	return sameIssueSessions(got, want)
 }
 
-// waitingBehindHolderQuery matches storetest.QueuedBehind's recursive CTE (storetest cannot be
-// imported from package store without cycling).
-const waitingBehindHolderQuery = `
-	with recursive waiting(pid) as (
-		select pid from pg_locks
-		where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
-		union
-		select blocked.pid from pg_locks blocked, waiting
-		where not blocked.granted and waiting.pid = any(pg_blocking_pids(blocked.pid))
-	)
-`
-
-// pidQueuedBehind reports whether the backend pid is queued behind a lock holder's transaction
-// owns, directly or behind an earlier waiter, read through holder's own connection as
-// storetest.QueuedBehind reads it.
-func pidQueuedBehind(t *testing.T, holder pgx.Tx, pid int32) bool {
-	t.Helper()
-	var queued bool
-	if err := holder.QueryRow(context.Background(), waitingBehindHolderQuery+`select exists (select 1 from waiting where pid = $1)`, pid).Scan(&queued); err != nil {
-		t.Fatalf("inspect database locks for pid %d: %v", pid, err)
-	}
-	return queued
-}
-
-// waitForPIDQueuedBehind waits until the backend pid, the one connection a call under test runs
-// on, is queued behind a lock holder's transaction owns (pidQueuedBehind), so no other session
-// queued behind the same lock ends the wait. Its one bound is the test binary's deadline less
-// testwait's margin (testwait.Until).
-func waitForPIDQueuedBehind(t *testing.T, holder pgx.Tx, pid int32) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("backend %d to queue behind the held lock", pid), func() (bool, bool) {
-		queued := pidQueuedBehind(t, holder, pid)
-		return queued, queued
-	})
-}
-
 // TestTheFillResumesAndFinishesOnce seeds pre-trigger events on a database migrated through the
 // version before the issue_sessions migrations, migrates to head, stops the fill after its first
 // batch, checks the persisted cursor, resumes with FillIssueSessions to completion, verifies
