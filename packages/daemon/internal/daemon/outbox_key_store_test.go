@@ -417,3 +417,54 @@ func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *tes
 		})
 	}
 }
+
+// A notice row can retry for most of the stream's 72 hours before a publish of it is forwarded, and
+// the listener can report that forward up to 72 hours after it. Each attempt keeps the row's key
+// afresh (store.KeepPublishedNoticeKey), so the report finds it kept: here the retry comes 71 hours
+// after the first attempt and the report two hours after the retry, 73 hours after the first
+// attempt, and the notice is queued again.
+func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
+	publisher := &holderPublisher{}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+	notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", notice, time.Now()))
+	key := rowKey(t, pool, row.ID)
+	if err := runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("publish the notice: %v", err)
+	}
+	moved, err := pool.Exec(context.Background(), `update processed_events set processed_at = processed_at - interval '71 hours'
+		where source = 'outbox-notice-published' and event_id = $1`, key)
+	if err != nil || moved.RowsAffected() != 1 {
+		t.Fatalf("UNKNOWN: moved %d kept keys 71 hours back (%v), want the row's one key, so the retry tests nothing", moved.RowsAffected(), err)
+	}
+	if err := runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("publish the notice again: %v", err)
+	}
+	if _, err := pool.Exec(context.Background(), `update processed_events set processed_at = processed_at - interval '2 hours'
+		where source = 'outbox-notice-published'`); err != nil {
+		t.Fatalf("move the kept keys two hours back: %v", err)
+	}
+	_, delivered := publisher.snapshot()
+	if len(delivered) != 2 || delivered[0].key != key || delivered[1].key != key {
+		t.Fatalf("UNKNOWN: published %+v, want the notice twice under %s, so the report tests nothing", delivered, key)
+	}
+	sent := delivered[1]
+	if err := runner.rehold(context.Background(), laneReport{"evt-retry", "delivery_failed", sent.topic, sent.message, sent.payload, key, "ses_live"}.envelope(t)); err != nil {
+		t.Fatalf("rehold the report of the retry: %v", err)
+	}
+	var hours float64
+	if err := pool.QueryRow(context.Background(), `select coalesce(max(extract(epoch from now() - processed_at) / 3600), -1)::float8
+		from processed_events where source = 'outbox-notice-published' and event_id = $1`, key).Scan(&hours); err != nil {
+		t.Fatalf("read the kept key's age: %v", err)
+	}
+	want := fmt.Sprintf(`LEGION-2 {"kind": "pr-blocked", "role": "architect", "reason": "review_round_cap", "resends": 1, "resend_of": %d}`, row.ID)
+	if got := queuedNotices(t, pool); len(got) != 2 || got[1] != want {
+		t.Fatalf("the report of the retry's forward queued %v, its key kept %.1f hours before it (-1: not kept); want the row and its copy %s: the retry keeps the key afresh", got, hours, want)
+	}
+}
