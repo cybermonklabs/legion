@@ -36,11 +36,12 @@
 #     SESSION_SETTINGS_MODELS="anthropic/<id> anthropic/<id>" bash scripts/e2e/dispatch-session-settings.sh
 #
 # Inputs, each refused when missing, naming it:
-#   LEGION_TEST_PG_DSN          a loopback PostgreSQL with pgvector, as child-adoption.sh takes it;
-#                               the run creates a database of its own in it and drops it on any exit
-#   LEGION_E2E_NATS_BIN         a nats-server; default the pinned v2.15.1, installed once with
-#                               `go install` into /legion/scratch/bin on an issue pod's volume, else
-#                               into the run's own directory
+#   LEGION_TEST_PG_DSN          a loopback PostgreSQL with pgvector and pg_textsearch preloaded, as
+#                               Dispatch's migrations need; the run creates a database of its own in
+#                               it and drops it on any exit
+#   LEGION_E2E_NATS_BIN         a nats-server; default v2.15.4, the version packages/envoy pins,
+#                               built once into /legion/scratch/bin on an issue pod's volume,
+#                               else into the run's own directory
 #   LEGION_TEST_OMP             the Oh My Pi binary; default the `omp` on PATH, else the worker
 #                               image's /opt/omp/bin/omp
 #   SESSION_SETTINGS_MODELS     two `provider/id` values the caller's keys serve (default
@@ -67,7 +68,9 @@
 # every Oh My Pi the driver started (it records each pid in $work/omp.pids). Its database is dropped
 # and its work directory, under TMPDIR, removed. No DISPATCH_*, ENVOY_*, NATS_*, OMP*, PI_*,
 # PGHOSTADDR, PGSERVICE or PGSERVICEFILE variable of the caller's shell reaches any process of
-# the run: the rig talks only to its own loopback stack.
+# the run: the rig talks only to its own loopback stack. Its nats-server listens on a loopback
+# address of the run's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off
+# Linux).
 set -euo pipefail
 # PGHOSTADDR, PGSERVICE and PGSERVICEFILE go with the rest: require_loopback_dsn in
 # scripts/e2e/lib/loopback-dsn.sh says why a caller of the loopback guard clears the three.
@@ -89,10 +92,10 @@ anthropic_url=${SESSION_SETTINGS_ANTHROPIC_BASE_URL:-}
 openai_url=${SESSION_SETTINGS_OPENAI_BASE_URL:-}
 unset SESSION_SETTINGS_ANTHROPIC_BASE_URL SESSION_SETTINGS_OPENAI_BASE_URL
 
-# The nats-server the run installs when the caller names none: v2.15.1, the version
-# packages/envoy/go.mod pins and the VM hub runs, as child-adoption.sh installs it. The Envoy
+# The nats-server the run builds when the caller names none: v2.15.4, the version
+# packages/envoy/go.mod pins and the clustered hub runs, as child-adoption.sh builds it. The Envoy
 # listener refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0 (packages/envoy/natsversion).
-nats_version=v2.15.1
+nats_version=v2.15.4
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 started=$SECONDS
@@ -104,9 +107,9 @@ transcript_to "$evidence/transcript.log"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-session-settings.$$.XXXXXXXX")
 # Every program the run execs from here on carries its mark (run_marks, lib/process-tree.sh): the
-# driver hands it to each Oh My Pi it starts, and the listener's and Dispatch's `env -i` starts name
-# it. A fork of this shell that execs nothing carries none and is stopped by its pid (run_marks'
-# comment there). The transcript's tee, started above, carries none.
+# driver hands it to each Oh My Pi it starts, and the listener's and Dispatch's settings name it. A
+# fork of this shell that execs nothing carries none and is stopped by its pid (run_marks' comment
+# there). The transcript's tee, started above, carries none.
 export LEGION_E2E_RUN=$work
 driver=$root/scripts/e2e/lib/dispatch-session-settings.ts
 check=setup
@@ -124,6 +127,8 @@ note() { echo "   $*"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
@@ -132,6 +137,8 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
 . "$root/scripts/e2e/lib/model-endpoint.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 # stop_omp PID ends one Oh My Pi the driver started, and only while it still carries the run's mark
 # (names_dir and run_marks, lib/process-tree.sh), so a pid the kernel gave to another process since
@@ -170,6 +177,7 @@ cleanup() {
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$holder_pid"
   stop_pid "$nats_pid"
+  release_nats_host
   if [ -n "$database_created" ]; then
     psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\" with (force)" >/dev/null ||
       echo "could not drop database $database; drop it by hand" >&2
@@ -222,18 +230,13 @@ chromium=${SESSION_SETTINGS_CHROMIUM:-/usr/bin/chromium}
 [ -x "$chromium" ] || fail "SESSION_SETTINGS_CHROMIUM names $chromium, which is not an executable file; name the Chromium Playwright launches"
 nats_bin=${LEGION_E2E_NATS_BIN:-}
 if [ -z "$nats_bin" ]; then
-  nats_gobin=$work/bin
-  if [ -d /legion/scratch ]; then nats_gobin=/legion/scratch/bin; fi
-  nats_bin=$nats_gobin/nats-server
+  nats_dir=$work/bin
+  if [ -d /legion/scratch ]; then nats_dir=/legion/scratch/bin; fi
+  nats_bin=$nats_dir/nats-server
   if ! { [ -x "$nats_bin" ] && "$nats_bin" --version | grep -qF "$nats_version"; }; then
-    note "LEGION_E2E_NATS_BIN names none; installing nats-server $nats_version into $nats_gobin"
-    # The toolchain's own go, under its own GOROOT. mise's go shim replaces a caller's GOBIN when
-    # go.set_gobin is true, and, on mise before 2026.9.0, in any shell `mise activate` set up.
-    # Separately, an activated shell exports mise's Go's GOROOT, whose compiler a newer toolchain's
-    # go refuses.
-    nats_goroot=$(go env GOROOT) &&
-      GOBIN=$nats_gobin GOROOT=$nats_goroot "$nats_goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
-      fail "could not install nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
+    note "LEGION_E2E_NATS_BIN names none; building nats-server $nats_version into $nats_dir"
+    build_nats_server "$root/packages/envoy" "$nats_version" "$nats_bin" ||
+      fail "could not build nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
   fi
 fi
 [ -x "$nats_bin" ] || fail "LEGION_E2E_NATS_BIN names $nats_bin, which is not an executable file"
@@ -246,10 +249,11 @@ anthropic_url_note='unset' openai_url_note='unset'
 note "base URLs: SESSION_SETTINGS_ANTHROPIC_BASE_URL $anthropic_url_note, SESSION_SETTINGS_OPENAI_BASE_URL $openai_url_note (a set one is its provider's baseUrl in models.yml; neither is printed)"
 
 # ---- builds ------------------------------------------------------------------------------------------
-(cd "$root" && bun install --frozen-lockfile >"$evidence/logs/bun-install.log" 2>&1) || fail "bun install failed; see $evidence/logs/bun-install.log"
+(cd "$root" && bun install --frozen-lockfile --ignore-scripts >"$evidence/logs/bun-install.log" 2>&1) || fail "bun install failed; see $evidence/logs/bun-install.log"
 (cd "$root/packages/contracts" && bun run build >"$evidence/logs/build-contracts.log" 2>&1) || fail "@legion/contracts did not build; see $evidence/logs/build-contracts.log"
-(cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -o "$work/dispatch" ./cmd/dispatch) >"$evidence/logs/build-go.log" 2>&1 ||
-  fail "the listener or Dispatch did not build; see $evidence/logs/build-go.log"
+(cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -o "$work/dispatch" ./cmd/dispatch &&
+  go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) >"$evidence/logs/build-go.log" 2>&1 ||
+  fail "the listener, Dispatch or fixturebuckets did not build; see $evidence/logs/build-go.log"
 (cd "$root/packages/dispatch" && bun run build:web >"$evidence/logs/build-web.log" 2>&1) || fail "the SPA did not build; see $evidence/logs/build-web.log"
 # This checkout's pi-envoy, packed as the release packs it (lib/pack-plugin.sh builds its dist) and
 # unpacked as the worker image unpacks it, so `--extension` loads what a Legion pane loads.
@@ -263,10 +267,14 @@ note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json") from this checkou
 # start_process (lib/rig.sh) appends to the service's log, so the nats-server's is emptied first: an
 # evidence directory an earlier run used would show that run's ready line and port.
 mkdir -p "$work/nats-store"
+claim_nats_host "$work/bin" || fail "no loopback address could be claimed for NATS (above)"
 : >"$evidence/logs/nats.log"
-start_process nats "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
+start_process nats "$nats_bin" -js -a "$nats_host" -p -1 -sd "$work/nats-store"
 until_true 60 "the nats-server to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
-nats_url="nats://127.0.0.1:$(awk -F: '/Listening for client connections on/ {print $NF; exit}' "$evidence/logs/nats.log")"
+nats_url="nats://$nats_host:$(awk -F: '/Listening for client connections on/ {print $NF; exit}' "$evidence/logs/nats.log")"
+# No listener creates a bucket it copies: the run provisions its own server with them
+# before the listener starts.
+provision_fixture_buckets "$work/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
 
 psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null || fail "could not create database $database in LEGION_TEST_PG_DSN"
 database_created=1
@@ -280,15 +288,22 @@ listener() { curl -fsS -H "@$work/envoy-auth-header" "$@"; }
 # holding legion/envoy.json would hand Dispatch a production configuration. Dispatch has an identity
 # of its own at the listener (lib/dispatch-identity.sh), as a deployment gives it. Each serves on a
 # port the kernel chose, held from that choice until it serves on it (lib/rig.sh's start_held), so
-# no other process can take the port in between; `env -i` clears the descriptor's variable the
-# helper sets, so each names its own: the helper hands the socket over as descriptor 3. start_held
-# assigns each port once it is held.
+# no other process can take the port in between; the helper hands the socket over as descriptor 3
+# and names it. start_held assigns each port once it is held.
+#
+# Each setting is a --setting, so it is the service's environment and nothing else's: its value is
+# in no process's arguments, where every user of the machine would read it (the bearer tokens
+# here, and Dispatch's database password and signing key below). PORT and the two URLs holding
+# {port} are --env, which held-port.py substitutes the port into.
 envoy_port="" dispatch_port=""
 dispatch_identity_start
-start_held listener envoy_port ENVOY_LISTEN_FD -- \
-  env -i PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" ENVOY_LISTEN_FD=3 ENVOY_API_TOKEN="$(cat "$work/envoy-token")" PORT='{port}' \
-  ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="legion-e2e-session-settings-$$" NATS_URLS="$nats_url" \
-  "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
+listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
+  ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1
+  ENVOY_MACHINE_ID="legion-e2e-session-settings-$$" NATS_URLS="$nats_url"
+  "${dispatch_identity_listener_env[@]}")
+setting_flags "${listener_settings[@]}"
+start_held listener envoy_port ENVOY_LISTEN_FD "${setting_flags[@]}" \
+  --env 'PORT={port}' -- "$work/envoy-listener"
 until_true 60 "the Envoy listener" listener "http://127.0.0.1:$envoy_port/v1/sessions"
 # Its DATABASE_URL is the connection string run_database_url_env rebuilt, which carries the DSN's
 # password, so xtrace is off while the start line is expanded and put back as it was after it: a
@@ -296,13 +311,18 @@ until_true 60 "the Envoy listener" listener "http://127.0.0.1:$envoy_port/v1/ses
 # no expansion here needs one either.
 case $- in *x*) dispatch_start_traced=1 ;; *) dispatch_start_traced=0 ;; esac
 set +x
-start_held dispatch dispatch_port DISPATCH_LISTEN_FD -- \
-  env -i PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent \
-  DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")" DISPATCH_LISTEN_FD=3 \
-  DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT='{port}' \
-  DISPATCH_SERVER_URL='http://127.0.0.1:{port}' DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" \
-  DISPATCH_WEB_DIST="$root/packages/dispatch/web/dist" ENVOY_URL="http://127.0.0.1:$envoy_port" \
-  ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" "${dispatch_identity_dispatch_env[@]}" \
+dispatch_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
+  XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
+  DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")"
+  DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1
+  DISPATCH_LISTEN_HOST=127.0.0.1
+  DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  DISPATCH_WEB_DIST="$root/packages/dispatch/web/dist" ENVOY_URL="http://127.0.0.1:$envoy_port"
+  ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url"
+  "${dispatch_identity_dispatch_env[@]}")
+setting_flags "${dispatch_settings[@]}"
+start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
+  --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
   "$work/dispatch"
 ((dispatch_start_traced == 0)) || set -x
 until_true 120 "Dispatch to serve, with NATS" sh -c "curl -fsS http://127.0.0.1:$dispatch_port/healthz | jq -e '.ok and .nats'"

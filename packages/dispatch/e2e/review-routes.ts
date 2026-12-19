@@ -6,14 +6,14 @@
  *  `web/src/route-data.ts`, through `e2e/two-builds-routes.ts`: a page the router adds is reviewed
  *  or excluded with a reason, never silently unreviewed.
  *
- *  This module holds data, locators, the one wait built from them, and the two sources that wait
- *  reads requests in flight from, each saying what answers its page: `listedRequests`, Playwright's
- *  own list, for a real server, and `trackDocumentRequests`, which opens a CDP session on the
- *  test's own page, for routes. The visual review runs in a container that carries no `psql`
- *  binary, so nothing here may reach `./psql`, `./seed` or `./delivery-seed`: its only imports are
- *  `@playwright/test` - its types and `expect`, which `waitForRouteSettled` asserts with - and
- *  `./two-builds-routes`'s route paths, a type, from a module whose one import,
- *  `web/src/route-data.ts`, imports nothing. */
+ *  This module holds data, locators, the waits built from them (`waitForRouteSettled`, and its
+ *  first half, `waitForRouteDrawn`), and the two sources `waitForRouteSettled` reads requests in
+ *  flight from, each saying what answers its page: `listedRequests`, Playwright's own list, for a
+ *  real server, and `trackDocumentRequests`, which opens a CDP session on the test's own page, for
+ *  routes. The visual review runs in a container that carries no `psql` binary, so nothing here
+ *  may reach `./psql`, `./seed` or `./delivery-seed`: its only imports are `@playwright/test` - its
+ *  types and `expect`, which the waits assert with - and `./two-builds-routes`'s route paths, a
+ *  type, from a module whose one import, `web/src/route-data.ts`, imports nothing. */
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import type { WalkRoutePath } from "./two-builds-routes";
@@ -81,7 +81,8 @@ export type ReviewRoute =
       /** Everything whose content has to be on the screen before this page has settled, one
        *  locator per fact: a page draws in parts, and the part that arrives last is not always the
        *  part a heading proves. Each row's comment says what each of its locators proves, and
-       *  `waitForRouteSettled` is what every layer waits on, never one of these alone. */
+       *  `waitForRouteSettled` is what every layer waits on, never one of these alone; the sweep
+       *  of boxes that scroll waits on its first half, `waitForRouteDrawn`, which reads them all. */
       readonly ready: (page: Page) => readonly Locator[];
       readonly layers: readonly ReviewLayer[];
     }
@@ -99,7 +100,7 @@ const bothLayers: readonly ReviewLayer[] = ["scan", "shoot"];
 /** The width from which the shell draws its wide layout - the Inbox's reading pane beside the
  *  list, the document margin as a column rather than a bottom sheet. Two rows below branch on
  *  it, so the number lives here and a change to the breakpoint is one edit. */
-const WIDE_LAYOUT_MIN_PX = 1280;
+export const WIDE_LAYOUT_MIN_PX = 1280;
 
 /** Whether `page`'s viewport is wide enough for that layout, which decides what a row has to
  *  wait for: the phone projects draw neither of the two elements above. */
@@ -119,21 +120,29 @@ export function inboxApprovalDrawn(page: Page): Locator {
     .filter({ hasText: /\S/ });
 }
 
-/** A document drawn: its connection dot once its socket is up, and its editor. The dot's
- *  accessible name is its `title` (`web/src/features/doc/ConnectionDot.tsx`), which reads
- *  "connected" only in that state, so it matches nothing while the page still draws "Connecting
- *  to the document…"; it is drawn in the document's header, so it proves the header is on the
- *  screen as well as connected. The editor has its role and name from
- *  `web/src/features/doc/editor.ts` only once it is built and bound, after the dot reads
- *  "connected", so it proves the document body is drawn. Both are spelled here rather than
- *  imported from `./editor`, which locates the same two: `./editor` reaches no `./psql`, so the
- *  container rule would allow it, but it pulls `@hocuspocus/provider`, `lib0` and
- *  `web/src/api/live-socket` - and so React and @tanstack/react-query - into a module of data and
- *  locators that a bun unit test imports. */
+/** A document drawn: its connection dot once its socket is up, its editor, and the mark of its
+ *  finished build. The dot's accessible name is its `title`
+ *  (`web/src/features/doc/ConnectionDot.tsx`), which reads "connected" only in that state, so it
+ *  matches nothing while the page still draws "Connecting to the document…"; it is drawn in the
+ *  document's header, so it proves the header is on the screen as well as connected. The editor
+ *  carries its role and name from `web/src/features/doc/editor.ts` before its build, but its root
+ *  stays hidden until the build's first batch shows it, so the named textbox proves only that the
+ *  document's first blocks are on the screen: later batches may still be building. The
+ *  document's article carries `data-document-drawn="true"` (`DOCUMENT_DRAWN_ATTRIBUTE`,
+ *  `web/src/features/doc/ProofDocument.tsx`) only once `createEditor` has answered its handle,
+ *  after the build's last batch, so the article with that mark proves every block is built;
+ *  `openDocument` (`./document-pages`) waits for the same mark. The dot and the editor are
+ *  spelled here rather than imported from `./editor`, which locates the same two: `./editor`
+ *  reaches no `./psql`, so the container rule would allow it, but it pulls
+ *  `@hocuspocus/provider`, `lib0` and `web/src/api/live-socket` - and so React and
+ *  @tanstack/react-query - into a module of data and locators that a bun unit test imports. */
 function documentDrawn(page: Page): readonly Locator[] {
   return [
     page.getByRole("status", { name: "connected" }),
     page.getByRole("textbox", { name: "Document editor" }),
+    page
+      .getByRole("article", { exact: true, name: "Document" })
+      .and(page.locator('[data-document-drawn="true"]')),
   ];
 }
 
@@ -174,10 +183,29 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
     layers: bothLayers,
-    name: "answers",
-    path: () => "/answers",
-    pattern: "/answers",
-    ready: (page) => [page.getByRole("heading", { name: "Answered by you" })],
+    name: "done",
+    path: () => "/?show=done",
+    // Done is the Inbox page's own view (`?show=done`), so it stands for the Inbox's route. The
+    // Done control pressed, or a phone's bar named Done, says the address opened Done and not the
+    // Inbox; the answered ask's act line, which only a row of Done draws, says its answers read
+    // has answered, so the list is drawn rather than the skeleton before it. A row the reader
+    // opened below the wide layout hides the list and its bar under the reading view, whose Back
+    // and answered ask's body stand for them then, as the `inbox` row's Back does. Each locator
+    // keeps the visible match alone: a hidden bar's title or row comes first in the page.
+    pattern: "/",
+    ready: (page) => [
+      page
+        .locator('[data-done-control][aria-pressed="true"]')
+        .or(page.locator("[data-inbox-phone-bar] h1").filter({ hasText: /^Done$/ }))
+        .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))
+        .filter({ visible: true })
+        .first(),
+      page
+        .locator("[data-inbox-row] [data-done-act-line]")
+        .or(page.locator('[data-inbox-pane-body="answered"]'))
+        .filter({ visible: true })
+        .first(),
+    ],
   },
   {
     kind: "reviewed",
@@ -293,8 +321,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "issue-children",
     path: (seed) => `/issues/${seed.issue}/children`,
     pattern: "/issues/:key/*",
-    // The child's own row, not the panel: the panel is in the DOM while another tab is open.
-    ready: (page) => [page.locator("#issue-children-panel").getByRole("listitem").first()],
+    // Inside the tab's panel, which is in the DOM while another tab is open: the first row of the
+    // list of children, read in that list alone and never in the map above it; and the map's first
+    // card, which its own chunk draws once the map's read has answered, after the list.
+    ready: (page) => {
+      const panel = page.locator("#issue-children-panel");
+      return [
+        panel.locator(":scope > ul > li").first(),
+        panel.getByTestId("issue-map").locator("[data-map-card]").first(),
+      ];
+    },
   },
   {
     kind: "reviewed",
@@ -518,7 +554,12 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "pipeline",
     path: (seed) => `/pipeline?at=${seed.pipelineAt}`,
     pattern: "/pipeline",
-    ready: (page) => [page.getByRole("heading", { level: 1, name: "Pipeline" })],
+    // Both tables draw only from seeded rows, and a reading of their widths needs them drawn.
+    ready: (page) => [
+      page.getByRole("heading", { level: 1, name: "Pipeline" }),
+      page.getByRole("table", { name: "PR CI: slowest jobs" }),
+      page.getByRole("table", { name: "PR CI: jobs that failed in the last 24 hours" }),
+    ],
   },
   {
     kind: "reviewed",
@@ -570,6 +611,23 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "excluded",
+    name: "unsent-edits",
+    pattern: "/unsent-edits",
+    reason:
+      "It lists only the edits this browser saved and could not send, which a review browser " +
+      "starts with none of, so it would show its empty state alone; the rows that fill it " +
+      "review the page (e2e/kept-edits.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "unsent-edits-document",
+    pattern: "/unsent-edits/:artifactId",
+    reason:
+      "The same page narrowed to one document's saved edits, which a review browser holds none " +
+      "of (e2e/kept-edits.e2e.ts).",
+  },
+  {
+    kind: "excluded",
     name: "agent-live",
     pattern: "/agents/:sessionId/live",
     reason:
@@ -608,7 +666,10 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "machine",
     path: (seed) => `/machines/${encodeURIComponent(seed.machine)}`,
     pattern: "/machines/:machine",
-    ready: (page) => [page.getByRole("heading", { level: 1 })],
+    // Scoped to the page's own root: the shell draws a heading too in the fallback it shows while
+    // this lazy page loads (`IssuePageFallback`, web/src/app.tsx), and `MachinePage` draws its
+    // root only once the registry has answered.
+    ready: (page) => [page.getByTestId("machine-page").getByRole("heading", { level: 1 })],
   },
   {
     kind: "excluded",
@@ -616,6 +677,20 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/credentials/*",
     reason:
       "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "answers-redirect",
+    pattern: "/answers",
+    reason:
+      "It sends its reader on to Done (`/?show=done`, ROUTES in web/src/route-data.ts), which the `done` entry reviews.",
+  },
+  {
+    kind: "excluded",
+    name: "replies-redirect",
+    pattern: "/replies",
+    reason:
+      "It sends its reader on to the Inbox's Reply rows (ROUTES in web/src/route-data.ts), InboxPage, which the `inbox` entry reviews.",
   },
   {
     kind: "reviewed",
@@ -674,6 +749,34 @@ export const phoneShotRoutes: readonly ReviewedRoute[] = reviewedRoutes.filter((
   route.layers.includes("shoot-phone")
 );
 
+/** The route group of `route`: the first segment of the router path it stands for, so the pages
+ *  of one part of the dashboard share a row; the catch-all route `*` is a group of its own. */
+export function routeGroup(route: ReviewedRoute): string {
+  return route.pattern.split("/")[1] ?? route.pattern;
+}
+
+/** Every reviewed route of `reviewRoutes`, in rows of at most `perRow`, in the list's order: a
+ *  group's routes (`routeGroup`) share a row, consecutive groups share one while they fit, and a
+ *  group larger than a row is split into rows of its own, whose last part may share the next
+ *  group's row. No route is left out. */
+export function routeRows(perRow: number): ReviewedRoute[][] {
+  const groups = new Map<string, ReviewedRoute[]>();
+  for (const route of reviewedRoutes) {
+    const group = routeGroup(route);
+    groups.set(group, [...(groups.get(group) ?? []), route]);
+  }
+  const rows: ReviewedRoute[][] = [];
+  for (const group of groups.values()) {
+    for (let start = 0; start < group.length; start += perRow) {
+      const part = group.slice(start, start + perRow);
+      const last = rows.at(-1);
+      if (last !== undefined && last.length + part.length <= perRow) last.push(...part);
+      else rows.push(part);
+    }
+  }
+  return rows;
+}
+
 /** Waits until `route`'s page has settled, which is more than drawn.
  *
  *  A page that drew is a page whose first frame reached the screen. A page that settled is one
@@ -722,10 +825,7 @@ export async function waitForRouteSettled(
   route: Pick<ReviewedRoute, "ready">,
   requests: PageRequests
 ): Promise<void> {
-  for (const locator of route.ready(page)) {
-    await expect(locator).toBeVisible();
-  }
-  await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
+  await waitForRouteDrawn(page, route);
   switch (requests.answers) {
     case "routes":
       await waitForInboxCountUnmarked(page, requests.inFlight);
@@ -739,6 +839,23 @@ export async function waitForRouteSettled(
         `no Inbox wait for the requests of ${JSON.stringify(requests satisfies never)}`
       );
   }
+}
+
+/** Waits until `route`'s page has drawn everything its row names (`ready`) and no element carries
+ *  `data-markdown-pending`: the first half of `waitForRouteSettled`, which waits on this before
+ *  the artifact header's ring and the Inbox number. A reader that reads neither of those two waits
+ *  on this alone: the sweep of `e2e/scroll-box-names.e2e.ts`, which reads each box that scrolls,
+ *  its role and its name. The ring is a shadow and the number is a link's words; neither adds,
+ *  removes or names a box that scrolls, so the number's quiet window would hold the sweep half a
+ *  second a page for nothing it reads. */
+export async function waitForRouteDrawn(
+  page: Page,
+  route: Pick<ReviewedRoute, "ready">
+): Promise<void> {
+  for (const locator of route.ready(page)) {
+    await expect(locator).toBeVisible();
+  }
+  await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
 }
 
 /** How long the Inbox number of a page a real server answers has to hold one value, with nothing
@@ -756,16 +873,18 @@ const INBOX_COUNT_QUIET_MS = 500;
 const INBOX_COUNT_PENDING = "[data-inbox-count-pending]";
 
 /** Whether a request to `url` feeds the shell's one Inbox number
- *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are the asks
- *  (`GET /api/v1/inbox`) counted for the viewer `/auth/whoami` names, the pending credential
- *  requests, and the unread total of `GET /api/v1/me/replies`. The writes are the viewer's own read
- *  state under `/api/v1/me/`: the broadcast page's read mark (`PUT /api/v1/me/agents/{session}/state`,
- *  `useMarkShownRepliesRead` in `web/src/features/agents/unread.ts`) is one, and the reads under
- *  that prefix answer the number too. */
+ *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are its three parts: the
+ *  count of the asks waiting on the viewer (`GET /api/v1/me/asks/waiting-count`, asked once
+ *  `/auth/whoami` says the viewer is a person), the pending credential requests the viewer may
+ *  still decide, and the unread total of `GET /api/v1/me/replies`. No page's number reads the
+ *  Inbox's own list (`GET /api/v1/inbox`), which only the Inbox page and its drawer read. The
+ *  writes are the viewer's own read state under `/api/v1/me/`: the broadcast page's read mark
+ *  (`PUT /api/v1/me/agents/{session}/state`, `useMarkShownRepliesRead` in
+ *  `web/src/features/agents/unread.ts`) is one, and the reads under that prefix, the waiting
+ *  count among them, answer the number too. */
 function feedsInboxCount(url: string): boolean {
   const { pathname } = new URL(url);
   return (
-    pathname === "/api/v1/inbox" ||
     pathname === "/api/v1/credential-requests" ||
     pathname === "/auth/whoami" ||
     pathname.startsWith("/api/v1/me/")

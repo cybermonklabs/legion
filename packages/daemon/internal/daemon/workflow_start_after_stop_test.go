@@ -218,7 +218,7 @@ func seedSlottedMember(t *testing.T, dsn string, member record.Issue, worker sup
 	defer st.Close()
 	records := record.NewStore()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, member); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, member, member.Phase); err != nil {
 			return err
 		}
 		taken, err := records.Slots(ctx, tx)
@@ -261,8 +261,9 @@ func lingerTree(t *testing.T, pool *store.Pool, records record.Store, key string
 		if err != nil {
 			return err
 		}
-		issue.Phase, issue.Status, issue.DispatchStatus, issue.LingerUntil = phase.Done, "done", "done", &until
-		return records.PutIssue(ctx, tx, *issue)
+		issue.Status, issue.DispatchStatus, issue.LingerUntil = "done", "done", &until
+		_, err = seedIssueAt(ctx, tx, records, *issue, phase.Done)
+		return err
 	}); err != nil {
 		t.Fatalf("linger the tree of %s: %v", key, err)
 	}
@@ -348,7 +349,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		}
 		// The retro is the implementer's own phase, as implementing is, so the move back is one
 		// between two phases of one role: the worker the move starts is the worker the operator
-		// stopped (phase.RoleFor, TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase).
+		// stopped (recordtest.LineRole, TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase).
 		kept := stoppableWorker(cfg, project, implementer, root, root, claim.RoleImplementer, phase.Retro)
 		seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Retro), kept)
 		writePrompt(t, cfg, implementer)
@@ -407,7 +408,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		}
 		// Both roots stand where a root's own architect works and no phase worker does: at
 		// admitted, before the first phase (record.AtWork), whose role is the architect
-		// (phase.RoleFor), which no pass starts a worker for. So the only worker of this
+		// (record.Issue.RunWorkerAt), which no pass starts a worker for. So the only worker of this
 		// fixture is the member's implementer.
 		seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Admitted))
 		seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, other, other, phase.Admitted))
@@ -421,15 +422,18 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		// The tree closes and lingers, which is the state a re-admission takes a tree back from,
 		// and its members give their slots back.
 		lingerTree(t, pool, record.NewStore(), root)
+		// The root closed with no merge in its record: a person's confirmation that its work never
+		// merged (D17) is what lets the todo below take today's re-admission.
+		confirmOutboxNeverMerged(t, pool, root)
 		passed(t, pool, "after the tree closed")
 		if held := slotHolders(t, pool); !slices.Equal(held, []string{other}) {
 			t.Fatalf("the admission slots are held by %v after the tree closed, want %s alone: a lingering tree's members give their slots back", held, other)
 		}
 
-		// Dispatch takes the tree back. Admission re-admits the root, promotes it into the free
-		// slot and writes the member's start as the one row every start of a phase worker is: it
-		// carries the phase's task and waits for the member's own slot, and so waits for the cap
-		// (admit's startMidPhaseMembers through workflow.StartOrOwe).
+		// Dispatch takes the tree back. Its fact records the re-admission; the daemon's next
+		// pass promotes the root into the free slot and writes the member's start as the one
+		// row every start of a phase worker is: it carries the phase's task and waits for the
+		// member's own slot (admit's startMidPhaseMembers through workflow.StartOrOwe).
 		//
 		// Deliver through the live daemon's intake so its admission alone re-admits the root.
 		// The root is already recorded on this repository, so preparation needs no Dispatch
@@ -592,8 +596,9 @@ func mergingPhase(t *testing.T, pool *store.Pool, key string) {
 		if err != nil {
 			return err
 		}
-		issue.Phase, issue.Status, issue.DispatchStatus = phase.Merging, "retro", "retro"
-		return records.PutIssue(ctx, tx, *issue)
+		issue.Status, issue.DispatchStatus = "retro", "retro"
+		_, err = seedIssueAt(ctx, tx, records, *issue, phase.Merging)
+		return err
 	}); err != nil {
 		t.Fatalf("put %s in merging: %v", key, err)
 	}

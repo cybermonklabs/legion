@@ -2,8 +2,11 @@ package routes
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,7 +78,7 @@ func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecord
 // A /api/v1 answer, an unknown path's and a test hook's included, carries Deprecation dated
 // 00:00Z of the day apiV1DeprecatedAt names and a Link to its successor, and Sunset naming the
 // end while it is ahead (R3.1, R3.4); with the end unset it carries no Sunset, and an unknown path
-// still answers /api/v1's own NOT_FOUND. A /api/v2 answer carries none of the three.
+// still answers /api/v1's own NOT_FOUND. A /api/v2 answer carries none of these /api/v1 markers.
 func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	t.Parallel()
 	if !apiV1DeprecatedAt.Equal(apiV1DeprecatedAt.UTC().Truncate(24 * time.Hour)) {
@@ -106,11 +109,7 @@ func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 		}
 		for _, path := range []string{"/api/v2/block-schema", "/api/v2/no-such-route"} {
 			v2 := serveAt(handler, http.MethodGet, path)
-			for _, header := range []string{"Deprecation", "Link", "Sunset"} {
-				if got := v2.Header().Values(header); got != nil {
-					t.Errorf("end %v: GET %s answered %d with %s %q, want none", end, path, v2.Code, header, got)
-				}
-			}
+			requireNoAPIV1Headers(t, path, v2.Header())
 		}
 	}
 }
@@ -197,8 +196,80 @@ func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 				t.Errorf("at %v, %s: the 410 carries Link %q and Sunset %q, want the Link to /api/v2 and no Sunset", at, request.what, link, response.Header().Get("Sunset"))
 			}
 		}
-		if v2 := serveAt(handler, http.MethodGet, "/api/v2/block-schema"); v2.Code != http.StatusOK || v2.Header().Get("Link") != "" {
-			t.Errorf("at %v: GET /api/v2/block-schema answered %d with Link %q, want 200 and no Link", at, v2.Code, v2.Header().Get("Link"))
+		v2 := serveAt(handler, http.MethodGet, "/api/v2/block-schema")
+		if v2.Code != http.StatusOK {
+			t.Errorf("at %v: GET /api/v2/block-schema answered %d, want 200", at, v2.Code)
+		}
+		requireNoAPIV1Headers(t, "/api/v2/block-schema", v2.Header())
+	}
+}
+
+// A member of a read of several records (GET /api/v2/reference-reads) answers what the same
+// /api/v1 read sent alone answers the same caller, on each side of the end of /api/v1: just
+// before the end, the read's own status and body, here its 404, since the store holds no ask and
+// no issue; at the end and after it, the router's 410 API_V1_ENDED, which no route runs behind,
+// so the member does not run the read either (gateAPIV1Member). The read of several, a /api/v2
+// route, still answers 200.
+func TestAMemberAnswersAsItsV1ReadSentAloneOnEachSideOfTheEnd(t *testing.T) {
+	t.Parallel()
+	now := testAPIV1End.Add(-time.Nanosecond)
+	// Each single read, served before the end, reads the store to find no such record.
+	handler := apiV1EndRouter(t, storetest.Open(t), testAPIV1End, &now)
+	signedIn := func(path string) *httptest.ResponseRecorder {
+		sent := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
+		sent.Header.Set("X-Dispatch-User", "alice")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, sent)
+		return response
+	}
+	reads := []string{"/api/v1/asks/0b6f8d3e-5c1a-4f2e-9a7b-3d4c5e6f7a8b", "/api/v1/issues/NOPE-1/summary"}
+	for _, at := range []time.Time{testAPIV1End.Add(-time.Nanosecond), testAPIV1End, testAPIV1End.Add(24 * time.Hour)} {
+		now = at
+		for _, read := range reads {
+			alone := signedIn(read)
+			if at.Before(testAPIV1End) {
+				requireCodedRefusal(t, read+" sent alone just before the end", alone, http.StatusNotFound, "NOT_FOUND")
+			} else {
+				body := requireCodedRefusal(t, read+" sent alone at "+at.String(), alone, http.StatusGone, "API_V1_ENDED")
+				if body.Error != testEndedReason || body.Hint != "GET /api/v2" {
+					t.Errorf("at %v: %s sent alone answered %s, want error %q and hint GET /api/v2", at, read, alone.Body.String(), testEndedReason)
+				}
+			}
+			several := signedIn("/api/v2/reference-reads?" + url.Values{"read": {read}}.Encode())
+			var page struct {
+				Items []struct {
+					Status int             `json:"status"`
+					Body   json.RawMessage `json:"body"`
+				} `json:"items"`
+			}
+			if err := json.Unmarshal(several.Body.Bytes(), &page); several.Code != http.StatusOK || err != nil || len(page.Items) != 1 {
+				t.Fatalf("at %v: GET /api/v2/reference-reads naming %s answered %d %s, want 200 and a page of one member", at, read, several.Code, several.Body.String())
+			}
+			if member := page.Items[0]; member.Status != alone.Code || !sameJSON(member.Body, alone.Body.Bytes()) {
+				t.Errorf("at %v: the member %s answered %d %s; the read sent alone answered %d %s", at, read, member.Status, member.Body, alone.Code, alone.Body.String())
+			}
+		}
+	}
+}
+
+// sameJSON reports whether a and b each hold one JSON value, and the same one.
+func sameJSON(a, b []byte) bool {
+	var left, right any
+	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && reflect.DeepEqual(left, right)
+}
+
+// requireNoAPIV1Headers checks that /api/v2 does not carry /api/v1's deprecation, end or
+// successor markers. Other Link relations describe the /api/v2 answer itself.
+func requireNoAPIV1Headers(t *testing.T, path string, headers http.Header) {
+	t.Helper()
+	for _, name := range []string{"Deprecation", "Sunset"} {
+		if got := headers.Values(name); len(got) != 0 {
+			t.Errorf("GET %s has %s %q, want none", path, name, got)
+		}
+	}
+	for _, link := range headers.Values("Link") {
+		if strings.Contains(link, `; rel="successor-version"`) {
+			t.Errorf("GET %s has a successor-version Link %q, want none", path, link)
 		}
 	}
 }

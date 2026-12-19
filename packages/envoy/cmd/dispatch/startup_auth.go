@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -105,21 +106,22 @@ func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
 // (DISPATCH_SERVED_ORIGINS), so an agent whose Dispatch URL is a served address signs for it,
 // whatever Host its request arrives under. A former address (DISPATCH_FORMER_ORIGINS) is never
 // one, so a proof naming it is refused everywhere. Spent proofs are recorded in Dispatch's own
-// database (store.DPoPProofs), which the maintenance pass sweeps.
+// database (dpopreplay.DPoPProofs), which the maintenance pass sweeps.
 //
 // It serves a read-only token (ciphertoken.Options.ServesReadOnly): one that holds read, which
 // the broker mints from a read entry or narrows when a trade asks for read. Dispatch is the one
 // service that asks for it, because its route table classes the GET rows such a token may call
-// (the read class its declaration states, internal/dispatch/api), and every other route answers it
-// 403 READ_ONLY_TOKEN before anything of the route runs. It serves a results token
-// (ciphertoken.Options.ServesResults) for the same reason: the scope results alone, which the
-// broker mints from a result entry for one CI run, reaches the routes whose declaration states
-// ResultsScope and every other route answers it 403 RESULTS_ONLY_TOKEN.
+// (the read class its declaration states, internal/dispatch/api). Other routes answer it
+// 403 READ_ONLY_TOKEN before anything of the route runs, unless marked for caller introspection.
+// It serves a results token (ciphertoken.Options.ServesResults) for the same reason: the scope
+// results alone, which the broker mints from a result entry for one CI run, reaches the routes
+// whose declaration states ResultsScope and the caller-introspection routes; elsewhere it gets
+// 403 RESULTS_ONLY_TOKEN.
 // It serves an approve-only token too
 // (ciphertoken.Options.ServesApproveOnly): the scope approve alone, which the broker mints for a
-// person's approve grant and spends through its proxy, never released. The routes whose
-// declaration states ApproveOnly are the routes such a token may call, and every other route
-// answers it 403 APPROVE_ONLY_TOKEN before anything of the route runs.
+// person's approve grant and spends through its proxy, never released. It reaches the routes
+// whose declaration states ApproveOnly, their /api/v2 successors and the caller-introspection
+// routes; every other route answers it 403 APPROVE_ONLY_TOKEN before anything of the route runs.
 //
 // A deployment with no broker gets nil: Dispatch then has no such credential kind, and a DPoP
 // presentation is refused as any non-bearer Authorization header has always been
@@ -132,16 +134,16 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		BrokerURL: boot.AgentSecretsURL,
 		Account:   ciphertoken.NewAccountToken(dispatchcipher.TokenFileSetting, boot.AgentSecretsTokenFile),
 		Origins:   proofOrigins(serverURL, boot.ProofOrigins, boot.ServedOrigins),
-		Replay:    store.NewDPoPProofs(database.Pool),
+		Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 		// Dispatch's own rule for which address a request came from, the one its access log and
 		// its other buckets read; the check itself has none, so this says whose proxy header is
 		// trusted here: the address the router resolved under DISPATCH_TRUSTED_PROXY_RANGES
 		// (auth.ForwardedAddress).
 		Address: auth.ForwardedAddress,
 		// The read class, the results list, the approve list and their gate are Dispatch's own
-		// (internal/dispatch/api), so a read-only token reaches the reads of that class, a results
-		// token the routes its list names and an approve-only token the routes the approve list
-		// names, and no other route.
+		// (internal/dispatch/api). The gate admits all three token classes on caller-introspection
+		// routes. Elsewhere a read-only token reaches the reads of its class, a results token
+		// the routes its list names and an approve-only token the routes the approve list names.
 		ServesReadOnly:    true,
 		ServesResults:     true,
 		ServesApproveOnly: true,

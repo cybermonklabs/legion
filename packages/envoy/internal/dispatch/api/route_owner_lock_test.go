@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -237,9 +238,9 @@ func projectDesignNotes(t *testing.T, fixture itemRowFixture, spec string) model
 	return document
 }
 
-// readyArtifactRemoval drives DELETE /api/v1/artifacts/{id} on an untouched document of the
-// issue, which removes it under the issue's owner lock beginArtifactWrite takes before the
-// document's room (removeArtifact, requireOpenOwnerStatus).
+// readyArtifactRemoval drives DELETE /api/v1/artifacts/{id} on an untouched document of the issue,
+// which removes it under the issue's owner lock beginRemovalWrite takes before the document's room
+// (removeArtifact).
 func readyArtifactRemoval(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Removal")
@@ -766,7 +767,7 @@ func TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID(t *te
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	var released bool
 	defer func() {
 		if !released {

@@ -7,6 +7,8 @@
 -- a person reports from a turn no delivery backs. The claim keeps the generation of the last
 -- delivery it confirmed, which is the run it is serving until another delivery replaces it. Zero
 -- is a claim that has confirmed none.
+--
+-- It carries no way back.
 alter table claims add column serving_generation bigint not null default 0;
 
 -- A daemon upgraded in place has workers between turns: no delivery to read, and a claim that

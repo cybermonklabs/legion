@@ -1,0 +1,80 @@
+{
+  "rows": [
+    {
+      "kind": "reply",
+      "at": "2026-12-07T06:53:56.005252Z",
+      "ask_id": "afaa65f3-1f95-4711-8b5b-53705fa37e30",
+      "ref": "/issues/TEST-1/asks/afaa65f3-1f95-4711-8b5b-53705fa37e30",
+      "question": "First decision",
+      "ask_kind": "question",
+      "ask_state": "answered",
+      "edited_at": null,
+      "owner": {
+        "issue": {
+          "key": "TEST-1",
+          "title": "Same fixture"
+        }
+      },
+      "current": false,
+      "reply": {
+        "id": "89b9aed5-bfae-4e68-adfd-623f0f404d36",
+        "body": "A reply on the same fixture"
+      },
+      "project": "TEST",
+      "root": "TEST-1"
+    },
+    {
+      "kind": "answer",
+      "at": "2026-12-07T06:53:55.995769Z",
+      "ask_id": "ff121f27-df9e-4aef-8ea9-717569004925",
+      "ref": "/issues/TEST-1/asks/ff121f27-df9e-4aef-8ea9-717569004925",
+      "question": "Second decision",
+      "ask_kind": "question",
+      "ask_state": "answered",
+      "edited_at": null,
+      "owner": {
+        "issue": {
+          "key": "TEST-1",
+          "title": "Same fixture"
+        }
+      },
+      "answer": {
+        "user": "alice",
+        "selected": [],
+        "text": "Same recorded answer",
+        "at": "2026-12-07T06:53:55.995769Z"
+      },
+      "current": true,
+      "project": "TEST",
+      "root": "TEST-1"
+    },
+    {
+      "kind": "answer",
+      "at": "2026-12-07T06:53:55.982928Z",
+      "ask_id": "afaa65f3-1f95-4711-8b5b-53705fa37e30",
+      "ref": "/issues/TEST-1/asks/afaa65f3-1f95-4711-8b5b-53705fa37e30",
+      "question": "First decision",
+      "ask_kind": "question",
+      "ask_state": "answered",
+      "edited_at": null,
+      "owner": {
+        "issue": {
+          "key": "TEST-1",
+          "title": "Same fixture"
+        }
+      },
+      "answer": {
+        "user": "alice",
+        "selected": [],
+        "text": "Same recorded answer",
+        "at": "2026-12-07T06:53:55.982928Z"
+      },
+      "current": true,
+      "project": "TEST",
+      "root": "TEST-1"
+    }
+  ],
+  "total": 3,
+  "limit": 50,
+  "offset": 0
+}

@@ -1,12 +1,14 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
+import { renderWithQueries } from "../../__tests__/query-provider";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import {
   architectureTree,
   issueCollaborators,
@@ -14,8 +16,10 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
+import { pageComposer } from "../../theme/classes";
+import * as readersPlace from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { MentionField } from "./MentionField";
+import { MentionField, type MentionFieldHandle } from "./MentionField";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -29,21 +33,53 @@ interface HostKeys {
   readonly fromWindow: string[];
 }
 
-function Host({ keys, writing }: { keys: HostKeys; writing: DispatchWritingBoxRow }): ReactNode {
+/** A host that draws what the field hands it in a later commit: while `holding`, it keeps the
+ *  latest write back, and draws it when the row calls `draw`. Its page has a second box, which a
+ *  reader can press while the write is held. */
+interface HeldWrites {
+  draw?: () => void;
+  holding: boolean;
+}
+
+function Host({
+  held,
+  inline,
+  keys,
+  writing,
+}: {
+  held?: HeldWrites;
+  inline: boolean;
+  keys: HostKeys;
+  writing: DispatchWritingBoxRow;
+}): ReactNode {
   const [body, setBody] = useState("");
   return (
-    <MentionField
-      body={body}
-      issueKey="CORE-1"
-      label="Comment"
-      onChange={(change) => setBody(change.body)}
-      onKeyDown={(event) => keys.fromField.push(event.key)}
-      writing={writing}
-    />
+    <>
+      <MentionField
+        body={body}
+        inline={inline}
+        issueKey="CORE-1"
+        label="Comment"
+        onChange={(change) => {
+          if (held?.holding) {
+            held.draw = () => setBody(change.body);
+            return;
+          }
+          setBody(change.body);
+        }}
+        onKeyDown={(event) => keys.fromField.push(event.key)}
+        writing={writing}
+      />
+      {held === undefined ? null : <input aria-label="Elsewhere" defaultValue="elsewhere" />}
+    </>
   );
 }
 
-function renderField(writing = dispatchWritingBox("conversation-composer", "comment")) {
+function renderField(
+  writing = dispatchWritingBox("conversation-composer", "comment"),
+  inline = false,
+  held?: HeldWrites
+) {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
@@ -66,7 +102,7 @@ function renderField(writing = dispatchWritingBox("conversation-composer", "comm
           })
         }
       >
-        <Host keys={keys} writing={writing} />
+        <Host held={held} inline={inline} keys={keys} writing={writing} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -237,5 +273,288 @@ test("a door opens in a link's address, and a party picked there is its bare add
     await waitFor(() => expect(field.value).toBe("[the plan](dispatch://agent/planner-session"));
   } finally {
     restore();
+  }
+});
+
+// Keys typed straight after a pick, with no wait between them, land right after the mention and
+// in the order typed, though the host's write of the pick's text put the box's caret at the end.
+test("a key typed straight after a pick in the middle of a draft lands right after the mention, and the keys after it follow in the order typed", async () => {
+  const user = userEvent.setup({ delay: null });
+  const { restore } = renderField();
+  const typed = "Hello [@Planner](dispatch://agent/planner-session) my";
+
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste(" world");
+    field.setSelectionRange(0, 0);
+    await user.paste("Hello @");
+    await screen.findByRole("option", PLANNER_ROW);
+    await user.keyboard("{Enter} my");
+    expect(field.value).toBe(`${typed} world`);
+    expect(field.selectionStart).toBe(typed.length);
+    expect(field.selectionEnd).toBe(typed.length);
+  } finally {
+    restore();
+  }
+});
+
+// A reader who presses elsewhere before a host draws the pick's text in a later commit keeps the
+// focus and the caret where the press put them once the host draws it.
+test("a press elsewhere before the host draws the pick's text keeps the focus and the caret where the reader put them", async () => {
+  const user = userEvent.setup();
+  const held: HeldWrites = { holding: false };
+  const { restore } = renderField(
+    dispatchWritingBox("conversation-composer", "comment"),
+    false,
+    held
+  );
+
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const elsewhere = screen.getByRole<HTMLInputElement>("textbox", { name: "Elsewhere" });
+    await user.click(field);
+    await user.paste(" world");
+    field.setSelectionRange(0, 0);
+    await user.paste("Hello @");
+    await screen.findByRole("option", PLANNER_ROW);
+    held.holding = true;
+    await user.keyboard("{Enter}");
+    expect(field.value).toBe("Hello @ world");
+    await user.pointer({ keys: "[MouseLeft]", offset: 2, target: elsewhere });
+    act(() => held.draw?.());
+    expect(field.value).toBe("Hello [@Planner](dispatch://agent/planner-session) world");
+    expect(elsewhere).toHaveFocus();
+    expect(elsewhere.selectionStart).toBe(2);
+    expect(elsewhere.selectionEnd).toBe(2);
+  } finally {
+    restore();
+  }
+});
+
+// A reader who picks a mention in the middle of a draft and acts no more has the caret right after
+// the mention, not at the end of the draft, where the host's write of the pick's text put it.
+test("with no reader act, a pick places the caret right after the mention", async () => {
+  const user = userEvent.setup();
+  const { restore } = renderField();
+  const afterMention = "Hello [@Planner](dispatch://agent/planner-session)".length;
+
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste(" world");
+    field.setSelectionRange(0, 0);
+    await user.paste("Hello @");
+    await screen.findByRole("option", PLANNER_ROW);
+    await user.keyboard("{Enter}");
+    expect(field.value).toBe("Hello [@Planner](dispatch://agent/planner-session) world");
+    expect(field).toHaveFocus();
+    expect(field.selectionStart).toBe(afterMention);
+    expect(field.selectionEnd).toBe(afterMention);
+  } finally {
+    restore();
+  }
+});
+
+test("a growing inline field re-places an unchanged active option but same-height edits do not", async () => {
+  const user = userEvent.setup();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    Object.defineProperty(field, "scrollHeight", {
+      configurable: true,
+      get: () => (field.value.length > 30 ? 78 : 26),
+    });
+    await user.click(field);
+    await user.keyboard("@pl");
+    await screen.findByRole("option", PLANNER_ROW);
+    const active = screen.getByRole("option", { selected: true });
+    expect(active).toHaveTextContent("Planner");
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(0);
+    expect(field.style.height).toBe("26px");
+    placed.mockClear();
+
+    await user.keyboard("a");
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).not.toHaveBeenCalled();
+    const content = screen.getAllByRole("option").map((row) => row.textContent);
+
+    // Replace the draft in one input, leaving the open door's query and every row unchanged.
+    field.setSelectionRange(0, field.value.length);
+    await user.paste(`${"Already written words. ".repeat(4)}@pla`);
+    expect(field.style.height).toBe("78px");
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(content);
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(screen.getAllByRole("option").indexOf(active)).toBe(0);
+    expect(field).toHaveAttribute("aria-activedescendant", active.id);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
+
+    placed.mockClear();
+    await user.keyboard("n");
+    expect(field.style.height).toBe("78px");
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).not.toHaveBeenCalled();
+  } finally {
+    host.restore();
+    placed.mockRestore();
+  }
+});
+
+test("a same-height paste that adds or removes a party link re-places the active option once", async () => {
+  const user = userEvent.setup();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    Object.defineProperty(field, "scrollHeight", { configurable: true, get: () => 26 });
+    await user.click(field);
+    await user.keyboard("@pla");
+    await screen.findByRole("option", PLANNER_ROW);
+    const active = screen.getByRole("option", { selected: true });
+    const content = screen.getAllByRole("option").map((row) => row.textContent);
+    expect(screen.queryByRole("list", { name: "Mention targets" })).toBeNull();
+    expect(field.style.height).toBe("26px");
+    placed.mockClear();
+
+    // The chip row appears between the field and the list; the query, rows and height stay.
+    field.setSelectionRange(0, field.value.length);
+    await user.paste("[@Planner](dispatch://agent/planner-session) @pla");
+    expect(screen.getByRole("list", { name: "Mention targets" })).toBeInTheDocument();
+    expect(field.style.height).toBe("26px");
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(content);
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
+
+    placed.mockClear();
+    await user.keyboard("n");
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).not.toHaveBeenCalled();
+
+    // Removing the only link takes the chip row away, which moves the list back up.
+    field.setSelectionRange(0, field.value.length);
+    await user.paste("@plan");
+    expect(screen.queryByRole("list", { name: "Mention targets" })).toBeNull();
+    expect(field.style.height).toBe("26px");
+    expect(screen.getByRole("option", { selected: true })).toBe(active);
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
+  } finally {
+    host.restore();
+    placed.mockRestore();
+  }
+});
+
+/** A look line's geometry: 26px lines, one character per 10px, and `scrollHeight` floored by the
+ *  current box height, as in a browser. Each scroll-height read records the height it saw, so a
+ *  row can distinguish a fit at the held height from one after a destructive reset to `auto`. */
+function renderLookLine(body = "") {
+  let width = 300;
+  const readAtHeights: string[] = [];
+  const size = (handle: MentionFieldHandle | null) => {
+    const node = handle?.textarea();
+    if (node === undefined || node === null) return;
+    Object.defineProperties(node, {
+      clientHeight: {
+        configurable: true,
+        get: () => Math.max(26, Number.parseFloat(node.style.height) || 0),
+      },
+      clientWidth: { configurable: true, get: () => width },
+      scrollHeight: {
+        configurable: true,
+        get: () => {
+          readAtHeights.push(node.style.height);
+          const columns = Math.max(1, Math.floor(width / 10));
+          const lines = node.value
+            .split("\n")
+            .reduce((count, line) => count + Math.max(1, Math.ceil(line.length / columns)), 0);
+          return Math.max(26 * lines, node.clientHeight);
+        },
+      },
+    });
+  };
+  const line = (text: string) => (
+    <MemoryRouter>
+      <MentionField
+        body={text}
+        fieldRef={size}
+        label="Comment"
+        look={pageComposer.field}
+        onChange={() => undefined}
+        writing={dispatchWritingBox("conversation-composer", "comment")}
+      />
+    </MemoryRouter>
+  );
+  const view = renderWithQueries(line(body));
+  return {
+    field: screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }),
+    readAtHeights,
+    rerender: (text: string) => view.rerender(line(text)),
+    setWidth: (next: number) => {
+      width = next;
+    },
+    unmount: view.unmount,
+  };
+}
+
+test("a look line that still fits its minimum height is not reset while typing", () => {
+  const line = renderLookLine();
+  try {
+    expect(line.field.style.height).toBe("26px");
+    line.readAtHeights.length = 0;
+    line.rerender("a");
+    line.rerender("ab");
+    line.rerender("a");
+    expect(line.field.style.height).toBe("26px");
+    expect(line.readAtHeights).toEqual(["26px", "26px", "26px"]);
+  } finally {
+    line.unmount();
+  }
+});
+
+test("a look line grows up to 150px and shrinks after deletions and host writes", () => {
+  const line = renderLookLine("x".repeat(120));
+  try {
+    expect(line.field.style.height).toBe("104px");
+    line.rerender("x".repeat(300));
+    expect(line.field.style.height).toBe("150px");
+    line.rerender("x".repeat(60));
+    expect(line.field.style.height).toBe("52px");
+
+    // Equal-length replacement can remove line breaks, so length alone cannot decide a shrink.
+    line.rerender("x\n".repeat(15));
+    expect(line.field.style.height).toBe("150px");
+    line.rerender("x".repeat(30));
+    expect(line.field.style.height).toBe("26px");
+    line.rerender("");
+    expect(line.field.style.height).toBe("26px");
+  } finally {
+    line.unmount();
+  }
+});
+
+test("a look line refits after width changes but ignores height-only observations", () => {
+  const sizes = installResizeObserver();
+  const line = renderLookLine("x".repeat(60));
+  try {
+    expect(line.field.style.height).toBe("52px");
+    line.setWidth(100);
+    sizes.resize(line.field);
+    expect(line.field.style.height).toBe("150px");
+
+    line.setWidth(600);
+    sizes.resize(line.field);
+    expect(line.field.style.height).toBe("26px");
+    line.readAtHeights.length = 0;
+    sizes.resize(line.field);
+    expect(line.readAtHeights).toEqual([]);
+
+    line.rerender("x".repeat(61));
+    expect(line.field.style.height).toBe("52px");
+  } finally {
+    line.unmount();
+    sizes.restore();
   }
 });

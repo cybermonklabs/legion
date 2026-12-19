@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The shared Codex check installs an archived plugin workspace without lifecycle scripts before running its selected runtime tests.
+time: 2026-12-08T18:33:32Z
+custom:
+  Issue: pr8173

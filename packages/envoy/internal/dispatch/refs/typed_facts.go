@@ -8,13 +8,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // readHeld reads what the store holds of each typed node that fits its key, in one statement:
 // the node's supertag and state (heldNodes), and the newest tuple of each value it holds and of
 // its decided_by and its authored_by (held). It then names the author of each decision and
 // reading that holds none from sources (authored), and each decision's decided_by (decidedBy).
-func (f *TypedFacts) readHeld(ctx context.Context, q Queryer, sources TypedSources) error {
+func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources TypedSources) error {
 	refKey := f.document.RefKey
 	addresses := make([]string, 0, len(f.typed))
 	for _, id := range f.typed {
