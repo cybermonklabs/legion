@@ -119,6 +119,8 @@ again=$work/one-again
 run "$repo" "$again" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
 check "another run writes the same tree bytes under the same key" \
   "$(cmp -s "$tar" "$(tar_of "$again" "$base")" && echo true || echo false)"
+check "the tar holds regular files alone, with no directory entry and no set-id or sticky bit" \
+  "$(is "$(tar -tvf "$tar" | awk '$1 !~ /^-/ || $1 ~ /[sStT]/' | wc -l)" 0)"
 out=$work/no-mode
 run "$repo" "$out" LEGION_BASE_SHA="$base"
 check "a run with no REGISTRY_MODE is one change too" "$(is "$revisions" "$base")"

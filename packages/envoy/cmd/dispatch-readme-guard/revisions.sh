@@ -8,7 +8,8 @@
 #                              key (the sha256 of its tree's tar) and its module key (a sha256 of
 #                              its go.mod and go.sum); empty where the guard builds none;
 #   <out>/trees/<key>.tar      the packages/envoy of each key, as a tar whose bytes depend on the
-#                              files alone (names, contents and executable bits): commits whose
+#                              files alone (the regular files' names, contents and executable bits;
+#                              no directory entry, so no directory mode): commits whose
 #                              packages/envoy holds the same files share one key, one tar and so
 #                              one build, which no commit id names;
 #   <out>/mods/<module key>/packages/envoy/go.mod and go.sum, the files a module tree is read from:
@@ -26,7 +27,8 @@
 # scratch work tree: git fetches the blobs a blobless checkout lacks in one batch, as a checkout
 # does, and writes nothing to the checkout's index, work tree or refs.
 #
-# It needs GNU tar (--sort, --mtime and --mode), as CI's runners and the Linux dev boxes have.
+# It needs GNU tar (--mtime, --mode and --null --files-from), as CI's runners and the Linux dev
+# boxes have.
 #
 # Exit codes: 0 done, 1 a read that failed (its reason on stderr), 2 a usage error.
 set -euo pipefail
@@ -50,6 +52,8 @@ export GIT_TERMINAL_PROMPT=0 LC_ALL=C
 git=(git -C "$checkout" -c core.sparseCheckout=false -c core.sparseCheckoutCone=false)
 
 mkdir -p "$out"
+# Absolute, so tar's -C below leaves the list of files it reads where it was.
+out=$(cd "$out" && pwd)
 : > "$out/revisions"
 base=${LEGION_BASE_SHA:-}
 if [ -n "${CI_COMPARISON_KIND+set}" ]; then
@@ -117,10 +121,15 @@ for commit in "${revisions[@]}"; do
   mkdir -p "$tree"
   GIT_INDEX_FILE=$scratch/index "${git[@]}" --work-tree="$tree" read-tree --reset -u "$commit:packages/envoy" ||
     fail "could not read packages/envoy at $commit"
-  # A symbolic link is no file go build reads (go:embed refuses one), and its target is not keyed.
-  find "$tree" -type l -delete
-  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu --mode=a=rX,u+w \
-    -C "$tree" -cf "$scratch/tree.tar" . ||
+  # The tar holds the regular files alone, by name, so its bytes are the commit's and not the
+  # filesystem's: a symbolic link is no file go build reads (go:embed refuses one) and its target is
+  # not keyed, and a directory's own mode is its parent's (a set-group-id parent, as on a Kubernetes
+  # volume with an fsGroup, passes its bit down) rather than anything git records. Extraction makes
+  # each parent directory.
+  (cd "$tree" && find . -type f -print0 | sort -z) > "$scratch/files" ||
+    fail "could not list the files of $commit"
+  tar -cf "$scratch/tree.tar" -C "$tree" --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    --format=gnu --mode=a=rX,u+w,a-st --null --no-recursion --files-from="$scratch/files" ||
     fail "could not write the tree of $commit"
   key=$(sha256sum "$scratch/tree.tar") || fail "could not hash the tree of $commit"
   key=${key%% *}
