@@ -206,13 +206,13 @@ func runSeedFinish(args []string) error {
 	var f seedFinishFlags
 	f.register(fs)
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]]")
-		fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; for Dispatch's")
-		fmt.Fprintln(fs.Output(), "block-index backfill; for the search-items fill to record itself done with an empty search_items_queue; and")
-		fmt.Fprintln(fs.Output(), "for the priority-members fill (priority_members_fill) to record itself done. A build without a wait's tables")
-		fmt.Fprintln(fs.Output(), "skips that wait. With -url, it then waits for embeddings, bounded by -embed-timeout. It deletes the seed's idempotency keys")
-		fmt.Fprintln(fs.Output(), "(request_keys) when the build has them, vacuums the seeded database and installs the commit-time trigger.")
-		fmt.Fprintln(fs.Output(), "Use -embed-progress to write a progress record.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]]")
+		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; for Dispatch's")
+		_, _ = fmt.Fprintln(fs.Output(), "block-index backfill; for the search-items fill to record itself done with an empty search_items_queue; and")
+		_, _ = fmt.Fprintln(fs.Output(), "for the priority-members fill (priority_members_fill) to record itself done. A build without a wait's tables")
+		_, _ = fmt.Fprintln(fs.Output(), "skips that wait. With -url, it then waits for embeddings, bounded by -embed-timeout. It deletes the seed's idempotency keys")
+		_, _ = fmt.Fprintln(fs.Output(), "(request_keys) when the build has them, vacuums the seeded database and installs the commit-time trigger.")
+		_, _ = fmt.Fprintln(fs.Output(), "Use -embed-progress to write a progress record.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {

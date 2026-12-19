@@ -110,11 +110,11 @@ func runGitHubFake(args []string) error {
 }
 
 func printLoadgenUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage: loadgen <command> [flags]\n\ncommands:")
+	_, _ = fmt.Fprintln(w, "usage: loadgen <command> [flags]\n\ncommands:")
 	for _, cmd := range loadgenCommands {
-		fmt.Fprintf(w, "  %-21s %s\n", cmd.name, cmd.summary)
+		_, _ = fmt.Fprintf(w, "  %-21s %s\n", cmd.name, cmd.summary)
 	}
-	fmt.Fprintln(w, "\nRun \"loadgen <command> -h\" for the command's usage and flags.")
+	_, _ = fmt.Fprintln(w, "\nRun \"loadgen <command> -h\" for the command's usage and flags.")
 }
 
 // runLoadgen returns the exit status and, for subcommand help, the flag set it printed.
@@ -148,10 +148,10 @@ func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 			message = safeFlagDiagnostic(message)
 			status = 2
 		}
-		fmt.Fprintf(stderr, "loadgen %s: %s\n", cmd.name, message)
+		_, _ = fmt.Fprintf(stderr, "loadgen %s: %s\n", cmd.name, message)
 		return status, nil
 	}
-	fmt.Fprintf(stderr, "loadgen: unknown command %q\n\n", args[0])
+	_, _ = fmt.Fprintf(stderr, "loadgen: unknown command %q\n\n", args[0])
 	printLoadgenUsage(stderr)
 	return 2, nil
 }
@@ -163,11 +163,11 @@ func newCommandFlagSet(name, synopsis, description string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.Usage = func() {
 		w := fs.Output()
-		fmt.Fprintf(w, "usage: loadgen %s", name)
+		_, _ = fmt.Fprintf(w, "usage: loadgen %s", name)
 		if synopsis != "" {
-			fmt.Fprintf(w, " %s", synopsis)
+			_, _ = fmt.Fprintf(w, " %s", synopsis)
 		}
-		fmt.Fprintf(w, "\n\n%s\n", description)
+		_, _ = fmt.Fprintf(w, "\n\n%s\n", description)
 		fs.PrintDefaults()
 	}
 	return fs

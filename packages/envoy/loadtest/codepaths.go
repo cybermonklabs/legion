@@ -953,8 +953,8 @@ func runCodepaths(args []string) error {
 	notesPath := fs.String("residual-notes", "", "a markdown file whose list lines are what the replay does not reproduce")
 	out := fs.String("out", "", "the directory that receives CODEPATHS.md and codepaths.json (required)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen codepaths -step <step dir> -out <dir> [flags]")
-		fmt.Fprintln(fs.Output(), "Reads profiles from a load step, including a replay. Writes CODEPATHS.md and codepaths.json, comparing CPU and memory by code path with the outage.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen codepaths -step <step dir> -out <dir> [flags]")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads profiles from a load step, including a replay. Writes CODEPATHS.md and codepaths.json, comparing CPU and memory by code path with the outage.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {

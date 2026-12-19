@@ -37,7 +37,7 @@ func readGitHubFakeWindow(ctx context.Context, client *http.Client, url string, 
 		if err != nil {
 			return nil, err
 		}
-		defer body.Close()
+		defer func() { _ = body.Close() }()
 		var counts githubfake.Counts
 		if err := json.NewDecoder(body).Decode(&counts); err != nil {
 			return nil, fmt.Errorf("the GitHub fake's counts at %s: %w", at.UTC().Format(time.RFC3339), err)

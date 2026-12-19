@@ -274,7 +274,7 @@ func verifyDumpParts(dir string, m *dumpManifest) error {
 		}
 		h := sha256.New()
 		n, err := io.Copy(h, f)
-		f.Close()
+		_ = f.Close()
 		if err != nil {
 			return fmt.Errorf("part %s: %w", p.Name, err)
 		}
@@ -389,7 +389,7 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	if err != nil {
 		return copySource{}, fmt.Errorf("connect to the target: %w", err)
 	}
-	defer conn.Close(context.WithoutCancel(ctx))
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	var tables int
 	if err := conn.QueryRow(ctx, `select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		where n.nspname = 'public' and c.relkind in ('r', 'p')`).Scan(&tables); err != nil {
@@ -448,7 +448,7 @@ func copyPartInto(ctx context.Context, conn *pgx.Conn, path string, step dumpLoa
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	cols := make([]string, len(step.Columns))
 	for i, c := range step.Columns {
 		cols[i] = pgx.Identifier{c}.Sanitize()

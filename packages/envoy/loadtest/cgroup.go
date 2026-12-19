@@ -463,10 +463,10 @@ type stepFailedReason struct {
 func runCgroupMerge(args []string) error {
 	fs := newCommandFlagSet("cgroup-merge", "", "")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen cgroup-merge <step dir> <cgroup.jsonl>")
-		fmt.Fprintln(fs.Output(), "writes <step dir>/cgroup.json from the samples in the window of <step dir>/meta.json, and fills")
-		fmt.Fprintln(fs.Output(), "the CPU fields of <step dir>/summary.json's replay block from the dispatch role's samples")
-		fmt.Fprintln(fs.Output(), `
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen cgroup-merge <step dir> <cgroup.jsonl>")
+		_, _ = fmt.Fprintln(fs.Output(), "writes <step dir>/cgroup.json from the samples in the window of <step dir>/meta.json, and fills")
+		_, _ = fmt.Fprintln(fs.Output(), "the CPU fields of <step dir>/summary.json's replay block from the dispatch role's samples")
+		_, _ = fmt.Fprintln(fs.Output(), `
 cgroup.json fields:
   window_start, window_end, window_s, failed, failures and roles.
   Each failures entry has role and reason. The list is omitted when empty.

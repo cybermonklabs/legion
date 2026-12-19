@@ -401,8 +401,10 @@ func TestTheRestoreRefusesAChangedPartBeforeItLoadsAnything(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer f.Close()
 		if _, err := f.WriteString("-- changed after the writer wrote the manifest\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
 			t.Fatal(err)
 		}
 	}, "part masked-post-data.sql")
