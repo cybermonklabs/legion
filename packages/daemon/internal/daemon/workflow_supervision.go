@@ -143,7 +143,7 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 	if w.heldBack(f) {
 		return
 	}
-	err := w.applyLive(ctx, func(ctx context.Context) error { return w.applyTerminal(ctx, c, state) })
+	err := w.applyLive(ctx, f, func(ctx context.Context) error { return w.applyTerminal(ctx, c, state) })
 	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, f, err)
 }
 

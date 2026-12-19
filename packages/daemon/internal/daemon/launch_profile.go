@@ -31,7 +31,7 @@ func (w *workflowRuntime) launchStarted(c supervise.Claim) bool {
 	if w.heldBack(f) {
 		return false
 	}
-	err := w.applyLive(ctx, func(ctx context.Context) error { return w.applyLaunch(ctx, fact) })
+	err := w.applyLive(ctx, f, func(ctx context.Context) error { return w.applyLaunch(ctx, fact) })
 	return w.settleLive(ctx, launchUnappliedLine, launchFactFailedAlert, f, err)
 }
 

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
 	"slices"
 	"sync"
 	"time"
@@ -23,11 +26,15 @@ import (
 // that fails to apply must not stop a project's daemon at every start, as the ready of
 // INFRA-8856's planner stopped INFRA's on 2026-12-19. So a failure is sorted:
 //
-//   - The store's (storeFailure): a failure the Transact policy calls transient (a lost
-//     connection, a failover, a deadlock or serialization failure, a server starting or
-//     stopping, a commit shown not to have happened), a commit whose outcome the store could not
-//     say, or a schema the binary is ahead of (42703, 42P01). Live, it is tried again on backoff
-//     until it lands or the daemon stops (applyLive), and what is left stops the daemon (w.failed),
+//   - The store's (storeFailure): a failure the Transact policy calls transient (a failover, a
+//     deadlock or serialization failure, a server starting or stopping, a commit shown not to
+//     have happened, a write pgx knows never reached the server), a commit whose outcome the
+//     store could not say, a lost connection whatever pgx marks it (a connection the store would
+//     not open, *pgconn.ConnectError: a refused dial, a rotated password; a reset or a close
+//     after the statement was sent: *net.OpError, io.EOF, io.ErrUnexpectedEOF,
+//     pgconn.ErrConnClosed), or a schema the binary is ahead of (42703, 42P01). Live, one the
+//     Transact policy calls transient is tried again on backoff until it lands or the daemon
+//     stops, each failed attempt logged (applyLive), and what is left stops the daemon (w.failed),
 //     as every failed fact did before: the claim's state is durable, and the next boot migrates
 //     and replays it. At a replay it ends the boot, as before.
 //   - The fact's own: the store judged the fact, or the workflow refused it. The daemon goes on
@@ -40,16 +47,25 @@ import (
 // the launch the claim stores (replayTerminal). The hold keeps the claim's later facts from being
 // applied in this boot, but not the claim from moving on: a ready the claim has moved past by the
 // next boot (its next turn writes it working, a later launch writes another launch) is not
-// applied again.
+// applied again. A launch row whose fact fails at every boot holds its claim at every boot, until
+// a release that fixes the defect, or a change of the state the fact reads, lets that row apply.
 
-// Lines at ERROR of a fact left unapplied (factUnapplied), of one held back behind it (heldBack),
-// and of one the store refused (settleLive).
+// Lines of a fact left unapplied (factUnapplied), of one held back behind it (heldBack), and of
+// one the store refused (settleLive), each at ERROR, and of each failed attempt of a live apply
+// (applyLive), at WARN for the first attemptWarnings attempts and at ERROR after them.
 const (
 	terminalUnappliedLine = "legion daemon left a claim's terminal fact unapplied"
 	launchUnappliedLine   = "legion daemon left a claim's launch fact unapplied"
 	heldBackLine          = "legion daemon held back a claim's fact behind an earlier one it left unapplied"
 	storeRefusedLine      = "legion daemon could not apply a claim's fact: the store refused it, and the daemon stops"
+	attemptFailedLine     = "legion daemon's attempt to apply a claim's fact failed"
 )
+
+// attemptWarnings is how many failed attempts of a live apply applyLive logs at WARN before it
+// logs each at ERROR. The first three attempts and the waits after them span seven seconds of
+// fault.Backoff; a failure still there after them holds the claim's machine long enough to be
+// read as an error.
+const attemptWarnings = 3
 
 // The kinds of the alerts factUnapplied raises (alertline.Alert.Kind), each keyed by the fact's
 // event id; past factAlertCap of a kind in a boot, one alert keyed <kind>/more.
@@ -136,9 +152,20 @@ func (u *unappliedFacts) leave(token claim.Token, kind, event string) (each, mor
 }
 
 // storeFailure says whether err, a failed apply of a claim's fact, is the store's rather than the
-// fact's own (this file's header).
+// fact's own (this file's header). A lost connection is the store's whatever the Transact policy
+// calls it: a refused dial carries no SQLSTATE and is not SafeToRetry (errors.As finds the
+// *pgconn.ConnectError inside BeginRaw's joined error), and pgx answers a reset or a close after
+// the statement was sent with the raw *net.OpError, io.ErrUnexpectedEOF or pgconn.ErrConnClosed,
+// none marked SafeToRetry. A handler's reads before the transaction bring none of these here: a
+// failed read is logged and dropped (the engine's ReadFact).
 func storeFailure(err error) bool {
 	if errors.Is(err, pg.ErrCommitOutcomeUnknown) || fault.PostgresCode(fault.Transact, "", err).Class == fault.Transient {
+		return true
+	}
+	var connect *pgconn.ConnectError
+	var network *net.OpError
+	if errors.As(err, &connect) || errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, pgconn.ErrConnClosed) {
 		return true
 	}
 	var refused *pgconn.PgError
@@ -161,13 +188,27 @@ func (w *workflowRuntime) lifetime() context.Context {
 	return w.life
 }
 
-// applyLive applies a claim's fact as it happens (apply, on ctx, which no deadline and no
+// applyLive applies f, a claim's fact, as it happens (apply, on ctx, which no deadline and no
 // cancellation ends: terminal's header says why), and tries a failure the store may clear again on
-// backoff until one lands (pg.UntilCommitted), until the daemon stops (lifetime). Each attempt runs
-// on ctx, so each waits out the fact serializer. A retry is safe: the fact's event id makes a
-// committed first attempt a duplicate that applies nothing.
-func (w *workflowRuntime) applyLive(ctx context.Context, apply func(context.Context) error) error {
-	return pg.UntilCommitted(w.lifetime(), pg.RetryDaemonStore, w.pool, func(context.Context, int) error { return apply(ctx) })
+// backoff until one lands (pg.UntilCommitted), until the daemon stops (lifetime). The claim's
+// machine waits on the attempts inside its decision, so each failed one is logged, with the claim,
+// the fact's event id, the attempt and the error: at WARN for the first attemptWarnings, at ERROR
+// after them, so a failure that persists (a full disk, 53100) shows in the log at each attempt.
+// Each attempt runs on ctx, so each waits out the fact serializer. A retry is safe: the fact's
+// event id makes a committed first attempt a duplicate that applies nothing.
+func (w *workflowRuntime) applyLive(ctx context.Context, f supervisionFact, apply func(context.Context) error) error {
+	return pg.UntilCommitted(w.lifetime(), pg.RetryDaemonStore, w.pool, func(_ context.Context, attempt int) error {
+		err := apply(ctx)
+		if err != nil {
+			level := slog.LevelWarn
+			if attempt > attemptWarnings {
+				level = slog.LevelError
+			}
+			w.log.Log(ctx, level, attemptFailedLine, "claim", f.claim, "issue", f.issue, "launch", f.launch, "state", f.what,
+				"event", f.event, "attempt", attempt, "error", err)
+		}
+		return err
+	})
 }
 
 // settleLive is what the daemon does with the answer of a live apply of f (applyLive): nothing
