@@ -427,3 +427,141 @@ func (r *schedulingRig) resumeLate(token claim.Token) {
 	}
 	r.t.Fatalf("resume %s: %d %s", token, status, body)
 }
+
+// TestPodUpdateSchedulingTesterSlowRecoveryLive: two other rounds' replacement calls fail, so their
+// records stand, and every read of those acts waits as two API reads that run out their 30-second
+// timeouts would (55 s) and fails, as under a slow API server. Q's round is open across it. Q's
+// late role must still be asked within two minutes of its last ready, and Q decided within two
+// minutes of its bound.
+func TestPodUpdateSchedulingTesterSlowRecoveryLive(t *testing.T) {
+	fixtureenv.Live(t)
+	const r1, r2, q = "SCHED-21", "SCHED-22", "SCHED-23"
+	a, b, c := schedulingRoles.A, schedulingRoles.B, schedulingRoles.C
+	seeds := map[string][]claim.Role{r1: {a}, r2: {a}, q: {a, b, c}}
+	r := newSchedulingRig(t, true, seeds)
+	for issue, roles := range seeds {
+		for _, role := range roles {
+			if !r.ready(r.token(issue, role), time.Now().Add(12*time.Minute)) {
+				t.Fatalf("setup: %s never ready", r.token(issue, role))
+			}
+		}
+	}
+	r.assertPod(r.token(q, a))
+	r.suspendBy(r.token(q, c), supervise.SuspendedByReleased)
+	suspended := time.Now().UTC()
+	r.rt.mu.Lock()
+	r.rt.failReplace = map[string]bool{r1: true, r2: true}
+	r.rt.slowAct = map[string]time.Duration{r1: 55 * time.Second, r2: 55 * time.Second}
+	r.rt.mu.Unlock()
+
+	for _, issue := range []string{r1, r2} {
+		round, _, _ := r.open(issue)
+		token := r.token(issue, a)
+		if !r.until(time.Now().Add(3*time.Minute), func() bool { return r.stored(token).UpdateTaskedAt != nil }) {
+			t.Fatalf("setup: %s was never asked", token)
+		}
+		r.tell(token, schedulingPlan{Answer: round, Report: true})
+	}
+	slowSince := time.Time{}
+	if !r.until(time.Now().Add(8*time.Minute), func() bool {
+		reads := map[string]bool{}
+		for _, call := range r.rt.observations() {
+			if call.Method == "ReadAct" && !call.Ended.IsZero() && call.Ended.Sub(call.Started) >= 50*time.Second {
+				reads[call.Issue] = true
+				if slowSince.IsZero() || call.Started.Before(slowSince) {
+					slowSince = call.Started
+				}
+			}
+		}
+		return reads[r1] && reads[r2]
+	}) {
+		t.Fatal("setup: the two failed replacements' records were never read slowly")
+	}
+	fmt.Printf("SLOW-RECOVERY records-slow-since=%s\n", slowSince.Format(time.RFC3339Nano))
+
+	qr, qo, qb := r.openWithin(q, 8*time.Minute)
+	qRow := r.newRoundRow(q, qr, qo, qb)
+	qRow["dueAtBound"] = true
+	for _, role := range []claim.Role{a, b} {
+		row := r.selectClaim(r.token(q, role), qr, qo, qb)
+		r.checkAsk(row, qo.Add(schedulingLimit))
+	}
+	r.tell(r.token(q, a), schedulingPlan{Answer: qr, Report: true})
+	r.tell(r.token(q, b), schedulingPlan{Report: true})
+
+	resumeAt := qo.Add(5 * time.Minute)
+	if wait := time.Until(resumeAt); wait > 0 {
+		time.Sleep(wait)
+	}
+	r.resumeLate(r.token(q, c))
+	var cRow map[string]any
+	var cDeadline time.Time
+	cAsked := false
+	for time.Now().Before(qb.Add(6 * time.Minute)) {
+		now := time.Now().UTC()
+		if cRow == nil {
+			x := r.stored(r.token(q, c))
+			if supervise.SaidReady(x.State) && x.Locator != nil && x.UpdateRound == qr && x.LastReady.After(suspended) {
+				cRow = r.selectClaim(x.Token, qr, qo, qb)
+				cDeadline = x.LastReady.Add(schedulingLimit)
+				r.tell(x.Token, schedulingPlan{Report: true})
+				fmt.Printf("SLOW-RECOVERY C-ready lastReady=%s bound=%s\n", x.LastReady.Format(time.RFC3339Nano), qb.Format(time.RFC3339Nano))
+			}
+		}
+		if cRow != nil && !cAsked && !now.Before(cDeadline) {
+			r.checkAsk(cRow, cDeadline)
+			cAsked = true
+		}
+		if now.Before(qb) && len(r.logLines(schedulingDecisionLog, qr)) > 0 {
+			r.failOnce("slowrecovery-no-early-decision", "Q decided before its bound with B and C unanswered")
+		}
+		if !now.Before(qb) && len(r.logLines(schedulingDecisionLog, qr)) > 0 && cAsked {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	for _, line := range r.logLines("supervise: pod update scheduling pass completed", "") {
+		if line["mode"] == "walk" {
+			fmt.Printf("SLOW-RECOVERY walk startedAt=%v seconds=%v walkSeconds=%v\n", line["startedAt"], line["seconds"], line["walkSeconds"])
+		}
+	}
+	for _, line := range r.logLines(schedulingDecisionLog, qr) {
+		at, _ := lineTime(line, "decidedAt")
+		fmt.Printf("SLOW-RECOVERY Q-decided decidedAt=%s afterBound=%s\n", at.Format(time.RFC3339Nano), at.Sub(qb))
+	}
+	r.require("slowrecovery-C-eligible", cRow != nil, "Q's late role never became ready and round-bearing")
+	r.decide(qRow, qb, qb.Add(schedulingLimit))
+	r.finish()
+}
+
+// openWithin is the rig's open with a longer wait: under slow walks a round opens only at the end
+// of the walk that reads its drift.
+func (r *schedulingRig) openWithin(issue string, within time.Duration) (string, time.Time, time.Time) {
+	for _, candidate := range r.group(issue) {
+		r.mu.Lock()
+		r.candidates[candidate.Token] = candidate
+		r.mu.Unlock()
+	}
+	r.rt.mu.Lock()
+	r.rt.drift[issue] = true
+	r.rt.mu.Unlock()
+	var round string
+	var opened time.Time
+	if !r.until(time.Now().Add(within), func() bool {
+		for _, c := range r.group(issue) {
+			if c.UpdateRound == "" || c.UpdateOpenedAt == nil {
+				return false
+			}
+			round = c.UpdateRound
+			if opened.IsZero() || c.UpdateOpenedAt.Before(opened) {
+				opened = *c.UpdateOpenedAt
+			}
+		}
+		return round != ""
+	}) {
+		r.t.Fatalf("setup: no round over %s within %s", issue, within)
+	}
+	bound := opened.Add(schedulingGrace)
+	fmt.Printf("ROUND issue=%s round=%s opened=%s effectiveBound=%s\n", issue, round, opened.Format(time.RFC3339Nano), bound.Format(time.RFC3339Nano))
+	return round, opened, bound
+}

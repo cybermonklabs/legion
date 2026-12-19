@@ -63,6 +63,8 @@ type schedulingRuntime struct {
 	orphan       *schedulingBarrier
 	replacements map[string]*schedulingBarrier
 	awaiting     map[claim.Token]runtime.Locator
+	failReplace  map[string]bool
+	slowAct      map[string]time.Duration
 }
 
 func (r *schedulingRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -144,7 +146,11 @@ func (r *schedulingRuntime) ReplacePod(ctx context.Context, k runtime.Known, due
 	defer func() { finish(err) }()
 	r.mu.Lock()
 	b := r.replacements[issue]
+	failed := r.failReplace[issue]
 	r.mu.Unlock()
+	if failed {
+		return errors.New("tester fixture: the API server timed out on the replacement")
+	}
 	if b != nil {
 		b.once.Do(func() { close(b.entered) })
 		// The actual call is normally bounded to one sweep interval. The proof's barrier is
@@ -191,7 +197,25 @@ func (r *schedulingRuntime) IssuePodDrift(ctx context.Context, issue, pod string
 	return r.injected(issue, reasons, err)
 }
 
+// ReadAct is the real read, except for an issue the tester's slow-recovery case names: there it
+// waits as two API reads that each run out their 30-second timeout would, then fails, so the
+// record stands for the next walk.
 func (r *schedulingRuntime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	r.mu.Lock()
+	slow := r.slowAct[issue]
+	r.mu.Unlock()
+	if slow > 0 {
+		finish := r.record("ReadAct", issue, "")
+		select {
+		case <-time.After(slow):
+		case <-ctx.Done():
+			finish(ctx.Err())
+			return ctx.Err()
+		}
+		err := errors.New("tester fixture: the API server did not answer the act's reads within their timeouts")
+		finish(err)
+		return err
+	}
 	return r.real.ReadAct(ctx, issue, act, decide)
 }
 func (r *schedulingRuntime) IssuePod(issue string) (string, bool) { return r.real.IssuePod(issue) }
