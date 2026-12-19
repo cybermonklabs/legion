@@ -28,10 +28,10 @@ func meaningVectorHideFixture(t *testing.T, database *store.Store, project strin
 		{"seed the project", `insert into projects (key, name, default_assignee) values ($1, 'Upkept', 'alice@d.example')`, nil},
 		{"seed the document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
 			values ($2::uuid, $1, 'hidden', 'Hidden', 'doc', '{"kind":"user","id":"alice"}')`, []any{document}},
-		{"record the project label fill finished", `update embeddings_project_key_backfill set done = true where $1 <> ''`, nil},
+		{"record the project label fill finished", `update embeddings_project_key_backfill set done = true where $1::text <> ''`, nil},
 		{"embed the document's windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 			select 'document_block', $2 || '#b' || g, 'text ' || g, 'h' || g, 'h' || g, $3::vector, 'model', now()
-			  from generate_series(1, $4::int) g`, []any{document, embed.Literal(vector), store.MeaningVectorRebuildCopies}},
+			  from generate_series(1, $4::int) g where $1::text <> ''`, []any{document, embed.Literal(vector), store.MeaningVectorRebuildCopies}},
 	} {
 		if _, err := database.Pool.Exec(ctx, statement.sql, append([]any{project}, statement.arguments...)...); err != nil {
 			t.Fatalf("%s: %v", statement.why, err)
