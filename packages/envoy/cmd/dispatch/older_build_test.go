@@ -202,7 +202,7 @@ func writeNewerBuildCommand(dir string, newer int) (cmdtest.Command, error) {
 	if err := os.WriteFile(overlayFile, overlay, 0o600); err != nil {
 		return empty, fmt.Errorf("write the overlay: %w", err)
 	}
-	return cmdtest.Command{Name: "envoy-dispatch-newer", Flags: []string{"-overlay", overlayFile}}, nil
+	return cmdtest.Command{Name: "envoy-dispatch-newer", Flags: []string{"-tags", serverTag, "-overlay", overlayFile}}, nil
 }
 
 // createSpecThrough creates an issue of the project OLDR whose spec is markdown, through p, and

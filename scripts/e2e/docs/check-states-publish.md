@@ -112,7 +112,7 @@ Built from a commit whose server appends `check.state_changed`, such as `0ba2915
 
 ```sh
 git -C <checkout> worktree add --detach "$TMPDIR/<appending tree>" 0ba29150f1a6
-go -C "$TMPDIR/<appending tree>/packages/envoy" build -o "$TMPDIR/envoy-dispatch-appends" ./cmd/dispatch
+go -C "$TMPDIR/<appending tree>/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-appends" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-appends" bash scripts/e2e/check-states-publish.sh
 # → FAIL open-head, FAIL former-head, FAIL no-change, FAIL test-handoff and
 #   FAIL test-handoff-unsettled, each "check.state_changed envelope(s) of ACME-1 came after …", exit 1
