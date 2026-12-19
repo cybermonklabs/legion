@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -46,6 +47,10 @@ const runtimeName = "legion"
 const runtimeRepo = runtimeOwner + "/" + runtimeName
 const runtimeRepoPath = "/repos/" + runtimeRepo
 const runtimeInputKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+// runtimeActionsApp is GitHub Actions' App, which creates the runs of the repository's workflows
+// and which main's ruleset requires CI's checks from.
+const runtimeActionsApp = 15368
 
 // The stand-ins replace only GitHub and the network boundary in front of the real worker.
 // Grouping, state transitions, git, attribution, comments, API reads and the CLI are real.
@@ -83,9 +88,10 @@ type runtimePull struct {
 	MergedAt      time.Time
 }
 
-// runtimePullFile is the one file pull request number edits, which the base commit adds:
-// pkg/one.go, pkg/two.go and pkg/three.go for the first three, which the staging scenarios name,
-// and pkg/p<number>.go for each later one.
+// runtimePullFile is pull request number's own file, which the base commit adds: pkg/one.go,
+// pkg/two.go and pkg/three.go for the first three, which the staging scenarios name, and
+// pkg/p<number>.go for each later one. The pull request edits it unless the scenario names another
+// pull request's for it (pullFile).
 func runtimePullFile(number int) string {
 	if number <= 3 {
 		return []string{"pkg/one.go", "pkg/two.go", "pkg/three.go"}[number-1]
@@ -113,17 +119,36 @@ type runtimeRun struct {
 	Push                                          int
 }
 type runtimeCheck struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	Head       string `json:"head_sha"`
-	ExternalID string `json:"external_id"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion,omitempty"`
-	Output     any    `json:"output,omitempty"`
+	ID         int64         `json:"id"`
+	Name       string        `json:"name"`
+	Head       string        `json:"head_sha"`
+	ExternalID string        `json:"external_id"`
+	Status     string        `json:"status"`
+	Conclusion string        `json:"conclusion,omitempty"`
+	Output     any           `json:"output,omitempty"`
+	Suite      *runtimeSuite `json:"check_suite,omitempty"`
 	App        struct {
 		ID int64 `json:"id"`
 	} `json:"app"`
 }
+
+// runtimeSuite is the check suite GitHub lists a check run in.
+type runtimeSuite struct {
+	ID int64 `json:"id"`
+}
+
+// runtimeCIRun is a check run named Name that completed with Conclusion at a pull request's head,
+// which the listener's CI record there holds and GitHub lists, in a check suite of its own: by App,
+// GitHub Actions' where it is 0, whose workflow_run delivery the record folded unless Unfolded
+// says it never reached the listener. A Rerun is instead a run of attempt 2 of the suite of the
+// run before it, started after that attempt, whose own workflow_run delivery the record folds:
+// where the run before it is Unfolded, the record holds the later attempt and none of the earlier.
+type runtimeCIRun struct {
+	Name, Conclusion string
+	App              int64
+	Unfolded, Rerun  bool
+}
+
 type runtimeScenario struct {
 	Name                      string
 	Failure                   string // one, two, unrelated, missing, incomplete, stale
@@ -143,16 +168,28 @@ type runtimeScenario struct {
 	// member's issue publishes an open gate, as its Legion daemon would.
 	Gates map[int]bool
 	// Pulls is how many pull requests the scenario opens, 3 where it is 0, each editing a file of
-	// its own (runtimePullFile).
+	// its own (runtimePullFile) unless SameFile names another's.
 	Pulls int
-	// OneIssue titles every pull request for ACME-1, so all of them are that issue's.
-	OneIssue bool
-	// Verification is ACME-1's Verification document, which the real CLI writes once the server
-	// is healthy and before any pull request is published; none where it is "".
-	Verification string
-	// ExtraChecks are, by pull request number, more check names and their conclusions in that
-	// pull request's CI record at its head.
-	ExtraChecks map[int]map[string]string
+	// SameFile names, by pull request number, the pull request whose file it edits too, with other
+	// content, so that the two conflict.
+	SameFile map[int]int
+	// Issues is the number of the issue each pull request names in its title, by pull request
+	// number: ACME-<number> where it names none. ACME-1 to ACME-3 and each issue it names are
+	// stored, ranked in their numbers' order.
+	Issues map[int]int
+	// Verifications is each issue's Verification document, by issue number, which the real CLI
+	// writes once the server is healthy and before any pull request is published.
+	Verifications map[int]string
+	// CreateStaged lets the server create what its block schema stages for the next version, as a
+	// check that names branches (DISPATCH_TEST_CREATE_STAGED).
+	CreateStaged bool
+	// CIRuns are, by pull request number, more check runs at its head (runtimeCIRun).
+	CIRuns map[int][]runtimeCIRun
+	// Overflowed are the pull requests whose head the listener also keyed under the repository's
+	// name spelled in capitals, in a record past its size: the settler's reader, which reads every
+	// key of a head, reads the head overflowed, while the window's, which reads the one key of the
+	// name as the window spells it, reads its runs.
+	Overflowed []int
 }
 type mergeBotRuntime struct {
 	t                                                                      *testing.T
@@ -331,7 +368,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	h.base = h.origin.Commit(t, h.work, h.origin.SHA("main"), "runtime base", baseFiles)
 	h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
 	for i := range pulls {
-		file := runtimePullFile(i + 1)
+		file := h.pullFile(i + 1)
 		parent, baseRef := h.base, "main"
 		if scenario.Stacked && i == 1 {
 			parent, baseRef = h.pulls[0].Head, "feature-1"
@@ -355,7 +392,17 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		('ACME-3','ACME',3,'Third member','{"kind":"user","id":"alice"}','C')`); err != nil {
 		t.Fatal(err)
 	}
-	for number := 1; number <= 3; number++ {
+	issues := 3
+	for _, issue := range scenario.Issues {
+		issues = max(issues, issue)
+	}
+	for number := 4; number <= issues; number++ {
+		if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank) values($1,'ACME',$2,$3,'{"kind":"user","id":"alice"}',$4)`,
+			fmt.Sprintf("ACME-%d", number), number, fmt.Sprintf("Member %d", number), string(rune('A'+number-1))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for number := 1; number <= issues; number++ {
 		open, given := scenario.Gates[number]
 		if !given {
 			open = true
@@ -370,27 +417,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	_, h.nats = testnats.Start(t)
 	ci := makeCIStateBucket(t, h.nats)
 	t.Cleanup(ci.StopWatch)
-	for _, p := range h.pulls {
-		checks := []string{"ci-ok", "pr-title"}
-		if p.BaseRef == "main" {
-			checks = append(checks, "private-names")
-		}
-		for _, name := range slices.Sorted(maps.Keys(scenario.ExtraChecks[p.Number])) {
-			checks = append(checks, name)
-		}
-		for i, check := range checks {
-			conclusion := "success"
-			if check == "pr-title" && p.Number == scenario.FailedTitle {
-				conclusion = "failure"
-			}
-			if extra, held := scenario.ExtraChecks[p.Number][check]; held {
-				conclusion = extra
-			}
-			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: owner, Repo: name, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
+	h.recordCI(ci)
 	_, h.pem = githubtest.Key(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: h.serveGitHub})
 	h.githubURL = github.URL
@@ -470,8 +497,8 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		t.Fatal(err)
 	}
 	h.startServer()
-	if scenario.Verification != "" {
-		h.cli("artifact", "--issue", "ACME-1", "--name", "verification.md", "--content", scenario.Verification)
+	for _, issue := range slices.Sorted(maps.Keys(scenario.Verifications)) {
+		h.cli("artifact", "--issue", fmt.Sprintf("ACME-%d", issue), "--name", "verification.md", "--content", scenario.Verifications[issue])
 	}
 	if scenario.BeforePublish != nil {
 		scenario.BeforePublish(h)
@@ -497,6 +524,90 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	})
 	close(h.ready)
 	return h
+}
+
+// pullFile is the one file pull request number edits: its own (runtimePullFile), or that of the
+// pull request the scenario names for it (runtimeScenario.SameFile).
+func (h *mergeBotRuntime) pullFile(number int) string {
+	if other, held := h.scenario.SameFile[number]; held {
+		return runtimePullFile(other)
+	}
+	return runtimePullFile(number)
+}
+
+// recordCI writes each pull request's CI record at its head through the listener's store, as the
+// listener writes GitHub's webhooks: ci-ok, pr-title and, on main, private-names, with no App or
+// suite, each a success but a title the scenario fails (FailedTitle); then each of its CIRuns as a
+// check_run delivery with its App and suite, and the suite's workflow_run delivery of its attempt
+// unless the run says it never came, each of which the GitHub stand-in lists too. Last, each pull
+// request the scenario overflows gets runs under the repository's name in capitals until the store
+// refuses one past the record's bound and writes that record overflowed.
+func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
+	t := h.t
+	owner, name, _ := strings.Cut(h.repo(), "/")
+	for _, p := range h.pulls {
+		number := strconv.Itoa(p.Number)
+		checks := []string{"ci-ok", "pr-title"}
+		if p.BaseRef == "main" {
+			checks = append(checks, "private-names")
+		}
+		for i, check := range checks {
+			conclusion := "success"
+			if check == "pr-title" && p.Number == h.scenario.FailedTitle {
+				conclusion = "failure"
+			}
+			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: owner, Repo: name, Number: number, SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var suite int64
+		var started time.Time
+		for i, run := range h.scenario.CIRuns[p.Number] {
+			id := int64(p.Number*10 + len(checks) + i)
+			attempt := 1
+			if run.Rerun {
+				attempt, started = 2, started.Add(2*time.Minute)
+			} else {
+				suite, started = id, time.Now().UTC().Add(-10*time.Minute)
+			}
+			app := run.App
+			if app == 0 {
+				app = runtimeActionsApp
+			}
+			completed := started.Add(30 * time.Second).Format(time.RFC3339Nano)
+			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: owner, Repo: name, Number: number, SHA: p.Head, AppID: strconv.FormatInt(app, 10),
+				CheckName: contracts.CheckNameKey(run.Name), CheckRunID: uint64(id), SuiteID: strconv.FormatInt(suite, 10), Status: "completed", Conclusion: run.Conclusion,
+				ObservedAt: completed, StartedAt: started.Format(time.RFC3339Nano), CompletedAt: completed}); err != nil {
+				t.Fatal(err)
+			}
+			if app == runtimeActionsApp && !run.Unfolded {
+				if err := ci.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{Owner: owner, Repo: name, Number: number, SHA: p.Head, SuiteID: strconv.FormatInt(suite, 10),
+					Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: strconv.FormatInt(suite, 10), Attempt: attempt,
+					RunStartedAt: started.Add(-time.Second).Format(time.RFC3339Nano)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := runtimeCheck{ID: id, Name: run.Name, Head: p.Head, Status: "completed", Conclusion: run.Conclusion, Suite: &runtimeSuite{ID: suite}}
+			check.App.ID = app
+			h.checks = append(h.checks, check)
+		}
+	}
+	for _, number := range h.scenario.Overflowed {
+		p := h.pulls[number-1]
+		overflowed := false
+		for i := 0; i < 200 && !overflowed; i++ {
+			err := ci.Record(t.Context(), contracts.CIObservation{Owner: strings.ToUpper(owner), Repo: strings.ToUpper(name), Number: strconv.Itoa(number), SHA: p.Head,
+				CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(100000 + i), Status: "completed", Conclusion: "success",
+				ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)})
+			overflowed = errors.Is(err, bus.ErrTooLarge)
+			if err != nil && !overflowed {
+				t.Fatal(err)
+			}
+		}
+		if !overflowed {
+			t.Fatalf("200 runs of #%d under %s fit its record, want one refused past the record's bound", number, strings.ToUpper(h.repo()))
+		}
+	}
 }
 
 // seedInactiveIntents journals the writes a live bot owes, which an inactive one must not make:
@@ -541,6 +652,9 @@ func (h *mergeBotRuntime) startServer() {
 		env["DISPATCH_TEST_MERGE_BOT_FAST"] = "1"
 	}
 	env["GOMAXPROCS"] = "4"
+	if h.scenario.CreateStaged {
+		env["DISPATCH_TEST_CREATE_STAGED"] = "1"
+	}
 	if !h.scenario.NoRetrySetting {
 		env["DISPATCH_MERGE_BOT_RETRY_RECORD"] = "on"
 	}
@@ -609,22 +723,24 @@ func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 }
 
 // pullTitle is the title of pull request number, which attributes it to its issue: ACME-<number>,
-// or ACME-1 where the scenario opens every pull request for one issue (runtimeScenario.OneIssue).
+// or the issue the scenario names for it (runtimeScenario.Issues).
 func (h *mergeBotRuntime) pullTitle(number int) string {
-	if h.scenario.OneIssue {
-		return fmt.Sprintf("ACME-1: Runtime member %d", number)
+	if issue, held := h.scenario.Issues[number]; held {
+		return fmt.Sprintf("ACME-%d: Runtime member %d", issue, number)
 	}
 	return fmt.Sprintf("ACME-%d: Runtime member", number)
 }
 
-// listings is how many times the GitHub stand-in was asked to list a commit's check runs, whatever
-// the query names (a check's name, a filter, a page): the read a results read of a check CI proves
-// makes at each head it lists (githubapp.CommitCheckRuns).
-func (h *mergeBotRuntime) listings() int {
+// listingsAt is how many times the GitHub stand-in was asked to list the check runs of one of
+// heads, whatever the query names (a check's name, a filter, a page): the read a results read of a
+// check CI proves makes at each head it lists (githubapp.CommitCheckRuns).
+func (h *mergeBotRuntime) listingsAt(heads []string) int {
 	listed := 0
 	for _, request := range h.recorder.all() {
 		path, _, _ := strings.Cut(request.URL, "?")
-		if request.Method == http.MethodGet && strings.Contains(path, "/commits/") && strings.HasSuffix(path, "/check-runs") {
+		_, commit, found := strings.Cut(path, "/commits/")
+		sha, listing := strings.CutSuffix(commit, "/check-runs")
+		if request.Method == http.MethodGet && found && listing && slices.Contains(heads, sha) {
 			listed++
 		}
 	}

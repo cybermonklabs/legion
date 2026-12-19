@@ -31,6 +31,7 @@ type runtimeControl struct {
 
 const runtimeBot = "packages/envoy/internal/dispatch/mergebot/"
 const runtimeWorker = "packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go"
+const runtimeResultsCI = "packages/envoy/internal/dispatch/api/results_ci.go"
 
 // Controls change the executable, not the expected result, the recorded verdict or the oracle.
 var runtimeControls = map[string]runtimeControl{
@@ -97,10 +98,35 @@ var runtimeControls = map[string]runtimeControl{
 		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) && mode != ModePrint {"},
 	}},
 	"attempt-start-moved": {"red", "attempt-one", "server", []runtimeMutation{{runtimeBot + "mergebotgithub/staging_reads.go", "owner, name, run, attempt)", "owner, name, run, 2)"}}},
+	// c-gate-surface's planted faults, each failing its own assertion of TestMergeBotResultsReadsRuntime.
+	//
+	// The gate's selection takes each run's App for the App of the run's name, so a run of any App
+	// counts, as the window's names counted at the base.
+	"results-any-app": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "if _, ok := wanted[run.Name]; ok {",
+		"if _, ok := wanted[run.Name]; ok {\n\t\t\tapps := map[string]int64{}\n\t\t\tmaps.Copy(apps, ciMap.Apps)\n\t\t\tapps[run.Name] = run.AppID\n\t\t\tciMap.Apps = apps"}}},
+	// The gate's read at a head reads the map's default App and none of its entries.
+	"results-no-map": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "ciSelectRecorded(recorded, ciMaps[refs.RepoKey(head.Repo)], asked",
+		"ciSelectRecorded(recorded, cichecks.Map{AppID: ciMaps[refs.RepoKey(head.Repo)].AppID}, asked"}}},
+	// The gate's ordinary read takes a check the record cannot decide for a read that failed.
+	"results-gap-read-failed": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "atHeads[index].undecided = ciCaseRecordUndecided", "atHeads[index].undecided = \"\""}}},
+	// The gate's read at a head takes a check the record cannot decide for a read that failed.
+	"results-gap-read-failed-at-head": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "at.undecided = ciCaseRecordUndecided", "at.undecided = ciCaseReadFailed"}}},
+	// The gate's read at a head reads each record twice.
+	"results-record-twice": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)",
+		"_, _ = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\trecorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)"}}},
 	// The gate's read at a head lists every head's check runs at GitHub, as a route's read does.
-	"results-lists-github": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/gate_results.go", "&ciSnapshotEvidence{repo: repo, checks: checks}", "nil"}}},
-	// The gate reads a check run the window's view holds failed as one that passed.
-	"snapshot-failed-is-pass": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/results_ci.go", "status: ciRunCompleted, conclusion: \"failure\"}", "status: ciRunCompleted, conclusion: \"success\"}"}}},
+	"results-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names)",
+		"atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, names, gate)"}}},
+	// The gate logs nothing of a check the record cannot decide.
+	"results-no-undecided-line": {"results", "", "server", []runtimeMutation{{runtimeResultsCI,
+		"func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, pulls []int, answers map[string]cichecks.Answer, gap string) {",
+		"func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, pulls []int, answers map[string]cichecks.Answer, gap string) {\n\treturn"}}},
+	// The gate's read at a head reads each record once more on a context that carries no count.
+	"results-watch-uncounted": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)",
+		"_, _ = readCIRecordedHead(context.Background(), s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\trecorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)"}}},
+	// The gate logs nothing of an ambiguous answer whose earlier attempts the record does not hold.
+	"results-no-attempts-line": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:",
+		"case false && answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:"}}},
 }
 
 // runtimeMergePath is the path of GitHub's merge of a pull request, and of a stack through its top
