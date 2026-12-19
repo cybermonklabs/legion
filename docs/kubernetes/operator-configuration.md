@@ -56,13 +56,13 @@ each issue's pod (every role of it alike) and the image probe's.
   Once GitHub answers, that pass applies the change or leaves it waiting as above, with no event of the issue and no boot.
   A resolution that names no repository at all is said on the issue as a refused change is, and leaves no change waiting.
 
-- **`runtime.kubernetes.pod`** has five keys.
+- **`runtime.kubernetes.pod`** has six keys.
   `env` is variables set in the agent's container.
   `volumes` are each one `secret`, `config_map`, `projected`, `persistent_volume_claim` (a claim of the daemon's namespace, by `name`) or `nfs` (`server` and `path`) source, never an inline `csi` volume ([Network shares](network-shares.md#network-shares));
   a `secret` or `config_map` source may set `default_mode`, the octal mode of every file it projects, such as `0440` in place of Kubernetes' default 0644 ([Configuration](configuration.md#configuration));
   a projected `service_account_token` must last at least 600 s, the least the API server issues, and its `audience` may not still hold a `${…}` placeholder, which nothing expands.
   `volume_mounts` are read-only unless `read_only: false`, and may use `sub_path`.
-  `service_account` and `controller_service_account` each have an item of their own below.
+  `service_account`, `controller_service_account` and `config_digest` each have an item of their own below.
   A name or path that collides with Legion's own is refused at load, naming both:
   a variable the runtime, the worker image's `ENV` or every launch sets, a volume name Legion uses, or a mount at, under or above a path Legion mounts, the image owns, or a tool runs from, or `workspace-init`'s state home (`/home/legion/.local/state`, where `workspace-init` keeps the XDG state it provisions the issue under:
   no role's agent keeps its Oh My Pi state there any more
@@ -91,6 +91,19 @@ each issue's pod (every role of it alike) and the image probe's.
   It must be a ServiceAccount's name, a DNS-1123 subdomain, and any other value is refused with the rule that name follows (`runtime.kubernetes.pod.controller_service_account is no ServiceAccount's name: a ServiceAccount is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters`), which names the value too only where it has a key's shape (`runtime.kubernetes.pod.controller_service_account "<value>" is no ServiceAccount's name: …`).
   The controller's pod is held to it as the other pods are to `service_account`: a controller pod running as any other account, `service_account` included, is warned of at boot and replaced at the next launch of the controller (`accountDrift`), so setting, changing or dropping it moves the controller's pod, and only that pod, at its next launch, and under the secrets broker that move costs the controller's role its session name as a change of `service_account` costs each role its own (the item below).
   `legion config check` names both accounts on a line of its own when it is set (`controller service account: the controller's pod runs as <account> (runtime.kubernetes.pod.controller_service_account); every other pod runs as <account> (runtime.kubernetes.pod.service_account)`), and while `runtime.kubernetes.repository_cache.bucket` is set it names the cache's account too (`…; every other pod but a repository cache's runs as <account> (runtime.kubernetes.pod.service_account); a repository cache's pod runs as <account> (runtime.kubernetes.repository_cache.service_account)`).
+
+- **`runtime.kubernetes.pod.config_digest`** is the sixth key of `runtime.kubernetes.pod`: the deployment's identity of the nonsecret ConfigMap data its issue pods and its daemon-launched controller's pod read at startup.
+  The deployment computes it from that data, as 64 lowercase hex digits, a sha256 as `sha256sum` prints one; the daemon reads no ConfigMap to check it.
+  Any other value is refused naming the key and never the value (`runtime.kubernetes.pod.config_digest must be the digest of the deployment's startup configuration data, 64 lowercase hex digits`), and a blank one as any blank key is (`runtime.kubernetes.pod.config_digest must not be empty`).
+  Those pods read that data through `sub_path` mounts, which never refresh, so a running pod reads the data it started with for its whole life, whatever the ConfigMap holds now.
+  Every pod records the digest it was built under in its shape (`legion.dev/pod-shape`, [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), and a daemon that holds another digest replaces each running pod built under the old one with no person's step:
+  each issue pod through its update round, which opens at once since the drift breaks the pod (`config_digest`), under every hold a round keeps — a project's pause, a suspension by the operator or the controller, the round's bound, `pod_update_max_open_rounds` and `pod_update_rounds_per_minute` — and which replaces the pod whatever the read of the issue's workspace finds, as every round over a drift that breaks the pod does;
+  and the daemon-launched controller's pod through its relaunch, which its observation calls for at once, a turn it was in included, as for a worker stream that moved ([Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller), "The pod").
+  Each replacement takes the data the deployment holds then.
+  A pod built under the digest the daemon holds is replaced for nothing, and so is every pod while the key is unset: a deployment that sets none records every pod's shape as it did before the key existed, and a daemon restarted with the key dropped replaces no pod for it.
+  A pod built before the deployment set a digest records none, and a digest the deployment sets later replaces it.
+  An operator-launched controller runs in no pod of the daemon's, and no digest moves it.
+  A daemon of a release before this key refuses it as a key `runtime.kubernetes.pod` does not have, so a rollback below this release takes the key out of `legion.yaml` before the earlier image is pinned.
 
 - **A change of `runtime.kubernetes.pod.service_account`** reaches a running pod only by replacing it ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)):
   an update round replaces each issue pod a claim names, the next launch of the controller's role replaces the controller's pod where `controller_service_account` is unset, and a repository cache's pod is replaced at the first boot, sweep or new issue pod of its repository that finds it serving no stream, unless `runtime.kubernetes.repository_cache.bucket` is set, under which a cache's pod runs as `runtime.kubernetes.repository_cache.service_account` and a change of this key leaves it alone ([The repository cache](the-repository-cache.md#the-repository-cache), "The bucket");

@@ -252,6 +252,7 @@ var settingsExcluded = map[string]string{
 	"PodConfig.VolumeMounts":             "runtime.kubernetes.pod: Kubernetes API types",
 	"PodConfig.ServiceAccount":           "runtime.kubernetes.pod: the operator's ServiceAccount, which the issue pods run as, and the controller's pod and a cache's pod where their own keys name none, and which each such pod reads from its own spec",
 	"PodConfig.ControllerServiceAccount": "runtime.kubernetes.pod: the operator's ServiceAccount the controller's pod runs as in place of service_account, which that pod reads from its own spec",
+	"PodConfig.ConfigDigest":             "runtime.kubernetes.pod: the deployment's identity of its pods' startup configuration data, which reaches no container and which the Sandbox runtime alone reads, against the shape each pod records",
 	"Kubernetes.PluginsFromBinary":       "derived: where the settled plugins pair came from, not a setting",
 	"Tmux.PaneUser":                      "runtime.tmux.pane_user: the name of a Unix account on the daemon's own host, which every registered session would read on `GET /legion/v1/state`; no pod and no plugin acts on it, and the panes that run as it are told their user by their own `whoami`",
 	"Config.ConfigFile":                  "derived: the absolute path of the operator's own legion.yaml on the daemon's host, recorded by the loader only where the file holds a key the daemon must later ask about by path (postgres_dsn or an inline private_key, which the pane user's boot probe reads for), and no legion.yaml key names it",
