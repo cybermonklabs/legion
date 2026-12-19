@@ -396,6 +396,7 @@ In the test-arm64 legs they are, one a line:
 - core_natslive_test's Dispatch and listener (cmdtest.BuildCommand)
 - e2e_local's listener, natsd and fixturebuckets (scripts/e2e-local.sh)
 - gcp_natslive_test's listener (cmdtest.BuildCommand)
+- readme_guard's Dispatch server
 
 The envoy module's tag vets, which vetted each package with its tests and so read its test variant, run the declared Go SDK now.
 A plain build compiles each package those commands import, and each command's main package, as the commands build them: cgo on, no `-trimpath`, no tag.

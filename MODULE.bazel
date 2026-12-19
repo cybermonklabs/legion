@@ -676,36 +676,6 @@ git_facts(
     ],
 )
 
-# What //packages/envoy/cmd/dispatch-readme-guard:readme_guard judges: whether the server README
-# differs from the base's, and where it does, each change to judge, with the workspace (its files of
-# go.work's modules and the envoy module's sources) at each revision a change builds Dispatch's
-# server at, and the modules it names.
-git_facts(
-    name = "readme_guard_range",
-    range_archive = [
-        "go.work",
-        "go.work.sum",
-        "packages/daemon/go.mod",
-        "packages/daemon/go.sum",
-        "packages/envoy",
-        "tools/go.mod",
-        "tools/go.sum",
-    ],
-    range_file = "//packages/envoy/cmd/dispatch:README.md",
-    range_modules = [
-        "go.work",
-        "go.work.sum",
-        "packages/daemon/go.mod",
-        "packages/daemon/go.sum",
-        "packages/envoy/go.mod",
-        "packages/envoy/go.sum",
-        "packages/envoy/infra/go.mod",
-        "packages/envoy/infra/go.sum",
-        "tools/go.mod",
-        "tools/go.sum",
-    ],
-)
-
 # tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
 # links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
 deb_package(

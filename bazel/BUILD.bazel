@@ -106,19 +106,18 @@ harness_test(
     ],
 )
 
-# Job test-arm64: git-index.sh and git-range.sh, git_facts.bzl's other readers, and
-# tools/git-facts-checkout.sh, which makes a git_facts test's copy the checkout's repository from
-# their facts, over scratch repositories: the copy's tracked paths, links, diff of the base and HEAD
-# and attributes are the checkout's, a base file the facts do not hold fails to read, and each
-# refuses facts it cannot read (an undeclared tracked file, a malformed or cut record, a missing
-# listing, a base file of other bytes, a base the checkout lacks).
+# Job test-arm64: git-index.sh, git_facts.bzl's index reader, and tools/git-facts-checkout.sh,
+# which makes a git_facts test's copy the checkout's repository from the facts, over scratch
+# repositories: the copy's tracked paths, links, diff of the base and HEAD and attributes are the
+# checkout's, a base file the facts do not hold fails to read, and each refuses facts it cannot
+# read (an undeclared tracked file, a malformed or cut record, a missing listing, a base file of
+# other bytes).
 harness_test(
     name = "git_facts_test",
     src = "git-facts.test.sh",
     data = [
         "change-base.sh",
         "git-index.sh",
-        "git-range.sh",
         "//.github/scripts:test-lib.sh",
         "//bazel/tools:git-facts-checkout.sh",
     ],

@@ -39,18 +39,13 @@ A git_facts repository holds, for what its attributes ask:
              target :archive_modules downloads (go_module_proxy);
   index.z    with index, the paths the checkout's git index holds, or those scope matches, each
              with its mode and object id (bazel/git-index.sh), so a check's copy makes HEAD of
-             them without reading a file;
-  range/     with range_file, what dispatch-readme-guard judges (bazel/git-range.sh): whether
-             that file differs between the base and the working tree, and where it does, the
-             changes to judge, with each revision a change builds as range/trees/<label>.tar and
-             its module files below range/modules/<label>/, whose modules the target
-             :range_modules_<label> downloads.
-and the targets :base (state, with the base's facts as its runfiles), :index and :range.
+             them without reading a file.
+and the targets :base (state, with the base's facts as its runfiles) and :index.
 
 A CI_COMPARISON_KIND other than none, that fact beside a LEGION_BASE_SHA, and a base the readers
 cannot read (a LEGION_BASE_SHA that is no full commit id among them: a key on a ref name would
-not follow the ref) each fail the fetch, naming why. The index and the range are read from the
-checkout's git files, which the rule watches, so a commit, a checkout or an add fetches it again.
+not follow the ref) each fail the fetch, naming why. The index is read from the checkout's git
+files, which the rule watches, so a commit, a checkout or an add fetches it again.
 """
 
 def _base_build(rctx, state):
@@ -98,15 +93,6 @@ def _git_paths(rctx, workspace, names):
         fail("git_facts: cannot find the git directory of %s: %s" % (workspace, result.stderr.strip()))
     return result.stdout.strip().split("\n")
 
-def _watch_head(rctx, workspace):
-    """Watches what names HEAD's commit: HEAD itself, the branch it names and the packed refs."""
-    names = ["HEAD", "packed-refs"]
-    branch = rctx.execute(["git", "-C", str(workspace), "symbolic-ref", "-q", "HEAD"], timeout = 60)
-    if branch.return_code == 0 and branch.stdout.strip():
-        names.append(branch.stdout.strip())
-    for path in _git_paths(rctx, workspace, names):
-        rctx.watch(rctx.path(path))
-
 def _run(rctx, what, args):
     result = rctx.execute(args, timeout = 1200)
     if result.return_code != 0:
@@ -150,39 +136,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 """
-    if rctx.attr.range_file:
-        labels = []
-        if state == "base":
-            reader = rctx.path(rctx.attr._range_reader)
-            rctx.watch(reader)
-
-            # The working tree's copy of the file, which the range compares with the base's.
-            watched = rctx.attr.range_file
-            rctx.watch(rctx.path(watched))
-            path = "%s/%s" % (watched.package, watched.name) if watched.package else watched.name
-            for git_path in _git_paths(rctx, workspace, ["index"]):
-                rctx.watch(rctx.path(git_path))
-            _watch_head(rctx, workspace)
-            mode = rctx.getenv("REGISTRY_MODE", "")
-            options = ["--archive=" + p for p in rctx.attr.range_archive] + ["--module=" + p for p in rctx.attr.range_modules]
-            _run(rctx, "the range of the change base LEGION_BASE_SHA=%s" % commit, ["bash", reader] + options + [workspace, commit, rctx.path("range"), mode, path])
-            listed = rctx.path("range/trees")
-            if listed.exists:
-                labels = sorted([entry.basename[:-len(".tar")] for entry in listed.readdir() if entry.basename.endswith(".tar")])
-        else:
-            rctx.file("range/state", state + "\n", executable = False)
-        build += """
-filegroup(
-    name = "range",
-    srcs = ["range/state"],
-    data = glob(["range/**"], allow_empty = True) + {modules},
-    visibility = ["//visibility:public"],
-)
-""".format(modules = json.encode([":range_modules_" + label for label in labels]))
-        for label in labels:
-            build += _modules_build("range_modules_" + label, "range/modules/" + label, rctx.attr.range_modules)
     if not build:
-        fail("git_facts: name at least one fact: paths, tree, archive, go_roots, index or range_file")
+        fail("git_facts: name at least one fact: paths, tree, archive, go_roots or index")
     rctx.file("state", state + "\n", executable = False)
     rctx.file("BUILD.bazel", 'load("@@//bazel/go:module_proxy.bzl", "go_module_proxy")\n\n' + build, executable = False)
 
@@ -195,15 +150,11 @@ git_facts = repository_rule(
         "index": attr.bool(doc = "Hold index.z, the paths the checkout's git index holds."),
         "modules": attr.string_list(doc = "The Go workspace and module files of the base, at their paths from the root, held below modules/, which :archive_modules downloads the modules of."),
         "paths": attr.string_list(doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, or a directory's, which ends in / and takes each file below it."),
-        "range_archive": attr.string_list(doc = "With range_file, the paths of each revision a judged change builds, held as range/trees/<label>.tar."),
-        "range_file": attr.label(allow_single_file = True, doc = "The file whose edits dispatch-readme-guard judges: the range of the change base to HEAD and the working tree, split along the first parent where REGISTRY_MODE is merged-range."),
-        "range_modules": attr.string_list(doc = "With range_file, the Go workspace and module files of each such revision, held below range/modules/<label>/, which :range_modules_<label> downloads the modules of."),
         "scope": attr.string_list(doc = "Git pathspecs (magic such as :(glob) and :(exclude) among them) whose entries index and tree hold, in place of the whole tree's, so the facts change only where the paths they match do."),
         "tree": attr.bool(doc = "Hold tree.z, the base's whole listing, or that of the entries scope matches."),
         "_base_reader": attr.label(default = "//bazel:change-base.sh", allow_single_file = True),
         "_index_reader": attr.label(default = "//bazel:git-index.sh", allow_single_file = True),
-        "_range_reader": attr.label(default = "//bazel:git-range.sh", allow_single_file = True),
         "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },
-    doc = "What a check reads from git: the change base's bytes, listing or files, the checkout's index, or a range of the base to HEAD, as targets a test holds.",
+    doc = "What a check reads from git: the change base's bytes, listing or files, or the checkout's index, as targets a test holds.",
 )

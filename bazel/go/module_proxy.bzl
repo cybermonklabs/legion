@@ -93,6 +93,7 @@ def _go_module_proxy_impl(ctx):
     for src in ctx.files.srcs:
         if src.basename not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
             fail("go_module_proxy %s: %s is no go.work, go.work.sum, go.mod or go.sum" % (ctx.label, src.short_path))
+
         # The file's path from its repository's root: a file of another repository has a
         # short_path of ../<repository>/<path>.
         path = src.short_path.split("/", 2)[2] if src.short_path.startswith("../") else src.short_path

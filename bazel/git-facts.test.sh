@@ -1,20 +1,17 @@
 #!/usr/bin/env bash
-# Harness for the readers of bazel/git_facts.bzl beside change-base.sh, and the copy a git_facts
-# test makes of them, over scratch repositories:
-# - git-index.sh: each path the index holds with its mode, a link's text and a submodule's commit,
-#   or those below a scope; an unmerged path, an index that holds no path (or none below the
-#   scope) and a directory that is no checkout refused.
+# Harness for git-index.sh, the index reader of bazel/git_facts.bzl, and the copy a git_facts test
+# makes of the facts (with change-base.sh's), over scratch repositories:
+# - git-index.sh: each path the index holds with its mode, object id and a link's text, or those a
+#   scope matches; an unmerged path, an index that holds no path (or none the scope matches) and a
+#   directory that is no checkout refused.
 # - git-facts-checkout.sh (bazel/tools): a copy of the declared files made the checkout's git
 #   repository from those facts: its tracked paths, modes and links are the checkout's, its diff
 #   of the base and HEAD is the checkout's, a base file the facts hold reads as the base holds it,
 #   and one they do not hold fails to read rather than reading empty; no base, or the no-base fact,
-#   names its state alone. A tracked file the copy does not hold, a malformed or cut index record, a
-#   path that leaves the copy, base facts of state base without a listing, a base file whose bytes
-#   are not the object the listing names, and two facts of different states each fail.
-# - git-range.sh: unchanged where the README is the base's; one change where the run does not
-#   split, with the base's tree; a merged range split along the first parent, each entry against
-#   the one below it, with the trees only the entries that edit the README and more compare, and
-#   none for an entry that edits the README alone; a base the checkout lacks refused.
+#   names its state alone; head blobs and no worktree as named. A tracked file the copy does not
+#   hold, a malformed or cut index record, a path that leaves the copy, base facts of state base
+#   without a listing, a base file whose bytes are not the object the listing names, and two facts
+#   of different states each fail.
 #
 # Run from anywhere: bash bazel/git-facts.test.sh
 set -euo pipefail
@@ -25,7 +22,6 @@ repo_root=$(cd "$script_dir/.." && pwd)
 source "$repo_root/.github/scripts/test-lib.sh"
 index_reader=$script_dir/git-index.sh
 base_reader=$script_dir/change-base.sh
-range_reader=$script_dir/git-range.sh
 checkout_maker=$script_dir/tools/git-facts-checkout.sh
 
 work=$(mktemp -d)
@@ -259,56 +255,5 @@ rm -f "$runfiles/idx/empty.z" && : > "$runfiles/idx/empty.z"
 tree=$(copy copy-empty)
 make "$tree" LEGION_GIT_INDEX=idx/empty.z
 check "empty index facts: it exits 2, and never makes an empty index" "$(is "$status" 2)"
-
-echo "case: git-range.sh"
-history=$work/history
-readme=packages/envoy/cmd/dispatch/README.md
-mkdir -p "$history/packages/envoy/cmd/dispatch"
-printf 'README\n' > "$history/$readme"
-printf 'go 1.27\n' > "$history/go.work"
-printf 'routes\n' > "$history/packages/envoy/routes.txt"
-git -C "$history" init -q -b main
-range_base=$(commit "$history" base)
-range() { # range <name> <mode>: git-range.sh over the history into $work/range-<name>
-  run bash "$range_reader" --archive=go.work --archive=packages/envoy --module=go.work --module=missing.mod \
-    "$history" "$range_base" "$work/range-$1" "$2" "$readme"
-}
-steps() { tr '\0' '|' < "$work/range-$1/steps"; }
-trees() { (cd "$work/range-$1" && find trees -mindepth 1 -maxdepth 1 2> /dev/null | sort | paste -sd ' '); }
-# member <name> <label> <path>: the bytes of path in the tree of label.
-member() { tar -x -O -f "$work/range-$1/trees/$2.tar" "./$3"; }
-range unchanged merged-range
-check "the README is the base's: it exits 0" "$(is "$status" 0)"
-check "it says unchanged and holds no step" "$(is "$(cat "$work/range-unchanged/state"),$([ -e "$work/range-unchanged/steps" ] && echo steps)" "unchanged,")"
-printf 'a route\n' >> "$history/packages/envoy/routes.txt"
-entry1=$(commit "$history" "entry 1: add a route")
-printf 'Edited README.\n' > "$history/$readme"
-entry2=$(commit "$history" "entry 2: edit the README")
-range whole head
-check "a run that does not split: one change, the working tree against the base" "$(is "$(steps whole)" "||base|head|1|0|")"
-check "with the base's tree" "$(is "$(trees whole)" trees/base.tar)"
-check "the tree holds the archive's paths" "$(is "$(member whole base go.work),$(member whole base packages/envoy/routes.txt)" "go 1.27,routes")"
-check "and the revision's module files, and nothing for a module path it lacks" \
-  "$(is "$(cat "$work/range-whole/modules/base/go.work"),$([ -e "$work/range-whole/modules/base/missing.mod" ] && echo written)" "go 1.27,")"
-range split merged-range
-check "a merged range: each entry against the one below it" \
-  "$(is "$(steps split)" "$entry1|entry 1: add a route|base|entry-1|0|0|$entry2|entry 2: edit the README|entry-1|head|1|1|")"
-check "an entry that edits the README alone builds nothing" "$(is "$(trees split)" "")"
-printf 'a setting\n' > "$history/packages/envoy/setting.txt"
-printf 'Edited again.\n' > "$history/$readme"
-entry3=$(commit "$history" "entry 3: edit the README beside a setting")
-range beside merged-range
-check "an entry that edits the README and more" \
-  "$(is "$(steps beside | cut -d'|' -f13-)" "$entry3|entry 3: edit the README beside a setting|entry-2|head|1|0|")"
-check "takes the tree of the entry below it, and the head none" "$(is "$(trees beside)" trees/entry-2.tar)"
-check "whose files are that entry's" "$(is "$(member beside entry-2 packages/envoy/routes.txt)" "$(git -C "$history" show "$entry2:packages/envoy/routes.txt")")"
-check "and that tree holds no commit id" "$(is "$(grep -c -a -F "$entry2" "$work/range-beside/trees/entry-2.tar" || true)" 0)"
-range beside-again merged-range
-check "the same revision makes the same tree, byte for byte" \
-  "$(cmp -s "$work/range-beside/trees/entry-2.tar" "$work/range-beside-again/trees/entry-2.tar" && echo true || echo false)"
-run bash "$range_reader" --archive=go.work "$history" 0123456789abcdef0123456789abcdef01234567 "$work/range-absent" head "$readme"
-check "a base the checkout lacks: it exits 1" "$(is "$status" 1)"
-check "it names the history step" "$(contains "$err" "fetch-main-history.sh")"
-check "it writes no state that reads as a judgment" "$(is "$([ -e "$work/range-absent/state" ] && echo state)" "")"
 
 summary "the git facts readers write what the checkout and its base hold, the copy is the checkout's repository, and each refuses facts it cannot read"

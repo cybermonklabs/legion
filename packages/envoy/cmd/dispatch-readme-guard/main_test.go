@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,10 +20,6 @@ import (
 //	"$base" openapi --version 1 --out - | jq '{openapi, paths: (.paths | with_entries(select(.key | test("^/api/v1/limits$|^/api/v1/issues/\\{key\\}$|^/api/v1/live/_test/disconnect$"))))}' > cmd/dispatch-readme-guard/testdata/openapi-v1.json
 //	"$base" openapi --version 2 --out - | jq '{openapi, paths: (.paths | with_entries(select(.key | test("^/api/v2/limit-set$|^/api/v2/issues/\\{key\\}$|^/api/v2/_test/live/disconnect$"))))}' > cmd/dispatch-readme-guard/testdata/openapi-v2.json
 //	"$head" mounted-paths > cmd/dispatch-readme-guard/testdata/mounted-paths.json
-//
-// What the range facts hold for a given history is bazel/git-range.sh's, which
-// bazel/git-range.test.sh tests over scratch repositories; these tests give the
-// guard the facts that script writes and judge what it does with them.
 
 type guardFixture struct {
 	t          *testing.T
@@ -30,27 +27,37 @@ type guardFixture struct {
 	// revisions holds the tables of a build named for its commit: an entry of a
 	// merge group below its last one.
 	revisions map[string]map[string][]byte
-	// state is the range's state; steps, its changes, as git-range.sh writes
-	// them: entry, subject, below, own, edits, only.
-	state string
-	steps [][6]string
-	// trees names the revisions the facts hold a tree of.
-	trees      []string
-	builds     int
-	built      []string
-	baseTooOld bool
+	diffCode  int
+	// entries is what the fake git lists for base-sha..HEAD on a run of a
+	// merged range: one merge commit unless a test names a group's.
+	entries []string
+	// entryDiffs answers git diff --quiet for each step of a group, keyed by
+	// its revisions: "<below> <entry>", or "<below>" for the working tree.
+	entryDiffs map[string]int
+	// entryFiles answers git diff --name-only for a step of a group that edits
+	// the README, keyed as entryDiffs is.
+	entryFiles map[string]string
+	// migrations answers the list of migrations each change adds, keyed by
+	// its revisions as entryDiffs is ("base-sha" for the whole change);
+	// migrationCode is that list's exit and migrationCalls counts the lists.
+	migrations     map[string]string
+	migrationCode  int
+	migrationCalls int
+	builds         int
+	built          []string
+	baseTooOld     bool
 }
 
-// newGuardFixture starts a fixture for a run of one change, the working tree
-// against the base, which edits the README: the facts git-range.sh writes for
-// a run that does not split a merged range.
+// newGuardFixture starts a fixture for a run of no merged range: REGISTRY_MODE,
+// which marks one, is cleared, whatever the test process inherited.
 func newGuardFixture(t *testing.T) *guardFixture {
 	t.Helper()
+	t.Setenv("REGISTRY_MODE", "")
 	f := &guardFixture{
 		t: t, base: map[string][]byte{}, head: map[string][]byte{},
-		revisions: map[string]map[string][]byte{}, state: "changed",
-		steps: [][6]string{{"", "", "base", "head", "1", "0"}},
-		trees: []string{"base"},
+		revisions: map[string]map[string][]byte{}, diffCode: 1,
+		entries: []string{"merge-sha"}, entryDiffs: map[string]int{}, entryFiles: map[string]string{},
+		migrations: map[string]string{},
 	}
 	for _, name := range []string{"settings", "openapi-v1", "openapi-v2", "mounted-paths"} {
 		data, err := os.ReadFile(filepath.Join("testdata", name+".json"))
@@ -62,73 +69,74 @@ func newGuardFixture(t *testing.T) *guardFixture {
 	return f
 }
 
+// mergedRangeRun marks the run as one of a merged range (a merge group's), as
+// the test leg does (.github/scripts/ci-leg.sh).
+func mergedRangeRun(t *testing.T) {
+	t.Helper()
+	t.Setenv("REGISTRY_MODE", "merged-range")
+}
+
 // revisionLikeHead gives the build of revision the head's tables as they stand.
 func (f *guardFixture) revisionLikeHead(revision string) {
 	f.revisions[revision] = maps.Clone(f.head)
 }
 
-// facts writes the range's facts and answers the path --range takes.
-func (f *guardFixture) facts() string {
-	f.t.Helper()
-	dir := filepath.Join(f.t.TempDir(), "range")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		f.t.Fatal(err)
-	}
-	write := func(name, contents string) {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o644); err != nil {
-			f.t.Fatal(err)
-		}
-	}
-	write("state", f.state+"\n")
-	if f.state == "changed" {
-		var steps strings.Builder
-		for _, s := range f.steps {
-			for _, field := range s {
-				steps.WriteString(field + "\x00")
-			}
-		}
-		write("steps", steps.String())
-	}
-	if len(f.trees) > 0 {
-		if err := os.MkdirAll(filepath.Join(dir, "trees"), 0o755); err != nil {
-			f.t.Fatal(err)
-		}
-	}
-	for _, label := range f.trees {
-		// The builds are the fixture's, so a tree's bytes are not read.
-		write(filepath.Join("trees", label+".tar"), "")
-	}
-	return filepath.Join(dir, "state")
-}
-
-func (f *guardFixture) build(_, out string) error {
+func (f *guardFixture) build(_, _, out string, _ commandRunner) error {
 	f.builds++
 	f.built = append(f.built, filepath.Base(out))
 	return nil
 }
 
 func (f *guardFixture) runCommand(dir, name string, args ...string) ([]byte, string, int) {
-	binary := filepath.Base(name)
-	tables, ok := f.revisions[binary]
-	switch binary {
-	case "base":
-		tables, ok = f.base, true
-	case "head":
-		tables, ok = f.head, true
-	}
-	if ok {
-		switch strings.Join(args, " ") {
-		case "settings":
-			return tables["settings"], "", 0
-		case "openapi --version 1 --out -":
-			return tables["openapi-v1"], "", 0
-		case "openapi --version 2 --out -":
-			return tables["openapi-v2"], "", 0
-		case "mounted-paths":
-			if binary == "base" && f.baseTooOld {
-				return nil, `envoy-dispatch: unknown subcommand "mounted-paths"`, 2
+	if name == "git" {
+		switch {
+		case slices.Equal(args, []string{"rev-parse", "--show-toplevel"}):
+			return []byte("/repo\n"), "", 0
+		case slices.Equal(args, []string{"-C", "/repo", "rev-parse", "--verify", "--quiet", "--end-of-options", "base-ref^{commit}"}):
+			return []byte("base-sha\n"), "", 0
+		case slices.Equal(args, []string{"-C", "/repo", "diff", "--quiet", "base-sha", "--", readme}):
+			return nil, "", f.diffCode
+		case slices.Equal(args, []string{"-C", "/repo", "rev-list", "--first-parent", "--reverse", "base-sha..HEAD"}):
+			return []byte(strings.Join(f.entries, "\n") + "\n"), "", 0
+		case len(args) > 6 && slices.Equal(args[:4], []string{"-C", "/repo", "diff", "--quiet"}) &&
+			slices.Equal(args[len(args)-2:], []string{"--", readme}):
+			if code, ok := f.entryDiffs[strings.Join(args[4:len(args)-2], " ")]; ok {
+				return nil, "", code
 			}
-			return tables["mounted-paths"], "", 0
+		case len(args) > 5 && slices.Equal(args[:4], []string{"-C", "/repo", "diff", "--name-only"}) && args[len(args)-1] == "--":
+			if files, ok := f.entryFiles[strings.Join(args[4:len(args)-1], " ")]; ok {
+				return []byte(files), "", 0
+			}
+		case len(args) == 6 && slices.Equal(args[:5], []string{"-C", "/repo", "log", "-1", "--format=%s"}):
+			return []byte("subject of " + args[5] + "\n"), "", 0
+		case len(args) > 9 && slices.Equal(args[:7], []string{"-C", "/repo", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A"}) &&
+			slices.Equal(args[len(args)-2:], []string{"--", migrationsDir}):
+			f.migrationCalls++
+			return []byte(f.migrations[strings.Join(args[7:len(args)-2], " ")]), "", f.migrationCode
+		}
+	} else {
+		binary := filepath.Base(name)
+		tables, ok := f.revisions[binary]
+		switch binary {
+		case "base":
+			tables, ok = f.base, true
+		case "head":
+			tables, ok = f.head, true
+		}
+		if ok {
+			switch strings.Join(args, " ") {
+			case "settings":
+				return tables["settings"], "", 0
+			case "openapi --version 1 --out -":
+				return tables["openapi-v1"], "", 0
+			case "openapi --version 2 --out -":
+				return tables["openapi-v2"], "", 0
+			case "mounted-paths":
+				if binary == "base" && f.baseTooOld {
+					return nil, `envoy-dispatch: unknown subcommand "mounted-paths"`, 2
+				}
+				return tables["mounted-paths"], "", 0
+			}
 		}
 	}
 	f.t.Fatalf("unexpected command in %q: %s %v", dir, name, args)
@@ -169,9 +177,9 @@ func (f *guardFixture) addMountedPath(mux, method, pattern string) {
 	})
 }
 
-func (f *guardFixture) check(wantCode int, wantText ...string) string {
+func (f *guardFixture) check(wantCode int, wantText ...string) {
 	f.t.Helper()
-	return assertRun(f.t, []string{"--range", f.facts()}, f.runCommand, f.build, wantCode, wantText...)
+	assertRun(f.t, []string{"--base", "base-ref"}, f.runCommand, f.build, wantCode, wantText...)
 }
 
 func (f *guardFixture) checkWithoutBuild(wantCode int, wantText ...string) {
@@ -182,8 +190,7 @@ func (f *guardFixture) checkWithoutBuild(wantCode int, wantText ...string) {
 	}
 }
 
-// assertRun runs the guard and checks its exit and words; it answers stdout.
-func assertRun(t *testing.T, args []string, command commandRunner, build binaryBuilder, wantCode int, wantText ...string) string {
+func assertRun(t *testing.T, args []string, command commandRunner, build binaryBuilder, wantCode int, wantText ...string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	code := run(args, &stdout, &stderr, command, build)
@@ -196,7 +203,6 @@ func assertRun(t *testing.T, args []string, command commandRunner, build binaryB
 			t.Errorf("output %q does not contain %q", out, text)
 		}
 	}
-	return stdout.String()
 }
 
 func TestNewRouteWithREADMEEdit(t *testing.T) {
@@ -232,21 +238,25 @@ func TestRemovedRouteDoesNotHideNewRoute(t *testing.T) {
 	f.check(1, readme, "v1 GET /api/v1/new-route")
 }
 
-// Where the README is the base's, the facts say unchanged and hold no step, and
-// the guard passes without a build, whatever the change adds.
-func TestNewIdentityWithoutREADMEEdit(t *testing.T) {
-	for name, add := range map[string]func(*guardFixture){
-		"route":        func(f *guardFixture) { f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{}) },
-		"setting":      func(f *guardFixture) { f.addSetting("DISPATCH_NEW_SETTING") },
-		"mounted path": func(f *guardFixture) { f.addMountedPath("process", "GET", "/new-mounted-path") },
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newGuardFixture(t)
-			f.state, f.steps, f.trees = "unchanged", nil, nil
-			add(f)
-			f.checkWithoutBuild(0, "ok")
-		})
-	}
+func TestNewRouteWithoutREADMEEdit(t *testing.T) {
+	f := newGuardFixture(t)
+	f.diffCode = 0
+	f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
+	f.checkWithoutBuild(0, "ok")
+}
+
+func TestNewSettingWithoutREADMEEdit(t *testing.T) {
+	f := newGuardFixture(t)
+	f.diffCode = 0
+	f.addSetting("DISPATCH_NEW_SETTING")
+	f.checkWithoutBuild(0, "ok")
+}
+
+func TestNewMountedPathWithoutREADMEEdit(t *testing.T) {
+	f := newGuardFixture(t)
+	f.diffCode = 0
+	f.addMountedPath("process", "GET", "/new-mounted-path")
+	f.checkWithoutBuild(0, "ok")
 }
 
 func TestREADMEEditAlone(t *testing.T) {
@@ -291,94 +301,324 @@ func TestMethodCaseAndPathMetadataDoNotAddRoutes(t *testing.T) {
 // the refusal names it by its commit and subject.
 func TestMergeGroupFirstEntryEditsREADMEBesideItsRoute(t *testing.T) {
 	f := newGuardFixture(t)
-	f.steps = [][6]string{
-		{"commit-1", "subject of commit-1", "base", "entry-1", "1", "0"},
-		{"commit-2", "subject of commit-2", "entry-1", "head", "0", "0"},
-	}
-	f.trees = []string{"base", "entry-1"}
+	mergedRangeRun(t)
+	f.entries = []string{"entry-1", "entry-2"}
+	f.entryDiffs["base-sha entry-1"] = 1
+	f.entryDiffs["entry-1"] = 0
+	f.entryFiles["base-sha entry-1"] = readme + "\npackages/envoy/cmd/dispatch/routes.go\n"
 	f.addRoute("v2", "get", "/api/v2/new-route", map[string]any{})
-	f.revisionLikeHead("commit-1")
-	f.check(1, "entry commit-1 (subject of commit-1): leave "+readme+" unchanged when adding these identities:", "v2 GET /api/v2/new-route")
-	if !slices.Equal(f.built, []string{"base", "commit-1"}) {
-		t.Errorf("built %v, want [base commit-1]: only the entry that edits the README", f.built)
+	f.revisionLikeHead("entry-1")
+	f.check(1, "entry entry-1 (subject of entry-1): leave "+readme+" unchanged when adding these identities:", "v2 GET /api/v2/new-route")
+	if !slices.Equal(f.built, []string{"base", "entry-1"}) {
+		t.Errorf("built %v, want [base entry-1]: only the entry that edits the README", f.built)
 	}
 }
 
-// An entry that changes only the README can add no identity, so no server is
-// built for it, even where an entry ahead of it added a route.
+func gitForTest(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// scratchRepository is scratchHistory with the README edited in the working
+// tree. It returns the base.
+func scratchRepository(t *testing.T) string {
+	t.Helper()
+	root, base := scratchHistory(t)
+	if err := os.WriteFile(filepath.Join(root, readme), []byte("Edited README.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return base
+}
+
+// scratchHistory makes a repository whose one commit, the base, holds the
+// README, and moves the test into its packages/envoy. It returns the root and
+// the base.
+func scratchHistory(t *testing.T) (root, base string) {
+	t.Helper()
+	contents, err := os.ReadFile(filepath.Join("..", "dispatch", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = t.TempDir()
+	gitForTest(t, root, "init", "--quiet")
+	base = commitScratch(t, root, "base", map[string]string{readme: string(contents)})
+	t.Chdir(filepath.Join(root, "packages/envoy"))
+	return root, base
+}
+
+// commitScratch writes files under root and commits them, returning the commit.
+func commitScratch(t *testing.T, root, message string, files map[string]string) string {
+	t.Helper()
+	for name, contents := range files {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitForTest(t, root, "add", "--", name)
+	}
+	gitForTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", message)
+	return gitForTest(t, root, "rev-parse", "HEAD")
+}
+
+func gitWithFixtures(f *guardFixture) commandRunner {
+	return func(dir, name string, args ...string) ([]byte, string, int) {
+		if name == "git" {
+			return execute(dir, name, args...)
+		}
+		return f.runCommand(dir, name, args...)
+	}
+}
+
+func TestFindsREADMEEditFromEnvoyDirectory(t *testing.T) {
+	f := newGuardFixture(t)
+	f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
+	base := scratchRepository(t)
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "v1 GET /api/v1/new-route")
+	gitForTest(t, "", "checkout", "--", "cmd/dispatch/README.md")
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	t.Log("control: an added route and a README edit fail; reverting the edit passes")
+}
+
+// A merge group's head as the queue builds it: the base, then one commit for
+// each entry. The first entry adds a route and leaves the README; the second
+// edits the README alone. Comparing the whole group with its base charged the
+// first entry's route to the second entry's edit. An entry that changes only
+// the README can add no identity, so no server is built for it.
 func TestMergeGroupREADMEEditBehindAnEntryThatAddsARoute(t *testing.T) {
 	f := newGuardFixture(t)
-	f.steps = [][6]string{
-		{"commit-1", "entry 1: add a route", "base", "entry-1", "0", "0"},
-		{"commit-2", "entry 2: edit the README", "entry-1", "head", "1", "1"},
-	}
-	f.trees = nil
+	mergedRangeRun(t)
+	root, base := scratchHistory(t)
 	f.addRoute("v2", "get", "/api/v2/added-ahead", map[string]any{})
-	f.checkWithoutBuild(0, "ok")
+	routeEntry := commitScratch(t, root, "entry 1: add a route", map[string]string{"packages/envoy/route.txt": "a route\n"})
+	f.revisionLikeHead(routeEntry)
+	commitScratch(t, root, "entry 2: edit the README", map[string]string{readme: "Edited README.\n"})
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	if len(f.built) != 0 {
+		t.Errorf("built %v, want none: the entry that edits the README changes nothing else", f.built)
+	}
 }
 
-// The entry that edits the README is held to the identities it adds itself, and
-// only to those, and the refusal names its commit and subject.
+// The entry that edits the README is still held to the identities it adds
+// itself, and only to those, and the refusal names its commit and subject.
 func TestMergeGroupREADMEEntryIsHeldToItsOwnIdentities(t *testing.T) {
 	f := newGuardFixture(t)
-	f.steps = [][6]string{
-		{"commit-1", "entry 1: add a route", "base", "entry-1", "0", "0"},
-		{"commit-2", "entry 2: edit the README beside a setting", "entry-1", "head", "1", "0"},
-	}
-	f.trees = []string{"entry-1"}
+	mergedRangeRun(t)
+	root, base := scratchHistory(t)
 	f.addRoute("v2", "get", "/api/v2/added-ahead", map[string]any{})
-	f.revisionLikeHead("commit-1")
+	routeEntry := commitScratch(t, root, "entry 1: add a route", map[string]string{"packages/envoy/route.txt": "a route\n"})
+	f.revisionLikeHead(routeEntry)
 	f.addSetting("DISPATCH_ADDED_BESIDE_THE_EDIT")
-	stdout := f.check(1)
-	want := "dispatch-readme-guard: entry commit-2 (entry 2: edit the README beside a setting): leave " +
+	readmeEntry := commitScratch(t, root, "entry 2: edit the README beside a setting", map[string]string{
+		readme: "Edited README.\n", "packages/envoy/setting.txt": "a setting\n",
+	})
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--base", base}, &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
+		t.Fatalf("exit = %d, want 1\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
+	}
+	want := "dispatch-readme-guard: entry " + readmeEntry + " (entry 2: edit the README beside a setting): leave " +
 		readme + " unchanged when adding these identities:\n" +
 		"  setting DISPATCH_ADDED_BESIDE_THE_EDIT\n"
-	if stdout != want {
-		t.Errorf("stdout = %q, want %q", stdout, want)
+	if stdout.String() != want {
+		t.Errorf("stdout = %q, want %q", &stdout, want)
 	}
-	if !slices.Equal(f.built, []string{"commit-1", "head"}) {
-		t.Errorf("built %v, want [commit-1 head]: the README entry and the entry below it", f.built)
+	if !slices.Equal(f.built, []string{routeEntry, "head"}) {
+		t.Errorf("built %v, want [%s head]: the README entry and the entry below it", f.built, routeEntry)
 	}
 }
 
-// A merged range of one member is judged as an entry too: one that changes only
-// the README is judged without a build, and one that edits the README beside an
-// identity of its own is refused, naming the entry's commit and subject.
-func TestOneMemberGroup(t *testing.T) {
-	t.Run("README only", func(t *testing.T) {
-		f := newGuardFixture(t)
-		f.steps = [][6]string{{"commit-1", "the one entry: edit the README", "base", "head", "1", "1"}}
-		f.trees = nil
-		f.checkWithoutBuild(0, "ok")
-	})
-	t.Run("README beside a setting", func(t *testing.T) {
-		f := newGuardFixture(t)
-		f.steps = [][6]string{{"commit-1", "the one entry: edit the README beside a setting", "base", "head", "1", "0"}}
-		f.addSetting("DISPATCH_ADDED_BESIDE_THE_EDIT")
-		stdout := f.check(1)
-		want := "dispatch-readme-guard: entry commit-1 (the one entry: edit the README beside a setting): leave " +
-			readme + " unchanged when adding these identities:\n" +
-			"  setting DISPATCH_ADDED_BESIDE_THE_EDIT\n"
-		if stdout != want {
-			t.Errorf("stdout = %q, want %q", stdout, want)
-		}
-		if !slices.Equal(f.built, []string{"base", "head"}) {
-			t.Errorf("built %v, want [base head]", f.built)
-		}
-	})
+// Each entry of a merged range is held to the migrations it adds itself, as to
+// its routes: a migration the entry ahead adds is not charged to the entry
+// behind it that edits the README beside a file of its own, and the same
+// migration added beside the README edit is refused, naming that entry.
+func TestMergeGroupREADMEEntryIsHeldToItsOwnMigrations(t *testing.T) {
+	const migration = "999997_readme_guard_entry.up.sql"
+	added := map[string]string{migrationsDir + migration: "SELECT 1;\n"}
+	plain := map[string]string{"packages/envoy/plain.txt": "a plain file\n"}
+	for _, c := range []struct {
+		name               string
+		entryOne, entryTwo map[string]string
+		refused            bool
+	}{
+		{"the entry ahead adds the migration", added, plain, false},
+		{"the README entry adds the migration", plain, added, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newGuardFixture(t)
+			mergedRangeRun(t)
+			root, base := scratchHistory(t)
+			entryOne := commitScratch(t, root, "entry 1", c.entryOne)
+			f.revisionLikeHead(entryOne)
+			entryTwo := maps.Clone(c.entryTwo)
+			entryTwo[readme] = "Edited README.\n"
+			readmeEntry := commitScratch(t, root, "entry 2: edit the README", entryTwo)
+			if !c.refused {
+				assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+			} else {
+				assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1,
+					"entry "+readmeEntry+" (entry 2: edit the README): leave "+readme+" unchanged", "  migration "+migration+"\n")
+			}
+			if !slices.Equal(f.built, []string{entryOne, "head"}) {
+				t.Errorf("built %v, want [%s head]: the README entry and the entry below it", f.built, entryOne)
+			}
+		})
+	}
 }
 
-// A run that judges one change names no entry, and judges the whole range with
-// the same builds and words as before: a branch can add a route in one commit
-// and edit the README in the next, and its pull request's run refuses that.
-func TestWholeChangeJudgment(t *testing.T) {
+// A README entry ahead of the entry that adds a migration is held to the
+// migrations up to its own commit, not to the migration a later entry adds.
+func TestMergeGroupREADMEEntryIsNotHeldToALaterEntrysMigration(t *testing.T) {
 	f := newGuardFixture(t)
+	mergedRangeRun(t)
+	root, base := scratchHistory(t)
+	readmeEntry := commitScratch(t, root, "entry 1: edit the README", map[string]string{
+		readme: "Edited README.\n", "packages/envoy/plain.txt": "a plain file\n",
+	})
+	f.revisionLikeHead(readmeEntry)
+	commitScratch(t, root, "entry 2: add a migration", map[string]string{
+		migrationsDir + "999996_readme_guard_later_entry.up.sql": "SELECT 1;\n",
+	})
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	if !slices.Equal(f.built, []string{"base", readmeEntry}) {
+		t.Errorf("built %v, want [base %s]: the base and the README entry", f.built, readmeEntry)
+	}
+}
+
+// A merged range of one member is judged as an entry too: one that changes
+// only the README is judged without a build.
+func TestOneMemberGroupREADMEOnlyEntryBuildsNothing(t *testing.T) {
+	f := newGuardFixture(t)
+	mergedRangeRun(t)
+	root, base := scratchHistory(t)
+	commitScratch(t, root, "the one entry: edit the README", map[string]string{readme: "Edited README.\n"})
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	if len(f.built) != 0 {
+		t.Errorf("built %v, want none: the one entry changes nothing but the README", f.built)
+	}
+}
+
+// A merged range of one member that edits the README beside an identity of its
+// own is refused, naming the entry's commit and subject.
+func TestOneMemberGroupRefusalNamesTheEntry(t *testing.T) {
+	f := newGuardFixture(t)
+	mergedRangeRun(t)
+	root, base := scratchHistory(t)
+	f.addSetting("DISPATCH_ADDED_BESIDE_THE_EDIT")
+	entry := commitScratch(t, root, "the one entry: edit the README beside a setting", map[string]string{
+		readme: "Edited README.\n", "packages/envoy/setting.txt": "a setting\n",
+	})
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--base", base}, &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
+		t.Fatalf("exit = %d, want 1\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
+	}
+	want := "dispatch-readme-guard: entry " + entry + " (the one entry: edit the README beside a setting): leave " +
+		readme + " unchanged when adding these identities:\n" +
+		"  setting DISPATCH_ADDED_BESIDE_THE_EDIT\n"
+	if stdout.String() != want {
+		t.Errorf("stdout = %q, want %q", &stdout, want)
+	}
+	if !slices.Equal(f.built, []string{"base", "head"}) {
+		t.Errorf("built %v, want [base head]", f.built)
+	}
+}
+
+// Only a run of a merged range splits entries, which the test leg marks with
+// REGISTRY_MODE=merged-range. On a branch tip (REGISTRY_MODE=head: a pull
+// request, a named dispatch, a train's dispatch; or none, a local run) the same
+// two commits, a route and then a README edit, are one change, refused as
+// before: a branch can add its route in one commit and edit the README in the
+// next, and its pull request's run refuses that.
+func TestOnlyAMergedRangeSplitsEntries(t *testing.T) {
+	for _, c := range []struct {
+		mode   string
+		splits bool
+	}{
+		{"merged-range", true},
+		{"head", false},
+		{"", false},
+	} {
+		t.Run("REGISTRY_MODE="+c.mode, func(t *testing.T) {
+			f := newGuardFixture(t)
+			t.Setenv("REGISTRY_MODE", c.mode)
+			root, base := scratchHistory(t)
+			f.addRoute("v2", "get", "/api/v2/added-first", map[string]any{})
+			routeCommit := commitScratch(t, root, "add a route", map[string]string{"packages/envoy/route.txt": "a route\n"})
+			f.revisionLikeHead(routeCommit)
+			commitScratch(t, root, "edit the README", map[string]string{readme: "Edited README.\n"})
+			if c.splits {
+				assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+				return
+			}
+			assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1,
+				"dispatch-readme-guard: leave "+readme+" unchanged when adding these identities:\n  route v2 GET /api/v2/added-first\n")
+			if !slices.Equal(f.built, []string{"base", "head"}) {
+				t.Errorf("built %v, want [base head]: the whole range", f.built)
+			}
+		})
+	}
+}
+
+// A branch that edits the README and then merges a main whose span edited the
+// README and added a route, checked at its tip against its merge base with main,
+// as a named test-arm64 dispatch checks a branch (REGISTRY_MODE=head). As one
+// change it adds nothing main does not already hold; its first-parent commits,
+// judged one by one, would charge main's route to the merge of main.
+func TestBranchThatMergedMainIsOneChange(t *testing.T) {
+	f := newGuardFixture(t)
+	t.Setenv("REGISTRY_MODE", "head")
+	root, base := scratchHistory(t)
+	contents, err := os.ReadFile(filepath.Join(root, readme))
+	if err != nil {
+		t.Fatal(err)
+	}
+	branchTables := maps.Clone(f.head)
+	gitForTest(t, root, "checkout", "--quiet", "-b", "mainline")
+	mainCommit := commitScratch(t, root, "main: add a route and its README line", map[string]string{
+		readme: "Main's line.\n" + string(contents), "packages/envoy/route.txt": "main's route\n",
+	})
+	gitForTest(t, root, "checkout", "--quiet", "-b", "change", base)
+	branchCommit := commitScratch(t, root, "branch: edit the README", map[string]string{readme: string(contents) + "The branch's line.\n"})
+	gitForTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "merge", "--quiet", "--no-edit", "mainline")
+	if got := gitForTest(t, root, "merge-base", "HEAD", "mainline"); got != mainCommit {
+		t.Fatalf("merge base with main = %s, want main's commit %s", got, mainCommit)
+	}
+	f.addRoute("v2", "get", "/api/v2/main-route", map[string]any{})
+	f.base = maps.Clone(f.head)
+	f.revisions[branchCommit] = branchTables
+	assertRun(t, []string{"--base", mainCommit}, gitWithFixtures(f), f.build, 0, "ok")
+	if !slices.Equal(f.built, []string{"base", "head"}) {
+		t.Errorf("built %v, want [base head]: the whole range", f.built)
+	}
+}
+
+// A pull request's run checks out one merge commit over the base: one entry,
+// judged as the whole change, with the same builds and words as before.
+func TestSingleMergeCommitKeepsTheWholeChangeJudgment(t *testing.T) {
+	f := newGuardFixture(t)
+	root, base := scratchHistory(t)
+	gitForTest(t, root, "checkout", "--quiet", "-b", "change")
+	commitScratch(t, root, "edit the README", map[string]string{readme: "Edited README.\n"})
+	commitScratch(t, root, "add a route", map[string]string{"packages/envoy/route.txt": "a route\n"})
+	gitForTest(t, root, "checkout", "--quiet", "--detach", base)
+	gitForTest(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "merge", "--quiet", "--no-ff", "--no-edit", "change")
 	f.addRoute("v2", "get", "/api/v2/new-route", map[string]any{})
-	stdout := f.check(1)
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--base", base}, &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
+		t.Fatalf("exit = %d, want 1\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
+	}
 	want := "dispatch-readme-guard: leave " + readme + " unchanged when adding these identities:\n" +
 		"  route v2 GET /api/v2/new-route\n"
-	if stdout != want {
-		t.Errorf("stdout = %q, want %q", stdout, want)
+	if stdout.String() != want {
+		t.Errorf("stdout = %q, want %q", &stdout, want)
 	}
 	if !slices.Equal(f.built, []string{"base", "head"}) {
 		t.Errorf("built %v, want [base head]", f.built)
@@ -394,46 +634,19 @@ func TestBasePredatesMountedPaths(t *testing.T) {
 	f.check(1, "mounted paths were not compared", readme, "v2 GET /api/v2/new-route")
 }
 
-// A run whose facts name no base, facts the guard cannot read, and a step whose
-// revision the facts hold no tree of each exit 2 and build nothing: a guard that
-// read no range has judged nothing.
-func TestFactsThatJudgeNothingFail(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		edit   func(*guardFixture)
-		output string
-	}{
-		{"no base", func(f *guardFixture) { f.state = "unset" }, "LEGION_BASE_SHA is not set"},
-		{"the no-base fact", func(f *guardFixture) { f.state = "none" }, "CI_COMPARISON_KIND=none"},
-		{"an unknown state", func(f *guardFixture) { f.state = "maybe" }, `"maybe"`},
-		{"no tree of the base", func(f *guardFixture) { f.trees = nil }, "no tree of base"},
-		{"a flag that is no flag", func(f *guardFixture) { f.steps[0][4] = "yes" }, `"yes"`},
-		{"an unknown label", func(f *guardFixture) { f.steps[0][2] = "main" }, `"main"`},
-		{"a step from no step's end", func(f *guardFixture) {
-			f.steps = [][6]string{{"commit-2", "s", "entry-1", "head", "1", "1"}}
-		}, "starts at entry-1"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			f := newGuardFixture(t)
-			c.edit(f)
-			f.checkWithoutBuild(2, c.output)
-		})
+func TestUnreadableBase(t *testing.T) {
+	f := newGuardFixture(t)
+	scratchRepository(t)
+	assertRun(t, []string{"--base", "no-such-commit"}, gitWithFixtures(f), f.build, 2, "no-such-commit")
+	if f.builds != 0 {
+		t.Errorf("invoked the builder %d times, want 0", f.builds)
 	}
-	t.Run("a cut record", func(t *testing.T) {
-		f := newGuardFixture(t)
-		path := f.facts()
-		if err := os.WriteFile(filepath.Join(filepath.Dir(path), "steps"), []byte("\x00\x00base\x00head\x001\x00"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		assertRun(t, []string{"--range", path}, f.runCommand, f.build, 2, "not records of six")
-		if f.builds != 0 {
-			t.Errorf("invoked the builder %d times, want 0", f.builds)
-		}
-	})
-	t.Run("no facts at all", func(t *testing.T) {
-		f := newGuardFixture(t)
-		assertRun(t, []string{"--range", filepath.Join(t.TempDir(), "state")}, f.runCommand, f.build, 2, "read the range's state")
-	})
+}
+
+func TestGitDiffError(t *testing.T) {
+	f := newGuardFixture(t)
+	f.diffCode = 128
+	f.checkWithoutBuild(2, "git diff")
 }
 
 func TestEmptyTableFailsClosed(t *testing.T) {
@@ -458,9 +671,93 @@ func TestEmptyTableFailsClosed(t *testing.T) {
 }
 
 func TestBadArguments(t *testing.T) {
-	for _, args := range [][]string{nil, {"--range"}, {"--range", "state", "extra"}, {"--unknown"}, {"--base", "base-ref"}} {
+	for _, args := range [][]string{nil, {"--base"}, {"--base", "base-ref", "extra"}, {"--unknown"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			assertRun(t, args, nil, nil, 2)
 		})
+	}
+}
+
+// A migration the change adds beside a README edit is refused as a route, a
+// setting or a mounted path is, listed with them; the list is read once.
+func TestNewMigrationsWithREADMEEdit(t *testing.T) {
+	f := newGuardFixture(t)
+	f.migrations["base-sha"] = migrationsDir + "0002_second.up.sql\x00" + migrationsDir + "0001_first.up.sql\x00"
+	f.addRoute("v2", "get", "/api/v2/new-route", map[string]any{})
+	f.addSetting("DISPATCH_NEW_SETTING")
+	f.addMountedPath("process", "GET", "/new-mounted-path")
+	f.check(1, readme, "  migration 0001_first.up.sql\n"+
+		"  migration 0002_second.up.sql\n"+
+		"  mounted path process GET /new-mounted-path\n"+
+		"  route v2 GET /api/v2/new-route\n"+
+		"  setting DISPATCH_NEW_SETTING\n")
+	if f.migrationCalls != 1 {
+		t.Errorf("listed migrations %d times, want 1", f.migrationCalls)
+	}
+}
+
+func TestMigrationGitDiffError(t *testing.T) {
+	f := newGuardFixture(t)
+	f.migrationCode = 128
+	f.checkWithoutBuild(2, "git diff for "+migrationsDir+": exit 128")
+}
+
+// Run from packages/envoy, as the step runs it, the guard names only the
+// migrations a change adds: a README edit beside an edit of a migration the base
+// holds passes, and the same README edit beside a migration staged in the
+// checkout's tree is refused, naming it.
+func TestFindsOnlyAddedMigrationsFromEnvoyDirectory(t *testing.T) {
+	f := newGuardFixture(t)
+	root, _ := scratchHistory(t)
+	const held, added = "999998_readme_guard_held.up.sql", "999999_readme_guard_added.up.sql"
+	base := commitScratch(t, root, "the base holds a migration", map[string]string{migrationsDir + held: "SELECT 1;\n"})
+	write := func(name, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(readme, "Edited README.\n")
+	write(migrationsDir+held, "-- A header the change adds.\nSELECT 1;\n")
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	write(migrationsDir+added, "SELECT 2;\n")
+	gitForTest(t, root, "add", "--", migrationsDir+added)
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "migration "+added)
+}
+
+// A merged range whose first entry edits the README beside a setting of its own
+// and whose second entry puts the README back reads the README unchanged from
+// base to HEAD; the first entry is still refused, since each entry is a merged
+// change of its own, and the second, which changes only the README, builds
+// nothing.
+func TestMergeGroupREADMEEditALaterEntryPutsBackIsStillRefused(t *testing.T) {
+	f := newGuardFixture(t)
+	mergedRangeRun(t)
+	root, base := scratchHistory(t)
+	original, err := os.ReadFile(filepath.Join(root, readme))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.addSetting("DISPATCH_ADDED_BESIDE_THE_EDIT")
+	edit := commitScratch(t, root, "entry 1: edit the README beside a setting", map[string]string{
+		readme: "Edited README.\n", "packages/envoy/setting.txt": "a setting\n",
+	})
+	f.revisionLikeHead(edit)
+	commitScratch(t, root, "entry 2: put the README back", map[string]string{readme: string(original)})
+	if got := gitForTest(t, root, "diff", "--name-only", base, "--", readme); got != "" {
+		t.Fatalf("the README differs from base at HEAD (%s), want it put back", got)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--base", base}, &stdout, &stderr, gitWithFixtures(f), f.build); code != 1 {
+		t.Fatalf("exit = %d, want 1\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
+	}
+	want := "dispatch-readme-guard: entry " + edit + " (entry 1: edit the README beside a setting): leave " +
+		readme + " unchanged when adding these identities:\n" +
+		"  setting DISPATCH_ADDED_BESIDE_THE_EDIT\n"
+	if stdout.String() != want {
+		t.Errorf("stdout = %q, want %q", &stdout, want)
+	}
+	if !slices.Equal(f.built, []string{"base", edit}) {
+		t.Errorf("built %v, want [base %s]: the entry that edits the README and the base below it", f.built, edit)
 	}
 }
