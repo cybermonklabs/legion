@@ -118,7 +118,7 @@ def lateState : State :=
 def lateReport : Report :=
   { (default : Report) with
     key := "rev-late", claim := "v", role := Reviewer, task := "c", generation := 3, serving := 3, entry := 1,
-    commit := "c1", summary := "review", body := "{\"review\":1}", write := WriteWritten, record := "rec-rev",
+    commit := "c1", summary := "review", body := "{\"review\":1}", record := "rec-rev",
     version := 1, session := "s-rev" }
 
 /-- The control: the same state with the row completed, so the report is not late and the refusal still holds. -/

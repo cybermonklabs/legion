@@ -34,7 +34,7 @@ func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
 	token := r.openRunClaim("implementer")
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"})
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing::5:c2:", Claim: token, Role: "implementer",
-		Generation: 7, Serving: 7, Entry: 5, Commit: "c2", Body: `{"head":"c2"}`, Write: workflow.WriteWritten, Record: "rec-implement",
+		Generation: 7, Serving: 7, Entry: 5, Commit: "c2", Body: `{"head":"c2"}`, Record: "rec-implement",
 		Version: 1, Session: "ses-implementer"}
 	got := r.apply(report.Key, workflow.NewReport(0, report))
 	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) || !got.Spent {
@@ -64,7 +64,7 @@ func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
 		return nil
 	})
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing::0:c2:", Claim: token, Role: "implementer",
-		Generation: 7, Serving: 7, Commit: "c2", Body: `{"head":"c2"}`, Write: workflow.WriteWritten, Record: "rec-implement",
+		Generation: 7, Serving: 7, Commit: "c2", Body: `{"head":"c2"}`, Record: "rec-implement",
 		Version: 1, Session: "ses-implementer", GitHubUnread: true}
 	s := r.load(workflow.NewReport(0, report))
 	if len(s.Tasks) != 1 || s.Tasks[0].ID != "" || len(s.Tasks[0].Line) != len(phase.Order) || s.Tasks[0].At != 2 {

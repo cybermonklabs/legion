@@ -12,8 +12,8 @@ read of its own head stands. In generation 3 (`readableGate`) the run of its tes
 (M4). The fact is the carried re-admission into generation 4 (`EngineWrite.readmit`, `fact_gateUnreadable`): it keeps
 `m`'s place, state and wait, and the generation holds no run (`unreadableGate`).
 
-The close of a fact is the core's `Settle`, the engine's acts, then `AgentAvailable` at the issue's generation
-(`closeFact`, `Fact.lean` on the progress branch); with no engine acts it is `closeOf` here.
+The close of a fact is the core's `Settle`, the engine's acts, the starts the settle handed given, then `AgentAvailable`
+at the issue's generation (`HeldRelease.closeFact`); with no engine acts and no hand-off it is `closeOf` here.
 
 - `close_rejoins`: the close of `unreadableGate` at 300 rejoins `m`: running at place 1, waiting for its join, its
   Pass and JoinAttempt raised; the `Settle` asks its join (attempt 1, place 1, the tester's). So `m` has the next move

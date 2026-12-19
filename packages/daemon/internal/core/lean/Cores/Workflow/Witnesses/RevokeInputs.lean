@@ -112,7 +112,7 @@ theorem all_on_main_refused_rule : Refused allOnMain 409 "FAILED_INPUTS_ON_MAIN"
 /-- `a`'s implementer passes at `a2` after `done_input_revoked`. -/
 def aPass : Report := { (default : Report) with
   key := "a-pass", claim := cImplA, role := Implementer, task := "a", generation := 3, serving := 3, entry := 2,
-  commit := "a2", summary := "fixed", body := "{\"head\":\"a2\"}", write := WriteWritten, record := "rec-a",
+  commit := "a2", summary := "fixed", body := "{\"head\":\"a2\"}", record := "rec-a",
   version := 1, session := "s-impl" }
 
 def passedAgainOut : State × List Effect := step doneOut.1 (NewReport 400 aPass)

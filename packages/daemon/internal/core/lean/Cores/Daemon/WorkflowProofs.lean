@@ -2715,7 +2715,7 @@ def issueAt (place : Int64) : State :=
 def reportOf (role claim verdict body : String) : Report :=
   { (default : Report) with
     key := role ++ "-1", claim, role, task := "a", generation := 3, serving := 3, entry := 1,
-    commit := "h2", verdict, body, write := if body = "" then WriteNone else WriteWritten,
+    commit := "h2", verdict, body,
     record := "rec", version := 1, session := "s" }
 
 /-- The implementer's task owed at place 2, entry 1, by effect 9. -/

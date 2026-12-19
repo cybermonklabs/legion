@@ -855,6 +855,9 @@ MODULES = {
     "Cores.Workflow.Faults.HeldForever": [
         "Cores.Workflow.HeldCompletion",
     ],
+    "Cores.Workflow.Faults.HeldReleaseEarly": [
+        "Cores.Workflow.HeldRelease",
+    ],
     "Cores.Workflow.Faults.InferredRecorded": [
         "Cores.Workflow.Proofs",
     ],
@@ -1039,6 +1042,7 @@ MODULES = {
         "Cores.Workflow.S6Cases",
     ],
     "Cores.Workflow.Faults.S6OnMainMovesBack": [
+        "Cores.Workflow.MergedNeverBack",
         "Cores.Workflow.S6Cases",
     ],
     "Cores.Workflow.Faults.S6RetellPassed": [
@@ -1121,6 +1125,10 @@ MODULES = {
     "Cores.Workflow.HeldCompletion": [
         "Cores.Workflow.Proofs",
         "Cores.Workflow.PullRequestRules",
+    ],
+    "Cores.Workflow.HeldRelease": [
+        "Cores.Workflow.LegacyWaits",
+        "Cores.Workflow.StartAgentRelease",
     ],
     "Cores.Workflow.LackingRules": [
         "Cores.Workflow.OwnHeadRead",
@@ -1567,6 +1575,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.DropsTasks",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
+            "Cores.Workflow.Faults.HeldReleaseEarly",
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",
@@ -1583,6 +1592,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.HeldRelease",
             "Cores.Workflow.MergeDoneStep",
             "Cores.Workflow.MergedNeverBackStep",
             "Cores.Workflow.RequestWords",

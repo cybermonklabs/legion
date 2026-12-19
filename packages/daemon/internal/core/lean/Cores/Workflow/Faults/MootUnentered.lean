@@ -264,7 +264,7 @@ def settleState : State :=
 def settleReport : Report :=
   { (default : Report) with
     key := "p-1", claim := "p", role := Planner, task := "a", generation := 3, serving := 3, entry := 1,
-    commit := "h2", body := "{}", write := WriteWritten, record := "rec", version := 1, session := "s" }
+    commit := "h2", body := "{}", record := "rec", version := 1, session := "s" }
 
 theorem settlement_entry_coverage :
     Taken settleState settleReport ∧ C5Frames.DistinctTasks settleState ∧

@@ -189,12 +189,12 @@ func (Core) At(e workflow.Event, at core.Time) (workflow.Event, core.Time) {
 func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 
 // Spent: a report spends its key where the step applied it, refusals marked spent among them
-// (Applied gains the key). The events the engine's settle of a fact hands the core (Events.Settle
-// and Events.AwaitAgent: settle, agent_available and await_agent) spend none: each decides from the
-// record as it stands, which keeps what it decided (an ended run is open no more, a released retro
-// is held no more, a queued join is queued, a wait for an agent is the core's), so the same event
-// again decides nothing more, and a later one under the same key decides what the record holds
-// then. Every other event always spends its key.
+// (Applied gains the key). The events the engine's settle of a fact hands the core (Events.Settle,
+// Events.AgentAvailable and Events.Start: settle, agent_available and await_agent) spend none:
+// each decides from the record as it stands, which keeps what it decided (an ended run is open no
+// more, a released retro is held no more, a queued join is queued, a wait for an agent is the
+// core's), so the same event again decides nothing more, and a later one under the same key
+// decides what the record holds then. Every other event always spends its key.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
 	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent:

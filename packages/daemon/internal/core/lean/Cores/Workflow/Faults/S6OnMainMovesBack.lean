@@ -1,4 +1,5 @@
 import Cores.Workflow.S6Cases
+import Cores.Workflow.MergedNeverBack
 
 /-!
 # S6OnMainMovesBack: a move back that reads no task's work on main, or reads it by the own pull request alone
@@ -11,7 +12,9 @@ pull request merged: it moves the task back. `control` is the copy on the same m
 00:51Z): it refused only a task whose own pull request merged (`onMainByOwnPullRequest`), so it judges the move as if
 no passed head were on main (`clearOutside`). `outside_fires` is that plant on a task whose passed head a person merged
 outside its pull request: it moves the task back. `outside_control` is the copy on the same move: it refuses
-(`S6Cases.outside_refused`).
+(`S6Cases.outside_refused`). The plant is refuted twice: by G1 (`outside_refutes`), and by guarantee 3, work on main is
+never sent back (`outside_sent_back`: `MergedNeverBack.StepMergedNeverBack`, which the copy meets,
+`step_merged_never_back`), since the task it moves is on main by the ancestor route.
 -/
 
 namespace Workflow.Faults.S6OnMainMovesBack
@@ -82,6 +85,18 @@ theorem outside_refutes : ¬ OnMainUnchanged ownPullOnly := by
   revert hk
   decide +kernel
 
+theorem outside_contract : Rows.Contract outsideAt3 := by
+  unfold Rows.Contract Rows.ImplementsAtSteps
+  decide +kernel
+
+/-- CLOSED: guarantee 3 (`StepMergedNeverBack`, LEGION 2026-12-18 00:51Z) refuses the plant: it sends back a task whose
+passed head is on main. -/
+theorem outside_sent_back : ¬ MergedNeverBack.StepMergedNeverBack ownPullOnly := by
+  intro h
+  have hn := (h outsideAt3 (NewBackward 200 testerBack) outside_contract).1
+  revert hn
+  decide +kernel
+
 /-- info: 'Workflow.Faults.S6OnMainMovesBack.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fires
 /-- info: 'Workflow.Faults.S6OnMainMovesBack.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -98,5 +113,9 @@ info: 'Workflow.Faults.S6OnMainMovesBack.outside_control' depends on axioms: [pr
 info: 'Workflow.Faults.S6OnMainMovesBack.outside_refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms outside_refutes
+/--
+info: 'Workflow.Faults.S6OnMainMovesBack.outside_sent_back' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms outside_sent_back
 
 end Workflow.Faults.S6OnMainMovesBack

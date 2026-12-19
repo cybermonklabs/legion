@@ -232,16 +232,15 @@
 //     Role of the caller; Task, the task the route named; Generation, the issue's run the route read,
 //     and Serving, the run the claim serves; Entry, the entry the claim serves (0 none); Commit,
 //     Verdict, Summary; ReturnTo, the step a fail names to return to (0 none); FailedTasks; Body,
-//     the report; Write, the outcome of the route's write of its handoff record before the fact (""
-//     none written, "written": the route refuses any other); Record and Version, the record written;
-//     Session, the claim's session it was written under; GitHubUnread, the route could not read
-//     GitHub's pull request of an implementer's completion; Rating and Reason, the plan's rating (0
-//     none); MustRate, whether the caller's plugin must rate; OwnClaim, whether Claim is the role's
-//     own claim of the issue (claim.NewToken); ClaimHolds, where Serving is 0 (the claim serves no
-//     run), what the claim holds, as the route reads it (api's heldTaskNotCurrent); and Read, the
-//     route's ancestry read of the commit an attesting completion names (intake.AttestationRead:
-//     its Task, Position, Entry, join Attempt, the Head it read and the Inputs it proved that head
-//     holds, by key), Head "" no read.
+//     the report; Record and Version, the record written; Session, the claim's session it was
+//     written under; GitHubUnread, the route could not read GitHub's pull request of an
+//     implementer's completion; Rating and Reason, the plan's rating (0 none); MustRate, whether
+//     the caller's plugin must rate; OwnClaim, whether Claim is the role's own claim of the issue
+//     (claim.NewToken); ClaimHolds, where Serving is 0 (the claim serves no run), what the claim
+//     holds, as the route reads it (api's heldTaskNotCurrent); and Read, the route's ancestry read
+//     of the commit an attesting completion names (intake.AttestationRead: its Task, Position,
+//     Entry, join Attempt, the Head it read and the Inputs it proved that head holds, by key), Head
+//     "" no read.
 //   - Delivered (NewDelivered): the task an owe effect owed was delivered; Effect names it.
 //   - WorkPoint (NewWorkPoint): the composed step reached the work point of an obligation this core
 //     opened; Point names its Kind, Subject and Episode.
@@ -452,8 +451,8 @@
 //
 //  1. No rule: Step reads no applied key. The runner answers a report whose key it spent before
 //     the step (corerun's Result.Repeat), and the loader keeps Applied empty (workflowcore's Load).
-//  2. No rule: Step judges no report by Write. The route refuses a handoff record Dispatch did not
-//     take, or holds under the key with another report, before the fact, so no fact carries one.
+//  2. No rule: the route refuses a handoff record Dispatch did not take, or holds under the key
+//     with another report, before the fact, so no fact carries one.
 //  3. r.Serving is 0, the claim serves no run, and r.Task names a task, T in this rule: where r.Role
 //     is the merger, newest is the receipt of r.Claim at r.Commit of the highest Generation, then the
 //     highest Entry, and another role's is none. Where newest is of s.Generation and T stands at

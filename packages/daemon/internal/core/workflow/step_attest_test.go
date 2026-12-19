@@ -101,7 +101,7 @@ var bothInputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}
 
 func cReport(change func(*Report)) Report {
 	r := Report{Key: "c-pass", Claim: cTester, Role: Tester, Task: "c", Generation: 3, Serving: 3, Entry: 1, Commit: "c1",
-		Verdict: VerdictPass, Summary: "tests pass", Body: testBody, Write: WriteWritten, Record: "rec-c", Version: 1, Session: "s-tester",
+		Verdict: VerdictPass, Summary: "tests pass", Body: testBody, Record: "rec-c", Version: 1, Session: "s-tester",
 		Read: AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1", Inputs: bothInputs}}
 	if change != nil {
 		change(&r)
@@ -146,7 +146,7 @@ func mergingTask() State {
 
 func mReport(read bool) Report {
 	r := Report{Key: "m-pass", Claim: cTester, Role: Tester, Task: "m", Generation: 3, Serving: 3, Entry: 1, Commit: "m1",
-		Verdict: VerdictPass, Summary: "tests pass", Body: testBody, Write: WriteWritten, Record: "rec-m", Version: 1, Session: "s-tester"}
+		Verdict: VerdictPass, Summary: "tests pass", Body: testBody, Record: "rec-m", Version: 1, Session: "s-tester"}
 	if read {
 		r.Read = AttestationRead{Task: "m", Position: 2, Head: "m1", Entry: 1, Inputs: []Input{{Key: "m", Head: "m1"}}}
 	}
@@ -198,7 +198,7 @@ func attestSequences() []sequence {
 		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionApproved, Head: "c2"}}}
 	})
 	review := Report{Key: "c-review", Claim: cReviewer, Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1, Commit: "c1",
-		Summary: "reviewed", Body: reviewBody, Write: WriteWritten, Record: "rec-c-review", Version: 1, Session: "s-reviewer",
+		Summary: "reviewed", Body: reviewBody, Record: "rec-c-review", Version: 1, Session: "s-reviewer",
 		Read: AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1", Inputs: []Input{{Key: "a", Head: "a1"}}}}
 
 	// returning is attesting with task d, which implements and needs a, at its implementation step.
@@ -231,7 +231,7 @@ func attestSequences() []sequence {
 		Rows: []Row{{Task: "c", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "fix a"}}},
 	}
 	lateReport := Report{Key: "c-review-late", Claim: cReviewer, Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1, Commit: "c1",
-		Summary: "reviewed", Body: reviewBody, Write: WriteWritten, Record: "rec-c-review", Version: 1, Session: "s-reviewer"}
+		Summary: "reviewed", Body: reviewBody, Record: "rec-c-review", Version: 1, Session: "s-reviewer"}
 	lateTaken := with(late, func(s *State) {
 		s.Applied = []Applied{{Key: lateReport.Key, Report: reviewBody}}
 		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Summary: "reviewed", Record: "rec-c-review", Version: 1,
@@ -252,7 +252,7 @@ func attestSequences() []sequence {
 		s.LastEffect = 3
 	})
 	implA := Report{Key: "a-impl", Claim: cImplA, Role: Implementer, Task: "a", Generation: 3, Serving: 3, Entry: 3, Commit: "a2",
-		Summary: "implemented", Body: implBody, Write: WriteWritten, Record: "rec-a", Version: 2, Session: "s-impl-a"}
+		Summary: "implemented", Body: implBody, Record: "rec-a", Version: 2, Session: "s-impl-a"}
 
 	// criticizing is attesting with c's step run by the deployment's critic, a role of the type
 	// review, and criticFails its fail of a.
@@ -263,7 +263,7 @@ func attestSequences() []sequence {
 	criticFails := cReport(func(r *Report) {
 		cFail(r)
 		r.Key, r.Claim, r.Role, r.FailedTasks = "critic-fail", trClaim, trCritic, []string{"a"}
-		r.Body, r.Write, r.Record, r.Version = "", WriteNone, "", 0
+		r.Body, r.Record, r.Version = "", "", 0
 	})
 	criticReturned := func(start State) State {
 		return with(start, func(s *State) {

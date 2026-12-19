@@ -22,9 +22,13 @@ type CoreEvents interface {
 	// completion is told to the architect. at is GitHub's clock of the fact, the event's source time.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
-	// attestations, its own runs that are over, its own retro held for its children, its own carried
-	// join waits, and the agents the fact freed.
+	// attestations, its own runs that are over, its own retro held for its children, and its own
+	// carried join waits.
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
+	// AgentAvailable has the core hand on each agent the fact freed of issue (SettleFact, after the
+	// starts the settle of the fact's turn made are given): the earliest start held for an agent
+	// that no running step holds starts.
+	AgentAvailable(ctx context.Context, tx pgx.Tx, issue, key string) error
 	// SettleStart has the core end issue's own runs that are over before a start of task's step at
 	// place (the engine's settleStart), the run of that place among them, in the fact's transaction.
 	// entry and role are the entry and role of the run the start runs again (startAgainAt), 0 and ""

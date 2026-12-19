@@ -484,15 +484,6 @@ structure StartPlace where
   role : String := ""
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.Write`: `WriteNone` or `WriteWritten`, the only values the runner's `ReportOf` gives a report
-(`corerun/workflowcore/report.go:22-24` at 0d2156a2: `WriteWritten` where the fact carries a handoff record). The values
-`key_reused` and `failed` and the rule that refused them are gone: nothing produced them (LEGION, 2026-12-18 23:12Z,
-INFRA-6532 (b)). -/
-abbrev Write := String
-
-def WriteNone : Write := ""
-def WriteWritten : Write := "written"
-
 /-- `workflow.AttestationRead` (`attest.go`). -/
 structure AttestationRead where
   task : String
@@ -503,6 +494,11 @@ structure AttestationRead where
   inputs : List Input
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Report` (`core/workflow/types.go:361-388` at 1b239bf6) but its `Write`: no rule of the core reads it. Go
+sets it in the runner alone (`corerun/workflowcore/report.go:23`: `WriteWritten` where the fact carries a handoff record,
+else `WriteNone`, `types.go:354-358`), and the core's step reads none of it since the refusals of `key_reused` and
+`failed` went (LEGION, 2026-12-18 23:12Z, INFRA-6532 (b)), so the copy holds no field for it (Review10082Quality's N2,
+LEGION 2026-12-19 06:22Z). -/
 structure Report where
   key : String
   claim : String
@@ -518,7 +514,6 @@ structure Report where
   returnTo : Int64
   failedTasks : List String
   body : String
-  write : Write
   record : String
   version : Int64
   session : String
