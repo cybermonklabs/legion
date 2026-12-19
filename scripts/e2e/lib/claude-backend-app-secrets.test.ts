@@ -38,10 +38,9 @@ const bin = join(dir, "bin");
 // refuses any character in that path but letters, digits and `_ . / -`. So it comes from a base
 // that holds no other (plainPathDirectories); every other path of this file stays under `dir`.
 const scratchDirectory = plainPathDirectories("claude-backend-key-runner-tmp");
-// The run's own mise state (callerMiseEnvironment). hostTool sees through a link to mise alone, so
-// a tool linked into the run's bin below can still be a wrapper script that hands the call to mise,
-// which finds the version it runs through the caller's mise configuration, and the run's HOME is
-// this directory.
+// The run's own mise state (callerMiseEnvironment): a tool linked into the run's bin below can be a
+// wrapper script that hands the call to mise, which hostTool does not see through, and the run's
+// HOME is this directory.
 const miseState = join(dir, "mise-state");
 // The proc root refuse_leftovers reads in prerequisites (`${proc_root:-/proc}`). Over the host's
 // /proc it reads every process the host has, so the host's process count sets the row's time, and
@@ -181,8 +180,7 @@ host.test(
         HOME: dir,
         PATH: bin,
         TMPDIR: scratch,
-        // The caller's mise configuration, for a linked wrapper that hands the call to mise, and
-        // none of its [env] (MISE_NO_ENV): mise applies that env over the run's own variables.
+        // The caller's mise configuration, for such a wrapper.
         ...callerMiseEnvironment(miseState),
         proc_root: proc,
         LEGION_E2E_MODEL_ROUTE: "key-file",

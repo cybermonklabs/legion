@@ -1250,7 +1250,7 @@ write_role_apps
 # release is refused by name rather than at the build line in the rig. After write_github_apps, so
 # the App inputs' own checks above run whatever the Bun. The bun is asked once, by pinned_bun
 # (lib/rig.sh), for its release and the binary it runs, which `$bun_bin` holds; a bun that cannot
-# run (a version manager's shim with no version set, say) is refused with its own words.
+# run is refused with its own words.
 bun_bin=$(pinned_bun "the run builds claude-envoy with packages/claude-envoy/scripts/build.ts, whose bundler output depends on the exact Bun build (LEGION-568)") || exit 1
 read_app_logins
 # The daemon and every pane run with HOME moved to the run's own (make_omp_home), which hides mise's
@@ -1322,6 +1322,7 @@ start_listener
 start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude backend proof $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
+# `env` (here and below): lib/source-scan.ts's runUnknownHead would read "$bun_bin" as `source`.
 (cd "$root" && env "$bun_bin" install --frozen-lockfile --ignore-scripts >/dev/null)
 # The claude-envoy plugin the panes load, built from this checkout outside it: a pull request's tree
 # carries no fresh dist/ or legion/ (packages/claude-envoy/scripts/build.ts --out).

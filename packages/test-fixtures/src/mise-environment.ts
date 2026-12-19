@@ -30,47 +30,40 @@ type CallerMiseEnvironment = {
  * trusted, and its trust record is in the caller's state directory, which the child's HOME does
  * not reach either.
  *
- * Each value is resolved as mise 2026.10.11 resolves it (crates/mise-util/src/env.rs unless named):
- *   - MISE_DATA_DIR, else $XDG_DATA_HOME/mise, else ~/.local/share/mise (lines 92-93, 157-158);
- *   - MISE_CONFIG_DIR, else $XDG_CONFIG_HOME/mise, else ~/.config/mise (lines 88-89, 145-146);
- *   - MISE_GLOBAL_CONFIG_FILE, else its older name MISE_CONFIG_FILE (lines 306-307), which
- *     replaces the config directory's files as the global config (src/config/mod.rs:3346-3354);
- *   - MISE_SYSTEM_CONFIG_DIR, else its older name MISE_SYSTEM_DIR, else /etc/mise (lines
- *     192-196);
- *   - MISE_SYSTEM_CONFIG_FILE (lines 312-313), which replaces the system config directory's files
- *     (src/config/mod.rs:3364-3375);
- *   - MISE_TRUSTED_CONFIG_PATHS, split on the path separator with its empty entries dropped
- *     (settings.toml:4364-4379, crates/mise-settings/src/lib.rs:504-511), each entry's leading `~`
- *     expanded (src/config/settings.rs:1103-1109), and read by is_trusted
- *     (src/config/config_file/mod.rs:688). A set but empty list ("" or ":") is an empty set to
- *     mise, and it outranks the config files' trusted_config_paths (src/config/settings.rs:
- *     1415-1427), so it is passed empty.
+ * Each value is resolved as mise 2026.10.11 resolves it:
+ *   - MISE_DATA_DIR, else $XDG_DATA_HOME/mise, else ~/.local/share/mise;
+ *   - MISE_CONFIG_DIR, else $XDG_CONFIG_HOME/mise, else ~/.config/mise;
+ *   - MISE_GLOBAL_CONFIG_FILE, else its older name MISE_CONFIG_FILE, which replaces the config
+ *     directory's files as the global config;
+ *   - MISE_SYSTEM_CONFIG_DIR, else its older name MISE_SYSTEM_DIR, else /etc/mise;
+ *   - MISE_SYSTEM_CONFIG_FILE, which replaces the system config directory's files;
+ *   - MISE_TRUSTED_CONFIG_PATHS, split on the path separator with its empty entries dropped and
+ *     each entry's leading `~` expanded. A set but empty list ("" or ":") is an empty set to mise,
+ *     and it outranks the config files' trusted_config_paths, so it is passed empty.
  * The last four are passed only when the caller names them: the system config directory does not
  * depend on HOME, so the child finds the same /etc/mise by itself.
  * mise reads an empty path variable as unset, and expands a first path component of `~` (a bare
- * `~` too) against its HOME, keeping every `..` of the rest (var_path, env.rs:724-729, and
- * replace_path, crates/mise-util/src/file.rs:878-909). It appends `mise` to an XDG base with
- * PathBuf::join, which folds nothing either. The `~` is expanded here, against the caller's home:
- * in the child it would name the child's.
+ * `~` too) against its HOME, keeping every `..` of the rest (var_path and replace_path). It
+ * appends `mise` to an XDG base with PathBuf::join, which folds nothing either. The `~` is
+ * expanded here, against the caller's home: in the child it would name the child's.
  *
  * MISE_STATE_DIR is `stateDir`, never the caller's: mise writes there whenever it runs, a link for
- * each config file it loads (src/config/mod.rs:3876) and, for `mise exec`, `install`, `run` and
- * `watch`, the trust record of the active config (src/cli/mod.rs:484-490,
- * src/config/config_file/mod.rs:614-622). A child given the caller's would leave those records in
- * the caller's state. It makes `stateDir`, so call it in a hook or a row, never at module scope: a
- * `bun test -t <pattern>` that selects no row of the file runs the module body and no hook.
+ * each config file it loads and, for `mise exec`, `install`, `run` and `watch`, the trust record of
+ * the active config. A child given the caller's would leave those records in the caller's state.
+ * It makes `stateDir`, so call it in a hook or a row, never at module scope: a `bun test -t
+ * <pattern>` that selects no row of the file runs the module body and no hook.
  *
  * The caller's config carries its `[env]` too, which a shim applies over the child's own
- * variables (src/cli/exec.rs:374-441). So MISE_NO_ENV is 1: mise then picks the tool version and
- * loads no config env (src/config/mod.rs:1554-1557), and the child keeps the values it is given.
+ * variables. So MISE_NO_ENV is 1: mise then picks the tool version and loads no config env, and
+ * the child keeps the values it is given.
  */
 export function callerMiseEnvironment(stateDir: string): CallerMiseEnvironment {
   const env = process.env;
   const home = homedir();
   seedState(stateDir, env, home);
   const value = (name: string) => pathVariable(env, name, home);
-  // mise's Windows data home (LOCALAPPDATA, env.rs:95-100) is not copied: rig.sh, which these
-  // variables are for, is bash, and its tests run only on Linux and macOS.
+  // mise's Windows data home (LOCALAPPDATA) is not copied: rig.sh, which these variables are for,
+  // is bash, and its tests run only on Linux and macOS.
   const dataHome = value("XDG_DATA_HOME") ?? under(under(home, ".local"), "share");
   const configHome = value("XDG_CONFIG_HOME") ?? under(home, ".config");
   const globalConfigFile = value("MISE_GLOBAL_CONFIG_FILE") ?? value("MISE_CONFIG_FILE");
@@ -97,7 +90,7 @@ export function callerMiseEnvironment(stateDir: string): CallerMiseEnvironment {
 }
 
 /** The mise state records a child must read: trust decisions, the only part of the state that
- *  decides whether a config loads (src/config/config_file/mod.rs:663-746). */
+ *  decides whether a config loads. */
 const trustRecords = ["trusted-configs", "ignored-configs"];
 
 /**
@@ -106,9 +99,8 @@ const trustRecords = ["trusted-configs", "ignored-configs"];
  * whether a project config loads, and what it writes stays in `stateDir`.
  *
  * The caller's state directory is MISE_STATE_DIR, else $XDG_STATE_HOME/mise, else
- * ~/.local/state/mise (crates/mise-util/src/env.rs:102-103, 160-161), and its records are its
- * trusted-configs and ignored-configs directories (crates/mise-util/src/dirs.rs:14, 27-28). Each
- * record, a symlink to the config it names or a file beside one, is copied as it is. A record
+ * ~/.local/state/mise, and its records are its trusted-configs and ignored-configs directories.
+ * Each record, a symlink to the config it names or a file beside one, is copied as it is. A record
  * directory reached through a symlink is copied from where the link leads, so no write of the
  * child's goes through a link into the caller's. Tracking links (tracked-configs) are read by
  * nothing that decides a run, and are left out.

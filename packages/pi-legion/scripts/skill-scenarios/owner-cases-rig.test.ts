@@ -80,8 +80,8 @@ function guardedScenario(name: string, run: () => void | Promise<void>): void {
 const parser = repositoryParser();
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");
-/** jq itself, which replayRun hands a scripted session as `$5`: SUB_OWNER_SESSIONS runs it under
- * the fixture's HOME, where a version manager's shim of jq finds no version. */
+/** jq itself (hostTool), which replayRun hands a scripted session as `$5`: SUB_OWNER_SESSIONS runs
+ * it under the fixture's HOME. */
 const realJq = hostTool("jq") ?? "jq";
 /** rig.sh's and owner-cases.sh's functions, which rig.sh sources. */
 const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, "owner-cases.sh"));
