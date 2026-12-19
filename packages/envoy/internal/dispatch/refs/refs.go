@@ -520,6 +520,11 @@ var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 // among the issues, names none of them and is listed in TruncatedKinds, and the reader falls back
 // to refreshing every read of that kind; the other kinds are still named.
 //
+// A target of a private project that writer, the author the write records, does not read now is
+// not named, nor counted toward the limit (heldToWriter): the event goes to readers who need not
+// read that project, and to such a reader it would tell a private record from one no row holds,
+// which is never named (INFRA-6168).
+//
 // A reference the grammar accepts need not address anything: `dispatch://CORE-1/ask/hello`
 // parses and is stored, so every lookup here compares text and a target that resolves to no
 // row is simply not named. A write must never fail because of what its body cites, with one
@@ -528,7 +533,7 @@ var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 // targets do not allow, a block no document holds, or a block outside the issues and documents
 // the attribute may point into (pmdoc.CheckBlockPointers). A browser's edit is never refused, so
 // a pointer it leaves at a block no document holds stays unresolved.
-func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (model.ReferenceChanges, error) {
+func CountedChanges(ctx context.Context, q store.Queryer, writer model.Actor, changed []Target) (model.ReferenceChanges, error) {
 	// counted is a target to name and the target it is resolved by: a block is resolved through
 	// its document, the ref_key before the first '#', and any other target as itself.
 	type counted struct{ target, lookup Target }
@@ -617,6 +622,10 @@ func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 		}
 		issuesNamed[owner] = struct{}{}
 		references = append(references, model.ChangedReference{Kind: "issue", ID: owner})
+	}
+	references, err = heldToWriter(ctx, q, writer, references)
+	if err != nil {
+		return model.ReferenceChanges{}, err
 	}
 	named := make(map[string]int, len(countedKinds))
 	for _, reference := range references {

@@ -640,7 +640,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	issue.LastSeq++
 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
-	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
+	blockerChanges, err := issueEdgeChanges(r.Context(), tx, actor, unsetIssue, issue, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

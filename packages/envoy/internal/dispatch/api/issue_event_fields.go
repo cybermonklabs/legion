@@ -97,8 +97,8 @@ func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 // title) moves. Every issue the write added to or removed from blocked_by is named too, since its
 // referenced_by_count counts the edge. A create passes unsetIssue as before, which names every
 // blocker the new issue holds. CountedChanges names each target once, so a blocker both reasons
-// name appears once.
-func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
+// name appears once, and none of a private project writer does not read.
+func issueEdgeChanges(ctx context.Context, tx pgx.Tx, writer model.Actor, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
 	targets := make([]refs.Target, 0, len(before.BlockedBy)+2*len(after.BlockedBy)+1)
 	name := func(key string) {
 		targets = append(targets, refs.Target{Kind: "issue", ID: key})
@@ -121,5 +121,5 @@ func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue,
 			name(blocker)
 		}
 	}
-	return refs.CountedChanges(ctx, tx, targets)
+	return refs.CountedChanges(ctx, tx, writer, targets)
 }

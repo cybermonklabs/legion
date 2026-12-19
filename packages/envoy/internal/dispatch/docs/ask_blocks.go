@@ -162,7 +162,7 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 	if len(all) == 0 {
 		return nil
 	}
-	counted, err := refs.CountedChanges(ctx, tx, all)
+	counted, err := refs.CountedChanges(ctx, tx, record.Writer, all)
 	if err != nil {
 		return fmt.Errorf("count the targets the ties of the ask blocks settlement opened moved: %w", err)
 	}

@@ -374,13 +374,17 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 // its options and of its answer with its part revision, and returns the apply that stamps both
 // once the batch is closed, with the count's refusal: the read of one ask (attachAskReadFields)
 // and a list's batch (queueAskDetails) both queue them here. A refused count queues nothing of its
-// own, and the part ids are queued all the same.
+// own, and the part ids are queued all the same. No ask counts nothing, so it asks nothing of who
+// (countReads): an issue read that holds no ask reads no projects for one.
 func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
 	counts := map[string]int{}
 	partIDs := make([]refs.AskIDs, len(asks))
-	reads, err := countReads(who)
-	if err == nil {
-		err = refs.QueueBacklinkCounts(ctx, b, who, reads, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	var err error
+	if len(askIDs) > 0 {
+		var reads model.Viewer
+		if reads, err = countReads(who); err == nil {
+			err = refs.QueueBacklinkCounts(ctx, b, who, reads, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+		}
 	}
 	refs.QueueAskPartIDs(b, asks, partIDs)
 	return func() {

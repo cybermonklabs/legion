@@ -153,10 +153,10 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 
 // seenClosure is closure without what viewer, the projects the request's caller reads now, does
 // not read: each link and each backlink whose node belongs to a project viewer does not read, with
-// its name (unreadProject), as the references reads leave out such an edge. A
-// node of no project keeps its row, as it keeps its edge there. A member is a document of Links,
-// held to the project of its document's row where /api/v1 reads that row (issueReferenceMembers);
-// /api/v2 answers its members from Links (issueReferenceRowsV2).
+// its name (unreadProject), as the references reads leave out such an edge. A node of no project
+// keeps its row for an open viewer and is left out for a restricted member, as it is there. A
+// member is a document of Links, held to the project of its document's row where /api/v1 reads that
+// row (issueReferenceMembers); /api/v2 answers its members from Links (issueReferenceRowsV2).
 func seenClosure(viewer model.Viewer, closure refs.References) refs.References {
 	unread := func(link model.ReferenceLink) bool { return unreadProject(viewer, link.Node.Project) }
 	closure.Links = slices.DeleteFunc(closure.Links, unread)

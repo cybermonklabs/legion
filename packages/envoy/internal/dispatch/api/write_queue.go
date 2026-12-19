@@ -107,7 +107,7 @@ func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *d
 	ctx = ledger.ReadContext(ctx)
 	document := refs.PendingAskDocument(ask)
 	located := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document).Mentions(ask.Question)
-	replacement, changes, err := planFoundReferences(ctx, tx, "ask", ask.ID, text.Refs(located), nil)
+	replacement, changes, err := planFoundReferences(ctx, tx, ask.Author, "ask", ask.ID, text.Refs(located), nil)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -130,7 +130,7 @@ func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *d
 func (s *server) queueEditedReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, fromKind, fromID, previous, body string) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
 	found := text.Refs(refs.NewReader(ctx, tx, writer, fromKind, fromID, s.deps.Origins).Mentions(body))
-	replacement, changes, err := planFoundReferences(ctx, tx, fromKind, fromID, found, refs.EditedTargets(previous, body, s.deps.Origins, found))
+	replacement, changes, err := planFoundReferences(ctx, tx, writer, fromKind, fromID, found, refs.EditedTargets(previous, body, s.deps.Origins, found))
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -271,7 +271,7 @@ func (s *server) planItemWrite(
 		if err != nil {
 			return model.ReferenceChanges{}, nil, err
 		}
-		if replacement, changes, err = planHeldReferences(ctx, tx, held, string(kind), itemID, found, moved); err != nil {
+		if replacement, changes, err = planHeldReferences(ctx, tx, writer, held, string(kind), itemID, found, moved); err != nil {
 			return model.ReferenceChanges{}, nil, err
 		}
 		replacement = replacement.SettlingForms()
@@ -320,23 +320,24 @@ func queueReplacement(ledger *docs.Ledger, replacement refs.Replacement) error {
 }
 
 // planFoundReferences plans the reconciliation of fromKind/fromID's references with found and
-// resolves the counted targets it and moved move. The resolution reads issues, asks and
-// artifacts, which the reconciliation does not write, so it reads what it read after the write.
-// No document operation reconciles a comment's, an ask's or a message's references, so the
-// source's held edges are the stored ones.
-func planFoundReferences(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, moved []refs.Target) (refs.Replacement, model.ReferenceChanges, error) {
+// resolves the counted targets it and moved move, for writer, the author the source records
+// (refs.CountedChanges). The resolution reads issues, asks and artifacts, which the
+// reconciliation does not write, so it reads what it read after the write. No document operation
+// reconciles a comment's, an ask's or a message's references, so the source's held edges are the
+// stored ones.
+func planFoundReferences(ctx context.Context, tx pgx.Tx, writer model.Actor, fromKind, fromID string, found []text.Ref, moved []refs.Target) (refs.Replacement, model.ReferenceChanges, error) {
 	held, err := refs.HeldTargets(ctx, tx, fromKind, fromID)
 	if err != nil {
 		return refs.Replacement{}, model.ReferenceChanges{}, err
 	}
-	return planHeldReferences(ctx, tx, held, fromKind, fromID, found, moved)
+	return planHeldReferences(ctx, tx, writer, held, fromKind, fromID, found, moved)
 }
 
 // planHeldReferences is planFoundReferences against held, the targets of the edges the source
 // holds, which its caller has read (refs.HeldTargets).
-func planHeldReferences(ctx context.Context, tx pgx.Tx, held []refs.Target, fromKind, fromID string, found []text.Ref, moved []refs.Target) (refs.Replacement, model.ReferenceChanges, error) {
+func planHeldReferences(ctx context.Context, tx pgx.Tx, writer model.Actor, held []refs.Target, fromKind, fromID string, found []text.Ref, moved []refs.Target) (refs.Replacement, model.ReferenceChanges, error) {
 	replacement := refs.PlanReplaceFrom(held, fromKind, fromID, found, nil)
-	changes, err := refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), moved))
+	changes, err := refs.CountedChanges(ctx, tx, writer, slices.Concat(replacement.Changed(), moved))
 	if err != nil {
 		return refs.Replacement{}, model.ReferenceChanges{}, err
 	}

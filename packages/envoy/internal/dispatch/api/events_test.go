@@ -150,7 +150,12 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 		Type    string          `json:"type"`
 		Payload json.RawMessage `json:"payload"`
 	}
-	checkServed := func(surface string, served []servedEvent) {
+	// checkServed holds served to the stored events: each event that is no ask's served as its
+	// stored jsonb text, and each ask event's payload carrying opened_event_id, and
+	// referenced_by_count where counted says the surface counts for its reader. A payload every
+	// subscriber of the event feed shares carries no count (loadSharedAskDetails): no one reader's
+	// projects can decide it.
+	checkServed := func(surface string, served []servedEvent, counted bool) {
 		t.Helper()
 		seen := map[int64]bool{}
 		for _, event := range served {
@@ -172,10 +177,11 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 			if err := json.Unmarshal(event.Payload, &payload); err != nil {
 				t.Fatalf("%s decode %s payload: %v", surface, event.Type, err)
 			}
-			for _, field := range []string{"opened_event_id", "referenced_by_count"} {
-				if _, ok := payload[field]; !ok {
-					t.Fatalf("%s %s payload = %s, want hydrated %s", surface, event.Type, event.Payload, field)
-				}
+			if _, ok := payload["opened_event_id"]; !ok {
+				t.Fatalf("%s %s payload = %s, want hydrated opened_event_id", surface, event.Type, event.Payload)
+			}
+			if _, ok := payload[model.ReferencedByCountKey]; ok != counted {
+				t.Fatalf("%s %s payload = %s: carries referenced_by_count %t, want %t", surface, event.Type, event.Payload, ok, counted)
 			}
 			if string(payload["id"]) != fmt.Sprintf("%q", ask.ID) {
 				t.Fatalf("%s %s payload id = %s, want %q", surface, event.Type, payload["id"], ask.ID)
@@ -190,7 +196,7 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read issue events: status=%d body=%s", response.Code, response.Body.String())
 	}
-	checkServed("HTTP", decodeBody[[]servedEvent](t, response))
+	checkServed("HTTP", decodeBody[[]servedEvent](t, response), true)
 
 	// The event feed's catch-up replays them through the same read, one event frame each.
 	client := rig.dial(t, withBearer("agent-token"))
@@ -209,7 +215,7 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 			frames = append(frames, event)
 		}
 	}
-	checkServed("event feed replay", frames)
+	checkServed("event feed replay", frames, false)
 }
 
 // issueEventFields is what an issue.created, issue.updated or issue.closed says about its write.

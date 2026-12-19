@@ -140,7 +140,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
+	changes, err := replaceVersionRefs(ctx, tx, record.Writer, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
 	return changes, decisions.Stated(), err
 }
 
@@ -254,7 +254,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
+	changes, err := replaceVersionRefs(ctx, tx, record.Writer, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
 	return changes, stated, err
 }
 
@@ -303,7 +303,7 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 		return model.ReferenceChanges{}, err
 	}
 	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
-	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
+	return replaceVersionRefs(ctx, tx, writer, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
 }
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
@@ -313,7 +313,8 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // eligible excerpt debt, even when no mention needs an UPDATE. With nil excerpts new mentions
 // start owed (refs.Replacement.Queue).
 //
-// It counts the targets moved, which its blocks and their mentions moved, as well. A document
+// It counts the targets moved, which its blocks and their mentions moved, as well, for writer, the
+// version's author (refs.CountedChanges). A document
 // mention shows the block holding it as its excerpt, so a target whose served answer the record
 // moves is counted beside the ones whose edges the version inserted or deleted
 // (refs.ExcerptsMoved, worked out here by the record rule before the reconciliation and the
@@ -329,7 +330,7 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // read here in tx before the write), it also sets each mention row null (refs.ClearExcerpts), as
 // that build's own version write does, so that build serves no excerpt of an older version and its
 // reconciliation finds the document.
-func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
+func replaceVersionRefs(ctx context.Context, tx pgx.Tx, writer model.Actor, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
 	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
 		return model.ReferenceChanges{}, err
@@ -358,7 +359,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 			}
 		}
 	}
-	changes, err := refs.CountedChanges(ctx, tx, counted)
+	changes, err := refs.CountedChanges(ctx, tx, writer, counted)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -539,10 +540,12 @@ func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string
 
 // planReplaceCounted is the read half of a reconciliation this package writes: it plans the
 // reconciliation of fromKind/fromID's references with found (planReplacement), resolves the
-// counted targets it and moved move, and returns those with the step that writes it.
+// counted targets it and moved move for writer, the source's author (refs.CountedChanges), and
+// returns those with the step that writes it.
 func planReplaceCounted(
 	ctx context.Context,
 	tx pgx.Tx,
+	writer model.Actor,
 	fromKind, fromID string,
 	found []text.Ref,
 	insertedAt *time.Time,
@@ -552,7 +555,7 @@ func planReplaceCounted(
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
-	changes, err := refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), moved))
+	changes, err := refs.CountedChanges(ctx, tx, writer, slices.Concat(replacement.Changed(), moved))
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -664,7 +667,7 @@ func planAskPartsCounted(
 	}
 	if questionReconciled {
 		indexing = indexing.SettlingForms()
-		counted, err := refs.CountedChanges(ctx, tx, indexing.Moved())
+		counted, err := refs.CountedChanges(ctx, tx, r.Writer(), indexing.Moved())
 		if err != nil {
 			return model.ReferenceChanges{}, nil, err
 		}
@@ -677,7 +680,7 @@ func planAskPartsCounted(
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
-	counted, err := refs.CountedChanges(ctx, tx, slices.Concat(indexing.Moved(), question.Changed()))
+	counted, err := refs.CountedChanges(ctx, tx, r.Writer(), slices.Concat(indexing.Moved(), question.Changed()))
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -698,7 +701,7 @@ func planAskPartsCounted(
 // planAskReferences is planReplaceCounted for ask askID, whose references are the ones its
 // question cites, read with the whole grammar through r (refs.Reader.Mentions).
 func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, question string) (model.ReferenceChanges, WriteStep, error) {
-	return planReplaceCounted(ctx, tx, "ask", askID, text.Refs(r.Mentions(question)), nil, nil)
+	return planReplaceCounted(ctx, tx, r.Writer(), "ask", askID, text.Refs(r.Mentions(question)), nil, nil)
 }
 
 // planEditedAskReferences is planAskReferences for an edit of the ask's question from previous:
@@ -706,7 +709,7 @@ func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, qu
 // which each of the ask's edges shows, cut against r's deployment (refs.EditedTargets).
 func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, previous, question string) (model.ReferenceChanges, WriteStep, error) {
 	found := text.Refs(r.Mentions(question))
-	return planReplaceCounted(ctx, tx, "ask", askID, found, nil, refs.EditedTargets(previous, question, r.Origins(), found))
+	return planReplaceCounted(ctx, tx, r.Writer(), "ask", askID, found, nil, refs.EditedTargets(previous, question, r.Origins(), found))
 }
 
 // ExcerptsOwedChannel is the Postgres notification channel every artifact mention left owed an

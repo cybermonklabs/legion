@@ -15,6 +15,7 @@ go_library(
         "blocks.go",
         "blocks_respelled.go",
         "catalogue_nodes.go",
+        "changed_targets_held.go",
         "closure.go",
         "comment_nodes.go",
         "decision_nodes.go",

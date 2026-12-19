@@ -741,7 +741,7 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 		t.Fatalf("create agent artifact: %v", err)
 	}
 
-	changes, err := CountedChanges(ctx, tx, []Target{
+	changes, err := CountedChanges(ctx, tx, model.Actor{}, []Target{
 		{Kind: "artifact", ID: runbookKey},
 		{Kind: "issue", ID: "CORE-1"},
 		{Kind: "artifact", ID: specKey},
@@ -772,7 +772,7 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 		documents = append(documents, Target{Kind: "artifact", ID: key})
 	}
 	for _, count := range []int{25, CountedChangeLimit} {
-		named, err := CountedChanges(ctx, tx, documents[:count])
+		named, err := CountedChanges(ctx, tx, model.Actor{}, documents[:count])
 		if err != nil {
 			t.Fatalf("resolve %d documents: %v", count, err)
 		}
@@ -780,7 +780,7 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 			t.Fatalf("%d documents named %d (truncated kinds %v), want every one", count, len(named.Targets), named.TruncatedKinds)
 		}
 	}
-	pastCap, err := CountedChanges(ctx, tx, append(documents[:CountedChangeLimit+1:CountedChangeLimit+1],
+	pastCap, err := CountedChanges(ctx, tx, model.Actor{}, append(documents[:CountedChangeLimit+1:CountedChangeLimit+1],
 		Target{Kind: "issue", ID: "CORE-1"}, Target{Kind: "block", ID: specKey + "#ship_it"}))
 	if err != nil {
 		t.Fatalf("resolve targets past the cap: %v", err)
@@ -853,7 +853,7 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			changes, err := CountedChanges(ctx, tx, []Target{test.target})
+			changes, err := CountedChanges(ctx, tx, model.Actor{}, []Target{test.target})
 			if err != nil {
 				t.Fatalf("name what a change of %s %s moved: %v", test.target.Kind, test.target.ID, err)
 			}
@@ -892,7 +892,7 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 		if len(targets) != CountedChangeLimit+1 {
 			t.Fatalf("wrote %d comments; want one on each of %d issues", len(targets), CountedChangeLimit+1)
 		}
-		changes, err := CountedChanges(ctx, tx, targets)
+		changes, err := CountedChanges(ctx, tx, model.Actor{}, targets)
 		if err != nil {
 			t.Fatalf("name what a change of %d comments moved: %v", len(targets), err)
 		}
