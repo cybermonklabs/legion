@@ -281,8 +281,9 @@ const holdAgentVersionEvents = `
 // the write go on and commit.
 //
 // A settlement also takes the issue's owner lock, so a count across the database can mistake it
-// for the Keep. Each case drains settlements first and watches the Keep's own pinned backend
-// (oneConnectionHandler and storetest.WaitForQueuedBehind), failing if it answers before queuing.
+// for the write or the Keep. Each case drains settlements first and watches the write's and the
+// Keep's own pinned backends (oneConnectionHandler and storetest.WaitForQueuedBehind), failing if
+// either answers before queuing.
 func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, s := newRegisteredTestServer(t, testServerOptions{})
@@ -348,6 +349,8 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 			t.Fatalf("before %s d1 reads replaced; this case needs a decision a Keep acts on", race.what)
 		}
 		path, body := race.request()
+		// Opened before the holding transaction, so its pool closes after it rolls back.
+		writeHandler, writePID := oneConnectionHandler(t, deps)
 		holder, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the transaction that holds %s: %v", race.what, err)
@@ -357,8 +360,10 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 			t.Fatalf("take the key %s waits on: %v", race.what, err)
 		}
 		written := make(chan *httptest.ResponseRecorder, 1)
-		go func() { written <- sessionRequest(t, handler, http.MethodPost, path, body) }()
-		waitForDatabaseLocks(t, holder, 1)
+		go func() { written <- sessionRequest(t, writeHandler, http.MethodPost, path, body) }()
+		if write, early := storetest.WaitForQueuedBehind(t, holder, writePID, written); early {
+			t.Fatalf("%s answered %d %s before it queued behind the held key", race.what, write.Code, write.Body.String())
+		}
 		kept := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			kept <- dispatchRequest(t, keepHandler, http.MethodPost, "/api/v1/artifacts/"+choices.id+"/blocks/d1/keep",

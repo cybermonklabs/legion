@@ -433,20 +433,21 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 	pause := newKeywordFillClock(t, fake)
 	wrote := len(fill.Lines(t, ""))
 
+	// The held answers read runs on a connection of its own, timed into the server's Latency as
+	// every answers read is (server.deps carries it), so the wait watches that read's backend alone
+	// (storetest.WaitForQueuedBehind), and no other session queued on message_deliveries is taken
+	// for it.
+	reads, readPID := oneConnectionHandler(t, server.deps)
 	holder, _ := textversionstest.BeginTransaction(t, server.database)
 	defer func() { _ = holder.Rollback(context.Background()) }()
 	if _, err := holder.Exec(t.Context(), `lock table message_deliveries in access exclusive mode`); err != nil {
 		t.Fatalf("lock message_deliveries: %v", err)
 	}
 	held := make(chan *httptest.ResponseRecorder, 1)
-	go func() { held <- dispatchRequest(t, server.handler, http.MethodGet, answers, nil, "alice") }()
-	testwait.Until(t, "the answers read to wait on message_deliveries", func() (int, bool) {
-		queued, err := storetest.LockWaiters(t.Context(), holder)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return queued, queued >= 1
-	})
+	go func() { held <- dispatchRequest(t, reads, http.MethodGet, answers, nil, "alice") }()
+	if response, early := storetest.WaitForQueuedBehind(t, holder, readPID, held); early {
+		t.Fatalf("the held answers read answered %d %s before it queued behind the lock on message_deliveries", response.Code, response.Body.String())
+	}
 	// The read began (sessionanswers.Latency.Begin) before it waits on the lock, so once the fake
 	// is past SlowRead from its start it is a slow read in flight. No timer is due by then.
 	pause.moveTo(t, fake.Now().Add(sessionanswers.SlowRead+time.Millisecond))
