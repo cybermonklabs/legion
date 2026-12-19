@@ -241,6 +241,7 @@ func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: lingering.Key, Index: 0, AdmittedAt: fixedNow}})
 	readmittedEffects := []effect{
+		{kind: record.OutboxKindDesignGatesPublish, issue: lingering.Key, payload: record.DesignGatesPublish{Issue: lingering.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: lingering.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindIssueBranch, issue: lingering.Key, payload: record.IssueBranch{Generation: 4}},
 		{kind: record.OutboxKindSupervise, issue: lingering.Key, payload: record.SuperviseRequest{Op: "start", Tree: lingering.Key, Role: claim.RoleArchitect, Generation: 4,
@@ -298,6 +299,11 @@ func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
 	assertEffects(t, pool, []effect{
+		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-210", payload: record.DesignGatesPublish{Issue: "LEGION-210", Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-211", payload: record.DesignGatesPublish{Issue: "LEGION-211", Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-212", payload: record.DesignGatesPublish{Issue: "LEGION-212", Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindIssueBranch, issue: root.Key, payload: record.IssueBranch{Generation: 2}},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
@@ -341,6 +347,8 @@ func TestAResumedMergerIsToldNoApprovedHeadAcrossGenerations(t *testing.T) {
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
 	assertEffects(t, pool, []effect{
+		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindIssueBranch, issue: root.Key, payload: record.IssueBranch{Generation: 2}},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
@@ -394,6 +402,8 @@ func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
 	assertEffects(t, pool, []effect{
+		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindIssueBranch, issue: root.Key, payload: record.IssueBranch{Generation: 2}},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
