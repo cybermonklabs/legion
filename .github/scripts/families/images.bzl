@@ -243,6 +243,7 @@ def images_targets():
     # manifest with ci-tools.sh, which reads YAML with PyYAML.
     tool_harness_test(
         name = "jj_pin_attestation_test",
+        timeout = "moderate",  # new test with no passing run in CI: 62.9 s under the short default in run 50459481990
         src = "jj-pin-attestation.test.sh",
         data = native.glob(["testdata/jj-pin-attestation/**"]) + [
             "ci-tools.sh",
