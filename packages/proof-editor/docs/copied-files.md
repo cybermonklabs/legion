@@ -336,7 +336,15 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib.ts`'s `setMarkdown` and `setDocumentJSON` put their document in place through `loadDocument` from `./document-load`, legion's own, which empties both undo histories and keeps the load out of them, in place of dispatching the load themselves.
     `setMarkdown` takes `options` (`DocumentLoadOptions`, imported from the same module), whose `undoable` makes the load an undo step for a text the person chose, and the handle's doc comments on both say so.
 
-91. Linked images.
+91. `src/lib.css` imports `./nesting-room.css`, legion's own, after `./outliner.css` (67).
+    Its rules stop a list item's and a quote's indent where the box that holds the level leaves less than that indent and twenty zeros of the widest font a text block inside the level is drawn in (92), so a level past that point starts its content where the level that holds it starts its content, and a document nested deeper than its column is wide keeps its text inside the column.
+
+92. `src/lib.ts` installs `nestingRoomPlugin` from `./nesting-room`, legion's own, after `cellLineWidthsPlugin` (79), with a comment naming `./nesting-room.ts`.
+    It reads the fonts off the drawing, and gives a list item, a quote or a typed block the width of twenty zeros in the widest font of the text blocks it holds, its nested levels' included, as the custom property `--proof-nesting-room` of a node decoration, which the rules of 91 read in place of `20ch`.
+    A level whose widest text is in its own font keeps `20ch`.
+    A level is given its room only where the level around it, whose room it inherits, keeps another.
+
+93. Linked images.
     `src/lib.ts` installs `linkedImageSchemas` from `./editor/schema/linked-image`, legion's own, right after `commonmarkPreset`, and that module's `linkedImagePastePlugin` right after `clipboard`, each with a comment saying why; `src/lib-headless.ts` gets `linkedImageSchemas` right after the commonmark preset's schemas through `createProofSchema` (`./proof-schema.ts`).
     That module's `remarkLinkedImages` runs right after `remarkInlineLinks` as a plugin of the parse list (59), and the headless serializer registers its writer as one of the list's extensions of how Markdown is written.
     So a link around one whole image is read as an image that keeps the link in its `link` and `linkTitle` attributes, and is drawn, pasted and written back with it, by the headless engine and by the live editor's paste and `setMarkdown`, each line feed and carriage return of its link title written as `&#10;` or `&#13;`.

@@ -91,11 +91,11 @@ func withoutImageLinks(node *Node) *Node {
 	return out
 }
 
-// liveEntries is node's attributes as form f writes them into the live document (Attrs.entries):
-// BaseForm writes no value of an attribute the release before does not know, whose value for none
-// that release never writes.
-func (f Form) liveEntries(node *Node) []attrEntry {
-	entries := node.Attrs.entries(node.Type, true)
+// liveEntries is node's attributes as form f writes them into the live document, read into the
+// write's buffers (writeBuffers.attributes): BaseForm writes no value of an attribute the release
+// before does not know, whose value for none that release never writes.
+func (f Form) liveEntries(node *Node, buffers *writeBuffers) []attrEntry {
+	entries := buffers.attributes(node)
 	if !f.base || node.Type != "image" {
 		return entries
 	}
