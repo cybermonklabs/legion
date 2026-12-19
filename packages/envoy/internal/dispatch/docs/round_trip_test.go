@@ -874,7 +874,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireNamedLossVersion(t, service, artifactID, "a\n\nb", true)
 			requireBothCauses(t, logs, "settlement")
 		})
-		t.Run("a settlement whose estimate passes the cap and whose repair fits", func(t *testing.T) {
+		t.Run("a settlement whose history's clocks pass the cap and whose repair fits", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)
 			deletedText(t, service, artifactID)
 			settleBrowserWrite(t, service, artifactID)

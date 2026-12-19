@@ -2371,7 +2371,6 @@ var nonRoomCommitSites = map[string]string{
 	"encodeDocumentTreeHolding":                   "a fresh document it encodes a tree from",
 	"servicePersistenceAdapter.StoreUpdateStored": "a fresh copy of the update it checks",
 	"restoreGuardedScratch":                       "a scratch copy of a stored history that a read materializes with its guarded part",
-	"repairBound":                                 "a settlement's probe of its spelling repair, a copy of the room's encoded state (newDocumentCopy)",
 }
 
 // commitNothingApplies are the functions whose Server.Apply commits nothing to the room: each
