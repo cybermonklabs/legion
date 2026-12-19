@@ -17,10 +17,11 @@ import (
 )
 
 // runtimeResultsVerification is ACME-1's Verification document in TestMergeBotResultsReadsRuntime:
-// two checks CI proves, c1 of the run ci-ok and c2 of the run go-checks, in the spelling Dispatch
-// stores, which the CLI refuses any other text for.
-const runtimeResultsVerification = ":::check{#c1 when=\"before_merge\" negative_control=\"A head whose CI fails.\" ci_check=\"ci-ok\"}\n" +
-	"The whole of CI passes at the head.\n:::\n\n" +
+// two checks CI proves, c1 of the run lint and c2 of the run go-checks, in the spelling Dispatch
+// stores, which the CLI refuses any other text for. Neither names ci-ok, whose runs prove no check
+// from contracts.CIOKEvidenceEnd on and which a write may not name.
+const runtimeResultsVerification = ":::check{#c1 when=\"before_merge\" negative_control=\"A head whose lint fails.\" ci_check=\"lint\"}\n" +
+	"The lint passes at the head.\n:::\n\n" +
 	":::check{#c2 when=\"before_merge\" negative_control=\"A head whose build fails.\" ci_check=\"go-checks\"}\n" +
 	"The Go checks pass at the head.\n:::\n"
 
@@ -33,8 +34,9 @@ var runtimeResultsHeads = regexp.MustCompile(`ci_heads"?[:=]"?(\d+)`)
 // TestMergeBotResultsReadsRuntime is the whole process's proof that the merge bot answers its
 // issue's checks CI proves from the window's snapshot: a real envoy-dispatch in print mode, with
 // real NATS, the real conflict worker and the real CLI, judges twelve open pull requests of
-// ACME-1, whose Verification document holds c1 (ci-ok) and c2 (go-checks). Every pull request's
-// go-checks run passed but #2's, which failed; go-checks is no required check, so the window and
+// ACME-1, whose Verification document holds c1 (lint) and c2 (go-checks). Every pull request's
+// lint run passed, and every go-checks run passed but #2's, which failed; neither is a required
+// check, so the window and
 // Ready take #2 as they take the others. From the first pull request published until a minute
 // after the first group the bot records, the GitHub stand-in lists no commit's check runs, a group
 // leaves #2 out for its issue's results and none leaves out another pull request for them, and the
@@ -60,7 +62,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		if number == 2 {
 			conclusion = "failure"
 		}
-		extra[number] = map[string]string{"go-checks": conclusion}
+		extra[number] = map[string]string{"go-checks": conclusion, "lint": "success"}
 	}
 	h := startMergeBotRuntime(t, "print", runtimeScenario{Name: "results-snapshot", Pulls: pulls, OneIssue: true,
 		Verification: runtimeResultsVerification, ExtraChecks: extra}, true)
