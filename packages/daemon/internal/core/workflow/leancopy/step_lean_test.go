@@ -3111,6 +3111,15 @@ func stepCases() []stepCase {
 	pullAt := func(at core.Time, head string) workflow.Event {
 		return workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", PullRequest: heldPull(head), Own: true, Tells: true})
 	}
+	// heldOnMain is held with its passed head h0 on main outside its own pull request (PassedHeadOnMain).
+	heldOnMain := caseAt(2, false)
+	heldOnMain.PullRequest, heldOnMain.Implementer = heldPull("h1"), genClaim(workflow.Implementer)
+	heldOnMain.Tasks[0].PassedHead, heldOnMain.Tasks[0].PassedHeadOnMain = "h0", true
+	settledAt := func(at core.Time, state string) workflow.Event {
+		pr := heldPull("h7")
+		pr.State = state
+		return workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", PullRequest: pr, Own: true, Tells: true})
+	}
 
 	noPull := caseAt(2, false)
 	noPull.PullRequest = workflow.PullRequest{}
@@ -3461,6 +3470,37 @@ func stepCases() []stepCase {
 				}
 				if a := states[1].Tasks[0]; a.At != 3 || a.PassedHead != "h7" {
 					t.Fatalf("the merge to main at h7 left a at %d with passed head %q; want 3 and h7", a.At, a.PassedHead)
+				}
+			},
+		},
+		{
+			// The copy's applyOnMain: the loader computes PassedHeadOnMain at the passed head (WF-OM1), so the end of
+			// a hold as work on main keeps the fact only at the passed head it was computed at. a holds its completion
+			// at h2, its passed head h0 on main outside its own pull request; that pull request merged to main at h7
+			// ends the hold at passed head h7, which the loader never read, and the fact falls.
+			name:   "held_on_main_merged_drops_on_main_fact",
+			start:  heldOnMain,
+			events: []workflow.Event{workflow.NewReport(200, unread), settledAt(300, workflow.PullRequestMerged)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a := states[0].Tasks[0]; a.At != 2 {
+					t.Fatalf("the completion GitHub could not be read for left a at %d; want it held at 2", a.At)
+				}
+				if a := states[1].Tasks[0]; a.At != 3 || a.PassedHead != "h7" || a.PassedHeadOnMain {
+					t.Fatalf("the merge to main at h7 left a at %d with passed head %q and PassedHeadOnMain %v; want 3, h7 and false",
+						a.At, a.PassedHead, a.PassedHeadOnMain)
+				}
+			},
+		},
+		{
+			// Its control: the pull request closed without merging ends the hold at h0, the head on main the fact was
+			// computed at, where it stays.
+			name:   "held_on_main_closed_keeps_on_main_fact",
+			start:  heldOnMain,
+			events: []workflow.Event{workflow.NewReport(200, unread), settledAt(300, workflow.PullRequestClosed)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a := states[1].Tasks[0]; a.At != 3 || a.PassedHead != "h0" || !a.PassedHeadOnMain {
+					t.Fatalf("the close left a at %d with passed head %q and PassedHeadOnMain %v; want 3, h0 and true",
+						a.At, a.PassedHead, a.PassedHeadOnMain)
 				}
 			},
 		},
