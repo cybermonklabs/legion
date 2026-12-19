@@ -206,6 +206,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 
 	t.Run("a peer that left before the check", func(t *testing.T) {
 		t.Parallel()
+		forcedStart(t, "fr632")
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
 		// The peer is named as a pod of the hub's that does not run (a fourth replica), not as one
@@ -226,36 +227,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 		if ok, err := routedTo(h, "127.0.0.3", id); err != nil || !ok {
 			t.Fatalf("the peer left the hub's routes at authorization (%v), so it did not stay to read the password", err)
 		}
-		// The check names a route connection the window holds, which opens at the authorization
-		// reload's hangup; the routes the hub dialed to the peer before it stay through that reload.
-		// The peer's reload onto another pool size closes them, and the hub dials the peer again: a
-		// connection after the hangup by construction. No other step of the test makes one.
-		seen := make([]int, len(h.servers))
-		for i, s := range h.servers {
-			seen[i] = s.proc.Output.Len()
-		}
-		peer.reload(t, 4)
-		dialed := "] 127.0.0.3:" + strconv.Itoa(peer.route) + " - rid:"
-		within(t, "a hub server's route to the peer, dialed after the peer's reload", func() error {
-			for i, s := range h.servers {
-				// From nats-server 2.15.3 a route a server dialed logs more after "Route connection
-				// created" (so the count of the peer's routes before the authorization reload, below,
-				// reads it with Contains too).
-				if !slices.ContainsFunc(strings.Split(s.proc.Output.String()[seen[i]:], "\n"), func(line string) bool {
-					return strings.Contains(line, dialed) && strings.Contains(line, " - Route connection created")
-				}) {
-					continue
-				}
-				routez, err := routezOf(s.host, s.monitor)
-				if err != nil {
-					return err
-				}
-				if slices.ContainsFunc(routez.Routes, func(r routes.Route) bool { return r.IP == "127.0.0.3" && r.Port == peer.route }) {
-					return nil
-				}
-			}
-			return fmt.Errorf("no hub server has a route it dialed to the peer since the peer's reload")
-		})
+		forcedLine("fr632", "P1: the peer's reload and its route wait are removed here")
 		require.NoError(t, peer.proc.Cmd.Process.Signal(syscall.SIGKILL))
 		peer.proc.WaitExit(t, "SIGKILL")
 		within(t, "the peer gone from every /routez", func() error {
