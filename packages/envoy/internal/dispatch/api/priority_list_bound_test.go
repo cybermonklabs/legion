@@ -19,8 +19,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // What a priority's issue list is held to, from R1 of dispatch://INFRA-5609: 9 of 10 reads within
@@ -82,9 +82,10 @@ var priorityListRequests = []priorityListRequest{
 // the read decides; its CPU time leaves that out, and still holds the plan R1 was written against,
 // whose loop over every issue costs the backend seconds of CPU. The CPU arm runs only where the
 // kernel counts a thread's CPU time as time it ran (cpuArmStops). The connection is held to having
-// run every read under the plan named (forcedPlan.explain). The test prints each request's p50 and
-// p90 on each plan, of CPU and of wall time, the database's time for each read where the server
-// preloads pg_stat_statements, and the plan itself, run under EXPLAIN (ANALYZE, BUFFERS).
+// run every read under the plan named (forcedPlan.explain). The buffer arm, which runs on every
+// machine, prints the plan it judged, run under EXPLAIN (ANALYZE, BUFFERS, SERIALIZE); the CPU
+// arm prints each request's p50 and p90 on each plan, of CPU and of wall time, and the database's
+// time for each read where the server preloads pg_stat_statements.
 //
 // A plan that cannot meet the bound is not read out to the end: once more reads are over it than
 // the 90th percentile allows of 200, the percentile is over it whatever the rest read, and the
@@ -110,9 +111,10 @@ func TestAPriorityListAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 					t.Run("buffers", func(t *testing.T) {
 						warmed := forced.warm(t, target, time.Now(), time.Hour)
 						reading := forced.explain(t, statement, warmed)
-						if over := corpus.bufferViolations(t, reading, request.shape(plan.mode), request.rows()); len(over) != 0 {
-							t.Errorf("%s under %s reads more than its shape allows:\n%s\nthe plan, EXPLAIN (ANALYZE, BUFFERS):\n%s",
-								request.name, plan.name, strings.Join(over, "\n"), reading.plan)
+						t.Logf("EXPLAIN (ANALYZE, BUFFERS, SERIALIZE) of %s's statement under %s (plan_cache_mode = %s, jit = %s; %.0f shared buffers sending its rows):\n%s",
+							request.name, plan.name, reading.mode, reading.jit, reading.serialized, reading.plan)
+						if over := corpus.bufferViolations(t, reading, request.shape(), request.rows()); len(over) != 0 {
+							t.Errorf("%s under %s reads more than its shape allows:\n%s", request.name, plan.name, strings.Join(over, "\n"))
 						}
 					})
 					t.Run("CPU", func(t *testing.T) {
@@ -177,10 +179,10 @@ func cpuArmStops(t *testing.T) {
 // but the nested loop (enable_indexscan, enable_bitmapscan, enable_indexonlyscan, enable_hashjoin
 // and enable_mergejoin off, the planner settings a session may set), which is R1's own fault: a
 // loop over every issue for each row it joins, which costs the backend seconds of CPU on any
-// machine. (With the indexes alone off, the plan sorts and hashes, and a fast machine reads it
-// within the bound: 179 to 183 ms at the 90th percentile on n4d.) The same reads, measured the
-// same way, must be over the bound at the 90th percentile. It stops where the arm does
-// (cpuArmStops).
+// machine. With the indexes alone off, the plan sorts and hashes the rows instead, whose CPU a
+// fast machine keeps within the bound, so it would not fail the arm on every machine. The same
+// reads, measured the same way, must be over the bound at the 90th percentile. It stops where the
+// arm does (cpuArmStops).
 func TestTheListsBoundFailsAPlanThatScansEveryIssue(t *testing.T) {
 	// Not parallel, for the reason the bound's own test is not.
 	cpuArmStops(t)
@@ -250,7 +252,6 @@ func measurePriorityList(t *testing.T, corpus listCorpus, forced forcedPlan, req
 	}
 
 	reading := forced.explain(t, statement, warmed+len(reads))
-	t.Logf("EXPLAIN (ANALYZE, BUFFERS) of %s's statement under %s (plan_cache_mode = %s, jit = %s):\n%s", request.name, name, reading.mode, reading.jit, reading.plan)
 	cpu, wall := priorityListQuantiles(reads, func(read priorityListRead) time.Duration { return read.cpu }),
 		priorityListQuantiles(reads, func(read priorityListRead) time.Duration { return read.wall })
 	t.Logf("%s: %d reads of %s on one connection after %d warm ones (plan_cache_mode = %s, jit = %s; the connection ran the statement under %d generic and %d custom plans): CPU p50 %s, p90 %s; wall p50 %s, p90 %s; database time %s",
@@ -315,17 +316,20 @@ func (p forcedPlan) backendCPU(t *testing.T) time.Duration {
 }
 
 // The buffer arm holds the part of R1's condition that is load on the database: the pages a read
-// touches (shared buffers hit and read, from EXPLAIN (ANALYZE, BUFFERS)), which no machine's load
-// changes. Each request is held to the shape of its sound plan under each forced plan mode
+// touches (shared buffers hit and read, from EXPLAIN (ANALYZE, BUFFERS, SERIALIZE)), which no
+// machine's load changes. Each request is held to the shape of its sound plans
 // (priorityListShapes): per table, how many full scans of its heap, which of its indexes it walks
-// whole, how many range walks return the request's rows, and how many nodes probe it once a row.
-// The bound of a table comes from that row, the table's pages and the request's rows alone, never
-// from the plan run: a full scan may touch each page of the heap once, a whole-index walk each
-// page of the index once, and a range walk or a probe node priorityListProbeBlocks blocks a row
-// of the request (root, leaf and heap for the fixture's index heights). So a plan that reads a
-// table more often than its row says fails naming the table, however its own loops count, and a
-// table the shape has no row for has bound 0. What no scan of a table counts (the pages of TOAST
-// a projection reads, among them) has bound 0 too.
+// whole, how many range walks return the request's rows, and how many nodes probe it once a row,
+// each the largest of the sound plans the planner may choose, the generic one and the one made for
+// the request's arguments. The bound of a table comes from that row, the table's pages and the
+// request's rows alone, never from the plan run: a full scan may touch each page of the heap
+// once, a whole-index walk each page of the largest index it names once, and a range walk or a
+// probe node priorityListProbeBlocks blocks a row of the request (root, leaf and heap for the
+// fixture's index heights). So a plan that reads a table more often than its row says fails
+// naming the table, however its own loops count, and a table the shape has no row for has bound
+// 0. What no scan of a table counts has bound 0 too: the TOAST of a value a node above every scan
+// reads, and the TOAST of every column the read returns, which sending its rows reads
+// (forcedPlanReading.serialized).
 const priorityListProbeBlocks = 3
 
 // relationShape is the row of one table in a request's shape (priorityListShapes).
@@ -336,63 +340,41 @@ type relationShape struct {
 	probes int
 }
 
-// priorityListShapes is the shape of each request's sound plan, by whether it is a page and by
-// forced plan mode, read from those plans on the production-count corpus (the plans this test
-// prints): the list and the open list share one shape, and so do a page on /api/v1 and /api/v2.
-var priorityListShapes = map[bool]map[string]map[string]relationShape{
+// priorityListShapes is the shape of each request's sound plans, by whether it is a page, read
+// from those plans on the production-count corpus (the plans this test prints) under both forced
+// plan modes, each count the larger of the two: the list and the open list share one shape, and
+// so do a page on /api/v1 and /api/v2. The generic list reads priority_members by one full scan
+// and a range walk where the list's own plan reads it by two full scans; the page walks
+// priority_members_order whole on the generic plan and priority_members_pkey on its own, and probes
+// priority_nodes once a row on its own where the generic plan scans it.
+var priorityListShapes = map[bool]map[string]relationShape{
 	false: {
-		"force_custom_plan": {
-			"issues":                        {full: 1},
-			"priority_members":              {full: 2},
-			"artifacts":                     {full: 1},
-			"issue_resolved":                {full: 1},
-			"priority_tuples":               {full: 1},
-			"issue_links":                   {full: 1},
-			"priority_nodes":                {full: 2},
-			"projects":                      {full: 1},
-			"delivery_rank_issue_revisions": {probes: 1},
-		},
-		"force_generic_plan": {
-			"issues":                        {full: 1},
-			"priority_members":              {full: 1, ranges: 1},
-			"artifacts":                     {full: 1},
-			"issue_resolved":                {full: 1},
-			"priority_tuples":               {full: 1},
-			"issue_links":                   {full: 1},
-			"priority_nodes":                {full: 2},
-			"projects":                      {full: 1},
-			"delivery_rank_issue_revisions": {probes: 1},
-		},
+		"issues":                        {full: 1},
+		"priority_members":              {full: 2, ranges: 1},
+		"artifacts":                     {full: 1},
+		"issue_resolved":                {full: 1},
+		"priority_tuples":               {full: 1},
+		"issue_links":                   {full: 1},
+		"priority_nodes":                {full: 2},
+		"projects":                      {full: 1},
+		"delivery_rank_issue_revisions": {probes: 1},
 	},
 	true: {
-		"force_custom_plan": {
-			"issues":                        {probes: 2},
-			"priority_members":              {walks: []string{"priority_members_pkey"}, ranges: 1, probes: 1},
-			"artifacts":                     {probes: 1},
-			"issue_resolved":                {probes: 1},
-			"priority_tuples":               {full: 1},
-			"issue_links":                   {full: 1},
-			"priority_nodes":                {full: 2, probes: 1},
-			"projects":                      {probes: 1},
-			"delivery_rank_issue_revisions": {probes: 1},
-		},
-		"force_generic_plan": {
-			"issues":                        {probes: 2},
-			"priority_members":              {walks: []string{"priority_members_order"}, ranges: 1, probes: 1},
-			"artifacts":                     {probes: 1},
-			"issue_resolved":                {probes: 1},
-			"priority_tuples":               {full: 1},
-			"issue_links":                   {full: 1},
-			"priority_nodes":                {full: 3},
-			"projects":                      {probes: 1},
-			"delivery_rank_issue_revisions": {probes: 1},
-		},
+		"issues":                        {probes: 2},
+		"priority_members":              {walks: []string{"priority_members_order", "priority_members_pkey"}, ranges: 1, probes: 1},
+		"artifacts":                     {probes: 1},
+		"issue_resolved":                {probes: 1},
+		"priority_tuples":               {full: 1},
+		"issue_links":                   {full: 1},
+		"priority_nodes":                {full: 3, probes: 1},
+		"projects":                      {probes: 1},
+		"delivery_rank_issue_revisions": {probes: 1},
 	},
 }
 
-// shape is the request's sound shape under the forced plan mode.
-func (request priorityListRequest) shape(mode string) map[string]relationShape {
-	return priorityListShapes[request.paged][mode]
+// shape is the request's sound shape.
+func (request priorityListRequest) shape() map[string]relationShape {
+	return priorityListShapes[request.paged]
 }
 
 // rows is how many rows the request answers: the list's issues, its open ones, or a page.
@@ -450,16 +432,18 @@ func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, sh
 	for _, table := range tables {
 		row := shape[table]
 		bound := int64(row.full)*pages[table] + int64((row.ranges+row.probes)*priorityListProbeBlocks*rows)
+		widest := int64(0)
 		for _, index := range row.walks {
-			bound += pages[index]
+			widest = max(widest, pages[index])
 		}
+		bound += widest
 		if touched[table] > float64(bound) {
-			over = append(over, fmt.Sprintf("%s: %.0f blocks, over its bound of %d (%d full scans of its %d pages, whole walks of %v, %d range walks and %d probe nodes of %d rows at %d blocks each)",
-				table, touched[table], bound, row.full, pages[table], row.walks, row.ranges, row.probes, rows, priorityListProbeBlocks))
+			over = append(over, fmt.Sprintf("%s: %.0f blocks, over its bound of %d (%d full scans of its %d pages, a whole walk of the largest of %v (%d pages), %d range walks and %d probe nodes of %d rows at %d blocks each)",
+				table, touched[table], bound, row.full, pages[table], row.walks, widest, row.ranges, row.probes, rows, priorityListProbeBlocks))
 		}
 	}
-	if outside := reading.buffers() - scanned; outside > 0 {
-		over = append(over, fmt.Sprintf("outside every scan of a table: %.0f blocks, over its bound of 0 (pages no scan node counts, TOAST a projection reads among them)", outside))
+	if outside := reading.buffers() + reading.serialized - scanned; outside > 0 {
+		over = append(over, fmt.Sprintf("outside every scan of a table: %.0f blocks, over its bound of 0 (%.0f sending the rows read; the rest a node above every scan read: the TOAST of the values it reads, among them)", outside, reading.serialized))
 	}
 	return over
 }
@@ -514,37 +498,44 @@ func (c listCorpus) indexTables(t *testing.T, indexes []string) map[string]strin
 
 // The buffer arm's planted defects, run on the forced plan's connection as the requests' own
 // statements wrapped: a second pass over the issues heap under the list, a read of every issue's
-// search vector (out of line, in TOAST, for most issues) under the list, and a read of every
-// issue under a page of 50. Each must fail the arm by the table it reads beyond its shape, or, for
-// TOAST, by what no scan of a table counts.
+// search vector (out of line, in TOAST, for most issues) by an aggregate above every scan under
+// the list, a list that returns every issue's search vector, whose TOAST only sending its rows
+// reads, and a read of every issue under a page of 50. Each must fail the arm by the table it
+// reads beyond its shape, or, for TOAST, by what no scan of a table counts.
 func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
 	// Not parallel, for the reason the bound's own test is not.
 	corpus := seedListCorpus(t)
 	forced := newForcedPlan(t, corpus.database, "force_custom_plan")
+	// Each wrap selects the planted read's column, so the planner cannot drop the read as unused.
 	for _, plant := range []struct {
-		name    string
-		request priorityListRequest
-		extra   string
-		names   string
+		name       string
+		request    priorityListRequest
+		wrap       string
+		names      string
+		serialized bool
 	}{
-		{"a second pass over the issues heap", priorityListRequests[0], "select sum(length(title)) as read from issues", "issues: "},
-		{"a read of every issue's TOAST", priorityListRequests[0], "select sum(length(search)) as read from issues", "outside every scan of a table: "},
-		{"a page that reads every issue", priorityListRequests[2], "select sum(length(title)) as read from issues", "issues: "},
+		{"a second pass over the issues heap", priorityListRequests[0],
+			"select listed.*, planted.read from (%s) listed cross join (select sum(length(title)) as read from issues) planted", "issues: ", false},
+		{"a read of every issue's TOAST above every scan", priorityListRequests[0],
+			"select listed.*, planted.read from (%s) listed cross join (select sum(length(search)) as read from issues) planted", "outside every scan of a table: ", false},
+		{"a list that returns every issue's TOAST", priorityListRequests[0],
+			"select listed.*, returned.search from (%s) listed join issues returned on returned.key = listed.key", "outside every scan of a table: ", true},
+		{"a page that reads every issue", priorityListRequests[2],
+			"select listed.*, planted.read from (%s) listed cross join (select sum(length(title)) as read from issues) planted", "issues: ", false},
 	} {
 		t.Run(plant.name, func(t *testing.T) {
 			target := plant.request.target(corpus)
 			answer, statement := listingRequest(t, forced.handler, forced.trace, target)
 			plant.request.listed(t, target, answer)
-			planted := speedStatement{
-				// The planted read's column is selected, so the planner cannot drop the read as unused.
-				sql:       "select listed.*, planted.read from (" + statement.sql + ") listed cross join (" + plant.extra + ") planted",
-				arguments: statement.arguments,
-			}
+			planted := speedStatement{sql: fmt.Sprintf(plant.wrap, statement.sql), arguments: statement.arguments}
 			reading := forced.explainPlanted(t, planted)
-			over := corpus.bufferViolations(t, reading, plant.request.shape(forced.mode), plant.request.rows())
+			over := corpus.bufferViolations(t, reading, plant.request.shape(), plant.request.rows())
 			if !slices.ContainsFunc(over, func(line string) bool { return strings.HasPrefix(line, plant.names) }) {
 				t.Errorf("the planted read %q is not caught by the buffer arm by %q: its violations are %q; the plan:\n%s",
 					plant.name, strings.TrimSuffix(plant.names, ": "), over, reading.plan)
+			}
+			if plant.serialized && reading.serialized == 0 {
+				t.Errorf("the planted read %q returns every issue's search vector, and sending its rows read no shared buffer: the arm does not see the TOAST a read returns", plant.name)
 			}
 			t.Logf("%s is caught: %s", plant.name, strings.Join(over, "; "))
 		})
@@ -570,16 +561,15 @@ func (p forcedPlan) explainPlanted(t *testing.T, statement speedStatement) force
 		}
 	}()
 	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (analyze, buffers, format json) execute planted_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
+	if err := connection.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute planted_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
 		t.Fatalf("explain the planted read: %v", err)
 	}
-	var plans []struct {
-		Plan analyzedNode `json:"Plan"`
-	}
+	var plans []explainedPlan
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("read the planted read's plan: %d plans, %v", len(plans), err)
 	}
-	return forcedPlanReading{top: plans[0].Plan, plan: string(raw), mode: p.mode}
+	return forcedPlanReading{top: plans[0].Plan, plan: string(raw), mode: p.mode,
+		serialized: plans[0].Serialization.SharedHitBlocks + plans[0].Serialization.SharedReadBlocks}
 }
 
 // The lock arm holds the part of R1's condition a read's CPU time cannot see, a read that waits:
@@ -608,9 +598,11 @@ func TestAPriorityListAnswersWhileAWriterHoldsItsTables(t *testing.T) {
 				{"a read that first takes SHARE on issues", true},
 			} {
 				t.Run(read.name, func(t *testing.T) {
+					// The request is built on the test's goroutine, where a failure of it can end the test.
+					serverRequest := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
 					run := func() error {
 						response := httptest.NewRecorder()
-						forced.handler.ServeHTTP(response, newDispatchRequest(t, http.MethodGet, target, nil, "alice"))
+						forced.handler.ServeHTTP(response, serverRequest)
 						if response.Code != http.StatusOK {
 							return fmt.Errorf("read %s: status %d: %.300s", target, response.Code, response.Body.String())
 						}
@@ -687,12 +679,14 @@ func (p forcedPlan) readTakingShare(statement speedStatement) func() error {
 // readWhileAWriterHolds runs read while a transaction of its own holds ROW EXCLUSIVE on each of
 // tables and FOR NO KEY UPDATE on the issue whose key is key, and answers what read's backend, the
 // forced plan's one connection, waited on, or "" where read answered without waiting. It waits for
-// one of the two with no span of its own (testwait.Until). Once the backend is seen waiting, the
-// writer ends, so read ends too, and its error is reported where it had one.
+// one of the two with no span of its own (storetest.WaitForQueuedBehind), polling through the
+// writer's own connection, since a poll on a pool connection of its own could wait behind the
+// read it watches. Once the backend is seen waiting, the locks it waits on are named, the writer
+// ends, so read ends too, and its error is reported where it had one.
 func (c listCorpus) readWhileAWriterHolds(t *testing.T, forced forcedPlan, tables []string, key string, read func() error) string {
 	t.Helper()
 	ctx := context.Background()
-	var reader int32
+	var reader uint32
 	if err := forced.store.Pool.QueryRow(ctx, "select pg_backend_pid()").Scan(&reader); err != nil {
 		t.Fatalf("read the forced plan's backend: %v", err)
 	}
@@ -722,35 +716,21 @@ func (c listCorpus) readWhileAWriterHolds(t *testing.T, forced forcedPlan, table
 
 	done := make(chan error, 1)
 	go func() { done <- read() }()
-	var answered error
-	blocked := testwait.Until(t, "the read's answer, or its backend waiting on a lock", func() (string, bool) {
-		select {
-		case answered = <-done:
-			return "", true
-		default:
+	answered, early := storetest.WaitForQueuedBehind(t, writer, reader, done)
+	if early {
+		if answered != nil {
+			t.Errorf("the read while a writer held its tables failed: %v", answered)
 		}
-		var waitedOn string
-		err := c.database.Pool.QueryRow(ctx, `select coalesce(string_agg(l.mode || ' on ' || coalesce(l.relation::regclass::text, l.locktype), ', '), '')
-			from pg_locks l where l.pid = $1 and not l.granted and cardinality(pg_blocking_pids($1)) > 0`, reader).Scan(&waitedOn)
-		if err != nil {
-			t.Errorf("read what backend %d waits on: %v", reader, err)
-			return "", false
-		}
-		return waitedOn, waitedOn != ""
-	})
-	if blocked != "" {
-		end()
-		answered = testwait.Until(t, "the read's end once the writer ended", func() (error, bool) {
-			select {
-			case err := <-done:
-				return err, true
-			default:
-				return nil, false
-			}
-		})
+		return ""
 	}
-	if answered != nil {
-		t.Errorf("the read while a writer held its tables failed: %v", answered)
+	var blocked string
+	if err := writer.QueryRow(ctx, `select coalesce(string_agg(mode || ' on ' || coalesce(relation::regclass::text, locktype), ', '), 'no lock')
+		from pg_locks where pid = $1 and not granted`, reader).Scan(&blocked); err != nil {
+		t.Fatalf("name what backend %d waits on: %v", reader, err)
+	}
+	end()
+	if err := <-done; err != nil {
+		t.Errorf("the read while a writer held its tables failed once the writer ended: %v", err)
 	}
 	return blocked
 }
