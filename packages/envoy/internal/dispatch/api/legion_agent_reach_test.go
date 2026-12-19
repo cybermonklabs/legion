@@ -97,6 +97,45 @@ func TestARestrictedMembersMessageToAStoppedAgentOfAPrivateProjectReachesNothing
 	}
 }
 
+// A project's controller is held as its other agents are once it has stopped: the Legion agent
+// registry names priv-controller-session PRIV's controller (legion-priv-controller), as the daemon
+// writes its controller's registration, and PRIV's daemon reports the token priv, so the role is
+// PRIV's (legion.ControllerProject). Carol, restricted and listed on TEST alone, messages that
+// stopped session: the attempt fails with the text of a session the listener holds no record of,
+// names no session, and nothing is sent or stored. The control, sent first: bob's same message is
+// stored for the session.
+func TestARestrictedMembersMessageToAStoppedControllerOfAPrivateProjectReachesNothing(t *testing.T) {
+	t.Parallel()
+	listener := newQueueingListener(t, map[string]fakeSession{
+		"priv-controller-session": {title: "PRIV's controller", capabilities: []string{"aside", "btw", "steer"}, stopped: true, agentRole: "legion-priv-controller"},
+	})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
+	seedRestrictedCarol(t, handler, database, deps)
+	newFakeLegionDaemon(t, handler, privateTestProject).read(t, database, legionStateReporting(privateTestProject, "priv", ""))
+	message := func(writer string) model.MessageDelivery {
+		t.Helper()
+		sent := createIssueMessage(t, handler, "TEST-1", map[string]any{
+			"body": "Read this.", "target": "session:priv-controller-session", "delivery": "aside",
+		}, writer)
+		if len(sent.Deliveries) != 1 {
+			t.Fatalf("%s's message to session:priv-controller-session has attempts %#v, want one", writer, sent.Deliveries)
+		}
+		return sent.Deliveries[0]
+	}
+
+	if bobs := message("bob"); bobs.State == model.DeliveryStateFailed {
+		t.Fatalf("bob's message to the stopped session:priv-controller-session failed (%q), want it stored for the session", deref(bobs.Error))
+	}
+	refused := contracts.NoLiveSession + " priv-controller-session"
+	if carols := message(restrictedCarol); carols.State != model.DeliveryStateFailed || carols.SessionID != "" || deref(carols.Error) != refused || carols.EnvelopeID != nil {
+		t.Errorf("carol's message to session:priv-controller-session is %s (session %q, error %q, envelope %q), want it failed %q with no session",
+			carols.State, carols.SessionID, deref(carols.Error), deref(carols.EnvelopeID), refused)
+	}
+	if sent := listener.sendsTo("priv-controller-session"); sent != 1 {
+		t.Errorf("the listener took %d sends for priv-controller-session, want bob's one", sent)
+	}
+}
+
 // A read of the Legion agent registry that fails reaches nothing: a send to a stopped session by
 // its id is refused when the registry does not answer whose agent the session is, rather than let
 // through to what may be a private project's agent - a 503, and the router's own 404 of a
