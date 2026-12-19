@@ -5,8 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -215,4 +219,50 @@ func TestTheWritingCheckRecordsNoRowForAnExternalIssueRaceItLoses(t *testing.T) 
 			rig.wantRows("an external create that lost the unique-index race", 0)
 		})
 	}
+}
+
+// TestAKeyedWriteWithNoProseSendsNoStatementOnTheCheckTable: the keyed commit step sends the
+// writing check's rows only when the write has some, because their insert takes
+// writing_check_events' lock whatever it inserts. A keyed write that carries no prose (an issue's
+// priority) runs no statement that names that table, while a keyed comment still commits its row
+// in the statement that marks its key.
+func TestAKeyedWriteWithNoProseSendsNoStatementOnTheCheckTable(t *testing.T) {
+	t.Parallel()
+	statements := &backendStatements{}
+	rig := newWritingCheckRig(t, statements)
+	// send makes one keyed write and answers the marking statements and the statements naming
+	// writing_check_events that it ran.
+	send := func(what string, request writingCheckRequest, status int) (marks, checkTable []string) {
+		t.Helper()
+		before := len(statements.statements())
+		if response := rig.send(request, contracts.IdempotencyKeyHeader, uuid.NewString()); response.Code != status {
+			t.Fatalf("%s: %d %s, want %d", what, response.Code, response.Body.String(), status)
+		}
+		for _, statement := range statements.statements()[before:] {
+			if strings.Contains(statement.sql, "update request_keys set committed_at") {
+				marks = append(marks, statement.sql)
+			}
+			if strings.Contains(statement.sql, "writing_check_events") {
+				checkTable = append(checkTable, statement.sql)
+			}
+		}
+		if len(marks) == 0 {
+			t.Fatalf("%s ran no statement that marks its key committed", what)
+		}
+		return marks, checkTable
+	}
+
+	issue := "/api/v1/issues/" + rig.fixture.issue
+	if _, checkTable := send("a keyed priority change",
+		rig.sessionWrite(checkWriter, http.MethodPatch, issue, map[string]any{"priority": 1}), http.StatusOK); len(checkTable) != 0 {
+		t.Errorf("a keyed priority change ran %d statements naming writing_check_events, want none: %q", len(checkTable), checkTable)
+	}
+	rig.wantRows("a keyed priority change", 0)
+
+	marks, _ := send("a keyed comment",
+		rig.sessionWrite(checkWriter, http.MethodPost, issue+"/comments", map[string]any{"body": badProse}), http.StatusCreated)
+	if !slices.ContainsFunc(marks, func(sql string) bool { return strings.Contains(sql, "insert into writing_check_events") }) {
+		t.Errorf("none of a keyed comment's %d marking statements inserts its row", len(marks))
+	}
+	rig.wantRows("a keyed comment", 1)
 }
