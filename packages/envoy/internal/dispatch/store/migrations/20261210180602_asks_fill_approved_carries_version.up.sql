@@ -1,9 +1,12 @@
 -- 20261210180602_asks_fill_approved_carries_version.up.sql
+-- replaces: 20261210180602_asks_fill_approved_carries_version.up.sql sha256:7762313e30d98caa2bdef3701fe453fdc7fba1264d2e63ec0945e654ea19df8d
 --
 -- Every copied approval names the version its review carries, or JSON null for a review
--- that is no carry. Older builds omit the key on both inserts and rewrites of approval.
--- Match the review by document, version, approved state, exact time and actor id; fill
--- only one match, never infer a value from the request's previous approval. A key a
+-- that is no carry, a plan review included. Older builds omit the key on both inserts and
+-- rewrites of approval. The trigger asks_normalize_approved_carries_version runs before an
+-- insert or an update of approval, for an approval ask whose approved is an object missing
+-- that key. Match the review by document, version, approved state, exact time and actor id;
+-- fill only one match, never infer a value from the request's previous approval. A key a
 -- writer supplies, null included, is left unchanged. Events are not rewritten.
 --
 -- asks_approved_review_identity_readable is the one reading of a review identity. Its
@@ -18,18 +21,21 @@
 -- end, so no ask is written between the refusals' reads and the backfill. Before the
 -- backfill writes anything, this transaction refuses, applying nothing of this file and
 -- recording no version:
---   1. asks above 1 GiB by pg_total_relation_size, its heap, indexes and TOAST together;
---      a table of exactly 1 GiB is admitted. The backfill is one unbounded update under
---      that lock, which holds off every ask write for as long as it runs. The size is
---      read first, so a table above the bound is not scanned.
+--   1. asks above 1 GiB by pg_total_relation_size, its heap, indexes and TOAST together
+--      (SQLSTATE 54000); a table of exactly 1 GiB is admitted. The backfill is one
+--      unbounded update under that lock, which holds off every ask write for as long as it
+--      runs. The size is read first, so a table above the bound is not scanned.
 --   2. a stored approval request that lacks the key and names a review identity no fill
---      can read. The refusal counts them and names up to 20 by id. A well-formed identity
---      that matches no review, or several, is no refusal and keeps no key.
+--      can read (SQLSTATE 23514). The refusal counts them and names up to 20 by id. A
+--      well-formed identity that matches no review, or several, is no refusal and keeps no
+--      key. A request whose key is set over an unreadable identity is no refusal either.
 -- The update takes ROW EXCLUSIVE on asks. artifact_reviews is only read (ACCESS SHARE),
 -- using its artifact_id-leading index. No other ask column is named, so triggers on
--- other columns do not run. The runner bounds lock waits to five seconds. Rolling back
--- the image needs no schema rollback; older builds read the added member and the
--- trigger fills what they omit.
+-- other columns do not run. The runner takes its first lock on asks under
+-- pgmigrate.FirstLockTimeout and bounds the statements' lock waits at pgmigrate.LockTimeout
+-- (pgmigrate/doc.go). Rolling back the image needs no schema rollback; older builds read the
+-- added member and the trigger fills what they omit. The .down.sql drops the trigger and both
+-- functions and keeps every filled key.
 create function asks_approved_review_identity_readable(approval jsonb) returns boolean
 language sql stable as $$
     select coalesce(

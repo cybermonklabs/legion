@@ -27,6 +27,10 @@
 -- which no range starts: each range sets it to its end plus its own time. passed_at and passed_id
 -- record the last event the fill could not write and passed over, staying owed.
 -- A range that writes that event clears both.
+--
+-- A rollback to the release before leaves the history, its trigger and this progress row in
+-- place: that release reads no history, its writes still fire the trigger, and a fill the
+-- rollback cut short resumes from its cursor once a release that runs the fill boots again.
 create table public.projects_history_fill (
   singleton boolean primary key default true check (singleton),
   migration_xid xid8 not null,
