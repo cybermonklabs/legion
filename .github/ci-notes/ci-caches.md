@@ -901,7 +901,7 @@ A host target names `playwright_chromium` (`bazel/chromium.bzl`), whose `host-ru
 Every Dispatch browser target holds `@dispatch_e2e_host//:host-runtime.json` (`bazel/host_files.bzl`, through `packages/dispatch:e2e_shared_inputs`), the digests of the host files the harness's programs read beside their binaries and the runner key does not hold: OpenSSL's configuration, the user database, the name service's configuration, the loader's cache and `os-release`.
 The harness runs `held-port.py` with `python3 -S`, so python3 reads its standard library, which ships with the binary the runner key holds, and no site file.
 Each starts its stack's Postgres from the declared `postgresql_server` tree, and runs its browser through `packages/dispatch/e2e/own-network.sh`: a host target's `unshare` and `ip` are runner tools its key holds (`tools/bazelci/runtimeinputs/runner_tools.txt`), and a container target uses the image's `unshare` with the declared `ip` (`bazel/tools/defs.bzl`).
-The script binds the declared `own-network.hosts` and `own-network.resolv.conf` over `/etc/hosts` and `/etc/resolv.conf` in its namespace, since the runner's copies, and Docker's in a container, name the machine's own name and name servers and differ from machine to machine.
+The script binds the declared `own-network.hosts` and `own-network.resolv.conf` over `/etc/hosts` and `/etc/resolv.conf` in its namespace, since the runner's copies, and Docker's in a container, name the machine's own name and name servers and differ from machine to machine; where either path then holds other bytes than its declared file, the script runs no command, so its target fails.
 Use an executed test spawn's compact log or its observed environment to prove the values the real
 test consumed; an analysis query does not expose that environment and does not apply `test:ci` entries.
 For a test of a server the job starts, a matching key does not make a result eligible for reuse: the key holds nothing of that server's state (its roles, its rows, whether it answers), so a pass taken on one run says nothing of the same server on a later run.
@@ -1190,9 +1190,9 @@ gh run download <run> -p 'bazel-bep-test-*' -D legs
 bazel-cache cases --target //<package>:<target> legs/bazel-bep-test-browser-1 legs/bazel-bep-test-browser-2
 ```
 
-A case is one project's spec, named by its file, its describe titles and its title.
+A case is one project's spec, named by its file, its describe titles, its title and its repetition under `--repeat-each`, which the report writes as another entry of the spec with the same project.
 Its outcome is the status of its last try, or skipped where it has none.
-A target differs where it has a report on one side only, a case is on one side only, a case's outcome differs between the sides, or a case on either side has a try that neither passed nor was skipped, as `ran` reads a retried row.
+A target differs where it has a report on one side only, a report holds a top-level error (an error of the run outside every case, such as a global setup that failed), neither report holds a case, a case is on one side only, a case's outcome differs between the sides, or a case on either side has a try that neither passed nor was skipped, as `ran` reads a retried row.
 For each target, in label order, the reader prints `same` with its count of cases, or `differs` and an indented line for each difference, which names the case and the side.
 It exits 0 when every target is the same, 1 on a difference, on a report it cannot read, which it names, or where no DIR holds a report, and 2 on a usage error.
 

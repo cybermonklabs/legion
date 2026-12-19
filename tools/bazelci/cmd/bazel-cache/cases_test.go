@@ -169,6 +169,46 @@ func TestCasesPrintsATitleOnOneLine(t *testing.T) {
 		`  [chromium] x.e2e.ts > breaks\n::error::the line: failed on try 1 on the fresh side`+"\n")
 }
 
+// A report whose run met an error outside every case (global setup, a config that failed to
+// load) holds it in its top-level errors, whatever cases it also holds: the run is no evidence
+// that its cases are all it owed.
+func TestCasesNamesTopLevelErrorsBesideTheCases(t *testing.T) {
+	passed := oneCaseReport(t, "opens", `[{"status": "passed", "retry": 0}]`)
+	errored := strings.Replace(passed, `{"config": {}, `,
+		`{"config": {}, "errors": [{"message": "Error: global setup failed\n    at setup.ts:3"}, {"message": "Error: a second"}], `, 1)
+	r, _ := runCases(t, legWith(t, passed, errored))
+	requireOutput(t, r, 1, "//x:browser_test differs\n  2 top-level errors on the fresh side, the first: Error: global setup failed\n")
+	r, _ = runCases(t, legWith(t, errored, passed))
+	requireOutput(t, r, 1, "//x:browser_test differs\n  2 top-level errors on the cached side, the first: Error: global setup failed\n")
+}
+
+// Two reports that hold no case agree on nothing: no run of the target's cases was compared.
+func TestCasesNamesATargetWithNoCaseOnEitherSide(t *testing.T) {
+	none := `{"config": {}, "suites": []}`
+	r, _ := runCases(t, legWith(t, none, none))
+	requireOutput(t, r, 1, "//x:browser_test differs\n  no case on either side\n")
+}
+
+// --repeat-each writes a spec's case once for each repetition, each an entry of the spec's tests
+// with the same project; each repetition is compared with its own.
+func TestCasesComparesEachRepetitionOfACase(t *testing.T) {
+	report := func(first, second string) string {
+		return `{"config": {}, "suites": [{"title": "x.e2e.ts", "file": "x.e2e.ts", "specs": [{"title": "repeats", "file": "x.e2e.ts", "tests": [` +
+			`{"projectName": "chromium", "results": [{"status": "` + first + `", "retry": 0}]}, ` +
+			`{"projectName": "chromium", "results": [{"status": "` + second + `", "retry": 0}]}]}], "suites": []}]}`
+	}
+	r, _ := runCases(t, legWith(t, report("failed", "passed"), report("passed", "passed")))
+	requireOutput(t, r, 1, "//x:browser_test differs\n"+
+		"  [chromium] x.e2e.ts > repeats: failed on the cached side, passed on the fresh side\n"+
+		"  [chromium] x.e2e.ts > repeats: failed on try 1 on the cached side\n")
+	r, _ = runCases(t, legWith(t, report("passed", "failed"), report("passed", "failed")))
+	requireOutput(t, r, 1, "//x:browser_test differs\n"+
+		"  [chromium] x.e2e.ts > repeats (repeat 1): failed on try 1 on the cached side\n"+
+		"  [chromium] x.e2e.ts > repeats (repeat 1): failed on try 1 on the fresh side\n")
+	r, _ = runCases(t, legWith(t, report("passed", "passed"), report("passed", "passed")))
+	requireOutput(t, r, 0, "//x:browser_test same (2 cases)\n")
+}
+
 func TestCasesRefusesADirThatIsNoLegsArtifact(t *testing.T) {
 	r, stderr := runCases(t, casesFixture("same"), testdata("cases"))
 	requireOutput(t, r, 1, "")

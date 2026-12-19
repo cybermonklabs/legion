@@ -40,8 +40,8 @@ func newCases(stdout io.Writer) *cobra.Command {
 		Long: "Each DIR is one test leg's downloaded bazel-bep-<job>-<leg> artifact from a run that owes the daily pair: ordinary/ holds the leg's ordinary run, which reads the cache, and fresh/ the daily step's run from nothing. " +
 			"A target's report is testlogs/<package>/<target>/test.outputs/playwright-report.json under either run; a target's two reports must be in one DIR. " +
 			"Without --target, compare each target that has a report on either side; with repeatable --target, an explicit //package:target label, compare those targets alone, and a named target with no report on a side differs. " +
-			"A case is a project's spec, named by its file, its describe titles and its title; its outcome is the status of its last try, or skipped where it has none. " +
-			"A target differs where it has a report on one side only, a case is on one side only, a case's outcome differs between the sides, or a case on either side has a try that neither passed nor was skipped. " +
+			"A case is a project's spec, named by its file, its describe titles, its title and its repetition under --repeat-each; its outcome is the status of its last try, or skipped where it has none. " +
+			"A target differs where it has a report on one side only, a report holds a top-level error, neither report holds a case, a case is on one side only, a case's outcome differs between the sides, or a case on either side has a try that neither passed nor was skipped. " +
 			"Print each target in label order: same with its count of cases, or differs and an indented line for each difference.",
 		Args: usageArgs(cobra.MinimumNArgs(1)),
 		RunE: func(_ *cobra.Command, dirs []string) error {
@@ -166,7 +166,8 @@ func compareCases(out io.Writer, reports map[string][2]string) error {
 }
 
 // compareTarget reads a target's two reports and answers each difference between them and the
-// number of cases they hold.
+// number of cases they hold. A side whose report holds a top-level error differs, and so does a
+// target whose reports hold no case on either side: neither is a run of the target's cases.
 func compareTarget(paths [2]string) ([]string, int, error) {
 	var differences []string
 	var sides [2]map[string]pwCase
@@ -179,20 +180,30 @@ func compareTarget(paths [2]string) ([]string, int, error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		cases, err := playwrightCases(data)
+		read, err := playwrightCases(data)
 		if err != nil {
 			return nil, 0, fmt.Errorf("%s: %w", path, err)
 		}
-		sides[side] = make(map[string]pwCase, len(cases))
-		for _, c := range cases {
+		switch len(read.errors) {
+		case 0:
+		case 1:
+			differences = append(differences, fmt.Sprintf("a top-level error on the %s side: %s", casesSides[side].name, read.errors[0]))
+		default:
+			differences = append(differences, fmt.Sprintf("%d top-level errors on the %s side, the first: %s", len(read.errors), casesSides[side].name, read.errors[0]))
+		}
+		sides[side] = make(map[string]pwCase, len(read.cases))
+		for _, c := range read.cases {
 			sides[side][c.key()] = c
 		}
 	}
-	if len(differences) > 0 {
+	if sides[cachedSide] == nil || sides[freshSide] == nil {
 		return differences, 0, nil
 	}
 	all := maps.Clone(sides[cachedSide])
 	maps.Copy(all, sides[freshSide])
+	if len(all) == 0 {
+		differences = append(differences, "no case on either side")
+	}
 	for _, key := range slices.Sorted(maps.Keys(all)) {
 		name := all[key].name()
 		cached, onCached := sides[cachedSide][key]
@@ -216,16 +227,20 @@ func compareTarget(paths [2]string) ([]string, int, error) {
 	return differences, len(all), nil
 }
 
-// key is the case's identity on either side: its project, its spec's file and its titles, each
-// quoted, so no title can run into the next.
+// key is the case's identity on either side: its project, its spec's file, its titles and its
+// repetition, each quoted, so no title can run into the next.
 func (c pwCase) key() string {
-	return fmt.Sprintf("%q", append([]string{c.project, c.file}, c.titles...))
+	return fmt.Sprintf("%q %d", append([]string{c.project, c.file}, c.titles...), c.repeat)
 }
 
 // name is the case as a difference names it: its project, then its titles as retriedRows joins
-// them, its file's suite first.
+// them, its file's suite first, and a repetition after the first by its index.
 func (c pwCase) name() string {
-	return "[" + c.project + "] " + strings.Join(c.titles, " > ")
+	name := "[" + c.project + "] " + strings.Join(c.titles, " > ")
+	if c.repeat > 0 {
+		name += fmt.Sprintf(" (repeat %d)", c.repeat)
+	}
+	return name
 }
 
 // outcome is the status of the case's last try, or skipped where it has none, as a case the run

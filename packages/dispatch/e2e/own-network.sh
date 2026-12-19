@@ -32,8 +32,11 @@
 # Before the second user namespace, the script prints to stderr the network namespace it made for
 # the command, the caller's beside it, each address in it, and the sha256 of the files /etc/hosts
 # and /etc/resolv.conf hold there, so a run's log, above the command's own output, shows the
-# namespace the command ran in. Where the second unshare then fails, the lines are followed by
-# unshare's error and the command does not run.
+# namespace the command ran in. Where either holds other bytes than the declared file bound over
+# it, it says so and the command does not run: every target that runs this script then fails, so
+# a bind that stopped taking effect cannot leave a run reading the machine's own name files, which
+# no key holds. Where the second unshare fails, the lines are followed by unshare's error and the
+# command does not run.
 set -euo pipefail
 
 if (($# == 0)); then
@@ -57,7 +60,7 @@ exec unshare --user --map-root-user --net --mount -- /bin/sh -c '
   ip address add 192.0.2.1/24 dev e2e0
   ip link set e2e0 up
   ip link set e2e1 up
-  caller=$1 uid=$2 gid=$3
+  caller=$1 uid=$2 gid=$3 hosts=$4 resolv=$5
   shift 5
   namespace=$(readlink /proc/self/ns/net)
   # Each address with its link, and no link state: a veth end can still read LOWERLAYERDOWN here.
@@ -65,8 +68,20 @@ exec unshare --user --map-root-user --net --mount -- /bin/sh -c '
   echo "own-network.sh: made network namespace $namespace for the command (the caller is in $caller); its addresses:" >&2
   printf "%s\n" "$addresses" |
     sed -E -e "s/^[0-9]+: +([^ ]+) +(inet6?) ([^ ]+).*/\1 \2 \3/" -e "s/^/own-network.sh:   /" >&2
+  refused=0
   for file in /etc/hosts /etc/resolv.conf; do
-    echo "own-network.sh: $file holds sha256 $(sha256sum < "$file" | cut -d" " -f1)" >&2
+    case $file in
+      /etc/hosts) declared=$hosts ;;
+      *) declared=$resolv ;;
+    esac
+    got=$(sha256sum < "$file" | cut -d" " -f1)
+    want=$(sha256sum < "$declared" | cut -d" " -f1)
+    echo "own-network.sh: $file holds sha256 $got" >&2
+    if [ "$got" != "$want" ]; then
+      echo "own-network.sh: $file holds sha256 $got, not the $want of $declared, which was bound over it, so the command does not run" >&2
+      refused=1
+    fi
   done
+  [ "$refused" = 0 ] || exit 1
   exec unshare --user --map-user="$uid" --map-group="$gid" -- "$@"
 ' own-network "$caller" "$uid" "$gid" "$here/own-network.hosts" "$here/own-network.resolv.conf" "$@"
