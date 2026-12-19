@@ -1,0 +1,19 @@
+# proxy-held-body-past-grant-end: the read after a held body does not read the grant's own end, so
+# a grant that ends while the body is held, within the ten minutes its values are held, still has
+# its call signed with the key the call started with.
+# must fail: TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -1051,7 +1051,8 @@
+ // it. A read whose values are still held reads nothing. It answers the name's value as this read
+ // holds it, which a Limited post's channel is held to, and whether the request may go on.
+ func (s *Server) valuesAfterBody(w http.ResponseWriter, r *http.Request, info connInfo, chosen pair) (requests.AirlockSecret, bool) {
+-	if expires := info.grant.Expires; expires != nil && !s.clock.Now().Before(*expires) {
++	// MUTANT: the grant's own end is not read after the body.
++	if expires := info.grant.Expires; false && expires != nil && !s.clock.Now().Before(*expires) {
+ 		s.refuse(w, r, info.callFor(chosen), http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error())
+ 		return requests.AirlockSecret{}, false
+ 	}

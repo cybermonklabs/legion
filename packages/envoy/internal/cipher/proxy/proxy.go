@@ -82,8 +82,9 @@ const (
 // shortest grant the broker issues. A call that ends within the interval reads nothing more. One
 // that runs longer costs one connection read per interval, the three indexed reads
 // AirlockConnection makes, which a pod holding a handful of long calls pays a few times a
-// minute, and beside it a read of the policy version, which is a pointer: the values a pod holds
-// are read again only once that version has moved.
+// minute, and beside it a read of the policy version, which is a pointer, and of the clock: the
+// values a pod holds are read again only once that version has moved, a minted value nears its
+// expiry or a stored value has been held storedRecheck.
 const watchInterval = 15 * time.Second
 
 // GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per
@@ -217,10 +218,10 @@ type Options struct {
 	// header. Nil, or an entry with no URL, is no destination: every other bound host's request
 	// goes to that host's own address.
 	PrivateUpstreams []PrivateUpstream
-	// KeepValues keeps a grant's values across the reread of one of its names and past the
-	// five-minute margin of a minted token's expiry, so a run can show what the airlock does
-	// when neither happens. BROKER_AIRLOCK_TEST_KEEP_VALUES is it, the negative control of
-	// the check that both halves belong to.
+	// KeepValues keeps a grant's values across the reread of one of its names, past the
+	// five-minute margin of a minted token's expiry and past the ten minutes a stored value is
+	// held (storedRecheck), so a run can show what the airlock does when none of them happens.
+	// BROKER_AIRLOCK_TEST_KEEP_VALUES is it, the negative control of the check they belong to.
 	KeepValues bool
 	// NoKind turns off the exchange of a command's token request and the AWS signing, so a
 	// binding whose way is exchange or sign takes the plain header swap instead, and a request
@@ -262,8 +263,8 @@ type Server struct {
 	dpopKey *ecdsa.PrivateKey
 	// grantReadBound is how long the grant reads and the hold check of one proxied request may
 	// take from the moment its handler starts, those of one check of a carried call from the
-	// check's start, and each of the two reads that come after a request's body or an upstream
-	// call from that read's start (grantReads): wire.ReleaseDeadline, which New sets, since what
+	// check's start, and each of the reads that come after a request's body or an upstream call
+	// from that read's start (grantReads): wire.ReleaseDeadline, which New sets, since what
 	// the proxy reads is the release that route bounds, and which grantReads reads for zero, so a
 	// Server built without New does not end every read at once. A test sets a shorter one.
 	grantReadBound time.Duration
@@ -329,9 +330,9 @@ type Server struct {
 	open   map[io.Closer]struct{}
 
 	// values is each grant's real values, read once per grant on this pod and held until the
-	// reread of one of its names drops it (DropName) or a minted value nears its expiry
-	// (grantValues, mintAgainBefore); a grant's whole entry leaves by the one rule valuesFor's doc
-	// states, once the grant's end has passed.
+	// reread of one of its names drops it (DropName), a minted value nears its expiry or a stored
+	// value has been held ten minutes (grantValues, mintAgainBefore, storedRecheck); a grant's
+	// whole entry leaves by the one rule valuesFor's doc states, once the grant's end has passed.
 	valuesMu sync.Mutex
 	values   map[string]*grantValues
 
@@ -653,14 +654,14 @@ func requestHost(r *http.Request) string {
 // grantReads is the context the grant reads and the hold check of one proxied request run under,
 // taken once as its handler starts reading, or those of one check of a carried call, taken as the
 // check starts (carryRefusal), or one read that comes after the proxy read the command's body or
-// called an upstream, taken at that read (placeholderGrant, exchangeToken): ctx, so a caller that
-// goes away still ends them, and ended grantReadBound after that. A command's request through
-// this port has no deadline of its own - gh, git and curl give up when their own timeouts say, or
-// never - so without it a store or an upstream minter that stalls would hold the request until
-// the command gave up, which ends the read as context.Canceled, the caller's leaving, and leaves
-// no ERROR line (grantRefusal). It bounds those reads alone: never the call carried to the
-// service, nor a tunnel, which run for as long as the service answers. The caller cancels it
-// when its handler, its check or its read returns.
+// called an upstream, taken at that read (valuesAfterBody, placeholderGrant, exchangeToken): ctx,
+// so a caller that goes away still ends them, and ended grantReadBound after that. A command's
+// request through this port has no deadline of its own - gh, git and curl give up when their own
+// timeouts say, or never - so without it a store or an upstream minter that stalls would hold the
+// request until the command gave up, which ends the read as context.Canceled, the caller's
+// leaving, and leaves no ERROR line (grantRefusal). It bounds those reads alone: never the call
+// carried to the service, nor a tunnel, which run for as long as the service answers. The caller
+// cancels it when its handler, its check or its read returns.
 func (s *Server) grantReads(ctx context.Context) (context.Context, context.CancelFunc) {
 	bound := s.grantReadBound
 	if bound <= 0 {

@@ -1,0 +1,20 @@
+# proxy-stored-value-held-past-ten-minutes: the proxy holds a stored value one second past ten
+# minutes from the read that took it, so a call ten minutes after the read still carries the value
+# of a grant the release checks now refuse, and a call the proxy carries runs on with it.
+# must fail: TestAStoredValueIsReadAgainWithinTenMinutes
+# must fail: TestACarriedCallOfAStoredValueEndsOnceItsGrantIsRefusedTenMinutesOn
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -45,7 +45,8 @@
+ // rereads no name and is no part of the connection read. Ten minutes is how long a stored
+ // credential may outlive the broker's refusal of its person on a new call; a call the proxy
+ // carries ends at its watcher's first check after that, at most watchInterval later.
+-const storedRecheck = 10 * time.Minute
++// MUTANT: a stored value is held one second past ten minutes.
++const storedRecheck = 10*time.Minute + time.Second
+ 
+ // proxyOnlyHeaders are the headers that belong to this connection and not to the service: removed
+ // from the forwarded request and from the leftover scan alike. A header taken off one list alone

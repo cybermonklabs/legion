@@ -2533,14 +2533,33 @@ profile's `proxy` block wrote a `judge` before it became the source's tag, so mo
 from the file to the tag, with the same seconds, ends none. The fingerprint a grant is held to is
 its approval's, the entry and the kind the approval was given under, and every release compares
 it: a grant approved after an edit ends when the file rolls back to what the request was made
-under. The proxy keeps the values it read for a grant until
-the policy moves, a minted value nears its expiry, or a reread finds a new value of the stored
+under. The proxy keeps the values it read for a grant until the policy moves, a minted value nears
+its expiry, a stored value has been held ten minutes, or a reread finds a new value of the stored
 secret it is served from: a reread of a source, or of any profile of it, rereads the one stored
 value they are all served from, so the proxy reads each of their grants' values again and a
 source's new value reaches every profile's requests. A stored value has no version the broker
 tracks, so each reread of it counts as a new value; a type secret's reread does only when it
 finds a new version of the value, so a reread that finds the same one leaves the proxy spending
-the tokens it minted from it.
+the tokens it minted from it. A stored value, such as a person's `gh` or GitLab token, has no
+expiry of its own, so the proxy reads its grant again ten minutes after the read that took it,
+which runs the release checks again. Only those checks see some refusals, such as a person
+leaving a Google group the secret's `requesters` tag names; the check the proxy makes of the
+connection on each call does not. Once the release checks refuse the grant, the first call after
+those ten minutes is refused, a call the proxy carries is ended at its next check (at most 15
+seconds and one read later), and the pod drops the value. An AWS call the proxy signs that
+carries no payload-hash header, which the proxy reads in whole to hash, and a post of a Limited
+Slack grant are read in whole before anything of them leaves, so the proxy reads the grant's
+values again once such a body has come: it refuses the call if the grant has ended or the release
+checks refuse it by then, and a post whose channel the project's owner has taken off the list
+meanwhile. An AWS call that carries its payload hash or `UNSIGNED-PAYLOAD`, as an S3 upload does,
+streams through, and its watcher holds it to the grant as it holds any call the proxy carries. A
+minted value whose answer carries no expiry is held the same ten minutes. A minted capability's
+value ends with its grant instead.
+
+The read is of the whole grant, so in a grant that holds a stored value beside minted ones, such
+as a GitHub App's installation tokens or a Google token, continued use mints each of those again
+every ten minutes, and each read writes a `grant.used` row and a `broker: released a grant` line.
+Request a stored secret in a grant of its own.
 
 What the airlock does not stop is as much of the design as what it does:
 
