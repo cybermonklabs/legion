@@ -18,12 +18,14 @@
 #   its go_binary (Gazelle makes a main package's go_library private to its own package, and the
 #   binary embeds it), as `bazel query` lists them, sorted: it holds what the globs miss, the files
 #   those packages embed and the sources of every package of this repository they import. A step
-#   that type-checks or walks the directory's packages reads these files.
+#   that type-checks or walks the directory's packages reads these files. Beside them,
+#   `go_all_tree` lists the go_all_files of the same packages, every Go file and no other, for a
+#   step that reads only Go files (go_build_tags.py's), which no other file's change then reaches.
 # - `go_vet_targets`, for each directory VET_TREES names: a testonly filegroup of every go_test, and
 #   the go_library (a main package's go_binary named for its directory, which embeds its private
 #   library), of every Bazel package under that directory outside a Go module of its own below it,
 #   which the go_vet tests (bazel/go/vet.bzl) build under each tag set, so that rules_go's nogo vets
-#   each package, its tests among them.
+#   each package, its tests among them; and beside it, the part of it each VET_SUBSETS line names.
 # A package added under such a directory is missing from its lists until this script runs again,
 # and bazel/test-inventory.sh's tree-aggregates check fails until it does.
 # bazel/tree_aggregates.py makes and checks the lists, from the answers of this script's two
@@ -106,6 +108,15 @@ VET_TREES=(
   packages/envoy/infra
 )
 
+# The parts of a VET_TREES module that a go_vet test builds under a tag set of its own, one a line:
+# the VET_TREES directory whose BUILD.bazel holds the list, the list's name, and the packages it
+# holds, each relative to that directory, a package or a directory/... for every package under it.
+# go_vet_cipher_targets: what go vet -tags cipher_no_<kind> vetted, the cipher commands and the
+# packages of the cipher service and its client.
+VET_SUBSETS=(
+  "packages/envoy go_vet_cipher_targets cmd/cipherd cmd/cipher cmd/cipher-helper internal/cipher/... internal/cipherclient/..."
+)
+
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
@@ -126,4 +137,4 @@ if ! "$bazel" query --output=label_kind "kind(\"go_library|go_binary|go_test\", 
   exit 1
 fi
 
-python3 bazel/tree_aggregates.py "$mode" "$scratch/packages" "$scratch/go-targets" "${TREES[@]}" -- "${GO_TREES[@]}" -- "${CONTEXT_TREES[@]}" -- "${VET_TREES[@]}"
+python3 bazel/tree_aggregates.py "$mode" "$scratch/packages" "$scratch/go-targets" "${TREES[@]}" -- "${GO_TREES[@]}" -- "${CONTEXT_TREES[@]}" -- "${VET_TREES[@]}" -- "${VET_SUBSETS[@]}"

@@ -18,7 +18,8 @@ its build constraint, by a glob, since a go_library's srcs leave out each file w
 Gazelle reads as false. A step that reads every non-test Go file of a module holds the `go_tree` of
 the module's directory (written by bazel/tree-aggregates.sh), which lists the `go_files` of every
 package under it outside a Go module of its own below it. A package whose rules are written by hand
-under such a directory calls all_files().
+under such a directory calls all_files(). Its `go_all_files` are every Go file of the package, test
+files too, which the module's `go_all_tree` lists for a step that reads Go files alone.
 
 Each also declares its package's `test_files`, once: every file of the package but its BUILD file
 and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
@@ -204,8 +205,8 @@ CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
 def all_files():
-    """The package's `all_files`, `context_files`, `test_files` and `go_files`, each unless an
-    earlier rule of the package declared it."""
+    """The package's `all_files`, `context_files`, `test_files`, `go_files` and `go_all_files`,
+    each unless an earlier rule of the package declared it."""
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -230,6 +231,13 @@ def all_files():
         native.filegroup(
             name = "go_files",
             srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"], allow_empty = True),
+            visibility = ["//visibility:public"],
+        )
+    if not native.existing_rule("go_all_files"):
+        # Empty where the package holds no Go at all.
+        native.filegroup(
+            name = "go_all_files",
+            srcs = native.glob(["**/*.go"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
 

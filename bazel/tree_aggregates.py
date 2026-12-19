@@ -3,8 +3,8 @@
 It runs from the repository's root, and takes the mode (write or check), the file of the packages
 `bazel query --output=package //...` printed, the file of the go_library, go_binary and go_test
 targets under the GO_TREES and VET_TREES directories as `bazel query --output=label_kind` printed
-them, and then the TREES, the GO_TREES, the CONTEXT_TREES and the VET_TREES directories, each list
-ended by a -- but the last.
+them, and then the TREES, the GO_TREES, the CONTEXT_TREES and the VET_TREES directories and the
+VET_SUBSETS lines, each list ended by a -- but the last.
 """
 
 import sys
@@ -43,6 +43,18 @@ VET_HEADER = (
     "# Go module of its own below it, which the go_vet tests build under each tag set, so that nogo vets\n"
     "# each package (bazel/go/vet.bzl): bazel/tree-aggregates.sh writes the list, and\n"
     "# bazel/test-inventory.sh holds it to those targets.\n"
+    "# keep\n"
+)
+VET_SUBSET_HEADER = (
+    "# The part of go_vet_targets a go_vet test builds under a tag set of its own: the packages its\n"
+    "# line of VET_SUBSETS in bazel/tree-aggregates.sh names. bazel/tree-aggregates.sh writes the list,\n"
+    "# and bazel/test-inventory.sh holds it to those targets.\n"
+    "# keep\n"
+)
+GO_ALL_HEADER = (
+    "# The go_all_files (bazel/go/defs.bzl), every Go file and no other, of every package under this\n"
+    "# directory outside a Go module of its own below it, for the steps that read only Go files:\n"
+    "# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to those packages.\n"
     "# keep\n"
 )
 
@@ -120,6 +132,15 @@ def go_srcs_labels(directory, names, go_targets):
         for name in sorted(kinds.get("go_binary") or kinds.get("go_library", [])):
             labels.append(go_label(directory, package, name))
     return labels
+
+
+def matches(directory, package, patterns):
+    """Whether package matches a pattern of patterns, each relative to directory: a package, or a
+    directory/... for every package at or under that directory."""
+    relative = package[len(directory) + 1:] if package != directory else ""
+    return any(relative == pattern.removesuffix("/...") or
+               (pattern.endswith("/...") and relative.startswith(pattern.removesuffix("...")))
+               for pattern in patterns)
 
 
 def go_vet_labels(directory, names, go_targets):
@@ -205,7 +226,9 @@ def main(argv):
     split = rest.index("--")
     go_trees, rest = rest[:split], rest[split + 1:]
     split = rest.index("--")
-    context_trees, vet_trees = rest[:split], rest[split + 1:]
+    context_trees, rest = rest[:split], rest[split + 1:]
+    split = rest.index("--")
+    vet_trees, vet_subsets = rest[:split], [spec.split() for spec in rest[split + 1:]]
     packages = sorted({line.strip() for line in Path(packages_file).read_text().splitlines() if not line.startswith("@")})
 
     # `<kind> rule //<package>:<name>` for each go_library, go_binary and go_test under a GO_TREES or
@@ -237,18 +260,26 @@ def main(argv):
                                 f"the context_files of every package under {where}")]
             elif kind == "go_vet":
                 outside = f"under {where} outside a Go module of its own below it"
-                labels = go_vet_labels(directory, module_packages(directory, packages), go_targets)
+                in_module = module_packages(directory, packages)
+                labels = go_vet_labels(directory, in_module, go_targets)
                 blocks = [Block("filegroup", "go_vet_targets", labels, block(labels, VET_HEADER, "go_vet_targets", testonly=True),
                                 f"the go_test targets and the library or binary of every Go package {outside}")]
+                for _, name, *patterns in (spec for spec in vet_subsets if spec[0] == directory):
+                    part = go_vet_labels(directory, [p for p in in_module if matches(directory, p, patterns)], go_targets)
+                    blocks.append(Block("filegroup", name, part, block(part, VET_SUBSET_HEADER, name, testonly=True),
+                                        f"the go_test targets and the library or binary of each Go package of {' '.join(patterns)}"))
             else:
                 outside = f"under {where} outside a Go module of its own below it"
                 in_module = module_packages(directory, packages)
                 srcs = go_srcs_labels(directory, in_module, go_targets)
                 files = [":go_tree_srcs"] + tree_labels(directory, in_module, "go_files")
+                go_all = tree_labels(directory, in_module, "go_all_files")
                 blocks = [Block("go_srcs", "go_tree_srcs", srcs, go_srcs_block(srcs),
                                 f"the go_library targets of every Go package {outside}"),
                           Block("filegroup", kind, files, block(files, GO_HEADER, kind),
-                                f"go_tree_srcs and the go_files of every package {outside}")]
+                                f"go_tree_srcs and the go_files of every package {outside}"),
+                          Block("filegroup", "go_all_tree", go_all, block(go_all, GO_ALL_HEADER, "go_all_tree"),
+                                f"the go_all_files of every package {outside}")]
             wanted = text
             for each in blocks:
                 wanted = splice(wanted, each.written, each.rule, each.name)
