@@ -3459,6 +3459,21 @@ linters:
         path: ^cmd/dispatch/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/ciphertoken' is not allowed from list 'dispatch-cipher-published-only'
       - linters: [depguard]
+        path: ^cmd/dispatch/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/api' is not allowed from list 'dispatch-module-order-github'
+      - linters: [depguard]
+        path: ^cmd/dispatch/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/api' is not allowed from list 'dispatch-module-order-identity'
+      - linters: [depguard]
+        path: ^cmd/dispatch/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/api' is not allowed from list 'dispatch-module-order-issues'
+      - linters: [depguard]
+        path: ^cmd/dispatch/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/api' is not allowed from list 'dispatch-module-order-projects'
+      - linters: [depguard]
+        path: ^cmd/dispatch/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/api' is not allowed from list 'dispatch-module-order-search'
+      - linters: [depguard]
         path: ^internal/dispatch/access/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-projects'
       - linters: [depguard]
@@ -3479,6 +3494,21 @@ linters:
       - linters: [depguard]
         path: ^internal/dispatch/api/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/ciphertoken' is not allowed from list 'dispatch-cipher-published-only'
+      - linters: [depguard]
+        path: ^internal/dispatch/api/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/auth' is not allowed from list 'dispatch-module-order-github'
+      - linters: [depguard]
+        path: ^internal/dispatch/api/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/delivery' is not allowed from list 'dispatch-module-order-checks'
+      - linters: [depguard]
+        path: ^internal/dispatch/api/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/displaymodel' is not allowed from list 'dispatch-module-order-search'
+      - linters: [depguard]
+        path: ^internal/dispatch/api/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-posts'
+      - linters: [depguard]
+        path: ^internal/dispatch/api/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-search'
       - linters: [depguard]
         path: ^internal/dispatch/architecture/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-architecture'
@@ -3652,12 +3682,6 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-graph'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/ciphertoken' is not allowed from list 'dispatch-cipher-published-only'
-      - linters: [depguard]
-        path: ^internal/dispatch/routes/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/agentstream' is not allowed from list 'dispatch-module-order-platform'
-      - linters: [depguard]
-        path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/api' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
@@ -3670,9 +3694,6 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/docs' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/embed' is not allowed from list 'dispatch-module-order-platform'
-      - linters: [depguard]
-        path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/githubapi' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
@@ -3682,13 +3703,7 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/identity' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/routes/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/mergewindow' is not allowed from list 'dispatch-module-order-platform'
-      - linters: [depguard]
-        path: ^internal/dispatch/routes/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/reviewer' is not allowed from list 'dispatch-module-order-platform'
-      - linters: [depguard]
-        path: ^internal/dispatch/routes/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/sessionanswers' is not allowed from list 'dispatch-module-order-platform'
       - linters: [depguard]
         path: ^internal/dispatch/sessionanswers/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-agents'
