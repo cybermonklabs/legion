@@ -1,7 +1,19 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/images:defs.bzl", "built_image_loader")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":contract.bzl", "shell_service_contract", "wrapper_contract_tests")
+
+# The loader of an image this repository builds, here the pulled busybox image, which
+# docker_contract holds to the tag built_image_loader derives from the loader's label. A call in the
+# BUILD file itself, as each image's package makes it, so the loader's generator_function is
+# built_image_loader, which the graph-input audit holds every oci_load outside //bazel/images to.
+# Nothing builds it: it is manual, and no test names it.
+built_image_loader(
+    name = "contract_image",
+    image = "@ci_busybox",
+    tags = ["manual"],
+)
 
 # One public label must activate tools, run its Go binary and check, and bound all of it with
 # the deadline. The parts also exercise inherited user env without inheriting the parent's tools.
@@ -13,9 +25,8 @@ go_srcs(
     deps = [":service_pipeline_test"],
 )
 
-# Two shell service owners of one harness: the sandbox exits of the first keep it external and
-# still run it in the sandbox (no-sandbox alone would keep it out: bazel/go/services.bzl's
-# service_test_tags), and the second, with none, is cacheable (shell_service_contract).
+# Two shell service owners of one harness: the sandbox exits of the first keep it external, and
+# the second, with none, is cacheable (shell_service_contract).
 harness_test(
     name = "service_deadline_test",
     src = "service.test.sh",

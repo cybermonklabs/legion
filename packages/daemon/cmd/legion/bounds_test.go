@@ -4,14 +4,16 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
 // testDeadlineEnv names, to this package's test binary run as `legion` (TestMain), the deadline of
-// the test binary that started it, in RFC 3339 with nanoseconds. Only this test binary reads it;
-// the legion binary has no such variable.
+// the test binary that started it, in RFC 3339 with nanoseconds. This test binary reads it, and so
+// does the `legion` these tests build, which is linked to (programbound.linkedDeadlineEnv); the
+// legion binary of a release or an image reads no such variable.
 const testDeadlineEnv = "LEGION_CMD_TEST_DEADLINE"
 
 // testBoundMargin is how long before the test binary's deadline a wait of a test here gives up:
@@ -22,16 +24,18 @@ const testBoundMargin = 30 * time.Second
 // boundByTheDeadline gives every bound legion registers with programbound, each beside its
 // declaration, what is left of deadline less 30 s when its wait starts, in this process and in
 // each run of this binary as `legion` whose environment is this process's own (testDeadlineEnv),
-// which legionBuild also links into the `legion` it builds. TestMain passes it this binary's own
-// deadline (testwait.BinaryDeadline). Each product bound fits the real program or service, and
-// none is what a test here reads: each is all the time a stand-in has to start and answer, and a
-// loaded machine makes starts slow. At a box load of about 1,100 a git behind a one-line script
-// ran out ghroute.GitReadBound's 30 s in TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit, and at a
-// load average of 744 a run of this binary as `legion gh` reached the stand-in gh after
-// visibilityAnswerBound's 15 s in TestLegionGhReadsOnlyWhatTheSharedCheckReadsAsARead. A program
-// that never answers still fails its row by name before the binary's deadline, however late in
-// the run its wait starts. A test that reads a bound's own stop sets that bound itself, and a
-// bound a test has set keeps that test's value.
+// and in each run of legionBuild's `legion` that a test hands it on to (withTheDeadline), which
+// that `legion` is linked to read (programbound.linkedDeadlineEnv). TestMain passes it this
+// binary's own deadline (testwait.BinaryDeadline). Each product bound fits the real program or
+// service, and none is what a test here reads: each is all the time a stand-in has to start and
+// answer, and a loaded machine makes starts slow. At a box load of about 1,100 a git behind a
+// one-line script ran out ghroute.GitReadBound's 30 s in
+// TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit, and at a load average of 744 a run of this binary
+// as `legion gh` reached the stand-in gh after visibilityAnswerBound's 15 s in
+// TestLegionGhReadsOnlyWhatTheSharedCheckReadsAsARead. A program that never answers still fails
+// its row by name before the binary's deadline, however late in the run its wait starts. A test
+// that reads a bound's own stop sets that bound itself, and a bound a test has set keeps that
+// test's value.
 func boundByTheDeadline(deadline time.Time) error {
 	programbound.SetDeadline(deadline)
 	return os.Setenv(testDeadlineEnv, deadline.Format(time.RFC3339Nano))
@@ -93,4 +97,15 @@ func legionCopyEnviron() []string {
 		environ = append(environ, testDeadlineEnv+"="+deadline)
 	}
 	return environ
+}
+
+// withTheDeadline is env, the whole environment a test builds itself for a run of legionBuild's
+// `legion`, with this test binary's deadline (testDeadlineEnv) added where it has one, none under
+// -timeout 0: that `legion` reads its deadline from the variable (programbound.linkedDeadlineEnv),
+// so a run without it would keep the product's bounds.
+func withTheDeadline(env []string) []string {
+	if deadline, ok := os.LookupEnv(testDeadlineEnv); ok {
+		return append(slices.Clip(env), testDeadlineEnv+"="+deadline)
+	}
+	return env
 }
