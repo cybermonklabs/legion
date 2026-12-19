@@ -1030,6 +1030,9 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 		}
 		body[name] = value
 	}
+	if reason := liftPreconditionDeleteCount(body); reason != "" {
+		return nil, GoingArgumentError{Action: action, Reason: reason}
+	}
 	for member, value := range route.body {
 		body[member] = value
 	}
@@ -1046,6 +1049,34 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 		request.Header.Set(contracts.GoingRunHeader, c.Run)
 	}
 	return c.Doer.Do(request)
+}
+
+// liftPreconditionDeleteCount moves a delete_count the call named inside its precondition, which
+// the tool spec allows as the same as delete_count, to the body's own delete_count: the write reads
+// the count from that field alone (model.EditPrecondition.DeleteCount reads no JSON), as the
+// command line sends it. A call that names two counts that differ is refused with the reason
+// answered, as the command line refuses it, since they name two reads.
+func liftPreconditionDeleteCount(body map[string]any) string {
+	guard, isObject := body["precondition"].(map[string]any)
+	if !isObject {
+		return ""
+	}
+	inside, named := guard["delete_count"]
+	if !named {
+		return ""
+	}
+	if outside, both := body["delete_count"]; both && fmt.Sprint(outside) != fmt.Sprint(inside) {
+		return fmt.Sprintf("delete_count %v and precondition.delete_count %v name two reads: name the count of the one read your content was made at", outside, inside)
+	}
+	rest := make(map[string]any, len(guard)-1)
+	for member, value := range guard {
+		if member != "delete_count" {
+			rest[member] = value
+		}
+	}
+	body["precondition"] = rest
+	body["delete_count"] = inside
+	return ""
 }
 
 // goingOneOfArguments names, for a tool whose spec refuses a call that names more or fewer than
