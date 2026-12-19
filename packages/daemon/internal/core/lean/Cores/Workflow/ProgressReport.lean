@@ -231,7 +231,7 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
       x.generation = s.generation) ∨ RefusedStart s o) (hp : IdsPositive (report s t r).2) :
     InvAt P (report s t r).1 := by
   have h0 : ProgressEntry.Keeps P ({ s, effects := [], «at» := t } : Stepping) := ProgressEntry.Keeps.start h
-  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
+  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
   · rw [report_invalidReturnTo hc] at hp ⊢; exact invAt_refuse h0 hp
   · rw [report_noRun hc] at hp ⊢
     obtain ⟨code, w, he⟩ :=
@@ -242,6 +242,9 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) hc
     rw [hw] at hp ⊢; exact invAt_refuseSpent h0 hp
   · obtain ⟨w, hw⟩ := report_author (t := t) hc
+    rw [hw] at hp ⊢; exact invAt_refuse h0 hp
+  · -- a superseded run's report (LEGION 2026-12-19 04:37:14Z): refused, its key unspent
+    obtain ⟨w, hw⟩ := report_superseded (t := t) hc
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) hc
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp

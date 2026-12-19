@@ -329,6 +329,14 @@ theorem Fields.mootOwed {st : Stepping} {m : Owed → Bool} {by_ : Core.Withdraw
     Fields a (mootOwed st m by_) := by
   rw [mootOwed_eq]; exact h
 
+/-- A task's leaving of its place (`leftFrom`, LEGION 2026-12-19 04:37:14Z) moots starts owed to it there and writes
+nothing `Fields` reads. -/
+theorem Fields.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Fields a st) : Fields a (leftFrom st t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact Fields.mootOwed h
+  · exact h
+
 theorem Fields.forgetRunningAgent {st : Stepping} {task : String} (h : Fields a st) :
     Fields a (forgetRunningAgent st task) := by
   obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st task

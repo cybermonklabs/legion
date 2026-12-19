@@ -225,8 +225,11 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
     worker := claimOf s t place
   if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
     return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
+  let superseding := supersedingEntry s.owed t.id place r.role entry.entry
+  if superseding > entry.entry then
+    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
   if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
-    if !runsAt s.tasks stands r.role then
+    if !runsAt s stands r.role then
       return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
     else if r.entry > entry.entry then
       return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry)
@@ -244,7 +247,7 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
+  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then

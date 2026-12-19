@@ -88,7 +88,7 @@ def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppi
     st := { st with s.tasks := putTask st.s.tasks ti t }
   return (false, st)
 
-/-- `moveOn` (`Step.lean:286-306`) over the gate `gate`. -/
+/-- `moveOn` (`Step.lean:288-309`) over the gate `gate`. -/
 def moveOnGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
@@ -100,6 +100,7 @@ def moveOnGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (t
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
+  st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
   if t.«at» + 1 > Int64.ofNat t.line.length then
     t := { t with state := doneState st.s t }
     st := forgetRunningAgent st t.id
@@ -257,8 +258,11 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
     worker := claimOf s t place
   if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
     return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
+  let superseding := supersedingEntry s.owed t.id place r.role entry.entry
+  if superseding > entry.entry then
+    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
   if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
-    if !runsAt s.tasks stands r.role then
+    if !runsAt s stands r.role then
       return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
     else if r.entry > entry.entry then
       return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry)
@@ -276,7 +280,7 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
+  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
