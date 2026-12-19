@@ -4,8 +4,8 @@
  *  run goes on while the server's own answer or write lands. */
 import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
 import { createComment, patchIssue, publishAgentStreamFrame } from "./api";
-import { holdFirstRequest } from "./editor";
 import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
+import { holdFirstRequest } from "./hold-first-request";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { isLiveSocketUrl } from "./live-socket-watch";

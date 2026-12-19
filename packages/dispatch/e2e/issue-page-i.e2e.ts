@@ -53,9 +53,10 @@ import {
   renameArtifact,
   resolveComment,
 } from "./api";
-import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
+import { countDocumentSockets, cursorLabel } from "./editor";
 import { expectStillOnBody, nextFrames, openAt, scrollOffsets, settledScrollTop } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
+import { holdFirstRequest } from "./hold-first-request";
 import {
   seedNoChildren,
   seedReplyNesting,

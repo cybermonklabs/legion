@@ -1,7 +1,8 @@
 /** The one reference the hover-preview rows read: a comment on one issue naming another.
  *
- *  Two spec files share it: `hover-preview.stub.e2e.ts`, whose rows read only what the page
- *  draws, and `hover-preview.e2e.ts`, which holds the phone row the `iphone` project runs.
+ *  `hover-preview.e2e.ts`, which holds the phone row the `iphone` project runs, seeds it here;
+ *  the stubbed rows of `hover-preview.stub.e2e.ts` read the same scene from the builders, whose
+ *  state makes it on the real server (`e2e/stub/answers/states/hover-preview.ts`).
  */
 import { createComment, createIssue, createProject, patchIssue } from "./api";
 

@@ -2,9 +2,10 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
-# The web app's display-tree fixture check (pmdoc_web_fixture_test).
+# The web app's and the stubbed builders' display-tree fixture checks (pmdoc_web_fixture_test).
 # keep
 WEB_FIXTURE = [
+    "TestStubDisplayTrees",
     "TestTheWebFixtureFindsItsFilesFromAnyDirectory",
     "TestWebDisplayFixture",
 ]
@@ -261,6 +262,7 @@ go_test(
         "span_escape_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
+        "stub_trees_test.go",
         "sublist_opening_with_a_block_test.go",
         "table_test.go",
         "task_form_comments_test.go",
@@ -328,8 +330,9 @@ go_test(
     ],
 )
 
-# The check that the committed web display fixture is what this build makes: it reads
-# the web app's fixture and the corpus it renders (this package's own files).
+# The checks that the committed web display fixture and the stubbed builders' display trees are
+# what this build makes: they read the web app's fixture, the stub text registry and its trees,
+# and the corpus it renders (this package's own files).
 # keep
 go_test_part(
     name = "pmdoc_web_fixture_test",
@@ -339,10 +342,14 @@ go_test_part(
         anchored(WEB_FIXTURE),
         "--check",
     ],
-    data = ["//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json"],
+    data = [
+        "//packages/dispatch:e2e/stub/answers/texts.json",
+        "//packages/dispatch:e2e/stub/answers/trees.json",
+        "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
+    ],
     deadline = 600,
     # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
-    # test-x86_64; the tests it selects read only this package's files and the fixture in its data.
+    # test-x86_64; the tests it selects read only this package's files and the files in its data.
     tags = ["x86_64"],
 )
 
@@ -509,9 +516,9 @@ filegroup(
 )
 
 # The Dispatch harness reads the schema, fixture tables and corpus files by relative path.
-# `e2e/artifacts.e2e.ts` reads the corpus; web/src/__tests__/pmdoc-fixtures.ts reads the fixture
-# table and the task form's near-set, live-policy and paste tables; the stored-text and
-# span-escape tests read the rest.
+# `e2e/artifacts.e2e.ts` and `e2e/__tests__/stub-doc-frames.test.ts` read the corpus;
+# web/src/__tests__/pmdoc-fixtures.ts reads the fixture table and the task form's near-set,
+# live-policy and paste tables; the stored-text and span-escape tests read the rest.
 # keep
 filegroup(
     name = "reads_dispatch",

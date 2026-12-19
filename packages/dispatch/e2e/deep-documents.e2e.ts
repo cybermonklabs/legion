@@ -80,7 +80,8 @@ import {
   getArtifactText,
   markdownRoundTrip,
 } from "./api";
-import { connectedDot, documentEditor, documentTransport, openSpec } from "./editor";
+import { documentTransport } from "./document-transport";
+import { connectedDot, documentEditor, openSpec } from "./editor";
 import { evaluateAsJsonText } from "./json-text";
 import { type DocumentShape, engineReadBack, engineShapes } from "./read-back";
 import { settledState } from "./settled";

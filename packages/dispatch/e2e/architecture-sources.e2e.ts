@@ -5,7 +5,7 @@ import { createIssue, createProject, getIssue } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger, pickFromList } from "./filters";
 import { openIssueDetails } from "./issue-details";
-import { navigateInApp } from "./sends";
+import { navigateInApp } from "./navigate";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 

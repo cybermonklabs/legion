@@ -3,10 +3,10 @@
  *  change, and imports nothing that reaches `./psql`, since `e2e/visual-guard.ts` imports it and
  *  `e2e/visual.e2e.ts` requires that of what it imports.
  *
- *  `documentFrame` is what `documentTransport` (`e2e/editor.ts`) reads of each frame: its
- *  Hocuspocus document and message type, for a Yjs sync message its kind, its update and the
- *  clocks of the structs and deletions that update holds, and for a stateless message and an
- *  authentication message what they say. It reads with the decoders the editor's pending sync
+ *  `documentFrame` is what `documentTransport` (`e2e/document-transport.ts`) reads of each
+ *  frame: its Hocuspocus document and message type, for a Yjs sync message its kind, its update
+ *  and the clocks of the structs and deletions that update holds, and for a stateless message and
+ *  an authentication message what they say. It reads with the decoders the editor's pending sync
  *  reads with (`@legion/proof-editor/sync-wire`), so a frame is read as the page that sent it
  *  reads it. */
 import { MessageType, readField, Y } from "@legion/proof-editor/sync-wire";
@@ -19,8 +19,7 @@ export const SYNC_UPDATE = 2;
 
 /** The sync message a document frame carries - its document, its y-protocols subtype and its
  *  update or state vector - or `undefined` for a frame of another message type (awareness,
- *  authentication). A frame is `<document name><message type><payload>` (Hocuspocus's framing, as
- *  `e2e/acceptance/socket-scope.ts` writes it). */
+ *  authentication). A Hocuspocus frame is `<document name><message type><payload>`. */
 export function syncMessage(
   frame: Uint8Array
 ): { document: string; subtype: number; payload: Uint8Array } | undefined {

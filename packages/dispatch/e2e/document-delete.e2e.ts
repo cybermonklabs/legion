@@ -15,8 +15,8 @@ import {
 } from "./api";
 import { documentEditor } from "./editor";
 import { answerOf, REMOVED_TEXT } from "./kept-edits";
+import { navigateInApp } from "./navigate";
 import { resetDatabase } from "./reset";
-import { navigateInApp } from "./sends";
 import { signIn } from "./users";
 
 test.beforeEach(async ({ context }) => {

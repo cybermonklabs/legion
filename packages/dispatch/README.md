@@ -338,7 +338,7 @@ references the app and the scripts). To check one program by hand, run
 `bun run typecheck:declarations`, then `bun x --bun tsc -p e2e/tsconfig.json --noEmit` (or the
 program you changed).
 
-The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), and the sections "A Dispatch browser row" and "What a spec costs the browser lane" of `docs/testing.md` at the repository root.
+The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/stub/README.md` (the stubbed layer), and the sections "A Dispatch browser row" and "What a spec costs the browser lane" of `docs/testing.md` at the repository root.
 
 A person runs these tools by hand:
 
@@ -488,10 +488,11 @@ Each direct child of a `data-layout-group` element is one entry, except the one 
 which is marked `data-layout-more`; so each child must be one chip, since a child that draws
 several chips still counts as one and its group can show more chips than its cap and pass. The
 rows are
-`e2e/layout-rule.stub.e2e.ts`, in the stubbed layer on every pull request: their HTTP answers are
-recorded as every stubbed row's are, and the document and live sockets beside the HAR
-(`e2e/layout-sockets.ts`); `bun run e2e:stub:record -- layout-rule.stub` records them again after
-a change to the stress layer. Before the next width, the row moves the pointer to the viewport
+`e2e/layout-rule.stub.e2e.ts`, in the stubbed layer on every pull request: their HTTP answers and
+the frames of their document and live sockets come from typed builders, as every stubbed row's do
+(`e2e/stub/answers/rows/layout-rule.ts` lists each route's), and the value test
+(`bun run e2e:stub:values`) holds each to what the real server answers for the stress layer;
+nothing records them. Before the next width, the row moves the pointer to the viewport
 origin so a resize does not open a link preview at the previous click's position.
 The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each directory holds
 its licence), the faces CI resolves for them: the root's
@@ -505,7 +506,7 @@ in `en-US` and UTC, so a run on any machine measures the text CI measures.
 case, and holds the instrument to reporting the one and not the other;
 `e2e/layout-measure-column.stub.e2e.ts` does the same for `capped-column`.
 The Delivery setup form and the machine login page's lookup error and looked-up login, states the
-layout recordings do not draw, are held to the column rule, and to no column running past the
+layout rows do not draw, are held to the column rule, and to no column running past the
 room, in their own real-stack rows (`e2e/delivery.e2e.ts`, `e2e/machine-login.e2e.ts`) through
 `expectColumnFills`.
 `e2e/__tests__/resize-drawn.test.ts` holds `resizeDrawn` to returning only after a stand-in page's

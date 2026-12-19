@@ -17,9 +17,9 @@ import {
 } from "./fake-github-helpers";
 import { linkThroughSettings, readSnippet, type SnippetRead } from "./github-account";
 import { type DispatchProcess, dispatchProcesses } from "./harness-processes";
+import { navigateInApp } from "./navigate";
 import { sql } from "./psql";
 import { expandedComment } from "./reference-surfaces";
-import { navigateInApp } from "./sends";
 import { expect } from "./test";
 import { dispatchOrigin, signInVerified, type VerifiedPerson } from "./verified-identity";
 

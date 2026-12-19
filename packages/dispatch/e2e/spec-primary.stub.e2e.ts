@@ -1,38 +1,18 @@
 /** @stack stub
  *  The issue landing at both widths: Spec primary with the open asks in Needs you at a desktop
  *  width, and the review panel toggle the phone layout draws instead. Each reads only what the
- *  page draws, so each runs against a recording rather than against a harness
- *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The phone row runs under
+ *  page draws over fixed answers - the issue, its asks and its spec, each a builder's - so each
+ *  runs against typed answers from the builders in `e2e/stub/answers/` rather than against a
+ *  harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Neither reads what the
+ *  page's hidden live editor draws, so no document entry answers it. The phone row runs under
  *  `stub-phone`, which is the one project that takes the ` @phone-only` tag it carries. */
 import { expect } from "@playwright/test";
 
-import { createAsk, createIssue, createProject } from "./api";
 import { needsYouCards } from "./editor";
+import type { SpecPrimaryScene } from "./stub/answers/states/spec-primary";
 import { stubbed } from "./stub/stub-test";
 
-const session = {
-  actor: { id: "e2e-spec-primary", kind: "session" as const },
-  as: "agent" as const,
-};
-
-const test = stubbed(async () => {
-  await createProject({ key: "SPEC", name: "Spec primary" });
-  const issue = await createIssue({
-    project: "SPEC",
-    spec: "Primary document content.",
-    title: "Keep the document central",
-  });
-  await createAsk(issue.key, { question: "Approve the document-first layout?" }, session);
-  await createAsk(
-    issue.key,
-    {
-      anchor: { artifact: "spec", quote: "Primary" },
-      question: "Is this opening clear?",
-    },
-    session
-  );
-  return { issue: issue.key };
-});
+const test = stubbed<SpecPrimaryScene>();
 
 test("issue landing keeps Spec primary and puts open asks in Needs you @pr", async ({
   page,

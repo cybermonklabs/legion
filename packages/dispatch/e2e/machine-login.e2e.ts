@@ -177,8 +177,8 @@ test("the machine-login page finds a pending login by its typed code and Approve
 
     await page.goto("/credentials/machine");
     const code = page.getByLabel("Code shown on the machine");
-    // The lookup's error and the looked-up login draw only after a lookup, which no layout row's
-    // recording makes, so their width is read here.
+    // The lookup's error and the looked-up login draw only after a lookup, which no layout row
+    // makes, so their width is read here.
     await code.fill("zzzz9999");
     await page.getByRole("button", { name: "Look up" }).click();
     await expect(page.getByText("no pending machine login has this code")).toBeVisible();

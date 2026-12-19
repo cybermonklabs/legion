@@ -18,8 +18,7 @@ import {
 } from "./settled";
 import { stubbed } from "./stub/stub-test";
 
-// No row takes a `scene`, so no seed ever runs and no recording is read or written.
-const test = stubbed(async () => ({}));
+const test = stubbed();
 
 /** The click helpers' bounds for these rows, a tenth to a twentieth of the suite's (`clickBounds`):
  *  a tenth of its state read and probe, a fifteenth of its click bound, a twentieth of its

@@ -22,8 +22,7 @@ import {
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { stubbed } from "./stub/stub-test";
 
-// No row takes a `scene`, so no seed ever runs and no recording is read or written.
-const test = stubbed(async () => ({}));
+const test = stubbed();
 
 const cappedSection = `<section data-testid="capped" style="max-width: 200px">${LONG}</section>`;
 

@@ -21,13 +21,9 @@ import {
   type Route,
 } from "@playwright/test";
 
-import {
-  connectedDot,
-  documentEditor,
-  documentTransport,
-  holdFirstRequest,
-  typeAtEnd,
-} from "./editor";
+import { documentTransport } from "./document-transport";
+import { connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { holdFirstRequest } from "./hold-first-request";
 import { sql } from "./psql";
 
 /** One row of the store, its update as its bytes. */

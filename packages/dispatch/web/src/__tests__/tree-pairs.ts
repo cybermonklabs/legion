@@ -6,10 +6,10 @@
  * beside which no schema declares a tree, is none.
  *
  * Two tests read this one list, and each holds it to the contract as it reads the contract: the
- * recordings' test (`e2e/__tests__/stub-recordings.test.ts`) to the pairs the OpenAPI document
- * declares, and the dashboard's (`features/refs/surface-lists.test.ts`) to the pairs the
- * generated contract declares. A commit that adds a tree adds its pair here, and one that takes
- * a tree away takes its pair out.
+ * stubbed answers' test (`e2e/__tests__/stub-answers-inventory.test.ts`) to the pairs the
+ * OpenAPI document declares, and the dashboard's (`features/refs/surface-lists.test.ts`) to the
+ * pairs the generated contract declares. A commit that adds a tree adds its pair here, and one
+ * that takes a tree away takes its pair out.
  */
 export const TREE_PAIRS: readonly string[] = [
   "AcceptSuggestionResponse.body",
@@ -91,8 +91,8 @@ export const TREE_PAIRS: readonly string[] = [
  *  kind, whose name is cut from a text no tree is read of: `nameTreeKinds` in
  *  `packages/envoy/internal/dispatch/api/reference_targets.go`, whose kinds these are. A gone
  *  member carries no name, so it is demanded no tree. A kind the Go list gains or loses fails
- *  every recording that holds a member of it: a member of one of these kinds with a name and no
- *  tree, or a member of any other kind with one. */
+ *  every stubbed answer that holds a member of it: a member of one of these kinds with a name and
+ *  no tree, or a member of any other kind with one. */
 export const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
   "ReferenceTarget.name": ["constraint", "interaction", "lens", "lens_kind", "risk"],
 };

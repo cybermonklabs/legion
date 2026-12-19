@@ -4,11 +4,9 @@ import { NO_LIVE_SESSION, shortSessionId } from "@legion/contracts";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import {
   agentGroupToggle,
-  BROADCAST_REFUSED,
   broadcastSends,
   type FakeSession,
   getSentMessages,
-  refuseBroadcasts,
   setLiveSessions,
   setSessionLive,
   setSessionRecord,
@@ -23,8 +21,9 @@ import {
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { distinctKeys } from "./keyed-writes";
+import { navigateInApp } from "./navigate";
+import { BROADCAST_REFUSED, refuseBroadcasts } from "./refuse-broadcasts";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
-import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";

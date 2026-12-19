@@ -25,8 +25,8 @@ import {
   rowSnooze,
   seedInbox,
   seedPane,
-  session,
 } from "./keyboard-inbox";
+import { session } from "./keyboard-inbox-texts";
 import {
   answerTo,
   distinctKeys,

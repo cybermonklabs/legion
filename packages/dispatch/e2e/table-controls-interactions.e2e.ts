@@ -69,9 +69,9 @@ import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import { navigateInApp } from "./navigate";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
-import { navigateInApp } from "./sends";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
   closeControlPanel,
@@ -80,7 +80,6 @@ import {
   openSurface,
   REMOVE_CHIP,
   resetScroll,
-  SURFACE_SESSION,
   seedPhoneBar,
   seedSurfaces,
   setBoardLanes,
@@ -100,6 +99,7 @@ import {
   sidewaysScrollers,
   WHEEL_STILL_FRAMES,
 } from "./table-controls-real";
+import { SURFACE_SESSION } from "./table-controls-texts";
 import { expect, type Page, test } from "./test";
 
 /** Twenty-two questions, so the list is longer than either window, with no credential request

@@ -13,7 +13,7 @@ load(":web_build.bzl", "dispatch_web_build")
 
 # The package's `test` script is four `bun run`s: the contracts build (the cached harness
 # target's `before`), the web lane (bun_test), the sign-out lane (bun_test_web_sign_out), and
-# the harness lane (bun_test_harness's two tests). Each lane's `before` holds the script to
+# the harness lane (bun_test_harness_cached). Each lane's `before` holds the script to
 # those four commands, so a command the script gains fails here rather than running in no target.
 _TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx && bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx && bun run test:harness e2e/__tests__"
 
@@ -35,7 +35,8 @@ _LANE_LABELS = [
 ]
 
 # What every target of the package reads: its own files and _LANE_LABELS. Not what a local run
-# writes: the builds' dist and the typecheck's .tsbuild.
+# writes: the builds' dist and the typecheck's .tsbuild. Not the priority page probe's fixture
+# either, which the web lanes name by its label (_WEB_DATA).
 _LANE_DATA = glob(
     ["**"],
     exclude = [
@@ -43,6 +44,7 @@ _LANE_DATA = glob(
         "**/*.test.tsx",
         ".tsbuild/**",
         "blob-report/**",
+        "e2e/acceptance/priority-page-request.json",
         "e2e/playwright-report/**",
         "e2e/test-results/**",
         "web/dist/**",
@@ -51,8 +53,12 @@ _LANE_DATA = glob(
 
 # The web lanes' data, the same for both: what every target reads, every test file of web/ (the
 # files a lane does not run stay in its copy), the base script, which
-# web/src/__tests__/clone-gate.test.ts copies into its merge-group rows' repositories, and the
-# history step's script, which its pull request row runs in the checkout it makes as CI does.
+# web/src/__tests__/clone-gate.test.ts copies into its merge-group rows' repositories, the history
+# step's script, which its pull request row runs in the checkout it makes as CI does, and the
+# priority page probe's fixture of the page's first-page request, which
+# web/src/api/issue-pages.test.ts reads by its path from the repository root. The fixture is named
+# by its label so that the move map of the acceptance directory carries it, and
+# //packages/envoy/scripts exports it to this package once the directory is there.
 _WEB_DATA = _LANE_DATA + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
@@ -61,6 +67,7 @@ _WEB_DATA = _LANE_DATA + glob([
     "//.github/scripts:fetch-main-history.sh",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
+    "//packages/dispatch:e2e/acceptance/priority-page-request.json",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
@@ -112,39 +119,40 @@ bun_test(
 # Job test-arm64: the harness lane (`bun run test:harness e2e/__tests__`), eight workers in random
 # order. e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node resolution reads
 # contracts' built dist/, so the lane builds contracts in its copy first (`bun run build:contracts`,
-# the first command of the test script). Two files run a row under zsh, which skips where zsh is
-# missing from PATH; the database cases of psql-session.test.ts, harness-stacks.test.ts,
-# replace-blocks-guard.test.ts and migration-tables.test.ts skip where LEGION_TEST_PG_DSN names no
+# the first command of the test script). The database cases of psql-session.test.ts,
+# harness-stacks.test.ts and migration-tables.test.ts skip where LEGION_TEST_PG_DSN names no
 # server.
 # e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading
 # surface's proof is a test one declares). e2e/__tests__/program-membership.test.ts asks git which
 # files of the package it tracks and which it ignores, so the copy is a repository whose index holds
 # what the checkout's does, with the root's .gitignore; editor-import-rule.test.ts copies biome.json
 # into each tree it lints; manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as
-# tsc does. stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
+# tsc does. stub-answers-inventory.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy assembles it first (GEN_API).
-_BLACKHOLE_TESTS = [
-    "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
-    "e2e/__tests__/outside-path-reach-blackhole.test.ts",
-]
-
 # The lane's deadline, by the rule of e2e/__tests__/bounded-subprocess.ts's bounds (at least three
 # times the largest reading): the lane read 529.1 s and 342.7 s in its two test-arm64 legs of
 # 2026-12-16 (jobs 153313494678 and 153271400618), and three times 529.1 s, rounded up to the
-# minute, is 1 620 s. That also holds one leg of the outside agent's acceptance hung to its 540 s
-# `tailnetLeg` bound, about 1 070 s, which `long` (900 s) does not. deadline.sh stops the run at
-# it, naming it, and targets.py raises the leg's limit to cover it. The module's header holds the
-# same reading.
+# minute, is 1 620 s. deadline.sh stops the run at it, naming it, and targets.py raises the leg's
+# limit to cover it. The module's header holds the same reading.
 bun_test(
     name = "bun_test_harness_cached",
-    srcs = glob(
-        ["e2e/**/*.test.ts"],
-        exclude = _BLACKHOLE_TESTS,
-    ),
+    srcs = glob(["e2e/__tests__/**/*.test.ts"]),
     before = _SAME_TEST_SCRIPT + GEN_API + "\ncd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
-    data = _LANE_DATA + glob([
+    data = [
+        source
+        for source in _LANE_DATA
+        if not ("packages/dispatch/" + source).startswith("packages/dispatch/e2e/acceptance/")
+    ] + [
+        # model-aid-timing.test.ts and model-aid-timing-missing-command.test.ts run
+        # e2e/acceptance/model-aid-timing.sh, which sources lib.sh beside it and reads its aid files
+        # and the saved answers of its fixture.
+        "e2e/acceptance/lib.sh",
+        "e2e/acceptance/model-aid-timing.sh",
+    ] + glob([
+        "e2e/acceptance/model-aid-timing.d/**",
+        "e2e/acceptance/model-aid-timing.fixture/**",
         "web/**/*.test.ts",
         "web/**/*.test.tsx",
     ]) + [
@@ -173,31 +181,10 @@ bun_test(
     tags = ["cpu:8"],
 )
 
-# These rows need a network that drops TEST-NET-1. A refusal must fail this CI target,
-# rather than skipping the reach rows or exercising the edge row's immediate-refusal path.
-bun_test(
-    name = "bun_test_harness_blackhole",
-    timeout = "long",
-    srcs = _BLACKHOLE_TESTS,
-    before = _SAME_TEST_SCRIPT,
-    bun_args = [
-        "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
-        "e2e/__tests__/outside-path-reach-blackhole.test.ts",
-    ],
-    data = _LANE_DATA,
-    env = {"DISPATCH_REQUIRE_BLACKHOLE": "1"},
-    script = "test:harness",
-    tags = ["requires-network"],
-)
-
-# The harness lane's one label: Bazel's tests() expands it to both tests, leaving the rest of the
-# harness sandboxed and cacheable.
+# The harness lane's one label, which Bazel's tests() expands to its test.
 test_suite(
     name = "bun_test_harness",
-    tests = [
-        ":bun_test_harness_blackhole",
-        ":bun_test_harness_cached",
-    ],
+    tests = [":bun_test_harness_cached"],
 )
 
 # The dashboard's typecheck: one target for each of the package's four programs (tsconfig.json's
@@ -528,10 +515,11 @@ filegroup(
 )
 
 # What a browser group's closure action may walk (e2e/import-closure.bzl): each file of this package
-# with a module's extension, as e2e/browser-imports.ts resolves them, and the pmdoc files the web
-# app imports by relative path. Not the specs (each group declares its own), the test files, the
-# harness's own tests and their fixtures (e2e/__tests__), the recordings and the screenshots: no
-# harness module imports one, so a change to one of them reaches no group's closure, unless
+# with a module's extension, as e2e/browser-imports.ts resolves them, the pmdoc files the web app
+# and the stubbed layer import by relative path, and the live frames of packages/contracts the
+# stubbed layer's builders import. Not the specs (each group declares its own), the test files, the
+# harness's own tests and their fixtures (e2e/__tests__) and the screenshots: no harness module
+# imports one, so a change to one of them reaches no group's closure, unless
 # e2e/browser-reads.bzl lists it. An import of a file outside this list fails the action. A file a
 # module opens by path is in the group's reads (e2e/browser-reads.bzl), and every file that list
 # names is an input of every group's closure action, except e2e/shard-weights.json: a group whose
@@ -556,7 +544,6 @@ filegroup(
         ]],
         allow_empty = True,
         exclude = [
-            "**/__recordings__/**",
             "**/__screenshots__/**",
             "**/*.test.ts",
             "**/*.test.tsx",
@@ -569,7 +556,10 @@ filegroup(
             "e2e/test-results/**",
             "web/dist/**",
         ],
-    ) + ["//packages/envoy/internal/dispatch/pmdoc:reads_dispatch"],
+    ) + [
+        "//packages/contracts:reads_dispatch_closure",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+    ],
 )
 
 # The files a browser spec group reads that are no module of its import graph: the harness's
@@ -915,8 +905,8 @@ _REAL_BROWSER_DATA = [
 # (merge-group-excluded). browser: the browser image's container class. e2e-lane and e2e-shard: the
 # identity ci-ok's browser row reader expects its records under, `<lane>-shard-<n>`. They key the
 # job-supplied browser runtime, so Bazel may reuse their results and reports. A group's data is its
-# import closure with what the closure's modules open by path (its :e2e_<id>_closure directory), its
-# stub specs' recordings and its stack's built app and programs.
+# import closure with what the closure's modules open by path (its :e2e_<id>_closure directory) and
+# its stack's built app and programs.
 [
     with_tools_test(
         name = "e2e_%s_shard_%d" % (
@@ -944,14 +934,6 @@ _REAL_BROWSER_DATA = [
         ] if group["split"] else []) + ["--"] + group["specs"]],
         cacheable = True,
         data = [":e2e_%s_closure" % group["id"]] + (
-            glob(
-                [
-                    "e2e/__recordings__/*/%s/**" % spec[4:-len(".stub.e2e.ts")]
-                    for spec in group["specs"]
-                ],
-                allow_empty = True,
-            ) if group["mode"] == "stub" else []
-        ) + (
             ((_FULL_BUILT_DATA if lane == "full" else _BUILT_DATA) + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ),
         env_inherit = _CI_IDENTITY + [
@@ -1271,6 +1253,36 @@ step_test(
     ],
 )
 
+# Job test-x86_64: the stub-values check (e2e/stub/answers/values.ts), each typed builder's
+# answer held to the real Dispatch server's on the harness's own stack, without a browser. It
+# reads the web dist and Go programs Bazel built (_BUILT), and the build-poll state reads that
+# dist's index.html. It runs no spec and declares none (_SCRIPT_ONLY, e2e-data-consumers.bzl).
+# exclusive runs it alone in its leg.
+step_test(
+    name = "e2e_stub_values",
+    timeout = "moderate",
+    command = _BUILT + [
+        "bun",
+        "run",
+        "e2e:stub:values",
+    ],
+    data = _BUILT_DATA + [":e2e_harness_data"],
+    directory = "packages/dispatch",
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "DISPATCH_E2E_STUB_CAPTURES",
+        "HOME",
+    ],
+    tags = [
+        "exclusive",
+        "leg-prepare:dispatch-host",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
 # Job test-x86_64: the ask-card suite. Its run writes under
 # e2e/test-results/e2e_ask_card (--output), and exclusive runs it alone in its leg.
 # merge-group-excluded: it runs on pull requests and on the schedule, never in a merge group.
@@ -1449,6 +1461,17 @@ exports_files(
     ],
 )
 
+# The stub-tree check of //packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test
+# reads the stub text registry and compares the builders' committed display trees.
+# keep
+exports_files(
+    [
+        "e2e/stub/answers/texts.json",
+        "e2e/stub/answers/trees.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
+)
+
 # Files the Dispatch API's tests read from the checkout (//packages/envoy/internal/dispatch/api):
 # premortem_convert_test.go parses the captured pre-mortem, and interaction_credential_test.go
 # holds the web app's NODE_LABELS table to the node kinds the API declares.
@@ -1459,6 +1482,16 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+# Acceptance sources read by //packages/envoy/scripts:dispatch_acceptance_* until the pure move.
+# keep
+exports_files(
+    glob(
+        ["e2e/acceptance/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 # File the Dispatch census script's test imports (//scripts/dispatch):

@@ -13,12 +13,8 @@ import type { Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
 
 import { baseUrl, getArtifactText } from "./api";
 import { type ClientClockRange, type DocumentFrame, documentFrame } from "./document-frames";
-import {
-  type DocumentTransport,
-  documentEditor,
-  documentTransport,
-  installEditorHandles,
-} from "./editor";
+import { type DocumentTransport, documentTransport } from "./document-transport";
+import { documentEditor, installEditorHandles } from "./editor";
 import { type DispatchProcess, processPinCookie } from "./harness-processes";
 import { processLogLines } from "./process-control";
 import { processRequest } from "./process-hooks";

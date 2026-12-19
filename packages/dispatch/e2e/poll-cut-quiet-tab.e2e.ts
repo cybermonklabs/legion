@@ -15,7 +15,7 @@ import {
 } from "./api";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { sidebarInbox } from "./inbox-threads";
-import { tmuxPlace } from "./machines";
+import { tmuxPlace } from "./machine-sessions";
 import { setHidden } from "./shell";
 import { expect, test } from "./test";
 import { asUser } from "./users";

@@ -18,7 +18,7 @@
 import { Y } from "@legion/proof-editor/sync-wire";
 import { baseUrl, userHeaders } from "./api";
 import type { DocumentFrame } from "./document-frames";
-import { type DocumentTransport, lastFrameIndex } from "./editor";
+import { type DocumentTransport, lastFrameIndex } from "./document-transport";
 import { expect } from "./test";
 
 /** One named stretch of the frames of a document, and the document before it. */

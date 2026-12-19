@@ -1,5 +1,5 @@
 /** Where the issue and project rows start from: the page open, the focus on the page itself.
- *  Shared by `keyboard-issue.e2e.ts` and the rows of that family which run against a recording
+ *  Shared by `keyboard-issue.e2e.ts` and the stubbed rows of that family
  *  (`keyboard-issue.stub.e2e.ts`). */
 import { expect, type Page } from "@playwright/test";
 

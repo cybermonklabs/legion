@@ -1,0 +1,50 @@
+
+                                                                                              ████████████    
+                                                                                                 ██  ██       ▄▀▀▄ █▀▄▀▄ █▀▀▄
+                                                                                                 ██  ██       ▀▄▄▀ █ █ █ █▄▄▀
+                                                                                                 ▒▒  ██                  █
+                                                                                                     ██       v18.18.6
+
+                                                                           Tip: Did you know? Each kitty/tmux/cmux/zellij/wezterm split keeps its
+                                                                                        own session — `omp -c` resumes the right one
+
+ Warning: No default model selected. Use /login, set an API key environment variable, or select a local model with /model or --model.                                                                                       
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Update Available                                      
+ New version 19.4.3 is available. Run: omp update      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ π > ⬢ no-model > 📁 <dir> > ◫ 2.5K/? ⟲ ▶─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╰─ You are the peer session of an automated check. Follow these instructions exactly and take no other action. Wait for Envoy messages. When a message 'outside-e2e ping <N> at <T>' arrives from a session, call envoy_send
+   to send that session exactly 'outside-e2e pong <N>', and then call envoy_send again to send it exactly 'outside-e2e hello <N>'. When a message 'outside-e2e reply <N> at <T>' arrives from a session, call envoy_send to 
+   send that session exactly 'outside-e2e done <N>'. Then wait again.                                         
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

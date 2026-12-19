@@ -1,14 +1,8 @@
 /** @stack real two editors crossing in one `/ws/doc` room */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createIssue, createProject, getArtifactText, getIssue } from "./api";
-import {
-  connectedDot,
-  documentEditor,
-  documentTransport,
-  indexedBlockAsk,
-  placeCaret,
-  selectTextIn,
-} from "./editor";
+import { documentTransport } from "./document-transport";
+import { connectedDot, documentEditor, indexedBlockAsk, placeCaret, selectTextIn } from "./editor";
 import { settledState } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";

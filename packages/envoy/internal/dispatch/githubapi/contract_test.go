@@ -14,9 +14,10 @@ import (
 // contract file from the proxy's declarations rather than comparing them.
 var updateContract = flag.Bool("update", false, "rewrite testdata/proxy-contract.json from the proxy's declarations")
 
-// contractPath is the proxy's contract, which the dashboard's recording test reads
-// (packages/dispatch/e2e/__tests__/stub-recordings.test.ts) to hold every committed GitHub answer
-// to what this proxy forwards and what it trims, rather than a copy of this file it would keep by hand.
+// contractPath is the proxy's contract, which the dashboard's stubbed-answer inventory test reads
+// (packages/dispatch/e2e/__tests__/stub-answers-inventory.test.ts) to hold the path and query of
+// every stubbed GitHub answer to what this proxy forwards, rather than a copy of this file it
+// would keep by hand.
 const contractPath = "testdata/proxy-contract.json"
 
 // contractQueries are the workflow-runs queries whose verdicts the contract carries, so a reader

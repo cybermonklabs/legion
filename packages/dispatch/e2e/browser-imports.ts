@@ -278,7 +278,6 @@ function specsIn(dir: string): string[] {
           "node_modules",
           "test-results",
           "playwright-report",
-          "__recordings__",
           "__screenshots__",
         ].includes(entry.name)
       )

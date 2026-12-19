@@ -3,119 +3,55 @@
  *  what a filtered list holds, which dialog a row opens, and how the list fits a short or
  *  shrinking window.
  *
- *  Every row here reads what the browser does with one fixed answer - the listing, the focus,
- *  the address a row navigates to, the panels a chord toggles - so each runs against a
- *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
- *  layer"). What stayed in `keyboard-palette.e2e.ts`, and why, is written there.
+ *  Every row here reads what the browser does with fixed answers - the listing, the focus, the
+ *  address a row navigates to, the panels a chord toggles - over issues, a question, a board, a
+ *  list, an architecture tree and a failed search, each a builder's, so each runs against typed
+ *  answers from the builders in `e2e/stub/answers/` rather than against a harness
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). What stayed in
+ *  `keyboard-palette.e2e.ts`, and why, is written there.
  */
 import { expect } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
-import {
-  createAsk,
-  createIssue,
-  createProject,
-  putArchitectureSource,
-  syncArchitectureSource,
-} from "./api";
-import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger } from "./filters";
 import { selectedRow } from "./inbox-pane";
 import { modKey, openIssue } from "./keyboard-palette";
 import { searchPath } from "./search";
+import type {
+  KeyboardPaletteArchitectureScene,
+  KeyboardPaletteInboxScene,
+  KeyboardPaletteProjectScene,
+  KeyboardPaletteScene,
+} from "./stub/answers/states/keyboard-palette";
 import { stubbed } from "./stub/stub-test";
 
 /** One issue per row, so each keeps the title it was written with, and the second project the
  *  two rows that pick a project in the bar read: `g p`, and the one that also opens the
  *  Keyboard shortcuts dialog. */
-const test = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  await createProject({ key: "OPS", name: "Operations" });
-  const issue = async (title: string) => (await createIssue({ project: "CORE", title })).key;
-  return {
-    astrolabe: await issue("Astrolabe calibration"),
-    compactMargin: await issue("Compact margin"),
-    documents: await issue("Documents from an issue"),
-    failedSearch: await issue("Failed palette search"),
-    longList: await issue("Long list"),
-    openers: await issue("Openers"),
-    panels: await issue("Panel toggles"),
-    project: "CORE",
-    railSearch: await issue("Rail search"),
-    shortWindow: await issue("Short window"),
-    shrinkingWindow: await issue("Shrinking window"),
-  };
-});
+const test = stubbed<KeyboardPaletteScene>();
 
 /** One ask in the Inbox, for the two rows that open the palette over a row in hand. */
-const inboxTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Inbox palette" });
-  const ask = await createAsk(
-    issue.key,
-    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
-    { actor: { id: "e2e-palette", kind: "session" }, as: "agent" }
-  );
-  return { askId: ask.id, issue: issue.key };
-});
+const inboxTest = stubbed<KeyboardPaletteInboxScene>();
 
 /** One card in one project, so `j` from the board takes the card the row names. */
-const boardTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Board palette" });
-  return { issue: issue.key, project: "CORE" };
-});
+const boardTest = stubbed<KeyboardPaletteProjectScene>();
 
 /** One row in one project's list, so `j` from the list takes the row the row names. */
-const listTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "List palette" });
-  return { issue: issue.key, project: "CORE" };
-});
+const listTest = stubbed<KeyboardPaletteProjectScene>();
 
-/** One architecture component, whose Open row the palette offers. The sync is the seeding's own
- *  check that the component reached the project, and runs in record mode alone. */
-const architectureTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  await seedFakeGithub({
-    "legion/arch": {
-      contents: "read",
-      files: { "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n" },
-      installation_id: 101,
-    },
-  });
-  await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
-  expect((await syncArchitectureSource("CORE", "legion/arch")).last_error).toBeNull();
-  return { project: "CORE" };
-});
+/** One architecture component, whose Open row the palette offers. */
+const architectureTest = stubbed<KeyboardPaletteArchitectureScene>();
 
 /** That component with a child, for the level that has somewhere to go up to. */
-const nestedArchitectureTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  await seedFakeGithub({
-    "legion/arch": {
-      contents: "read",
-      files: {
-        "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n",
-        "web.md": "---\ntitle: Web\nparent: platform\n---\nThe SPA.\n",
-      },
-      installation_id: 101,
-    },
-  });
-  await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
-  expect((await syncArchitectureSource("CORE", "legion/arch")).last_error).toBeNull();
-  return { project: "CORE" };
-});
+const nestedArchitectureTest = stubbed<KeyboardPaletteArchitectureScene>();
 
 test("a failed palette search keeps its Retry action @pr", async ({ page, scene }) => {
+  // Each search the page sends is answered by the server's own 500 for a failed results read;
+  // this route only counts them, and passes each on to that answer.
   let searches = 0;
   await page.route(searchPath, async (route) => {
     searches += 1;
-    await route.fulfill({
-      body: JSON.stringify({ code: "INTERNAL", error: "search index unavailable" }),
-      contentType: "application/json",
-      status: 500,
-    });
+    await route.fallback();
   });
   // A failed read is retried twice, `QUERY_RETRY_DELAY_MS` apart, before the alert: page
   // timers, which the page's own clock fires.

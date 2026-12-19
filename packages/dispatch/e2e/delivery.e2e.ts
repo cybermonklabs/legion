@@ -2,12 +2,12 @@
  *  mid-gesture; the title says it: the server narrows */
 import { CONTROL } from "../web/src/components/control-names";
 import { mintAgentToken } from "./api";
+import { TIMELINE_FIXTURE_QUERY } from "./delivery-fixture";
 import {
   FIXTURE_WINDOW as MEASURES_WINDOW,
   seedDeliveryFixture,
   seedMeasuresFixture,
   seedSessionGroupsFixture,
-  TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { control, listTrigger, openFilterPanel, pickFromList } from "./filters";
@@ -649,8 +649,8 @@ test("an unconfigured Delivery page sets itself up from its form and then shows 
     await expect(page.getByRole("heading", { name: "Set up the delivery timeline" })).toBeVisible();
     await expect(page.getByLabel("Deploy repository")).toHaveValue("");
     await expect(page.getByLabel("Deploy repository")).toHaveAttribute("placeholder", "owner/repo");
-    // The setup form draws only here, before a setting is saved, so the layout rows' recordings,
-    // whose stress seed saves one, never draw it.
+    // The setup form draws only here, before a setting is saved, so the layout rows, whose
+    // stress state saves one, never draw it.
     await expectColumnFills(page);
     // PR checks workflow, one line, stands beside Population authors, a list, in the form's two
     // columns: it keeps the height of every other one-line field rather than the list's.

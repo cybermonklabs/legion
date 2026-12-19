@@ -10,9 +10,8 @@
  *  nothing else - so four workers reading it at once is contention on the kernel's accept queue
  *  and nothing more.
  *
- *  A committed recording carries no origin of its own (e2e/stub/recording.ts rewrites each URL to
- *  `recordedOrigin` as it is written), so changing this port breaks no recording: the fixture
- *  retargets every entry at the run's own base URL before it replays. */
+ *  No builder's answer names an origin: the fixture answers an API request on any origin
+ *  (e2e/stub/answers/match.ts), so changing this port changes no answer. */
 
 /** The variable that moves the stub server off its default port, for a machine already holding it. */
 export const stubPortVariable = "DISPATCH_E2E_STUB_PORT";
@@ -35,8 +34,3 @@ export function stubPort(env: NodeJS.ProcessEnv = process.env): number {
 export function stubOrigin(env: NodeJS.ProcessEnv = process.env): string {
   return `http://127.0.0.1:${stubPort(env)}`;
 }
-
-/** The origin every committed recording names. It is a placeholder, not an address: no server
- *  answers it, and the fixture replaces it with the run's own origin before replay. A recording
- *  that carried a real port would pin the stub server's port into every committed file. */
-export const recordedOrigin = "http://dispatch.stub";

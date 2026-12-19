@@ -6,12 +6,12 @@ import { Y } from "@legion/proof-editor/sync-wire";
 import { createProject } from "./api";
 import { servedStagedCreatableSince } from "./block-schema";
 import type { DocumentFrame } from "./document-frames";
+import { documentTransport } from "./document-transport";
 import {
   barAction,
   composer,
   connectedDot,
   documentEditor,
-  documentTransport,
   installEditorHandles,
   mountedEditorHandle,
   paste,

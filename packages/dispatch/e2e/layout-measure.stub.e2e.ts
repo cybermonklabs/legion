@@ -1,18 +1,19 @@
 /** @stack stub
  *  The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
  *  `judgeReading` (`e2e/layout-check.ts`) read small pages this file writes into the browser with
- *  `page.setContent`, so the rows need no answer at all - no recording, no server, no seed - and
- *  run on every pull request with the stubbed layer (packages/dispatch/e2e/stub/README.md, "The
- *  stubbed layer"). Each defect the layout rule names is drawn once and must be reported, by kind
- *  and by the locator a failing row prints; each case the rule allows is drawn beside the others
- *  and must report nothing; and the judgement is held to failing every breach, its required groups
- *  and its floor. An instrument whose clean reading has never been seen to fail
- *  proves nothing, and these are the failures it is seen to report: each part below fails one of
- *  these rows when it is broken. */
+ *  `page.setContent`, or a document a route of the row answers, so the rows need no server and no
+ *  seed. The one API answer a row reads, the settle row's empty Inbox, is a builder's, so the rows
+ *  run against typed answers from the builders in `e2e/stub/answers/` on every pull request
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Each defect the layout rule names
+ *  is drawn once and must be reported, by kind and by the locator a failing row prints; each case
+ *  the rule allows is drawn beside the others and must report nothing; and the judgement is held
+ *  to failing every breach, its required groups and its floor. An instrument whose clean reading
+ *  has never been seen to fail proves nothing, and these are the failures it is seen to report:
+ *  each part below fails one of these rows when it is broken. */
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { expect, type Page, type Route } from "@playwright/test";
+import { expect, type Page, type Request, type Route } from "@playwright/test";
 
 import { webDistOf } from "./harness-processes";
 import {
@@ -40,15 +41,16 @@ import {
 } from "./review-routes";
 import { stubbed } from "./stub/stub-test";
 
-// No row takes a `scene`, so no seed ever runs and no recording is read or written.
-const test = stubbed(async () => ({}));
+// No row takes a `scene`: the state is nothing seeded, and only the settle row is served an
+// answer (`e2e/stub/answers/rows/layout-measure.ts`).
+const test = stubbed();
 
 /** An 80-character path with no space, which no line of a narrow box can hold; the browser may
  *  break it at its hyphens. */
-const PATH = "packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh";
+const PATH = "packages/dispatch/e2e/checkfiles/converted-verification-check-with-a-long-path.sh";
 
 /** A 75-character path with no space and no hyphen, which the browser does not break. */
-const BARE_PATH = "packages/dispatch/e2e/acceptance/convertedverificationcheckwithalongpath.sh";
+const BARE_PATH = "packages/dispatch/e2e/checkfiles/convertedverificationcheckwithalongpath.sh";
 
 /** A one-pixel picture, drawn as wide as an `img` is told to be. */
 const PIXEL = `data:image/png;base64,${ONE_PIXEL_PNG}`;
@@ -708,7 +710,9 @@ const LET_GO_AT_POLL = 3;
 // (`GET /api/v1/me/asks/waiting-count`). The replaced document here leaves two such reads: one
 // sent before its successor's navigation request, and one sent after it and before the successor
 // commits. The shown document's own read is held first, with no mark on the page; then, with no
-// read in flight, the page's one element carries the mark. The wait must hold through each.
+// read in flight, the page's one element carries the mark. The wait must hold through each. The
+// fixture holds every one of these reads (`e2e/stub/answers/rows/layout-measure.ts`): the shown
+// document's until the row releases it, and the replaced document's for the whole row.
 //
 // The bound. The wait has no window, so each half's bound is the moment the row lets the read or
 // the mark go: a wait that reads it returns after that moment, and one that ignored it would
@@ -720,6 +724,7 @@ const LET_GO_AT_POLL = 3;
 // the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
 // given away).
 test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox count reads, and on no replaced one's @pr", async ({
+  answers,
   page,
 }) => {
   const origin = "http://layout-settle.test";
@@ -734,9 +739,9 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
     if (documents === 1) await route.fulfill({ body: html("before"), contentType: "text/html" });
     else successor.resolve(route);
   });
-  const reads: Route[] = [];
-  await page.route(`${origin}/api/v1/me/asks/waiting-count?*`, (route) => {
-    reads.push(route);
+  const reads: Request[] = [];
+  page.on("request", (request) => {
+    if (request.url().startsWith(`${origin}/api/v1/me/asks/waiting-count?`)) reads.push(request);
   });
 
   const requests = await trackDocumentRequests(page);
@@ -761,10 +766,10 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   // nothing and failed by nothing, and the second was sent after the successor's own request.
   const listed = await page.requests();
   for (const read of [before, after]) {
-    expect(listed.includes(read.request())).toBe(true);
-    expect([read.request().existingResponse(), read.request().failure()]).toEqual([null, null]);
+    expect(listed.includes(read)).toBe(true);
+    expect([read.existingResponse(), read.failure()]).toEqual([null, null]);
   }
-  expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after.request()));
+  expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after));
 
   const drawn = { ready: (current: Page) => [current.getByRole("main")] };
   // The requests in flight as the wait reads them, each poll's reading counted.
@@ -791,7 +796,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   );
   await heldUntil(settledOnRead);
   order.push("read answered");
-  await shown.fulfill({ json: { count: 0 } });
+  await answers.release("layout-measure-shown-count");
   await settledOnRead;
   expect(order).toEqual(["read answered", "settled on the read"]);
 

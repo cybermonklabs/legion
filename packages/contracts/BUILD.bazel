@@ -128,9 +128,18 @@ filegroup(
         # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
         # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # e2e/__tests__/stub-recordings.test.ts and e2e/visual-guard.ts read.
+        # e2e/__tests__/stub-answers-inventory.test.ts and e2e/visual-guard.ts read.
         ":api_documents",
     ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# The live frames the stubbed layer's builders import by relative path
+# (packages/dispatch/e2e/stub/answers/builders/live.ts), which each browser group's closure action
+# walks (//packages/dispatch:e2e_closure_srcs).
+filegroup(
+    name = "reads_dispatch_closure",
+    srcs = glob(["fixtures/live/**"]),
     visibility = ["//packages/dispatch:__pkg__"],
 )
 

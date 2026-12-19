@@ -6,7 +6,8 @@ import { openAgents } from "./agents";
 import { listMyReplies } from "./api";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, selectRow } from "./inbox-pane";
-import { holdReadMarks, replyRowId } from "./inbox-threads";
+import { holdReadMarks } from "./inbox-read-marks";
+import { replyRowId } from "./inbox-threads";
 import { expect, test } from "./test";
 import {
   collapsedParts,

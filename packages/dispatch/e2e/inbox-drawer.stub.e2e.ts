@@ -2,24 +2,26 @@
  *  The Inbox drawer over a page that is not the Inbox: where it opens from, what it covers,
  *  what Escape and a click outside do, and the key that toggles it.
  *
- *  Each reads what the page draws over one fixed answer, so each runs against a recording
- *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
- *  The row that answers an ask in the drawer over a live conversation stayed in
- *  `inbox-drawer.e2e.ts`.
+ *  Each reads what the page draws over fixed answers - the one question, its issue and the
+ *  pages beneath the drawer, each a builder's - so each runs against typed answers from the
+ *  builders in `e2e/stub/answers/` rather than against a harness
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The row that answers an ask in
+ *  the drawer over a live conversation stayed in `inbox-drawer.e2e.ts`.
  */
 import { expect } from "@playwright/test";
 
-import { attachShot, drawer, peekTrigger, seedAsk } from "./inbox-drawer";
+import { attachShot, drawer, peekTrigger } from "./inbox-drawer";
+import type {
+  InboxDrawerScene,
+  InboxDrawerShortcutScene,
+} from "./stub/answers/states/inbox-drawer";
 import { stubbed } from "./stub/stub-test";
 
 /** One question, in the drawer over the issue it was asked on. */
-const test = stubbed(() => seedAsk("Which label for the drawer?"));
+const test = stubbed<InboxDrawerScene>();
 
 /** The same, for the row that reads the shortcut rather than the panel. */
-const shortcutTest = stubbed(async () => ({
-  ...(await seedAsk("Is the shortcut listed?")),
-  rows: 1,
-}));
+const shortcutTest = stubbed<InboxDrawerShortcutScene>();
 
 test("over an issue page the drawer opens from the header, keeps its page, and Escape returns focus to the button @pr", async ({
   page,

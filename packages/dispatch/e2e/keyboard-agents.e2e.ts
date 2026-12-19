@@ -20,9 +20,10 @@ import { createMessage } from "./api";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { onBody } from "./keyboard-issue";
 import { frontLiveView } from "./live-views";
+import { navigateInApp } from "./navigate";
 import { refPicker } from "./ref-picker";
 import { safariPress } from "./safari-press";
-import { holdPosts, navigateInApp, pasteFile, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
+import { holdPosts, pasteFile, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 

@@ -14,7 +14,7 @@
  */
 import { readFileSync } from "node:fs";
 
-import { compareCoverage, coverageOfReport, readBaseInventory } from "../table-controls-coverage";
+import { compareCoverage, coverageOfReport, parseInventory } from "../table-controls-coverage";
 
 if (import.meta.main) {
   const [file, ...rest] = process.argv.slice(2);
@@ -22,7 +22,12 @@ if (import.meta.main) {
     console.error("usage: bun e2e/tools/check-table-controls-coverage.ts <report.json>");
     process.exit(2);
   }
-  const base = readBaseInventory();
+  const base = parseInventory(
+    readFileSync(
+      new URL("../__tests__/fixtures/table-controls-base-inventory.tsv", import.meta.url),
+      "utf8"
+    )
+  );
   const { problems: unread, records } = coverageOfReport(JSON.parse(readFileSync(file, "utf8")));
   const problems = [...unread, ...compareCoverage(base, records)];
   for (const problem of problems) console.log(problem);

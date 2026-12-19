@@ -81,11 +81,15 @@ read_pins() {
 # serving_commit (`commit`, the commit this process was built from) and serving_fleet
 # (`fleet_commit`, the commit every live server process serves), or serving_problem.
 read_serving() {
-  local answer
+  local answer reply="$work/serving.json"
   serving_commit=''
   serving_fleet=''
   serving_problem=''
-  answer=$(curl -q -sS -g --noproxy '*' --max-time 15 "$OUTSIDE_TAILNET_DISPATCH_URL/healthz" 2>&1 </dev/null | tr -d ' \n')
+  : >"$reply"
+  dispatch_request "$reply" "$OUTSIDE_TAILNET_DISPATCH_URL/healthz" \
+    --no-credential --max-time 15 --no-proxy --stderr "$work/serving.err" >/dev/null || :
+  [ -s "$reply" ] || reply="$work/serving.err"
+  answer=$(tr -d ' \n' <"$reply")
   serving_commit=$(json_field commit "$answer")
   serving_fleet=$(json_field fleet_commit "$answer")
   case $serving_commit in

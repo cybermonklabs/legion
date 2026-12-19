@@ -43,7 +43,8 @@ import {
 import { measureBrowserLoad } from "./browser-consumption";
 import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
-import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import { documentTransport } from "./document-transport";
+import { connectedDot, documentEditor, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { firstRolloutCommit, firstRolloutRefusal, type LiveFleet } from "./first-rollout";
 import {
@@ -103,12 +104,12 @@ import {
   watchLiveSocketHandshakes,
   watchLiveSockets,
 } from "./live-socket-watch";
+import { navigateInApp } from "./navigate";
 import { killProcess, restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild, sqlLiteral } from "./seed";
-import { navigateInApp } from "./sends";
 import {
   type Browser,
   type BrowserContext,
@@ -3031,10 +3032,9 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
       onA
     );
     // A check state A settles: a `before_merge` check in the issue's Verification document, and
-    // an open pull request head attributed to the issue, staged with psql as the acceptance runs
-    // stage one (`e2e/acceptance/ci-check.sh`). The head's row marks the issue owed, and A's
-    // settler, which runs in every process of this tree, computes k1's state there - no, for
-    // no_result - and stores it.
+    // an open pull request head attributed to the issue, staged with psql. The head's row marks
+    // the issue owed, and A's settler, which runs in every process of this tree, computes k1's
+    // state there - no, for no_result - and stores it.
     const head = "c0ffee5e2d9c1b8a7f6e5d4c3b2a1f0e9d8c7b6a";
     await createIssueArtifact(
       issue.key,

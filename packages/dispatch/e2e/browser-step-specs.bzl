@@ -12,7 +12,6 @@ E2E_CLOCK_SPECS = [
     "e2e/heavy-bodies.e2e.ts",
     "e2e/inbox-dismissed-timing.e2e.ts",
     "e2e/nested-directive.e2e.ts",
-    "e2e/priority-page-lab.e2e.ts",
     "e2e/selection-in-view-cost.e2e.ts",
 ]
 

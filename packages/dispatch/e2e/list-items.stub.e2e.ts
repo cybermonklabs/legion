@@ -1,16 +1,16 @@
 /** `listItems` (`e2e/list-items.ts`) reads a page this file writes into the browser with
  *  `page.setContent`: editor roots drawn as the app draws a document, with lists of the app's own
  *  in the non-editable slots of typed blocks beside the document's lists. The row needs no answer
- *  at all - no recording, no server, no seed (packages/dispatch/e2e/stub/README.md, "The stubbed
- *  layer").
+ *  at all - no server and no seed - so its list is empty (`e2e/stub/answers/rows/list-items.ts`,
+ *  packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  *  @stack stub the row reads only a page it writes into the browser itself */
 import { expect } from "@playwright/test";
 
 import { type Item, listItems } from "./list-items";
 import { stubbed } from "./stub/stub-test";
 
-// No row takes a `scene`, so no seed ever runs and no recording is read or written.
-const test = stubbed(async () => ({}));
+// No row takes a `scene`: the state is nothing seeded, and the row is served no answer.
+const test = stubbed();
 
 /**
  * A decision block as `renderAskBlockShell` draws it, with lists of the app's own in its two

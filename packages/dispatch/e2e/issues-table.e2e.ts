@@ -54,9 +54,11 @@ import {
 } from "./foot-probe";
 import { nextFrames } from "./frames";
 import { inboxPane, selectedRow } from "./inbox-pane";
-import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
+import { APPROVAL_FOOT, seedApprovalPlace } from "./inbox-pane-scroll";
+import { inboxAt } from "./inbox-reading-pane-texts";
 import { distinctKeys, dropFirstAnswer, pendingWrites, watchWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
+import { navigateInApp } from "./navigate";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
@@ -69,7 +71,6 @@ import {
   watchShown,
 } from "./pick-writes";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
-import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 

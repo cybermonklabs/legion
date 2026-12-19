@@ -5,18 +5,17 @@
  *  author, whatever the case.
  *
  *  Every row here reads what the page draws over one answer - which rows are left, what the
- *  counts say, where the focus is and what the address holds - so each runs against a recording
- *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
- *  The one row of the family that holds a write open and lets it through stayed in
- *  `inbox-search.e2e.ts`.
+ *  counts say, where the focus is and what the address holds - and that answer, the Inbox's
+ *  questions, is a builder's, so each runs against typed answers from the builders in
+ *  `e2e/stub/answers/` rather than against a harness (packages/dispatch/e2e/stub/README.md,
+ *  "The stubbed layer").
  *
- *  Two seeds: the file's own eight questions, and the three the last row needs, which must have
- *  the kept question standing above both rows the text leaves.
+ *  Two states (`states/inbox-search.ts`): the file's own eight questions, and the three the
+ *  stepped row needs, which must have the kept question standing above both rows the text leaves.
  */
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { expect } from "@playwright/test";
 
-import { createAsk, createIssue, createProject } from "./api";
 import {
   closeAssigneeFilter,
   inboxSearchBox,
@@ -25,19 +24,12 @@ import {
   searchInbox,
 } from "./inbox-filter";
 import { inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
-import {
-  AUDITOR,
-  emptyState,
-  INBOX,
-  openInbox,
-  PLANNER,
-  rows,
-  SILENT_SESSION,
-  seedInbox,
-} from "./inbox-search";
+import { emptyState, INBOX, openInbox, rows } from "./inbox-search";
+import { AUDITOR, type Seed, SILENT_SESSION } from "./inbox-search-texts";
+import type { InboxSearchSteppedScene } from "./stub/answers/states/inbox-search";
 import { stubbed } from "./stub/stub-test";
 
-const test = stubbed(seedInbox);
+const test = stubbed<Seed>();
 
 test.describe("inbox search", () => {
   // The box is the Inbox's own control and the keyboard's: `f` reaches it from anywhere on the
@@ -570,25 +562,12 @@ test.describe("inbox search", () => {
 
 /**
  * Its own three rows, not the file's eight: the last row needs the kept question to stand first
- * with the rows the text leaves below it, which the grouped seed above does not give.
- *
- * The list heads its band with the newest ask, so the question the column will keep is written
- * last: it stands above both rows the text leaves, which is what gives `k` nowhere to step.
+ * with the rows the text leaves below it, which the grouped state above does not give. The list
+ * heads its band with the newest ask, so the question the column will keep is the newest: it
+ * stands above both rows the text leaves, which is what gives `k` nowhere to step
+ * (`states/inbox-search.ts`).
  */
-const stepped = stubbed(async () => {
-  await createProject({ key: "STEP", name: "Step service" });
-  const replayIssue = await createIssue({ project: "STEP", title: "Cold replay" });
-  await createAsk(replayIssue.key, { question: "Does a cold start need a second pass?" }, PLANNER);
-  const leaseIssue = await createIssue({ project: "STEP", title: "Cold lease handover" });
-  await createAsk(leaseIssue.key, { question: "Who holds the cold lease?" }, PLANNER);
-  const topIssue = await createIssue({ project: "STEP", title: "Ledger clock drift" });
-  const top = await createAsk(
-    topIssue.key,
-    { question: "Which source of truth does the ledger read at startup?" },
-    PLANNER
-  );
-  return { top: top.id };
-});
+const stepped = stubbed<InboxSearchSteppedScene>();
 
 stepped.describe("inbox search", () => {
   // A step taken inside a column held open over a hidden row can move nothing at all: the

@@ -22,8 +22,8 @@ import {
   putAgentState,
 } from "./api";
 import { countOf, itemOf, waitingOf } from "./dashboard-support";
-import { holdFirstRequest } from "./editor";
 import { control, controlRow } from "./filters";
+import { holdFirstRequest } from "./hold-first-request";
 import { inboxPane, selectRow } from "./inbox-pane";
 import {
   asSession,

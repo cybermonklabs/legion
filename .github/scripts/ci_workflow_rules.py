@@ -732,7 +732,7 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
 def check_cache_round_trip(documents: dict, problems: list) -> None:
     """The fill workflow (CACHE_WORKFLOWS: ci-caches.yaml) fills on a push to main the entries
     ci.yaml's run restores - its own jobs' restores, and those of the local workflows they call -
-    and the entries other workflows restore (the nightly browser re-record, the release builds), so
+    and the entries other workflows restore (the release builds), so
     each family's save must carry
     exactly the key and the paths its restores name, or for the key, that key followed by
     COMMIT_SUFFIX: a key or a path that drifts apart makes every restore miss, and nothing fails -
@@ -775,8 +775,8 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     them and the entry it reads is the same one; each refusal names the file the restore is in.
 
     The key and the paths are held for every other workflow of the directory too: a release
-    build (release.yaml's go-daemon, release-envoy-infra.yaml's go-envoy-infra), the nightly
-    browser re-record (go-envoy) and the fill workflows' own restores read the entries they fill,
+    build (release.yaml's go-daemon, release-envoy-infra.yaml's go-envoy-infra) and the fill
+    workflows' own restores read the entries they fill,
     and a restore there that drifts from the save misses as silently as one of ci.yaml's. A family
     one of those workflows restores is read, as one ci.yaml's run restores is; a fill workflow's own
     restores of what it saves read nothing, so they count for no family. A family a composite action

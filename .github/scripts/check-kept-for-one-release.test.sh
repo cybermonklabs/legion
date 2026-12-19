@@ -29,7 +29,7 @@ command -v git > /dev/null || { echo "  FAIL: git is required" >&2; exit 1; }
 # The marker's words, in two pieces so this file holds no marker the real check would read.
 words='kept for one'
 words+=' release'
-list=packages/dispatch/e2e/acceptance/root-deletes.txt
+list=.github/scripts/root-deletes.txt
 
 # fixture <name>: a repository whose list holds the ids alpha and beta, and whose one tracked file
 # marks both. Echoes its root.
@@ -39,7 +39,7 @@ fixture() {
     echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
     return 1
   fi
-  mkdir -p "$root/.github/scripts" "$root/packages/dispatch/e2e/acceptance" "$root/src"
+  mkdir -p "$root/.github/scripts" "$root/src"
   ln -s "$check_script" "$root/.github/scripts/check-kept-for-one-release.sh"
   printf '# What is kept for one release.\nalpha\tThe first thing\tNothing reads it\nbeta\tThe second thing\tNothing reads it\n' \
     > "$root/$list"

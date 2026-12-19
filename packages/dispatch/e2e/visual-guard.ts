@@ -44,9 +44,12 @@ import type { SeededReadMarks } from "./review-routes";
 /** The methods that write (`WRITE_METHODS` in `web/src/api/client.ts`). */
 const WRITE_METHODS: Record<string, true> = { DELETE: true, PATCH: true, POST: true, PUT: true };
 
-/** The two read marks a page of the shot set writes as it draws: the broadcast page's read of its
- *  replies (`useMarkShownRepliesRead`), by session, and the Spec tab's read of the spec
- *  (`useSpecMarks`), by document. */
+/** The two read marks the seed writes (`markWhatTheShotPagesRead`, e2e/review-seed.ts), which a
+ *  page may send again exactly as they stand: the broadcast page's read of its replies
+ *  (`useMarkShownRepliesRead`), by session, and the Spec tab's read of the spec (`useSpecMarks`),
+ *  by document. The Spec tab sends no mark for a version already stored, so no page of the shot
+ *  set sends the second; `e2e/visual-guard.e2e.ts` sends it by hand to reach that branch of the
+ *  guard. */
 const AGENT_READ_MARK = /^\/api\/v1\/me\/agents\/([^/]+)\/state$/u;
 const DOCUMENT_READ_MARK = /^\/api\/v1\/me\/documents\/([^/]+)\/read$/u;
 

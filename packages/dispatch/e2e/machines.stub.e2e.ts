@@ -2,238 +2,42 @@
  *  What the machine pages draw from one fixed answer: the servers, strips and pane boxes of a
  *  seeded tmux layout, the lines the page writes when it has nothing to draw, the addresses a
  *  window pick writes, and the reads the page makes. Every row here asserts the drawing and
- *  nothing the server decides, so each runs against a recording of `GET /api/v1/agents` rather
- *  than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  nothing the server decides, and the one answer a drawing reads, `GET /api/v1/agents`, is a list
+ *  of sessions a builder states, so each runs against typed answers from the builders in
+ *  `e2e/stub/answers/` rather than against a harness (packages/dispatch/e2e/stub/README.md, "The
+ *  stubbed layer").
  *
  *  What is not here is what the clock decides: a pane's state and a drawing's age are read from
- *  `Date.now()` against the `last_seen` the registry reported, so a recording of either answers
- *  differently an hour after it was taken. Those rows, and the phone-width case the `iphone`
+ *  `Date.now()` against the `last_seen` the registry reported, so a fixed answer of either reads
+ *  differently an hour after it was written. Those rows, and the phone-width case the `iphone`
  *  project alone runs, stay in `machines.e2e.ts`.
  *
- *  Two seeds, because one of these rows counts the machines the list names. Every row but that
- *  one reads one machine's own page, so they share a seeding of five machines; the list row
- *  takes a seeding of one.
+ *  Two states (`e2e/stub/answers/states/machines.ts`), because one of these rows counts the
+ *  machines the list names: that row, and the row that walks the controls of the machine it
+ *  names, read a state of that one machine, and every other row reads a state of five.
  */
 import { expect, type Page } from "@playwright/test";
 
-import type { TmuxPlace } from "../web/src/api/types";
-import { agentFilter, openAgentFilters, setLiveSessions } from "./agents";
+import { agentFilter, openAgentFilters } from "./agents";
 import {
-  assertPaneProportions,
   DAEMON_SOCKET,
-  DRAW_HOST,
-  drawnMachineSessions,
-  FOUR_PANE_LAYOUT,
-  honestyIds,
-  lonePlace,
-  machineSession,
-  onePaneLayout,
-  openMachine,
   PERSON_SOCKET,
-  stripIsOneRow,
-  stripScrolls,
   THREE_PANE_SIZE,
   THREE_PANES,
-  tmuxPlace,
   WIDE,
   WIDE_SIZE,
-  WIDTH_HOST,
-  widthMachineSessions,
-} from "./machines";
+} from "./machine-sessions";
+import { assertPaneProportions, openMachine, stripIsOneRow, stripScrolls } from "./machines";
+import type { MachinesOneScene, MachinesScene } from "./stub/answers/states/machines";
 import { stubbed } from "./stub/stub-test";
-
-const CLUSTER_HOST = "cluster-pool";
-const SHARED_NAME_HOST = "legion-infra";
-const UNDRAWN_HOST = "example-host-split";
-const REPEATED_HOST = "sand-twoservers";
-
-/** The four-pane window above with its lower right pane split in two: the layout the session in
- *  the new pane `%7` reports, which the window is not drawn from while a fresher registration
- *  still carries the four-pane string. */
-const FIVE_PANE_LAYOUT =
-  "c8d2,200x50,0,0[200x24,0,0{100x24,0,0,0,99x24,101,0,1}," +
-  "200x25,0,25{100x25,0,25,2,99x25,101,25[99x12,101,25,3,99x12,101,38,7]}]";
-
-const undrawnIds = {
-  builder: "019a1d11-0000-7000-8000-000000000002",
-  planner: "019a1d11-0000-7000-8000-000000000001",
-  reviewer: "019a1d11-0000-7000-8000-000000000004",
-  split: "019a1d11-0000-7000-8000-000000000005",
-  tester: "019a1d11-0000-7000-8000-000000000003",
-} as const;
-
-const repeatedIds = {
-  builds: "019a1e11-0000-7000-8000-000000000004",
-  daemon: "019a1e11-0000-7000-8000-000000000003",
-  editor: "019a1e11-0000-7000-8000-000000000002",
-  shell: "019a1e11-0000-7000-8000-000000000001",
-} as const;
-
-/**
- * A session in a pane the drawn layout does not name: the four-pane window with its lower right
- * pane split in two. Each session reports its own copy of the window's layout, read at its own
- * moment, and a window is drawn from the layout of the report heard from most recently that
- * carries one, so the Planner's four-pane string wins over the split session's five-pane one.
- */
-function undrawnMachineSessions(now: number) {
-  const place = (overrides: Partial<TmuxPlace>): TmuxPlace =>
-    tmuxPlace({ layout: FOUR_PANE_LAYOUT, window_id: "@1", window_index: 1, ...overrides });
-  return [
-    machineSession(undrawnIds.planner, "Planner", {
-      host: UNDRAWN_HOST,
-      // The freshest report of this window, and its layout was read from the cache before the
-      // split below, so it names four panes and not five.
-      lastSeen: now,
-      place: place({ pane_id: "%0", pane_index: 0 }),
-    }),
-    machineSession(undrawnIds.builder, "Builder", {
-      host: UNDRAWN_HOST,
-      lastSeen: now - 20_000,
-      place: place({ pane_id: "%1", pane_index: 1 }),
-    }),
-    machineSession(undrawnIds.tester, "Tester", {
-      host: UNDRAWN_HOST,
-      lastSeen: now - 20_000,
-      place: place({ pane_id: "%2", pane_index: 2 }),
-    }),
-    machineSession(undrawnIds.reviewer, "Reviewer", {
-      host: UNDRAWN_HOST,
-      lastSeen: now - 20_000,
-      place: place({ pane_id: "%3", pane_index: 3 }),
-    }),
-    // The session in the pane the split made, heard from a moment before the Planner above and
-    // reporting the layout that names its own pane.
-    machineSession(undrawnIds.split, "Just split", {
-      host: UNDRAWN_HOST,
-      lastSeen: now - 1_000,
-      place: place({
-        layout: FIVE_PANE_LAYOUT,
-        pane_id: "%7",
-        pane_index: 4,
-      }),
-    }),
-  ];
-}
-
-/**
- * One machine running two tmux servers, the person's own and a Legion daemon's, each holding a
- * window `@0` and a window `@1`: tmux numbers windows from `@0` on each server it starts, so
- * the ids repeat across the two and `@1` alone names no window on this machine. Each window
- * holds one pane, and each pane's number is its own, so which window was drawn is read off the
- * pane in it.
- */
-function twoServerSessions(now: number) {
-  return [
-    machineSession(repeatedIds.shell, "Shell", {
-      host: REPEATED_HOST,
-      lastSeen: now - 30_000,
-      place: tmuxPlace({
-        layout: onePaneLayout(0),
-        pane_id: "%0",
-        pane_index: 0,
-        window_id: "@0",
-        window_index: 0,
-        window_name: "shell",
-      }),
-    }),
-    machineSession(repeatedIds.editor, "Editor", {
-      host: REPEATED_HOST,
-      lastSeen: now - 30_000,
-      place: tmuxPlace({
-        layout: onePaneLayout(1),
-        pane_id: "%1",
-        pane_index: 0,
-        window_id: "@1",
-        window_index: 1,
-        window_name: "agents",
-      }),
-    }),
-    machineSession(repeatedIds.daemon, "Legion daemon", {
-      host: REPEATED_HOST,
-      lastSeen: now - 30_000,
-      place: tmuxPlace({
-        layout: onePaneLayout(9),
-        pane_id: "%9",
-        pane_index: 0,
-        server_pid: "9001",
-        session_name: "legion",
-        socket: DAEMON_SOCKET,
-        window_id: "@0",
-        window_index: 0,
-        window_name: "daemon",
-      }),
-    }),
-    machineSession(repeatedIds.builds, "Builds", {
-      host: REPEATED_HOST,
-      lastSeen: now - 30_000,
-      place: tmuxPlace({
-        layout: onePaneLayout(8),
-        pane_id: "%8",
-        pane_index: 0,
-        server_pid: "9001",
-        session_name: "legion",
-        socket: DAEMON_SOCKET,
-        window_id: "@1",
-        window_index: 1,
-        window_name: "builds",
-      }),
-    }),
-  ];
-}
 
 /** The five machines every row below one reads: one whose sessions are all outside tmux, one
  *  whose name several directories share, the one the width case measures, the one holding a
  *  pane its drawn layout does not name, and the one running two tmux servers. */
-const test = stubbed(async () => {
-  const now = Date.now();
-  await setLiveSessions([
-    machineSession(honestyIds.kubeOne, "Runner one", {
-      host: CLUSTER_HOST,
-      lastSeen: now - 30_000,
-    }),
-    machineSession(honestyIds.kubeTwo, "Runner two", {
-      host: CLUSTER_HOST,
-      lastSeen: now - 30_000,
-    }),
-    // On another machine, so the Agents page the link opens has something to leave out.
-    machineSession(honestyIds.elsewhere, "Devbox planner", {
-      host: "some-devbox",
-      lastSeen: now - 30_000,
-    }),
-    machineSession(honestyIds.here, "Planner", {
-      dir: "/workspaces/cybermonklabs/legion/infra-883",
-      host: SHARED_NAME_HOST,
-      lastSeen: now - 30_000,
-      place: lonePlace(3),
-    }),
-    machineSession(honestyIds.reviewer, "Reviewer", {
-      dir: "/workspaces/cybermonklabs/legion/infra-812",
-      host: SHARED_NAME_HOST,
-      lastSeen: now - 30_000,
-      place: lonePlace(4),
-    }),
-    ...widthMachineSessions(now),
-    ...undrawnMachineSessions(now),
-    ...twoServerSessions(now),
-  ]);
-  return {
-    clusterHost: CLUSTER_HOST,
-    elsewhere: honestyIds.elsewhere,
-    kubeOne: honestyIds.kubeOne,
-    repeated: repeatedIds,
-    repeatedHost: REPEATED_HOST,
-    sharedNameHost: SHARED_NAME_HOST,
-    undrawn: undrawnIds,
-    undrawnHost: UNDRAWN_HOST,
-    widthHost: WIDTH_HOST,
-  };
-});
+const test = stubbed<MachinesScene>();
 
 /** One machine and no other, for the row that counts the rows of the machines list. */
-const oneMachine = stubbed(async () => {
-  await setLiveSessions(drawnMachineSessions(Date.now()));
-  return { drawHost: DRAW_HOST };
-});
+const oneMachine = stubbed<MachinesOneScene>();
 
 test.describe("@machines-draw", () => {
   oneMachine(

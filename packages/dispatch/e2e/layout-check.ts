@@ -115,7 +115,7 @@ const faceFiles = new Map<string, Buffer>();
 async function installLayoutSheet(page: Page): Promise<void> {
   if (pinnedPages.has(page)) return;
   pinnedPages.add(page);
-  await page.route(`**${PINNED_FACE_PATH}**`, async (route) => {
+  await page.route(`**${PINNED_FACE_PATH}**/*.ttf`, async (route) => {
     const asked = new URL(route.request().url()).pathname.slice(PINNED_FACE_PATH.length);
     const face = PINNED_FACES.find((candidate) => `${candidate.dir}/${candidate.file}` === asked);
     if (face === undefined) {
@@ -575,10 +575,9 @@ export async function loadRetryingNetworkChange(
 /** Puts the pointer on a point of the page that holds no link, chosen in the document drawn now,
  *  and fails when no candidate point is free of one. A state is acted on with the pointer, which
  *  would otherwise rest where it clicked through every later load and width: a reference link
- *  drawn under it opens the hover card (`RefPreview.tsx`), whose prefetch the next load cuts off,
- *  so the recording keeps an answer with no body, and the reading measures the card with the
- *  page. It moves the pointer only at a load, so a state's reading keeps the pointer where the
- *  state's own action left it. */
+ *  drawn under it opens the hover card (`RefPreview.tsx`) and sends its prefetch, and the reading
+ *  measures the card with the page. It moves the pointer only at a load, so a state's reading
+ *  keeps the pointer where the state's own action left it. */
 async function parkPointer(page: Page): Promise<void> {
   // One read of the document as drawn now is enough: the load before it has settled, and nothing
   // moves a link under a corner or an edge until the next load or the state's own action.
@@ -635,6 +634,15 @@ export function layoutWidthsOf(route: Pick<LayoutRoute, "fillsWidth">): readonly
   return route.fillsWidth === true ? [...LAYOUT_WIDTHS, ...WIDE_WIDTHS] : LAYOUT_WIDTHS;
 }
 
+/** The title of `route`'s row in `e2e/layout-rule.stub.e2e.ts`, which also keys the row's answers
+ *  in `e2e/stub/answers/rows/layout-rule.ts`: the widths it is read from and to, and, for a route
+ *  marked `fillsWidth`, that its column fills the width. */
+export function layoutRuleTitle(route: Pick<LayoutRoute, "fillsWidth" | "name">): string {
+  const widths = layoutWidthsOf(route);
+  const fills = route.fillsWidth === true ? " and its column fills the width" : "";
+  return `${route.name} breaks no layout rule${fills} from ${widths[0]} to ${widths.at(-1)} px @pr`;
+}
+
 /** The widths a route marked `reuseWide` reads by resizing the page it read at the width before,
  *  rather than by loading it fresh: those past the wide layout's first width, 1280 px
  *  (`WIDE_LAYOUT_MIN_PX` in `e2e/review-routes.ts`). Every width query the app reads switches at
@@ -683,10 +691,10 @@ async function measureSettledPage(page: Page, column: boolean): Promise<LayoutRe
 /** Holds the page as it is drawn now to the column rule at every width from the wide layout's
  *  first, 1280 px, to 3840 px, then puts the viewport back: no column that stops short of its room
  *  (`capped-column`), a reading that compared some column, and no column running past the room
- *  beside navigation (`pastRoom`). A real-stack row calls it on a state the layout rows'
- *  recordings do not draw, such as a form shown only before a setting is saved or a lookup's
- *  answer. Of the layout rule's breaches only `capped-column` is judged: such a row draws in the
- *  host's own faces, which the other kinds are not read in. */
+ *  beside navigation (`pastRoom`). A real-stack row calls it on a state the layout rows do not
+ *  draw, such as a form shown only before a setting is saved or a lookup's answer. Of the layout
+ *  rule's breaches only `capped-column` is judged: such a row draws in the host's own faces,
+ *  which the other kinds are not read in. */
 export async function expectColumnFills(page: Page): Promise<void> {
   const before = page.viewportSize();
   const found: string[] = [];
@@ -762,9 +770,10 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   // them (`trackDocumentRequests` says why), from before the first load.
   const requests = await trackDocumentRequests(page);
   // A minute after the seed, held there: a relative time ("just now", "2 minutes ago", "3 weeks
-  // ago") widens its column with the gap between the seed and the read, which moves with the
-  // run's pace on the stack and with the recording's age in a replay. `setFixedTime` keeps the
-  // page's timers running while `Date` reads the one moment for the whole row.
+  // ago") widens its column with the gap between the seed and the read, and the seed's
+  // `seededAt` is a fixed moment (`fixed` of `e2e/stub/answers/states/layout-stress.ts`), so on a
+  // running clock that gap would grow with each day after it. `setFixedTime` keeps the page's
+  // timers running while `Date` reads the one moment for the whole row.
   await page.clock.setFixedTime(new Date(Date.parse(seed.seededAt) + 60_000));
   const address = route.path(seed);
   const minElements = route.minElements?.count;

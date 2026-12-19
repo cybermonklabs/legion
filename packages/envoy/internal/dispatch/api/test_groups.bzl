@@ -706,7 +706,6 @@ GROUPS = [
         "TestWriteAnswerMergesVaryWithoutLeakingMetadata",
         "TestWriteRecipientsCanonical204Negotiation",
         "TestWriteRecipientsCrossPreferenceReplayKeepsOld204",
-        "TestWriteTheListCorpusForABrowser",
         "TestWrittenTextReachesTheDocumentWithLineFeeds",
     ],
     [

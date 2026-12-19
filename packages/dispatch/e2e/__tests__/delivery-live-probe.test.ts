@@ -7,6 +7,7 @@ import {
   type FakeDispatchServer,
   startFakeDispatch,
 } from "@legion/envoy-client/test/fake-dispatch";
+import { beforeDeadline, named, pastDeadline } from "@legion/test-fixtures/bounded-run";
 import type { ServerWebSocket } from "bun";
 
 import after from "../../../contracts/fixtures/live/after.json";
@@ -36,16 +37,7 @@ import {
   type ProbeOpenLine,
   reconnectWaitMs,
 } from "../delivery-live-probe";
-import {
-  beforeDeadline,
-  bounds,
-  named,
-  pastDeadline,
-  rowLimit,
-  runBounded,
-  watch,
-  whether,
-} from "./bounded-subprocess";
+import { bounds, rowLimit, runBounded, watch, whether } from "./bounded-subprocess";
 
 // The probe runs as an agent runs it, a process of its own, against a stand-in for Dispatch that
 // replays the frames Dispatch's own diff writes (packages/contracts/fixtures/live): a
@@ -163,7 +155,7 @@ function runProbe(args: readonly string[]): Run {
     exited: () => exit,
     kill: (signal) => child.kill(signal),
     lines,
-    named: named({ argv, from: import.meta.url }),
+    named: named({ argv, base: dispatchPackage, from: import.meta.url }),
     stderr,
   };
 }

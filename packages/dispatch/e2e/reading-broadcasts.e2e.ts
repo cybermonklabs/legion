@@ -24,7 +24,6 @@
  * name those texts draw come from the server's summaries and the fake listener's registry, and the
  * send row reads the strip the page keeps after Dispatch refuses the send
  */
-import { BROADCAST_REFUSED, refuseBroadcasts } from "./agents";
 import { createBroadcast, replyToMessageDelivery } from "./api";
 import {
   expectReadsReferences,
@@ -34,6 +33,7 @@ import {
   seedReadingWorld,
 } from "./reading-rows";
 import { RENDERED_BODY } from "./reference-surfaces";
+import { BROADCAST_REFUSED, refuseBroadcasts } from "./refuse-broadcasts";
 import { expect, test } from "./test";
 
 /** A broadcast alice sends to the reading session alone, as the composer would send it. */

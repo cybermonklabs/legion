@@ -4,11 +4,11 @@
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject } from "./api";
 import { inboxList, selectedRow, selectRow } from "./inbox-pane";
+import { holdReadMarks } from "./inbox-read-marks";
 import { emptyState } from "./inbox-search";
 import {
   agentRowId,
   asSession,
-  holdReadMarks,
   replyRowId,
   seedAgentThread,
   seedCommentThread,

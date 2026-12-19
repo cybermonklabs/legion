@@ -4,20 +4,17 @@
  *  (`e2e/layout-rule.stub.e2e.ts`) do not read: from the moment the reader opens the approval
  *  until its document's text is drawn, the pane's content never grows shorter, so nothing
  *  above a reader's place in it moves (point 6 of "Layout" in `web/src/AGENTS.md`). The row
- *  reads what the page draws from its answers, so it runs against its recording
- *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); re-record after a change to the
- *  stress layer or to what the page reads: `bun run e2e:stub:record -- inbox-approval-layout.stub`. */
+ *  reads only what the page draws from its HTTP answers, and the builders state each of them from
+ *  what the stress layer writes (`e2e/stub/answers/inventory/layout-stress.ts`), so the row needs
+ *  no harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). */
 import { expect, type Page } from "@playwright/test";
 
-import { expectTimeout } from "./expect-timeout";
 import { pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
-import { seedLayoutStress } from "./layout-seed";
-import { answerIssueReadMarks, routeLayoutSockets } from "./layout-sockets";
 import { inboxApprovalDrawn } from "./review-routes";
 import { stubbed } from "./stub/stub-test";
 
-const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
+const test = stubbed<LayoutSeed>();
 
 // The row measures text, so it draws it as the layout rows do: in the pinned faces
 // (`e2e/layout-check.ts`), in `en-US` and UTC, so a run on any machine reads the heights CI reads.
@@ -161,43 +158,37 @@ const PHASES = [
 test("an opened approval's pane never grows shorter from its skeleton to its document's text, and a resize of it raises no window error, at 360 and 1440 px @pr", async ({
   page,
   scene,
-}, testInfo) => {
-  const keep = await routeLayoutSockets(page, testInfo);
-  await answerIssueReadMarks(page);
-  try {
-    const found: string[] = [];
-    for (const { open, resized } of PHASES) {
-      const opening = await framesOfOpening(page, scene, open);
-      const first = opening[0];
-      const last = opening.at(-1);
-      const least = Math.min(...opening.map((frame) => frame.content));
-      console.log(
-        `LAYOUT inbox approval at ${open}: ${opening.length} frames, first ${Math.round(first?.content ?? 0)}px, least ${Math.round(least)}px, drawn ${Math.round(last?.content ?? 0)}px, question ${[...new Set(opening.map((frame) => Math.round(frame.question)))].join("/")}px`
-      );
-      found.push(...drops(opening).map((drop) => `at ${open} px, ${drop}`));
-      const moved = new Set(opening.map((frame) => Math.round(frame.question))).size > 1;
-      if (moved) found.push(`at ${open} px, the question's height changed`);
+}) => {
+  const found: string[] = [];
+  for (const { open, resized } of PHASES) {
+    const opening = await framesOfOpening(page, scene, open);
+    const first = opening[0];
+    const last = opening.at(-1);
+    const least = Math.min(...opening.map((frame) => frame.content));
+    console.log(
+      `LAYOUT inbox approval at ${open}: ${opening.length} frames, first ${Math.round(first?.content ?? 0)}px, least ${Math.round(least)}px, drawn ${Math.round(last?.content ?? 0)}px, question ${[...new Set(opening.map((frame) => Math.round(frame.question)))].join("/")}px`
+    );
+    found.push(...drops(opening).map((drop) => `at ${open} px, ${drop}`));
+    const moved = new Set(opening.map((frame) => Math.round(frame.question))).size > 1;
+    if (moved) found.push(`at ${open} px, the question's height changed`);
 
-      const heights = await heightsResized(page, resized);
-      // Read before the next phase opens a new document, which takes the record with it.
-      const errors = await page.locator("html").getAttribute("data-window-errors");
-      console.log(
-        `LAYOUT inbox approval at ${open} resized to ${resized.join(", ")}: box ${heights.window.map(Math.round).join("/")}px, its column narrowed and let go ${heights.column.map(Math.round).join("/")}px, window errors ${JSON.stringify(errors)}`
-      );
-      for (const [step, read] of Object.entries(heights)) {
-        if (new Set(read.map(Math.round)).size === 1) {
-          found.push(
-            `at ${open} px, the ${step} step read nothing: the box drew ${Math.round(read[0] ?? 0)}px throughout it, so no floor was let go`
-          );
-        }
+    const heights = await heightsResized(page, resized);
+    // Read before the next phase opens a new document, which takes the record with it.
+    const errors = await page.locator("html").getAttribute("data-window-errors");
+    console.log(
+      `LAYOUT inbox approval at ${open} resized to ${resized.join(", ")}: box ${heights.window.map(Math.round).join("/")}px, its column narrowed and let go ${heights.column.map(Math.round).join("/")}px, window errors ${JSON.stringify(errors)}`
+    );
+    for (const [step, read] of Object.entries(heights)) {
+      if (new Set(read.map(Math.round)).size === 1) {
+        found.push(
+          `at ${open} px, the ${step} step read nothing: the box drew ${Math.round(read[0] ?? 0)}px throughout it, so no floor was let go`
+        );
       }
-      if (errors !== null) found.push(`at ${open} px, window error events: ${errors}`);
     }
-    expect(
-      found,
-      "the pane's content grew shorter, the question moved, a resize read nothing, or a resize raised a window error"
-    ).toEqual([]);
-  } finally {
-    keep();
+    if (errors !== null) found.push(`at ${open} px, window error events: ${errors}`);
   }
+  expect(
+    found,
+    "the pane's content grew shorter, the question moved, a resize read nothing, or a resize raised a window error"
+  ).toEqual([]);
 });

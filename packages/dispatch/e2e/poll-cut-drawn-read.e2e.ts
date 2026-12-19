@@ -25,7 +25,7 @@ import {
   threadsList,
   threadsPath,
 } from "./issue-page-threads";
-import { navigateInApp } from "./sends";
+import { navigateInApp } from "./navigate";
 import { settledState } from "./settled";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";

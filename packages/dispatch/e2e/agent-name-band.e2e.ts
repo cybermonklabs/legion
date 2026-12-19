@@ -28,8 +28,8 @@ import { withAlice } from "./users";
  *
  * It is a file of its own, with a seed of its own, because neither session of the shared
  * `agent-name.ts` fixture has that shape - one stamps a title on every write and one never
- * stamps any - and that fixture's `seed()` is also the recording `agent-name.stub.e2e.ts`
- * replays, whose write order its own comment holds load-bearing.
+ * stamps any. The stubbed rows' state (`e2e/stub/answers/states/agent-name.ts`) reproduces that
+ * seed in `make` for the value test. Its sequential writes fix the list order the entries compare.
  */
 
 /** The session the row is read over. Long and plainly an id, so the title it stamped and the

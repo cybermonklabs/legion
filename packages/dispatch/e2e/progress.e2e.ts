@@ -1,7 +1,7 @@
 /** @stack real it asserts the progress the server computes over an issue's children before it opens
  *  a page */
 import { createIssue, createProject, getIssue, listIssues, patchIssue } from "./api";
-import { navigateInApp } from "./sends";
+import { navigateInApp } from "./navigate";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 

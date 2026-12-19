@@ -2,7 +2,7 @@
 import { shownAgentRows } from "./agents";
 import { expectTimeout } from "./expect-timeout";
 import { askCard, inboxRow } from "./inbox-pane";
-import { navigateInApp } from "./sends";
+import { navigateInApp } from "./navigate";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 import { seedWorkspace } from "./workspace";

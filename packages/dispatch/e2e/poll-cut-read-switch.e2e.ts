@@ -22,7 +22,7 @@ import {
   threadsList,
   threadsPath,
 } from "./issue-page-threads";
-import { navigateInApp } from "./sends";
+import { navigateInApp } from "./navigate";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 import {

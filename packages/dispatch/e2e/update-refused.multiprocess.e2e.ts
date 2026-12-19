@@ -31,15 +31,8 @@ import {
   storedMarkdown,
 } from "./document-checks";
 import { type ClientClockRange, carriesClocks, type DocumentFrame } from "./document-frames";
-import {
-  type DocumentTransport,
-  documentEditor,
-  editorMemory,
-  lastFrameIndex,
-  memoryHolds,
-  typeAtEnd,
-  updateHolds,
-} from "./editor";
+import { type DocumentTransport, lastFrameIndex } from "./document-transport";
+import { documentEditor, editorMemory, memoryHolds, typeAtEnd, updateHolds } from "./editor";
 import {
   keptEditsPanel,
   openKeptEditsFromInbox,

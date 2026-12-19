@@ -1,11 +1,11 @@
-/** @stack real the reader nobody signed in, where the stubbed layer's page is always signed in
- *  because its recording answers /auth/whoami */
+/** @stack real the reader nobody signed in, while the stubbed smoke row's `whoami` builder
+ *  answers `/auth/whoami` with a signed-in person */
 import { expect, test } from "./test";
 
 /**
- * The reader nobody signed in. It is no stubbed row: that layer's page is signed in, because
- * its recording answers `/auth/whoami` with the person the seeding signed in as. The signed-in
- * reader's empty Inbox is `smoke.stub.e2e.ts`.
+ * The reader nobody signed in. The stubbed smoke row serves `smoke-whoami`, whose `whoami`
+ * builder (`e2e/stub/answers/builders/whoami.ts`) answers `/auth/whoami` with the state's person.
+ * The signed-in reader's empty Inbox is `smoke.stub.e2e.ts`.
  */
 
 // Nobody is signed in here, Playwright's own context included. The row below opens a context of

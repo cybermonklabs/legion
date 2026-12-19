@@ -1,0 +1,26 @@
+{
+  "header": {
+    "base": "6fe28d84be4f",
+    "sources": [
+      {
+        "recording": "packages/dispatch/e2e/__recordings__/stub/layout-rule/settings-breaks-no-layout-rule-from-360-to-1920-px-pr.har",
+        "command": "bun run e2e:stub:record -- layout-rule.stub"
+      }
+    ],
+    "taken": "A top-level JSON null answered 200: a project with no daemon."
+  },
+  "answers": [
+    {
+      "recording": "packages/dispatch/e2e/__recordings__/stub/layout-rule/settings-breaks-no-layout-rule-from-360-to-1920-px-pr.har",
+      "request": {
+        "method": "GET",
+        "url": "/api/v1/projects/CORE/legion/daemon"
+      },
+      "response": {
+        "status": 200,
+        "contentType": "application/json",
+        "text": "null\n"
+      }
+    }
+  ]
+}

@@ -23,7 +23,6 @@
  * compares the records of a run's Playwright JSON report
  * (`bun e2e/tools/check-table-controls-coverage.ts <report.json>`).
  */
-import { readFileSync } from "node:fs";
 
 const COVERAGE_ROWS = ["k-one-row", "k-bar", "k-no-growth"] as const;
 export type CoverageRow = (typeof COVERAGE_ROWS)[number];
@@ -230,7 +229,7 @@ function aRow(value: string, line: number): CoverageRow {
  * are not observations, an entry twice, a check that names an observation, an observation no fork
  * declares, and a row or project with no title.
  */
-function parseInventory(text: string): BaseInventory {
+export function parseInventory(text: string): BaseInventory {
   const titles = new Map<string, string>();
   const checks: InventoryCheck[] = [];
   const forks: InventoryFork[] = [];
@@ -294,15 +293,6 @@ function parseInventory(text: string): BaseInventory {
     }
   }
   return { checks, forks, titles };
-}
-
-const BASE_INVENTORY_FILE = new URL(
-  "./__tests__/fixtures/table-controls-base-inventory.tsv",
-  import.meta.url
-);
-
-export function readBaseInventory(): BaseInventory {
-  return parseInventory(readFileSync(BASE_INVENTORY_FILE, "utf8"));
 }
 
 /**

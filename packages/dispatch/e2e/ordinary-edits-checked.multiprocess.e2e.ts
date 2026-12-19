@@ -28,12 +28,11 @@ import {
   storedMarkdown,
 } from "./document-checks";
 import { type ClientClockRange, carriesClocks, type DocumentFrame } from "./document-frames";
+import { type DocumentTransport, lastFrameIndex } from "./document-transport";
 import {
   connectedDot,
-  type DocumentTransport,
   documentEditor,
   editorMemory,
-  lastFrameIndex,
   mountedEditorHandle,
   paste,
   placeCaret,

@@ -1,0 +1,247 @@
+{
+  "header": {
+    "base": "6fe28d84be4f",
+    "sources": [
+      {
+        "recording": "packages/dispatch/e2e/__recordings__/stub/issue-header-layout/every-issue-tab-lies-inside-the-tab-list-and-the-viewport-and-opens-its-panel-at-360-and-1280-px-pr.sockets.json",
+        "command": "bun run e2e:stub:record -- issue-header-layout.stub"
+      },
+      {
+        "recording": "packages/dispatch/e2e/__recordings__/stub/issue-header-layout/every-issue-tab-lies-inside-the-tab-list-and-the-viewport-and-opens-its-panel-at-360-and-1280-px-pr.har",
+        "command": "bun run e2e:stub:record -- issue-header-layout.stub"
+      }
+    ],
+    "taken": "Three document socket connections (/ws/doc/<artifact>) with their /blocks and /text answers."
+  },
+  "documents": [
+    {
+      "artifactId": "9270d0d3-3f3a-41f1-ba78-e7d24dc0c8e9",
+      "path": "/ws/doc/9270d0d3-3f3a-41f1-ba78-e7d24dc0c8e9",
+      "blocks": {
+        "request": {
+          "method": "GET",
+          "url": "/api/v1/artifacts/9270d0d3-3f3a-41f1-ba78-e7d24dc0c8e9/blocks"
+        },
+        "response": {
+          "status": 200,
+          "contentType": "application/json",
+          "text": "[{\"id\":\"d1c055c5-a6cb-43de-a82b-8ecfdf9683d7\",\"type\":\"heading\",\"from\":0,\"to\":24,\"token\":\"sha256:b99bf8ef8bf8fedbe003ca5bf9603f27de8be5ad51caf9469a17e0b1d20082e9\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"pending\"},{\"id\":\"3381644d-2ddd-4a53-ae94-6d8cc1d9246d\",\"type\":\"paragraph\",\"from\":26,\"to\":76,\"token\":\"sha256:b81098b4bcabc878bd4824eb451d4facf80977851f63271fe2573e651790c8fa\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"pending\"},{\"id\":\"77629f01-a97a-487a-9b77-55b36e8989bf\",\"type\":\"ask\",\"from\":78,\"to\":295,\"token\":\"sha256:782bfd0e7c4e3c7ca7b2ed5f03ac7017ba99011f30e83df4ab01eb65c63b44cf\",\"references\":{\"comments\":0,\"asks\":0},\"attributes\":[{\"name\":\"urgency\",\"value\":\"high\",\"kind\":\"enum\"},{\"name\":\"multiple\",\"value\":\"false\",\"kind\":\"bool\"},{\"name\":\"state\",\"value\":\"open\",\"kind\":\"enum\"}],\"embedding\":\"pending\"},{\"id\":\"eb302312-b2fd-42cf-824b-b53fa20c0c29\",\"type\":\"paragraph\",\"from\":169,\"to\":188,\"token\":\"sha256:c6379ebc2b18f312043c9fdcce88c296e89c1abd1af6c40757402b22eb0ea131\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"},{\"id\":\"f1ecbec2-e232-44e7-91a4-7fd8d241ef8f\",\"type\":\"bullet_list\",\"from\":190,\"to\":291,\"token\":\"sha256:3b1b7ffa727f7efb7654905b714e93d11aa06337bfd928d33316a933ec5e747c\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"},{\"id\":\"d4261041-f650-4259-960e-6beb242fb4d2\",\"type\":\"paragraph\",\"from\":192,\"to\":251,\"token\":\"sha256:cfd800baf8c5fcc5fb010cf5d7e63a0513d26bb5b89a3a5b3de8502251d2b172\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"},{\"id\":\"c9ebeef5-bd67-4b1b-bd79-16786cb90f2c\",\"type\":\"paragraph\",\"from\":254,\"to\":291,\"token\":\"sha256:d11fceb4f027486bf2c4a56de7455b1900c136f810c374136f0b0d90246e123d\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"}]\n"
+        }
+      },
+      "text": {
+        "request": {
+          "method": "GET",
+          "url": "/api/v1/artifacts/9270d0d3-3f3a-41f1-ba78-e7d24dc0c8e9/text"
+        },
+        "response": {
+          "status": 200,
+          "contentType": "application/json",
+          "text": "{\"markdown\":\"# Local testing workflow\\n\\nOne command, a seeded corpus, a signed-in browser.\\n\\n:::ask{#77629f01-a97a-487a-9b77-55b36e8989bf urgency=\\\"high\\\" multiple=\\\"false\\\" state=\\\"open\\\"}\\nWhich sign-in path?\\n\\n- Cookie: the production identity, issued by the sign-in pool\\n- Header: a test/local harness identity\\n:::\\n\",\"markdown_tree\":{\"type\":\"doc\",\"content\":[{\"type\":\"heading\",\"content\":[{\"type\":\"text\",\"text\":\"Local testing workflow\"}]},{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"One command, a seeded corpus, a signed-in browser.\"}]},{\"type\":\"ask\",\"attrs\":{\"blockId\":\"77629f01-a97a-487a-9b77-55b36e8989bf\",\"multiple\":false,\"state\":\"open\",\"urgency\":\"high\"},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Which sign-in path?\"}]},{\"type\":\"bullet_list\",\"content\":[{\"type\":\"list_item\",\"attrs\":{\"spread\":false},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Cookie: the production identity, issued by the sign-in pool\"}]}]},{\"type\":\"list_item\",\"attrs\":{\"spread\":false},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Header: a test/local harness identity\"}]}]}]}]}]},\"token\":\"sha256:9a314e8d09cb8282e1c172d4b94c6a2915bdcb697cf4c433d4f12cbb3ca341bd\",\"unsettled\":false,\"version\":1}\n"
+        }
+      },
+      "frames": [
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDkyNzBkMGQzLTNmM2EtNDFmMS1iYTc4LWU3ZDI0ZGMwYzhlOQIAAjEx"
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDkyNzBkMGQzLTNmM2EtNDFmMS1iYTc4LWU3ZDI0ZGMwYzhlOQAAAQA="
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDkyNzBkMGQzLTNmM2EtNDFmMS1iYTc4LWU3ZDI0ZGMwYzhlOQEKAYClgeoDAAJ7fQ=="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDkyNzBkMGQzLTNmM2EtNDFmMS1iYTc4LWU3ZDI0ZGMwYzhlOQAACAHzm6+2Ct4B"
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDkyNzBkMGQzLTNmM2EtNDFmMS1iYTc4LWU3ZDI0ZGMwYzhlOQABAgAA"
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDkyNzBkMGQzLTNmM2EtNDFmMS1iYTc4LWU3ZDI0ZGMwYzhlOQICCnJlYWQtd3JpdGU="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDkyNzBkMGQzLTNmM2EtNDFmMS1iYTc4LWU3ZDI0ZGMwYzhlOQABqQkBKPObr7YKAAcBC3Byb3NlbWlycm9yAwdoZWFkaW5nBwDzm6+2CgAGBADzm6+2CgEWTG9jYWwgdGVzdGluZyB3b3JrZmxvdygA85uvtgoAB2Jsb2NrSWQBdyRkMWMwNTVjNS1hNmNiLTQzZGUtYTgyYi04ZWNmZGY5NjgzZDcoAPObr7YKAAJpZAF3ACgA85uvtgoABWxldmVsAX0Bh/Obr7YKAAMJcGFyYWdyYXBoBwDzm6+2ChsGBADzm6+2ChwyT25lIGNvbW1hbmQsIGEgc2VlZGVkIGNvcnB1cywgYSBzaWduZWQtaW4gYnJvd3Nlci4oAPObr7YKGwdibG9ja0lkAXckMzM4MTY0NGQtMmRkZC00YTUzLWFlOTQtNmQ4Y2MxZDkyNDZkh/Obr7YKGwMDYXNrBwDzm6+2ClADCXBhcmFncmFwaAcA85uvtgpRBgQA85uvtgpSE1doaWNoIHNpZ24taW4gcGF0aD8oAPObr7YKUQdibG9ja0lkAXckZWIzMDIzMTItYjJmZC00MmNmLTgyNGItYjUzZmEyMGMwYzI5h/Obr7YKUQMLYnVsbGV0X2xpc3QHAPObr7YKZwMJbGlzdF9pdGVtBwDzm6+2CmgDCXBhcmFncmFwaAcA85uvtgppBgQA85uvtgpqO0Nvb2tpZTogdGhlIHByb2R1Y3Rpb24gaWRlbnRpdHksIGlzc3VlZCBieSB0aGUgc2lnbi1pbiBwb29sKADzm6+2CmkHYmxvY2tJZAF3JGQ0MjYxMDQxLWY2NTAtNDI1OS05NjBlLTZiZWIyNDJmYjRkMigA85uvtgpoB2Jsb2NrSWQBdyQ1MGY2NGI1OS1mZjA4LTQwMmItYWYwZS00YjUwMjI3YzlmNTUoAPObr7YKaAVsYWJlbAF3A+KAoigA85uvtgpoCGxpc3RUeXBlAXcGYnVsbGV0KADzm6+2CmgGc3ByZWFkAXmH85uvtgpoAwlsaXN0X2l0ZW0HAPObr7YKqwEDCXBhcmFncmFwaAcA85uvtgqsAQYEAPObr7YKrQElSGVhZGVyOiBhIHRlc3QvbG9jYWwgaGFybmVzcyBpZGVudGl0eSgA85uvtgqsAQdibG9ja0lkAXckYzllYmVlZjUtYmQ2Ny00YjFiLWJkNzktMTY3ODZjYjkwZjJjKADzm6+2CqsBB2Jsb2NrSWQBdyQ5Mjc4MDM2NC01ZmExLTQ1MzEtYmRiMS0xODc1MGNmZjE0M2YoAPObr7YKqwEFbGFiZWwBdwPigKIoAPObr7YKqwEIbGlzdFR5cGUBdwZidWxsZXQoAPObr7YKqwEGc3ByZWFkAXkoAPObr7YKZwdibG9ja0lkAXckZjFlY2JlYzItZTIzMi00NGU3LTkxYTQtN2ZkOGQyNDFlZjhmKADzm6+2CmcGc3ByZWFkAXkoAPObr7YKUAdibG9ja0lkAXckNzc2MjlmMDEtYTk3YS00ODdhLTliNzctNTViMzZlODk4OWJmKADzm6+2ClAIbXVsdGlwbGUBeSgA85uvtgpQBXN0YXRlAXcEb3BlbigA85uvtgpQB3VyZ2VuY3kBdwRoaWdoAA=="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDkyNzBkMGQzLTNmM2EtNDFmMS1iYTc4LWU3ZDI0ZGMwYzhlOQEKAYClgeoDAAJ7fQ=="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDkyNzBkMGQzLTNmM2EtNDFmMS1iYTc4LWU3ZDI0ZGMwYzhlOQgB"
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDkyNzBkMGQzLTNmM2EtNDFmMS1iYTc4LWU3ZDI0ZGMwYzhlOQACMQEBgKWB6gMAqPObr7YKGQF3FmxvY2FsLXRlc3Rpbmctd29ya2Zsb3cB85uvtgoBGQE="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDkyNzBkMGQzLTNmM2EtNDFmMS1iYTc4LWU3ZDI0ZGMwYzhlOQgB"
+        }
+      ]
+    },
+    {
+      "artifactId": "10e6eeda-634f-4cec-b45c-d1cdeccb3c63",
+      "path": "/ws/doc/10e6eeda-634f-4cec-b45c-d1cdeccb3c63",
+      "blocks": {
+        "request": {
+          "method": "GET",
+          "url": "/api/v1/artifacts/10e6eeda-634f-4cec-b45c-d1cdeccb3c63/blocks"
+        },
+        "response": {
+          "status": 200,
+          "contentType": "application/json",
+          "text": "[{\"id\":\"88aea221-454c-495b-9e93-681fb5f74622\",\"type\":\"paragraph\",\"from\":0,\"to\":21,\"token\":\"sha256:47952c45277fd57a01466809c978d38791eea220a9fc29dd20b1e00a9128c090\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"pending\"},{\"id\":\"c-routes\",\"type\":\"check\",\"from\":23,\"to\":319,\"token\":\"sha256:725a4cd073ef8d208bc2891121221d8ad6b2a1e290db4a1b3b839851ef206250\",\"references\":{\"comments\":0,\"asks\":0},\"attributes\":[{\"name\":\"serves\",\"value\":\"dispatch://CORE-1/artifact/requirements-md#b-r1\",\"kind\":\"block[]\"},{\"name\":\"surface\",\"value\":\"cli\",\"kind\":\"enum\"},{\"name\":\"run\",\"value\":\"bun test e2e/__tests__/review-routes.test.ts\",\"kind\":\"string\"},{\"name\":\"when\",\"value\":\"before_merge\",\"kind\":\"enum\"},{\"name\":\"negative_control\",\"value\":\"Drop a row and the test names the route it no longer covers.\",\"kind\":\"string\"}],\"embedding\":\"pending\"},{\"id\":\"3e666fe7-b32b-4692-b30c-a051307a403e\",\"type\":\"paragraph\",\"from\":265,\"to\":315,\"token\":\"sha256:452c3408ae2962dbad5d9c8745bdffcb691036ef7cc62f9b0ce76c000130949a\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"},{\"id\":\"c-ready\",\"type\":\"check\",\"from\":321,\"to\":609,\"token\":\"sha256:0062943a3dab236d4b71a379db57f57ebef0b131f4ba4a1e493d0132495ac574\",\"references\":{\"comments\":0,\"asks\":0},\"attributes\":[{\"name\":\"serves\",\"value\":\"dispatch://CORE-1/artifact/requirements-md#b-r2\",\"kind\":\"block[]\"},{\"name\":\"surface\",\"value\":\"browser\",\"kind\":\"enum\"},{\"name\":\"run\",\"value\":\"bunx playwright test --config e2e/playwright.config.ts\",\"kind\":\"string\"},{\"name\":\"when\",\"value\":\"before_merge\",\"kind\":\"enum\"},{\"name\":\"negative_control\",\"value\":\"Point a row at a skeleton and the run times out on it.\",\"kind\":\"string\"}],\"embedding\":\"pending\"},{\"id\":\"04910fcc-0401-4f33-8127-89c3b3178f24\",\"type\":\"paragraph\",\"from\":570,\"to\":605,\"token\":\"sha256:8098f4a578bc954e44c247d2a1e2bcc46263bf5bd6693fcb4db7ed2aa3049fc3\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"},{\"id\":\"c-long-path\",\"type\":\"check\",\"from\":611,\"to\":998,\"token\":\"sha256:b622dcf578582b4b380a31dc90888b22269e0315af9ea198fa61aa380eab98b2\",\"references\":{\"comments\":0,\"asks\":0},\"attributes\":[{\"name\":\"serves\",\"value\":\"dispatch://CORE-1/artifact/requirements-md#b-r2\",\"kind\":\"block[]\"},{\"name\":\"surface\",\"value\":\"cli\",\"kind\":\"enum\"},{\"name\":\"run\",\"value\":\"bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\",\"kind\":\"string\"},{\"name\":\"when\",\"value\":\"before_merge\",\"kind\":\"enum\"},{\"name\":\"negative_control\",\"value\":\"Point it at a skeleton and it fails.\",\"kind\":\"string\"}],\"embedding\":\"none\"},{\"id\":\"9b3abd0a-fd45-436e-a0f8-2aea7b27097f\",\"type\":\"paragraph\",\"from\":874,\"to\":994,\"token\":\"sha256:6944cf168102e0d7f5105085948963501dc357e679ee1b79e81b5577f8d6b858\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"}]\n"
+        }
+      },
+      "text": {
+        "request": {
+          "method": "GET",
+          "url": "/api/v1/artifacts/10e6eeda-634f-4cec-b45c-d1cdeccb3c63/text"
+        },
+        "response": {
+          "status": 200,
+          "contentType": "application/json",
+          "text": "{\"markdown\":\"How CORE-1 is proved.\\n\\n:::check{#c-routes serves=\\\"dispatch://CORE-1/artifact/requirements-md#b-r1\\\" surface=\\\"cli\\\" run=\\\"bun test e2e/__tests__/review-routes.test.ts\\\" when=\\\"before_merge\\\" negative_control=\\\"Drop a row and the test names the route it no longer covers.\\\"}\\nEvery route of the router is reviewed or excluded.\\n:::\\n\\n:::check{#c-ready serves=\\\"dispatch://CORE-1/artifact/requirements-md#b-r2\\\" surface=\\\"browser\\\" run=\\\"bunx playwright test --config e2e/playwright.config.ts\\\" when=\\\"before_merge\\\" negative_control=\\\"Point a row at a skeleton and the run times out on it.\\\"}\\nEach page is read once it is drawn.\\n:::\\n\\n:::check{#c-long-path serves=\\\"dispatch://CORE-1/artifact/requirements-md#b-r2\\\" surface=\\\"cli\\\" run=\\\"bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\\\" when=\\\"before_merge\\\" negative_control=\\\"Point it at a skeleton and it fails.\\\"}\\nBefore READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\\n:::\\n\",\"markdown_tree\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"How CORE-1 is proved.\"}]},{\"type\":\"check\",\"attrs\":{\"blockId\":\"c-routes\",\"negative_control\":\"Drop a row and the test names the route it no longer covers.\",\"run\":\"bun test e2e/__tests__/review-routes.test.ts\",\"serves\":[\"dispatch://CORE-1/artifact/requirements-md#b-r1\"],\"surface\":\"cli\",\"when\":\"before_merge\"},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Every route of the router is reviewed or excluded.\"}]}]},{\"type\":\"check\",\"attrs\":{\"blockId\":\"c-ready\",\"negative_control\":\"Point a row at a skeleton and the run times out on it.\",\"run\":\"bunx playwright test --config e2e/playwright.config.ts\",\"serves\":[\"dispatch://CORE-1/artifact/requirements-md#b-r2\"],\"surface\":\"browser\",\"when\":\"before_merge\"},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Each page is read once it is drawn.\"}]}]},{\"type\":\"check\",\"attrs\":{\"blockId\":\"c-long-path\",\"negative_control\":\"Point it at a skeleton and it fails.\",\"run\":\"bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\",\"serves\":[\"dispatch://CORE-1/artifact/requirements-md#b-r2\"],\"surface\":\"cli\",\"when\":\"before_merge\"},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Before READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\"}]}]}]},\"token\":\"sha256:cef25d2a88e123f814b07bff1c5408aabdfb9d94977b9b4cae63b17181dddcac\",\"unsettled\":false,\"version\":2}\n"
+        }
+      },
+      "frames": [
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDEwZTZlZWRhLTYzNGYtNGNlYy1iNDVjLWQxY2RlY2NiM2M2MwIAAjEx"
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDEwZTZlZWRhLTYzNGYtNGNlYy1iNDVjLWQxY2RlY2NiM2M2MwAAAQA="
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDEwZTZlZWRhLTYzNGYtNGNlYy1iNDVjLWQxY2RlY2NiM2M2MwEKAd7fs7IJAAJ7fQ=="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDEwZTZlZWRhLTYzNGYtNGNlYy1iNDVjLWQxY2RlY2NiM2M2MwAADwLJtMHqDoEB9fz4swaCAQ=="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDEwZTZlZWRhLTYzNGYtNGNlYy1iNDVjLWQxY2RlY2NiM2M2MwICCnJlYWQtd3JpdGU="
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JDEwZTZlZWRhLTYzNGYtNGNlYy1iNDVjLWQxY2RlY2NiM2M2MwABAgAA"
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDEwZTZlZWRhLTYzNGYtNGNlYy1iNDVjLWQxY2RlY2NiM2M2MwABlwwCGsm0weoOAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAMm0weoOAAYEAMm0weoOARVIb3cgQ09SRS0xIGlzIHByb3ZlZC4oAMm0weoOAAdibG9ja0lkAXckODhhZWEyMjEtNDU0Yy00OTViLTllOTMtNjgxZmI1Zjc0NjIyh8m0weoOAAMFY2hlY2sHAMm0weoOGAMJcGFyYWdyYXBoBwDJtMHqDhkGBADJtMHqDhoyRXZlcnkgcm91dGUgb2YgdGhlIHJvdXRlciBpcyByZXZpZXdlZCBvciBleGNsdWRlZC4oAMm0weoOGQdibG9ja0lkAXckM2U2NjZmZTctYjMyYi00NjkyLWIzMGMtYTA1MTMwN2E0MDNlKADJtMHqDhgHYmxvY2tJZAF3CGMtcm91dGVzKADJtMHqDhgQbmVnYXRpdmVfY29udHJvbAF3PERyb3AgYSByb3cgYW5kIHRoZSB0ZXN0IG5hbWVzIHRoZSByb3V0ZSBpdCBubyBsb25nZXIgY292ZXJzLigAybTB6g4YA3J1bgF3LGJ1biB0ZXN0IGUyZS9fX3Rlc3RzX18vcmV2aWV3LXJvdXRlcy50ZXN0LnRzKADJtMHqDhgGc2VydmVzAXUBdy9kaXNwYXRjaDovL0NPUkUtMS9hcnRpZmFjdC9yZXF1aXJlbWVudHMtbWQjYi1yMSgAybTB6g4YB3N1cmZhY2UBdwNjbGkoAMm0weoOGAR3aGVuAXcMYmVmb3JlX21lcmdlh8m0weoOGAMFY2hlY2sHAMm0weoOVAMJcGFyYWdyYXBoBwDJtMHqDlUGBADJtMHqDlYjRWFjaCBwYWdlIGlzIHJlYWQgb25jZSBpdCBpcyBkcmF3bi4oAMm0weoOVQdibG9ja0lkAXckMDQ5MTBmY2MtMDQwMS00ZjMzLTgxMjctODljM2IzMTc4ZjI0KADJtMHqDlQHYmxvY2tJZAF3B2MtcmVhZHkoAMm0weoOVBBuZWdhdGl2ZV9jb250cm9sAXc2UG9pbnQgYSByb3cgYXQgYSBza2VsZXRvbiBhbmQgdGhlIHJ1biB0aW1lcyBvdXQgb24gaXQuKADJtMHqDlQDcnVuAXc2YnVueCBwbGF5d3JpZ2h0IHRlc3QgLS1jb25maWcgZTJlL3BsYXl3cmlnaHQuY29uZmlnLnRzKADJtMHqDlQGc2VydmVzAXUBdy9kaXNwYXRjaDovL0NPUkUtMS9hcnRpZmFjdC9yZXF1aXJlbWVudHMtbWQjYi1yMigAybTB6g5UB3N1cmZhY2UBdwdicm93c2VyKADJtMHqDlQEd2hlbgF3DGJlZm9yZV9tZXJnZQv1/PizBgCHybTB6g5UAwVjaGVjawcA9fz4swYAAwlwYXJhZ3JhcGgHAPX8+LMGAQYEAPX8+LMGAnhCZWZvcmUgUkVBRFksIGFnYWluc3QgcHJvZHVjdGlvbiwgYmFzaCBwYWNrYWdlcy9kaXNwYXRjaC9lMmUvYWNjZXB0YW5jZS9jb252ZXJ0ZWQtdmVyaWZpY2F0aW9uLWNoZWNrLXdpdGgtYS1sb25nLXBhdGguc2goAPX8+LMGAQdibG9ja0lkAXckOWIzYWJkMGEtZmQ0NS00MzZlLWEwZjgtMmFlYTdiMjcwOTdmKAD1/PizBgAHYmxvY2tJZAF3C2MtbG9uZy1wYXRoKAD1/PizBgAQbmVnYXRpdmVfY29udHJvbAF3JFBvaW50IGl0IGF0IGEgc2tlbGV0b24gYW5kIGl0IGZhaWxzLigA9fz4swYAA3J1bgF3VmJhc2ggcGFja2FnZXMvZGlzcGF0Y2gvZTJlL2FjY2VwdGFuY2UvY29udmVydGVkLXZlcmlmaWNhdGlvbi1jaGVjay13aXRoLWEtbG9uZy1wYXRoLnNoKAD1/PizBgAGc2VydmVzAXUBdy9kaXNwYXRjaDovL0NPUkUtMS9hcnRpZmFjdC9yZXF1aXJlbWVudHMtbWQjYi1yMigA9fz4swYAB3N1cmZhY2UBdwNjbGkoAPX8+LMGAAR3aGVuAXcMYmVmb3JlX21lcmdlAA=="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDEwZTZlZWRhLTYzNGYtNGNlYy1iNDVjLWQxY2RlY2NiM2M2MwEKAd7fs7IJAAJ7fQ=="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JDEwZTZlZWRhLTYzNGYtNGNlYy1iNDVjLWQxY2RlY2NiM2M2MwgB"
+        }
+      ]
+    },
+    {
+      "artifactId": "c5f693f7-77cf-4d37-8141-2aeebd96bb45",
+      "path": "/ws/doc/c5f693f7-77cf-4d37-8141-2aeebd96bb45",
+      "blocks": {
+        "request": {
+          "method": "GET",
+          "url": "/api/v1/artifacts/c5f693f7-77cf-4d37-8141-2aeebd96bb45/blocks"
+        },
+        "response": {
+          "status": 200,
+          "contentType": "application/json",
+          "text": "[{\"id\":\"0e82a518-6f49-433a-bbaa-f71a0d400fb5\",\"type\":\"paragraph\",\"from\":0,\"to\":20,\"token\":\"sha256:b1dec830c76fc6545c6aa569ad71e2c0f7ffb800d829c9979871d3f888ac9ba2\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"pending\"},{\"id\":\"t0\",\"type\":\"plan_task\",\"from\":22,\"to\":123,\"token\":\"sha256:9e57fee9082ff75067326b102c46a41544c7586eeafa53baf2fdd434ed8b875b\",\"references\":{\"comments\":0,\"asks\":0},\"attributes\":[{\"name\":\"serves\",\"value\":\"dispatch://CORE-1/artifact/requirements-md#b-r1\",\"kind\":\"block[]\"}],\"embedding\":\"pending\"},{\"id\":\"e3cf074b-f6fe-4143-97ca-225ca178fe9d\",\"type\":\"paragraph\",\"from\":97,\"to\":119,\"token\":\"sha256:60dbb22b38bba0a90d3b92aaec56d2625503ba41eca49f6dcd12930160d959fe\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"},{\"id\":\"t1\",\"type\":\"plan_task\",\"from\":125,\"to\":310,\"token\":\"sha256:5a443f07abd5ecbe4c5795c6f7ce6a2cff49a6bb1e51eab36c05ce9826873022\",\"references\":{\"comments\":0,\"asks\":0},\"attributes\":[{\"name\":\"serves\",\"value\":\"dispatch://CORE-1/artifact/requirements-md#b-r2\",\"kind\":\"block[]\"},{\"name\":\"needs\",\"value\":\"dispatch://CORE-1/artifact/plan-md#b-t0\",\"kind\":\"block[]\"}],\"embedding\":\"pending\"},{\"id\":\"5c3163ee-5150-4eda-b203-e3c4236e1865\",\"type\":\"paragraph\",\"from\":248,\"to\":306,\"token\":\"sha256:648c850945e99eb0ce6231af9e48f560eaa58115df5099e5d036736811799beb\",\"references\":{\"comments\":0,\"asks\":0},\"embedding\":\"none\"}]\n"
+        }
+      },
+      "text": {
+        "request": {
+          "method": "GET",
+          "url": "/api/v1/artifacts/c5f693f7-77cf-4d37-8141-2aeebd96bb45/text"
+        },
+        "response": {
+          "status": 200,
+          "contentType": "application/json",
+          "text": "{\"markdown\":\"How CORE-1 is built.\\n\\n:::plan_task{#t0 serves=\\\"dispatch://CORE-1/artifact/requirements-md#b-r1\\\"}\\nWrite the route table.\\n:::\\n\\n:::plan_task{#t1 serves=\\\"dispatch://CORE-1/artifact/requirements-md#b-r2\\\" needs=\\\"dispatch://CORE-1/artifact/plan-md#b-t0\\\"}\\nDraw each page and read the locator that says it is drawn.\\n:::\\n\",\"markdown_tree\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"How CORE-1 is built.\"}]},{\"type\":\"plan_task\",\"attrs\":{\"blockId\":\"t0\",\"serves\":[\"dispatch://CORE-1/artifact/requirements-md#b-r1\"]},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Write the route table.\"}]}]},{\"type\":\"plan_task\",\"attrs\":{\"blockId\":\"t1\",\"needs\":[\"dispatch://CORE-1/artifact/plan-md#b-t0\"],\"serves\":[\"dispatch://CORE-1/artifact/requirements-md#b-r2\"]},\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Draw each page and read the locator that says it is drawn.\"}]}]}]},\"token\":\"sha256:b15c73a1bbbdb0026de91bde117cd13137ada0d630a011433797f79f69e38b0f\",\"unsettled\":false,\"version\":1}\n"
+        }
+      },
+      "frames": [
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JGM1ZjY5M2Y3LTc3Y2YtNGQzNy04MTQxLTJhZWViZDk2YmI0NQIAAjEx"
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JGM1ZjY5M2Y3LTc3Y2YtNGQzNy04MTQxLTJhZWViZDk2YmI0NQAAAQA="
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JGM1ZjY5M2Y3LTc3Y2YtNGQzNy04MTQxLTJhZWViZDk2YmI0NQEKAeqxkbIHAAJ7fQ=="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JGM1ZjY5M2Y3LTc3Y2YtNGQzNy04MTQxLTJhZWViZDk2YmI0NQAABwGnu7DJAXQ="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JGM1ZjY5M2Y3LTc3Y2YtNGQzNy04MTQxLTJhZWViZDk2YmI0NQICCnJlYWQtd3JpdGU="
+        },
+        {
+          "from": "page",
+          "binary": true,
+          "data": "JGM1ZjY5M2Y3LTc3Y2YtNGQzNy04MTQxLTJhZWViZDk2YmI0NQABAgAA"
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JGM1ZjY5M2Y3LTc3Y2YtNGQzNy04MTQxLTJhZWViZDk2YmI0NQABlQUBE6e7sMkBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAKe7sMkBAAYEAKe7sMkBARRIb3cgQ09SRS0xIGlzIGJ1aWx0LigAp7uwyQEAB2Jsb2NrSWQBdyQwZTgyYTUxOC02ZjQ5LTQzM2EtYmJhYS1mNzFhMGQ0MDBmYjWHp7uwyQEAAwlwbGFuX3Rhc2sHAKe7sMkBFwMJcGFyYWdyYXBoBwCnu7DJARgGBACnu7DJARkWV3JpdGUgdGhlIHJvdXRlIHRhYmxlLigAp7uwyQEYB2Jsb2NrSWQBdyRlM2NmMDc0Yi1mNmZlLTQxNDMtOTdjYS0yMjVjYTE3OGZlOWQoAKe7sMkBFwdibG9ja0lkAXcCdDAoAKe7sMkBFwZzZXJ2ZXMBdQF3L2Rpc3BhdGNoOi8vQ09SRS0xL2FydGlmYWN0L3JlcXVpcmVtZW50cy1tZCNiLXIxh6e7sMkBFwMJcGxhbl90YXNrBwCnu7DJATMDCXBhcmFncmFwaAcAp7uwyQE0BgQAp7uwyQE1OkRyYXcgZWFjaCBwYWdlIGFuZCByZWFkIHRoZSBsb2NhdG9yIHRoYXQgc2F5cyBpdCBpcyBkcmF3bi4oAKe7sMkBNAdibG9ja0lkAXckNWMzMTYzZWUtNTE1MC00ZWRhLWIyMDMtZTNjNDIzNmUxODY1KACnu7DJATMHYmxvY2tJZAF3AnQxKACnu7DJATMFbmVlZHMBdQF3J2Rpc3BhdGNoOi8vQ09SRS0xL2FydGlmYWN0L3BsYW4tbWQjYi10MCgAp7uwyQEzBnNlcnZlcwF1AXcvZGlzcGF0Y2g6Ly9DT1JFLTEvYXJ0aWZhY3QvcmVxdWlyZW1lbnRzLW1kI2ItcjIA"
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JGM1ZjY5M2Y3LTc3Y2YtNGQzNy04MTQxLTJhZWViZDk2YmI0NQEKAeqxkbIHAAJ7fQ=="
+        },
+        {
+          "from": "server",
+          "binary": true,
+          "data": "JGM1ZjY5M2Y3LTc3Y2YtNGQzNy04MTQxLTJhZWViZDk2YmI0NQgB"
+        }
+      ]
+    }
+  ]
+}

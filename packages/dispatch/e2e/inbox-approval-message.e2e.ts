@@ -11,12 +11,12 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { holdFirstRequest } from "./editor";
 import { nextFrames } from "./frames";
+import { holdFirstRequest } from "./hold-first-request";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
+import { navigateInApp } from "./navigate";
 import { READING_PANE_WIDTH } from "./reading-pane";
-import { navigateInApp } from "./sends";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 

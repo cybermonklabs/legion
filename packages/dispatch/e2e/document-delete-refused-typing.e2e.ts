@@ -6,7 +6,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { expect, test } from "@playwright/test";
 
 import { createIssue, createIssueArtifact, createProject } from "./api";
-import { connectedDot, documentEditor, documentTransport } from "./editor";
+import { documentTransport } from "./document-transport";
+import { connectedDot, documentEditor } from "./editor";
 import {
   keptEditEntry,
   missingRows,

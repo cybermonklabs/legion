@@ -7,6 +7,11 @@ _SPEC_WORD_ENDINGS = [".multiprocess", ".bus", ".stub", ".e2e.ts"]
 # native.existing_rules() gives a list attribute as a list or a tuple, and a select() as neither.
 _SEQUENCES = ["list", "tuple"]
 
+# The targets that take :e2e_harness_data to run a script of their own and no Playwright spec, so
+# they declare none: the stub value test (e2e/stub/answers/values.ts). A spec word in their args
+# still fails, since they declare no spec it could match.
+_SCRIPT_ONLY = ["e2e_stub_values"]
+
 def _name(label):
     return str(label).split(":")[-1]
 
@@ -22,8 +27,8 @@ def check_e2e_data_consumers():
     :e2e_harness_data holds the harness and no spec file, so a target that takes it names its specs
     in its own data, or a change to one of them would reach none of the targets that run it. For
     every rule of the package so far (call this after the last one), each target whose data holds
-    :e2e_harness_data must declare at least one spec, and each spec its args name for Playwright
-    must be one it declares.
+    :e2e_harness_data must declare at least one spec, but a target _SCRIPT_ONLY names, and each
+    spec its args name for Playwright must be one it declares.
     """
     package = native.package_name()
     for name, rule in native.existing_rules().items():
@@ -37,7 +42,7 @@ def check_e2e_data_consumers():
         if not [entry for entry in data if str(entry).endswith(":e2e_harness_data")]:
             continue
         specs = [_name(entry) for entry in data if _name(entry).endswith(".e2e.ts")]
-        if not specs:
+        if not specs and name not in _SCRIPT_ONLY:
             fail("//%s:%s takes :e2e_harness_data, which holds no spec file, and declares no spec of its own: add the specs it runs to its data" % (package, name))
         args = rule.get("args") or []
         if type(args) not in _SEQUENCES:

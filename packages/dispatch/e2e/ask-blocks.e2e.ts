@@ -13,7 +13,7 @@ import {
 } from "./api";
 import { expectHosted, hostedCard } from "./ask-blocks-rows";
 import { documentEditor, indexedBlockAsk, pickVersion } from "./editor";
-import { navigateInApp } from "./sends";
+import { navigateInApp } from "./navigate";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
