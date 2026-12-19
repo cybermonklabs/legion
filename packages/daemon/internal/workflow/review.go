@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strconv"
@@ -1043,8 +1045,21 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	review := coreworkflow.Review{Repo: pr.Repo, Number: int64(pr.Number), ID: fact.ID, State: strings.ToLower(fact.State),
 		Head: e.reviewHead(fact), Base: pr.Base, Author: fact.Author, CanWrite: fact.AuthorCanWrite, ByApp: e.byReviewApp(fact.Author),
 		Claim: string(submitted.Claim), Entry: submitted.Entry, Submitted: workflowcore.TimeOf(fact.SubmittedAt), Body: fact.Body}
-	key := fmt.Sprintf("pull_request:review:%s#%d:%d:%s:%s", pr.Repo, pr.Number, fact.ID, review.State, fact.SubmittedAt.UTC().Format(time.RFC3339Nano))
-	return intake.Result{}, e.coreEvents.Review(ctx, tx, s.issue.Key, key, s.taskID.String(), *pr, review)
+	return intake.Result{}, e.coreEvents.Review(ctx, tx, s.issue.Key, reviewEventKey(pr, fact, review.State), s.taskID.String(), *pr, review)
+}
+
+// reviewEventKey is the key of the workflow core's event of review fact on pr, which the runner
+// applies once (INFRA-3570 S3): GitHub's review id, the state and the submission time. A review
+// with no id (an older listener's, or a fixture's) also names a digest of its author, head and
+// body, so two different reviews at one state are two events while a redelivery of the same one
+// is the one event again.
+func reviewEventKey(pr *record.PullRequest, fact intake.PullRequestReview, state string) string {
+	key := fmt.Sprintf("pull_request:review:%s#%d:%d:%s:%s", pr.Repo, pr.Number, fact.ID, state, fact.SubmittedAt.UTC().Format(time.RFC3339Nano))
+	if fact.ID == 0 {
+		sum := sha256.Sum256([]byte(fact.Author + "\x00" + fact.CommitID + "\x00" + fact.HeadSHA + "\x00" + fact.Body))
+		key += ":" + hex.EncodeToString(sum[:8])
+	}
+	return key
 }
 
 // reviewHead is the head review read, which is the head its decision is recorded against and the

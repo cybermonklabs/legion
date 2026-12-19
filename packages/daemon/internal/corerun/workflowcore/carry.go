@@ -364,9 +364,12 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // core's settle of attestations makes once its sign-off passed it, carries an empty report of the
 // architect's, and that report is an empty row of the architect's at accepting, with no row read.
 // Every other report is a row whose work stands as the core reads it: a completion the record
-// holds, or the reviewer's own approval (ownApproval), on which the core's settle of attestations
+// holds, the reviewer's own approval (ownApproval), on which the core's settle of attestations
 // moves the task on before the reviewer completes, as the engine's settle did (its transition on
-// the reviewer's row). A report the record does not hold is an error.
+// the reviewer's row), or a request for changes (changesRequested), on which the core's round
+// returns the work before the reviewer completes (doc.go, the review round: a request for changes
+// rejects the round; INFRA-3570 S3), as the engine's review handler did. A report the record does
+// not hold is an error.
 func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff) (record.PhaseRow, phase.Phase, error) {
 	if acceptanceHandoff(h) {
 		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, nil
@@ -378,7 +381,7 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 	var found record.PhaseRow
 	var place int64
 	for _, row := range rows {
-		stands := row.Completed() || !row.CompletedAt.IsZero() || ownApproval(row)
+		stands := row.Completed() || !row.CompletedAt.IsZero() || ownApproval(row) || changesRequested(row)
 		noStep := row.StepTask == "" && row.StepPlace == 0
 		if string(row.Role) != h.Role || row.StepTask != on.line.task.Task && !noStep || !stands || row.HandoffVersion != int(h.Version) ||
 			row.HandoffSession != h.Session || row.HandoffReport != h.Body || row.HandoffCommit != h.Head || row.Verdict != h.Verdict ||
@@ -414,6 +417,13 @@ func acceptanceHandoff(h workflow.Handoff) bool {
 // row before the reviewer completes it.
 func ownApproval(row record.PhaseRow) bool {
 	return row.Decision != nil && row.Decision.State == workflow.DecisionApproved && !row.Decision.Person
+}
+
+// changesRequested says whether row holds a request for changes, which rejects the round whoever
+// asked it and whether or not the reviewer completed (the core's reviewRound), so the return it
+// makes carries the row before the reviewer completes it.
+func changesRequested(row record.PhaseRow) bool {
+	return row.Decision != nil && row.Decision.State == workflow.DecisionChangesRequested
 }
 
 // raised fails unless the run of o's role at o's place that raised its latest entry there holds the
