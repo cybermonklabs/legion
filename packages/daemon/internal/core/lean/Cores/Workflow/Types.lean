@@ -200,6 +200,17 @@ structure LineStep where
   owner : Bool
   agent : String := ""
   claimAgent : String := ""
+  /-- This step is joined with the step immediately before it. -/
+  together : Bool := false
+  deriving DecidableEq, Repr, Inhabited
+
+/-- One member's report of the head on which the group started. -/
+structure GroupReport where
+  place : Int64
+  head : String
+  verdict : String
+  returnTo : Int64
+  report : String
   deriving DecidableEq, Repr, Inhabited
 
 structure Task where
@@ -244,6 +255,7 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
+  groupReports : List GroupReport := []
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

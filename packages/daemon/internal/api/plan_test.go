@@ -1250,41 +1250,46 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	}
 }
 
-func TestRegisterPlanRefusesAJoinUntilJoinsAreEnabled(t *testing.T) {
+func TestRegisterPlanAcceptsAJoin(t *testing.T) {
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Fatal("LEGION_TEST_PG_DSN is required for the staged registration proof")
+		t.Fatal("LEGION_TEST_PG_DSN is required for the registration proof")
 	}
 	for _, joined := range []string{"tester+reviewer", "reviewer+tester"} {
 		t.Run(joined, func(t *testing.T) {
 			w := newPlanWorld(t, true)
 			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer "+joined+" acceptance:owner"))
 			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
-			if answer.Code != http.StatusConflict {
-				t.Fatalf("status = %d, want 409; body %s", answer.Code, answer.Body)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("joined plan = %d %s, want 200", answer.Code, answer.Body)
 			}
-			var refusal PlanRefusal
-			decodeInto(t, answer, &refusal)
-			want := PlanReason{Task: "a", Reason: "task a runs the steps " + joined + " together, at steps 2 to 3. This release of Legion does not carry it out yet."}
-			if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 ||
-				refusal.Reasons[0].Task != want.Task || refusal.Reasons[0].Reason != want.Reason {
-				t.Fatalf("joined plan refusal = %+v, want PLAN_REFUSED with the one reason %+v, naming the task and the join", refusal, want)
+			wantVersions := []versionRow{ownersVersion(1, w.root)}
+			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, wantVersions) {
+				t.Fatalf("accepted joined plan versions = %+v, want %+v", got, wantVersions)
 			}
-			if versions, tasks := w.versionsOf(t, 1), w.tasksOf(t, 1); len(versions) != 0 || len(tasks) != 0 {
-				t.Fatalf("refused joined plan persisted versions %+v and tasks %v, want neither", versions, tasks)
+			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{"a"}) {
+				t.Fatalf("accepted joined plan tasks = %v, want task a", got)
+			}
+			var together bool
+			if err := w.h.store.Pool().QueryRow(t.Context(), `select together from plan_steps
+				where issue = 'LEGION-209' and generation = 1 and task = 'a' and position = 3`).Scan(&together); err != nil {
+				t.Fatalf("read joined step: %v", err)
+			}
+			if !together {
+				t.Fatal("third step is not joined to the second")
 			}
 
-			serial := "implementer " + strings.ReplaceAll(joined, "+", " ") + " acceptance:owner"
-			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", serial))
-			answer = registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
+			serial := newPlanWorld(t, true)
+			serialSteps := "implementer " + strings.ReplaceAll(joined, "+", " ") + " acceptance:owner"
+			serial.h.handoffs.givePlan(childDoc, 1, taskBlock("a", serialSteps))
+			answer = registerPlan(serial.h, serial.root.grant(t), "LEGION-209", childDoc, 1)
 			if answer.Code != http.StatusOK {
 				t.Fatalf("otherwise identical serial plan = %d %s, want 200", answer.Code, answer.Body)
 			}
-			wantVersions := []versionRow{ownersVersion(2, w.root)}
-			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, wantVersions) {
-				t.Fatalf("accepted serial plan versions = %+v, want %+v persisted", got, wantVersions)
+			if got, want := serial.versionsOf(t, 1), []versionRow{ownersVersion(1, serial.root)}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("accepted serial plan versions = %+v, want %+v", got, want)
 			}
-			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{"a"}) {
-				t.Fatalf("accepted serial plan tasks = %v, want task a persisted", got)
+			if got := serial.tasksOf(t, 1); !slices.Equal(got, []string{"a"}) {
+				t.Fatalf("accepted serial plan tasks = %v, want task a", got)
 			}
 		})
 	}

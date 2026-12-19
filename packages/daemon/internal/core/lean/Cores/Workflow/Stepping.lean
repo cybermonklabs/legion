@@ -147,6 +147,84 @@ def stepAt (t : Task) (place : Int64) : LineStep × Bool :=
   if place < 1 || place > Int64.ofNat t.line.length then (default, false)
   else (t.line.getD (place - 1).toNatClampNeg default, true)
 
+/-- The consecutive joined steps after a group's first place, in place order. -/
+def groupAfter (place : Int64) : List LineStep → List Int64
+  | [] => []
+  | step :: rest =>
+    if step.together then
+      (place + 1) :: groupAfter (place + 1) rest
+    else []
+
+/-- The group beginning at the task's standing place. A later step is joined to its predecessor. -/
+def groupOf (t : Task) : List Int64 :=
+  t.«at» :: groupAfter t.«at» (t.line.drop t.«at».toNatClampNeg)
+
+theorem groupAfter_no_joins (place : Int64) (steps : List LineStep)
+    (h : ∀ s ∈ steps, s.together = false) : groupAfter place steps = [] := by
+  cases steps with
+  | nil => rfl
+  | cons s rest =>
+    have hs : s.together = false := h s (by simp)
+    simp [groupAfter, hs]
+
+theorem groupOf_no_joins (t : Task) (h : ∀ s ∈ t.line, s.together = false) :
+    groupOf t = [t.«at»] := by
+  have hd : ∀ s ∈ t.line.drop t.«at».toNatClampNeg, s.together = false := by
+    intro s hs
+    exact h s (List.mem_of_mem_drop hs)
+  simp [groupOf, groupAfter_no_joins _ _ hd]
+
+/-- The group's decision keeps each member's report, in step order. -/
+inductive GroupDecision where
+  | waiting
+  | rerun (places : List Int64)
+  | passed (reports : List GroupReport)
+  | returned (place : Int64) (reports : List GroupReport) (reviewChanges : Bool)
+  deriving DecidableEq, Repr, Inhabited
+
+def groupReportsOf (members : List Int64) (reports : List GroupReport) : List GroupReport :=
+  members.filterMap fun place => reports.find? fun report => report.place == place
+
+def groupFailed (report : GroupReport) : Bool :=
+  report.verdict == VerdictFail || report.verdict == DecisionChangesRequested
+
+def groupReturnTarget (fallback : Int64) (reports : List GroupReport) : Int64 :=
+  reports.foldl (fun earliest report =>
+    if groupFailed report then
+      let target := if report.returnTo > 0 then report.returnTo else fallback
+      if earliest == 0 || target < earliest then target else earliest
+    else earliest) 0
+
+/-- Wait for every report, then rerun stale members or decide the group on one head. -/
+def decideGroup (members : List Int64) (head : String) (fallback : Int64)
+    (reports : List GroupReport) : GroupDecision :=
+  let found := groupReportsOf members reports
+  if head == "" || members.isEmpty || found.length != members.length then .waiting
+  else
+    let stale := found.filter fun report => report.head != head
+    if !stale.isEmpty then .rerun (stale.map (·.place))
+    else if found.any groupFailed then
+      .returned (groupReturnTarget fallback found) found
+        (found.any fun report => report.verdict == DecisionChangesRequested)
+    else .passed found
+
+theorem decideGroup_waits_for_every_report (members : List Int64) (head : String) (fallback : Int64)
+    (reports : List GroupReport) (h : (groupReportsOf members reports).length ≠ members.length) :
+    decideGroup members head fallback reports = .waiting := by
+  simp [decideGroup, h]
+
+private def groupExampleReport (place : Int64) (head verdict : String) (target : Int64) : GroupReport :=
+  { place, head, verdict, returnTo := target, report := "" }
+
+example : decideGroup [2, 3] "h" 1 [groupExampleReport 2 "h" VerdictFail 1] = .waiting := by decide
+
+example : decideGroup [2, 3] "h2" 1
+    [groupExampleReport 2 "h1" VerdictPass 0, groupExampleReport 3 "h2" VerdictPass 0] = .rerun [2] := by decide
+
+example : decideGroup [2, 3] "h" 1
+    [groupExampleReport 2 "h" VerdictFail 2, groupExampleReport 3 "h" DecisionChangesRequested 1] =
+      .returned 1 [groupExampleReport 2 "h" VerdictFail 2, groupExampleReport 3 "h" DecisionChangesRequested 1] true := by decide
+
 def isStepPlace (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place
   ok && step.phase != Retro && step.phase != Merging

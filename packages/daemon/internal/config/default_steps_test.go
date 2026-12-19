@@ -14,36 +14,34 @@ func defaultStepsFile(acme string) string {
 	return strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO: {}\n  ACME: "+acme+"\n", 1)
 }
 
-// todaysSteps is the default steps of this release as a plan writes them: today's line up to the
-// owner's acceptance, with the tester before the reviewer.
+// todaysSteps is the default line, with tester and reviewer joined.
 func todaysSteps(t *testing.T) []plan.Step {
 	t.Helper()
-	steps, err := plan.ParseSteps("planner implementer tester reviewer acceptance:owner")
+	steps, err := plan.ParseSteps("planner implementer tester+reviewer acceptance:owner")
 	if err != nil {
 		t.Fatalf("ParseSteps: %v", err)
 	}
 	return steps
 }
 
-// A missing default_steps keeps each of the five steps separate, both through the loader and
-// through a zero Project. Each returned slice belongs to its caller.
-func TestTheDefaultStepsStaySerialUntilJoinsAreEnabled(t *testing.T) {
+// A missing default_steps joins the tester and reviewer. Each returned slice belongs to its caller.
+func TestTheDefaultStepsJoinTesterAndReviewer(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, defaultStepsFile("{}")), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	want := []plan.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}}
+	want := []plan.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer", Together: true}, {Role: "acceptance", Key: "owner"}}
 	for _, key := range []string{"ACME", "DEMO"} {
 		project := cfg.Projects[key]
 		if project.DefaultSteps != nil {
 			t.Fatalf("%s.DefaultSteps = %+v, want the unset field", key, project.DefaultSteps)
 		}
 		if got := project.RunsByDefault(); !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s.RunsByDefault() = %#v, want the five serial default steps %#v", key, got, want)
+			t.Fatalf("%s.RunsByDefault() = %#v, want default steps %#v", key, got, want)
 		}
 	}
 	if got := (Project{}).RunsByDefault(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Project{}.RunsByDefault() = %#v, want the five serial default steps %#v", got, want)
+		t.Fatalf("Project{}.RunsByDefault() = %#v, want default steps %#v", got, want)
 	}
 	// Each answer is the caller's own: changing one leaves the next whole.
 	first := (Project{}).RunsByDefault()
