@@ -8,9 +8,14 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -28,7 +33,7 @@ type storedCIChecksMap struct {
 func ciChecksMapRows(t *testing.T, database *store.Store) []storedCIChecksMap {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, repo, commit_sha, blob_sha, app_id, apps, entries, workflows
+		select id, repo, commit_sha, blob_sha, app_id, apps, entries, workflows, status_creator_login, status_creator_id
 		from ci_check_maps
 		order by id
 	`)
@@ -39,14 +44,19 @@ func ciChecksMapRows(t *testing.T, database *store.Store) []storedCIChecksMap {
 	var out []storedCIChecksMap
 	for rows.Next() {
 		var row storedCIChecksMap
-		var appID *int64
+		var appID, creatorID *int64
+		var creatorLogin *string
 		var appsJSON, entriesJSON, workflowsJSON []byte
-		if err := rows.Scan(&row.id, &row.repo, &row.commitSHA, &row.blobSHA, &appID, &appsJSON, &entriesJSON, &workflowsJSON); err != nil {
+		if err := rows.Scan(&row.id, &row.repo, &row.commitSHA, &row.blobSHA, &appID, &appsJSON, &entriesJSON, &workflowsJSON,
+			&creatorLogin, &creatorID); err != nil {
 			t.Fatalf("scan ci_check_maps: %v", err)
 		}
 		parsed, err := cichecks.Decode(appID, appsJSON, entriesJSON, workflowsJSON)
 		if err != nil {
 			t.Fatalf("decode ci_check_maps row %d: %v", row.id, err)
+		}
+		if creatorLogin != nil && creatorID != nil {
+			parsed.StatusCreator = &cichecks.StatusCreator{Login: *creatorLogin, ID: *creatorID}
 		}
 		row.parsed = parsed
 		out = append(out, row)
@@ -58,7 +68,8 @@ func ciChecksMapRows(t *testing.T, database *store.Store) []storedCIChecksMap {
 }
 
 // storedCIChecksMapHead is a row of ci_check_map_heads: the repository, the ci_check_maps row of
-// the version that the newest read of its file found, and the commit that read was at.
+// the version that the newest read of its file found, and the commit that read was at; 0 and ""
+// for a row the importer retired.
 type storedCIChecksMapHead struct {
 	repo      string
 	mapID     int64
@@ -69,7 +80,7 @@ type storedCIChecksMapHead struct {
 func ciChecksMapHeads(t *testing.T, database *store.Store) []storedCIChecksMapHead {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select repo, map_id, commit_sha
+		select repo, coalesce(map_id, 0), coalesce(commit_sha, '')
 		from ci_check_map_heads
 		order by repo
 	`)
@@ -102,17 +113,17 @@ func requireCIChecksMapHead(t *testing.T, database *store.Store, repo string, ma
 }
 
 // Three pushes (file added, file unchanged at a new commit, file changed) store two rows, one for
-// each distinct text, in order, with the parsed content, workflows included, and the head row
-// names the version of the last push, at its commit; the unchanged file moves the head row
-// nowhere, and an import of an unmoved head stores nothing. A source whose repository is spelled
-// in upper case keys both tables by its lower-cased form (refs.RepoKey), the form the results read
-// keys heads by.
+// each distinct text, in order, with the parsed content, workflows and the status creator
+// included, and the head row names the version of the last push, at its commit; the unchanged
+// file keeps the head row's version and moves its commit, and an import of an unmoved head stores
+// nothing. A source whose repository is spelled in upper case keys both tables by its lower-cased
+// form (refs.RepoKey), the form the results read keys heads by.
 func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
 	v1 := "app_id: 15368\napps:\n  CodeQL: 57789\nchecks:\n  test / test:\n    - go / unit\n    - go / race\n"
 	v2 := "app_id: 4242\napps:\n  CodeQL: 57789\nchecks:\n  test / test:\n    - bazel / test\n  lint / all:\n    - bazel / lint\n" +
-		"workflows:\n  bazel / test: .github/workflows/ci.yaml\n"
+		"workflows:\n  bazel / test: .github/workflows/ci.yaml\nstatus_creator:\n  login: Widgets-CI\n  id: 7001\n"
 
 	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(v1)}
 	importer, database := newImporterFixture(t, fake)
@@ -129,7 +140,7 @@ func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 		t.Fatalf("push 1 sync: %v", err)
 	}
 
-	// Push 2: new commit, file unchanged: no row, and the head row still names v1 at commitOne.
+	// Push 2: new commit, file unchanged: no row, and the head row names v1 at commitTwo.
 	fake.commit = commitTwo
 	if _, err := importer.Sync(ctx, "CORE", spelled); err != nil {
 		t.Fatalf("push 2 sync: %v", err)
@@ -138,7 +149,7 @@ func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 	if len(afterPush2) != 1 {
 		t.Fatalf("ci_check_maps after push 2 has %d rows, want 1: %#v", len(afterPush2), afterPush2)
 	}
-	requireCIChecksMapHead(t, database, archRepo, afterPush2[0].id, commitOne)
+	requireCIChecksMapHead(t, database, archRepo, afterPush2[0].id, commitTwo)
 
 	// Push 3: file changed.
 	fake.commit = commitThree
@@ -170,10 +181,11 @@ func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 		Workflows: map[string]string{},
 	}
 	wantV2 := cichecks.Map{
-		AppID:     new(int64(4242)),
-		Apps:      map[string]int64{"CodeQL": 57789},
-		Checks:    map[string][]string{"test / test": {"bazel / test"}, "lint / all": {"bazel / lint"}},
-		Workflows: map[string]string{"bazel / test": ".github/workflows/ci.yaml"},
+		AppID:         new(int64(4242)),
+		Apps:          map[string]int64{"CodeQL": 57789},
+		Checks:        map[string][]string{"test / test": {"bazel / test"}, "lint / all": {"bazel / lint"}},
+		Workflows:     map[string]string{"bazel / test": ".github/workflows/ci.yaml"},
+		StatusCreator: &cichecks.StatusCreator{Login: "Widgets-CI", ID: 7001},
 	}
 	if got[0].repo != archRepo || got[0].commitSHA != commitOne || got[0].blobSHA != ciChecksBlobSHA(v1) || !reflect.DeepEqual(got[0].parsed, wantV1) {
 		t.Fatalf("row 0 = %#v, want repo %s commit %s blob %s map %#v", got[0], archRepo, commitOne, ciChecksBlobSHA(v1), wantV1)
@@ -502,8 +514,9 @@ func TestTheFirstSyncReadsTheMapOfAnUnmovedHead(t *testing.T) {
 	}
 }
 
-// A moved head whose .dispatch subtree entries are unchanged makes exactly one
-// GitHub listing (.dispatch) and no blob read.
+// A moved head whose .dispatch subtree entries are unchanged makes exactly one GitHub listing
+// (.dispatch) and no blob read, and the default branch the first sync read stands, so the second
+// sync reads no repository object. The head row keeps its version, at the moved head.
 func TestAnImportOfAMovedHeadWithNothingChangedMakesOneGitHubListing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -528,12 +541,14 @@ func TestAnImportOfAMovedHeadWithNothingChangedMakesOneGitHubListing(t *testing.
 	if gotTrees, gotBlobs := treesAfter-treesBefore, blobsAfter-blobsBefore; gotTrees != 1 || gotBlobs != 0 {
 		t.Fatalf("moved head with unchanged .dispatch made %d tree listings and %d blob reads, want 1 and 0", gotTrees, gotBlobs)
 	}
+	if read := fake.repositoryReadCount(); read != 1 {
+		t.Fatalf("the two syncs read the repository object %d times, want once", read)
+	}
 	rows := ciChecksMapRows(t, database)
 	if len(rows) != 1 {
 		t.Fatalf("ci_check_maps has %d rows, want 1", len(rows))
 	}
-	// The unchanged file moves the head row nowhere: it names the version at the commit that found it.
-	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitOne)
+	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitTwo)
 }
 
 // A refused .dispatch/ci-checks.yaml stores no row and moves no head row, so the importer keeps
@@ -585,10 +600,10 @@ func TestARefusedCIChecksMapIsReadOncePerBlob(t *testing.T) {
 	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitThree)
 }
 
-// A commit with no .dispatch/ci-checks.yaml stores one row whose blob_sha is empty
-// and the head row that names it, and does not store a second row or move the
-// head row when a later commit also holds no file; a failed GitHub read of the
-// file fails the sync rather than silently skipping, and moves no head row.
+// A commit with no .dispatch/ci-checks.yaml stores one row whose blob_sha is empty and the head
+// row that names it, and stores no second row and keeps the head row's version when a later
+// commit also holds no file; a failed GitHub read of the file fails the sync rather than skipping
+// it, and leaves the head row as it was.
 func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -613,7 +628,7 @@ func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testi
 	if rows2 := ciChecksMapRows(t, database); len(rows2) != 1 {
 		t.Fatalf("rows after second absent commit = %d, want 1", len(rows2))
 	}
-	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitOne)
+	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitTwo)
 
 	// Commit 3: file added, but GitHub returns 500 on its blob read -> sync fails.
 	fake.commit = commitThree
@@ -629,7 +644,7 @@ func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testi
 	if rows3 := ciChecksMapRows(t, database); len(rows3) != 1 {
 		t.Fatalf("rows after failed blob read = %d, want 1", len(rows3))
 	}
-	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitOne)
+	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitTwo)
 }
 
 // A branch that moves from A, whose file maps the old job to two jobs, to C, whose file maps it
@@ -686,6 +701,417 @@ func TestABranchThatMovesBackNamesTheVersionOfItsCommitAgain(t *testing.T) {
 		t.Fatalf("the sync back at A logged %v, want one %q line with repo=%s commit=%s old_names=1 new=false:\n%s",
 			imported, ciChecksImportedMessage, archRepo, commitOne, logged.String())
 	}
+}
+
+// markedIssues is each issue check_states_owed holds a mark of, read through q, once each, in order.
+func markedIssues(t *testing.T, q cichecks.Querier) []string {
+	t.Helper()
+	rows, err := q.Query(context.Background(), `select distinct issue_key from check_states_owed order by 1`)
+	if err != nil {
+		t.Fatalf("read the check state marks: %v", err)
+	}
+	marked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the check state marks: %v", err)
+	}
+	return marked
+}
+
+// takeMarks is each issue check_states_owed holds a mark of, which it then clears.
+func takeMarks(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	marked := markedIssues(t, database.Pool)
+	if _, err := database.Pool.Exec(context.Background(), `delete from check_states_owed`); err != nil {
+		t.Fatalf("clear the marks: %v", err)
+	}
+	return marked
+}
+
+// A change of the version a repository's head row names marks the check states owed of each issue
+// that holds an open pull request of that repository, attributed under any letter case or linked,
+// since the settler reads the map of the repository at each such head. A read that finds the
+// version the row names already, a refused file, a closed pull request, another repository's pull
+// request and a rolled-back write of the importer mark nothing.
+func TestAMapChangeMarksTheCheckStatesOwed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	v1 := "checks:\n  test / test:\n    - go / unit\n    - go / race\n"
+	v2 := "checks:\n  test / test:\n    - go / unit\n"
+	commitFour, commitFive := strings.Repeat("4", 40), strings.Repeat("5", 40)
+	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(v1)}
+	importer, database := newImporterFixture(t, fake)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('CORE-1', 'CORE', 1, 'Open here', '{"kind":"user","id":"alice"}', 'U'),
+			('CORE-2', 'CORE', 2, 'Closed here', '{"kind":"user","id":"alice"}', 'V'),
+			('CORE-3', 'CORE', 3, 'Open elsewhere', '{"kind":"user","id":"alice"}', 'W'),
+			('CORE-4', 'CORE', 4, 'Linked here', '{"kind":"user","id":"alice"}', 'X');
+		insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at) values
+			('Legion/Arch', 5, 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5', 'open', 'CORE-1', now()),
+			('legion/arch', 6, 'a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6', 'closed', 'CORE-2', now()),
+			('acme/other', 7, 'a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7', 'open', 'CORE-3', now());
+		insert into issue_external_links (issue_key, url, kind) values ('CORE-4', 'https://github.com/legion/arch/pull/5', 'url');
+		delete from check_states_owed;
+	`); err != nil {
+		t.Fatalf("seed the issues and pull requests: %v", err)
+	}
+	holders := []string{"CORE-1", "CORE-4"}
+	for _, row := range []struct {
+		what, commit, content string
+		want                  []string
+	}{
+		{"the first import", commitOne, v1, holders},
+		{"a moved head with the same file", commitTwo, v1, nil},
+		{"a changed file", commitThree, v2, holders},
+		{"a refused file", commitFour, "unknown_member: true\n", nil},
+	} {
+		fake.commit, fake.ciChecks = row.commit, new(row.content)
+		if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+			t.Fatalf("%s: %v", row.what, err)
+		}
+		if got := takeMarks(t, database); !slices.Equal(got, row.want) {
+			t.Fatalf("%s marked %v, want %v", row.what, got, row.want)
+		}
+	}
+	headsBefore := ciChecksMapHeads(t, database)
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	var readSeq int64
+	if err := tx.QueryRow(ctx, `select nextval('ci_check_map_read_seq')`).Scan(&readSeq); err != nil {
+		t.Fatalf("take a read's place in the order: %v", err)
+	}
+	moved, _, err := writeCIChecksMap(ctx, tx, &ciChecksMapWrite{
+		repo: archRepo, commitSHA: commitFive, blobSHA: "blob-rolled-back", readSeq: readSeq,
+		parsed: cichecks.Map{Apps: map[string]int64{}, Checks: map[string][]string{}, Workflows: map[string]string{}},
+	})
+	if err != nil || !moved {
+		t.Fatalf("the write of a new version in the transaction = moved %v, %v; want moved", moved, err)
+	}
+	if got := markedIssues(t, tx); !slices.Equal(got, holders) {
+		t.Fatalf("the transaction's write marked %v, want %v", got, holders)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("roll back: %v", err)
+	}
+	if got := markedIssues(t, database.Pool); len(got) != 0 {
+		t.Fatalf("the rolled-back write left marks of %v, want none", got)
+	}
+	if got := ciChecksMapHeads(t, database); !reflect.DeepEqual(got, headsBefore) {
+		t.Fatalf("the rolled-back write left the heads %+v, want %+v", got, headsBefore)
+	}
+}
+
+// seedOPSSourceOn gives project OPS a source of archRepo on branch, beside CORE's.
+func seedOPSSourceOn(t *testing.T, database *store.Store, branch string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into projects (key, name, default_assignee) values ('OPS', 'Operations', 'alice');
+		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+			values ('OPS', 'legion/arch', '`+branch+`', 11, '{"kind":"user","id":"alice"}');
+	`); err != nil {
+		t.Fatalf("seed OPS's source of %s on %s: %v", archRepo, branch, err)
+	}
+}
+
+// requireMapHeadOf fails t unless archRepo's map head names the version whose text is content, at
+// commit.
+func requireMapHeadOf(t *testing.T, database *store.Store, content, commit string) {
+	t.Helper()
+	for _, row := range ciChecksMapRows(t, database) {
+		if row.blobSHA == ciChecksBlobSHA(content) {
+			requireCIChecksMapHead(t, database, archRepo, row.id, commit)
+			return
+		}
+	}
+	t.Fatalf("ci_check_maps holds no version of %q: %#v", content, ciChecksMapRows(t, database))
+}
+
+// headRowVersion is the row version (xmin) of archRepo's map head, which every write of the row
+// changes.
+func headRowVersion(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var version string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select xmin::text from ci_check_map_heads where repo = $1`, archRepo).Scan(&version); err != nil {
+		t.Fatalf("read the row version of %s's map head: %v", archRepo, err)
+	}
+	return version
+}
+
+// seedOpenPullRequest gives CORE-1 an open pull request of archRepo, whose check states a change of
+// the repository's map head marks owed.
+func seedOpenPullRequest(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into issues (key, project_key, number, title, created_by, rank)
+			values ('CORE-1', 'CORE', 1, 'Open here', '{"kind":"user","id":"alice"}', 'U');
+		insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at)
+			values ('legion/arch', 5, 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5', 'open', 'CORE-1', now());
+	`); err != nil {
+		t.Fatalf("seed an open pull request of %s: %v", archRepo, err)
+	}
+}
+
+// The map head of a repository takes the file of its default branch alone: CORE's source of
+// legion/arch is on main and OPS's on release, whose files differ. Main's version is the head, and
+// OPS's syncs, of a moved head and of an unchanged one, store no version, write no head row and
+// mark no check state, however the two sources' passes alternate. Once the repository's default
+// branch is release and the hour the importers believe the default branch they read has passed,
+// release's version is the head, and CORE's syncs write nothing.
+func TestOnlyTheDefaultBranchMovesTheHeadRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	onMain := "checks:\n  test / test:\n    - go / unit\n    - go / race\n"
+	onRelease := "checks:\n  test / test:\n    - go / unit\n"
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+	branch.ciChecks = map[string]string{commitOne: onMain, commitTwo: onRelease}
+	branch.moveBranch("release", commitTwo)
+	core, ops, database := twoProcesses(t, branch)
+	clock := clocktest.Held()
+	core.Clock, ops.Clock = clock, clock
+	seedOPSSourceOn(t, database, "release")
+	seedOpenPullRequest(t, database)
+	sync := func(process *Importer, project string) {
+		t.Helper()
+		source, err := process.Sync(ctx, project, archRepo)
+		if err != nil || source.LastError != nil {
+			t.Fatalf("%s's sync: %+v, %v", project, source, err)
+		}
+	}
+
+	sync(core, "CORE")
+	requireMapHeadOf(t, database, onMain, commitOne)
+	takeMarks(t, database)
+	for round := range 3 {
+		before := headRowVersion(t, database)
+		sync(ops, "OPS")
+		if after := headRowVersion(t, database); after != before {
+			t.Fatalf("round %d: OPS's sync of release wrote the map head", round)
+		}
+		sync(core, "CORE")
+		if marked := takeMarks(t, database); len(marked) != 0 {
+			t.Fatalf("round %d: the two sources' syncs marked %v, want nothing", round, marked)
+		}
+	}
+	requireMapHeadOf(t, database, onMain, commitOne)
+	if rows := ciChecksMapRows(t, database); len(rows) != 1 {
+		t.Fatalf("ci_check_maps = %#v, want main's version alone", rows)
+	}
+
+	branch.setDefaultBranch("release")
+	repositories := branch.repositoryReadCount()
+	sync(ops, "OPS")
+	sync(core, "CORE")
+	requireMapHeadOf(t, database, onMain, commitOne)
+	if read := branch.repositoryReadCount() - repositories; read != 0 {
+		t.Fatalf("the syncs within the hour read the repository object %d times, want none", read)
+	}
+
+	clock.Advance(time.Hour)
+	takeMarks(t, database)
+	sync(ops, "OPS")
+	requireMapHeadOf(t, database, onRelease, commitTwo)
+	if marked := takeMarks(t, database); !slices.Equal(marked, []string{"CORE-1"}) {
+		t.Fatalf("the move of the map head to release's version marked %v, want CORE-1", marked)
+	}
+	before := headRowVersion(t, database)
+	sync(core, "CORE")
+	if after := headRowVersion(t, database); after != before {
+		t.Fatal("CORE's sync of main, no longer the default branch, wrote the map head")
+	}
+	requireMapHeadOf(t, database, onRelease, commitTwo)
+}
+
+// requireRetiredMapHead fails t unless archRepo's head row names no version, so ReadHeads answers no
+// map of the repository.
+func requireRetiredMapHead(t *testing.T, database *store.Store) {
+	t.Helper()
+	if got := ciChecksMapHeads(t, database); len(got) != 1 || got[0].mapID != 0 {
+		t.Fatalf("ci_check_map_heads = %+v, want %s's row naming no version", got, archRepo)
+	}
+	heads, err := cichecks.ReadHeads(context.Background(), database.Pool, []string{archRepo})
+	if err != nil {
+		t.Fatalf("ReadHeads: %v", err)
+	}
+	if len(heads) != 0 {
+		t.Fatalf("ReadHeads = %#v, want no map of %s", heads, archRepo)
+	}
+}
+
+// A map head that no enabled source on the repository's default branch can refresh proves nothing:
+// once the default branch is trunk, which no source imports, CORE's sync of main imports its
+// architecture, retires the head, so ReadHeads answers no map, and marks the check states of the
+// repository's open pull request; its next sync writes its newer read into the retired head and
+// marks nothing. A source on trunk then names trunk's version again.
+func TestAMapHeadNoSourceOnTheDefaultBranchCanRefreshIsRetired(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	onMain := "checks:\n  test / test:\n    - go / unit\n"
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles()})
+	branch.ciChecks = map[string]string{commitOne: onMain}
+	importer, _, database := twoProcesses(t, branch)
+	clock := clocktest.Held()
+	importer.Clock = clock
+	seedOpenPullRequest(t, database)
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("CORE's sync of main: %v", err)
+	}
+	requireMapHeadOf(t, database, onMain, commitOne)
+	takeMarks(t, database)
+
+	branch.moveBranch("trunk", commitOne)
+	branch.setDefaultBranch("trunk")
+	clock.Advance(time.Hour)
+	source, err := importer.Sync(ctx, "CORE", archRepo)
+	if err != nil || source.LastError != nil || source.LastCommit == nil || *source.LastCommit != commitOne {
+		t.Fatalf("CORE's sync of main once trunk is the default branch: %+v, %v; want its architecture imported", source, err)
+	}
+	requireRetiredMapHead(t, database)
+	if marked := takeMarks(t, database); !slices.Equal(marked, []string{"CORE-1"}) {
+		t.Fatalf("the retirement marked %v, want CORE-1", marked)
+	}
+	before := headRowVersion(t, database)
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("CORE's next sync: %v", err)
+	}
+	if after := headRowVersion(t, database); after == before {
+		t.Fatal("CORE's next sync wrote no read into the retired head")
+	}
+	requireRetiredMapHead(t, database)
+	if marked := takeMarks(t, database); len(marked) != 0 {
+		t.Fatalf("CORE's next sync marked %v, want nothing", marked)
+	}
+
+	seedOPSSourceOn(t, database, "trunk")
+	if _, err := importer.Sync(ctx, "OPS", archRepo); err != nil {
+		t.Fatalf("OPS's sync of trunk: %v", err)
+	}
+	requireMapHeadOf(t, database, onMain, commitOne)
+	if marked := takeMarks(t, database); !slices.Equal(marked, []string{"CORE-1"}) {
+		t.Fatalf("the source on trunk's import marked %v, want CORE-1", marked)
+	}
+}
+
+// Two projects' sources of one repository share its map head, and neither's source row orders the
+// other's writes: a sync of CORE that read the branch at H1, held while OPS's sync reads it at H2
+// and writes H2's version, leaves H2's version in force when it finishes and stores no version of
+// its own, while its own projection at H1 still lands.
+func TestASlowerReadOfAnotherProjectNeverReplacesANewerMapHead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	v1 := "checks:\n  stale / job:\n    - stale / new\n"
+	v2 := "checks:\n  fresh / job:\n    - fresh / new\n"
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+	branch.ciChecks = map[string]string{commitOne: v1, commitTwo: v2}
+	branch.holdBlobs(commitOne)
+	a, b, database := twoProcesses(t, branch)
+	seedOPSSourceOn(t, database, "main")
+
+	held := syncInBackground(a)
+	branch.waitHeld(t)
+	branch.moveHead(commitTwo)
+	if _, err := b.Sync(ctx, "OPS", archRepo); err != nil {
+		t.Fatalf("OPS's sync at %s: %v", commitTwo, err)
+	}
+	branch.releaseHeld()
+	answer := testwait.Receive(t, "CORE's held sync to finish after release", held)
+	if answer.err != nil || answer.source.LastCommit == nil || *answer.source.LastCommit != commitOne {
+		t.Fatalf("CORE's held sync answered %+v (err %v), want its source at %s", answer.source, answer.err, commitOne)
+	}
+
+	rows := ciChecksMapRows(t, database)
+	if len(rows) != 1 || rows[0].commitSHA != commitTwo || rows[0].blobSHA != ciChecksBlobSHA(v2) {
+		t.Fatalf("ci_check_maps = %#v, want only %s's version", rows, commitTwo)
+	}
+	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitTwo)
+}
+
+// A default branch GitHub does not answer leaves the map head as it is and is logged once, never
+// guessed, and the architecture still imports; once GitHub answers, the head takes the file.
+func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
+	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
+	ctx := context.Background()
+	mapYAML := "checks:\n  test / test:\n    - go / unit\n"
+	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(mapYAML), defaultBranchStatus: http.StatusBadGateway}
+	importer, database := newImporterFixture(t, fake)
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
+
+	for _, commit := range []string{commitOne, commitTwo} {
+		fake.commit = commit
+		source, err := importer.Sync(ctx, "CORE", archRepo)
+		if err != nil || source.LastError != nil || source.LastCommit == nil || *source.LastCommit != commit {
+			t.Fatalf("sync at %s with no default branch: %+v, %v; want the architecture imported", commit, source, err)
+		}
+		if heads := ciChecksMapHeads(t, database); len(heads) != 0 {
+			t.Fatalf("a sync at %s with no default branch wrote the map head %+v", commit, heads)
+		}
+	}
+	var unread []map[string]any
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		if line["msg"] == ciChecksDefaultBranchUnreadMessage {
+			unread = append(unread, line)
+		}
+	}
+	if len(unread) != 1 || unread[0]["repo"] != archRepo {
+		t.Fatalf("logged %v, want one line naming %s:\n%s", unread, archRepo, logged.String())
+	}
+
+	fake.defaultBranchStatus = 0
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("sync once GitHub answers the default branch: %v", err)
+	}
+	requireMapHeadOf(t, database, mapYAML, commitTwo)
+}
+
+// A read of the default branch that began before another read of the same repository and answers
+// after it never replaces that newer answer: CORE's source is on main and OPS's on release, in one
+// process. CORE's read is held answering main, the default branch becomes release, and OPS's read
+// names release and imports release's map. Once CORE's read answers main, CORE decides by release,
+// so it writes no map head, release's version stays the head, and the next syncs of both sources
+// believe release with no read of the repository object.
+func TestAHeldOlderDefaultBranchReadNeverReplacesANewerOne(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	onMain := "checks:\n  test / test:\n    - go / unit\n    - go / race\n"
+	onRelease := "checks:\n  test / test:\n    - go / unit\n"
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+	branch.ciChecks = map[string]string{commitOne: onMain, commitTwo: onRelease}
+	branch.moveBranch("release", commitTwo)
+	importer, _, database := twoProcesses(t, branch)
+	seedOPSSourceOn(t, database, "release")
+
+	branch.holdNextRepositoryRead(0)
+	held := syncInBackground(importer)
+	branch.waitHeld(t)
+	branch.setDefaultBranch("release")
+	if _, err := importer.Sync(ctx, "OPS", archRepo); err != nil {
+		t.Fatalf("OPS's sync of release: %v", err)
+	}
+	requireMapHeadOf(t, database, onRelease, commitTwo)
+	branch.releaseHeld()
+	answer := testwait.Receive(t, "CORE's sync to finish after its read of the default branch", held)
+	if answer.err != nil || answer.source.LastCommit == nil || *answer.source.LastCommit != commitOne {
+		t.Fatalf("CORE's sync answered %+v (err %v), want its source at %s", answer.source, answer.err, commitOne)
+	}
+	requireMapHeadOf(t, database, onRelease, commitTwo)
+
+	reads, before := branch.repositoryReadCount(), headRowVersion(t, database)
+	for _, project := range []string{"CORE", "OPS"} {
+		if _, err := importer.Sync(ctx, project, archRepo); err != nil {
+			t.Fatalf("%s's next sync: %v", project, err)
+		}
+	}
+	if read := branch.repositoryReadCount() - reads; read != 0 {
+		t.Fatalf("the next syncs read the repository object %d times, want none", read)
+	}
+	if after := headRowVersion(t, database); after == before {
+		t.Fatal("OPS's next sync wrote no read of the map head; the process does not believe release")
+	}
+	requireMapHeadOf(t, database, onRelease, commitTwo)
 }
 
 // dispatchListingCommit is the commit of cybermonklabs/legion whose .dispatch listing

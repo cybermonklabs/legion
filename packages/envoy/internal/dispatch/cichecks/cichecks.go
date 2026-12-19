@@ -1,13 +1,13 @@
-// Package cichecks holds the schema and validation rules for a repository's
-// .dispatch/ci-checks.yaml file. That file names the repository's CI GitHub
-// App, any check-run names produced by another App, the mapping from old
-// check-run names to the check runs that prove them now, and the workflow file
-// whose run proves a check-run name. The package is pure Go with no database
-// and no GitHub client code.
+// Package cichecks holds a repository's .dispatch/ci-checks.yaml: its schema and rules (Parse), the
+// App that proves a check-run name (Map.AppOf), the check-run names that prove an old name now
+// (Map.Checks), the workflow file whose run proves a name (Map.Workflows), and the read of the
+// version each repository's head row names (ReadHeads). The architecture importer stores the
+// versions.
 package cichecks
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -63,15 +64,24 @@ const (
 )
 
 // Map is a validated .dispatch/ci-checks.yaml file. AppID is nil when the file
-// names no default CI App. Apps, Checks and Workflows are always non-nil after
-// Parse or Decode, and each slice in Checks keeps the mapped names in the
-// file's order. Workflows maps a check-run name to the path of the workflow
-// file whose run proves it.
+// names no default CI App, and StatusCreator nil when it names no status
+// creator, which Dispatch stores and decides nothing by. Apps, Checks and
+// Workflows are always non-nil after Parse, Decode or ReadHeads, and each slice
+// in Checks keeps the mapped names in the file's order. Workflows maps a
+// check-run name to the path of the workflow file whose run proves it.
 type Map struct {
-	AppID     *int64              `yaml:"app_id"`
-	Apps      map[string]int64    `yaml:"apps"`
-	Checks    map[string][]string `yaml:"checks"`
-	Workflows map[string]string   `yaml:"workflows"`
+	AppID         *int64              `yaml:"app_id"`
+	Apps          map[string]int64    `yaml:"apps"`
+	Checks        map[string][]string `yaml:"checks"`
+	Workflows     map[string]string   `yaml:"workflows"`
+	StatusCreator *StatusCreator      `yaml:"status_creator"`
+}
+
+// StatusCreator is the GitHub account whose commit statuses count as CI's: its login and its
+// numeric account id, which GitHub never reuses as it may a freed login.
+type StatusCreator struct {
+	Login string `yaml:"login"`
+	ID    int64  `yaml:"id"`
 }
 
 // Parse validates and decodes a .dispatch/ci-checks.yaml file. An empty file
@@ -161,6 +171,15 @@ func Parse(content []byte) (Map, error) {
 		}
 	}
 
+	if creator := raw.StatusCreator; creator != nil {
+		if creator.Login == "" {
+			return Map{}, fmt.Errorf("%s: status_creator: login must not be empty", Path)
+		}
+		if creator.ID <= 0 {
+			return Map{}, fmt.Errorf("%s: status_creator: id must be a positive integer, got %d", Path, creator.ID)
+		}
+	}
+
 	if raw.Apps == nil {
 		raw.Apps = map[string]int64{}
 	}
@@ -218,6 +237,60 @@ func (m Map) AppOf(name string) int64 {
 		return *m.AppID
 	}
 	return GitHubActionsAppID
+}
+
+// Querier is the one method ReadHeads needs, which the store's pool and a transaction both have.
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// ReadHeads reads, in one statement, the version that each repository's head row names
+// (ci_check_map_heads joined to ci_check_maps), its renames and workflows included, keyed by the
+// lower-cased owner/name; a repository with no head row, or whose head row the importer retired, is
+// absent, and the empty Map applies to it. No repository sends no statement.
+func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, error) {
+	heads := map[string]Map{}
+	if len(repos) == 0 {
+		return heads, nil
+	}
+	keys := make([]string, len(repos))
+	for i, repo := range repos {
+		keys[i] = strings.ToLower(repo)
+	}
+	rows, err := q.Query(ctx, `
+		select h.repo, m.app_id, m.apps, m.entries, m.workflows, m.status_creator_login, m.status_creator_id
+		from ci_check_map_heads h
+		join ci_check_maps m on m.id = h.map_id
+		where h.repo = any($1)
+	`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the CI checks maps of %d repositories: %w", len(keys), err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			repo                     string
+			appID                    *int64
+			apps, entries, workflows []byte
+			creatorLogin             *string
+			creatorID                *int64
+		)
+		if err := rows.Scan(&repo, &appID, &apps, &entries, &workflows, &creatorLogin, &creatorID); err != nil {
+			return nil, fmt.Errorf("scan the CI checks map heads: %w", err)
+		}
+		read, err := Decode(appID, apps, entries, workflows)
+		if err != nil {
+			return nil, fmt.Errorf("the CI checks map of %s: %w", repo, err)
+		}
+		if creatorLogin != nil && creatorID != nil {
+			read.StatusCreator = &StatusCreator{Login: *creatorLogin, ID: *creatorID}
+		}
+		heads[repo] = read
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the CI checks map heads: %w", err)
+	}
+	return heads, nil
 }
 
 func emptyMap() Map {

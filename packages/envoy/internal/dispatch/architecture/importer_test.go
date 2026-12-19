@@ -1,6 +1,7 @@
 package architecture
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -106,6 +107,11 @@ type fakeSource struct {
 	blobStatus         int
 	ciChecksBlobStatus int
 	repos              map[string]*fakeRepo
+	// defaultBranch is every repository's default branch in the repository object, main where it
+	// is empty, and defaultBranchStatus, when not zero, answers each read of that object with that
+	// status and GitHub's error body instead.
+	defaultBranch       string
+	defaultBranchStatus int
 	// treeShaFollowsCommit makes every commit answer a distinct subtree sha
 	// even for identical files, so a test can force the full projection path.
 	treeShaFollowsCommit bool
@@ -124,6 +130,7 @@ type fakeSource struct {
 	headReads         int
 	treeReads         int
 	blobReads         int
+	repositoryReads   int
 	// blobs is the hold holdArchBlobs (or another repository's holdBlobs)
 	// stops its reads at, and installations the one holdInstallations stops
 	// its lookups at.
@@ -275,6 +282,14 @@ func (f *fakeSource) lookups() (installations, heads int) {
 	return f.installationReads, f.headReads
 }
 
+// repositoryReadCount is how many reads of a repository object (GET /repos/{owner}/{repo}) the
+// fake answered.
+func (f *fakeSource) repositoryReadCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.repositoryReads
+}
+
 func (f *fakeSource) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
@@ -309,6 +324,24 @@ func (f *fakeSource) handler() http.Handler {
 			"token": "ghs_fake_source", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
 		}); err != nil {
 			f.t.Errorf("encode token: %v", err)
+		}
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.repositoryReads++
+		f.mu.Unlock()
+		if _, ok := f.repo(r); !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if f.defaultBranchStatus != 0 {
+			writeStatus(w, f.defaultBranchStatus)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"full_name": r.PathValue("owner") + "/" + r.PathValue("repo"), "default_branch": cmp.Or(f.defaultBranch, "main"),
+		}); err != nil {
+			f.t.Errorf("encode repository: %v", err)
 		}
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
@@ -2126,8 +2159,8 @@ func TestTheLegacySourceResyncsThroughTheUnchangedHeadShortcut(t *testing.T) {
 	client := newGitHubClient(t, fake.handler())
 	database := storetest.Open(t)
 	// One multi-statement Exec takes no parameters, so the commit is spelled into the text. The
-	// version of the CI checks map and the head row that names it put the repository past its first
-	// read of the map, which a sync of an unmoved head makes once.
+	// repository's head row names a version of its CI checks map at this commit, so the source is
+	// past its first read of the map and takes the unchanged-head shortcut.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by, last_sync_at, last_commit, last_tree_sha)
@@ -2135,10 +2168,9 @@ func TestTheLegacySourceResyncsThroughTheUnchangedHeadShortcut(t *testing.T) {
 		insert into architecture_snapshots (id, project_key, commit, files) values (700, 'CORE', '`+commitOne+`', '{}');
 		insert into components (project_key, id, title, prose, snapshot_id, source_id) values
 			('CORE', 'legacy', 'Legacy', 'From before.', 700, 0), ('CORE', 'other', 'Other', 'Also.', 700, 0);
-		insert into ci_check_maps (repo, commit_sha, blob_sha, apps, entries, workflows) values
-			('legion/arch', '`+commitOne+`', '', '{}', '{}', '{}');
-		insert into ci_check_map_heads (repo, map_id, commit_sha)
-			select repo, id, commit_sha from ci_check_maps where repo = 'legion/arch';
+		insert into ci_check_maps (repo, commit_sha, blob_sha, apps) values ('legion/arch', '`+commitOne+`', '', '{}');
+		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
+			select repo, id, commit_sha, nextval('ci_check_map_read_seq') from ci_check_maps where repo = 'legion/arch';
 	`); err != nil {
 		t.Fatalf("seed the legacy source: %v", err)
 	}
@@ -2205,12 +2237,13 @@ func TestSyncProjectLeavesOutASourceDeletedMidCall(t *testing.T) {
 }
 
 // movingBranch is archRepo's main branch as a GitHub the test pushes to while a sync is in
-// flight: the head is whatever the test last moved it to, each commit answers its own files
-// (the subtree sha derived from them, the blob shas naming their commit) and its own
-// .dispatch/ci-checks.yaml, the text ciChecks holds for it, and one read can be held — the next
-// head lookup, answering the head as it stood when the lookup arrived or the status the test
-// named, or every blob read of one commit — until the test releases it, so another process's sync
-// lands while the held one is mid-fetch.
+// flight: the head is whatever the test last moved it to, each commit answers its own files and
+// its own .dispatch/ci-checks.yaml where ciChecks holds one (the subtree sha derived from the
+// files, the note blob shas naming their commit, and the map's blob sha derived from its text, as
+// git's, so two commits holding one text hold one blob), and one read can be held — the next head
+// lookup, answering the head as it stood when the lookup arrived or the status the test named, the
+// next read of the repository object, or every blob read of one commit, its map's text among them
+// — until the test releases it, so another process's sync lands while the held one is mid-fetch.
 type movingBranch struct {
 	t *testing.T
 	// hold is the one read held open at a time, with the channels and the cleanup that releases
@@ -2226,6 +2259,17 @@ type movingBranch struct {
 	// that status with GitHub's error body for it (writeStatus).
 	heldHeadStatus int
 	holdBlobsOf    string
+	// branches holds the head of each branch other than the one head moves, by name, and "" for a
+	// branch GitHub no longer has; a lookup of a branch it does not name answers head.
+	// defaultBranch is the repository object's default branch, main where it is empty, and
+	// repositoryReads counts the reads of that object. holdRepository holds the next of those
+	// reads, which answers the default branch as it stood when the read arrived, or
+	// heldRepositoryStatus where that is not zero.
+	branches             map[string]string
+	defaultBranch        string
+	repositoryReads      int
+	holdRepository       bool
+	heldRepositoryStatus int
 }
 
 func newMovingBranch(t *testing.T, head string, commits map[string]map[string]string) *movingBranch {
@@ -2237,6 +2281,31 @@ func (b *movingBranch) moveHead(commit string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.head = commit
+}
+
+// moveBranch pushes commit as the head of the branch name, which head does not move.
+func (b *movingBranch) moveBranch(name, commit string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.branches == nil {
+		b.branches = map[string]string{}
+	}
+	b.branches[name] = commit
+}
+
+// setDefaultBranch makes name the repository's default branch, as a change of the repository's
+// settings does.
+func (b *movingBranch) setDefaultBranch(name string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.defaultBranch = name
+}
+
+// repositoryReadCount is how many reads of the repository object the branch answered.
+func (b *movingBranch) repositoryReadCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.repositoryReads
 }
 
 // holdNextHeadLookup holds the next head lookup; holdBlobs holds every blob read of commit.
@@ -2253,6 +2322,14 @@ func (b *movingBranch) holdNextHeadLookupAnswering(status int) {
 	defer b.mu.Unlock()
 	b.holdHead = true
 	b.heldHeadStatus = status
+}
+
+// holdNextRepositoryRead holds the next read of the repository object, which then answers status
+// where it is not zero, else the default branch as it stood when the read arrived.
+func (b *movingBranch) holdNextRepositoryRead(status int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.holdRepository, b.heldRepositoryStatus = true, status
 }
 
 func (b *movingBranch) holdBlobs(commit string) {
@@ -2279,6 +2356,10 @@ func (b *movingBranch) handler() http.Handler {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		head, hold, status := b.head, b.holdHead, b.heldHeadStatus
+		named, ok := b.branches[r.PathValue("branch")]
+		if ok {
+			head = named
+		}
 		b.holdHead, b.heldHeadStatus = false, 0
 		b.mu.Unlock()
 		if hold {
@@ -2288,7 +2369,31 @@ func (b *movingBranch) handler() http.Handler {
 			writeStatus(w, status)
 			return
 		}
+		if ok && named == "" {
+			writeNoCommit(w, r)
+			return
+		}
 		writeCommit(w, r, head)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		b.repositoryReads++
+		branch := cmp.Or(b.defaultBranch, "main")
+		hold, status := b.holdRepository, b.heldRepositoryStatus
+		b.holdRepository, b.heldRepositoryStatus = false, 0
+		b.mu.Unlock()
+		if hold {
+			b.wait(r)
+		}
+		if status != 0 {
+			writeStatus(w, status)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"full_name": r.PathValue("owner") + "/" + r.PathValue("repo"), "default_branch": branch,
+		}); err != nil {
+			b.t.Errorf("encode repository: %v", err)
+		}
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
@@ -2300,7 +2405,7 @@ func (b *movingBranch) handler() http.Handler {
 		if dir == dispatchDir {
 			mapSHA := ""
 			if hasMap {
-				mapSHA = commit + "." + cichecks.FileName
+				mapSHA = ciChecksBlobSHA(mapYAML)
 			}
 			dispatchTree(b.t, w, subSHA, mapSHA, len(mapYAML))
 			return
@@ -2323,13 +2428,22 @@ func (b *movingBranch) handler() http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
-		commit, name, _ := strings.Cut(r.PathValue("sha"), ".")
+		sha := r.PathValue("sha")
 		b.mu.Lock()
-		content, ok := b.commits[commit][name]
-		if name == cichecks.FileName {
-			content, ok = b.ciChecks[commit]
+		var content string
+		var ok, hold bool
+		if strings.HasPrefix(sha, "blob-cichecks-") {
+			for commit, text := range b.ciChecks {
+				if ciChecksBlobSHA(text) == sha {
+					content, ok = text, true
+					hold = hold || commit == b.holdBlobsOf
+				}
+			}
+		} else {
+			commit, name, _ := strings.Cut(sha, ".")
+			content, ok = b.commits[commit][name]
+			hold = commit == b.holdBlobsOf
 		}
-		hold := commit == b.holdBlobsOf
 		b.mu.Unlock()
 		if hold {
 			b.wait(r)

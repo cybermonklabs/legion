@@ -41,6 +41,16 @@ func TestParseValidMaps(t *testing.T) {
 			want: Map{AppID: &app15368, Apps: map[string]int64{}, Checks: map[string][]string{}, Workflows: map[string]string{}},
 		},
 		{
+			name: "status_creator only",
+			yaml: "status_creator:\n  login: ci-bot\n  id: 4242\n",
+			want: Map{
+				Apps:          map[string]int64{},
+				Checks:        map[string][]string{},
+				Workflows:     map[string]string{},
+				StatusCreator: &StatusCreator{Login: "ci-bot", ID: 4242},
+			},
+		},
+		{
 			name: "full map preserving mapped name order",
 			yaml: "" +
 				"app_id: 999\n" +
@@ -54,7 +64,8 @@ func TestParseValidMaps(t *testing.T) {
 				"    - go / lint\n" +
 				"workflows:\n" +
 				"  go / race: .github/workflows/run-required-jobs.yaml\n" +
-				"  CodeQL: .github/workflows/codeql.yml\n",
+				"  CodeQL: .github/workflows/codeql.yml\n" +
+				"status_creator: {login: Widgets-CI, id: 7001}\n",
 			want: Map{
 				AppID: &app999,
 				Apps: map[string]int64{
@@ -68,6 +79,7 @@ func TestParseValidMaps(t *testing.T) {
 					"go / race": ".github/workflows/run-required-jobs.yaml",
 					"CodeQL":    ".github/workflows/codeql.yml",
 				},
+				StatusCreator: &StatusCreator{Login: "Widgets-CI", ID: 7001},
 			},
 		},
 		{
@@ -380,6 +392,26 @@ func TestParseRefusesEachRule(t *testing.T) {
 			name:    "rule 7: workflow file not a string",
 			content: []byte("workflows:\n  job:\n    - a.yaml\n"),
 			wantAll: []string{"cannot unmarshal"},
+		},
+		{
+			name:    "status_creator with no login",
+			content: []byte("status_creator:\n  id: 4242\n"),
+			wantAll: []string{"status_creator", "login", "empty"},
+		},
+		{
+			name:    "status_creator with an id of zero",
+			content: []byte("status_creator:\n  login: ci-bot\n  id: 0\n"),
+			wantAll: []string{"status_creator", "id", "positive"},
+		},
+		{
+			name:    "status_creator with a negative id",
+			content: []byte("status_creator:\n  login: ci-bot\n  id: -3\n"),
+			wantAll: []string{"status_creator", "id", "positive"},
+		},
+		{
+			name:    "status_creator with an unknown key",
+			content: []byte("status_creator:\n  login: ci-bot\n  id: 4242\n  app_id: 15368\n"),
+			wantAll: []string{"app_id", "not found"},
 		},
 	}
 

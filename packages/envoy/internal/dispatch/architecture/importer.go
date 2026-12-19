@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -36,31 +35,7 @@ const (
 	dispatchDir    = ".dispatch"
 	archSubdirName = "architecture"
 	SourceDir      = dispatchDir + "/" + archSubdirName
-
-	ciChecksImportedMessage = "dispatch: imported the CI checks map"
-	ciChecksRefusedMessage  = "dispatch: refused the CI checks map"
 )
-
-// isDispatchEntry is the keep rule of a sync's first listing, the one of .dispatch: the
-// architecture subtree, whose id says whether the notes moved, and the CI checks map.
-func isDispatchEntry(name string, kind notes.Kind) bool {
-	return (name == archSubdirName && kind == notes.KindDirectory) ||
-		(name == cichecks.FileName && kind == notes.KindFile)
-}
-
-// ciChecksMapWrite is the version of a repository's CI checks map a sync names in the
-// repository's head row, in the transaction of the write that ends the sync: the repository's key
-// (refs.RepoKey), the commit the sync read, the file's blob id, empty where the commit holds no
-// file, and the map, whose Apps, Checks and Workflows are never nil. id is the ci_check_maps row
-// of the version where the table holds it already (storedCIChecksMap), and 0 for a version the
-// sync read from GitHub, which the write stores as a new row.
-type ciChecksMapWrite struct {
-	id        int64
-	repo      string
-	commitSHA string
-	blobSHA   string
-	parsed    cichecks.Map
-}
 
 var ErrNoSource = errors.New("no architecture source configured")
 
@@ -132,10 +107,10 @@ type Importer struct {
 	// runs records nothing. Nil records nothing.
 	GitHubReads githubreads.Recorder
 
-	// Clock is the clock each flight's deadline (syncTimeout) runs on. Nil, which every
-	// deployment leaves it, is clock.Real(); a test hands a clocktest.Fake and moves it past the
-	// deadline once the flight has armed it, rather than waiting the deadline out on the wall
-	// clock.
+	// Clock is the clock each flight's deadline (syncTimeout) runs on, and the one the default
+	// branches the importer read are believed on (defaultBranchTTL). Nil, which every deployment
+	// leaves it, is clock.Real(); a test hands a clocktest.Fake and moves it past the deadline once
+	// the flight has armed it, rather than waiting the deadline out on the wall clock.
 	Clock clock.Clock
 
 	// PushIntakeHold names the hold (duty_holds) under which the one process that delivers from the
@@ -152,6 +127,11 @@ type Importer struct {
 	// this process's memory alone, one entry for each repository, so a restart reads each refused
 	// file once more.
 	refusedMaps sync.Map
+
+	// defaultBranches holds what the importer knows of each repository's default branch, by its
+	// key (mapAuthority). defaultBranchesMu guards it, and is never held over a read of GitHub.
+	defaultBranchesMu sync.Mutex
+	defaultBranches   map[string]*defaultBranchState
 
 	// owner outlives every caller: the process stopping (Close) is the only
 	// thing that cancels a flight, since a flight runs on behalf of callers
@@ -479,7 +459,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 // and the row version the sync began from, so neither a concurrent PUT nor
 // another sync that recorded since is overstamped. No event either way. The CI
 // checks map version the sync takes, if any, and the head row that names it are
-// written in the same transaction, under the row lock that update takes.
+// written in the same transaction under that row version's guard.
 func (i *Importer) touch(ctx context.Context, source loadedSource, commit string, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
 	var updated model.ArchitectureSource
 	var mapMoved, mapAdded bool
@@ -512,130 +492,6 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 		return updated, errSuperseded
 	}
 	return updated, errSourceMoved
-}
-
-// ciChecksMapHeadBlob is the blob id of the version of the CI checks map that the head row of the
-// repository key repo names (ci_check_map_heads), empty for the version of a commit that held no
-// file, and nil where the repository has no head row.
-func (i *Importer) ciChecksMapHeadBlob(ctx context.Context, repo string) (*string, error) {
-	var blobSHA string
-	err := i.store.Pool.QueryRow(ctx, `
-		select m.blob_sha
-		from ci_check_map_heads h
-		join ci_check_maps m on m.id = h.map_id
-		where h.repo = $1
-	`, repo).Scan(&blobSHA)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the head CI checks map of %s: %w", repo, err)
-	}
-	return &blobSHA, nil
-}
-
-// storedCIChecksMap is the version of the CI checks map of the repository key repo whose blob id
-// is blob, as ci_check_maps holds it, for a sync at commit to name in the head row; nil where the
-// table holds no such version. A row the importer stored is one cichecks.Parse took, so one that
-// does not decode is a failed read of Dispatch's own database.
-func (i *Importer) storedCIChecksMap(ctx context.Context, repo, commit, blob string) (*ciChecksMapWrite, error) {
-	var (
-		id                       int64
-		appID                    *int64
-		apps, entries, workflows []byte
-	)
-	err := i.store.Pool.QueryRow(ctx, `
-		select id, app_id, apps, entries, workflows from ci_check_maps where repo = $1 and blob_sha = $2
-	`, repo, blob).Scan(&id, &appID, &apps, &entries, &workflows)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the CI checks map of %s at blob %q: %w", repo, blob, err)
-	}
-	parsed, err := cichecks.Decode(appID, apps, entries, workflows)
-	if err != nil {
-		return nil, fmt.Errorf("the CI checks map of %s at blob %q: %w", repo, blob, err)
-	}
-	return &ciChecksMapWrite{id: id, repo: repo, commitSHA: commit, blobSHA: blob, parsed: parsed}, nil
-}
-
-// writeCIChecksMap writes write, where it is not nil, in tx: it stores its version as a new row
-// of ci_check_maps where write holds no row's id (insertCIChecksMap, added), and points its
-// repository's head row at that version where the row names another one or there is none
-// (moved). A head row that names the version already moves nothing.
-func writeCIChecksMap(ctx context.Context, tx pgx.Tx, write *ciChecksMapWrite) (moved, added bool, err error) {
-	if write == nil {
-		return false, false, nil
-	}
-	mapID := write.id
-	if mapID == 0 {
-		if mapID, added, err = insertCIChecksMap(ctx, tx, write); err != nil {
-			return false, false, err
-		}
-	}
-	tag, err := tx.Exec(ctx, `
-		insert into ci_check_map_heads (repo, map_id, commit_sha)
-		values ($1, $2, $3)
-		on conflict (repo) do update
-		set map_id = excluded.map_id, commit_sha = excluded.commit_sha, updated_at = now()
-		where ci_check_map_heads.map_id is distinct from excluded.map_id
-	`, write.repo, mapID, write.commitSHA)
-	if err != nil {
-		return false, false, fmt.Errorf("point the CI checks map head of %s at %s: %w", write.repo, write.commitSHA, err)
-	}
-	return tag.RowsAffected() > 0, added, nil
-}
-
-// insertCIChecksMap stores write's version as a new row of ci_check_maps in tx, and answers the
-// row's id and whether this insert added it: a version of the same repository and blob id that
-// another sync stored first adds no row, and its id is that row's.
-func insertCIChecksMap(ctx context.Context, tx pgx.Tx, write *ciChecksMapWrite) (int64, bool, error) {
-	appsJSON, err := json.Marshal(write.parsed.Apps)
-	if err != nil {
-		return 0, false, fmt.Errorf("encode CI checks map apps: %w", err)
-	}
-	entriesJSON, err := json.Marshal(write.parsed.Checks)
-	if err != nil {
-		return 0, false, fmt.Errorf("encode CI checks map entries: %w", err)
-	}
-	workflowsJSON, err := json.Marshal(write.parsed.Workflows)
-	if err != nil {
-		return 0, false, fmt.Errorf("encode CI checks map workflows: %w", err)
-	}
-	var id int64
-	err = tx.QueryRow(ctx, `
-		insert into ci_check_maps (repo, commit_sha, blob_sha, app_id, apps, entries, workflows)
-		values ($1, $2, $3, $4, $5, $6, $7)
-		on conflict (repo, blob_sha) do nothing
-		returning id
-	`, write.repo, write.commitSHA, write.blobSHA, write.parsed.AppID, appsJSON, entriesJSON, workflowsJSON).Scan(&id)
-	added := err == nil
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `
-			select id from ci_check_maps where repo = $1 and blob_sha = $2
-		`, write.repo, write.blobSHA).Scan(&id)
-	}
-	if err != nil {
-		return 0, false, fmt.Errorf("record the CI checks map of %s at %s: %w", write.repo, write.commitSHA, err)
-	}
-	return id, added, nil
-}
-
-// logStoredCIChecksMap logs write once its transaction committed it, where the repository's head
-// row moved to its version (moved): the repository, the commit, the count of old names and
-// whether the version is a row the write added (added). A write that moved no head row logs
-// nothing.
-func logStoredCIChecksMap(write *ciChecksMapWrite, moved, added bool) {
-	if !moved {
-		return
-	}
-	slog.Info(ciChecksImportedMessage,
-		"repo", write.repo,
-		"commit", write.commitSHA,
-		"old_names", len(write.parsed.Checks),
-		"new", added,
-	)
 }
 
 func (i *Importer) loadSourceByRepo(ctx context.Context, project, repo string) (loadedSource, error) {
@@ -854,8 +710,8 @@ func (i *Importer) project(
 	treeSHA string,
 	files map[string][]byte,
 	parsed notes.Model,
-	mapWrite *ciChecksMapWrite,
 	flight *syncFlight,
+	mapWrite *ciChecksMapWrite,
 ) (model.ArchitectureSource, error) {
 	parsed.Components = proseLineFeeds(parsed.Components)
 	encoded, err := json.Marshal(snapshotFiles(files))
@@ -1118,7 +974,7 @@ func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(inde
 // any, with the head row that names it, in the same transaction. The event fires
 // only when the error text first appears or changes, so a source that has been
 // broken for a day emits one event, not one every five minutes.
-func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, mapWrite *ciChecksMapWrite, flight *syncFlight) (model.ArchitectureSource, error) {
+func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
 	message := capFailureMessage(failure)
 	tx, err := i.store.Pool.Begin(ctx)
 	if err != nil {
