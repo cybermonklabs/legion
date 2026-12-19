@@ -7989,6 +7989,11 @@
       "name": "Workflow.Witnesses.ReachMergeMissing.control_own_head_only",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
       "test": "TestLean_Witnesses_ReachMergeMissing_control_own_head_only"
+    },
+    {
+      "name": "Workflow.Witnesses.SiblingTesters.route_stalls",
+      "module": "Cores.Workflow.Witnesses.SiblingTesters",
+      "test": "TestLean_Witnesses_SiblingTesters_route_stalls"
     }
   ],
   "faults": [
