@@ -617,6 +617,16 @@ From the first complete pass after the restart that reads the settings, each pul
 The complete pass lists every open pull request but reads only those with an approving review at any commit or with reviews past the list's first page, and those Dispatch holds approved, queued or with their reviews unread (`readOpen`, `readRetained`).
 So at its cutover a repository's other pull requests hold no read of the check: in check mode the window takes the check as unread where the head's checks name a run of it, and the complete pass reads each of those.
 
+`DISPATCH_MERGE_BOT_STACKS` names the repositories whose merge-bot stack route is proven: comma-separated `owner/name` entries, each trimmed, lowercased, one of `DISPATCH_MERGE_WINDOW_REPOS` and named once.
+A repository is proven by a run in a throwaway repository with the same rules, in which one squash `merge-async` call on a GitHub stack's top layer, made as land mode makes it, landed every layer of the stack as tested.
+Until a repository is named, the merge bot's land mode leaves every layer of a GitHub stack, the lowest one included, out of its groups with the reason `stack_not_proven`, and takes the other pull requests as before; print and stage mode take stacks whatever the setting says.
+A blank setting names no repository, and Dispatch refuses to start on any other entry, naming the setting and the entry.
+The deployment's Dispatch component renders it from `mergeBotStacks`, and refuses that input for a repository outside `mergeWindowRepos`.
+
+`GET /api/v2/merge-bot/journal?repo=<owner/name>&day=<YYYY-MM-DD>` reads the merge bot's merge journal, `merge_bot_merges`: one entry for each unit the bot lands or tries to land, a pull request or a GitHub stack's unit, written before the bot posts `merge-bot` success on its heads, and the `drained` row drain mode writes.
+Each entry holds `staging` (empty for a `drained` row), `action` (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), `main_before` (the commit of the default branch the bot read before its post), `layers` (bottom first: `number`, the tested `head`, and `commit`, the squash commit its merge made, empty until it merged), `refused_reason` (GitHub's refusal of the merge, its failure of a stack merge, or, as `merged outside the landing: …`, why a merge the bot found is not its own), `intended_at`, `posted_at` and `confirmed_at`.
+For a confirmed stack entry (`confirmed_at` set), the first layer's squash commit has `main_before` as its parent, and each later layer's the layer below's.
+
 Roll the listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
@@ -7011,6 +7021,9 @@ A query Postgres's query parser cannot hold, more than about 30 dashes before on
 A search of the present ranks its keyword half by BM25 over `search_items` (Keyword search of the present, below): a question of plain words matches an item that holds any of them, and BM25 weighs a rare word above a common one.
 The keyword half of a search at a past time (`as_of`) matches what the question's `websearch_to_tsquery` matches, which ANDs adjacent words within each side of an `OR` and takes either side, and ranks each kind by `ts_rank_cd` (A search at a past time reads the keyword table, below); its meaning half is not held to the question's words.
 The operator forms a person writes — a `"phrase"`, an `OR`, a `-word` — are `websearch_to_tsquery`'s own reading at either time, and the answer names the ones it read (`query.operators`, `contracts.SearchOperator*`).
+Only `OR` in capitals is the operator: before `websearch_to_tsquery` reads the question, search puts in double quotes of its own each word outside the person's double quotes that is an `or` written in any other case, or begins with one and goes on past a mark that ends no word, up to where `websearch_to_tsquery` ends the word (`searchWebsearchText`).
+So `or` is a word, which the english configuration drops as a stop word, as a web search does, and an address, a host or a path that begins with it (`or@theorem.dev`, `or.example.com`, `or/x`) stays one word.
+`websearch_to_tsquery` reads an `or` in any case as `OR`, so a question in a sentence (`in a day or two`, `a layer on top of it or something`) asked for either half of it; an `or` inside a quoted phrase stays the phrase's own word.
 No search runs a second search over fewer of a question's words, so `query.broadened` is false in every answer.
 
 Three filters narrow every leg of a search beside `project`, each in the arm itself rather than over the page, so a filtered search reads its own matches as deep as any other search reads (`searchRowFilters`):
@@ -7199,11 +7212,11 @@ Every server Dispatch runs on must set `pg_textsearch.compress_segments` off (pr
 1.5.1's compressed posting reader reads a fixed 898 bytes from where a posting block starts, past the end of a segment whose last block starts near it, and every search and vacuum that reads such an index then fails with `XX000 Invalid logical page` until a `REINDEX` ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584), fixed in 1.6.0;
 `TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo`).
 The read takes its candidates after every narrowing and the reader's visibility, so a narrowed search reads the best matches it keeps.
-Search takes Postgres's own reading of a question's operators, not a rule of its own (`readSearchEngine`).
+Search takes Postgres's own reading of a question's operators, not a rule of its own (`readSearchEngine`), but for the one rule above: only `OR` in capitals is the operator.
 A question writes an operator where it writes a double quote, `websearch_to_tsquery`'s phrase mark, or where its `websearch_to_tsquery` is not the AND of each of its words read alone by `phraseto_tsquery`, as an exclusion or an `OR` makes it.
 So a word Postgres reads as a phrase of its parts (`search_items`, `well-known`, `NAVI-1042`) is a plain word, and the same word in double quotes is the phrase.
 One that writes a `"phrase"`, a `-word` or an `OR` matches what its `websearch_to_tsquery` matches, which `search @@` tests on the candidates of every list, the meaning list's too, and it ranks by its own words whose lexeme that tsquery's positive part (`querytree`) holds, since the English stemmer read twice changes a lexeme (`univers` becomes `univ`).
-Postgres's reading ANDs adjacent words within each side of an `OR`, so `alpha "beta gamma"` requires alpha as well as the phrase, and either side of `alpha or beta gamma` can match.
+Postgres's reading ANDs adjacent words within each side of an `OR`, so `alpha "beta gamma"` requires alpha as well as the phrase, and either side of `alpha OR beta gamma` can match; `alpha or beta gamma` is three plain words.
 A question of conditions alone (`the -ferry`) lists the newest items of each kind that meet them, newest first and then by id.
 Each asked kind's are read in that order through the btree index `search_items_kind_written_at` (kind, written time newest first, id) and the read stops at the kind's `contracts.SearchKindDepth`, so it tests the conditions and the reader's visibility only on the items it reads until then (`searchBM25NewestSQL`):
 on a copy of production's shape, 701,617 items, `the -spec` read 1,420 items and tested 500 of them for visibility in 12 ms to 14 ms warm and 1.1 s from a cold cache, where one numbering of every match of every kind tested all 399,689 matches in 5.4 s to 6.1 s warm.

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Document writes no longer parse the new version's markdown and encode its display tree after
+  they commit. A new issue's spec, an agent or browser edit, an upload, a named version and a
+  settlement store no `text_trees` row. The first read that asks for display trees builds a
+  missing tree from the markdown it answers and stores it for later reads, as it already did for
+  past versions. Comments, messages, asks, answers, resolutions and review reasons still store
+  their trees after their own commits.
+time: 2026-12-18T02:40:03Z
+custom:
+  Issue: INFRA-7430
