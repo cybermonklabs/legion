@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  `envoy-infra topology apply` fails with the request name if the hub does not answer a create or
-  update within ten seconds, instead of waiting indefinitely. The hub may have applied the write
-  before its answer was lost; inspect its state before running the command again.
+  `envoy-infra topology apply` bounds each create or update to ten seconds. If the request has no
+  usable answer after a timeout, interruption or connection failure, it names the request and warns
+  that the hub may have applied the write. A refusal returned by the hub is reported as before.
 time: 2026-12-19T22:17:34Z
 custom:
   Issue: INFRA-6469

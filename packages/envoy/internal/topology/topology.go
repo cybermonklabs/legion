@@ -77,14 +77,20 @@ func isAPIError(err error, code uint16) bool {
 // requestTimeout bounds each read of the JetStream API that Apply and Check send (readConfig).
 const requestTimeout = 5 * time.Second
 
-// write sends a create or update once. The server can apply a write without returning its answer,
-// so a timeout reports an unknown outcome rather than assuming the write did not take effect.
+// write sends a create or update once. An already cancelled context stops before the request. Once
+// the request is attempted, an error other than a hub refusal leaves the write's outcome unknown.
+// Requester cannot distinguish a connection closed just before the send from one closed after it,
+// so the former can also receive the conservative warning.
 func write(ctx context.Context, conn Requester, subject string, body []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	requestCtx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
 	err := request(requestCtx, conn, subject, body, nil)
-	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("request %s unanswered; the write may have been applied: %w", subject, err)
+	var refusal *APIError
+	if err != nil && !errors.As(err, &refusal) {
+		return fmt.Errorf("request %s unanswered or unusable; the write may have been applied: %w", subject, err)
 	}
 	return err
 }
