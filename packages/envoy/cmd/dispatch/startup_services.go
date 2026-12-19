@@ -192,7 +192,7 @@ func (startup *startupState) configureRuntime() {
 	if boot.MergeWindowWorkerURL != "" {
 		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
 	}
-	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
+	// Set only when configured: a nil *oidc.VerifierSet in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
 		built.OIDC = serviceTokens
