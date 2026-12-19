@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -379,14 +380,13 @@ func (r *Runtime) markDecision(ctx context.Context, m templateMark, want markWan
 }
 
 // markAnswer logs Kubernetes' answer err to a patch of the mark over s, or the error that stood
-// for it, and says what the writer does next: a 404 is the Sandbox gone, logged as one line of the
-// Sandbox gone that names the attempt's fields and the answer; a failed test, an overload and every
-// other refusal or lost answer each log one Warn line naming the attempt's fields and the answer,
-// saying that a fresh write of the target follows.
+// for it, and says what the writer does next: a 404 (fault.Gone of fault.KubeSandboxPatch) is the
+// Sandbox gone, logged as one line of the Sandbox gone that names the attempt's fields and the
+// answer; a failed test, an overload and every other refusal or lost answer each log one Warn line
+// naming the attempt's fields and the answer, saying that a fresh write of the target follows.
 func (r *Runtime) markAnswer(s *sandbox, err error, fields []any) markOutcome {
-	var status apierrors.APIStatus
-	if errors.As(err, &status) && status.Status().Reason == metav1.StatusReasonNotFound {
-		r.log.Info(markGoneLine, append(fields, "found", "no Sandbox at the patch", "code", status.Status().Code, "answer", err.Error())...)
+	if fault.Kubernetes(fault.KubeSandboxPatch, err).Class == fault.Gone {
+		r.log.Info(markGoneLine, append(fields, "found", "no Sandbox at the patch", "code", fault.KubernetesCode(err), "answer", err.Error())...)
 		return markGoneAtPatch
 	}
 	if outcome := r.warnMarkRefusal(err, fields); outcome != markRefused {
@@ -400,15 +400,15 @@ func (r *Runtime) markAnswer(s *sandbox, err error, fields []any) markOutcome {
 
 // warnMarkRefusal logs Kubernetes' refusal err of a write of the mark, or the error that stood for
 // a lost answer, as one Warn line naming fields and the answer, saying that a fresh write of the
-// target follows, and answers markOverloaded for an overloaded answer or markRefused otherwise.
+// target follows, and answers markOverloaded for an overloaded answer (one a launch's resend sends
+// again, fault.KubeResend) or markRefused otherwise.
 func (r *Runtime) warnMarkRefusal(err error, fields []any) markOutcome {
-	var status apierrors.APIStatus
-	if !errors.As(err, &status) {
+	if !answered(err) {
 		r.log.Warn(markLostLine, append(fields, "error", err.Error())...)
 		return markRefused
 	}
-	fields = append(fields, "code", status.Status().Code, "answer", err.Error())
-	if serverBusy(err) {
+	fields = append(fields, "code", fault.KubernetesCode(err), "answer", err.Error())
+	if fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() {
 		r.log.Warn(markOverloadedLine, fields...)
 		return markOverloaded
 	}
@@ -440,9 +440,8 @@ func (r *Runtime) warnMarkFailed(line, name, uid string, target runtime.GatewayC
 	case target.Issue != "":
 		fields = append(fields, "issue", target.Issue)
 	}
-	var status apierrors.APIStatus
-	if errors.As(err, &status) {
-		fields = append(fields, "code", status.Status().Code, "answer", err.Error())
+	if answered(err) {
+		fields = append(fields, "code", fault.KubernetesCode(err), "answer", err.Error())
 	} else {
 		fields = append(fields, "error", err.Error())
 	}
@@ -463,16 +462,17 @@ func (r *Runtime) markRowEnded(ctx, bounded context.Context, name string, target
 }
 
 // testFailed is whether err is the API server's answer to a JSON patch whose test failed. A
-// failed test and an admission policy's denial both answer 422 Invalid; the API server's failed
-// test names no cause, and a denial names the policy among its causes
-// (testdata/patch-answers/README.md), so only the first reads the Sandbox again at once.
+// failed test and an admission policy's denial both answer 422 Invalid, the one answer of a patch
+// that fault.KubeSandboxPatch sorts as transient; the API server's failed test names no cause, and
+// a denial names the policy among its causes (testdata/patch-answers/README.md), so only the first
+// reads the Sandbox again at once.
 func testFailed(err error) bool {
 	var status apierrors.APIStatus
-	if !errors.As(err, &status) {
+	if !errors.As(err, &status) || !fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient() {
 		return false
 	}
-	answer := status.Status()
-	return answer.Reason == metav1.StatusReasonInvalid && (answer.Details == nil || len(answer.Details.Causes) == 0)
+	details := status.Status().Details
+	return details == nil || len(details.Causes) == 0
 }
 
 // answered is whether err is an answer of Kubernetes, a Status client-go decoded, rather than an
@@ -525,7 +525,7 @@ func (r *Runtime) readMarkSandbox(ctx context.Context, name string) (*sandbox, b
 	s, err := resend(ctx, r, "get sandboxes "+name, func() (*sandbox, error) {
 		return markAnswered(r.marks.Get().Namespace(r.namespace).Resource(sandboxGVR.Resource).Name(name).MaxRetries(0).Do(ctx))
 	})
-	if apierrors.IsNotFound(err) {
+	if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 		return nil, false, nil
 	}
 	return s, err == nil, err
@@ -804,7 +804,7 @@ func (r *Runtime) secretIssueKey(ctx context.Context, s *sandbox, label string) 
 	}
 	for _, name := range names {
 		secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone {
 			continue
 		}
 		if err != nil {
