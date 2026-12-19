@@ -291,6 +291,7 @@ A test that compares files at the base can read them from a change-base reposito
 The repository reads `LEGION_BASE_SHA`, or the no-base fact, from Bazel's environment, where the leg exports it, and holds the bytes the base holds at the paths it names, read from the checkout's objects.
 The test then reads the base inside the sandbox, and its key holds those bytes rather than the commit id, so a later base that holds the same bytes leaves its result cached.
 `//packages/dispatch:check_clones` reads the clone baseline that way.
+`//tools/moves/registry:registry_test` reads the commits it checks the same way, from a repository of their own that `tools/moves/registry/history.bzl` makes from `REGISTRY_MODE`, `REGISTRY_BASE_SHA` and `REGISTRY_HEAD_SHA`; it reads whole trees at those commits, so its key holds the commits and it runs again on every head.
 
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
 `.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.

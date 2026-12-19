@@ -630,6 +630,13 @@ change_base(
     paths = ["packages/dispatch/web/scripts/jscpd-baseline.json"],
 )
 
+# The git history TestRegistryMoves reads, in a repository keyed on the commits its run names in
+# REGISTRY_MODE, REGISTRY_BASE_SHA and REGISTRY_HEAD_SHA (tools/moves/registry/history.bzl), so
+# //tools/moves/registry:registry_test reads it in the sandbox and its key holds those commits.
+registry_history = use_repo_rule("//tools/moves/registry:history.bzl", "registry_history")
+
+registry_history(name = "registry_history")
+
 # tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
 # links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
 deb_package(
