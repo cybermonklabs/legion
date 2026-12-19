@@ -22,7 +22,7 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			// verification: it reads open here, so the issue results decide.
 			publishOpenGate(t, r, "TEST-1")
 			failed, unread, readErr, reads := false, false, false, 0
-			r.b.Results = func(_ context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+			r.b.Results = func(_ context.Context, issue, head, repo, base string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 				reads++
 				if issue != "TEST-1" || head != "head-1" || repo != stagingRepo || base != "base" || number != 1 {
 					t.Errorf("readiness was not read at the staged pull request, head and base: %s #%d %s %s %s", issue, number, head, repo, base)
@@ -101,7 +101,7 @@ func TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict(t *testing.T) {
 	pr.Head = "head-1-new"
 	pr.Rank.HasIssue = true
 	pr.Unread = []string{mergewindow.UnreadChecks}
-	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+	r.b.Results = func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 		t.Error("a moved head was treated as a still-current staging readiness case")
 		return mergebot.IssueResults{}, errors.New("new head has no staged readiness")
 	}
