@@ -418,7 +418,7 @@ func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan ru
 
 // golangciListFields are the fields golangciInventory reads of each package go list prints:
 // where the package is and which patterns of the command line matched it, its Go files by what
-// the build context, under the call's tags, does with each, and the errors of loading it and its
+// the build context go list ran under does with each, and the errors of loading it and its
 // dependencies.
 const golangciListFields = "Dir,ImportPath,Match,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,InvalidGoFiles,Error,DepsErrors"
 
@@ -443,11 +443,11 @@ func (e *golangciListError) String() string {
 	return e.Pos + ": " + e.Err
 }
 
-// golangciExcluded reports whether the build context go list ran under, with its call's tags,
-// loads nothing of the package p: its directory holds Go files, a build constraint leaves every
-// one of them out under those tags, and go list says nothing else against it. golangci-lint exits
-// 7 on such a package and reads no file of it. The error's text is compared whole, so an error go
-// list words another way is the side's error, never a package left out.
+// golangciExcluded reports whether the build context go list ran under loads nothing of the
+// package p: its directory holds Go files, a build constraint leaves every one of them out, and go
+// list says nothing else against it. golangci-lint exits 7 on such a package and reads no file of
+// it. The error's text is compared whole, so an error go list words another way is the side's
+// error, never a package left out.
 func golangciExcluded(p golangciListed) bool {
 	return len(p.GoFiles) == 0 && len(p.CgoFiles) == 0 && len(p.TestGoFiles) == 0 && len(p.XTestGoFiles) == 0 &&
 		len(p.IgnoredGoFiles) > 0 && len(p.InvalidGoFiles) == 0 && len(p.DepsErrors) == 0 &&
@@ -552,11 +552,10 @@ func golangciProbes(files []string, calls []golangciCall) map[string][]string {
 	return probes
 }
 
-// golangciLoadable reads what `go list -e -json=<golangciListFields>` printed, under the call's
-// tags, for the patterns and the probes of call, and returns the patterns of call that
-// golangci-lint can load: each one go list matched to a package that is not golangciExcluded. It
-// adds to ignored the absolute path of each Go file that a build constraint leaves out under those
-// tags, of every package listed.
+// golangciLoadable reads what `go list -e -json=<golangciListFields>` printed for the patterns and
+// the probes of call, and returns the patterns of call that golangci-lint can load: each one go
+// list matched to a package that is not golangciExcluded. It adds to ignored the absolute path of
+// each Go file that a build constraint leaves out, of every package listed.
 //
 // Of a package that a pattern of call matched, any other error, and any error of a dependency,
 // is a side that cannot be read. So is a directory pattern go list printed no package for, which

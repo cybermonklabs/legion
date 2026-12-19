@@ -11,7 +11,8 @@
 # tags and a heredoc a shell runs read as they run; go applies a command's last -tags value, and
 # GOFLAGS's only where the command line passes none; bash option clusters, a brace group's cd, a
 # step_test's directory and an import path of the Envoy module read as they run; an append under
-# any guard does not count, nor one after a reassignment for the array before it; arrays that
+# a guard, or after a later plain assignment of its array, is optional, since it may not add to
+# the array; a command that expands an array holding a go test reads as a call of it; arrays that
 # expand one another in a cycle are solved once; the committed exception list parses; fixture
 # copies of five fixes of the tree pass with each fix and fail, named at the reverted line, without
 # it; and --base, over a fixture git repository of a base commit and a head commit, fails on a
@@ -756,6 +757,30 @@ check "an append in a brace group || opens is guarded" \
 check "control: an append after such a brace group closes is not" \
   "$(is "$(grep -c '^FAIL packages/envoy/scripts/guard-brace-or-control.sh' <<<"$out" || true)" 0)"
 check "those 16 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 16)"
+
+echo "case: a command that expands an array holding a go test reads as a call: the array's words, then the call's"
+root=$(tree array-calls)
+s=$root/packages/envoy/scripts
+script "$s/call-e2e.sh" 'go_test=(go test -tags testhooks -count=1)' '"${go_test[@]}" -tags e2e ./e2e/...'
+script "$s/call-e2e-control.sh" 'go_test=(go test -tags testhooks -count=1)' '"${go_test[@]}" -tags e2e,testhooks ./e2e/...'
+script "$s/literal-e2e.sh" 'go_test=(go test -tags testhooks -count=1)' 'e2e=("${go_test[@]}" -tags e2e ./e2e/...)' '"${e2e[@]}"'
+script "$s/literal-e2e-control.sh" 'go_test=(go test -tags testhooks -count=1)' 'e2e=("${go_test[@]}" -tags e2e,testhooks ./e2e/...)' '"${e2e[@]}"'
+script "$s/call-tags.sh" 'go_test=(go test -count=1)' '"${go_test[@]}" -tags testhooks ./...'
+script "$s/call-tags-control.sh" 'go_test=(go test -count=1)' '"${go_test[@]}" ./...'
+run_check "$root"
+check "a call's -tags applies after the array's, so -tags e2e fails, named at the call" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/call-e2e.sh:3: "\${go_test\[@\]}" -tags e2e ./e2e/...: tags e2e: lacks testhooks$')"
+check "control: a call whose -tags holds testhooks passes" \
+  "$(is "$(grep -c '^FAIL packages/envoy/scripts/call-e2e-control.sh' <<<"$out" || true)" 0)"
+check "an array whose words start with the expansion is such a call, named at its line" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/literal-e2e.sh:3: "\${go_test\[@\]}" -tags e2e ./e2e/...: tags e2e: lacks testhooks$')"
+check "control: such an array whose -tags holds testhooks passes" \
+  "$(is "$(grep -c '^FAIL packages/envoy/scripts/literal-e2e-control.sh' <<<"$out" || true)" 0)"
+check "an untagged array that its call gives testhooks passes" \
+  "$(is "$(grep -c '^FAIL packages/envoy/scripts/call-tags.sh' <<<"$out" || true)" 0)"
+check "control: where no call passes a -tags, the array is read where it is assigned, and fails" \
+  "$(contains "$out" '^FAIL packages/envoy/scripts/call-tags-control.sh:2: go test -count=1: tags none: lacks testhooks$')"
+check "those 3 fail and no other" "$(is "$(grep -c '^FAIL' <<<"$out")" 3)"
 
 echo "case: variables that read one another in a cycle are solved once"
 root=$(tree cycle)

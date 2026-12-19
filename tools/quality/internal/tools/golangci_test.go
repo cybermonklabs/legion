@@ -2,35 +2,45 @@ package tools
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
 // The report's golangci-lint loads packages/envoy under -tags testhooks, the tag that module's
-// tests and vet run under, and every other module under the default tags. go list, which decides
-// what golangci-lint reads, then leaves out Envoy's !testhooks twin and the daemon's testhooks
-// file, and nothing else: the report names those two as unread.
-func TestTheReportReadsEnvoyUnderTesthooksAndOtherModulesUnderTheDefaultTags(t *testing.T) {
+// tests and vet run under, and every other module under the default tags, its nested
+// packages/envoy/infra among them. go list, which decides what golangci-lint reads, then leaves out
+// Envoy's !testhooks twin and the testhooks files of the daemon and of infra, and nothing else; and
+// golangci-lint is given --build-tags testhooks for packages/envoy alone.
+func TestGolangciReadsEnvoyUnderTesthooksAndOtherModulesUnderTheDefaultTags(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{
-		"packages/envoy/go.mod":               "module example.com/envoy\n\ngo 1.22\n",
-		"packages/envoy/p/p.go":               "package p\n",
-		"packages/envoy/p/hook_testhooks.go":  "//go:build testhooks\n\npackage p\n",
-		"packages/envoy/p/hook_nohooks.go":    "//go:build !testhooks\n\npackage p\n",
-		"packages/daemon/go.mod":              "module example.com/daemon\n\ngo 1.22\n",
-		"packages/daemon/q/q.go":              "package q\n",
-		"packages/daemon/q/hook_testhooks.go": "//go:build testhooks\n\npackage q\n",
+		"packages/envoy/go.mod":                    "module example.com/envoy\n\ngo 1.22\n",
+		"packages/envoy/p/p.go":                    "package p\n",
+		"packages/envoy/p/hook_testhooks.go":       "//go:build testhooks\n\npackage p\n",
+		"packages/envoy/p/hook_nohooks.go":         "//go:build !testhooks\n\npackage p\n",
+		"packages/envoy/infra/go.mod":              "module example.com/envoyinfra\n\ngo 1.22\n",
+		"packages/envoy/infra/r/r.go":              "package r\n",
+		"packages/envoy/infra/r/hook_testhooks.go": "//go:build testhooks\n\npackage r\n",
+		"packages/daemon/go.mod":                   "module example.com/daemon\n\ngo 1.22\n",
+		"packages/daemon/q/q.go":                   "package q\n",
+		"packages/daemon/q/hook_testhooks.go":      "//go:build testhooks\n\npackage q\n",
 	})
 	ctx := context.Background()
-	env := run.Env{Repo: repo, Head: testgit.Git(t, repo, "rev-parse", "HEAD"), Classes: classesAs("go-module")}
-	calls, err := golangciCalls(ctx, env, run.Side{Name: "head", Root: repo}, []string{"packages/daemon/...", "packages/envoy/..."})
+	env := run.Env{Repo: repo, Head: testgit.Git(t, repo, "rev-parse", "HEAD"), Classes: classesAs("go-module"), Temp: t.TempDir()}
+	units := []string{"packages/daemon/...", "packages/envoy/...", "packages/envoy/infra/..."}
+	calls, err := golangciCalls(ctx, env, run.Side{Name: "head", Root: repo}, units)
 	if err != nil {
 		t.Fatal(err)
 	}
 	changed := []string{
 		"packages/daemon/q/hook_testhooks.go",
+		"packages/envoy/infra/r/hook_testhooks.go",
 		"packages/envoy/p/hook_nohooks.go",
 		"packages/envoy/p/hook_testhooks.go",
 	}
@@ -38,15 +48,42 @@ func TestTheReportReadsEnvoyUnderTesthooksAndOtherModulesUnderTheDefaultTags(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"packages/daemon/q/hook_testhooks.go", "packages/envoy/p/hook_nohooks.go"}; !slices.Equal(unread, want) {
+	want := []string{"packages/daemon/q/hook_testhooks.go", "packages/envoy/infra/r/hook_testhooks.go", "packages/envoy/p/hook_nohooks.go"}
+	if !slices.Equal(unread, want) {
 		t.Errorf("unread = %q, want %q", unread, want)
 	}
-	if len(loadable) != 2 {
+	if len(loadable) != 3 {
 		t.Fatalf("loadable calls = %+v, want one for each module", loadable)
 	}
+
+	// A stand-in golangci-lint writes the arguments of each call to a file named for its module's
+	// directory, and an empty report where the call asks for it.
+	argvDir := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "golangci-lint")
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + argvDir + "/$(basename \"$PWD\")\"\n" +
+		"while [ $# -gt 0 ]; do [ \"$1\" = --output.json.path ] && printf '{\"Issues\":[]}' > \"$2\"; shift; done\n"
+	if err := testexec.WriteFile(bin, []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, call := range loadable {
-		if !slices.Equal(call.Patterns, []string{"./..."}) {
-			t.Errorf("%s: patterns %q, want the whole module", call.Module, call.Patterns)
+		if _, err := golangciRunCall(ctx, env, bin, filepath.Join(repo, ".golangci.yml"), repo, call); err != nil {
+			t.Fatalf("%s: %v", call.Module, err)
+		}
+		raw, err := os.ReadFile(filepath.Join(argvDir, filepath.Base(call.Module)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		at := slices.Index(argv, "--build-tags")
+		switch call.Module {
+		case "packages/envoy":
+			if at < 0 || at+1 >= len(argv) || argv[at+1] != "testhooks" {
+				t.Errorf("%s: golangci-lint ran with %q, want --build-tags testhooks", call.Module, argv)
+			}
+		default:
+			if at >= 0 {
+				t.Errorf("%s: golangci-lint ran with %q, want no --build-tags", call.Module, argv)
+			}
 		}
 	}
 }
