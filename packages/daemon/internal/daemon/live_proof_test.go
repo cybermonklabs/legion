@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -272,6 +273,12 @@ func (p *liveProof) putEnvelope(subject, source, eventID, payload string) error 
 	return putEnvelopeOn(p.js, subject, source, eventID, payload)
 }
 
+// liveProofPublishes numbers the envelopes putEnvelopeOn publishes. Each goes out as a republish
+// of its own (testnats.LaneRepublish), which the lane's rule takes as its publisher's and the
+// stream stores however often a proof publishes one event, as a proof that publishes an event
+// again to watch the daemon drop it means it to be.
+var liveProofPublishes atomic.Uint64
+
 func putEnvelopeOn(js jetstream.JetStream, subject, source, eventID, payload string) error {
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,
@@ -282,7 +289,7 @@ func putEnvelopeOn(js jetstream.JetStream, subject, source, eventID, payload str
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := js.PublishMsg(ctx, testnats.LaneMessage(subject, envelope)); err != nil {
+	if _, err := js.PublishMsg(ctx, testnats.LaneRepublish(subject, envelope, liveProofPublishes.Add(1))); err != nil {
 		return fmt.Errorf("publish %s: %w", subject, err)
 	}
 	return nil
