@@ -499,7 +499,7 @@ func windowItemUUIDOf(alias string) string {
 // item's (refs.ParseItemBlockNode). None of those is a finding of a lens, or any other standing
 // kind, so the predicate binds no staleness test (refs.NodeKinds).
 func searchPageAndTailSQL(legsSource string, seen int) string {
-	return searchPageAndTailReading(legsSource, searchPresentTexts, "", seen)
+	return searchPageAndTailReading(legsSource, searchPresentTexts, "", seen, false)
 }
 
 // searchPresentTexts is the page's lateral join that gives each hit the text its snippet is cut
@@ -556,7 +556,12 @@ const (
 // is searchAsOfShown: the ranked page is then searchAsOfRankedPage, and shown, which this text
 // follows with nothing but the select, defines `page` over it, with the columns a hit only shows
 // read for the page's own rows. An empty shown adds nothing to the text.
-func searchPageAndTailReading(legsSource, texts, shown string, seen int) string {
+//
+// lists is true for a statement of the present alone, whose fused carries each hit's place in its
+// three lists and its meaning score (searchBM25FusedSQL): the page carries them, and the select
+// answers them after the shared column shape, as its last four columns, which scanSearchRows reads
+// where a statement answers them. Every other statement answers the shared shape alone.
+func searchPageAndTailReading(legsSource, texts, shown string, seen int, lists bool) string {
 	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
 		true, searchParam(seen))
@@ -564,8 +569,13 @@ func searchPageAndTailReading(legsSource, texts, shown string, seen int) string 
 	if shown != "" {
 		page = searchAsOfRankedPage
 	}
+	pageLists, selectLists := "", ""
+	if lists {
+		pageLists = ", f.body_place, f.title_place, f.meaning_place, f.meaning_score"
+		selectLists = ", r.body_place, r.title_place, r.meaning_place, r.meaning_score"
+	}
 	return fmt.Sprintf(`%[4]s as (
-  select l.*, f.score, f.own_lead
+  select l.*, f.score, f.own_lead%[10]s
     from %[1]s l join fused f using (kind, id)
    order by f.score desc, case when f.own_lead then l.id end, l.updated_at desc, l.id
    limit $3 offset $6
@@ -574,7 +584,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       %[6]s, t.capped
+       %[6]s, t.capped%[11]s
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
 %[2]s  -- The window of the text the headline is cut from: the %[9]d characters from 1500 before the
@@ -620,7 +630,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
      limit 1
   ) hit on true
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
-`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL, searchOriginLateral(seen), pmdoc.SearchWindowChars)
+`, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL, searchOriginLateral(seen), pmdoc.SearchWindowChars, pageLists, selectLists)
 }
 
 // searchQueryBody scores every kind of content on one list, so a page holds the query's best matches
@@ -1129,7 +1139,7 @@ legs as (
          (select count(*) from fused) as reachable,
          false as capped
 ),
-` + searchPageAndTailReading("legs", texts, shown, seen)
+` + searchPageAndTailReading("legs", texts, shown, seen, false)
 }
 
 // searchWindowLimit is the LIMIT a window arm's candidate CTE takes, searchWindowCandidates as
@@ -1889,7 +1899,7 @@ totals as (
          (select count(*) from fused) as reachable,
          false as capped
 ),
-` + searchPageAndTailReading("legs_unique", texts, shown, seen)
+` + searchPageAndTailReading("legs_unique", texts, shown, seen, false)
 }
 
 // searchRankedLegs is the legs CTE of a meaning statement whose every list is an arm of kinds:
@@ -3247,9 +3257,11 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
+	// read is the bm25 read of a search of the present, and none at a cut.
+	var read searchBM25Read
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
-		read, err := readBM25(ctx, tx, parameters, bound)
+		read, err = readBM25(ctx, tx, parameters, bound)
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -3272,6 +3284,8 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	// The page's body and title places are the fusion's; their BM25 scores are the read's.
+	read.scoreLists(response.Results)
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
 }
@@ -3364,6 +3378,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	// client leaves during them, still names it (accesslog.NoteSearch); one whose embedding then
 	// fails notes keyword-degraded in its place.
 	parameters.noteShape(ctx, shape)
+	// read is the bm25 read of a search of the present, and none at a cut.
 	var read searchBM25Read
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
@@ -3403,6 +3418,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	// The page's body and title places are the fusion's; their BM25 scores are the read's.
+	read.scoreLists(response.Results)
 	if s.searchScanned != nil {
 		s.searchScanned(response)
 	}
@@ -3602,9 +3619,16 @@ const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key
 // its walk came back short (searchMeaningIssueArm).
 const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
+// searchRowListColumns is how many columns a statement of the present answers after the shared
+// column shape: each hit's body, title and meaning place and its meaning score
+// (searchPageAndTailReading's lists).
+const searchRowListColumns = 4
+
 // scanSearchRows reads the shared keyword/meaning/related/as-of column shape into a response:
 // identity and score, headline/window/sentinels, PostgreSQL's window start and optional
-// statement-owned full source and authored pieces, then whether the total was capped.
+// statement-owned full source and authored pieces, then whether the total was capped, and, where a
+// statement of the present answers them after the cap, each hit's place in its three lists and its
+// meaning score (searchPageAndTailReading's lists), into the result's Lists.
 // q is the original query text for searchHref.
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
@@ -3621,7 +3645,8 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		var blockID *string
 		var matchBlockID *string
 		var rank *float64
-		if err := rows.Scan(
+		var lists displaymodel.SearchLists
+		targets := []any{
 			&response.Total,
 			&response.Reachable,
 			&kind,
@@ -3649,14 +3674,22 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&originText,
 			&originPieces,
 			&response.TotalCapped,
-		); err != nil {
+			&lists.Body.Place,
+			&lists.Title.Place,
+			&lists.Meaning.Place,
+			&lists.Meaning.Score,
+		}
+		if len(rows.FieldDescriptions()) < len(targets) {
+			targets = targets[:len(targets)-searchRowListColumns]
+		}
+		if err := rows.Scan(targets...); err != nil {
 			return displaymodel.SearchResponse{}, err
 		}
 		// A page past the last reachable row is one row of totals and no hit.
 		if kind == nil {
 			continue
 		}
-		result.Kind, result.ID, result.Rank, result.BlockID = *kind, *id, *rank, matchBlockID
+		result.Kind, result.ID, result.Rank, result.BlockID, result.Lists = *kind, *id, *rank, matchBlockID, lists
 		if *ownerKind == "issue" {
 			// A hit at a cut can name an issue that the issues shadow does not hold then: a row
 			// with no whole-issue event whose updated_at is after the cut (asof.IssueUnchangedAfter),

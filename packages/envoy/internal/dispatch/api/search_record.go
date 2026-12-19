@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -252,11 +253,15 @@ type searchTrace struct {
 	textVersion int
 	embedUS     *int64
 	// resultKinds and resultIDs are each result the search answered, its kind and its id in rank
-	// order, the two arrays the record stores; with total they are what the search answered, and
-	// stay empty where it failed. The two are never nil, a failed search's included
-	// (newSearchTrace): pgx sends a nil slice as NULL, which their not-null columns refuse.
+	// order, the two arrays the record stores, and resultLists where each stood in the lists its
+	// search of the present fused (displaymodel.SearchLists), which the record stores as six more
+	// (searchRecordListArrays); with total they are what the search answered, and stay empty where
+	// it failed. They are never nil, a failed search's included (newSearchTrace): pgx sends a nil
+	// slice as NULL, which the kinds' and ids' not-null columns refuse and which the lists' columns
+	// keep for a record stored before them.
 	resultKinds []string
 	resultIDs   []string
+	resultLists []displaymodel.SearchLists
 	total       *int
 	status      string
 	totalUS     int64
@@ -269,7 +274,7 @@ type searchTrace struct {
 // (searchTrace.resultKinds).
 func newSearchTrace() *searchTrace {
 	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchStep, 0, 9),
-		resultKinds: []string{}, resultIDs: []string{}}
+		resultKinds: []string{}, resultIDs: []string{}, resultLists: []displaymodel.SearchLists{}}
 }
 
 // searchTraceKey carries a search's trace on its context.
@@ -513,7 +518,7 @@ func (t *searchTrace) noteMeaningTimeout() {
 }
 
 // settle records how runSearch ended on ctx: its status, and where it answered, each result's
-// kind and id and the total.
+// kind, id and lists and the total.
 func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchResponse, err error) {
 	if t == nil {
 		return
@@ -523,8 +528,9 @@ func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchRe
 		total := response.Total
 		t.total = &total
 		t.resultKinds, t.resultIDs = make([]string, len(response.Results)), make([]string, len(response.Results))
+		t.resultLists = make([]displaymodel.SearchLists, len(response.Results))
 		for index, result := range response.Results {
-			t.resultKinds[index], t.resultIDs[index] = result.Kind, result.ID
+			t.resultKinds[index], t.resultIDs[index], t.resultLists[index] = result.Kind, result.ID, result.Lists
 		}
 	}
 }
@@ -605,15 +611,51 @@ func searchKeywordFallbackOutcome(search, bounded context.Context, err error) st
 const searchRecordBroadened = false
 
 // searchRecordInsert stores one record, its results among its columns, in one statement. The
-// results are two parallel arrays, each result's kind and id in rank order, which keeps the worst
-// row under 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes).
+// results are parallel arrays in rank order: each result's kind and id, and its place in the body,
+// the title and the meaning list and each list's score of it (searchRecordListArrays), which keeps
+// the worst row under 9,000 bytes (TestTheWorstSearchRecordRowFitsNineThousandBytes).
 const searchRecordInsert = `
 	insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
 		keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
 		fallback_reason, embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version,
-		words_cut)
+		words_cut, result_body_places, result_title_places, result_meaning_places,
+		result_body_scores, result_title_scores, result_meaning_scores)
 	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::text[], $16::text[],
-		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26)`
+		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26, $27::integer[], $28::integer[], $29::integer[],
+		$30::real[], $31::real[], $32::real[])`
+
+// searchRecordListArrays is a record's results' lists (displaymodel.SearchLists) as the six arrays
+// it stores, each in rank order beside result_kinds: the body, title and meaning place of each
+// result, and each of those lists' score of it, each element null where the list does not hold the
+// result or holds it with no score. A score is stored as a real, of seven significant digits: the
+// meaning list's cosine is computed from vectors of real components, and a BM25 score read from an
+// index is one too.
+type searchRecordListArrays struct {
+	bodyPlaces, titlePlaces, meaningPlaces []*int32
+	bodyScores, titleScores, meaningScores []pgtype.Float4
+}
+
+// searchRecordListArraysOf is lists as the arrays a record stores.
+func searchRecordListArraysOf(lists []displaymodel.SearchLists) searchRecordListArrays {
+	arrays := searchRecordListArrays{
+		bodyPlaces: make([]*int32, len(lists)), titlePlaces: make([]*int32, len(lists)), meaningPlaces: make([]*int32, len(lists)),
+		bodyScores: make([]pgtype.Float4, len(lists)), titleScores: make([]pgtype.Float4, len(lists)), meaningScores: make([]pgtype.Float4, len(lists)),
+	}
+	for index, result := range lists {
+		arrays.bodyPlaces[index], arrays.bodyScores[index] = result.Body.Place, searchRecordScore(result.Body.Score)
+		arrays.titlePlaces[index], arrays.titleScores[index] = result.Title.Place, searchRecordScore(result.Title.Score)
+		arrays.meaningPlaces[index], arrays.meaningScores[index] = result.Meaning.Place, searchRecordScore(result.Meaning.Score)
+	}
+	return arrays
+}
+
+// searchRecordScore is score as a record stores it, a real, and null for none.
+func searchRecordScore(score *float64) pgtype.Float4 {
+	if score == nil {
+		return pgtype.Float4{}
+	}
+	return pgtype.Float4{Float32: float32(*score), Valid: true}
+}
 
 // storeSearchRecord stores trace's record, once the search is over and nothing adds to the trace,
 // with the server's pipeline version (searchPipelineVersion). A trace runSearch did not take, whose
@@ -675,11 +717,13 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 		embedder, textVersion = &trace.embedder, &trace.textVersion
 	}
 	origin := trace.origin
+	lists := searchRecordListArraysOf(trace.resultLists)
 	_, err = s.deps.Store.Pool.Exec(ctx, searchRecordInsert,
 		trace.id, trace.started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, searchRecordBroadened,
 		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.totalUS,
-		trace.embedUS, trace.status, trace.httpStatus, pipeline, trace.wordsCut)
+		trace.embedUS, trace.status, trace.httpStatus, pipeline, trace.wordsCut, lists.bodyPlaces, lists.titlePlaces,
+		lists.meaningPlaces, lists.bodyScores, lists.titleScores, lists.meaningScores)
 	return err
 }
 
