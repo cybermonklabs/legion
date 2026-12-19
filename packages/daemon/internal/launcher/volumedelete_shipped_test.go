@@ -12,8 +12,8 @@ import (
 
 // The removal the deleter ships with, raced in the deleter it ships in.
 // TestTheDeletersRemovalFollowsNoLinkWithNoContainment races removeEntryAt itself, and the
-// containment cases give the deleter the removal it made before (useFollowingContainedDeleter), so
-// neither reads back what the deleter the pod runs does: a deleter whose removeListedEntry
+// containment cases give the deleter a removal that follows a link (useFollowingContainedDeleter),
+// so neither reads back what the deleter the pod runs does: a deleter whose removeListedEntry
 // followed a link again would leave every one of them green. This case runs the contained deleter
 // with the removal it ships with (useContainedDeleter) and aims the swap at a directory no cover
 // hides — a workspace on the volume, which the deleter sees as the container mounted it — so the

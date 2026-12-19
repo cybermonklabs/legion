@@ -234,9 +234,9 @@ type roleReplacement struct {
 // pseudo-terminals (privateTerminals), and the test database's log under the fixed root, which
 // role-init binds read-only from under the roles directory before the cover goes over it
 // (prepareRoleNamespace). What the deleter's cover is against is a link a removal follows, and
-// both the deleter's removal and Root.RemoveAll, which the containment cases race in its place,
-// unlink a name that is not a directory as the name it is rather than recursing through it
-// (volumedelete.go).
+// both the deleter's removal and followingRemoval, which the containment cases race in its place
+// (volumedelete_test.go), unlink a name that is not a directory as the name it is rather than
+// recursing through it (volumedelete.go).
 func (c RoleCover) replaced() []roleReplacement {
 	fixed := func(name string, optional bool) roleReplacement {
 		return roleReplacement{
