@@ -8,6 +8,7 @@ import {
   capAgentStreamSubagents,
 } from "@legion/contracts/agent-stream-tools";
 import { jsonBytes } from "./agent-stream-history";
+import { rememberBounded } from "./bounded-set";
 
 /** How work ended: `incomplete` where no record says how. */
 export type AgentWorkEnd = "completed" | "failed" | "incomplete";
@@ -46,14 +47,10 @@ export function settledCallStatus(
 
 /**
  * The status a subagent's card gives one of the subagent's own calls, as its page gives it: where a
- * result answered the call (`answered`), the status of the work the call started, else `own`, the
- * call's own (`AgentWork.result`); where none did, `own`, read as a call with no result
- * (`settledCallStatus`), `incomplete` in place of an open status once the subagent has ended
- * (`childEnded`), as the call that never returned reads on the page. `work` is what the subagent's
- * own records say of the work its calls started. Claude Code and Oh My Pi give a subagent's call
- * work only from its result, so there the two branches agree; Codex links a subagent's own task
- * from the call's record before its output, where the answered branch alone keeps the card as the
- * page reads it.
+ * result answered the call (`answered`), the status of the work the call started, else `own`;
+ * where none did, `own` read as a call with no result (`settledCallStatus`), `incomplete` in place
+ * of an open status once the subagent has ended (`childEnded`). `work` is what the subagent's own
+ * records say of the work its calls started.
  */
 export function cardCallStatus<T>(
   work: AgentWork<T>,
@@ -63,9 +60,7 @@ export function cardCallStatus<T>(
   childEnded: boolean
 ): AgentStreamToolStatus | undefined {
   if (!answered) return settledCallStatus(own, childEnded);
-  return own === undefined
-    ? work.callStatus(toolCallId)
-    : work.result(toolCallId, { status: own }).status;
+  return work.callStatus(toolCallId) ?? own;
 }
 
 /** A child the session's frame lists, with what the adapter keeps of it (`facts`). */
@@ -412,11 +407,7 @@ export class AgentWork<T> {
     const before = this.#calls.get(work.toolCallId);
     if (before !== undefined) before.held -= 1;
     this.#relisted.add(work.toolCallId);
-    this.#movedAway.add(movedKey(work.toolCallId, id));
-    if (this.#movedAway.size > REMEMBERED) {
-      const oldest = this.#movedAway.values().next().value;
-      if (oldest !== undefined) this.#movedAway.delete(oldest);
-    }
+    rememberBounded(this.#movedAway, movedKey(work.toolCallId, id), REMEMBERED);
     work.toolCallId = toolCallId;
     work.startedAt = at;
     this.#add(work);
