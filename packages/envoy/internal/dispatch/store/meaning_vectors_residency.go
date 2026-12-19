@@ -160,13 +160,18 @@ const (
 )
 
 // meaningVectorReachSQL answers, for each project at $1 (every project where $1 is null) and each
-// kind at $2, how many copies of the
-// kind the project's partition holds, capped at one past the bound at $3, and whether its graph
-// is one a search may walk. The count is the partition's statistics where it has them
-// (pg_class.reltuples times the kind's share in pg_stats), which reads no row; for a partition
-// never analyzed, and for a project whose copies sit in the default partition, it counts the copies
-// through the primary key's (project_key, kind) prefix, at most the bound and one more. Hidden rows
-// are in no partition, so neither count holds one.
+// kind at $2, how many copies of the kind the project's partition holds, capped at one past the
+// bound at $3, and whether its graph is one a search may walk. The count is the partition's
+// statistics where it has them (pg_class.reltuples times the kind's share in pg_stats), which reads
+// no row; for a partition never analyzed, and for a project whose copies sit in the default
+// partition, it counts the copies through the primary key's (project_key, kind) prefix, at most the
+// bound and one more. Hidden rows are in no partition, so neither count holds one.
+//
+// The count also names the projects at $1 as constants (project_key = any($1)), so a search's
+// custom plan (searchMeaningScan's plan_cache_mode) prunes meaning_vectors to their partitions as
+// it plans and locks no other: a lock on another project's partition, or on the default one, would
+// make a rebuild of a graph the search does not walk wait for it
+// (api.TestARebuildInPlaceWaitsForASearchThatReadItsGraph).
 const meaningVectorReachSQL = `select p.key, k.kind,
        coalesce(
          (select least(round(c.reltuples * f.frequency), $3::bigint + 1)::bigint
@@ -177,7 +182,8 @@ const meaningVectorReachSQL = `select p.key, k.kind,
            where c.oid is not null and c.reltuples >= 0
              and s.schemaname = 'public' and s.tablename = c.relname and s.attname = 'kind'),
          (select count(*) from (select from public.meaning_vectors v
-                                 where v.project_key = p.key and v.kind = k.kind limit $3::bigint + 1) n)) as copies,
+                                 where (v.project_key = any($1::text[]) or $1::text[] is null)
+                                   and v.project_key = p.key and v.kind = k.kind limit $3::bigint + 1) n)) as copies,
        coalesce((select ` + searchIndexReadable + ` and ` + meaningVectorResidentSQL + `
                    from pg_class x join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid
                   where x.relnamespace = c.relnamespace and x.relname = c.relname || '` + MeaningVectorGraphSuffix + `'), false) as walkable

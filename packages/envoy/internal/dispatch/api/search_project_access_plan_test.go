@@ -184,8 +184,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		}
 		var walked []string
 		read := meaningVectorReadProjects(parameters)
-		every := read == nil
-		if every {
+		if read == nil {
 			read = graphed
 		}
 		for _, project := range read {
@@ -196,6 +195,9 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		if len(walked) == 0 {
 			t.Fatalf("%s walks no graph of the projects with one, %v, so its arms read nothing", statement.name, graphed)
 		}
+		// The comment arm reads the comments of no project for a search that names no project,
+		// whatever the caller may read, as meaningVectorReachOf binds it.
+		every := parameters.projectScope() != searchSeveralProjects && parameters.project == ""
 		reach := meaningVectorReach{walked: map[int][]string{searchDocumentKind: walked, searchCommentKind: walked}, noProject: every}
 		statement.arguments = append(statement.arguments, reach.arguments()...)
 		return statement
@@ -610,13 +612,13 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 		}
 		scoped := checked[i]
 		live := "a.kind = 'doc' and " + meaningVectorTestNeutral("a.project_key = v.project_key")
-		if held := strings.Count(scoped.sql, live); held != 1 {
-			t.Fatalf("%s holds the document walk's owner test %d times, want 1", scoped.name, held)
+		if held := strings.Count(scoped.sql, live); held != 2 {
+			t.Fatalf("%s holds the document arm's owner test %d times, want 2: its walk's and its exact read's", scoped.name, held)
 		}
 		planted := scoped
 		planted.name += " with an unindexed lookup planted in its walk"
-		planted.sql = strings.Replace(scoped.sql, live,
-			"not exists (select from issues plan_vector_control where plan_vector_control.title = a.name offset 0) and "+live, 1)
+		planted.sql = inVectorWalk(t, scoped.sql, "document", live,
+			"not exists (select from issues plan_vector_control where plan_vector_control.title = a.name offset 0) and "+live)
 		with := readPlanCorpusStatement(t, connection, planted.name, planted, planted.sql, "custom")
 		bare := readPlanCorpusStatement(t, connection, scoped.name+" without its access tests", scoped,
 			strings.ReplaceAll(scoped.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or "), "custom")
@@ -688,11 +690,14 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			}
 		}
 	})
-	// The control of the shared-graph check: the every-project vector form with its read of the
-	// comments of no project ordered by the bare distance, which an index of that distance can
-	// serve, must read embeddings_cosine in its plan, as the walk that index gives left out windows
-	// on TestAHiddenRowChangesNoReadersMeaningResults's fixture.
-	t.Run("the shared-graph check with the no-project read's exact order taken away", func(t *testing.T) {
+	// The shared-graph check where the corpus cannot hide it: with sorts priced off (enable_sort =
+	// off), the planner takes any index that gives a read's order over a sort, so the every-project
+	// vector form's plan reads embeddings_cosine wherever one of its reads is ordered so that index
+	// can serve it, whatever this corpus's sizes make a sort cost. Its control is the same form with
+	// the read of the comments of no project ordered by the bare distance, which must read
+	// embeddings_cosine, as the walk that index gives left out windows on
+	// TestAHiddenRowChangesNoReadersMeaningResults's fixture.
+	t.Run("the shared-graph check with sorts priced off, and its control the no-project read's exact order taken away", func(t *testing.T) {
 		var every planCorpusStatement
 		for _, statement := range checked {
 			if statement.name == "meaningEvery"+planCorpusVectorsSuffix {
@@ -707,16 +712,15 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			t.Fatalf("meaningEveryVectors holds the no-project read's exact order %d times, want 1", count)
 		}
 		planted := strings.Replace(every.sql, exactOrder, "order by e.embedding <=> $9::vector\n   "+searchWindowLimit, 1)
-		walked := false
+		sortsOff := every
+		sortsOff.scan = append(slices.Clone(every.scan), "set local enable_sort = off")
 		for _, mode := range []string{"generic", "custom"} {
-			reads := readPlanCorpusStatement(t, connection, every.name+" with the bare order", every, planted, mode)
-			if line, walks := reads.readsIndex(meaningVectorSharedGraph); walks {
-				walked = true
-				t.Logf("%s plan with the bare order reads %s: %s", mode, meaningVectorSharedGraph, strings.TrimSpace(line))
+			if line, walks := readPlanCorpusStatement(t, connection, every.name+" with sorts priced off", sortsOff, every.sql, mode).readsIndex(meaningVectorSharedGraph); walks {
+				t.Errorf("with sorts priced off the %s plan of meaningEveryVectors reads %s, the graph of every project's vectors: %s", mode, meaningVectorSharedGraph, strings.TrimSpace(line))
 			}
-		}
-		if !walked {
-			t.Errorf("with the bare order neither plan of meaningEveryVectors reads %s, so the shared-graph check reads nothing on this corpus", meaningVectorSharedGraph)
+			if _, walks := readPlanCorpusStatement(t, connection, every.name+" with the bare order and sorts priced off", sortsOff, planted, mode).readsIndex(meaningVectorSharedGraph); !walks {
+				t.Errorf("control: with the bare order and sorts priced off the %s plan of meaningEveryVectors reads no %s, so this check cannot see a read that walks it", mode, meaningVectorSharedGraph)
+			}
 		}
 	})
 }

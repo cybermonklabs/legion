@@ -70,16 +70,20 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 			qmRequireOtherRevisionTriggers(t, database)
 			triggersAfter, bodyAfter := qmMessagesSchema(t, database)
 			for name, trigger := range map[string]struct{ event, function string }{
-				"meaning_vectors_message_changed":       {"AFTER UPDATE OF issue_key, deleted_at ON public.messages", "meaning_vectors_owner_changed()"},
-				"meaning_vectors_message_insert":        {"AFTER INSERT ON public.messages", "meaning_vectors_owner_changed()"},
-				"meaning_vectors_message_deleted":       {"AFTER DELETE ON public.messages", "meaning_vectors_owner_changed()"},
-				"meaning_vectors_message_hidden":        {"AFTER UPDATE OF issue_key, deleted_at ON public.messages", "meaning_vectors_owner_hidden()"},
-				"meaning_vectors_message_hidden_delete": {"AFTER DELETE ON public.messages", "meaning_vectors_owner_hidden()"},
+				"meaning_vectors_message_changed": {"AFTER UPDATE OF issue_key, deleted_at ON public.messages", "meaning_vectors_owner_changed()"},
+				"meaning_vectors_message_insert":  {"AFTER INSERT ON public.messages", "meaning_vectors_owner_changed()"},
+				"meaning_vectors_message_deleted": {"AFTER DELETE ON public.messages", "meaning_vectors_owner_changed()"},
+				// The hiding triggers are deferred constraint triggers of a soft delete and a hard
+				// delete alone (migration 20261215200442): no route moves a message between projects,
+				// so a change of issue_key hides nothing and stays the owner repair's
+				// (meaning_vectors_message_changed).
+				"meaning_vectors_message_hidden":        {"AFTER UPDATE OF deleted_at ON public.messages DEFERRABLE INITIALLY DEFERRED", "meaning_vectors_owner_hidden()"},
+				"meaning_vectors_message_hidden_delete": {"AFTER DELETE ON public.messages DEFERRABLE INITIALLY DEFERRED", "meaning_vectors_owner_hidden()"},
 			} {
 				definition, exists := triggersAfter[name]
 				if !exists || !strings.Contains(definition, trigger.event) ||
 					!strings.Contains(definition, "EXECUTE FUNCTION "+trigger.function) ||
-					(name == "meaning_vectors_message_changed" || name == "meaning_vectors_message_hidden") && !strings.Contains(definition, "WHEN (") {
+					name != "meaning_vectors_message_insert" && name != "meaning_vectors_message_deleted" && !strings.Contains(definition, "WHEN (") {
 					t.Errorf("boot installed unexpected meaning-vector trigger %s: %q", name, definition)
 				}
 				if _, existed := triggersBefore[name]; !existed {

@@ -430,10 +430,10 @@ func TestNoVectorWalkPlansAnAntiJoin(t *testing.T) {
 	}
 	statement := parameters.kinds.statements().vectors.meaningScoped
 	deleted := "not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)"
-	if neutral := meaningVectorTestNeutral(deleted); strings.Count(statement, neutral) != 1 {
-		t.Fatalf("the statement holds the document arm's neutral deleted test %d times, want 1", strings.Count(statement, neutral))
+	if neutral := meaningVectorTestNeutral(deleted); strings.Count(statement, neutral) != 2 {
+		t.Fatalf("the statement holds the document arm's neutral deleted test %d times, want 2: its walk's and its exact read's", strings.Count(statement, neutral))
 	}
-	bare := strings.Replace(statement, meaningVectorTestNeutral(deleted), deleted, 1)
+	bare := inVectorWalk(t, statement, "document", meaningVectorTestNeutral(deleted), deleted)
 	if anti, plan := antiJoinIn(bare, "document"); !anti {
 		t.Fatalf("control: with the deleted test written bare the document walk plans no anti join:\n%s", plan)
 	}
@@ -442,6 +442,28 @@ func TestNoVectorWalkPlansAnAntiJoin(t *testing.T) {
 			t.Errorf("the %s arm's walk plans an anti join:\n%s", arm, plan)
 		}
 	}
+}
+
+// inVectorWalk is statement with the first old in the vector walk of arm (meaning_<arm>_walk,
+// searchMeaningVectorArm) written as new, so a control changes the walk and not the exact read
+// beside it, which makes the same tests. It fails t where the walk holds no old.
+func inVectorWalk(t *testing.T, statement, arm, old, new string) string {
+	t.Helper()
+	opener := "meaning_" + arm + "_walk as materialized ("
+	start := strings.Index(statement, opener)
+	if start < 0 {
+		t.Fatalf("the statement opens no %s walk", arm)
+	}
+	end := strings.Index(statement[start:], "\n),\n")
+	if end < 0 {
+		t.Fatalf("the %s walk of the statement does not end", arm)
+	}
+	at := strings.Index(statement[start:start+end], old)
+	if at < 0 {
+		t.Fatalf("the %s walk holds no %q", arm, old)
+	}
+	at += start
+	return statement[:at] + new + statement[at+len(old):]
 }
 
 // TestAWarmProjectsKeywordCandidateReadsNoneOfItsOwnWindows holds the own-window legs to leaving a
