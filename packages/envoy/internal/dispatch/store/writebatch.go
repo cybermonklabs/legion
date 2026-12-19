@@ -233,6 +233,23 @@ func (r batchRow) Scan(dest ...any) error {
 // two parts is the one gap the order above allows, and it is taken only by a write phase whose
 // statements run for seconds on their own.
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
+	return b.send(ctx, tx, false)
+}
+
+// SendLast is Send for the last write batch of tx before its commit, in which nothing is written
+// after it: in a graph transaction that is open, or that this batch opens, it sends the commit
+// tail after the batch's own statements (lastBatchTail) - the head update of every node the
+// transaction holds, the flush of its deferred constraint groups and the seal - so the commit
+// that follows sends COMMIT alone, and the write phase holds its transaction id for this one
+// batch and the COMMIT. Any later batch of tx is refused (ErrGraphTransactionSealed). A
+// transaction that takes a BeforeCommit step gets its tail at the commit, after the step, as does
+// one whose last batch is empty: SendLast is then Send.
+func (b *WriteBatch) SendLast(ctx context.Context, tx pgx.Tx) error {
+	return b.send(ctx, tx, true)
+}
+
+// send is Send, with the commit tail after the batch's statements where last says so (SendLast).
+func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx, last bool) error {
 	registration := b.graph
 	b.graph = graphRegistration{}
 	if b.batch.Len() == 0 {
@@ -240,6 +257,10 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	}
 	queued, builds := b.batch.QueuedQueries, b.builds
 	b.batch, b.builds = pgx.Batch{}, nil
+	var tail []*pgx.QueuedQuery
+	if last {
+		tail = lastBatchTail(tx, registration)
+	}
 	prefix, err := graphPrefix(tx, registration)
 	if err != nil {
 		return err
@@ -247,6 +268,10 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	if prefix != nil {
 		queued = append([]*pgx.QueuedQuery{prefix}, queued...)
 		builds = append([]func() ([]any, error){nil}, builds...)
+	}
+	if len(tail) > 0 {
+		queued = append(queued, tail...)
+		builds = append(builds, make([]func() ([]any, error), len(tail))...)
 	}
 	// measured is each statement's argument bytes once its arguments are built, -1 before: partEnd
 	// asks the size of the statement that starts the next part as well.

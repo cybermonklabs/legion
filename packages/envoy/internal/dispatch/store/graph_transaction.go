@@ -14,11 +14,11 @@ import (
 // A graph transaction is a transaction of this package that writes the node and tuple store under
 // one identity (graph_tx_open, migration 20261217103957_graph_transaction_protocol): it takes
 // every document gate it plans, one at a time in document-id byte order, then every node head
-// it plans in (kind, id) byte order, and records one graph_transactions row. Its commit path
-// first flushes the deferred constraint groups the transaction holds pending, then seals it
-// (graph_tx_seal) as the last statement before COMMIT, so the deferred close (graph_tx_close)
-// finds the seal and passes; a close fired before then, by SET CONSTRAINTS, refuses the whole
-// transaction.
+// it plans in (kind, id) byte order, and records one graph_transactions row. Its commit tail
+// records the transaction on the head of every node it holds, flushes the deferred constraint
+// groups the transaction holds pending, then seals it (graph_tx_seal) as the last statement
+// before COMMIT, so the deferred close (graph_tx_close) finds the seal and passes; a close fired
+// before then, by SET CONSTRAINTS, refuses the whole transaction.
 //
 // The pool wraps every transaction it begins (trackedTx), since it cannot know at begin whether
 // a transaction will open, and BeginOn wraps a transaction it begins on a connection its caller
@@ -30,6 +30,11 @@ import (
 // the transaction holds exclusively (graph_tx_lock_nodes); any other node or gate it did not
 // plan is refused before anything is sent (GraphPlanError). A transaction that is never enabled
 // writes as it always did and never seals.
+//
+// The commit tail goes at the end of the transaction's last write batch where its writer marks
+// that batch (WriteBatch.SendLast), so the write phase holds its transaction id for that one
+// batch and its COMMIT, as INFRA-636's window asks; otherwise the commit sends it, as one batch
+// of its own, after the BeforeCommit step.
 
 // The node kinds whose address names a document, as graph_tx_open derives it: an artifact's id
 // is its document, and a block's document is its address before the first '#'
@@ -39,37 +44,64 @@ const (
 	graphBlockKind    = "block"
 )
 
-// The statements of the protocol this package sends. The seal is sent from one place, the
-// commit path (trackedTx.sealGraphTransaction), which TestOnlyTheCommitPathsSealAGraphTransaction holds.
-// Just before it, the same path records the transaction's identity and time on the head of every
-// node the transaction holds (graphHeadsStatement): heads the open or a lazy lock already took, so
-// the update waits on no other writer.
-// The commit path reads the deferred constraint groups it flushes before the seal
-// (trackedTx.deferredGroups) with graphDeferredGroupsStatement, from pg_catalog alone, on the
-// transaction itself: each distinct (schema, constraint) of a deferrable constraint with a trigger
-// on a relation this backend holds a granted relation lock on in this database, but the graph
-// close, public.graph_transactions_close. A constraint of that name in another schema is another
-// group. The order is byte order (COLLATE "C"), schema then name, so the flush is one statement
-// whatever the database's collation.
+// The statements of the protocol this package sends. The seal is built in one place, the commit
+// tail (graphState.commitTail), which TestOnlyTheCommitPathsSealAGraphTransaction holds. Before
+// it, the tail records the transaction's identity and time on the head of every node the
+// transaction holds (graphHeadsStatement): heads the open or a lazy lock already took, so the
+// update waits on no other writer. It names the identity by the transaction's own id
+// (graph_transactions.xid), so it can follow the open in the same batch, before this process has
+// read the identity back.
+//
+// Between the two, the tail fires the transaction's pending deferred work (graphFlushStatement):
+// in one statement, it reads the deferred constraint groups from pg_catalog alone, on the
+// transaction itself - each distinct (schema, constraint) of a deferrable constraint with a
+// trigger on a relation this backend holds a granted relation lock on in this database, but the
+// graph close, public.graph_transactions_close - and sets them IMMEDIATE, each name quoted as an
+// identifier, in byte order (COLLATE "C"), schema then name. A constraint of that name in another
+// schema is another group. ALL would fire the graph close before the seal (ErrGraphClosedEarly),
+// so it is never set. A flushed trigger can write a relation whose group was not locked yet, so
+// the statement reads again and sets only the new groups, until a read finds none: each round
+// sets at least one group, and a group once IMMEDIATE fires later events at statement end, so
+// the rounds end within the number of groups. The head update comes first, so the flush also
+// fires any deferred work the update queues.
 const (
 	graphOpenStatement  = `select public.graph_tx_open($1::jsonb, $2::text[], $3::text[], $4::text[], $5::text[])::text`
 	graphLockStatement  = `select public.graph_tx_lock_nodes($1::text[], $2::text[])`
-	graphHeadsStatement = `update public.graph_node_heads h set last_transaction_id = $1::uuid, last_changed_at = pg_catalog.now()
-from rows from (pg_catalog.unnest($2::text[]), pg_catalog.unnest($3::text[])) as written(kind, id)
+	graphHeadsStatement = `update public.graph_node_heads h
+set last_transaction_id = (select t.id from public.graph_transactions t where t.xid = pg_catalog.pg_current_xact_id()),
+	last_changed_at = pg_catalog.now()
+from rows from (pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::text[])) as written(kind, id)
 where h.kind = written.kind and h.id = written.id`
-	graphSealStatement           = `select public.graph_tx_seal()`
-	graphDeferredGroupsStatement = `select distinct n.nspname::pg_catalog.text collate pg_catalog."C" as schema_name,
-	c.conname::pg_catalog.text collate pg_catalog."C" as constraint_name
-from pg_catalog.pg_constraint c
-join pg_catalog.pg_namespace n on n.oid = c.connamespace
-join pg_catalog.pg_trigger g on g.tgconstraint = c.oid
-join pg_catalog.pg_locks l on l.locktype = 'relation' and l.relation = g.tgrelid
-where c.condeferrable
-	and l.granted
-	and l.pid = pg_catalog.pg_backend_pid()
-	and l.database = (select d.oid from pg_catalog.pg_database d where d.datname = pg_catalog.current_database())
-	and not (n.nspname = 'public' and c.conname = 'graph_transactions_close')
-order by schema_name, constraint_name`
+	graphSealStatement  = `select public.graph_tx_seal()`
+	graphFlushStatement = `do $graph_flush$
+declare
+	flushed text[] := '{}';
+	pending text[];
+begin
+	loop
+		select coalesce(pg_catalog.array_agg(g.name order by g.schema_name, g.constraint_name), '{}')
+		into pending
+		from (
+			select distinct n.nspname::pg_catalog.text collate pg_catalog."C" as schema_name,
+				c.conname::pg_catalog.text collate pg_catalog."C" as constraint_name,
+				pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.conname) as name
+			from pg_catalog.pg_constraint c
+			join pg_catalog.pg_namespace n on n.oid = c.connamespace
+			join pg_catalog.pg_trigger g on g.tgconstraint = c.oid
+			join pg_catalog.pg_locks l on l.locktype = 'relation' and l.relation = g.tgrelid
+			where c.condeferrable
+				and l.granted
+				and l.pid = pg_catalog.pg_backend_pid()
+				and l.database = (select d.oid from pg_catalog.pg_database d where d.datname = pg_catalog.current_database())
+				and not (n.nspname = 'public' and c.conname = 'graph_transactions_close')
+		) g
+		where g.name <> all (flushed);
+		exit when pg_catalog.cardinality(pending) = 0;
+		execute 'set constraints ' || pg_catalog.array_to_string(pending, ', ') || ' immediate';
+		flushed := flushed || pending;
+	end loop;
+end
+$graph_flush$`
 )
 
 // The refusals of a graph transaction. Each keeps the database error it came from, where there
@@ -86,8 +118,9 @@ var (
 	// under a subtransaction id is one it cannot see. Non-enabled transactions keep their
 	// existing savepoint writes.
 	ErrGraphWriteInSavepoint = errors.New("store: a graph write never runs inside a savepoint")
-	// ErrGraphTransactionSealed refuses a batch sent once the commit path has sealed the graph
-	// transaction: nothing is sent between the seal and COMMIT.
+	// ErrGraphTransactionSealed refuses a batch sent once the commit tail has sealed the graph
+	// transaction, at the end of its last write batch (WriteBatch.SendLast) or at its commit:
+	// nothing is sent between the seal and COMMIT.
 	ErrGraphTransactionSealed = errors.New("store: the graph transaction is sealed for its commit, and no batch follows the seal")
 	// ErrGraphClosedEarly is the close refusing a transaction whose close fired before its
 	// commit seal, as SET CONSTRAINTS ALL IMMEDIATE or SET CONSTRAINTS graph_transactions_close
@@ -467,6 +500,61 @@ func graphPrefix(tx pgx.Tx, registration graphRegistration) (*pgx.QueuedQuery, e
 		return tracked.graph.open(registration), nil
 	}
 	return tracked.graph.lock(registration)
+}
+
+// lastBatchTail is the commit tail a transaction's last write batch sends after its own
+// statements (WriteBatch.SendLast), where registration is what that batch registered, read before
+// graphPrefix, which sorts and filters it in place. It is none for a transaction this pool or
+// BeginOn did not begin, one that takes a BeforeCommit step (the commit sends the tail after the
+// step's statements), a rollback-only or sealed one, and one that neither has opened nor opens
+// with this batch. The heads it updates are the ones the transaction holds once the batch's open
+// or lazy lock has run.
+func lastBatchTail(tx pgx.Tx, registration graphRegistration) []*pgx.QueuedQuery {
+	tracked, place := graphPlaceOf(tx)
+	if place != graphTop || !tracked.graph.enabled || tracked.graph.sealed || tracked.beforeCommit != nil || tracked.rollbackOnly {
+		return nil
+	}
+	if tracked.graph.identity == "" && !registration.registered() {
+		return nil
+	}
+	return tracked.graph.commitTail(tracked.graph.heldWith(registration.nodes))
+}
+
+// heldWith is every node whose head the transaction holds once a batch that registers nodes has
+// run, in (kind, id) order: the ones it holds already (written) and nodes.
+func (g *graphState) heldWith(nodes []GraphNode) []GraphNode {
+	held := append(g.written(), nodes...)
+	slices.SortFunc(held, compareGraphNodes)
+	return slices.Compact(held)
+}
+
+// commitTail is g's commit tail, for the heads held: the head update of each (none for no node),
+// the flush and the seal, each answering a refusal of the protocol by its Go error
+// (classifyGraphError). The seal's result marks g sealed, so no batch follows it (graphPrefix).
+// It is the one builder of the seal: the commit sends it (trackedTx.sendCommitTail), or the
+// transaction's last write batch does (lastBatchTail).
+func (g *graphState) commitTail(held []GraphNode) []*pgx.QueuedQuery {
+	tail := make([]*pgx.QueuedQuery, 0, 3)
+	if len(held) > 0 {
+		kinds, ids := graphNodeArrays(held)
+		tail = append(tail, &pgx.QueuedQuery{SQL: graphHeadsStatement, Arguments: []any{kinds, ids}, Fn: execGraphStatement})
+	}
+	seal := &pgx.QueuedQuery{SQL: graphSealStatement}
+	seal.Fn = func(results pgx.BatchResults) error {
+		if err := execGraphStatement(results); err != nil {
+			return err
+		}
+		g.sealed = true
+		return nil
+	}
+	return append(tail, &pgx.QueuedQuery{SQL: graphFlushStatement, Fn: execGraphStatement}, seal)
+}
+
+// execGraphStatement reads one protocol statement's result of a batch, its refusal named by its
+// Go error (classifyGraphError).
+func execGraphStatement(results pgx.BatchResults) error {
+	_, err := results.Exec()
+	return classifyGraphError(err)
 }
 
 // classifyGraphError names a database refusal of the protocol by its Go error, keeping the

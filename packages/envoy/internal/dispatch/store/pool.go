@@ -1361,12 +1361,13 @@ func RollbackOnly(tx pgx.Tx) bool {
 
 // trackedTx is every transaction this pool or BeginOn begins. It clears the caller's mark however
 // the transaction ends, takes the caller's BeforeCommit step before it commits, and, for a graph
-// transaction that opened (graphState), flushes its deferred constraint groups after that step
-// (flushDeferredGroups) and then seals it as the last statement before COMMIT. Callers commit and
-// then run a deferred rollback; the release absorbs that second call. Each part may be absent: a
-// context the pool does not track, or a transaction BeginOn began on a connection its caller
-// holds, has no mark, one with no step commits with none, and a transaction that never opened is
-// neither flushed nor sealed. A rollback never seals.
+// transaction that opened (graphState) and whose last write batch did not carry its commit tail
+// (WriteBatch.SendLast), sends that tail after the step: the head update, the flush of its
+// deferred constraint groups, and the seal as the last statement before COMMIT. Callers commit
+// and then run a deferred rollback; the release absorbs that second call. Each part may be
+// absent: a context the pool does not track, or a transaction BeginOn began on a connection its
+// caller holds, has no mark, one with no step commits with none, and a transaction that never
+// opened, or sealed in its last batch, sends no tail. A rollback never seals.
 // A rollback-only transaction refuses commit and prepare before any of those steps.
 type trackedTx struct {
 	pgx.Tx
@@ -1382,11 +1383,11 @@ type trackedTx struct {
 	sent bool
 }
 
-// Commit takes the BeforeCommit step, then flushes the deferred constraint groups of an opened
-// graph transaction and seals it, then commits. A rollback-only transaction instead rolls back
+// Commit takes the BeforeCommit step, then sends the commit tail of an opened graph transaction
+// its last write batch did not seal, then commits. A rollback-only transaction instead rolls back
 // and returns ErrRollbackOnly before any of those steps. A transaction that has already failed
-// takes none of them: pgx answers its commit with its own rollback error. A step, a flush or a
-// seal that fails rolls the transaction back, and Commit returns that failure.
+// takes none of them: pgx answers its commit with its own rollback error. A step or a tail that
+// fails rolls the transaction back, and Commit returns that failure.
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
 	t.sent = true
@@ -1396,10 +1397,9 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 	return t.Tx.Commit(ctx)
 }
 
-// prepareCommit is the common commit and prepared-transaction path. Its head update, its flush and
-// its seal follow every BeforeCommit statement, including a graph batch the step itself sends,
-// which can open the graph transaction or lock a node. The head update precedes the flush, so the
-// flush also fires any deferred work the update queues, and the seal follows the flush.
+// prepareCommit is the common commit and prepared-transaction path. Its commit tail follows every
+// BeforeCommit statement, including a graph batch the step itself sends, which can open the graph
+// transaction or lock a node.
 func (t *trackedTx) prepareCommit(ctx context.Context) error {
 	if t.rollbackOnly {
 		_ = t.Rollback(ctx)
@@ -1412,15 +1412,7 @@ func (t *trackedTx) prepareCommit(ctx context.Context) error {
 				return err
 			}
 		}
-		if err := t.recordGraphHeads(ctx); err != nil {
-			_ = t.Tx.Rollback(ctx)
-			return err
-		}
-		if err := t.flushDeferredGroups(ctx); err != nil {
-			_ = t.Tx.Rollback(ctx)
-			return err
-		}
-		if err := t.sealGraphTransaction(ctx); err != nil {
+		if err := t.sendCommitTail(ctx); err != nil {
 			_ = t.Tx.Rollback(ctx)
 			return err
 		}
@@ -1428,100 +1420,22 @@ func (t *trackedTx) prepareCommit(ctx context.Context) error {
 	return nil
 }
 
-// deferredGroup is one group of deferrable constraints a SET CONSTRAINTS statement names by its
-// schema and its name: every constraint of that name in that schema.
-type deferredGroup struct {
-	schema, name string
-}
-
-// flushDeferredGroups fires an opened graph transaction's pending deferred work before its seal.
-// deferredGroups reads the groups on this transaction (graphDeferredGroupsStatement), and each
-// name is quoted as an identifier. An empty list sends nothing; ALL would fire the graph close
-// before the seal (ErrGraphClosedEarly), so it is never sent. A flushed trigger can write a
-// relation whose group was not locked yet, so each round discovers and sets only new groups.
-// Each round sets at least one group, and a group once IMMEDIATE fires later events at statement
-// end, so the rounds end within the number of groups. classifyGraphError keeps graph refusals
-// raised by flushed work named as the seal's are. A transaction that never opened reads and
-// flushes nothing.
-func (t *trackedTx) flushDeferredGroups(ctx context.Context) error {
-	if t.graph.identity == "" {
+// sendCommitTail sends an opened graph transaction's commit tail (graphState.commitTail), for
+// every node it holds: the commit path's, which the commit sends before COMMIT and
+// PrepareTransaction before PREPARE TRANSACTION. Each statement goes on its own, read before the
+// next is sent, so a refusal of the head update or the flush ends the path before its seal is
+// sent. A transaction that never opened, or whose last write batch sealed it
+// (WriteBatch.SendLast), sends nothing.
+func (t *trackedTx) sendCommitTail(ctx context.Context) error {
+	if t.graph.identity == "" || t.graph.sealed {
 		return nil
 	}
-	var flushed map[deferredGroup]struct{}
-	for {
-		groups, err := t.deferredGroups(ctx)
-		if err != nil {
-			return classifyGraphError(err)
-		}
-		var statement strings.Builder
-		for _, group := range groups {
-			if _, done := flushed[group]; done {
-				continue
-			}
-			if flushed == nil {
-				flushed = make(map[deferredGroup]struct{}, len(groups))
-			}
-			flushed[group] = struct{}{}
-			if statement.Len() == 0 {
-				statement.WriteString("set constraints ")
-			} else {
-				statement.WriteString(", ")
-			}
-			statement.WriteString(pgx.Identifier{group.schema, group.name}.Sanitize())
-		}
-		if statement.Len() == 0 {
-			return nil
-		}
-		statement.WriteString(" immediate")
-		if _, err := t.Tx.Exec(ctx, statement.String()); err != nil {
-			return classifyGraphError(err)
+	for _, statement := range t.graph.commitTail(t.graph.written()) {
+		batch := pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{statement}}
+		if err := t.Tx.SendBatch(ctx, &batch).Close(); err != nil {
+			return err
 		}
 	}
-}
-
-// deferredGroups is the groups flushDeferredGroups sets IMMEDIATE, as the catalog holds them now,
-// read on the transaction itself (graphDeferredGroupsStatement), in schema then name byte order.
-func (t *trackedTx) deferredGroups(ctx context.Context) ([]deferredGroup, error) {
-	rows, err := t.Tx.Query(ctx, graphDeferredGroupsStatement)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deferredGroup, error) {
-		var group deferredGroup
-		err := row.Scan(&group.schema, &group.name)
-		return group, err
-	})
-}
-
-// recordGraphHeads records an opened graph transaction's identity and time on the head of every
-// node it wrote (graphHeadsStatement): heads the open or a lazy lock already took, so the update
-// waits on no other writer. A transaction that opened none, or wrote no node, sends nothing.
-func (t *trackedTx) recordGraphHeads(ctx context.Context) error {
-	if t.graph.identity == "" {
-		return nil
-	}
-	written := t.graph.written()
-	if len(written) == 0 {
-		return nil
-	}
-	kinds, ids := graphNodeArrays(written)
-	if _, err := t.Tx.Exec(ctx, graphHeadsStatement, t.graph.identity, kinds, ids); err != nil {
-		return classifyGraphError(err)
-	}
-	return nil
-}
-
-// sealGraphTransaction sends an opened graph transaction's graph_tx_seal and marks it sealed, so no
-// batch is sent after it (graphPrefix). It is the one sender of the seal, which the commit path
-// calls before COMMIT and PrepareTransaction before PREPARE TRANSACTION.
-func (t *trackedTx) sealGraphTransaction(ctx context.Context) error {
-	if t.graph.identity == "" {
-		return nil
-	}
-	if _, err := t.Tx.Exec(ctx, graphSealStatement); err != nil {
-		return classifyGraphError(err)
-	}
-	t.graph.sealed = true
 	return nil
 }
 

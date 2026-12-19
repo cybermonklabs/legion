@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/graphmigrationtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -41,7 +42,7 @@ func TestOnlyTheCommitPathsSealAGraphTransaction(t *testing.T) {
 			if migration.Name == graphProtocolFoundationFile || !strings.Contains(strings.ToLower(migration.SQL), "graph_tx_seal") {
 				continue
 			}
-			if refused := pgmigrate.GraphMigrationRefusals(migration, graphProtocolFoundation, false, historical); len(refused) != 0 {
+			if refused := graphmigrationtest.GraphMigrationRefusals(migration, graphProtocolFoundation, false, historical); len(refused) != 0 {
 				t.Errorf("%s: %s", migration.Name, strings.Join(refused, "; "))
 			}
 		}
@@ -49,7 +50,9 @@ func TestOnlyTheCommitPathsSealAGraphTransaction(t *testing.T) {
 			"raw sender":          `package store; func bad(tx any) { tx.Exec(nil, "select graph_tx_seal()") }`,
 			"concatenated sender": `package store; func bad(tx any) { tx.Exec(nil, "select graph_tx_" + "seal()") }`,
 			"statement alias":     `package store; var alias = graphSealStatement`,
-			"seal method alias":   `package store; func bad(t *trackedTx) { alias := t.sealGraphTransaction; _ = alias }`,
+			"tail builder alias":  `package store; func bad(t *trackedTx) { alias := t.graph.commitTail; _ = alias }`,
+			"tail sender alias":   `package store; func bad(t *trackedTx) { alias := t.sendCommitTail; _ = alias }`,
+			"last batch alias":    `package store; var alias = lastBatchTail`,
 			"commit helper alias": `package store; func bad(t *trackedTx) { alias := t.prepareCommit; _ = alias }`,
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -94,10 +97,10 @@ func TestOnlyTheCommitPathsSealAGraphTransaction(t *testing.T) {
 }
 
 // TestTheCommitPathsSealLastBeforeCommitOrPrepare traces the real driver: after every BeforeCommit
-// statement come the head update of the node the batch wrote and the commit path's read of the
-// deferred constraint groups, which finds none here and so sends no flush, then the seal,
-// immediately before COMMIT or PREPARE; a rollback, a failed BeforeCommit and a transaction with no
-// graph open send no head update, no group read, no flush and no seal.
+// statement comes the commit tail - the head update of the node the batch wrote, the flush of the
+// deferred constraint groups, which finds none here, and the seal - immediately before COMMIT or
+// PREPARE; a rollback, a failed BeforeCommit and a transaction with no graph open send no head
+// update, no flush and no seal.
 func TestTheCommitPathsSealLastBeforeCommitOrPrepare(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []string{"commit", "begin func", "prepare", "rollback", "failed BeforeCommit", "ordinary batch"} {
@@ -175,8 +178,8 @@ func TestTheCommitPathsSealLastBeforeCommitOrPrepare(t *testing.T) {
 			}
 			if operation == "rollback" || operation == "failed BeforeCommit" || operation == "ordinary batch" {
 				for _, statement := range statements {
-					if isGraphSeal(statement) || statement == graphDeferredGroupsStatement || statement == graphHeadsStatement || isFlush(statement) {
-						t.Fatalf("%s sent a seal, a head update, a group read or a flush: %v", operation, statements)
+					if isGraphSeal(statement) || statement == graphHeadsStatement || statement == graphFlushStatement || isFlush(statement) {
+						t.Fatalf("%s sent a seal, a head update or a flush: %v", operation, statements)
 					}
 				}
 				return
@@ -185,8 +188,8 @@ func TestTheCommitPathsSealLastBeforeCommitOrPrepare(t *testing.T) {
 				t.Fatalf("%s sent %d seals: %v", operation, len(seals), statements)
 			}
 			at := seals[0]
-			if at < 3 || at+1 >= len(statements) || statements[at-3] != "select 'before commit'" || statements[at-2] != graphHeadsStatement || statements[at-1] != graphDeferredGroupsStatement || (statements[at+1] != "commit" && !strings.HasPrefix(statements[at+1], "prepare transaction ")) {
-				t.Fatalf("seal was not immediately after BeforeCommit, the head update and the group read, and before COMMIT/PREPARE: %v", statements)
+			if at < 3 || at+1 >= len(statements) || statements[at-3] != "select 'before commit'" || statements[at-2] != graphHeadsStatement || statements[at-1] != graphFlushStatement || (statements[at+1] != "commit" && !strings.HasPrefix(statements[at+1], "prepare transaction ")) {
+				t.Fatalf("seal was not immediately after BeforeCommit, the head update and the flush, and before COMMIT/PREPARE: %v", statements)
 			}
 		})
 	}
@@ -205,18 +208,12 @@ var rawGraphSealFixtures = map[string][]string{
 	"internal/dispatch/graphstore/transaction_plan_test.go":              {"TestABatchAfterTheSealIsRefused"},
 	"internal/dispatch/store/graph_migration_refusal_test.go":            {"TestANotedAppendRecordsOnlyItsOwnTupleSequences"},
 	"internal/dispatch/store/graph_migration_accounting_helpers_test.go": {""},
-	"internal/pgmigrate/graph_accounting_test.go":                        {""},
-	"internal/pgmigrate/graph_protocol_test.go": {
-		"TestTheGraphReaderReadsAProtocolCallWithItsBounds", "TestProtocolBoundsArePerArgumentAndPerTable",
-		"TestTheGraphReaderRefusesEveryOperationAboveItsBound", "TestAnUnlistedFileBelowTheFoundationIsReadForEveryWrite",
-		"TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes", "TestTheGraphReaderReadsEveryConflictInsertCandidateInBothVersionModes",
-	},
-	"cmd/dispatch/graph_transaction_order_test.go": {"isGraphSealStatement"},
+	"cmd/dispatch/graph_transaction_order_test.go":                       {"isGraphSealStatement"},
 }
 
 // onlyGraphSealCallers refuses each Go or SQL source of source that names the seal outside the
-// commit path and its named fixtures, and refuses a walk that never met the seal's one Go
-// definition, its one Go sender and its one SQL definition: a tree missing them is no census.
+// commit tail and its named fixtures, and refuses a walk that never met the seal's one Go
+// definition, its one Go builder and its one SQL definition: a tree missing them is no census.
 func onlyGraphSealCallers(source fs.FS) error {
 	definitions, senders, sqlDefinitions := 0, 0, 0
 	err := fs.WalkDir(source, ".", func(path string, entry fs.DirEntry, walkErr error) error {
@@ -302,31 +299,42 @@ func onlyGraphSealCallers(source fs.FS) error {
 					if value, known := migrationSourceString(expression); known && strings.Contains(strings.ToLower(value), "graph_tx_seal") {
 						definition := path == "internal/dispatch/store/graph_transaction.go" && function == "" && value == graphSealStatement
 						fixture := slices.Contains(rawGraphSealFixtures[path], function)
-						classifier := (path == "internal/pgmigrate/graph_protocol.go" || path == "internal/pgmigrate/graph_migrations.go" || path == "internal/pgmigrate/bounded_writes.go") && !strings.Contains(strings.ToLower(value), "select ")
+						// The graph migration reader and its fixtures read the seal as migration text: the
+						// package imports no driver, so nothing in it sends one.
+						reader := strings.HasPrefix(path, "internal/dispatch/store/graphmigrationtest/")
 						// The catalog test names a signature as data, not an execution.
 						catalog := path == "internal/dispatch/graphstore/transaction_schema_test.go" && function == "TestGraphSideObjectsHaveTheRequiredCatalogSemantics" && value == "public.graph_tx_seal()"
 						observer := observationNeedles[expression]
 						if definition {
 							definitions++
 						}
-						if !definition && !fixture && !classifier && !catalog && !observer {
+						if !definition && !fixture && !reader && !catalog && !observer {
 							refused = fmt.Errorf("%s#%s names a graph seal outside the commit path or its named fault fixture", path, function)
 						}
 					}
 				}
 				if identifier, ok := node.(*ast.Ident); ok && identifier.Name == "graphSealStatement" {
-					if path == "internal/dispatch/store/pool.go" && function == "sealGraphTransaction" {
+					if path == "internal/dispatch/store/graph_transaction.go" && function == "commitTail" {
 						senders++
 					}
-					if !((path == "internal/dispatch/store/graph_transaction.go" && function == "") || (path == "internal/dispatch/store/pool.go" && function == "sealGraphTransaction")) {
-						refused = fmt.Errorf("%s#%s aliases or sends the seal statement outside trackedTx.sealGraphTransaction", path, function)
+					if !((path == "internal/dispatch/store/graph_transaction.go" && function == "") || (path == "internal/dispatch/store/graph_transaction.go" && function == "commitTail")) {
+						refused = fmt.Errorf("%s#%s aliases or sends the seal statement outside graphState.commitTail", path, function)
+					}
+				}
+				if identifier, ok := node.(*ast.Ident); ok && identifier.Name == "lastBatchTail" && strings.HasPrefix(path, "internal/dispatch/store/") && !strings.HasSuffix(path, "_test.go") {
+					if !((path == "internal/dispatch/store/graph_transaction.go" && function == "lastBatchTail") || (path == "internal/dispatch/store/writebatch.go" && function == "send")) {
+						refused = fmt.Errorf("%s#%s calls or aliases lastBatchTail outside the last write batch", path, function)
 					}
 				}
 				if selector, ok := node.(*ast.SelectorExpr); ok && strings.HasPrefix(path, "internal/dispatch/store/") && !strings.HasSuffix(path, "_test.go") {
 					switch selector.Sel.Name {
-					case "sealGraphTransaction":
+					case "commitTail":
+						if !((path == "internal/dispatch/store/pool.go" && function == "sendCommitTail") || (path == "internal/dispatch/store/graph_transaction.go" && function == "lastBatchTail")) {
+							refused = fmt.Errorf("%s#%s calls or aliases graphState.commitTail outside the commit path and the last write batch", path, function)
+						}
+					case "sendCommitTail":
 						if path != "internal/dispatch/store/pool.go" || function != "prepareCommit" {
-							refused = fmt.Errorf("%s#%s calls or aliases trackedTx.sealGraphTransaction outside the commit path", path, function)
+							refused = fmt.Errorf("%s#%s calls or aliases trackedTx.sendCommitTail outside the commit path", path, function)
 						}
 					case "prepareCommit":
 						if !((path == "internal/dispatch/store/pool.go" && function == "Commit") || (path == "internal/dispatch/store/graph_transaction.go" && function == "PrepareTransaction")) {
@@ -346,7 +354,7 @@ func onlyGraphSealCallers(source fs.FS) error {
 		return err
 	}
 	if definitions != 1 || senders != 1 || sqlDefinitions != 1 {
-		return fmt.Errorf("the seal census read an incomplete tree: %d Go definitions, %d Go senders and %d SQL definitions of the seal; want one of each", definitions, senders, sqlDefinitions)
+		return fmt.Errorf("the seal census read an incomplete tree: %d Go definitions, %d Go builders and %d SQL definitions of the seal; want one of each", definitions, senders, sqlDefinitions)
 	}
 	return nil
 }
@@ -667,7 +675,7 @@ func TestRollbackOnlyAppliesToEveryStoreTransactionEntry(t *testing.T) {
 				}
 				for _, statement := range trace.statements()[at:] {
 					if statement == "commit" || strings.HasPrefix(statement, "prepare transaction ") ||
-						statement == graphDeferredGroupsStatement || isFlush(statement) || isGraphSeal(statement) {
+						statement == graphHeadsStatement || statement == graphFlushStatement || isFlush(statement) || isGraphSeal(statement) {
 						t.Fatalf("rollback-only %s sent a commit-path statement: %s", ending, statement)
 					}
 				}

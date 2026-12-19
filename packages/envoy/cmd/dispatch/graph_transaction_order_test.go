@@ -52,7 +52,7 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			orderCommitPath(t, trace.statements(), last, "commit", orderFlush([2]string{"order_multi_a", "z_group"}, [2]string{"order_multi_b", "a_group"}))
+			orderCommitPath(t, trace.statements(), last, "commit")
 			orderFiredBeforeTheSeal(t, db, "order_multi_a.z_group", "order_multi_b.a_group")
 			orderIdentities(t, db, "order-multi", 1)
 		})
@@ -67,7 +67,7 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			orderCommitPath(t, trace.statements(), last, "commit", orderFlush([2]string{"order_removed", "live_group"}))
+			orderCommitPath(t, trace.statements(), last, "commit")
 			orderFiredBeforeTheSeal(t, db, "order_removed.live_group")
 		})
 
@@ -81,9 +81,9 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			// Written out rather than built, so the quoting is the statement's own, and order_twin_b's
-			// group of the same name, whose table the transaction never wrote, is not named.
-			orderCommitPath(t, trace.statements(), last, "commit", `set constraints "Order Mixed"."Group.One", "order_twin_a"."twin_group" immediate`)
+			// order_twin_b's group of the same name, whose table the transaction never wrote, does not
+			// fire, and a name the flush quoted wrong would fail the commit.
+			orderCommitPath(t, trace.statements(), last, "commit")
 			orderFiredBeforeTheSeal(t, db, "Order Mixed.Group.One", "order_twin_a.twin_group")
 		})
 
@@ -96,7 +96,7 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			orderCommitPath(t, trace.statements(), last, "commit", orderFlush([2]string{"order_unlocked", "touched_group"}))
+			orderCommitPath(t, trace.statements(), last, "commit")
 			orderFiredBeforeTheSeal(t, db, "order_unlocked.touched_group")
 		})
 
@@ -111,7 +111,7 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 				}
 				t.Fatal(err)
 			}
-			orderCommitPath(t, trace.statements(), last, "commit", orderFlush([2]string{"order_close", "graph_transactions_close"}))
+			orderCommitPath(t, trace.statements(), last, "commit")
 			orderFiredBeforeTheSeal(t, db, "order_close.graph_transactions_close")
 			orderIdentities(t, db, "order-close", 1)
 		})
@@ -128,7 +128,7 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 			if err := tx.Commit(stepCtx); err != nil {
 				t.Fatal(err)
 			}
-			orderCommitPath(t, trace.statements(), step, "commit", orderFlush([2]string{"order_before", "step_group"}))
+			orderCommitPath(t, trace.statements(), step, "commit")
 			orderFiredBeforeTheSeal(t, db, "order_before.step_group")
 			orderIdentities(t, db, "order-before", 1)
 		})
@@ -147,7 +147,7 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 				// dropped, so it is resolved whatever this arm finds.
 				t.Cleanup(func() { _, _ = db.Pool.Exec(context.Background(), "rollback prepared "+store.QuoteLiteral(gid)) })
 			}
-			orderCommitPath(t, statements, last, "prepare transaction "+store.QuoteLiteral(gid), orderFlush([2]string{"order_prepare_a", "z_group"}, [2]string{"order_prepare_b", "a_group"}))
+			orderCommitPath(t, statements, last, "prepare transaction "+store.QuoteLiteral(gid))
 			if err != nil {
 				var pgErr *pgconn.PgError
 				if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
@@ -170,8 +170,7 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			orderCommitPath(t, trace.statements(), last, "commit",
-				orderFlush([2]string{"order_cascade", "a_group"}), orderFlush([2]string{"order_cascade", "b_group"}))
+			orderCommitPath(t, trace.statements(), last, "commit")
 			orderFiredBeforeTheSeal(t, db, "order_cascade.a_group", "order_cascade.b_group")
 		})
 
@@ -186,7 +185,7 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 				t.Fatalf("commit = %v; want the flushed trigger's own refusal", err)
 			}
 			statements := trace.statements()
-			if !slices.Contains(statements, orderFlush([2]string{"order_failure", "fail_group"})) || slices.ContainsFunc(statements, isGraphSealStatement) || slices.Contains(statements, "commit") {
+			if !slices.ContainsFunc(statements, isGraphFlushStatement) || slices.ContainsFunc(statements, isGraphSealStatement) || slices.Contains(statements, "commit") {
 				t.Fatalf("a failed flush must stop the commit path before its seal and COMMIT: %q", statements)
 			}
 			for _, table := range []string{"order_failure.kept_rows", "order_failure.fail_rows", "order_log.fired"} {
@@ -227,7 +226,7 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 			if err := tx.Commit(stepCtx); err != nil {
 				t.Fatal(err)
 			}
-			orderCommitPath(t, trace.statements(), step, "commit", orderFlush([2]string{"order_pinned", "step_group"}))
+			orderCommitPath(t, trace.statements(), step, "commit")
 			orderFiredBeforeTheSeal(t, db, "order_pinned.step_group")
 			orderIdentities(t, db, "order-pinned", 1)
 		})
@@ -281,9 +280,8 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 		if returned {
 			t.Fatalf("T1's commit returned %v before it waited on the blocker's row lock", early)
 		}
-		tailFlush := orderFlush([2]string{"order_tail", "tail_group"})
-		if statements := trace.statements(); !slices.Contains(statements, tailFlush) || slices.ContainsFunc(statements, isGraphSealStatement) {
-			t.Fatalf("while T1 waits, its trace holds %q; want its flush of the tail and no seal", statements)
+		if statements := trace.statements(); !slices.ContainsFunc(statements, isGraphFlushStatement) || slices.ContainsFunc(statements, isGraphSealStatement) {
+			t.Fatalf("while T1 waits, its trace holds %q; want its flush and no seal", statements)
 		}
 
 		t2 := orderOpen(t, ctx, db, "order-tail-disjoint", orderInsert("order_tail", "disjoint_rows"))
@@ -302,7 +300,7 @@ func TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition(t *testing.T) {
 		if err := testwait.Receive(t, "T1's commit to return once the blocker committed", committed); err != nil {
 			t.Fatalf("T1's commit = %v; want nil", err)
 		}
-		orderCommitPath(t, trace.statements(), last, "commit", tailFlush)
+		orderCommitPath(t, trace.statements(), last, "commit")
 		orderFiredBeforeTheSeal(t, db, "order_tail.disjoint_group", "order_tail.tail_group")
 		if rows := orderCount(t, db, "select count(*) from order_tail.tail_rows"); rows != 1 {
 			t.Fatalf("order_tail.tail_rows holds %d rows; want T1's one", rows)
@@ -400,14 +398,13 @@ func orderInsert(schema, table string) string {
 	return "insert into " + pgx.Identifier{schema, table}.Sanitize() + " values (1)"
 }
 
-// orderFlush is the flush statement that names groups, each a schema and a constraint, in that
-// order, each quoted as an identifier.
-func orderFlush(groups ...[2]string) string {
-	names := make([]string, len(groups))
-	for index, group := range groups {
-		names[index] = `"` + group[0] + `"."` + group[1] + `"`
-	}
-	return "set constraints " + strings.Join(names, ", ") + " immediate"
+// isGraphFlushStatement reports whether sql is the commit tail's flush, the one statement that
+// sets the transaction's deferred constraint groups IMMEDIATE.
+func isGraphFlushStatement(sql string) bool { return strings.HasPrefix(sql, "do $graph_flush$") }
+
+// isGraphHeadsStatement reports whether sql is the commit tail's head update.
+func isGraphHeadsStatement(sql string) bool {
+	return strings.HasPrefix(sql, "update public.graph_node_heads h\nset last_transaction_id = ")
 }
 
 // orderOpen begins a transaction of db's pool under ctx, enables it for service, and opens it with
@@ -443,31 +440,27 @@ func orderBatch(ctx context.Context, tx pgx.Tx, node string, writes ...string) e
 }
 
 // orderCommitPath fails t unless statements, one transaction's statements in the order they
-// started, hold last, the transaction's last deferred work, then flushes and no other SET
-// CONSTRAINTS, in that order, then one seal, immediately followed by end, the COMMIT or the
-// PREPARE, as their last statement.
-func orderCommitPath(t *testing.T, statements []string, last, end string, flushes ...string) {
+// started, hold last, the transaction's last deferred work, then end with its commit tail - the
+// head update, the flush, one seal - immediately followed by end, the COMMIT or the PREPARE, and
+// hold no SET CONSTRAINTS of their own: the flush sets the groups inside its one statement.
+func orderCommitPath(t *testing.T, statements []string, last, end string) {
 	t.Helper()
 	worked := slices.Index(statements, last)
-	var sent []int
-	for index, statement := range statements {
-		if strings.HasPrefix(strings.ToLower(statement), "set constraints") {
-			sent = append(sent, index)
-		}
-	}
-	seal := slices.IndexFunc(statements, isGraphSealStatement)
+	tail := len(statements) - 4
 	seals := 0
 	for _, statement := range statements {
 		if isGraphSealStatement(statement) {
 			seals++
 		}
 	}
-	ordered := worked >= 0 && seals == 1 && seal == len(statements)-2 && statements[len(statements)-1] == end && len(sent) == len(flushes)
-	for index := 0; ordered && index < len(sent); index++ {
-		ordered = statements[sent[index]] == flushes[index] && sent[index] > worked && sent[index] < seal
-	}
-	if !ordered || worked > seal {
-		t.Fatalf("the transaction sent %q; want %q, then the flushes %q, then the seal, then %q last", statements, last, flushes, end)
+	ordered := worked >= 0 && tail > worked && seals == 1 &&
+		isGraphHeadsStatement(statements[tail]) && isGraphFlushStatement(statements[tail+1]) &&
+		isGraphSealStatement(statements[tail+2]) && statements[tail+3] == end &&
+		!slices.ContainsFunc(statements, func(statement string) bool {
+			return strings.HasPrefix(strings.ToLower(statement), "set constraints")
+		})
+	if !ordered {
+		t.Fatalf("the transaction sent %q; want %q, then the head update, the flush, the seal, then %q last", statements, last, end)
 	}
 }
 

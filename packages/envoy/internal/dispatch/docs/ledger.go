@@ -392,6 +392,19 @@ func queueWrites(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 // a unique violation, ErrDocumentTooLarge, a guarded update's refusal - apart with errors.Is and
 // errors.As. It seals the queue first.
 func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error) error {
+	return l.sendQueue(ctx, after, false)
+}
+
+// runLastQueue is runQueue for the transaction's last write batch, which its caller commits once
+// it returns, writing nothing between: an opened graph transaction's commit tail goes at the end
+// of the batch (store.WriteBatch.SendLast), so the write phase holds its transaction id for that
+// one batch and its COMMIT.
+func (l *Ledger) runLastQueue(ctx context.Context, after func(context.Context) error) error {
+	return l.sendQueue(ctx, after, true)
+}
+
+// sendQueue is runQueue, sending the batch as the transaction's last where last says so.
+func (l *Ledger) sendQueue(ctx context.Context, after func(context.Context) error, last bool) error {
 	l.sealed = true
 	l.lockedRooms = nil
 	l.settleReads = nil
@@ -424,6 +437,9 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 		if err != nil {
 			return batch.SendFailed(ctx, l.writer, err)
 		}
+	}
+	if last {
+		return batch.SendLast(ctx, l.writer)
 	}
 	return batch.Send(ctx, l.writer)
 }
@@ -1360,7 +1376,12 @@ func (l *Ledger) commit(ctx context.Context) error {
 // commitReading is commit with read, where there is one, run on the transaction once the write
 // phase has (CommitReading).
 func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
-	err := l.runQueue(ctx, l.commitWrites)
+	// The write phase's batch is the transaction's last where no step follows it (AfterWrites).
+	run := l.runQueue
+	if len(l.afterWrites) == 0 {
+		run = l.runLastQueue
+	}
+	err := run(ctx, l.commitWrites)
 	if err == nil {
 		err = l.runAfterWrites(ctx)
 	}

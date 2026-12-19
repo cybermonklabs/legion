@@ -20,10 +20,10 @@ import (
 )
 
 // TestTheCommitFlushSelectsTheCurrentDeferrableGroups traces the real driver through the commit
-// path's flush: which deferrable constraint groups it reads from the catalog, how the one
-// statement that sets them IMMEDIATE names them, and that each group's trigger fires before the
-// seal, which its log row shows by the empty seal setting it read. Each case runs on a database of
-// its own, with feature groups in schemas of its own.
+// path's flush (graphFlushStatement): which deferrable constraint groups it reads from the catalog
+// and sets IMMEDIATE, which each group's log row shows by the empty seal setting its trigger read
+// before the seal, and nothing else, and that the commit path sends no other SET CONSTRAINTS.
+// Each case runs on a database of its own, with feature groups in schemas of its own.
 func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -51,7 +51,7 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		requireCommitTail(t, trace.statements()[from:], "commit", flushOf([2]string{"flush_multi_a", "z_group"}, [2]string{"flush_multi_b", "a_group"}))
+		requireCommitTail(t, trace.statements()[from:], "commit")
 		requireFiredBeforeTheSeal(t, db, "flush_multi_a.z_group", "flush_multi_b.a_group")
 		requireIdentities(t, db, "flush-multi", 1)
 	})
@@ -67,7 +67,7 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		requireCommitTail(t, trace.statements()[from:], "commit", flushOf([2]string{"flush_removed", "live_group"}))
+		requireCommitTail(t, trace.statements()[from:], "commit")
 		requireFiredBeforeTheSeal(t, db, "flush_removed.live_group")
 	})
 
@@ -82,10 +82,9 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		// Written out rather than built, so the quoting is the statement's own: "F" sorts before
-		// "f" in byte order, and flush_twin_b's group of the same name, whose table the
-		// transaction never wrote, is not named.
-		requireCommitTail(t, trace.statements()[from:], "commit", `set constraints "Flush Mixed"."Group.One", "flush_twin_a"."twin_group" immediate`)
+		// "F" sorts before "f" in byte order, and flush_twin_b's group of the same name, whose table
+		// the transaction never wrote, does not fire. A name the flush quoted wrong would fail it.
+		requireCommitTail(t, trace.statements()[from:], "commit")
 		requireFiredBeforeTheSeal(t, db, "Flush Mixed.Group.One", "flush_twin_a.twin_group")
 	})
 
@@ -99,7 +98,7 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		requireCommitTail(t, trace.statements()[from:], "commit", flushOf([2]string{"flush_unlocked", "touched_group"}))
+		requireCommitTail(t, trace.statements()[from:], "commit")
 		requireFiredBeforeTheSeal(t, db, "flush_unlocked.touched_group")
 	})
 
@@ -115,7 +114,7 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 			}
 			t.Fatal(err)
 		}
-		requireCommitTail(t, trace.statements()[from:], "commit", flushOf([2]string{"flush_close", "graph_transactions_close"}))
+		requireCommitTail(t, trace.statements()[from:], "commit")
 		requireFiredBeforeTheSeal(t, db, "flush_close.graph_transactions_close")
 		requireIdentities(t, db, "flush-close", 1)
 	})
@@ -143,9 +142,9 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 			t.Fatal(err)
 		}
 		statements := trace.statements()[from:]
-		at := requireCommitTail(t, statements, "commit", flushOf([2]string{"flush_before", "step_group"}))
+		at := requireCommitTail(t, statements, "commit")
 		if at == 0 || statements[at-1] != step || !slices.Contains(statements[:at], graphOpenStatement) {
-			t.Fatalf("the step's open and write did not come just before the commit path's flush: %q", statements)
+			t.Fatalf("the step's open and write did not come just before the commit tail: %q", statements)
 		}
 		requireFiredBeforeTheSeal(t, db, "flush_before.step_group")
 		requireIdentities(t, db, "flush-before", 1)
@@ -166,7 +165,7 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 			// dropped, so it is resolved whatever this case finds.
 			t.Cleanup(func() { _, _ = db.Pool.Exec(context.Background(), "rollback prepared "+QuoteLiteral(gid)) })
 		}
-		requireCommitTail(t, statements, "prepare transaction "+QuoteLiteral(gid), flushOf([2]string{"flush_prepare_a", "z_group"}, [2]string{"flush_prepare_b", "a_group"}))
+		requireCommitTail(t, statements, "prepare transaction "+QuoteLiteral(gid))
 		if err != nil {
 			// A server with prepared transactions disabled still runs the real flush, seal and
 			// PREPARE in order. It refuses PREPARE itself, so no row of the flushed work is left
@@ -194,8 +193,7 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		requireCommitTail(t, trace.statements()[from:], "commit",
-			flushOf([2]string{"flush_cascade", "a_group"}), flushOf([2]string{"flush_cascade", "b_group"}))
+		requireCommitTail(t, trace.statements()[from:], "commit")
 		requireFiredBeforeTheSeal(t, db, "flush_cascade.a_group", "flush_cascade.b_group")
 	})
 
@@ -212,7 +210,7 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 			t.Fatalf("commit = %v; want the flushed trigger's own refusal", err)
 		}
 		statements := trace.statements()[from:]
-		if !slices.Contains(statements, flushOf([2]string{"flush_failure", "fail_group"})) || slices.ContainsFunc(statements, isGraphSeal) || slices.Contains(statements, "commit") {
+		if !slices.Contains(statements, graphFlushStatement) || slices.ContainsFunc(statements, isGraphSeal) || slices.Contains(statements, "commit") {
 			t.Fatalf("a failed flush must stop the commit path before its seal and COMMIT: %q", statements)
 		}
 		for _, table := range []string{"flush_failure.kept_rows", "flush_failure.fail_rows", "flush_log.fired"} {
@@ -241,8 +239,8 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 		}
 		statements := trace.statements()[from:]
 		for _, statement := range statements {
-			if statement == graphDeferredGroupsStatement || isFlush(statement) || isGraphSeal(statement) {
-				t.Fatalf("a transaction that never opened sent a group read, a flush or a seal: %q", statements)
+			if statement == graphHeadsStatement || statement == graphFlushStatement || isFlush(statement) || isGraphSeal(statement) {
+				t.Fatalf("a transaction that never opened sent a head update, a flush or a seal: %q", statements)
 			}
 		}
 		// Its trigger fired at COMMIT, as a deferred trigger does: no flush fired it earlier, and
@@ -252,10 +250,10 @@ func TestTheCommitFlushSelectsTheCurrentDeferrableGroups(t *testing.T) {
 }
 
 // TestACommitFlushesTheDeferredTailBeforeItsSeal holds a commit inside its flush: T1's deferred
-// trigger needs a row lock a blocker holds, so T1's commit path waits in the SET CONSTRAINTS that
-// fires it, after the group read and before the seal. A disjoint graph transaction commits while
-// T1 waits, and once the blocker commits T1's flush ends, then its seal, then its COMMIT. The
-// close is inert, so no position is drawn. Every step waits on what the database shows.
+// trigger needs a row lock a blocker holds, so T1's commit path waits in the flush that fires it,
+// after the head update and before the seal. A disjoint graph transaction commits while T1 waits,
+// and once the blocker commits T1's flush ends, then its seal, then its COMMIT. The close is
+// inert, so no position is drawn. Every step waits on what the database shows.
 func TestACommitFlushesTheDeferredTailBeforeItsSeal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -310,9 +308,8 @@ func TestACommitFlushesTheDeferredTailBeforeItsSeal(t *testing.T) {
 	if returned {
 		t.Fatalf("T1's commit returned %v before it waited on the blocker's row lock", early)
 	}
-	tailFlush := flushOf([2]string{"flush_tail", "tail_group"})
-	if statements := trace.statements()[from:]; !slices.Contains(statements, tailFlush) || slices.ContainsFunc(statements, isGraphSeal) {
-		t.Fatalf("while T1 waits, its trace holds %q; want its flush of the tail and no seal", statements)
+	if statements := trace.statements()[from:]; !slices.Contains(statements, graphFlushStatement) || slices.ContainsFunc(statements, isGraphSeal) {
+		t.Fatalf("while T1 waits, its trace holds %q; want its flush and no seal", statements)
 	}
 
 	t2 := openFlushTransaction(t, ctx, other, "flush-tail-disjoint", insertInto("flush_tail", "disjoint_rows"))
@@ -331,7 +328,7 @@ func TestACommitFlushesTheDeferredTailBeforeItsSeal(t *testing.T) {
 	if err := testwait.Receive(t, "T1's commit to return once the blocker committed", committed); err != nil {
 		t.Fatalf("T1's commit = %v; want nil", err)
 	}
-	requireCommitTail(t, trace.statements()[from:], "commit", tailFlush)
+	requireCommitTail(t, trace.statements()[from:], "commit")
 	requireFiredBeforeTheSeal(t, other, "flush_tail.disjoint_group", "flush_tail.tail_group")
 	if rows := countRows(t, other, "select count(*) from flush_tail.tail_rows"); rows != 1 {
 		t.Fatalf("flush_tail.tail_rows holds %d rows; want T1's one", rows)
@@ -504,9 +501,9 @@ func TestBeginOnOpensASealingGraphTransactionOnAPinnedConnection(t *testing.T) {
 			t.Fatal(err)
 		}
 		statements := trace.statements()
-		at := requireCommitTail(t, statements, "commit", flushOf([2]string{"flush_pinned", "step_group"}))
+		at := requireCommitTail(t, statements, "commit")
 		if at == 0 || statements[at-1] != step {
-			t.Fatalf("the BeforeCommit step did not run just before the pinned transaction's flush and seal: %q", statements)
+			t.Fatalf("the BeforeCommit step did not run just before the pinned transaction's commit tail: %q", statements)
 		}
 		requireFiredBeforeTheSeal(t, db, "flush_pinned.step_group")
 		requireIdentities(t, db, "pinned-step", 1)
@@ -631,16 +628,6 @@ func insertInto(schema, table string) string {
 	return "insert into " + pgx.Identifier{schema, table}.Sanitize() + " values (1)"
 }
 
-// flushOf is the flush statement that names groups, each a schema and a constraint, in that order,
-// each quoted as an identifier.
-func flushOf(groups ...[2]string) string {
-	names := make([]string, len(groups))
-	for index, group := range groups {
-		names[index] = `"` + group[0] + `"."` + group[1] + `"`
-	}
-	return "set constraints " + strings.Join(names, ", ") + " immediate"
-}
-
 // isFlush reports whether statement is a SET CONSTRAINTS statement, in whatever case.
 func isFlush(statement string) bool {
 	return strings.HasPrefix(strings.ToLower(statement), "set constraints")
@@ -667,6 +654,18 @@ func openFlushTransaction(t *testing.T, ctx context.Context, db *Store, service 
 // sendGraphBatch sends one write batch on tx that registers the person node named node and queues
 // writes, or a select where there are none: the open of an enabled transaction's first graph batch.
 func sendGraphBatch(ctx context.Context, tx pgx.Tx, node string, writes ...string) error {
+	batch := graphBatch(ctx, node, writes...)
+	return batch.Send(ctx, tx)
+}
+
+// sendLastGraphBatch is sendGraphBatch for the transaction's last write batch (SendLast).
+func sendLastGraphBatch(ctx context.Context, tx pgx.Tx, node string, writes ...string) error {
+	batch := graphBatch(ctx, node, writes...)
+	return batch.SendLast(ctx, tx)
+}
+
+// graphBatch is the write batch sendGraphBatch sends.
+func graphBatch(ctx context.Context, node string, writes ...string) WriteBatch {
 	batch := NewWriteBatch(ctx)
 	batch.RegisterGraphNode("person", node)
 	if len(writes) == 0 {
@@ -675,32 +674,160 @@ func sendGraphBatch(ctx context.Context, tx pgx.Tx, node string, writes ...strin
 	for _, write := range writes {
 		batch.Queue("", write)
 	}
-	return batch.Send(ctx, tx)
+	return batch
+}
+
+// TestTheLastWriteBatchCarriesTheCommitTail traces the real driver through a writer's last write
+// batch (WriteBatch.SendLast): the batch carries the commit tail after its own statements - the
+// head update, the flush, the seal - and the commit sends COMMIT alone, so the write phase holds
+// its transaction id for that batch and the COMMIT (INFRA-636's window). Deferred work fires before
+// the seal and the node's head names the transaction. A transaction with a BeforeCommit step gets
+// its tail at the commit, after the step; a batch after the last is refused; a transaction that is
+// not enabled sends no tail.
+func TestTheLastWriteBatchCarriesTheCommitTail(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("in the batch", func(t *testing.T) {
+		trace := new(graphCommitTrace)
+		db := flushStore(t, trace)
+		createFeatureGroup(t, db, "last_batch", "rows", "last_group", "")
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		if err := EnableGraphTransaction(tx, ServiceGraphWriter("last-batch")); err != nil {
+			t.Fatal(err)
+		}
+		from := len(trace.statements())
+		write := insertInto("last_batch", "rows")
+		if err := sendLastGraphBatch(ctx, tx, "last-batch", write); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		statements := trace.statements()[from:]
+		want := []string{graphOpenStatement, write, graphHeadsStatement, graphFlushStatement, graphSealStatement, "commit"}
+		if !slices.Equal(statements, want) {
+			t.Fatalf("the last batch and its commit sent %q; want the open, the write, the head update, the flush and the seal in the batch, then COMMIT alone: %q", statements, want)
+		}
+		requireFiredBeforeTheSeal(t, db, "last_batch.last_group")
+		requireIdentities(t, db, "last-batch", 1)
+		var recorded bool
+		if err := db.Pool.QueryRow(ctx, `select h.last_transaction_id = t.id and h.last_changed_at is not null
+			from graph_node_heads h, graph_transactions t
+			where h.kind = 'person' and h.id = 'last-batch' and t.service = 'last-batch'`).Scan(&recorded); err != nil || !recorded {
+			t.Fatalf("the node's head names its transaction: %t, %v; want true", recorded, err)
+		}
+	})
+
+	t.Run("a later open batch", func(t *testing.T) {
+		trace := new(graphCommitTrace)
+		db := flushStore(t, trace)
+		tx := openFlushTransaction(t, ctx, db, "last-later")
+		from := len(trace.statements())
+		if err := sendLastGraphBatch(ctx, tx, "last-later"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		statements := trace.statements()[from:]
+		want := []string{graphLockStatement, "select 1", graphHeadsStatement, graphFlushStatement, graphSealStatement, "commit"}
+		if !slices.Equal(statements, want) {
+			t.Fatalf("the later last batch and its commit sent %q; want %q", statements, want)
+		}
+		var heads int64
+		if err := db.Pool.QueryRow(ctx, `select count(*) from graph_node_heads h join graph_transactions t on t.id = h.last_transaction_id
+			where t.service = 'last-later' and h.kind = 'person' and h.id = 'last-later'`).Scan(&heads); err != nil || heads != 1 {
+			t.Fatalf("heads naming the transaction = %d, %v; want the node it holds", heads, err)
+		}
+	})
+
+	t.Run("BeforeCommit", func(t *testing.T) {
+		trace := new(graphCommitTrace)
+		db := flushStore(t, trace)
+		step := "select 'last before commit'"
+		stepCtx := WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, step)
+			return err
+		})
+		tx, err := db.Pool.Begin(stepCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		if err := EnableGraphTransaction(tx, ServiceGraphWriter("last-step")); err != nil {
+			t.Fatal(err)
+		}
+		from := len(trace.statements())
+		if err := sendLastGraphBatch(stepCtx, tx, "last-step"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(stepCtx); err != nil {
+			t.Fatal(err)
+		}
+		statements := trace.statements()[from:]
+		if at := requireCommitTail(t, statements, "commit"); at == 0 || statements[at-1] != step || slices.ContainsFunc(statements[:at], isGraphSeal) {
+			t.Fatalf("the step did not run before a commit tail the last batch left to the commit: %q", statements)
+		}
+		requireIdentities(t, db, "last-step", 1)
+	})
+
+	t.Run("a batch after the last", func(t *testing.T) {
+		db := flushStore(t, nil)
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		if err := EnableGraphTransaction(tx, ServiceGraphWriter("last-after")); err != nil {
+			t.Fatal(err)
+		}
+		if err := sendLastGraphBatch(ctx, tx, "last-after"); err != nil {
+			t.Fatal(err)
+		}
+		if err := sendGraphBatch(ctx, tx, "last-after"); !errors.Is(err, ErrGraphTransactionSealed) {
+			t.Fatalf("a batch after the last = %v; want ErrGraphTransactionSealed", err)
+		}
+	})
+
+	t.Run("not enabled", func(t *testing.T) {
+		trace := new(graphCommitTrace)
+		db := flushStore(t, trace)
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		from := len(trace.statements())
+		if err := sendLastGraphBatch(ctx, tx, "last-unenabled"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if statements := trace.statements()[from:]; !slices.Equal(statements, []string{"select 1", "commit"}) {
+			t.Fatalf("a transaction that is not enabled sent %q; want its batch and COMMIT alone", statements)
+		}
+	})
 }
 
 // requireCommitTail fails t unless statements, one transaction's statements in the order they
-// started, end with its commit path as flushDeferredGroups and the seal send it: a group read, then
-// each of flushes followed by another read, then the seal, then end, the COMMIT or the PREPARE;
-// and unless they hold no other SET CONSTRAINTS. It returns the index of the tail's first
-// statement, the group read.
-func requireCommitTail(t *testing.T, statements []string, end string, flushes ...string) int {
+// started, end with its commit tail (graphState.commitTail) - the head update of the one node the
+// case's batch wrote, the flush, the seal - then end, the COMMIT or the PREPARE, and unless they
+// hold no SET CONSTRAINTS of their own: the flush sets the groups inside its one statement. It
+// returns the index of the tail's first statement, the head update.
+func requireCommitTail(t *testing.T, statements []string, end string) int {
 	t.Helper()
-	reads := []string{graphDeferredGroupsStatement}
-	for _, flush := range flushes {
-		reads = append(reads, flush, graphDeferredGroupsStatement)
+	at := len(statements) - 4
+	if at < 0 || statements[at] != graphHeadsStatement || statements[at+1] != graphFlushStatement || !isGraphSeal(statements[at+2]) || statements[at+3] != end {
+		t.Fatalf("the commit path sent %q; want it to end with the head update, the flush, the seal, then %q", statements, end)
 	}
-	at := len(statements) - len(reads) - 2
-	if at < 0 || !slices.Equal(statements[at:at+len(reads)], reads) || !isGraphSeal(statements[len(statements)-2]) || statements[len(statements)-1] != end {
-		t.Fatalf("the commit path sent %q; want it to end with the group reads around the flushes %q, then the seal, then %q", statements, flushes, end)
-	}
-	sent := 0
-	for _, statement := range statements {
-		if isFlush(statement) {
-			sent++
-		}
-	}
-	if sent != len(flushes) {
-		t.Fatalf("the transaction sent %d SET CONSTRAINTS statements; want only the flushes %q: %q", sent, flushes, statements)
+	if slices.ContainsFunc(statements, isFlush) {
+		t.Fatalf("the transaction sent a SET CONSTRAINTS statement of its own: %q", statements)
 	}
 	return at
 }

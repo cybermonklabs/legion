@@ -334,22 +334,23 @@ The root graphstore binary intentionally loads no production author-only registr
 `TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit` remains unchanged.
 `TestGoneRunPlansRefuseNewDescendantsAndReplan` exercises both real gone-run writers, and `TestAGoneRunPlanOmissionIsDetected` rejects the test-only omitted-descendant plan with the same complete-head assertion.
 
-Only `trackedTx`'s commit path seals an opened identity, after every `BeforeCommit` statement and immediately before `COMMIT`.
-Between the `BeforeCommit` step and the seal it flushes the deferred constraint groups the transaction holds pending, so none of its deferred work runs after the seal.
-It reads the groups from the current catalog on the transaction itself: each distinct schema-qualified group of deferrable constraints with a trigger on a relation the transaction holds locked, except the graph close, `public.graph_transactions_close`.
-A constraint of that name in another schema is another group, and the flush names it.
-It sets the groups `IMMEDIATE` in one `set constraints <schema>.<name>, … immediate` statement, each name quoted as an identifier, so no `search_path` decides what a name means.
-An empty list sends no statement, and the flush never sends `SET CONSTRAINTS ALL`, which would fire the close before the seal.
+Only an opened identity's commit tail seals it, as the last statement before `COMMIT`: the head update, the flush of its deferred constraint groups, then the seal.
+The tail goes at the end of the transaction's last write batch where its writer sends that batch with `WriteBatch.SendLast` (the document ledger's write phase when no `AfterWrites` step follows it, and a settlement's), so the write phase holds its transaction id for that one batch and its `COMMIT`, as INFRA-636's xid window asks; the commit then sends `COMMIT` alone, and any later batch is refused with `ErrGraphTransactionSealed`.
+A transaction that takes a `BeforeCommit` step, or whose last batch was sent with `Send`, gets its tail from the commit path instead, after every `BeforeCommit` statement, each tail statement sent and read before the next, so a refusal ends the path before the seal is sent.
+The flush fires the deferred work the transaction holds pending, so none of it runs after the seal.
+It is one `DO` statement that reads the groups from the current catalog on the transaction itself: each distinct schema-qualified group of deferrable constraints with a trigger on a relation the transaction holds locked, except the graph close, `public.graph_transactions_close`.
+A constraint of that name in another schema is another group, and the flush sets it.
+It sets the groups `IMMEDIATE` in one `set constraints <schema>.<name>, … immediate`, each name quoted as an identifier, so no `search_path` decides what a name means, and never sets `ALL`, which would fire the close before the seal.
 A flushed trigger can write a relation whose group was not locked yet, so the flush reads the groups again and sets only the new ones, until a read finds none.
-A discovery or a flush that fails rolls the transaction back, and `Commit` or `PrepareTransaction` returns its error, named as the seal's errors are (`ErrGraphClosedEarly` and the other refusals below), so nothing commits.
-A transaction that never opened sends no discovery and no flush.
-After the BeforeCommit step and before the discovery, it sets `last_transaction_id` to the transaction's identity and `last_changed_at` to its time on the head of every node a batch of the transaction registered, a node row it writes or the from-end of a tuple it appends, so the flush also fires any deferred work that update queues.
+A head update or a flush that fails rolls the transaction back, and `Commit`, `PrepareTransaction` or `SendLast` returns its error, named as the seal's errors are (`ErrGraphClosedEarly` and the other refusals below), so nothing commits.
+A transaction that never opened sends no tail.
+The head update sets `last_transaction_id` to the transaction's identity, read from `graph_transactions` by the transaction's own id so it can follow the open in the same batch, and `last_changed_at` to its time, on the head of every node a batch of the transaction registered, a node row it writes or the from-end of a tuple it appends; it comes before the flush, so the flush also fires any deferred work that update queues.
 Those are heads the open or a lazy lock already took, so the update waits on no other writer, and it commits or rolls back with the transaction.
 `graphstore.NodeRevision` reads that identity as the node's revision; a node no graph transaction wrote has none.
 A migration's own seal, `graph_tx_seal()`, writes no head: the close counts a migration's head updates against the heads it holds.
 `PrepareTransaction(ctx, tx, gid)` is the prepared-transaction test helper: it takes those same steps immediately before `PREPARE TRANSACTION`.
 A rollback never seals.
-Ordinary batches never seal.
+Batches sent with `Send` never seal.
 The close remains inert, so these commits allocate no commit position and link no tuple or event.
 
 `ErrGraphForeignTransaction` refuses opening or a registered graph batch on a transaction neither the pool nor `BeginOn` began.
@@ -365,9 +366,10 @@ The batch keeps its callback order, bounded pipeline parts and first-error behav
 
 The consumer invariants are in `graphstore/transaction_plan_test.go`.
 The real-ledger identity proof is `docs#TestLedgerBatchesShareIdentity`; it stays outside graphstore's test binary so that importing the document service does not change that binary's closed read-registry fixture.
-`store#TestOnlyTheCommitPathsSealAGraphTransaction` inventories Go and SQL seal callers and rejects sender aliases; it walks packages/envoy and opens no database, so it runs with the module's tree among the store's module-wide source guards (`store_source_guards_test`), and refuses a tree in which it does not find the seal's one Go definition, Go sender and SQL definition.
+`store#TestOnlyTheCommitPathsSealAGraphTransaction` inventories Go and SQL seal callers and rejects sender aliases; it walks packages/envoy and opens no database, so it runs with the module's tree among the store's module-wide source guards (`store_source_guards_test`), and refuses a tree in which it does not find the seal's one Go definition, its one Go builder (`graphState.commitTail`) and its SQL definition.
 `store#TestTheCommitPathsSealLastBeforeCommitOrPrepare` traces the real driver's commit, `pgx.BeginFunc`, prepare, rollback, failed `BeforeCommit` and no-open paths against a database.
-`store#TestTheCommitFlushSelectsTheCurrentDeferrableGroups` traces which groups the flush names, in which statements and before which seal, and `store#TestACommitFlushesTheDeferredTailBeforeItsSeal` holds a commit inside its flush on a row lock while a disjoint graph transaction commits.
+`store#TestTheLastWriteBatchCarriesTheCommitTail` traces a last write batch carrying the tail before a `COMMIT` sent alone, the tail a `BeforeCommit` step leaves to the commit, the refusal of a batch after the last, and a transaction that is not enabled.
+`store#TestTheCommitFlushSelectsTheCurrentDeferrableGroups` checks which groups the flush fires before the seal, and that the transaction sends no other `SET CONSTRAINTS`, and `store#TestACommitFlushesTheDeferredTailBeforeItsSeal` holds a commit inside its flush on a row lock while a disjoint graph transaction commits.
 `store#TestBeginOnOpensASealingGraphTransactionOnAPinnedConnection` opens, flushes and seals a graph transaction on a pinned connection, and refuses a raw `conn.Begin` and a begin query under a cut.
 Its `active raw`, `active raw under asof cut` and `aborted raw` arms prove that `BeginOn` refuses a transaction its owner already holds on the connection, and that the owner alone continues, commits or rolls back that transaction.
 `cmd/dispatch#TestAGraphTransactionTakesGatesThenNodeLocksThenItsPosition`, under the build tag `multiprocess`, runs the same two schedules against the inert close through the store's exported API alone, as its subtests `deferred-flush-actual-groups` and `deferred-tail-before-position`.
@@ -381,7 +383,7 @@ Test adapters use it for synchronous statement faults and cancellation immediate
 **Rollback-only transactions execute writes but cannot commit.**
 `WithRollbackOnly(ctx)` marks transactions begun through `Pool.Begin`, `Pool.BeginTx` or `BeginOn`, including `pgx.BeginFunc` over the pool.
 The mark belongs to the transaction, not the context later passed to `Commit`.
-`Commit` and `PrepareTransaction` roll it back and return `ErrRollbackOnly` before `BeforeCommit`, deferred-group discovery or flushing, the graph seal or a commit statement.
+`Commit` and `PrepareTransaction` roll it back and return `ErrRollbackOnly` before `BeforeCommit`, the commit tail or a commit statement, and its last write batch carries no tail.
 `RollbackOnly(tx)` identifies a top-level store transaction begun this way, not a savepoint.
 The pre-mortem route and command use this contract for dry runs: they execute the real conversion at READ COMMITTED and return its report only after rolling back.
 They use no read-only substitute or graph-writing savepoint.
