@@ -1,10 +1,12 @@
 // issue_list_as_of_bounded_test.go holds the issue listing at a cut (listIssuesPageQueryAtCut) to
 // what main's grouped progress join answered, over a world whose children move and close between
 // the cuts (ao-same), and holds the shared blocks it reads to its page, not to the database
-// (ao-bounded). The one difference between main's listing at a cut and this change's is the join
-// that counts each page row's children: main's grouped read scans every issue in the database to
-// test each reconstructed parent_key against the page; this change's lateral reads each page row's
-// children from their candidates (issueProgressLateralAtCut).
+// (ao-bounded). The one difference between main's paged listing at a cut and this change's is the
+// join that counts each page row's children: main's grouped read scans every issue in the database
+// to test each reconstructed parent_key against the page; this change's lateral reads each page
+// row's children from their candidates (issueProgressLateralAtCut). Every other listing text at a
+// cut keeps main's grouped read (listingProgressJoin); issue_list_as_of_plan_test.go holds every
+// text at a cut to main's reads, the generic plan to its bound, and the route to the custom plan.
 package api
 
 import (
@@ -30,12 +32,17 @@ const mainListingProgressGrouped = `left join (
 		group by c.parent_key
 	) progress on progress.parent_key = i.key`
 
-// mainAtCutListing is main's at-cut paged listing: the head's text with its children lateral
-// replaced by main's grouped read. Before the fix the head already reads the grouped join, so the
-// replace finds nothing and the two sides are the same text; the ao-bounded test says so when it
-// sees it.
+// mainAtCutText is main's text of a listing text at a cut: text with its children lateral, where
+// it has one, replaced by main's grouped read. A text that has none is main's already.
+func mainAtCutText(text string) string {
+	return strings.Replace(text, issueProgressLateralAtCut, mainListingProgressGrouped, 1)
+}
+
+// mainAtCutListing is main's at-cut paged listing (mainAtCutText). Before the fix the head already
+// reads the grouped join, so the replace finds nothing and the two sides are the same text; the
+// ao-bounded test says so when it sees it.
 func mainAtCutListing() string {
-	return strings.Replace(listIssuesPageQueryAtCut, issueProgressLateralAtCut, mainListingProgressGrouped, 1)
+	return mainAtCutText(listIssuesPageQueryAtCut)
 }
 
 // listingAtCutPageArgs are the arguments a page of one project's issues at a cut takes, the 17 the
