@@ -1,22 +1,24 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
-# The scripts' sources, @legion/test-fixtures (the tests' temporary directories), and the audit,
-# whose check-shadow the runner's test runs over the record document a wake wrote.
+# The scripts' sources and @legion/test-fixtures (the tests' temporary directories).
 _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
 ) + [
     "//packages/test-fixtures:srcs",
-    "//scripts/owner-proxy-audit:all_files",
 ]
 
-# Job test-arm64: the owner proxy's graph_items scripts' tests (`bun test scripts/owner-proxy`
+# Job test-arm64: the owner proxy's graph_items scripts' tests (`bun test scripts/owner-proxy/`
 # from the root). They run stand-ins for ctx, Dispatch, GitHub and the judge, and take temporary
 # directories from @legion/test-fixtures, a workspace package, so the target installs.
+# Bun runs each test file whose path contains a filter word, and the copy holds the audit's
+# tests (//scripts/owner-proxy-audit:all_files), which //scripts/owner-proxy-audit:bun_test runs,
+# so the filter ends in a slash.
 bun_test(
     name = "bun_test",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     srcs = glob(["**/*.test.ts"]),
-    bun_args = ["scripts/owner-proxy"],
+    bun_args = ["scripts/owner-proxy/"],
     data = _DATA,
     directory = "",
     script = None,
@@ -26,6 +28,7 @@ bun_test(
 # --diagnostic-level=warn --max-diagnostics=none scripts/owner-proxy` from the root).
 bun_script_test(
     name = "lint",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     command = [
         "bun",
         "x",
@@ -38,12 +41,14 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tools = ["node"],
 )
 
 # Job test-arm64: the graph_items scripts' typecheck (`bunx tsc --noEmit -p scripts/owner-proxy`
 # from the root).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     command = [
         "bun",
         "x",
@@ -54,9 +59,9 @@ bun_script_test(
     ],
     data = glob(["**"]) + [
         "//packages/test-fixtures:srcs",
-        "//scripts/owner-proxy-audit:all_files",
     ],
     directory = "",
+    tools = ["node"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

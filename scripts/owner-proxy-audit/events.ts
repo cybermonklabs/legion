@@ -118,8 +118,8 @@ function editsRecordDocument(event: LogEvent, recordsProject: string): boolean {
 }
 
 /**
- * The key an actor is matched by, for the runner's actors read from its wakes and each event's
- * actor alike: if the two formats drift, every runner write reads as someone else's.
+ * The key an actor is matched by, for the wakes' actors read from wakes.jsonl and each event's
+ * actor alike: if the two formats drift, every write of a wake reads as someone else's.
  */
 export function actorKey(actor: unknown): string {
   return `${stringField(actor, "kind")} ${stringField(actor, "id")}`;
@@ -127,12 +127,12 @@ export function actorKey(actor: unknown): string {
 
 /**
  * Reports each event of the window that the kind wrote in shadow: an ask that carries its marker
- * line, whoever opened it, and any event but an edit of a record document by one of `runner`, the
- * actors the runner wrote as.
+ * line, whoever opened it, and any event but an edit of a record document by one of `actors`, the
+ * Dispatch actors the wakes wrote as.
  */
 export function checkEvents(
   events: readonly LogEvent[],
-  runner: ReadonlySet<string>,
+  actors: ReadonlySet<string>,
   recordsProject: string,
   window: string,
   findings: Findings
@@ -163,10 +163,10 @@ export function checkEvents(
       );
       continue;
     }
-    if (runner.has(actor) && !editsRecordDocument(event, recordsProject)) {
-      findings.faults.push(`${what} by the runner's Dispatch actor ${actor}`);
+    if (actors.has(actor) && !editsRecordDocument(event, recordsProject)) {
+      findings.faults.push(`${what} by a wake's Dispatch actor ${actor}`);
     }
   }
-  findings.lines.push(`the runner's Dispatch actors: ${[...runner].join(", ") || "none read"}`);
+  findings.lines.push(`the wakes' Dispatch actors: ${[...actors].join(", ") || "none read"}`);
   findings.lines.push(`Dispatch events read: ${events.length}`);
 }

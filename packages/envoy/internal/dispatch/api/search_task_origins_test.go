@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const searchTaskOriginBase = "f6e969538d9747d457ad3cf40e39593b7e7e07c6"
@@ -96,8 +97,8 @@ func TestCaptureSearchTaskOriginBaseline(t *testing.T) {
 	if os.Getenv("DISPATCH_SEARCH_ORIGINS_BASE") != searchTaskOriginBase {
 		t.Fatalf("capture only the pinned baseline %s, with its own search and pmdoc code", searchTaskOriginBase)
 	}
-	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
-		t.Fatal("DISPATCH_TEST_DATABASE_URL must name a real PostgreSQL test server")
+	if _, set, _ := testdb.Server(); !set {
+		t.Fatal(testdb.DatabaseURLEnv + " must name a real PostgreSQL test server")
 	}
 	runSearchTaskOriginCases(t, out)
 }

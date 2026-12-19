@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 import time
@@ -20,7 +21,8 @@ from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, referen
 from quality_gate import RUN_LABEL as _RUN_LABEL
 from quality_gate import compare as compare_gate
 from quality_gate import (
-    aimed_classes, build_record, check_step_name, gate_history, print_aims, print_comparison, save_record, start_check,
+    aimed_classes, build_record, case_wordings, check_step_name, gate_history, leave_out_queries, print_aims,
+    print_comparison, print_leave_out, save_record, start_check,
 )
 from quality_judge import (
     JudgingResult, JudgingSetup, KeptJudgments, add_judge_arguments, check_judging, grade_runs, is_set_judge,
@@ -29,12 +31,12 @@ from quality_judge import (
 from quality_outcome import date_exclusions, later_label, report_outcome
 from quality_run import (
     MODES, RunRefused, baseline_label, check_search_query, check_search_url, read_baseline_answers,
-    read_baseline_data, read_saved_run, read_search_token, run_set,
+    read_baseline_data, read_saved_run, read_search_token, run_set, write_saved_run,
 )
 from quality_score import (ScoreRefused, UngradedItems, bootstrap_summary, format_failed_counts, group_failure_counts,
                            keep_items, merge_candidate, paired_differences, prepare_rankings, query_half_summary,
                            score_runs, validate_run_queries)
-from quality_set import CLASSES, REFERENCE_SET_ISSUE, SetRefused, read_set
+from quality_set import CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, SetRefused, read_set, select_half
 
 
 def _answers_name(label):
@@ -137,9 +139,9 @@ def _scoring_set(args, client):
     return local_set, artifacts
 
 
-def _read_run(path, label, *, mode=None):
+def _read_run(path, label, *, mode=None, query_set=None):
     try:
-        run = read_saved_run(path)
+        run = read_saved_run(path, query_set=query_set)
     except (OSError, RunRefused) as error:
         raise RunRefused(f"{label}: {error}") from error
     if mode is not None and run.mode != mode:
@@ -266,8 +268,13 @@ def _score(args):
         paths[label] = Path(path)
     if not paths and not args.baseline:
         raise ScoreRefused("give at least one --run or --baseline")
-    runs = {label: _read_run(path, f"--run {label}") for label, path in paths.items()}
-    baseline = read_baseline_answers(args.baseline) if args.baseline else {}
+    client = query_set = artifacts = None
+    if args.half == "tuning":
+        client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+        canonical, artifacts = _scoring_set(args, client)
+        query_set = select_half(canonical, args.half)
+    runs = {label: _read_run(path, f"--run {label}", query_set=query_set) for label, path in paths.items()}
+    baseline = read_baseline_answers(args.baseline, query_set=query_set) if args.baseline else {}
     for mode, run in baseline.items():
         label = baseline_label(mode)
         if label in runs:
@@ -275,15 +282,19 @@ def _score(args):
         runs[label] = run
     if args.compare and (args.compare[0] == args.compare[1] or any(label not in runs for label in args.compare)):
         raise ScoreRefused("--compare requires two distinct run labels")
-    client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
-    query_set, artifacts = _scoring_set(args, client)
+    if query_set is None:
+        client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
+        query_set, artifacts = _scoring_set(args, client)
     for label in paths:
         version = runs[label].header["set_version"]
         if version != query_set.version:
             raise ScoreRefused(f"{label}: set version {version} does not match {query_set.version}")
     selected = {label: runs[label] for label in args.compare or ()}
-    groups = [selected] if selected else []
-    groups.extend({label: run} for label, run in runs.items() if label not in selected)
+    if query_set.half == "tuning":
+        groups = [runs]
+    else:
+        groups = [selected] if selected else []
+        groups.extend({label: run} for label, run in runs.items() if label not in selected)
     validate_run_queries(query_set, runs)
     if paths and not args.no_save and args.set_file:
         require_issue(client, args.set_issue)
@@ -312,7 +323,8 @@ def _score(args):
         print(f"{label}: degraded {side.degraded}, failed {side.failed}")
         failures = query_half_summary(query_set, side.failed_queries.keys())
         print(f"  Failed queries, tuning: {', '.join(failures['tuning']) or 'none'}")
-        print(f"  Failed queries, held-out: {failures['held_out']}")
+        if query_set.half == "all":
+            print(f"  Failed queries, held-out: {failures['held_out']}")
         for field, (relevant, total) in side.agreement.items():
             print(f"{field.capitalize()} items graded 2 or 3: {relevant} of {total} graded")
         _print_measures(side.summarize(query_set), [("", failure_counts[label])])
@@ -322,8 +334,16 @@ def _score(args):
         _print_measures(paired_differences(query_set, scored[a], scored[b]), [(a, failure_counts[a]), (b, failure_counts[b])])
     scoring.print_unknown_owners(list_items=True)
     if not args.no_save:
-        for label, path in paths.items():
-            write_artifact(args.set_issue, _answers_name(label), path, omit_env=args.gateway_key_env)
+        if query_set.half == "tuning":
+            with tempfile.TemporaryDirectory() as directory:
+                for label in paths:
+                    path = Path(directory) / _answers_name(label)
+                    run = runs[label]
+                    write_saved_run(path, {**run.header, "half": "tuning"}, run.lines)
+                    write_artifact(args.set_issue, _answers_name(label), path, omit_env=args.gateway_key_env)
+        else:
+            for label, path in paths.items():
+                write_artifact(args.set_issue, _answers_name(label), path, omit_env=args.gateway_key_env)
 
 
 def _run(args):
@@ -334,7 +354,7 @@ def _run(args):
     if args.settings is not None and not isinstance(settings, dict):
         raise RunRefused("--settings: expected a JSON object")
     run_set(args.set, args.url, args.bearer_file, args.mode, args.pace, args.label, args.out,
-            commit=args.commit, settings=settings)
+            commit=args.commit, settings=settings, half=args.half, limit=args.limit, set_issue=args.set_issue)
 
 
 def _outcome_inputs(args, query_set, artifacts, client, judging, baseline):
@@ -432,7 +452,7 @@ def _production(args):
             label = f"production-{mode}"
             name = _answers_name(label)
             path = scratch / name
-            later[mode] = run_set(set_path, url, bearer_file, mode, args.pace, label, path)
+            later[mode] = run_set(set_path, url, bearer_file, mode, args.pace, label, path, set_issue=args.set_issue)
             write_artifact(args.set_issue, name, path, omit_env=args.gateway_key_env)
         _print_production_times(later)
         _report_outcome(args, query_set, later, *inputs)
@@ -482,15 +502,49 @@ def _upload_gate_runs(args, whole_paths, step_paths):
             upload(name, mode, pair["change"])
 
 
+# A cases file to leave out: the issue that holds it, its file name and the version scored.
+_CASES_REFERENCE = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)/([^/@\s]+)@([1-9][0-9]*)")
+
+
+def _cases_references(values):
+    """Parse each --leave-out-cases value before anything is read."""
+    references = []
+    for value in values:
+        match = _CASES_REFERENCE.fullmatch(value)
+        if not match:
+            raise ScoreRefused(f"--leave-out-cases: expected ISSUE/FILE@VERSION, got {value!r}")
+        references.append((value, match[1], match[2], int(match[3])))
+    return references
+
+
+def _leave_out(args, artifacts, client, references):
+    """Read each (label, [(id, text), ...]) that a measurement scored, for leave_out_queries."""
+    sources = []
+    for version in args.leave_out_set_version:
+        prior = artifacts.read(version)
+        sources.append((f"set version {version}", [(query.id, query.text) for query in prior.queries]))
+    for label, issue, name, version in references:
+        cases = SetArtifacts(issue, client=client)
+        if name not in cases.files:
+            raise SetRefused(f"{issue}: no {name} file")
+        sources.append((label, case_wordings(cases.read_file(cases.files[name], version), label)))
+    return sources
+
+
 def _gate(args):
     named = aimed_classes(args.aim, required=not args.dry_run)
     if args.dry_run and not args.record_issue:
         raise ScoreRefused("a dry run requires --record-issue")
     if not args.dry_run and args.record_issue:
         raise ScoreRefused("--record-issue is only for a dry run")
+    references = _cases_references(args.leave_out_cases)
     whole_paths, step_paths = _gate_groups(args)
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     query_set, artifacts = _scoring_set(args, client)
+    if query_set.version in args.leave_out_set_version:
+        raise ScoreRefused(f"--leave-out-set-version {query_set.version}: that is the set version the gate scores, "
+                           "so it would leave out every query")
+    left_out, leave_out_numbers = leave_out_queries(query_set, _leave_out(args, artifacts, client, references))
     # A scratch gate can use stored grades without publishing a prompt.
     meta = query_set.meta
     set_prompt = meta["judge_prompt"]
@@ -541,7 +595,7 @@ def _gate(args):
         for mode, pair in pairs.items():
             try:
                 compared[mode] = compare_gate(query_set, pair, judged.judge_id, judged.grades, aimed,
-                                              keep_item=scoring.keep_item, seed=args.seed)
+                                              left_out=left_out, keep_item=scoring.keep_item, seed=args.seed)
             except UngradedItems as error:
                 missing.update(error.pairs)
         return compared
@@ -552,12 +606,14 @@ def _gate(args):
         raise UngradedItems(missing, held_out_ids={query.id for query in query_set.queries if query.held_out})
     _upload_gate_runs(args, whole_paths, step_paths)
     record = build_record(dry_run=args.dry_run, commit=args.commit, named=named, first=first, count=count,
-                          query_set=query_set, judge=judged.judge_id, seed=args.seed, modes=modes, steps=step_numbers)
+                          query_set=query_set, judge=judged.judge_id, seed=args.seed, modes=modes, steps=step_numbers,
+                          leave_out=leave_out_numbers)
     save_record(target, record, omit_env=args.gateway_key_env)
     scoring.print_judging(query_set, args.seed)
     print_aims(first, record["gate_runs"])
     if named != first:
         print(f"Aimed classes for this submission: {', '.join(named) or 'none'}")
+    print_leave_out(leave_out_numbers)
     for label, comparisons_by_mode in [("Whole change", modes), *step_numbers.items()]:
         for mode, numbers in comparisons_by_mode.items():
             print(f"{label}: {mode}")
@@ -600,6 +656,10 @@ def main(argv=None):
     run.add_argument("--set", required=True, type=Path)
     run.add_argument("--url", required=True)
     run.add_argument("--bearer-file", required=True, type=Path)
+    run.add_argument("--set-issue", default=REFERENCE_SET_ISSUE,
+                     help="issue owning a canonical set (used for its validation)")
+    run.add_argument("--half", choices=HALF_CHOICES, default="all")
+    run.add_argument("--limit", type=int, default=50, help="number of results to collect per query, from 1 to 50")
     run.add_argument("--mode", choices=MODES, required=True)
     run.add_argument("--pace", required=True, type=float)
     run.add_argument("--label", required=True)
@@ -621,6 +681,7 @@ def main(argv=None):
     score.add_argument("--context-file", type=Path, help="read context for a version-1 set from this later set")
     add_judge_arguments(score)
     score.add_argument("--cache", type=Path)
+    score.add_argument("--half", choices=HALF_CHOICES, default="all")
     score.add_argument("--no-save", action="store_true",
                        help="upload neither answers nor new grades; "
                             "keep the grades in --cache for the next --no-save run")
@@ -651,6 +712,10 @@ def main(argv=None):
     gate.add_argument("--judgments", type=Path, help="use extra grades from a local judgments file")
     gate.add_argument("--cache", type=Path)
     gate.add_argument("--seed", type=int, default=7)
+    gate.add_argument("--leave-out-set-version", type=int, action="append", default=[], metavar="VERSION",
+                      help="leave out of scoring each query of this set version, by id or folded text")
+    gate.add_argument("--leave-out-cases", action="append", default=[], metavar="ISSUE/FILE@VERSION",
+                      help="leave out of scoring each scored wording of this ruling-search cases file")
     add_judge_arguments(gate)
 
     check = commands.add_parser("gate-check", help="read the kept classes and count without scoring")
