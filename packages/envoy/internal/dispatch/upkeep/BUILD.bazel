@@ -32,6 +32,7 @@ go_library(
 
 go_test(
     name = "upkeep_test",
+    timeout = "long",  # longest passing run in CI, run 50505994039 at b51f6d0d on 2026-12-19: 223.3 s
     srcs = [
         "activate_plan_test.go",
         "batch_test.go",
