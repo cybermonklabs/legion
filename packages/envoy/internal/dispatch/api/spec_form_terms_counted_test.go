@@ -338,24 +338,15 @@ func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 	}
 	var walk func() string
 	switch name {
-	case levelTwoJudgmentWalk, twoDocumentsWalk:
-		db, err := store.Open(t.Context(), os.Getenv(countedWalkDBEnv))
-		if err != nil {
-			t.Fatalf("open the parent's test database: %v", err)
+	case levelTwoJudgmentWalk:
+		db, roots := countedWalkDatabase(t)
+		artifact := os.Getenv(countedJudgmentArtifactEnv)
+		if artifact == "" {
+			t.Fatalf("%s is unset, want the artifact the parent judged", countedJudgmentArtifactEnv)
 		}
-		testcleanup.Add(t, db.Pool.Close)
-		roots, err := parseSpecRoots(os.Getenv(countedWalkRootsEnv))
-		if err != nil || len(roots) == 0 {
-			t.Fatalf("%s = %q, want the parent's roots: %v", countedWalkRootsEnv, os.Getenv(countedWalkRootsEnv), err)
-		}
-		if name == levelTwoJudgmentWalk {
-			artifact := os.Getenv(countedJudgmentArtifactEnv)
-			if artifact == "" {
-				t.Fatalf("%s is unset, want the artifact the parent judged", countedJudgmentArtifactEnv)
-			}
-			walk = func() string { return judgeLevelTwo(t, db.Pool, roots, artifact).String() }
-			break
-		}
+		walk = func() string { return judgeLevelTwo(t, db.Pool, roots, artifact).String() }
+	case twoDocumentsWalk:
+		db, roots := countedWalkDatabase(t)
 		root := os.Getenv(countedWalkRootEnv)
 		if !slices.Contains(roots, root) {
 			t.Fatalf("counted root %q is missing from the test fixture", root)
@@ -376,4 +367,21 @@ func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 		answer = walk()
 	}
 	fmt.Println(countedWalkMark + countedWalkLine(name, n, judge, answer))
+}
+
+// countedWalkDatabase opens the parent's test database, which countedWalkDBEnv names, for the test,
+// and reads the parent's roots from countedWalkRootsEnv: the input of a counted walk that reads the
+// database.
+func countedWalkDatabase(t *testing.T) (*store.Store, []string) {
+	t.Helper()
+	db, err := store.Open(t.Context(), os.Getenv(countedWalkDBEnv))
+	if err != nil {
+		t.Fatalf("open the parent's test database: %v", err)
+	}
+	testcleanup.Add(t, db.Pool.Close)
+	roots, err := parseSpecRoots(os.Getenv(countedWalkRootsEnv))
+	if err != nil || len(roots) == 0 {
+		t.Fatalf("%s = %q, want the parent's roots: %v", countedWalkRootsEnv, os.Getenv(countedWalkRootsEnv), err)
+	}
+	return db, roots
 }
