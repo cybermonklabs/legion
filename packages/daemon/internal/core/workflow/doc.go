@@ -82,8 +82,8 @@
 //     pull request merged into another issue's branch, which is no merge of the task's work
 //     (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge);
 //     and PassedHeadOnMain, that its last passed head is an ancestor of the head of the issue's base
-//     branch, the fact the loader reads with each task. Its work is on main (onMain) by either way
-//     R7 names: its own pull request merged to main (PullState merged, not PullMergedIntoIssueBase),
+//     branch, the fact the loader reads with each task. Its work is on main (onMain) by either of
+//     two ways: its own pull request merged to main (PullState merged, not PullMergedIntoIssueBase),
 //     or a person merged that work outside Legion's merge (PassedHeadOnMain). Every rule of merged
 //     work below reads that one fact; the move that takes a merge (take_merge) reads the own pull
 //     request alone, since it takes that pull request's merge. PullRepo and PullNumber name that
@@ -100,22 +100,21 @@
 //     ReadComparedKnown, is the inputs the read of the task's own head compared, in key order: the
 //     loader sets them where the record's read:<task> is the digest of the inputs that read compares
 //     at load (record.ReadInputsDigest of record.StoredPlan.ReadInputs), and to none, not known,
-//     otherwise (cybermonklabs/legion#9982 at 22fa0ba1). Steps stand first on a line;
+//     otherwise. Steps stand first on a line;
 //     the retro and the merge, where a line holds them, stand
 //     after its last step. A place whose phase is neither retro nor merging is a step place. A step
 //     place and a retro place each wait for their own agent while it is busy, never for another
 //     agent of the issue (the agent wait, below). An
 //     issue with no plan rows is one task, ID "", whose line is the default steps.
 //   - Runs, by (Task, Place, Role, Entry): each start of a step: its Claim, the Entry it raised, one
-//     above the highest entry its role held on the issue, or 0 where it raised none (R20 keeps it),
+//     above the highest entry its role held on the issue, or 0 where it raised none,
 //     whether the move that raised it moved the task back (MovedBack), whether the entry's task was
 //     written on it (Given), Phase, the phase its start recorded (record.Run.Phase), which a later
 //     version of the plan does not change, and ReviewType, whether the step record its start kept
 //     names the type review (record.Run.Kept.Type). A place's current run is its run of the highest
 //     Entry. An Entry-0 run stands only at the place its task stands, as that place's latest run, or
 //     as the reported claim's own run, and never beside another run of its Task, Place and Role: of
-//     two such runs the loader gives the later alone, by their start (LEGION's loader contract of
-//     2026-12-17 11:08Z, ruled at 12:11Z).
+//     two such runs the loader gives the later alone, by their start.
 //   - Rows, by (Task, Place, Role): each role's phases row at one place: the Claim that completed it,
 //     the Commit, Verdict and Summary it reported, the handoff Record and Version the daemon wrote,
 //     the Report body and the Session the record was written under, Completed (the time it was
@@ -403,7 +402,7 @@
 // core-owned waiters start in Since/task order. A running step or an earlier eligible legacy or
 // core waiter sharing either the logical agent or claim agent blocks it; a start held by children
 // does not. Duplicate events cannot start or withdraw an ended wait again. No event of the core
-// withdraws waits on a lifecycle word (a run end, a backlog move, a project pause; INFRA-3570 D4):
+// withdraws waits on a lifecycle word (a run end, a backlog move, a project pause):
 // AgentAvailable moots each wait that no longer stands, as above.
 //
 // AwaitAgent at time t takes AgentStart where its Task runs at its Place and the task's step there
@@ -528,13 +527,12 @@
 //     c. Current, two refusals come first, each 409 and unspent: FAILED_INPUTS_ON_MAIN where T's work
 //     is on main (onMain) and r would send T back (at testing or step a fail verdict; at reviewing a
 //     row that requested changes), whether or not Attests and whatever inputs it names: no step
-//     changes a task whose work is on main except to close it (LEGION 2026-12-17 22:52Z, read as one
-//     fact at 2026-12-18 00:51Z); and HANDOFF_NO_PULL_REQUEST where T stands at implementing and its
-//     own pull request can change no more and does not hold r.Commit: closed without merging, or
-//     merged, into any branch, at another Head; the words give the reason and name the merged head,
-//     and the issue stays in implementing, as the completion route refuses it before the fact (LEGION
-//     2026-12-18 09:36Z and 15:40Z). A completion with no pull request known yet is taken and held
-//     (rule 17) until a pull request at the commit it reports moves T on.
+//     changes a task whose work is on main except to close it; and HANDOFF_NO_PULL_REQUEST where T
+//     stands at implementing and its own pull request can change no more and does not hold
+//     r.Commit: closed without merging, or merged, into any branch, at another Head; the words give
+//     the reason and name the merged head, and the issue stays in implementing, as the completion
+//     route refuses it before the fact. A completion with no pull request known yet is taken and
+//     held (rule 17) until a pull request at the commit it reports moves T on.
 //     Then the inputs r attests, where current, Attests and T is at a step place; otherwise none, and
 //     r.FailedTasks named refuses 409 FAILED_TASKS_UNEXPECTED. fails says r fails them: its Verdict
 //     is fail, or r.Role is the reviewer and it named failed tasks or its row requested changes.
@@ -546,8 +544,8 @@
 //     input: failed holds, whether r.FailedTasks named it or a fail verdict implied it) and
 //     FAILED_INPUTS_ON_MAIN (r is no late review, failed names at least one task and every task it
 //     names is on main, a task that implements and is failed by its own tester or reviewer
-//     included, so no return can take that work back and the failure is main's; LEGION 2026-12-17
-//     22:48Z, (i)(a); a late review is taken as main takes it, LEGION 2026-12-18 17:14Z);
+//     included, so no return can take that work back and the failure is main's; a late review is
+//     not refused);
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
@@ -577,7 +575,7 @@
 //     Entry, row's Record) where row names a Record; nothing moves. A late review (14b) sends the
 //     review's report to the worker of the last implementing step of each input its evidence of r's
 //     entry failed whose own pull request did not merge to main (late_review; an input on main by
-//     its own pull request was never returned, LEGION 2026-12-17 22:48Z), then writes the
+//     its own pull request was never returned), then writes the
 //     reviewer's run's step record (report_step, as a report of an ended run's) where row names a
 //     Record; nothing moves. Otherwise, current, by phase(T):
 //     planning and retro move on, the retro's Rating written (rate_retro) where r rates the plan;
@@ -622,7 +620,7 @@
 // passed and its work on main, whoever put it there: such a task holds no task, and
 // its needs read it as done too), and T's work is on main (T stands as merged at its
 // gate, also where the read of its own head lacks an input or no read of it stands, so the move into
-// its merge takes the merge already made; LEGION 2026-12-17 04:13Z) or T's attestation is complete:
+// its merge takes the merge already made) or T's attestation is complete:
 // T's own head is current (its pull request stands at its JoinedHead, and an ancestry read of that
 // head stands for the inputs T needs now: JoinedInputs names it under "head:" and T's id, and the
 // inputs it compared, ReadCompared where ReadComparedKnown, are T's join's inputs and the heads at
@@ -635,7 +633,7 @@
 // where T's work is not on main, the ancestry read T's attestation waits for is asked
 // (read_attestations), once in a step, where no read of T's own current head stands for the inputs
 // it needs now: a head is read once for those inputs. No read of a task on main is asked at its gate:
-// no read can send merged work back (cybermonklabs/legion#9982 at 22fa0ba1).
+// no read can send merged work back.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). Otherwise to place
 // ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
@@ -645,16 +643,15 @@
 // return to T's own place leaves nothing, and its entry moots as any entry does. T stands at the
 // place, Pass rises by one, the place is entered moved back with the move's reason, and notice
 // (phase-finished) tells Owner as a move on does. So every fail has a place to return to, and no
-// task stops. The core counts no review round: the record's counts are the engine's (Main's
-// decision of 2026-12-16).
+// task stops. The core counts no review round: the record's counts are the engine's.
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
 // entry failed, the tasks that need that input are told its failed head where its work is not on
 // main (tell, marked in Told under "attestation-input-told" so it is told once; merged work failed is
-// told to nobody, cybermonklabs/legion#9982 at 22fa0ba1), and an input whose steps passed (passed,
+// told to nobody), and an input whose steps passed (passed,
 // verifying or done) and whose own pull request did not merge to main is moved to its last
 // implementing place, running, its Pass raised, and that place entered moved back, with no
 // phase-finished notice and its owe_task carrying why it failed: a failed attestation is revoked on
-// the implementation task it attested (the owner's rule, INFRA-3570), and a done input is done
+// the implementation task it attested, and a done input is done
 // again only once its attestation is complete again. An input that leaves its place for it first
 // moots every task still owed to it there as no longer wanted. An input on main by its own pull
 // request stays where it is; a failure that names only such inputs is refused before it is taken
@@ -662,7 +659,7 @@
 // that failed no input
 // returns the inputs not at all and waits for nothing: it goes back as any failed step does (To
 // return), which enters the place ReturnTo names or runs T's own step again, since no step of a
-// task that attests its inputs implements (Main's ruling of 2026-12-16).
+// task that attests its inputs implements.
 // A move on and a return each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
@@ -672,7 +669,7 @@
 // A step or retro place, not the owner's and not the merge, of a task of a plan waits for its own
 // agent instead of being entered where another task runs under either the same logical agent or the
 // same claim agent, or already waits for one; it never waits for another agent of the issue, and a
-// retro's agent is the implementer (R13), who does one step at a time.
+// retro's agent is the implementer, who does one step at a time.
 // Its old completion is cleared, T's Wait becomes "agent",
 // await_agent keeps the start and opens its bounded start obligation, and the move's phase-finished
 // notice follows; no entry rises and no task is owed until the agent is free.
@@ -732,28 +729,28 @@
 // passed at a recorded head) is settled, where a step's work stands once its row completed, or on a
 // reviewer's own approval. One that implements nothing goes back to its first attesting place,
 // running, its Pass and JoinAttempt raised, its owed tasks mooted as entry superseded, and its join
-// asked (join), whether or not its own work is on main (LEGION 2026-12-18 20:16Z and 2026-12-19
-// 02:28:59Z: it implements nothing, so the rejoin sends none of its merged work back), where its
+// asked (join), whether or not its own work is on main (it implements nothing, so the rejoin
+// sends none of its merged work back), where its
 // join is no longer current and it is passed or runs, started (At above 0), with no wait and an
 // unblocked join, or where it waits for attestation at a step whose work stands and that work
 // failed or requested changes or its join is no longer current. A running task not yet started is
-// not rejoined: its first start reads its inputs (LEGION 2026-12-18 18:11Z). Any other task that
+// not rejoined: its first start reads its inputs. Any other task that
 // waits for attestation at a step whose work stands moves on, carrying its row's report, at
 // reviewing only on an approval of its pull request's head unless its work is on main: the wait of
-// a task whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z).
+// a task whose work is on main is not held for its review.
 //
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
 // implementing, its steps not passed or its work not on main (a passed task
-// whose work is on main stands there, and its event moves nothing; LEGION
-// 2026-12-17 22:52Z), and row, the implementer's row at rolePlace(T, implementer), holds a
+// whose work is on main stands there, and its event moves nothing), and row, the implementer's
+// row at rolePlace(T, implementer), holds a
 // completion (a Commit or a Record): where PullRequest is closed without merging (a reopen is a new
 // pull request), or merged (into any branch) at another head than row's Commit, and the tree does not
-// linger, the event ends the hold (LEGION 2026-12-18 16:29Z and 17:48Z): where T's work is on main
+// linger, the event ends the hold: where T's work is on main
 // (T on main, or PullRequest merged to main), T moves on as a report's move does, carrying row's
 // report at the head on main, and its PassedHead is that head, PassedHeadOnMain kept only where that
 // head was already its PassedHead (the loader computes the fact at the passed head), the held Commit
-// staying in row and in the run's end for the close's unmerged heads (LEGION 20:12Z: no more work is
+// staying in row and in the run's end for the close's unmerged heads (no more work is
 // asked of a merged task); else T, its Wait cleared and its Pass+1, enters its place again moved
 // back with no report, its start owed with the words of the refusal the completion would have had
 // (closed without merging, or naming the merged head), and row's run ends failed, returned to T's
@@ -801,16 +798,14 @@
 //     join is ready, so an input it reads through an attester that still runs keeps it waiting; no
 //     read of its JoinedHead stands for the inputs it needs now; and Runs holds no run of it at its
 //     place: Runs is the current generation's, and a re-admission that carries the plan carries a
-//     task with none), LEGION's decisions of 2026-12-17 06:33Z (passed) and 08:05Z (at the merge's
-//     gate); its start carries its PassedHead, Unread, which the runner words as a step with no run in
-//     this generation. Task and Place are its own, Input its id. Each task of that state that
-//     implements nothing, passed or waiting for attestation at the merge's gate, and cannot be read,
-//     its work not on main, is rejoined as the attestation settle rejoins a task (rejoinAttester:
-//     back at its first attesting place, its owed tasks withdrawn as entry superseded, its Pass and
-//     JoinAttempt raised, its join asked), LEGION's decision of 2026-12-17 08:05Z and main's
-//     returnLacking at 22fa0ba1. A task whose work is on main stays: passed, it stands as on main
-//     (below), and the checks at verifying raise the defect; at the merge's gate, it stands as merged
-//     and the gate lets it through.
+//     task with none); its start carries its PassedHead, Unread, which the runner words as a step
+//     with no run in this generation. Task and Place are its own, Input its id. Each task of that
+//     state that implements nothing, passed or waiting for attestation at the merge's gate, and
+//     cannot be read, its work not on main, is rejoined as the attestation settle rejoins a task
+//     (rejoinAttester: back at its first attesting place, its owed tasks withdrawn as entry
+//     superseded, its Pass and JoinAttempt raised, its join asked). A task whose work is on main
+//     stays: passed, it stands as on main (below), and the checks at verifying raise the defect; at
+//     the merge's gate, it stands as merged and the gate lets it through.
 //
 // A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
 // members (the end of their runs at a linger, their joins, and the release of a held parent above
@@ -868,8 +863,8 @@
 // Every settle of the round that moves nothing (a rejection that returns nothing, an approval its
 // attestation does not let move, a stuck round whether told or not, an open round) then asks for the
 // round's obligation (round) where T runs, its step waits for nothing and Owed holds no task of T,
-// with the words "task T's review round at place P has answered nothing: …" (LEGION 2026-12-17
-// 23:07Z). A move on or a return asks for none.
+// with the words "task T's review round at place P has answered nothing: …".
+// A move on or a return asks for none.
 //
 // What the round attests, where the step at T's place attests work (attestedInputs, rule 14): an
 // approval moves on only once it attests each input — the approval names a head, T waits for
@@ -877,14 +872,14 @@
 // a head the approval read (the head itself, the head T's join took for it, or a read of this entry
 // and attempt recorded at that pair) — and each input it reads is recorded passed, attested by the
 // row's handoff record. A request for changes returns nothing where T's own pull request merged to
-// main, a linked pull request's included: no step changes T except to close it (LEGION 2026-12-17
-// 22:52Z). Otherwise a task that implements its own work returns as any other; a step that attests
+// main, a linked pull request's included: no step changes T except to close it. Otherwise a task
+// that implements its own work returns as any other; a step that attests
 // nothing returns; else a request for changes returns the work only once it names what failed:
 // evidence of this entry and attempt, read at the decision's head and of the input's passed head;
 // or, where the step attests one input alone and the decision's head is that input's work, that
 // input is recorded failed. Where every input it so fails is on main by its own pull request, the
-// failure is main's and nothing returns, no fail written (LEGION 2026-12-17 22:48Z, (i)(b) and
-// (iii)). Else nothing returns: a completion that fails several inputs and names none is refused
+// failure is main's and nothing returns, no fail written. Else nothing returns: a completion that
+// fails several inputs and names none is refused
 // before the round (rule 14c), so the engine's ask that the reviewer name them, which only its
 // review event sends, is no rule of this step.
 // A rejection that returns nothing tells T's reviewer, by role_message to the reviewer's claim where
@@ -896,7 +891,7 @@
 // where every input the rejection fails (its failed evidence where the row holds a decision, else the
 // one input it attests, the row holding a decision) is on main by its own pull request; and
 // "linked-rejection-undecided" where a linked pull request rejected the round, T implements nothing,
-// its step attests inputs, and T's own row holds no decision (LEGION 2026-12-17 22:48Z, (iv)).
+// its step attests inputs, and T's own row holds no decision.
 //
 // The round emits no close and no moot of its own: the ones a settled round leads to are the moves'
 // (enter), each naming the episode of an owe effect the core emitted before and still holds in Owed.

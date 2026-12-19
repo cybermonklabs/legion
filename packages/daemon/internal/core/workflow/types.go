@@ -168,12 +168,12 @@ type Task struct {
 	AgentHeldByChildren bool
 
 	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of the issue's
-	// base branch: a person merged its work to main outside Legion's merge (R7). The loader reads it
+	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
 	// with each task, and onMain is it or the task's own pull request's merge.
 	PassedHeadOnMain bool
 	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
-	// loader can name them (ReadComparedKnown). Main's engine (cybermonklabs/legion#9982, 22fa0ba1)
-	// writes beside a read's answer the key read:<task>, the digest of the inputs that read compared
+	// loader can name them (ReadComparedKnown). The engine writes beside a read's answer the key
+	// read:<task>, the digest of the inputs that read compared
 	// (record.StoredPlan.ReadInputs: the join's inputs and the heads at which its inputs were
 	// attested), and a read stands only while that digest names the inputs the task needs now
 	// (record.StoredPlan.ReadStands). The record keeps only the digest, so the loader reads it back:
@@ -266,8 +266,8 @@ type AgentOccupant struct {
 
 // AgentWaiter is a wait for an agent the core owns (Episode above 0, its start obligation's): the
 // loader gives no waiter of Episode 0, since the record writes and clears a wait row and its start
-// obligation together (INFRA-3570 S2, the copy's input contract), though the step still reads one as
-// a wait it does not own. The slice is sorted by Since and then Task. Start is kept until it ends.
+// obligation together, though the step still reads one as a wait it does not own. The slice is
+// sorted by Since and then Task. Start is kept until it ends.
 type AgentWaiter struct {
 	Generation   int64
 	Task         string
@@ -333,8 +333,8 @@ type Event struct {
 // in force: its Task and its Place, 0 for a place that line does not hold (the retro beside the
 // merge among them). Entry and Role are the entry and role of the run the start runs again where
 // it starts a run's own entry once more (the engine's startAgainAt, a relaunch on another role
-// profile; LEGION accepted the rule at 2026-12-17T02:45Z), Entry 0 and Role "" for a start of an
-// entry no run of the place holds: the run of the place it ends keeps the task owed for that entry.
+// profile), Entry 0 and Role "" for a start of an entry no run of the place holds: the run of
+// the place it ends keeps the task owed for that entry.
 type StartPlace struct {
 	Task  string
 	Place int64

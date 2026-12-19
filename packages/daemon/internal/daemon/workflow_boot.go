@@ -192,7 +192,7 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 // machine and the terminal facts are replayed: it starts, through the outbox's start, every claim
 // that owns its issue's current phase and that the daemon or its own exit suspended. The fact
 // carries what the boot read of the pull requests each running issue links (readLinksAtBoot), which
-// the workflow applies before it sweeps (dispatch://INFRA-5910 decision 9): the read is made once
+// the workflow applies before it sweeps: the read is made once
 // the boot's other stages are done and before the fact is applied (applyBoot), and a boot that
 // retries reads again. Each obligation point that fell due while the daemon was down is a
 // core_point row the outbox's first sweep runs, once the outbox starts (run).
@@ -299,7 +299,7 @@ func CensusCore(pool *store.Pool) workflow.CoreDoor {
 // start queued. It runs after the boot fact, so it reads the runs and claims that fact settled.
 // Like repairCutoverMergers it is applied under the one event id the project keeps for it, so
 // processed_events records that it ran and a later boot's apply is a duplicate that repairs
-// nothing: a boot replays nothing it does not owe (Main's decision, INFRA-3570).
+// nothing: a boot replays nothing it does not owe.
 func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context) error {
 	id := "owners-acceptance-repair:" + w.dispatchProject
 	if _, err := intake.ApplyFact(ctx, w.pool, "daemon", id, intake.OwnersAcceptanceRepair{}, w.handlers...); err != nil {
@@ -372,8 +372,8 @@ const unprovedSignOffsLine = "sign-offs an earlier release made that the records
 // how many looks it gave an id and how many checks it gave a generation when it gave any, once
 // its transaction has committed, and never a look id or a task.
 //
-// It runs only at a boot after a release change (Main's decision, INFRA-3570: a boot replays
-// nothing it does not owe): the shape it repairs arises only where a release rolls forward after a
+// It runs only at a boot after a release change (a boot replays nothing it does not owe): the
+// shape it repairs arises only where a release rolls forward after a
 // rollback. So where the project's newest boot before this one (store.PreviousBootRelease) ran this
 // same release, it reads nothing and logs that it skipped; it runs where that release differs, is
 // not known (a boot before the release was recorded, or none), or where this build names no

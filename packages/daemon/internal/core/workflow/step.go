@@ -317,7 +317,7 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // failed, returning to that place (worked). A task that attests inputs returns the inputs its
 // failure failed instead (returnAttested), its run ending failed, returning nowhere, where it was not
 // already waiting for attestation. That comes before returnPlace. The core counts no review round:
-// the record's counts are the engine's (Main's decision of 2026-12-16, INFRA-3570).
+// the record's counts are the engine's.
 //
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
 // task stands at; returnWork keeps target != 0 as a precondition it does not reach. A return to
