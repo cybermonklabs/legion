@@ -26,34 +26,39 @@
  *  slowdown that garbage collection causes: the node's machine type is no shared-core type
  *  (`SHARED_CORE_TYPES`), the CPU request and limit are 4,000 and 8,000 millicores, this process
  *  runs on x64, and Chromium sees 8 cores (`navigator.hardwareConcurrency`, read in every pass).
- *  Otherwise it prints `CARRY-TIMING not run: …`, naming the condition, on stderr and exits 2.
+ *  It holds the figures the Job states to what the pod can read itself: the limit to the quota
+ *  its cgroup enforces (`cgroupCpuLimit`), and the type the node's name begins to the machine type
+ *  the metadata server names (`metadataMachineType`), where that server answers; where it does
+ *  not, the run goes on with the name alone, and the line says the type is unverified. Otherwise
+ *  it prints `CARRY-TIMING not run: …`, naming the condition, on stderr and exits 2.
  *
- *  On e2-standard it times the page once and holds each case to Verification's gates: 50 ms for
- *  the median of each alignment, band and embedding case and 1,000 ms for each whole
- *  `planCarry`'s, and 1.5 times that for the slowest run. The spot class seldom makes that node.
- *  On a node of any other type, or one whose name holds no type (`unknown`), it also times
- *  c04d7c22's page, the file `CARRY_TIMING_BASELINE` names, in `PASSES` passes that each time both
- *  pages in turn, and scales each case's gates by c04d7c22's median there over its median on
- *  e2-standard (`judge`): the head passes where its time, against c04d7c22's on the same node, fits
- *  the margin c04d7c22 had on e2-standard, which asks nothing of the node's type. Before it times
- *  anything there it checks that the file is c04d7c22's page (`baselineProvenance`): its checkout
- *  stands at `C04D_COMMIT`, `git status` shows no change under packages/proof-editor and no entry
- *  there is marked assume-unchanged or skip-worktree, and the file's real path is that
- *  checkout's packages/proof-editor/tests/carry-timing-page.ts, which is the path it then
- *  bundles. Where the variable names no file, or one that fails that check, it times nothing and
- *  exits 2.
+ *  Where the node's name reads exactly e2-standard it times the page once and holds each case to
+ *  Verification's gates: 50 ms for the median of each alignment, band and embedding case and
+ *  1,000 ms for each whole `planCarry`'s, and 1.5 times that for the slowest run. The spot class
+ *  seldom makes that node. On a node of any other type, a name GKE cut or one that holds no type
+ *  (`unknown`) included, it also times c04d7c22's page, the file `CARRY_TIMING_BASELINE` names,
+ *  in `PASSES` passes that each time both pages in turn, and scales each case's gates by
+ *  c04d7c22's median there over its median on e2-standard (`judge`): the head passes where its
+ *  time, against c04d7c22's on the same node, fits the margin c04d7c22 had on e2-standard, which
+ *  asks nothing of the node's type. Before it times anything there it checks that the file is
+ *  c04d7c22's page (`baselineProvenance`): its checkout stands at `C04D_COMMIT`, `git status`
+ *  shows no change under packages/proof-editor and no entry there is marked assume-unchanged or
+ *  skip-worktree, and the file's real path is that checkout's
+ *  packages/proof-editor/tests/carry-timing-page.ts, which is the path it then bundles. Where the
+ *  variable names no file, or one that fails that check, it times nothing and exits 2.
  *
  *  It prints one line, `CARRY-TIMING <json>`: each case with its sizes, its gates and its ratio,
  *  c04d7c22's medians on the node and on e2-standard, and each of the head's passes with its runs,
  *  its median and its slowest run, in milliseconds; c04d7c22's page, by its real path and its
  *  checkout's commit, and its runs on the node; the order of the passes; the node's name, type
- *  (`unknown` where its name holds none), cores, CPU request and limit, and architecture; the
- *  browser and its version; `navigator.hardwareConcurrency`; and the user agent. It exits 1,
- *  naming on stderr, with the node's type, each gate a case is over, and 0 otherwise. A page
- *  that throws, as it does for a case that did not run as the row needs, fails the run before
- *  the line. It writes nothing.
+ *  (the metadata server's machine type, else the start the name holds, else `unknown`, and
+ *  whether the server verified it), cores, CPU request and limit, and architecture; the browser
+ *  and its version; `navigator.hardwareConcurrency`; and the user agent. It exits 1, naming on
+ *  stderr, with the node's type, each gate a case is over, and 0 otherwise. A page that throws,
+ *  as it does for a case that did not run as the row needs, fails the run before the line. It
+ *  writes nothing.
  */
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CARRY_TIMING_PAGE, type CarryTimingPage } from "@legion/proof-editor/testing";
 import { chromium } from "@playwright/test";
@@ -108,7 +113,13 @@ export const SLOWEST_PER_GATE = 1.5;
 export const BASE_NODE_TYPE = "e2-standard";
 
 /** The machine types whose node shares its cores with other machines, on which no run times. */
-const SHARED_CORE_TYPES: readonly string[] = ["e2-micro", "e2-small", "e2-medium"];
+const SHARED_CORE_TYPES: readonly string[] = [
+  "e2-micro",
+  "e2-small",
+  "e2-medium",
+  "f1-micro",
+  "g1-small",
+];
 
 /** The pod and browser the e2 gates were measured in, the Job `C04D_E2_MEDIANS` names: its CPU
  *  request and limit in millicores, as the downward API gives them with a divisor of 1m, the
@@ -181,10 +192,56 @@ const PAGE_IN_CHECKOUT = `${PAGE_PACKAGE}/tests/carry-timing-page.ts`;
 
 /** The machine type a GKE node's name holds, as far as the name keeps it: GKE names a node of a
  *  node pool it made itself `gk3-<cluster>-nap-<machine type>-<hash>-<suffix>`, the machine type
- *  cut to fit, so its family and series stay whole (`e2-standard` of e2-standard-32) while its
- *  size may not. Undefined for any other name. */
+ *  cut to fit, so the name keeps its family and as much of its series as fits (`c2d-highcp` of a
+ *  c2d-highcpu-112, `c2d-highcpu` of a c2d-highcpu-56, `e2-standard` of every e2-standard) and
+ *  seldom its size. Undefined for any other name. */
 export function nodeType(node: string): string | undefined {
   return /-nap-([a-z][a-z0-9]*-[a-z]+)-/.exec(node)?.[1];
+}
+
+/** The CPU limit the pod's cgroup enforces, in millicores: from cgroup v2's `cpu.max`, else from
+ *  cgroup v1's `cpu.cfs_quota_us` over `cpu.cfs_period_us`. Null where the cgroup sets none (a
+ *  quota of `max` or -1); undefined where neither can be read or a figure is no positive number.
+ *  `read` answers a file's text, or undefined where it cannot read the file. */
+export function cgroupCpuLimit(
+  read: (path: string) => string | undefined
+): number | null | undefined {
+  const limit = (quota: string | undefined, period: string | undefined) => {
+    if (quota === "max" || quota === "-1") return null;
+    const millicores = (Number(quota) * 1_000) / Number(period);
+    return Number.isFinite(millicores) && millicores > 0 ? millicores : undefined;
+  };
+  const v2 = read("/sys/fs/cgroup/cpu.max");
+  if (v2 !== undefined) {
+    const [quota, period] = v2.trim().split(/\s+/);
+    return limit(quota, period);
+  }
+  return limit(
+    read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")?.trim(),
+    read("/sys/fs/cgroup/cpu/cpu.cfs_period_us")?.trim()
+  );
+}
+
+/** Where the metadata server answers this instance's machine type, as
+ *  `projects/<number>/machineTypes/<type>`, to a request that carries `Metadata-Flavor: Google`. */
+const METADATA_MACHINE_TYPE = "http://169.254.169.254/computeMetadata/v1/instance/machine-type";
+
+/** The machine type the metadata server names for this instance, or undefined where it names
+ *  none within 2 s: no server, a refusal such as a 404, or an answer of another shape. `get` is
+ *  the request, `fetch` but in a row. */
+export async function metadataMachineType(
+  get: (url: string, init: RequestInit) => Promise<Response> = fetch
+): Promise<string | undefined> {
+  try {
+    const answer = await get(METADATA_MACHINE_TYPE, {
+      headers: { "Metadata-Flavor": "Google" },
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (!answer.ok) return undefined;
+    return /\/machineTypes\/([a-z0-9-]+)$/.exec((await answer.text()).trim())?.[1];
+  } catch {
+    return undefined;
+  }
 }
 
 /** One case as one pass of a page measured it: its sizes and each timed run. */
@@ -356,13 +413,17 @@ export interface Measurement {
 }
 
 /** What a run reads of the pod it runs in: its node's name, its container's CPU request and
- *  limit in millicores as the downward API gives them, undefined where the Job hands none, and
- *  the architecture of this process. */
+ *  limit in millicores as the downward API gives them, undefined where the Job hands none, the
+ *  architecture of this process, the CPU limit its cgroup enforces (`cgroupCpuLimit`), and the
+ *  machine type the metadata server names (`metadataMachineType`); the last two are read only
+ *  where the run reaches their check. */
 export interface Pod {
   readonly node: string;
   readonly cpuRequest: string | undefined;
   readonly cpuLimit: string | undefined;
   readonly arch: string;
+  readonly cgroupCpuLimit: () => number | null | undefined;
+  readonly machineType: () => Promise<string | undefined>;
 }
 
 /** The page a paired run is handed as c04d7c22's: the file, the commit its checkout must
@@ -449,13 +510,16 @@ export function baselineProvenance({ commit, env, page }: Baseline): Provenance 
 /**
  * The run in `pod`. It times nothing and is refused (exit 2) on a shared-core machine type, with a
  * CPU request or limit other than the e2 gates' Job's, where a paired run has no c04d7c22 page or
- * the page fails `baselineProvenance`, and on an architecture other than x64; and it stops,
- * refused, at the first pass in which Chromium sees other than 8 cores. On e2-standard it times
- * the head's page once; on a node of any other type, `unknown` included, `PASSES` times, each pass
- * timing c04d7c22's page, from the real path the check resolved, and the head's in turn,
- * c04d7c22's first on odd passes. It judges the head (`judge`) and answers the line, each gate a
- * case is over, and the exit status. The main block is this with Chromium as the measurers and
- * the pod's own figures, so a row reaches every choice the tool makes.
+ * the page fails `baselineProvenance`, on an architecture other than x64, where the cgroup's CPU
+ * limit is not the one the Job states or cannot be read, and where the metadata server names a
+ * machine type the node's name does not begin, or a shared-core one; and it stops, refused, at
+ * the first pass in which Chromium sees other than 8 cores. Only a name that reads exactly
+ * e2-standard times the head's page once; on a node of any other type, a cut or `unknown` name
+ * included, it times `PASSES` passes, each timing c04d7c22's page, from the real path the check
+ * resolved, and the head's in turn, c04d7c22's first on odd passes. It judges the head (`judge`)
+ * and answers the line, each gate a case is over, and the exit status. The main block is this
+ * with Chromium as the measurers and the pod's own figures, so a row reaches every choice the
+ * tool makes.
  */
 export async function run(
   pod: Pod,
@@ -480,26 +544,51 @@ export async function run(
       `the pod's CPU request is ${millicores(pod.cpuRequest)} and its limit ${millicores(pod.cpuLimit)}, not ${BASE_CPU_REQUEST_MILLICORES}m and ${BASE_CPU_LIMIT_MILLICORES}m`
     );
   }
-  const given = type === BASE_NODE_TYPE ? undefined : measure.baseline;
-  if (type !== BASE_NODE_TYPE && given === undefined) {
+  let paired:
+    | { readonly provenance: Provenance; readonly measure: () => Promise<Measurement> }
+    | undefined;
+  if (type !== BASE_NODE_TYPE) {
+    const given = measure.baseline;
+    if (given === undefined) {
+      return refuse(
+        `the gates on node "${pod.node}" of type ${type} need c04d7c22's page, and none was given`
+      );
+    }
+    const provenance = baselineProvenance(given);
+    if (typeof provenance === "string") return refuse(provenance);
+    paired = { measure: given.measure(provenance.path), provenance };
+  }
+  if (pod.arch !== BASE_ARCH) return refuse(`this process runs on ${pod.arch}, not ${BASE_ARCH}`);
+  const enforced = pod.cgroupCpuLimit();
+  if (enforced === undefined) {
+    return refuse("the pod's cgroup CPU limit cannot be read, from cpu.max or the cfs quota");
+  }
+  if (enforced !== Number(pod.cpuLimit)) {
     return refuse(
-      `the gates on node "${pod.node}" of type ${type} need c04d7c22's page, and none was given`
+      `the pod's cgroup enforces ${enforced === null ? "no CPU limit" : `a CPU limit of ${enforced}m`}, where the Job states ${pod.cpuLimit}m`
     );
   }
-  const provenance = given === undefined ? undefined : baselineProvenance(given);
-  if (typeof provenance === "string") return refuse(provenance);
-  if (pod.arch !== BASE_ARCH) return refuse(`this process runs on ${pod.arch}, not ${BASE_ARCH}`);
-  const measureBaseline =
-    given === undefined || provenance === undefined ? undefined : given.measure(provenance.path);
+  const machineType = await pod.machineType();
+  if (machineType !== undefined && SHARED_CORE_TYPES.includes(machineType)) {
+    return refuse(`the metadata server names machine type ${machineType}, a shared-core type`);
+  }
+  // GKE cuts the type in a node's name to fit, so the name holds the start of the machine type.
+  if (machineType !== undefined && type !== "unknown" && !machineType.startsWith(type)) {
+    return refuse(
+      `node "${pod.node}" reads as type ${type}, but the metadata server names machine type ${machineType}`
+    );
+  }
+  const recordedType = machineType ?? type;
+  const unverified = machineType === undefined ? " (unverified)" : "";
   const order: string[] = [];
   const head: Measurement[] = [];
   const baseline: Measurement[] = [];
   const headTurn = { into: head, measure: measure.head, page: "head" };
   const turns =
-    measureBaseline === undefined
+    paired === undefined
       ? [headTurn]
       : Array.from({ length: PASSES }, (_, at) => {
-          const c04dTurn = { into: baseline, measure: measureBaseline, page: "c04d7c22" };
+          const c04dTurn = { into: baseline, measure: paired.measure, page: "c04d7c22" };
           return at % 2 === 0 ? [c04dTurn, headTurn] : [headTurn, c04dTurn];
         }).flat();
   for (const turn of turns) {
@@ -512,23 +601,22 @@ export async function run(
     turn.into.push(measurement);
   }
   const cases = judge({
-    baseline:
-      measureBaseline === undefined ? undefined : baseline.map(({ pass }) => passMedians(pass)),
+    baseline: paired === undefined ? undefined : baseline.map(({ pass }) => passMedians(pass)),
     e2Gates: E2_GATES,
     head: head.map(({ pass }) => pass),
   });
   const over = cases.flatMap((timing) =>
     timing.over.map(
       ({ bound_ms, ms, pass, run }) =>
-        `CARRY-TIMING ${timing.name} is over its gate on node type ${type}: ${run} ${ms} ms, bound ${bound_ms} ms${pass === undefined ? "" : ` (pass ${pass})`}`
+        `CARRY-TIMING ${timing.name} is over its gate on node type ${recordedType}${unverified}: ${run} ${ms} ms, bound ${bound_ms} ms${pass === undefined ? "" : ` (pass ${pass})`}`
     )
   );
   const c04dRuns = baseline.map(({ pass }, at) => caseRuns(`c04d7c22's pass ${at + 1}`, pass));
   const c04d =
-    provenance === undefined
+    paired === undefined
       ? {}
       : {
-          baseline: provenance,
+          baseline: paired.provenance,
           c04d7c22_times_ms: Object.fromEntries(
             CASE_NAMES.map((name, at) => [name, c04dRuns.map((runs) => runs[at].times.map(round))])
           ),
@@ -540,7 +628,8 @@ export async function run(
     cpu_limit_millicores: Number(pod.cpuLimit),
     cpu_request_millicores: Number(pod.cpuRequest),
     name: pod.node,
-    type,
+    type: recordedType,
+    type_verified: machineType !== undefined,
   };
   const line = { browser, ...machine, cases, ...c04d, node, passes: order };
   return {
@@ -638,8 +727,17 @@ if (import.meta.main) {
   const page = process.env.CARRY_TIMING_BASELINE;
   const pod = {
     arch: process.arch,
+    cgroupCpuLimit: () =>
+      cgroupCpuLimit((path) => {
+        try {
+          return readFileSync(path, "utf8");
+        } catch {
+          return undefined;
+        }
+      }),
     cpuLimit: process.env.CARRY_TIMING_CPU_LIMIT,
     cpuRequest: process.env.CARRY_TIMING_CPU_REQUEST,
+    machineType: () => metadataMachineType(),
     node: process.env.CARRY_TIMING_NODE ?? "",
   };
   const { code, stderr, stdout } = await run(pod, {

@@ -16,9 +16,11 @@ import {
   CASES,
   type CaseTiming,
   caseRecord,
+  cgroupCpuLimit,
   E2_GATES,
   judge,
   type Measurement,
+  metadataMachineType,
   nodeType,
   PASSES,
   type Pass,
@@ -45,12 +47,23 @@ const C2D_HIGHMEM_NODE = "gk3-example-cluster-nap-c2d-highmem--nodehash-z84v";
 const C2D_STANDARD_NODE = "gk3-example-cluster-nap-c2d-standard--nodehash-k3mq";
 const E2_MEDIUM_NODE = "gk3-example-cluster-nap-e2-medium-nodehash-p7rt";
 const UNKNOWN_NODE = "gk3-example-cluster-nap-nodehash-q2wd";
+/** A c2d-highcpu-112 node, whose name GKE cut to `c2d-highcp`. */
+const CUT_C2D_NODE = "gk3-example-cluster-nap-c2d-highcp-1-nodehash-mcfl";
 
 /** A pod on `node` with the CPU request and limit, in millicores, and the architecture of the Job
- *  the e2 gates were measured in, written out so that the rows hold the tool to them, and
- *  `changes` over them. */
+ *  the e2 gates were measured in, written out so that the rows hold the tool to them, a cgroup
+ *  that enforces that limit and a metadata server that does not answer, and `changes` over
+ *  them. */
 function pod(node: string, changes: Partial<Omit<Pod, "node">> = {}): Pod {
-  return { arch: "x64", cpuLimit: "8000", cpuRequest: "4000", node, ...changes };
+  return {
+    arch: "x64",
+    cgroupCpuLimit: () => 8000,
+    cpuLimit: "8000",
+    cpuRequest: "4000",
+    machineType: async () => undefined,
+    node,
+    ...changes,
+  };
 }
 
 /** A page that is nowhere, which a run must refuse as c04d7c22's rather than fail to bundle. */
@@ -140,9 +153,9 @@ function lineOf(stdout: readonly string[]) {
   return JSON.parse(stdout[0].replace(/^CARRY-TIMING /, ""));
 }
 
-/** The node as the line records a run on `name`, of `type`, in the pod `pod` makes and a browser
- *  that sees 8 cores. */
-function nodeRecord(name: string, type: string) {
+/** The node as the line records a run on `name`, of `type`, which the metadata server verified
+ *  or not, in the pod `pod` makes and a browser that sees 8 cores. */
+function nodeRecord(name: string, type: string, verified = false) {
   return {
     arch: "x64",
     cores: 8,
@@ -150,6 +163,7 @@ function nodeRecord(name: string, type: string) {
     cpu_request_millicores: 4000,
     name,
     type,
+    type_verified: verified,
   };
 }
 
@@ -211,6 +225,7 @@ test("a node of a node pool GKE made names its machine family and series, and an
   expect(nodeType(STANDARD_NODE)).toBe(BASE_NODE_TYPE);
   expect(nodeType(C2D_NODE)).toBe("c2d-highcpu");
   expect(nodeType(C2D_STANDARD_NODE)).toBe("c2d-standard");
+  expect(nodeType(CUT_C2D_NODE)).toBe("c2d-highcp");
   expect(nodeType(HIGHMEM_NODE)).toBe("e2-highmem");
   expect(nodeType(E2_MEDIUM_NODE)).toBe("e2-medium");
   expect(nodeType(UNKNOWN_NODE)).toBeUndefined();
@@ -399,7 +414,7 @@ test("the run on e2-standard times the head's page once and holds it to the unsc
             code: 1,
             stderr: CASE_NAMES.map(
               (name) =>
-                `CARRY-TIMING ${name} is over its gate on node type e2-standard: median ${E2_GATES[name] + 0.01} ms, bound ${E2_GATES[name]} ms`
+                `CARRY-TIMING ${name} is over its gate on node type e2-standard (unverified): median ${E2_GATES[name] + 0.01} ms, bound ${E2_GATES[name]} ms`
             ),
           }
     );
@@ -437,10 +452,10 @@ test("the run on c2d-highcpu times c04d7c22's page and the head's in turn, five 
         : {
             code: 1,
             stderr: CASE_NAMES.flatMap((name) => [
-              `CARRY-TIMING ${name} is over its gate on node type c2d-highcpu: median ${E2_GATES[name]} ms, bound ${medianGate(name, c04d(name))} ms`,
+              `CARRY-TIMING ${name} is over its gate on node type c2d-highcpu (unverified): median ${E2_GATES[name]} ms, bound ${medianGate(name, c04d(name))} ms`,
               ...[1, 2, 3, 4, 5].map(
                 (p) =>
-                  `CARRY-TIMING ${name} is over its gate on node type c2d-highcpu: slowest ${E2_GATES[name]} ms, bound ${slowestGate(name, c04d(name))} ms (pass ${p})`
+                  `CARRY-TIMING ${name} is over its gate on node type c2d-highcpu (unverified): slowest ${E2_GATES[name]} ms, bound ${slowestGate(name, c04d(name))} ms (pass ${p})`
               ),
             ]),
           }
@@ -484,21 +499,23 @@ test("a node whose name holds no machine type runs paired as type unknown, which
   });
   const [first] = CASE_NAMES;
   expect(stderr[0]).toBe(
-    `CARRY-TIMING ${first} is over its gate on node type unknown: median ${E2_GATES[first]} ms, bound ${medianGate(first, c04d(first))} ms`
+    `CARRY-TIMING ${first} is over its gate on node type unknown (unverified): median ${E2_GATES[first]} ms, bound ${medianGate(first, c04d(first))} ms`
   );
   expect(stderr).toHaveLength(CASE_NAMES.length * (1 + PASSES));
   expect(
-    stderr.filter((line) => !line.includes(" is over its gate on node type unknown: "))
+    stderr.filter((line) => !line.includes(" is over its gate on node type unknown (unverified): "))
   ).toEqual([]);
 });
 
-test("a node of a shared-core machine type, e2-micro, e2-small or e2-medium, times nothing and is refused with exit 2, where the same run on c2d-highcpu times", async () => {
+test("a node of a shared-core machine type, e2-micro, e2-small, e2-medium, f1-micro or g1-small, times nothing and is refused with exit 2, where the same run on c2d-highcpu times", async () => {
   const checked = checkout();
   await expectTimed(checked);
   for (const [node, type] of [
     ["gk3-example-cluster-nap-e2-micro-nodehash-m4xz", "e2-micro"],
     ["gk3-example-cluster-nap-e2-small-nodehash-s9vn", "e2-small"],
     [E2_MEDIUM_NODE, "e2-medium"],
+    ["gk3-example-cluster-nap-f1-micro-nodehash-t6cw", "f1-micro"],
+    ["gk3-example-cluster-nap-g1-small-nodehash-h2jd", "g1-small"],
   ] as const) {
     expect(await runOn(checked, pod(node))).toEqual(
       notRun(`node "${node}" is of type ${type}, a shared-core type`)
@@ -540,11 +557,158 @@ test("a run whose Chromium sees other than the e2 gates' 8 cores stops at its fi
     [C2D_NODE, 16, "c04d7c22"],
     [C2D_NODE, 4, "c04d7c22"],
     [STANDARD_NODE, 16, "head"],
+    [CUT_C2D_NODE, 112, "c04d7c22"],
   ] as const) {
     expect(await runOn(checked, pod(node), cores)).toEqual(
       notRun(`Chromium saw ${cores} cores timing the ${page} page, not 8`, 1)
     );
   }
+});
+
+test("a run whose cgroup enforces a CPU limit other than the one the Job states, none, or one that cannot be read, times nothing and is refused with exit 2, on e2-standard as on c2d-highcpu", async () => {
+  const checked = checkout();
+  await expectTimed(checked);
+  for (const [node, enforced, reason] of [
+    [
+      C2D_NODE,
+      16_000,
+      "the pod's cgroup enforces a CPU limit of 16000m, where the Job states 8000m",
+    ],
+    [
+      STANDARD_NODE,
+      4_000,
+      "the pod's cgroup enforces a CPU limit of 4000m, where the Job states 8000m",
+    ],
+    [C2D_NODE, null, "the pod's cgroup enforces no CPU limit, where the Job states 8000m"],
+    [
+      C2D_NODE,
+      undefined,
+      "the pod's cgroup CPU limit cannot be read, from cpu.max or the cfs quota",
+    ],
+  ] as const) {
+    expect(await runOn(checked, pod(node, { cgroupCpuLimit: () => enforced }))).toEqual(
+      notRun(reason)
+    );
+  }
+});
+
+test("where the metadata server names a machine type the node's name does not begin, or a shared-core one, the run times nothing and is refused with exit 2: an e2-standard name on a c2d-highcpu machine gets no unscaled gates", async () => {
+  const checked = checkout();
+  await expectTimed(checked);
+  for (const [node, machineType, reason] of [
+    [
+      STANDARD_NODE,
+      "c2d-highcpu-16",
+      `node "${STANDARD_NODE}" reads as type e2-standard, but the metadata server names machine type c2d-highcpu-16`,
+    ],
+    [
+      C2D_NODE,
+      "e2-standard-32",
+      `node "${C2D_NODE}" reads as type c2d-highcpu, but the metadata server names machine type e2-standard-32`,
+    ],
+    [
+      UNKNOWN_NODE,
+      "g1-small",
+      "the metadata server names machine type g1-small, a shared-core type",
+    ],
+  ] as const) {
+    expect(await runOn(checked, pod(node, { machineType: async () => machineType }))).toEqual(
+      notRun(reason)
+    );
+  }
+});
+
+test("where the metadata server names the machine type, the line records it as verified: an e2-standard-32 under an e2-standard name runs unpaired, and a name that holds no type runs paired under the type the server names", async () => {
+  const checked = checkout();
+  for (const [node, machineType, calls] of [
+    [STANDARD_NODE, "e2-standard-32", 1],
+    [UNKNOWN_NODE, "c2d-standard-8", 2 * PASSES],
+  ] as const) {
+    const timed = await runOn(checked, pod(node, { machineType: async () => machineType }));
+    expect({ calls: timed.calls, code: timed.code, node: lineOf(timed.stdout).node }).toEqual({
+      calls,
+      code: 0,
+      node: nodeRecord(node, machineType, true),
+    });
+  }
+});
+
+test("a node whose name GKE cut, c2d-highcp of a c2d-highcpu-112, runs paired: the line records the metadata server's c2d-highcpu-112 as verified where the server answers, and the name's c2d-highcp as unverified where it does not, which each gate it names on stderr says", async () => {
+  const checked = checkout();
+  const verified = await runOn(
+    checked,
+    pod(CUT_C2D_NODE, { machineType: async () => "c2d-highcpu-112" })
+  );
+  expect({
+    calls: verified.calls,
+    code: verified.code,
+    node: lineOf(verified.stdout).node,
+  }).toEqual({
+    calls: 2 * PASSES,
+    code: 0,
+    node: nodeRecord(CUT_C2D_NODE, "c2d-highcpu-112", true),
+  });
+  const c04d = (name: string) => C04D_E2_MEDIANS[name] * factor(name);
+  const baseline = measurer(() => flat(c04d));
+  const head = measurer(() => flat((name) => E2_GATES[name]));
+  const { commit, env, page } = checked;
+  const unverified = await run(pod(CUT_C2D_NODE), {
+    baseline: { commit, env, measure: () => baseline.measure, page },
+    head: head.measure,
+  });
+  expect({
+    calls: [baseline.calls.count, head.calls.count],
+    code: unverified.code,
+    node: lineOf(unverified.stdout).node,
+  }).toEqual({ calls: [PASSES, PASSES], code: 1, node: nodeRecord(CUT_C2D_NODE, "c2d-highcp") });
+  expect(
+    unverified.stderr.filter(
+      (line) => !line.includes(" is over its gate on node type c2d-highcp (unverified): ")
+    )
+  ).toEqual([]);
+});
+
+test("the cgroup's CPU limit is cgroup v2's cpu.max where it can be read, else cgroup v1's cfs quota over its period, none where the quota is max or -1, and unread where neither file can be read or holds a positive figure", () => {
+  const read = (files: Record<string, string>) => (path: string) => files[path];
+  const v2 = "/sys/fs/cgroup/cpu.max";
+  const quota = "/sys/fs/cgroup/cpu/cpu.cfs_quota_us";
+  const period = "/sys/fs/cgroup/cpu/cpu.cfs_period_us";
+  expect(cgroupCpuLimit(read({ [v2]: "800000 100000\n" }))).toBe(8000);
+  expect(cgroupCpuLimit(read({ [v2]: "400000 50000\n" }))).toBe(8000);
+  expect(cgroupCpuLimit(read({ [v2]: "max 100000\n" }))).toBeNull();
+  expect(cgroupCpuLimit(read({ [quota]: "800000\n", [period]: "100000\n" }))).toBe(8000);
+  expect(cgroupCpuLimit(read({ [quota]: "400000\n", [period]: "50000\n" }))).toBe(8000);
+  expect(cgroupCpuLimit(read({ [quota]: "-1\n", [period]: "100000\n" }))).toBeNull();
+  expect(
+    cgroupCpuLimit(read({ [v2]: "1600000 100000\n", [quota]: "800000\n", [period]: "100000\n" }))
+  ).toBe(16000);
+  expect(cgroupCpuLimit(read({ [v2]: "" }))).toBeUndefined();
+  expect(cgroupCpuLimit(read({ [quota]: "800000\n" }))).toBeUndefined();
+  expect(cgroupCpuLimit(read({}))).toBeUndefined();
+});
+
+test("the metadata server's machine type is the last segment of its answer, asked with Metadata-Flavor: Google, and none where it refuses, answers in another shape or cannot be reached", async () => {
+  const asked: { url: string; flavor: string | null }[] = [];
+  const answering = (status: number, body: string) => async (url: string, init: RequestInit) => {
+    asked.push({ url, flavor: new Headers(init.headers).get("Metadata-Flavor") });
+    return new Response(body, { status });
+  };
+  expect(
+    await metadataMachineType(answering(200, "projects/1234/machineTypes/e2-standard-32"))
+  ).toBe("e2-standard-32");
+  expect(asked).toEqual([
+    { flavor: "Google", url: "http://169.254.169.254/computeMetadata/v1/instance/machine-type" },
+  ]);
+  expect(await metadataMachineType(answering(404, "Not Found\n"))).toBeUndefined();
+  expect(
+    await metadataMachineType(answering(403, "projects/1234/machineTypes/e2-standard-32"))
+  ).toBeUndefined();
+  expect(await metadataMachineType(answering(200, "<html>e2-standard-32</html>"))).toBeUndefined();
+  expect(
+    await metadataMachineType(async () => {
+      throw new TypeError("fetch failed");
+    })
+  ).toBeUndefined();
 });
 
 /** The runs the tool refuses before it times or bundles anything, none of which reaches git: each
