@@ -456,11 +456,12 @@ func unsettledSpeedRelations(t *testing.T, database *store.Store) ([]string, str
 // reads search_text_versions_item_start index-only only while the planner finds the table's pages
 // all-visible (relallvisible): with none, the primary key's probe costs the same, and it reads the
 // heap row of every later version, 133 blocks more on this test's corpus, which takes the cut past
-// cutReadsBound (TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent). A vacuum marks a page all-visible only once the commit of each row's transaction,
-// and of every transaction in that one's group of 32 in the commit log, is flushed, which on the
-// test servers (synchronous_commit=off) is up to three of the WAL writer's rounds after the
-// commit, and only past every older snapshot another session of the database holds
-// (settleSpeedCorpus says more): so the one vacuum after the fill can mark none.
+// cutReadsBound (TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent). A vacuum
+// marks a page all-visible only once the commit of each row's transaction, and of every
+// transaction in that one's group of 32 in the commit log, is flushed, which on the test servers
+// (synchronous_commit=off) is up to three of the WAL writer's rounds after the commit, and only
+// past every older snapshot another session of the database holds (settleSpeedCorpus says more):
+// so the one vacuum after the fill can mark none.
 func settleKeywordTable(t *testing.T, database *store.Store) {
 	t.Helper()
 	vacuums := 0
