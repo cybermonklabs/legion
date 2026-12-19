@@ -300,12 +300,9 @@ type superviseValidation struct {
 	// cleanup.
 	token claim.Token
 	agent claim.Agent
-	// run is the run the entry fence read (superviseFences). The validator holds every row to those
-	// fences but the rows the executor fences by rules of their own — a pause's stop, a look's
-	// retirement, a suspend of a tree the issue left, and a start fenced on its check or its retro
-	// — and a tree close, which reserves its tree's cleanup before those fences (reservedTreeClose)
-	// and is held to them by the executor.
-	run record.Run
+	// start is what a start's validator read for its executor (validateStart), nil for every other
+	// operation.
+	start *startValidation
 	// stop is the claim a suspend, a step stop or an issue close stops, read once for the stop's
 	// fence (workflow.StopActs) and for the stop itself.
 	stop *claimStop
@@ -319,15 +316,12 @@ type claimStop struct {
 	stoppable bool
 }
 
-// validateSupervise holds a supervise row to the fences that decide whether it is still owed: the
-// issue's generation, the step a start serves and its role's entry (superviseFences), then a
-// stop's supersession by a newer start (workflow.StopActs). It acts ahead of those fences — a
-// merger start waits for a marked merger start to finish its launch (waitForMarkedMergerStart),
-// and a start retires the claims of a left issue that no start ran against
-// (retireUnstartedOfLeftIssue) before any fence finishes it — and leaves the rows the executor
-// fences elsewhere unfenced: a pause's stop (pauseStop), a tree close, which reserves its tree's
-// cleanup first (reservedTreeClose), a stop of a tree the issue left (stopInLeftTree), a look's
-// retirement (retireLookTask), and a start fenced on its check or its retro.
+// validateSupervise holds a supervise row to the fences that decide whether it is still owed: a
+// start to every fence that finishes it before it acts (validateStart), and every other row to the
+// issue's generation (superviseFences), then a stop's supersession by a newer start
+// (workflow.StopActs). It leaves the rows the executor fences elsewhere unfenced: a pause's stop
+// (pauseStop), a tree close, which reserves its tree's cleanup first (reservedTreeClose), a stop of
+// a tree the issue left (stopInLeftTree) and a look's retirement (retireLookTask).
 func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (superviseValidation, outboxkit.Verdict, error) {
 	var read superviseValidation
 	if r.supervisor == nil {
@@ -345,31 +339,19 @@ func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, pa
 		return read, outboxkit.Verdict{}, fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
 	read = superviseValidation{issue: issue, token: token, agent: agent}
-	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
-		return read, outboxkit.Verdict{}, err
+	if payload.Op == "start" {
+		return r.validateStart(ctx, row, payload, read)
 	}
-	// A claim no start has run against, of an issue that no longer stands in the workflow, is
-	// retired here, before the fences below finish that start's retry and every later start of the
-	// issue without acting (retireUnstartedOfLeftIssue, which says why). A check start is fenced on
-	// its check instead, and starts its look in a lingering tree, and so is a checker's resume
-	// between looks, and a retro's start on its retro, which starts the retro's agent after the
-	// close: none is a workflowStart, and each is left to its executor's fence.
-	if payload.Op == "tree_close" || payload.Op == "retire_look" || (payload.Op == "suspend" && payload.Tree != issue.Tree) || !workflowStart(payload) {
+	if payload.Op == "tree_close" || payload.Op == "retire_look" || (payload.Op == "suspend" && payload.Tree != issue.Tree) {
 		return read, outboxkit.Verdict{}, nil
 	}
-	if payload.Op == "start" {
-		if _, err := r.retireUnstartedOfLeftIssue(ctx, row, issue.Key); err != nil {
-			return read, outboxkit.Verdict{}, err
-		}
-	}
-	stale, run, err := r.superviseFences(ctx, row, payload, issue, token)
+	stale, _, err := r.superviseFences(ctx, row, payload, issue, token)
 	if err != nil {
 		return read, outboxkit.Verdict{}, err
 	}
 	if stale != "" {
 		return r.dropSupervise(ctx, row, payload, stale)
 	}
-	read.run = run
 	if payload.Tree != issue.Tree || (payload.Op != "suspend" && payload.Op != "step_stop" && payload.Op != "issue_close") {
 		return read, outboxkit.Verdict{}, nil
 	}

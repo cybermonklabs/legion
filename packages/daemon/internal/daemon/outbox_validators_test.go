@@ -276,6 +276,7 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 	t.Run("lifecycle", func(t *testing.T) { t.Parallel(); staleLifecycleCases(t) })
 	t.Run("status", func(t *testing.T) { t.Parallel(); staleStatusCases(t) })
 	t.Run("messages", func(t *testing.T) { t.Parallel(); staleMessagesCases(t) })
+	t.Run("superviseStart", func(t *testing.T) { t.Parallel(); staleSuperviseStartCases(t) })
 }
 
 // unusedDispatch is a Dispatch client no call reaches: each of its methods panics.
@@ -357,11 +358,11 @@ func TestAStaleTreeCloseFinishesAfterItsReservationAndClosesNoClaim(t *testing.T
 	}
 }
 
-// A look's start is held to its check (checkLookHolds), not to its issue's generation: the
-// validator leaves it to its executor, as it does every start that is no workflowStart, and the
-// executor starts the look of an open check whatever generation its row was queued at. Were the
-// validator to hold it to the generation (superviseFences), the row would be dropped and the
-// implementer never resumed.
+// A look's start is held to its check (checkLookHolds), not to its issue's generation: its
+// validator holds it to the check alone, as it holds every start that is no workflowStart to its
+// own record (validateStart), and the executor starts the look of an open check whatever
+// generation its row was queued at. Were the validator to hold it to the generation
+// (superviseFences), the row would be dropped and the implementer never resumed.
 func TestALooksStartIsHeldToItsCheckNotToItsIssuesGeneration(t *testing.T) {
 	t.Parallel()
 	pool, records, root := isolatedOutboxPool(t), record.NewStore(), checkRoot()
@@ -383,7 +384,7 @@ func TestALooksStartIsHeldToItsCheckNotToItsIssuesGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if lines := textLines(s.logs.String(), `msg="outbox row dropped by its validator"`); len(lines) != 0 {
-		t.Fatalf("logged %q, want the look's start left to its executor", lines)
+		t.Fatalf("logged %q, want the look's start of an open check to reach its executor", lines)
 	}
 	if got := machine.Claim(); got.LastStartRow != 58 || len(rt.CallsOf("Resume")) != 1 {
 		t.Fatalf("implementer after the look's start = %s with last start %d and %d resumes, want one resume from row 58", got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
