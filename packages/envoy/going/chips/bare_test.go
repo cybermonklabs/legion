@@ -46,9 +46,34 @@ func TestABareKeyAReadReturnedIsLinked(t *testing.T) {
 			"`DEMO-3` and ``a `DEMO-3` b`` and\n```\nDEMO-3 was read\n```\n~~~\nDEMO-3\n~~~\nstay beside [DEMO-21](dispatch://DEMO-21).",
 		},
 		{
-			"a key in an indented block, a quoted fence and a fence in a list item",
-			"Before DEMO-21:\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n- item\n\n  ```\n  DEMO-3 in a list item's fence\n  ```\n",
-			"Before [DEMO-21](dispatch://DEMO-21):\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n- item\n\n  ```\n  DEMO-3 in a list item's fence\n  ```\n",
+			"a key in an indented block, a quoted fence and a fence in a nested list item",
+			"Before DEMO-21:\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n1. item\n\n   - sub\n     ```\n     DEMO-3 in a nested list item's fence\n     ```\n",
+			"Before [DEMO-21](dispatch://DEMO-21):\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n1. item\n\n   - sub\n     ```\n     DEMO-3 in a nested list item's fence\n     ```\n",
+		},
+		{
+			"a code span in a paragraph after a nested list item's fence",
+			"1. item\n\n   - sub\n     ```\n     x\n     ```\n\n     then `DEMO-3` here beside DEMO-21\n",
+			"1. item\n\n   - sub\n     ```\n     x\n     ```\n\n     then `DEMO-3` here beside [DEMO-21](dispatch://DEMO-21)\n",
+		},
+		{
+			"a backtick in a link's address before a later code span",
+			"See [x](/issues/a`b) then `DEMO-3` beside DEMO-21.",
+			"See [x](/issues/a`b) then `DEMO-3` beside [DEMO-21](dispatch://DEMO-21).",
+		},
+		{
+			"a backtick in a nested link's address before a later code span",
+			"See [o [i](/issues/a`b) t](/y) then `DEMO-3` beside DEMO-21.",
+			"See [o [i](/issues/a`b) t](/y) then `DEMO-3` beside [DEMO-21](dispatch://DEMO-21).",
+		},
+		{
+			"a backtick in an autolink before a link and a code span",
+			"See <https://x.example/a`b> and [DEMO-3](dispatch://DEMO-3), then `c` beside DEMO-21.",
+			"See <https://x.example/a`b> and [DEMO-3](dispatch://DEMO-3), then `c` beside [DEMO-21](dispatch://DEMO-21).",
+		},
+		{
+			"a backtick that a paragraph break leaves unclosed",
+			"Run `make\n\nDEMO-3 then `x`.",
+			"Run `make\n\n[DEMO-3](dispatch://DEMO-3) then `x`.",
 		},
 		{
 			"a key in a reference, an address, a name or a longer key",
