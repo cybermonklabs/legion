@@ -3,15 +3,18 @@ package docs
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -227,19 +230,22 @@ func TestReadRoomHeadAnswersEveryRowState(t *testing.T) {
 // heldDecisions lets a test hold a process's notification decisions: a decision the test armed
 // stops the lane once that notification has been decided and before the catch-up it asked for
 // runs (roomCatchUps.headNotified, which notes the decision last), so the test can read a room
-// the catch-up is about to close.
+// the catch-up is about to close. decided gets one artifact id per notification decided, the held
+// one once it is let go, so a test can wait for the bare twin a commit announces after its head
+// notification (announceDocumentHead).
 type heldDecisions struct {
 	mu      sync.Mutex
 	armed   string
 	reached chan struct{}
 	release chan struct{}
+	decided chan string
 }
 
 // watchDecisions hooks service's decisions. It must run before its room sync starts, which reads
 // the hook from its own goroutine.
 func watchDecisions(t *testing.T, service *Service) *heldDecisions {
 	t.Helper()
-	decisions := &heldDecisions{}
+	decisions := &heldDecisions{decided: make(chan string, 256)}
 	service.catchUps.decided = func(room string) {
 		decisions.mu.Lock()
 		held := decisions.armed == room
@@ -251,6 +257,11 @@ func watchDecisions(t *testing.T, service *Service) *heldDecisions {
 		if held {
 			close(reached)
 			<-release
+		}
+		select {
+		case decisions.decided <- room:
+		default:
+			t.Errorf("the test read no decision note for %s", room)
 		}
 	}
 	return decisions
@@ -291,6 +302,46 @@ func holdCatchUpLane(t *testing.T, service *Service) (release func()) {
 	testwait.Receive(t, "the catch-up lane to reach the work the test holds it with", reached)
 	return release
 }
+
+// readerStatements counts the statements one goroutine starts on the pool it traces
+// (storetest.TracedStore), each one a batch queues among them. A call sends its statements from
+// the goroutine it runs on, so the count is the call's alone while the service's own loops send
+// theirs from their own goroutines on their own clocks, and no wait for the pool to go quiet comes
+// before it.
+type readerStatements struct {
+	reader atomic.Uint64
+	count  atomic.Int64
+}
+
+// during runs read on this goroutine, the one the count is taken on from now on, and answers how
+// many statements it started.
+func (c *readerStatements) during(read func()) int64 {
+	c.reader.Store(goroutinetest.ID())
+	read()
+	return c.count.Load()
+}
+
+func (c *readerStatements) started(statements int) {
+	if reader := c.reader.Load(); reader != 0 && goroutinetest.ID() == reader {
+		c.count.Add(int64(statements))
+	}
+}
+
+func (c *readerStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	c.started(1)
+	return ctx
+}
+
+func (c *readerStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *readerStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	c.started(data.Batch.Len())
+	return ctx
+}
+
+func (c *readerStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *readerStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // TestTheResidentRoomHeadIsNeverAheadOfTheRow: the value a
 // resident room keeps, read with no statement, is the stored row or a pair that row held before
@@ -362,6 +413,11 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, appended.Generation, appended.Head,
 			"after the room's own batch committed")
 		resume()
+		// The hub hands the lane a commit's bare twin after its head notification, and can do so
+		// once the lane has run out, so the next hold would stop at this commit's twin rather than
+		// at the decision it names unless the twin is decided first.
+		waitNote(t, decisions.decided, pair.artifactID, "this process's own head notification to go on once let go")
+		waitNote(t, decisions.decided, pair.artifactID, "the bare twin of this process's own head notification to be decided")
 		waitForLandedAppends(t, pair.taskA, pair.artifactID)
 		pair.taskA.removeConnection(pair.artifactID, 11)
 
@@ -390,6 +446,8 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, written.Generation, written.Head,
 			"once the other process's notification was decided")
 		resume()
+		waitNote(t, decisions.decided, pair.artifactID, "the other process's head notification to go on once let go")
+		waitNote(t, decisions.decided, pair.artifactID, "the bare twin of the other process's head notification to be decided")
 
 		// The other process's prune: a lower head at a higher generation, which the kept value
 		// takes because the generation is compared first. The lane is left with nothing of the
@@ -459,8 +517,8 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 	})
 
 	t.Run("the kept value costs no statement", func(t *testing.T) {
-		counter := &storetest.StatementCounter{}
-		database := storetest.TracedStore(t, storetest.Open(t), counter)
+		statements := &readerStatements{}
+		database := storetest.TracedStore(t, storetest.Open(t), statements)
 		artifactID := createDocument(t, database, "# Kept value")
 		absent := createDocument(t, database, "# No room of its own")
 		service, _ := newTestServiceInstance(t, database)
@@ -472,12 +530,12 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		waitForLandedAppends(t, service, artifactID)
 		row := roomHeadThrough(t, ctx, database.Pool, artifactID, "the loaded room's row")
 
-		storetest.AwaitQuietBecause(t, counter, 250*time.Millisecond,
-			"the service's own loops read this pool on their own clocks, and only a pool at rest shows that a read of the kept value makes no statement")
-		before := counter.Count()
-		kept, ok := service.ResidentRoomHead(artifactID)
-		unloaded, loaded := service.ResidentRoomHead(absent)
-		made := counter.Count() - before
+		var kept, unloaded RoomHead
+		var ok, loaded bool
+		made := statements.during(func() {
+			kept, ok = service.ResidentRoomHead(artifactID)
+			unloaded, loaded = service.ResidentRoomHead(absent)
+		})
 		if made != 0 {
 			t.Fatalf("reading the kept value made %d statements, want none", made)
 		}

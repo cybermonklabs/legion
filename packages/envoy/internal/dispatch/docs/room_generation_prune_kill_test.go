@@ -96,12 +96,15 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 	artifactID := createDocument(t, database, "Line 1.\n")
 	versioned := NewPgVersioned(database)
 	writer := newProofHistory(t, 990)
+	// The prune keeps version 1, this first update, which the append after its recovery
+	// continues from.
+	first := writer.write("Line 1.\n")
 	appendUpdates(t, versioned, artifactID,
-		writer.write("Line 1.\n"),
+		first,
 		writer.write("Line 1.\n\nLine 2.\n"),
 		writer.write("Line 1.\n\nLine 2.\n\nLine 3.\n"))
 	const target = int64(1)
-	beforeGeneration, beforeHead := docRoomStateRow(t, database, artifactID)
+	beforeGeneration, beforeHead := prunedRoomStateRow(t, database, artifactID)
 	if beforeGeneration != 0 || beforeHead != 3 {
 		t.Fatalf("the seeded appends left the row (%d, %d), want (0, 3)", beforeGeneration, beforeHead)
 	}
@@ -183,10 +186,19 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 	`); err != nil {
 		t.Fatalf("end the killed copy's prune session: %v", err)
 	}
-	waitForNoPruneBackends(t, database, "dispatch-prune ")
+	testwait.Until(t, "the killed copy's prune session to be gone from pg_stat_activity", func() (int, bool) {
+		var sessions int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from pg_stat_activity
+			where datname = current_database() and application_name like 'dispatch-prune %'
+		`).Scan(&sessions); err != nil {
+			t.Fatalf("read the prune sessions: %v", err)
+		}
+		return sessions, sessions == 0
+	})
 
 	// What the checkpoint's transaction left standing, with the deletes its second never ran.
-	if generation, head := docRoomStateRow(t, database, artifactID); generation != beforeGeneration+1 || head != target {
+	if generation, head := prunedRoomStateRow(t, database, artifactID); generation != beforeGeneration+1 || head != target {
 		t.Fatalf("the killed prune left the row (%d, %d), want (%d, %d): the checkpoint's transaction writes it, and the second writes none",
 			generation, head, beforeGeneration+1, target)
 	}
@@ -213,7 +225,7 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 	if captured != persistence.Version(target) {
 		t.Fatalf("the recovering snapshot was taken at %d, want the target %d the prune left", captured, target)
 	}
-	if generation, head := docRoomStateRow(t, database, artifactID); generation != beforeGeneration+1 || head != target {
+	if generation, head := prunedRoomStateRow(t, database, artifactID); generation != beforeGeneration+1 || head != target {
 		t.Fatalf("the recovery left the row (%d, %d), want the (%d, %d) the prune wrote: a recovery writes no row",
 			generation, head, beforeGeneration+1, target)
 	}
@@ -225,9 +237,9 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 	}
 
 	// The first append onto the history the prune left.
-	after := newProofHistory(t, 992, storedUpdatesInOrder(t, database, artifactID)...)
+	after := newProofHistory(t, 992, first)
 	appendUpdates(t, versioned, artifactID, after.write("Line 1.\n\nWritten after the prune.\n"))
-	if generation, head := docRoomStateRow(t, database, artifactID); generation != beforeGeneration+1 || head != target+1 {
+	if generation, head := prunedRoomStateRow(t, database, artifactID); generation != beforeGeneration+1 || head != target+1 {
 		t.Fatalf("the append after the recovered prune left the row (%d, %d), want (%d, %d)",
 			generation, head, beforeGeneration+1, target+1)
 	}
@@ -246,4 +258,16 @@ func pruneCheckpointCeiling(t *testing.T, database *store.Store, artifactID stri
 		t.Fatalf("read the document's prune checkpoint: %v", err)
 	}
 	return ceiling, true
+}
+
+// prunedRoomStateRow is the generation and the head the document's room state row holds, failing
+// the test where it has none.
+func prunedRoomStateRow(t *testing.T, database *store.Store, artifactID string) (generation, head int64) {
+	t.Helper()
+	if err := database.Pool.QueryRow(testwait.Context(t), `
+		select generation, head from doc_room_state where artifact_id = $1
+	`, artifactID).Scan(&generation, &head); err != nil {
+		t.Fatalf("read the document's room state row: %v", err)
+	}
+	return generation, head
 }

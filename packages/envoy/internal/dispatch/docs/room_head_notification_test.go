@@ -147,7 +147,11 @@ func TestTheHeadNotificationCarriesTheGeneration(t *testing.T) {
 		if head <= through {
 			t.Fatalf("this process's append left the row at (%d, %d), want a head past the room's cursor %d", generation, head, through)
 		}
+		// The hub hands the lane the bare twin after the head notification, and can do so after
+		// the lane has decided the head, so a marker queued once the head is decided can run
+		// before the twin is: the reads are counted once both are decided.
 		waitNote(t, notes.decided, artifactID, "this process's own head notification to be decided")
+		waitNote(t, notes.decided, artifactID, "the bare twin of this process's own head notification to be decided")
 		awaitCatchUpLane(t, service)
 
 		requireKeptRoomHead(t, service, artifactID, generation, head, "after this process's own payload")
