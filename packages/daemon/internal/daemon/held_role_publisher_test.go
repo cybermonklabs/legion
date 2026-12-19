@@ -132,7 +132,11 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 	if !ok {
 		t.Fatalf("no machine for %s", contained)
 	}
-	// Each label is one real queued row under its runner lease, so two rows of the claim take turns.
+	// Each label is one real row under its runner lease, and each turn settles its run as the
+	// runner does, so a row the gate's refusal finished undelivered leaves the outbox and does not
+	// hold the claim's other row back as an older role message to the role
+	// (OlderRoleMessageQueued). A finished row's later turn still meets the gate, which refuses it
+	// before anything reads the row's lease.
 	rows := map[int64]record.OutboxRow{}
 	message := func(label int64) {
 		t.Helper()
@@ -141,7 +145,9 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 			row = leasedOutboxRow(t, runner.pool, record.NewStore(), mustOutboxRow(t, "LEGION-942", record.RoleMessage{Role: string(contained), Body: "CI settled at head"}, time.Now()))
 			rows[label] = row
 		}
-		if err := runner.execute(ctx, row); err != nil {
+		err := runner.execute(ctx, row)
+		runner.settle(ctx, row, err)
+		if err != nil {
 			t.Fatalf("execute role message %d (row %d): %v", label, row.ID, err)
 		}
 	}
