@@ -326,7 +326,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	ask := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: mergerAcceptedHead,
 		Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 1, bound)
-	wantAsk := supervise.MergingTask(ask.MessageOf(r.key, record.PullRequest{Repo: liveRepo}, r.d.cfg.Deployment().ReviewsRecordedHead(ask.Role, nil)), r.key)
+	wantAsk := supervise.MergingTask(ask.MessageOf(r.key, record.PullRequest{Repo: liveRepo}, r.d.cfg.Deployment().ReviewsRecordedHead(ask.Role, nil)), r.key, false)
 	if told[0].Message != wantAsk || !strings.Contains(told[0].Message, "The merge and its conflict are yours to resolve") {
 		t.Fatalf("the merger was told %q, want the merge forward's ask to the merger, then its rules before a merge: %q", told[0].Message, wantAsk)
 	}
@@ -393,7 +393,7 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	landed := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: mergerAcceptedHead,
 		Landed: mergerMergeHead, Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 2, bound)
-	if want := supervise.MergingTask(landed.MessageOf(r.key, record.PullRequest{Repo: liveRepo}, r.d.cfg.Deployment().ReviewsRecordedHead(landed.Role, nil)), r.key); told[1].Message != want {
+	if want := supervise.MergingTask(landed.MessageOf(r.key, record.PullRequest{Repo: liveRepo}, r.d.cfg.Deployment().ReviewsRecordedHead(landed.Role, nil)), r.key, false); told[1].Message != want {
 		t.Fatalf("the merger was told %q, want the landing, then its rules before a merge: %q", told[1].Message, want)
 	}
 	r.note("read back: the merger's role topic took the landing — %s", told[1].Message)

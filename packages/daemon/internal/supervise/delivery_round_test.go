@@ -48,19 +48,26 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentences(t *testing.T) 
 			begins: "look again", sentences: reviewround.Sentences("", 0), entry: given},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, pulls := range [][]reviewround.Linked{nil, linked} {
-				got, _ := tc.delivery.message(reviewer, pulls)
-				want := tc.begins + reviewround.Contract(reviewer.Session, launched, tc.entry, pulls) + recorded + tc.sentences
-				if got != want {
-					t.Fatalf("the reviewer whose task names %+v beside its own is sent %q, want %q: its task, the contract for its session, its pull requests' heads and entry %d, its head, then the round's sentences",
-						pulls, got, want, tc.entry)
+			for _, comment := range []bool{false, true} {
+				for _, pulls := range [][]reviewround.Linked{nil, linked} {
+					got, _ := tc.delivery.message(reviewer, pulls, comment)
+					want := tc.begins + reviewround.Contract(reviewer.Session, launched, tc.entry, pulls, comment) + recorded + tc.sentences
+					if got != want {
+						t.Fatalf("the reviewer whose task names %+v beside its own, under a comment review %t, is sent %q, want %q: its task, the contract for its session, its pull requests' heads and entry %d, its head, then the round's sentences",
+							pulls, comment, got, want, tc.entry)
+					}
 				}
 			}
 		})
 	}
 	relaunch := Delivery{ID: relaunchTaskID(), Task: "the record"}
-	if got, _ := relaunch.message(reviewer, linked); got != "the record"+reviewround.Contract(reviewer.Session, launched, given, linked)+recorded {
-		t.Fatalf("the reviewer's relaunch record is sent %q, want the record, then the contract for the head it was started again at and its linked pull request's, then that head", got)
+	for _, comment := range []bool{false, true} {
+		if got, _ := relaunch.message(reviewer, linked, comment); got != "the record"+reviewround.Contract(reviewer.Session, launched, given, linked, comment)+recorded {
+			t.Fatalf("the reviewer's relaunch record under a comment review %t is sent %q, want the record, then the contract for the head it was started again at and its linked pull request's, then that head", comment, got)
+		}
+	}
+	if reviewround.Contract(reviewer.Session, launched, given, linked, true) == reviewround.Contract(reviewer.Session, launched, given, linked, false) {
+		t.Fatal("the reviewer's round contract is the same whether or not the project's reviewer approves on GitHub, want the comment project's to say its verdict decides")
 	}
 	for _, tc := range []struct {
 		name     string
@@ -72,7 +79,7 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentences(t *testing.T) 
 		{name: "the relaunch's record to the merger", role: claim.RoleMerger, delivery: Delivery{ID: relaunchTaskID(), Task: "the record"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, _ := tc.delivery.message(Claim{Role: tc.role, Issue: "LEGION-208"}, linked); got != tc.delivery.Task {
+			if got, _ := tc.delivery.message(Claim{Role: tc.role, Issue: "LEGION-208"}, linked, false); got != tc.delivery.Task {
 				t.Fatalf("the %s is sent %q, want its task as it stands", tc.role, got)
 			}
 		})
@@ -81,8 +88,13 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentences(t *testing.T) 
 		{ID: "outbox:5", Task: "Continue. Phase: merging.", Phase: phase.Merging},
 		{ID: "outbox:6", Task: "A wake of no phase."},
 	} {
-		if got, _ := d.message(Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}, nil); got != MergingTask(d.Task, "LEGION-208") || got == d.Task {
-			t.Fatalf("the merger is sent %q for the task %q of phase %q, want the task and then its rules before a merge", got, d.Task, d.Phase)
+		for _, comment := range []bool{false, true} {
+			if got, _ := d.message(Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}, nil, comment); got != MergingTask(d.Task, "LEGION-208", comment) || got == d.Task {
+				t.Fatalf("the merger is sent %q for the task %q of phase %q under a comment review %t, want the task and then its rules before a merge", got, d.Task, d.Phase, comment)
+			}
 		}
+	}
+	if MergingTask("t", "LEGION-208", true) == MergingTask("t", "LEGION-208", false) {
+		t.Fatal("the merger's rules before a merge are the same whether or not the project's reviewer approves on GitHub, want the comment project's to ask for no review a base merge asked for")
 	}
 }

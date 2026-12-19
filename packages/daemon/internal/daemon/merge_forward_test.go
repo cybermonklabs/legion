@@ -237,7 +237,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		if !ok {
 			t.Fatal("the reviewer has no claim")
 		}
-		want := review.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, true) + machine.Claim().ReviewContract(nil)
+		want := review.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, true) + machine.Claim().ReviewContract(nil, false)
 		_, delivered := publisher.snapshot()
 		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != want {
 			t.Fatalf("delivered %+v, want the review once to %s, ending with the reviewer's contract", delivered, reviewer)
@@ -264,7 +264,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if want := supervise.MergingTask(told.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false), "LEGION-208"); len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != want {
+		if want := supervise.MergingTask(told.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false), "LEGION-208", false); len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != want {
 			t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
 		}
 	})
@@ -443,7 +443,7 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		want := supervise.MergingTask(toMerger.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false), "LEGION-208")
+		want := supervise.MergingTask(toMerger.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false), "LEGION-208", false)
 		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != want ||
 			delivered[0].key != heldKey(id, want) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key for its text", delivered, merger)

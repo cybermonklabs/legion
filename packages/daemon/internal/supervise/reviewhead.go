@@ -205,7 +205,7 @@ func (m *Machine) launchedAtAnotherHead(head string) {
 		"launchedAt", before, "launchGeneration", m.claim.ReviewLaunchGeneration, "head", head, "generation", m.claim.Generation)
 	m.claim.EndedWork = EndedWork{At: m.deps.Clock.Now(), Cause: endReviewHeadAway, Generation: m.claim.ReviewLaunchGeneration,
 		Reported: true, SentAgain: m.claim.EndedWork.SentAgain}
-	m.carried.ended = false
+	m.unmarkCarried(sentences{ended: true})
 }
 
 // reviewLinked is each pull request a reviewer's task names beside its own, at the head the record

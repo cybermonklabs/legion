@@ -229,7 +229,12 @@ type Linked struct {
 // review only where its footer names the pull request's head when the review reaches the daemon.
 // A role's own text can replace the reviewer's, so the daemon's prompt, not the role's text,
 // carries what the daemon reads.
-func Contract(session, head string, entry int64, linked []Linked) string {
+//
+// comment is the project's `review_on_github: comment` (config's Project.CommentReviews): its
+// reviewer submits each review as a `COMMENT`, which decides nothing, and its completion's verdict,
+// at the head it names, decides the round (workflow's Config.CommentReviews). The paragraph then
+// says so, and asks for each footer still, which names whose review it is and the head it read.
+func Contract(session, head string, entry int64, linked []Linked, comment bool) string {
 	read := "the head you read"
 	if head != "" {
 		read = "`" + head + "`"
@@ -238,10 +243,17 @@ func Contract(session, head string, entry int64, linked []Linked) string {
 	if len(linked) > 0 {
 		reviews, own, ofOwn = "the review of each pull request your task names", "your own pull request's", " of your own pull request"
 	}
-	text := "\n\nOnly an `APPROVE` or a `REQUEST_CHANGES` review decides your round: a `COMMENT` decides nothing. " +
-		"In a round you decide, write your `review` handoff with " + read + " as its head, then submit " + reviews + ", then call `handoff_complete`. " +
+	rules := "\n\nOnly an `APPROVE` or a `REQUEST_CHANGES` review decides your round: a `COMMENT` decides nothing. " +
+		"In a round you decide, write your `review` handoff with " + read + " as its head, then submit " + reviews + ", then call `handoff_complete`. "
+	which := "which head and round it decides"
+	if comment {
+		rules = "\n\nSubmit each review as a `COMMENT`, which decides nothing: the verdict of your `handoff_complete` decides your round. " +
+			"In a round you decide, write your `review` handoff with " + read + " as its head, then submit " + reviews + ", then call `handoff_complete` with your verdict and `commit` set to " + read + ". "
+		which = "which head it read"
+	}
+	text := rules +
 		"Where " + own + " head is no longer " + read + ", end the turn with none of the three. " +
-		"End the body of the review" + ofOwn + " with this line, which tells Legion whose review it is and which head and round it decides: " +
+		"End the body of the review" + ofOwn + " with this line, which tells Legion whose review it is and " + which + ": " +
 		footerLine(session, head, entry) + "."
 	unread := head == ""
 	for _, pr := range linked {
@@ -253,8 +265,12 @@ func Contract(session, head string, entry int64, linked []Linked) string {
 	}
 	if len(linked) > 0 {
 		text += " Legion does not start your process again when the head of a linked pull request moves. " +
-			"Where that head is no longer the one its line names, review the head it has now, and put that head's full 40-character SHA in its line in place of the named one: " +
-			"Legion takes a review only where its line names the head of its pull request when the review reaches Legion."
+			"Where that head is no longer the one its line names, review the head it has now, and put that head's full 40-character SHA in its line in place of the named one"
+		if comment {
+			text += "."
+		} else {
+			text += ": Legion takes a review only where its line names the head of its pull request when the review reaches Legion."
+		}
 	}
 	if session == "" {
 		text += " Put your session's id in place of `<session>`."

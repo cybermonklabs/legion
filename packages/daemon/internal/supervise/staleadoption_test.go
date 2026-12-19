@@ -749,6 +749,9 @@ func TestTheSentenceOfAStaleAdoptionsCommitsFollowsEachPromptWhileItTells(t *tes
 	told := left
 	told.Told, told.ToldBy = true, "outbox:41~2"
 	ended := EndedWork{At: epoch, Cause: endStopped, Generation: 1, Reported: true}
+	// A reviewer's prompt carries the round's contract before the round's sentences, its relaunch's
+	// record at its end (Delivery.message), here for a claim with no session, launch head or entry.
+	contract := func(entry int64) string { return Claim{Role: claim.RoleReviewer}.reviewContract(entry, nil, false) }
 	for _, tc := range []struct {
 		name     string
 		role     claim.Role
@@ -761,16 +764,16 @@ func TestTheSentenceOfAStaleAdoptionsCommitsFollowsEachPromptWhileItTells(t *tes
 		{name: "an implementer's task", role: claim.RoleImplementer, left: left,
 			delivery: Delivery{ID: "outbox:1", Task: task}, want: task + "\n\n" + sentence, carried: true},
 		{name: "a reviewer's task that names its round", role: claim.RoleReviewer, left: left,
-			delivery: Delivery{ID: "outbox:2", Task: task + round, RoundNamed: true}, want: task + "\n\n" + sentence + round, carried: true},
+			delivery: Delivery{ID: "outbox:2", Task: task + round, RoundNamed: true}, want: task + "\n\n" + sentence + contract(2) + round, carried: true},
 		{name: "a reviewer's task the daemon gives its round", role: claim.RoleReviewer, left: left,
-			delivery: Delivery{ID: "OPERATORID", Task: task}, want: task + "\n\n" + sentence + reviewround.Sentences("", 0), carried: true},
+			delivery: Delivery{ID: "OPERATORID", Task: task}, want: task + "\n\n" + sentence + contract(0) + reviewround.Sentences("", 0), carried: true},
 		{name: "the relaunch's record", role: claim.RoleReviewer, left: left, ended: ended,
-			delivery: Delivery{ID: relaunchTaskID(), Task: "the record"}, want: RelaunchSentence(ended) + "\n\n" + sentence, carried: true},
+			delivery: Delivery{ID: relaunchTaskID(), Task: "the record"}, want: RelaunchSentence(ended) + "\n\n" + sentence + contract(0), carried: true},
 		{name: "a task after the record was told", role: claim.RoleImplementer, left: told,
 			delivery: Delivery{ID: "outbox:3", Task: task}, want: task},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, carried := tc.delivery.message(Claim{Role: tc.role, LeftEdits: tc.left, EndedWork: tc.ended})
+			got, carried := tc.delivery.message(Claim{Role: tc.role, LeftEdits: tc.left, EndedWork: tc.ended}, nil, false)
 			if got != tc.want || carried.leftEdits != tc.carried {
 				t.Fatalf("the %s is sent %q carrying the record = %v, want %q carrying it = %v", tc.role, got, carried.leftEdits, tc.want, tc.carried)
 			}

@@ -587,7 +587,7 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	if role == claim.RoleReviewer {
 		relaunched := h.machine.Claim()
 		relaunched.ReviewLaunchHead = heldLandedHead
-		want += relaunched.ReviewContract(nil)
+		want += relaunched.ReviewContract(nil, false)
 	}
 	_, delivered := h.publisher.snapshot()
 	if len(delivered) != 1 || delivered[0].message != want {

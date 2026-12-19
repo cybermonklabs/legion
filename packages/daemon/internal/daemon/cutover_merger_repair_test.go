@@ -484,7 +484,7 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 	if relaunches := rig.relaunchPrompts(rig.a.merger); len(relaunches) != 1 || !strings.HasPrefix(relaunches[0], cutoverStalePluginEnd) {
 		t.Fatalf("A's merger was sent the relaunch prompts %q, want one that opens %q", relaunches, cutoverStalePluginEnd)
 	}
-	want := supervise.MergingTask(resumeTaskOf(t, rig.pool, rig.engine, rig.a.key), rig.a.key)
+	want := supervise.MergingTask(resumeTaskOf(t, rig.pool, rig.engine, rig.a.key), rig.a.key, false)
 	told := rig.tasks(rig.a.merger)
 	if len(told) != 1 {
 		t.Fatalf("A's merger was given the tasks %q, want its merging task %q once", told, want)
@@ -1063,7 +1063,7 @@ func (r *cutoverRig) settled(t *testing.T, issue cutoverIssue) {
 // merging is sent it (supervise.MergingTask).
 func (r *cutoverRig) toldOnce(t *testing.T, issue cutoverIssue) {
 	t.Helper()
-	want := supervise.MergingTask(resumeTaskOf(t, r.pool, r.engine, issue.key), issue.key)
+	want := supervise.MergingTask(resumeTaskOf(t, r.pool, r.engine, issue.key), issue.key, false)
 	if told := r.tasks(issue.merger); len(told) != 1 || told[0] != want {
 		t.Fatalf("%s's merger was given the tasks %q, want once with its merging task %q", issue.key, told, want)
 	}
@@ -1080,7 +1080,7 @@ func (r *cutoverRig) toldOnce(t *testing.T, issue cutoverIssue) {
 // sentence in front of the news, and is counted as the news.
 func (r *cutoverRig) toldOnceWithNews(t *testing.T, issue cutoverIssue, version int) {
 	t.Helper()
-	task := supervise.MergingTask(resumeTaskOf(t, r.pool, r.engine, issue.key), issue.key)
+	task := supervise.MergingTask(resumeTaskOf(t, r.pool, r.engine, issue.key), issue.key, false)
 	read := fmt.Sprintf("dispatch doc-read --issue %s --artifact spec-%s --version %d", issue.key, issue.key, version)
 	told := r.tasks(issue.merger)
 	merging, news := 0, 0
@@ -1102,7 +1102,7 @@ func (r *cutoverRig) toldOnceWithNews(t *testing.T, issue cutoverIssue, version 
 // (cutoverSlotRepairTask).
 func (r *cutoverRig) toldTheQueuedTask(t *testing.T, issue cutoverIssue) {
 	t.Helper()
-	want := supervise.MergingTask(cutoverSlotRepairTask(issue.key), issue.key)
+	want := supervise.MergingTask(cutoverSlotRepairTask(issue.key), issue.key, false)
 	if told := r.tasks(issue.merger); len(told) != 1 || told[0] != want {
 		t.Fatalf("%s's merger was given the tasks %q, want once with the task of the start the old record queued for it, %q: no other start gives it a second task",
 			issue.key, told, want)

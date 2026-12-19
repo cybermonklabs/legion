@@ -276,10 +276,10 @@ func reviewMarker(review Review) string {
 
 // A line of a part that ends with a Review's marker (reviewMarker) is in that Review's texts alone,
 // without its marker, and every other line is in each Review's: in the whole text Compose gives, in
-// the snapshot of the part a configured step reads (ComposeStepWithPrompt), in a sub-owner's text
-// and in the Working with Legion section a `mode: replace` launch keeps. The stand-ins mark one line
-// of the reviewer's own part and one of the merger's for each Review, in two sections; nothing of
-// Legion's words is read. A Review no marker can name is refused.
+// a sub-owner's text, in the text a `mode: replace` launch keeps (ComposeReplaced) and in the
+// snapshot of the pod part a deployment role's step reads (ComposeStep). The stand-ins mark one line
+// of the reviewer's own part, one of the merger's and one of the pod part for each Review, in two
+// sections; nothing of Legion's words is read. A Review no marker can name is refused.
 func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 	t.Parallel()
 	source := syntheticParts(t)
@@ -291,16 +291,16 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 		}
 		source[part] = []byte(strings.Replace(text, part+" in "+section+"\n", at, 1))
 	}
-	for _, part := range []string{"reviewer.md", "merger.md"} {
+	for _, part := range []string{"reviewer.md", "merger.md", podPart} {
 		mark(part, "Workflow")
 		mark(part, "Working with Legion")
 	}
 	read := func(t *testing.T, paths []string, err error) string {
 		t.Helper()
-		if err != nil || len(paths) == 0 {
-			t.Fatalf("compose = %q, %v", paths, err)
+		if err != nil || len(paths) != 1 {
+			t.Fatalf("compose = %q, %v; want one text", paths, err)
 		}
-		body, err := os.ReadFile(paths[len(paths)-1])
+		body, err := os.ReadFile(paths[0])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -314,31 +314,26 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 			}
 			reviewer, err := composer.Compose(claim.RoleReviewer, false)
 			merger, mergerErr := composer.Compose(claim.RoleMerger, false)
-			legion, legionErr := composer.WorkingWithLegion(claim.RoleReviewer, false)
 			subOwner, subOwnerErr := composer.ComposeSubOwner(claim.RoleReviewer)
-			texts := map[string]string{
-				"the reviewer's text":            read(t, reviewer.RolePromptPaths, err),
-				"the merger's text":              read(t, merger.RolePromptPaths, mergerErr),
-				"the reviewer's Legion section":  read(t, legion.RolePromptPaths, legionErr),
-				"a reviewer sub-owner's text":    read(t, subOwner.RolePromptPaths, subOwnerErr),
-				"the reviewer's configured step": read(t, composer.ComposeStepWithPrompt(claim.RoleReviewer, composer.Part("pod.md")).RolePromptPaths[2:3], nil),
-			}
-			for name, text := range texts {
-				part := "reviewer.md"
-				if name == "the merger's text" {
-					part = "merger.md"
-				}
+			replaced, replacedErr := composer.ComposeReplaced(claim.RoleReviewer)
+			for _, text := range []struct{ name, part, body string }{
+				{"the reviewer's text", "reviewer.md", read(t, reviewer.RolePromptPaths, err)},
+				{"the merger's text", "merger.md", read(t, merger.RolePromptPaths, mergerErr)},
+				{"a reviewer sub-owner's text", "reviewer.md", read(t, subOwner.RolePromptPaths, subOwnerErr)},
+				{"a replaced reviewer's text", podPart, read(t, replaced.RolePromptPaths, replacedErr)},
+				{"a deployment step's pod part", podPart, read(t, composer.ComposeStep(filepath.Join(t.TempDir(), "checker.md")).RolePromptPaths[:1], nil)},
+			} {
 				for _, other := range reviews {
-					line := part + " " + string(other) + " line in Working with Legion"
-					if kept := strings.Contains(text, line+"\n"); kept != (other == review) {
-						t.Errorf("%s keeps %q: %t, want %t:\n%s", name, line, kept, other == review, text)
+					line := text.part + " " + string(other) + " line in Working with Legion"
+					if kept := strings.Contains(text.body, line+"\n"); kept != (other == review) {
+						t.Errorf("%s keeps %q: %t, want %t:\n%s", text.name, line, kept, other == review, text.body)
 					}
 				}
-				if strings.Contains(text, "<!--") {
-					t.Errorf("%s keeps a marker:\n%s", name, text)
+				if strings.Contains(text.body, "<!--") {
+					t.Errorf("%s keeps a marker:\n%s", text.name, text.body)
 				}
-				if !strings.Contains(text, part+" in Working with Legion\n") {
-					t.Errorf("%s lost the line no marker holds:\n%s", name, text)
+				if !strings.Contains(text.body, text.part+" in Working with Legion\n") {
+					t.Errorf("%s lost the line no marker holds:\n%s", text.name, text.body)
 				}
 			}
 		})
@@ -348,19 +343,15 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 	}
 }
 
-// A Review's marker ends its line and names a Review, and no part under roles/core/ holds one:
-// sjawhar/dotfiles' `sdd` skill joins those parts as they are written, so a marker there would
-// reach its subagents unread.
-func TestAReviewsMarkerEndsItsLineInAPartTheDaemonAloneComposes(t *testing.T) {
+// A Review's marker ends its line and names a Review: forReview reads a marker at a line's end
+// alone, so one anywhere else would reach the agent unread.
+func TestAReviewsMarkerEndsItsLine(t *testing.T) {
 	t.Parallel()
 	if err := eachPart(func(name string, body []byte) error {
 		for number, line := range strings.Split(string(body), "\n") {
 			at := strings.Index(line, "<!-- review_on_github:")
 			if at < 0 {
 				continue
-			}
-			if strings.HasPrefix(name, "core/") {
-				t.Errorf("roles/%s line %d marks a line for a review, which sdd would read as written", name, number+1)
 			}
 			ends := slices.ContainsFunc(reviews, func(review Review) bool { return strings.HasSuffix(line, reviewMarker(review)) })
 			if !ends || strings.Count(line, "<!-- review_on_github:") != 1 {

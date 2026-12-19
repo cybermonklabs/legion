@@ -1683,6 +1683,12 @@ type Deps struct {
 	// request's head alone. It is asked only of a reviewer, and a record that does not answer holds
 	// the prompt, as ReviewHead's does. nil gives no footer of a linked pull request.
 	ReviewLinked func(ctx context.Context, issue string, role claim.Role, token claim.Token) ([]reviewround.Linked, error)
+	// CommentReviews is the project's `review_on_github: comment` (config's
+	// Project.CommentReviews): the reviewer submits each review as a `COMMENT` and its completion's
+	// verdict decides its round, so the round rules each prompt of the reviewer carries say so
+	// (reviewround.Contract), and the merger's rules before a merge ask for no review a base merge
+	// asked for (MergingTask).
+	CommentReviews bool
 	// FirstMessageKeepEnds is when the keep of the first message that gave c its claim ends, the
 	// zero time where c's newest start (Claim.LastStartRow) is no first-message start of the run
 	// c's issue stands in that is still queued (internal/daemon's workflowRuntime.firstMessageKeepEnds):
@@ -3045,12 +3051,17 @@ type answering struct {
 // the send's outcome adds no acknowledgement or refusal to that answer, and keeps nothing of its
 // start at the branch: the send kept that answer on its task the moment the start ran (startRan).
 // A send whose prompt is still to be written writes none (startSend).
+//
+// linked is the pull requests a reviewer's task names beside its own, at the heads the record held
+// when the send began (Machine.reviewLinked), whose footers its prompt gives: leftEdits composes
+// the prompt again with the same footers, as no read of the record runs under its lock.
 type sending struct {
 	id         string
 	generation uint64
 	carried    sentences
 	resulted   bool
 	copy       string
+	linked     []reviewround.Linked
 }
 
 // awaitedPrompt is the prompt of the pending task whose frame the daemon wrote and whose result Oh

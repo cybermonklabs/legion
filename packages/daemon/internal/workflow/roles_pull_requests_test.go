@@ -341,7 +341,7 @@ func TestTheFooterTheDaemonGivesForEachPullRequestDecidesItsReview(t *testing.T)
 		linked, err = engine.ReviewLinked(t.Context(), tx, root.Key, claim.RoleReviewer, reviewClaim)
 		return err
 	})
-	given := supervise.Claim{Role: claim.RoleReviewer, Session: "ses-reviewer", ReviewLaunchHead: headOne}.ReviewContract(linked)
+	given := supervise.Claim{Role: claim.RoleReviewer, Session: "ses-reviewer", ReviewLaunchHead: headOne}.ReviewContract(linked, false)
 	approve := func(repo string, number int, head string, id int64) intake.PullRequestReview {
 		t.Helper()
 		var heads []string

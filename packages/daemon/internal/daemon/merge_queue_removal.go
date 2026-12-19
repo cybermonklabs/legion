@@ -347,10 +347,10 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		if err != nil {
 			return err
 		}
-		message += contracted.ReviewContract(linked)
+		message += contracted.ReviewContract(linked, r.commentReviews())
 	}
 	if m.mergeRules {
-		message = supervise.MergingTask(message, m.issue.Key)
+		message = supervise.MergingTask(message, m.issue.Key, r.commentReviews())
 	}
 	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), message, message, heldKey(row.ID, message))
 	switch {

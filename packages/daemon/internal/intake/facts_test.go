@@ -199,7 +199,7 @@ func TestTheFooterEachReviewerTaskGivesReadsBackAsItWasFilledIn(t *testing.T) {
 		linked  = "6990699069906990699069906990699069906990"
 	)
 	for _, entry := range []int64{7, 0} {
-		contract := reviewround.Contract(session, head, entry, []reviewround.Linked{{Name: "acme/deploy#6990", Head: linked}})
+		contract := reviewround.Contract(session, head, entry, []reviewround.Linked{{Name: "acme/deploy#6990", Head: linked}}, false)
 		var heads []string
 		for rest := contract; ; {
 			_, line, ok := strings.Cut(rest, "`<!-- legion:")

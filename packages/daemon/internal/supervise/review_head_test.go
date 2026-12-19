@@ -403,7 +403,7 @@ func TestAReviewerStartedAgainAtAMovedHeadWithNoTaskIsToldItsFooter(t *testing.T
 				return
 			}
 			said := h.wantPrompts(2)[1].Message
-			want := reviewround.Contract(session, merged, 0, nil) + "\n\n" + reviewround.LaunchHeadLabel + ": " + merged + "."
+			want := reviewround.Contract(session, merged, 0, nil, false) + "\n\n" + reviewround.LaunchHeadLabel + ": " + merged + "."
 			if !strings.Contains(said, tc.cause) || !strings.HasSuffix(said, want) {
 				t.Fatalf("the relaunched reviewer was sent %q, want why it was started again and then %q", said, want)
 			}
@@ -824,7 +824,7 @@ func TestAReviewersPromptGivesAFooterForEachPullRequestItsRecordLinks(t *testing
 	h.reach(StateIdle)
 	gives := func(prompt string) bool {
 		held := h.claim()
-		return strings.Contains(prompt, reviewround.Contract(held.Session, launched, held.GivenEntry, read.linked))
+		return strings.Contains(prompt, reviewround.Contract(held.Session, launched, held.GivenEntry, read.linked, false))
 	}
 	if prompt := h.wantPrompts(1)[0].Message; !gives(prompt) {
 		t.Fatalf("the reviewer was sent %q, want the contract with a footer for %s at its head", prompt, read.linked[0].Name)
