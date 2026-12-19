@@ -142,6 +142,39 @@ func (c *countingRequests) RequestWithContext(ctx context.Context, subject strin
 	return c.conn.RequestWithContext(ctx, subject, data)
 }
 
+// A row that declares no byte limit raises a held limit to none, as Apply does, since no limit is
+// the highest: a stream the hub holds at 1 MiB with a duplicate window of 3 minutes is raised by one
+// update to max_bytes -1, and the hub then holds every other key as it held it.
+func TestRaiseByteLimitRaisesAHeldLimitToARowWithNone(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	row := raiseRow()
+	row.Stream.MaxBytes = 0
+	held := row.Config()
+	held.MaxBytes = 1 << 20
+	held.Duplicates = 3 * time.Minute
+	testnats.CreateStreamOn(t, conn, held)
+	before := heldRaw(t, conn, held.Name)
+	requests := &countingRequests{conn: conn}
+	change, raise, err := reconcile.RaiseByteLimit(testwait.Context(t), requests, row)
+	if err != nil || raise != reconcile.ByteLimitRaised {
+		t.Fatalf("RaiseByteLimit returned %v (%v), want the limit raised", raise, err)
+	}
+	if want := (reconcile.Change{Stream: held.Name, Field: "max_bytes", From: strconv.Itoa(1 << 20), To: "-1"}); change != want {
+		t.Errorf("RaiseByteLimit returned %+v, want %+v", change, want)
+	}
+	if n := requests.updates.Load(); n != 1 {
+		t.Errorf("RaiseByteLimit sent %d updates, want one", n)
+	}
+	after := heldRaw(t, conn, held.Name)
+	if got := string(after["max_bytes"]); got != "-1" {
+		t.Errorf("the hub holds max_bytes %s after the raise, want -1, no limit", got)
+	}
+	sameKeys(t, "the hub after the raise", withoutMaxBytes(before), withoutMaxBytes(after))
+}
+
 // A stream the hub holds at its row's byte limit, at twice it, or at no limit, keeps that limit:
 // the row's needs no update, and a lower one would delete stored messages. RaiseByteLimit sends no
 // update, reports the row's limit as at the row and the others as left, and names the limit the
