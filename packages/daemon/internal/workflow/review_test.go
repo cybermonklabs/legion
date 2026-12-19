@@ -1406,8 +1406,9 @@ func TestARoundNoReviewDecidesTellsTheArchitect(t *testing.T) {
 // Under `review_on_github: comment` (Config.CommentReviews) no review of the review App decides,
 // the reviewer's own included: its APPROVE and its REQUEST_CHANGES leave the round as stuck as a
 // stranger's, refused at every head for that reason, whatever claim the daemon reads as the
-// reviewer's, and the architect is told that the reviewer's verdict decides. A writer's review
-// decides as before.
+// reviewer's. The architect's stuck notice at the reviewer's completion is the workflow core's,
+// which reads no review_on_github setting, so it keeps the same words. A writer's review decides as
+// before.
 func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
@@ -1445,8 +1446,10 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 				if len(told) != 1 {
 					t.Fatalf("the reviewer's completion told the architect %d times (%+v), want once", len(told), told)
 				}
-				if verdictDecides := strings.Contains(told[0].Reason, commentReviewsDecideNothing); verdictDecides != comment {
-					t.Errorf("the stuck notice says the reviewer's verdict decides: %t, want %t: %q", verdictDecides, comment, told[0].Reason)
+				// The reviewer's stuck notice is the workflow core's (core/workflow's undecidedWords),
+				// and the core reads no review_on_github setting: its words are the same in both modes.
+				if strings.Contains(told[0].Reason, commentReviewsDecideNothing) || !strings.Contains(told[0].Reason, "with no review that decides it: only an APPROVE of head "+headOne+" or a REQUEST_CHANGES ends the round") {
+					t.Errorf("the stuck notice = %q, want the core's words, which name an APPROVE of %s and no verdict", told[0].Reason, headOne)
 				}
 				review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 8, SubmittedAt: submitted.Add(time.Minute), State: tc.state,
 					CommitID: headOne, Author: tc.author, AuthorCanWrite: tc.canWrite, Body: "the review", Submitted: submittedBy(tc.author, headOne)}
