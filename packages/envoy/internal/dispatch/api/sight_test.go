@@ -102,7 +102,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						if addressed {
 							handed = r.PathValue(row.value)
 						}
-						_, marked = r.Context().Value(hiddenDocumentKey{}).(string)
+						marked = hidesPathTarget(r)
 						w.WriteHeader(http.StatusNoContent)
 					}
 					// On a mux of its own, so the path's values are set as the server sets them.
@@ -132,7 +132,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						// The gate admits the full member, and the document check behind it on a
 						// route the gate does not hold (withinSeenDocument) answers a document it
 						// does not see as a missing one: a route whose handler reads the document by
-						// its id is handed the request marked with that id (markDocumentHidden), so
+						// its id is handed the request marked with that id (markedByID), so
 						// its read by id finds none, and any other is given the route's own 404.
 						byID := readsDocumentByID(route, documentRowOf(route))
 						if byID && (runs != 1 || !marked) || !byID && (runs != 0 || response.Code != http.StatusNotFound) {

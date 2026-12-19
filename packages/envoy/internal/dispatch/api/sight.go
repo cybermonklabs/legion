@@ -132,12 +132,6 @@ func listedCredential(ctx context.Context, caller string) access.Credential {
 	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
 }
 
-// viewerSeesEveryRow reports whether viewer sees every row without a statement reading one: the
-// server's own viewer, and an open viewer of a deployment that holds no private project (R9).
-func viewerSeesEveryRow(viewer model.Viewer) bool {
-	return viewer.All || viewer.Open && !viewer.AnyPrivate
-}
-
 // viewerHidesRows reports whether ctx carries the viewer of a caller that does not see every row,
 // whose writes hold each row their body names to what it sees (foreignDependencyTargets).
 func viewerHidesRows(ctx context.Context) bool {
@@ -502,7 +496,7 @@ func viewerReadRefusal(err error) error {
 // answer is written, alike for both.)
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	held := s.holdToSightClass(route, next)
-	if route.Method == http.MethodGet || route.Scope != scopeProject || route.Sight == sightOwn || route.Sight == sightDeployment {
+	if holdsEveryCaller(route) {
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -523,6 +517,14 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		}
 		held(w, r)
 	}
+}
+
+// holdsEveryCaller reports whether holdToSight holds route to its class for every caller, leaving
+// no project-scoped credential's write to the project check: every read, every write that is no
+// project's (scopeProject), and a route of the caller's own rows or of the deployment's. On such a
+// sightPath route the gate is the one check of the row its path names (seenTargetOf).
+func holdsEveryCaller(route apiRoute) bool {
+	return route.Method == http.MethodGet || route.Scope != scopeProject || route.Sight == sightOwn || route.Sight == sightDeployment
 }
 
 // holdToSightClass is the hold route's sight class states, for every caller holdToSight does not

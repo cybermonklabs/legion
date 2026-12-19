@@ -84,6 +84,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
 	// Each request also resolves its caller's viewer once, in the sight gate before its handler
 	// (holdToSight, access.VisibleProjectsSQL): one statement and one round trip of every count.
+	// The hidden-target check (withinSeenTarget) on the answers and the comment posts reads that
+	// same viewer, so it adds no statement here, where no project is private and that viewer sees
+	// every row; where one is, it reads whether the caller sees the ask or the issue too
+	// (seenAskStatement, seenIssueStatement).
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             13,
 		"bearer-get-ask":             11,
