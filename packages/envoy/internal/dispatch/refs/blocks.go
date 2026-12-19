@@ -1586,7 +1586,7 @@ func TryLockOwnerWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string) 
 // waiting in the round trip of its write (QueueTakeOwnerWindows), not in the transaction's first,
 // since a row lock gives the transaction its xid.
 func OwnerWindowsHold(kind, ownerKey string) store.HoldStep {
-	return store.HoldKeys(store.MeaningVectorOwnerKey(kind, ownerKey)).AwaitingRows(ownerWindowRows+` for update`, "", kind, ownerKey)
+	return store.HoldKeys(store.MeaningVectorOwnerKey(kind, ownerKey))
 }
 
 // ownerWindowRows selects the window rows of the owner $2 of kind $1.
@@ -1597,7 +1597,7 @@ const ownerWindowRows = `select 1 from embeddings where kind = $1 and kind in ` 
 // transaction holds one, b's batch fails with 55P03 (store.IsLockNotAvailable), and its caller
 // rolls back and begins again, its hold waiting for the rows before it begins.
 func QueueTakeOwnerWindows(b *store.WriteBatch, kind, ownerKey string) {
-	b.Queue(fmt.Sprintf("take the windows of %s %s", kind, ownerKey), ownerWindowRows+` for update nowait`, kind, ownerKey)
+	b.Queue(fmt.Sprintf("take the windows of %s %s", kind, ownerKey), ownerWindowRows+` for update`, kind, ownerKey)
 }
 
 // WindowHNSWInserts is how many HNSW indexes hold a vector of kind, as embedqueue.hnswInserts
