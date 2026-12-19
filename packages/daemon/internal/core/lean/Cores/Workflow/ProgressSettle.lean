@@ -206,7 +206,8 @@ theorem endOverRuns_keeps {P Q : List (String × Int64)} {A : Stepping} {startin
   · exact absurd hic hor
   · exact Or.inr (Or.inr (Or.inl hic))
   · exact Or.inr (Or.inr (Or.inr (Or.inl hic)))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hic))))
+  · have hch : (endOverRuns A starting).s.closeHeld = A.s.closeHeld := by rw [hE]
+    exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (by rw [hch]; exact hic)))))
   · exact absurd hic hz
 
 /-! ## `SettleStart` -/
