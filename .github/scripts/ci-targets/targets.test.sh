@@ -3,7 +3,7 @@
 # graph a fake `bazel query` answers, so no Bazel runs here.
 #
 # select: each route's population (every route reads tests(//...): a merge group, the train and
-# the merge bot's dispatch select every required test, as the full route does, whatever the change
+# the merge bot's staging push select every required test, as the full route does, whatever the change
 # reaches; every route leaves out graph-audit and ci-shared-image; the full run places every other
 # test but the inners in exactly one class population; the release route selects exactly the
 # release-comparison set, and a named dispatch its job's class), the refusals (a pull request's
@@ -305,7 +305,7 @@ class Routes(unittest.TestCase):
         self.assertEqual(graph.selection()["route"], "full")
 
     def test_a_group_requests_every_required_test(self):
-        # Root R6: a merge group, the train and the merge bot's dispatch request every required
+        # Root R6: a merge group, the train and the merge bot's staging push request every required
         # test, as the full route does, and Bazel's test cache answers the ones the change did not
         # touch.
         graph = Graph()

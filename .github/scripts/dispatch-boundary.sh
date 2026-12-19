@@ -12,7 +12,7 @@
 # and baseline to the module notes (`check`, or `check --exact` where
 # .github/scripts/dispatch-modules-mode.sh chooses it) and proves each rule's refusals with the
 # same golangci-lint (`prove`). It records each of those commands' statuses and fails at its end
-# when any failed; the version read, the build and the mode script fail it at once.
+# when any failed; the three version reads, the build and the mode script fail it at once.
 #
 # The target runs this script through .github/scripts/with-legion-base.sh, which sets
 # DISPATCH_MODULES_BASE to the run's change base (LEGION_BASE_SHA, which the target inherits) once

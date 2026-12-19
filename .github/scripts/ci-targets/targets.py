@@ -18,8 +18,8 @@ select --route <route> [--job <job>] --out <dir>
      full and named test-arm64 dispatches, or in targets on release and other named dispatches.
      This placement changes no test population. The repository-cache fill still fetches the
      audits. Every route reads the whole graph: group (a merge group, the train or the merge bot's
-     dispatch) requests every required test, as full does, and Bazel's test cache answers the ones
-     the change did not touch (root R6).
+     push) requests every required test, as full does, and Bazel's test cache answers the ones the
+     change did not touch (root R6).
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
      image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
@@ -552,7 +552,7 @@ def select(args):
     daily_pair = os.environ.get("CI_DAILY_PAIR", "")
     if daily_pair not in ("", "true", "false"):
         raise Refusal(f"CI_DAILY_PAIR is {daily_pair!r}; want true, false or empty")
-    # group (a merge group, the train or the merge bot's dispatch) requests every required test, as
+    # group (a merge group, the train or the merge bot's push) requests every required test, as
     # full does, and Bazel's test cache answers the ones the change did not touch: root R6.
     tests = population()
     steps = step_tests()
