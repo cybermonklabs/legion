@@ -469,6 +469,24 @@ test("a v36.7.0 row this tab keeps in memory under one login is listed and count
   expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
 });
 
+// The lists match this tab's copies to the stored rows and then keep the rows that show to the
+// login, and so does the count: a copy naming the signed-in login, of an edit whose stored row names
+// another login, is counted only as the lists show it.
+test("a tally counts a kept edit as the kept rows list it when this tab's copy names another login than its stored row", async () => {
+  const artifact = artifactId();
+  const byBob = await open(artifact, 87, 0, bob);
+  const update = edit(87, "typed by bob");
+  await byBob.record(update).written;
+  const key = newFormKey(artifact, 87, 1);
+  await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
+
+  const read = await readKeptRows(artifact, alice.login);
+  const reader = await open(artifact, 9, 0, alice);
+
+  expect(read).toEqual([]);
+  expect(await reader.tally()).toEqual({ count: 0, kept: 0, oldestAt: undefined });
+});
+
 // A new-form key deletes only its row, and an old-form key that holds a row deletes only that row:
 // two rows of one client and seq under the two forms are two entries.
 test("discarding deletes exactly the keys it is given, in either form", async () => {

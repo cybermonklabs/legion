@@ -474,8 +474,10 @@ export async function openPendingEdits(
         readStale = false;
         sinceRead = [];
         // Its transaction is created here, before the first await: every change asked for after
-        // this line is one the read does not see, and goes to `sinceRead`.
-        const rows = readable();
+        // this line is one the read does not see, and goes to `sinceRead`. It reads the rows of
+        // every login, as the lists do: the login filter runs once this tab's copies are matched
+        // to them (`withMemoryRows`).
+        const rows = readDocumentRows(database, artifactId);
         // This tab's rows in memory that the reader keeps and cannot send: a store of IndexedDB
         // restores no row from memory, so it counts none there as one to send.
         const keptInMemory = memoryDocumentRows(artifactId).filter((row) =>
