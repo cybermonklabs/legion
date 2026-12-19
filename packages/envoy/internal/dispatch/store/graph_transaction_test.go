@@ -208,7 +208,9 @@ var rawGraphSealFixtures = map[string][]string{
 	"internal/dispatch/graphstore/transaction_plan_test.go":              {"TestABatchAfterTheSealIsRefused"},
 	"internal/dispatch/store/graph_migration_refusal_test.go":            {"TestANotedAppendRecordsOnlyItsOwnTupleSequences"},
 	"internal/dispatch/store/graph_migration_accounting_helpers_test.go": {""},
-	"cmd/dispatch/graph_transaction_order_test.go":                       {"isGraphSealStatement"},
+	// The apply-order test's seed fills the protocol's tables with one sealed transaction.
+	"internal/dispatch/store/apply_order_test.go":  {""},
+	"cmd/dispatch/graph_transaction_order_test.go": {"isGraphSealStatement"},
 }
 
 // onlyGraphSealCallers refuses each Go or SQL source of source that names the seal outside the
