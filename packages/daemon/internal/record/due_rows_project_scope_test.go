@@ -58,14 +58,14 @@ func TestTheDueReadsProbeOnlyTheirOwnProject(t *testing.T) {
 		call func(pgx.Tx) error
 	}{
 		{"DueRows/project", func(tx pgx.Tx) error {
-			rows, err := s.DueRows(ctx, tx, "LEGION", "", nil, now)
+			rows, err := s.DueRows(ctx, tx, "LEGION", "", "", nil, now)
 			if err == nil && (len(rows) != 1 || rows[0].Issue != "LEGION-100") {
 				t.Errorf("DueRows/project = %+v, want the start of LEGION-100", rows)
 			}
 			return err
 		}},
 		{"DueRows/issue", func(tx pgx.Tx) error {
-			rows, err := s.DueRows(ctx, tx, "LEGION", "LEGION-100", nil, now)
+			rows, err := s.DueRows(ctx, tx, "LEGION", "LEGION-100", "", nil, now)
 			if err == nil && len(rows) != 1 {
 				t.Errorf("DueRows/issue = %+v, want the start of LEGION-100", rows)
 			}

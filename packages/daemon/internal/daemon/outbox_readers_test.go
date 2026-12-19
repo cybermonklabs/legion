@@ -7,9 +7,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -377,6 +380,12 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		"intake/decode.go:decodeAskPayload":                      "not-a-stored-row",
 		"intake/decode.go:decoded":                               "not-a-stored-row",
 		"intake/decode.go:decodeCheckState":                      "not-a-stored-row",
+		"intake/decode.go:decodeMessage":                         "not-a-stored-row",
+		"intake/decode.go:decodeListenerWake":                    "not-a-stored-row",
+		"intake/decode.go:decodeForeignIssueEvent":               "not-a-stored-row",
+		"intake/decode.go:decodeDispatchIssueEvent":              "not-a-stored-row",
+		"intake/decode.go:decodeGitHubFact":                      "not-a-stored-row",
+		"intake/decode.go:isJSONObject":                          "not-a-stored-row",
 		"intake/event_log.go:walkIssueEvents":                    "not-a-stored-row",
 		"intake/handoff.go:DispatchOf":                           "not-a-stored-row",
 		"intake/status_change.go:StatusChangeOf":                 "not-a-stored-row",
@@ -390,15 +399,20 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		"daemon/outbox.go:run":                                   "never",
 		"daemon/outbox.go:stateEvents":                           "end-batch",
 		"daemon/outbox_lanes.go:finishesItsOwnRow":               "never",
+		"daemon/outbox_unreadable.go:unreadableListed":           "hold",
 		"daemon/owner_step_notice.go:ownerStepOfRow":             "never",
 		"record/intake_failures.go:countIntakeGiveUp":            "skip",
+		"record/merge_reads.go:PendingMergeRead":                 "opaque",
+		"record/merge_reads.go:UnreadMergeReads":                 "skip",
 		"record/outbox.go:decodeOutboxJSON":                      "decoder",
+		"record/outbox_readable.go:init":                         "decoder",
 		"record/project.go:eachSetBack":                          "skip",
 		"record/store_generation.go:queuedChanges":               "skip",
 		"record/store_outbox_readers.go:pauseHeldClaim":          "opaque",
 		"record/store_outbox_queue.go:NameUndeliveredHookPrompt": "skip",
 		"record/store_role_runs.go:RoleRuns":                     "opaque",
 		"record/store_outbox_readers.go:QueuedLookStarts":        "opaque",
+		"store/noticelog/noticelog.go:Queued":                    "not-a-stored-row",
 		"store/workspace_release.go:noReaderNoticeRow":           "not-a-stored-row",
 	}
 	// A function that reads the payload at more than one call names each call.
@@ -413,6 +427,95 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	}
 	root := filepath.Dir(filepath.Dir(filepath.Dir(testcheckout.Runfile(file))))
 	found := map[string]int{}
+	raw := map[string][]token.Position{}
+	for _, site := range outboxReaderSites(t, root) {
+		found[site.key]++
+		if _, ok := choices[site.key]; !ok {
+			t.Errorf("unclassified reader %s at %s", site.key, site.at)
+		}
+		if site.raw {
+			raw[site.key] = append(raw[site.key], site.at)
+		}
+	}
+	stored := 0
+	for key, choice := range choices {
+		want := 1
+		if n, ok := sites[key]; ok {
+			want = n
+		}
+		if found[key] != want {
+			t.Errorf("reader table %s has %d sites, want %d", key, found[key], want)
+		}
+		// Only the decoder's verdict tells a row this build cannot read, so a reader that acts on
+		// such a row takes it; a raw read sees a row with an unknown value as a readable one.
+		if (choice == "skip" || choice == "opaque" || choice == "end-batch") && len(raw[key]) > 0 {
+			t.Errorf("reader %s reads a stored outbox row with encoding/json at %v; a reader whose choice is %s takes record.DecodeOutboxPayload's verdict", key, raw[key], choice)
+		}
+		if choice != "not-a-stored-row" && choice != "decoder" {
+			stored += found[key]
+			t.Logf("outbox reader %s: %s", key, choice)
+		}
+	}
+	t.Logf("stored outbox reader sites: %d", stored)
+	t.Run("statements", everyOutboxChangeHasReadableGuard)
+}
+
+var (
+	outboxSelectList = regexp.MustCompile(`(?is)\bselect\b(.*?)\bfrom\s+(?:public\.)?outbox\b`)
+	payloadColumn    = regexp.MustCompile(`(?is)^(?:\w+\.)?payload(?:\s*::\s*\w+)?(?:\s+(?:as\s+)?\w+)?$`)
+)
+
+// payloadColumns is the position of outbox's payload column in each select list of sql that reads
+// from outbox.
+func payloadColumns(sql string) []int {
+	var positions []int
+	for _, match := range outboxSelectList.FindAllStringSubmatch(sql, -1) {
+		depth, start, column := 0, 0, 0
+		list := match[1] + ","
+		for i, r := range list {
+			switch {
+			case r == '(':
+				depth++
+			case r == ')':
+				depth--
+			case r == ',' && depth == 0:
+				if payloadColumn.MatchString(strings.TrimSpace(list[start:i])) {
+					positions = append(positions, column)
+				}
+				start, column = i+1, column+1
+			}
+		}
+	}
+	return positions
+}
+
+type outboxReaderSite struct {
+	key string // the file under internal/, then its function
+	at  token.Position
+	raw bool // encoding/json reads the payload, rather than record.DecodeOutboxPayload
+}
+
+// outboxReaderSites is each call in the production Go files under root that reads an outbox
+// payload: a call of record.DecodeOutboxPayload, and a call of json.Unmarshal or json.NewDecoder on
+// a payload. A payload is a Payload field, a value its function scanned from SQL that selects the
+// payload column of outbox, or a parameter that some call in the tree passes either of those to.
+// That SQL is a string literal, a sum of them, or a package-level constant or variable of the
+// function's package.
+func outboxReaderSites(t *testing.T, root string) []outboxReaderSite {
+	t.Helper()
+	type source struct {
+		relative string
+		dir      string
+		fset     *token.FileSet
+		file     *ast.File
+		imports  map[string]string
+		json     map[string]bool
+	}
+	var sources []source
+	values := map[string]map[string]ast.Expr{}
+	functions := map[string]map[string][]*ast.FuncDecl{}
+	methods := map[string]map[string][]*ast.FuncDecl{}
+	dirs := map[string]string{}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -435,27 +538,192 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		relative = strings.TrimPrefix(filepath.ToSlash(relative), "internal/")
-		jsonAliases := map[string]bool{}
+		dir := filepath.Dir(path)
+		dirs[filepath.ToSlash(filepath.Dir(relative))] = dir
+		if values[dir] == nil {
+			values[dir], functions[dir], methods[dir] = map[string]ast.Expr{}, map[string][]*ast.FuncDecl{}, map[string][]*ast.FuncDecl{}
+		}
+		imports, jsonAliases := map[string]string{}, map[string]bool{}
 		for _, imported := range file.Imports {
-			name, err := strconv.Unquote(imported.Path.Value)
+			importPath, err := strconv.Unquote(imported.Path.Value)
 			if err != nil {
 				return err
 			}
-			if name == "encoding/json" {
-				alias := "json"
-				if imported.Name != nil {
-					alias = imported.Name.Name
-				}
+			alias := importPath[strings.LastIndex(importPath, "/")+1:]
+			if imported.Name != nil {
+				alias = imported.Name.Name
+			}
+			imports[alias] = importPath
+			if importPath == "encoding/json" {
 				jsonAliases[alias] = true
 			}
 		}
 		for _, declaration := range file.Decls {
+			switch declaration := declaration.(type) {
+			case *ast.FuncDecl:
+				if declaration.Recv == nil {
+					functions[dir][declaration.Name.Name] = append(functions[dir][declaration.Name.Name], declaration)
+				} else {
+					methods[dir][declaration.Name.Name] = append(methods[dir][declaration.Name.Name], declaration)
+				}
+			case *ast.GenDecl:
+				if declaration.Tok != token.CONST && declaration.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range declaration.Specs {
+					value := spec.(*ast.ValueSpec)
+					for i, name := range value.Names {
+						if i < len(value.Values) {
+							values[dir][name.Name] = value.Values[i]
+						}
+					}
+				}
+			}
+		}
+		sources = append(sources, source{strings.TrimPrefix(filepath.ToSlash(relative), "internal/"), dir, fset, file, imports, jsonAliases})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// scan is what a declaration scanned from SQL that selects outbox payloads, by expression.
+	scan := map[ast.Decl]map[string]bool{}
+	// passed is each parameter of a function that some call passes a payload to, by name.
+	passed := map[*ast.FuncDecl]map[string]bool{}
+	// payload says whether expr, in declaration, holds a payload; a parameter counts only with
+	// viaParameters, so a payload is followed through one call.
+	payload := func(declaration ast.Decl, expr ast.Expr, viaParameters bool) bool {
+		fn, _ := declaration.(*ast.FuncDecl)
+		found := false
+		ast.Inspect(expr, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.SelectorExpr:
+				found = found || node.Sel.Name == "Payload" || scan[declaration][types.ExprString(node)]
+			case *ast.Ident:
+				found = found || scan[declaration][node.Name] || viaParameters && passed[fn][node.Name]
+			}
+			return true
+		})
+		return found
+	}
+	for _, src := range sources {
+		var text func(expr ast.Expr, depth int) (string, bool)
+		text = func(expr ast.Expr, depth int) (string, bool) {
+			if depth > 8 {
+				return "", false
+			}
+			switch expr := expr.(type) {
+			case *ast.BasicLit:
+				if expr.Kind != token.STRING {
+					return "", false
+				}
+				value, err := strconv.Unquote(expr.Value)
+				return value, err == nil
+			case *ast.ParenExpr:
+				return text(expr.X, depth+1)
+			case *ast.BinaryExpr:
+				left, ok := text(expr.X, depth+1)
+				if !ok || expr.Op != token.ADD {
+					return "", false
+				}
+				right, ok := text(expr.Y, depth+1)
+				return left + right, ok
+			case *ast.Ident:
+				if value, ok := values[src.dir][expr.Name]; ok {
+					return text(value, depth+1)
+				}
+			}
+			return "", false
+		}
+		for _, declaration := range src.file.Decls {
+			columns := map[int]bool{}
+			ast.Inspect(declaration, func(node ast.Node) bool {
+				switch node := node.(type) {
+				case *ast.BasicLit, *ast.BinaryExpr, *ast.Ident:
+					if sql, ok := text(node.(ast.Expr), 0); ok {
+						for _, column := range payloadColumns(sql) {
+							columns[column] = true
+						}
+					}
+				}
+				return true
+			})
+			if len(columns) == 0 {
+				continue
+			}
+			scanned := map[string]bool{}
+			ast.Inspect(declaration, func(node ast.Node) bool {
+				call, ok := node.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "Scan" {
+					for i, arg := range call.Args {
+						if address, ok := arg.(*ast.UnaryExpr); ok && address.Op == token.AND {
+							arg = address.X
+						}
+						if columns[i] {
+							scanned[types.ExprString(arg)] = true
+						}
+					}
+				}
+				return true
+			})
+			scan[declaration] = scanned
+		}
+	}
+	for _, src := range sources {
+		for _, declaration := range src.file.Decls {
+			ast.Inspect(declaration, func(node ast.Node) bool {
+				call, ok := node.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				var callees []*ast.FuncDecl
+				switch fun := call.Fun.(type) {
+				case *ast.Ident:
+					callees = functions[src.dir][fun.Name]
+				case *ast.SelectorExpr:
+					callees = methods[src.dir][fun.Sel.Name]
+					if pkg, ok := fun.X.(*ast.Ident); ok {
+						if importPath, imported := src.imports[pkg.Name]; imported {
+							callees = nil
+							for relative, dir := range dirs {
+								if strings.HasSuffix(importPath, "/"+relative) {
+									callees = functions[dir][fun.Sel.Name]
+								}
+							}
+						}
+					}
+				}
+				for _, callee := range callees {
+					var params []string
+					for _, field := range callee.Type.Params.List {
+						for _, name := range field.Names {
+							params = append(params, name.Name)
+						}
+					}
+					for i, arg := range call.Args {
+						if i < len(params) && payload(declaration, arg, false) {
+							if passed[callee] == nil {
+								passed[callee] = map[string]bool{}
+							}
+							passed[callee][params[i]] = true
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	var sites []outboxReaderSite
+	for _, src := range sources {
+		for _, declaration := range src.file.Decls {
 			name := "<package>"
 			if fn, ok := declaration.(*ast.FuncDecl); ok {
 				name = fn.Name.Name
 			}
-			key := relative + ":" + name
+			key := src.relative + ":" + name
 			ast.Inspect(declaration, func(node ast.Node) bool {
 				call, ok := node.(*ast.CallExpr)
 				if !ok {
@@ -465,54 +733,28 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 				switch fun := call.Fun.(type) {
 				case *ast.Ident:
 					name = fun.Name
-					if jsonAliases["."] && (name == "Unmarshal" || name == "NewDecoder") {
+					if src.json["."] && (name == "Unmarshal" || name == "NewDecoder") {
 						name = "json." + name
 					}
 				case *ast.SelectorExpr:
 					if fun.Sel.Name == "DecodeOutboxPayload" {
 						name = "DecodeOutboxPayload"
-					} else if pkg, ok := fun.X.(*ast.Ident); ok && jsonAliases[pkg.Name] {
+					} else if pkg, ok := fun.X.(*ast.Ident); ok && src.json[pkg.Name] {
 						name = "json." + fun.Sel.Name
 					}
 				}
+				site := outboxReaderSite{key: key, at: src.fset.Position(call.Pos())}
 				match := name == "DecodeOutboxPayload"
 				if name == "json.Unmarshal" || name == "json.NewDecoder" {
-					for _, arg := range call.Args {
-						ast.Inspect(arg, func(n ast.Node) bool {
-							if selector, ok := n.(*ast.SelectorExpr); ok && selector.Sel.Name == "Payload" {
-								match = true
-							}
-							return true
-						})
-					}
+					site.raw = slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return payload(declaration, arg, true) })
+					match = site.raw
 				}
 				if match {
-					found[key]++
-					if _, ok := choices[key]; !ok {
-						t.Errorf("unclassified reader %s at %s", key, fset.Position(call.Pos()))
-					}
+					sites = append(sites, site)
 				}
 				return true
 			})
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	stored := 0
-	for key, choice := range choices {
-		want := 1
-		if n, ok := sites[key]; ok {
-			want = n
-		}
-		if found[key] != want {
-			t.Errorf("reader table %s has %d sites, want %d", key, found[key], want)
-		}
-		if choice != "not-a-stored-row" && choice != "decoder" {
-			stored += found[key]
-			t.Logf("outbox reader %s: %s", key, choice)
-		}
-	}
-	t.Logf("stored outbox reader sites: %d", stored)
+	return sites
 }

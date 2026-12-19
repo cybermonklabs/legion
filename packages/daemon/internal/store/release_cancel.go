@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -633,9 +634,8 @@ func retellWakesOf(ctx context.Context, tx pgx.Tx, project, issue string, claims
 	if retell == nil || len(claims) == 0 {
 		return nil
 	}
-	return retellStarts(ctx, tx, issue, retell, `join lateral (select 1 from pod_resumes r where r.project = $1 and r.issue = $2 and r.id > $3
-			and `+startNamesClaim("r.claim")+` limit 1) woken on true
-		where outbox.issue = $2 and outbox.id > $5 and `+wakeStartRow+` and `+startNamesClaimIn("$4::text[]"),
+	return retellStarts(ctx, tx, issue, retell, `outbox.issue = $2 and outbox.id > $5 and `+wakeStartRow+` and `+startNamesClaimIn("$4::text[]")+`
+		and exists (select 1 from pod_resumes r where r.project = $1 and r.issue = $2 and r.id > $3 and `+startNamesClaim("r.claim")+`)`,
 		project, issue, wake, claims, last)
 }
 
@@ -867,16 +867,23 @@ func pairUnrecordedWakesWithNoRelease(ctx context.Context, tx pgx.Tx, project, i
 // zero DroppedWake. So does a claim whose resume it deleted with no start, and a claim whose deleted
 // start an earlier daemon queued, which carries a task and no detail (retellStarts says why): its
 // resume then carries no task of the wake. The transaction logs why once it commits, and the line
-// carries the deleted task, since the row is gone (logStartWithoutDetail).
+// carries the deleted task, since the row is gone (logStartWithoutDetail). A start this build
+// cannot read (outboxread.LockReadable) stays, and the claim's resume is deleted without it.
 func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string, claims []string, wake, last int64) (map[claim.Token]DroppedWake, error) {
 	if len(claims) == 0 {
 		return nil, nil
+	}
+	locked, err := outboxread.LockReadable(ctx, tx, `outbox.issue = $2 and outbox.id > $5 and `+wakeStartRow+`
+		and exists (select 1 from pod_resumes w where w.project = $1 and w.issue = $2 and w.id > $3 and w.claim = any($4)
+			and `+startNamesClaim("w.claim")+`)`, project, issue, wake, claims, last)
+	if err != nil {
+		return nil, fmt.Errorf("delete the wakes taken while the release of %s stood: %w", issue, err)
 	}
 	rows, err := tx.Query(ctx, `with woken as (
 			delete from pod_resumes where project = $1 and issue = $2 and id > $3 and claim = any($4) returning id, claim, role),
 		started as (
 			delete from outbox using woken w where outbox.issue = $2 and outbox.id > $5 and `+wakeStartRow+`
-				and `+startNamesClaim("w.claim")+`
+				and `+startNamesClaim("w.claim")+` and outbox.id = any($6) and `+outboxReadable+`
 			returning outbox.id, w.claim as claim, outbox.payload->>'wakeKind' as kind,
 				coalesce(outbox.payload->>'task', '') as task, outbox.payload->>'wakeDetail' as detail,
 				coalesce((outbox.payload->>'retroWake')::boolean, false) as retro_wake,
@@ -884,7 +891,7 @@ func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string
 		select w.claim, w.role, coalesce(s.kind, ''), coalesce(s.id, 0), coalesce(s.task, ''), s.detail, coalesce(s.retro_wake, false), coalesce(s.wait_id, '')
 		from woken w left join started s on s.claim = w.claim
 		order by w.id desc, s.id desc`,
-		project, issue, wake, claims, last)
+		project, issue, wake, claims, last, locked.IDs)
 	if err != nil {
 		return nil, fmt.Errorf("delete the wakes taken while the release of %s stood: %w", issue, err)
 	}

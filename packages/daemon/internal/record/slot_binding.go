@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 )
 
 // SlotBinding identifies the effective approval that keeps an issue's admission slot through
@@ -51,20 +53,26 @@ func (s *Postgres) ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string
 }
 
 // clearSlotBindings ends the bindings selected by key or tree. Only issues whose binding ends
-// lose the slot mark on their queued past-review starts, in the same statement.
+// lose the slot mark on their queued past-review starts, in the same statement. A start this build
+// cannot read (outboxread.LockReadable) keeps its mark.
 func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) error {
+	const markedStarts = phaseStartRow + ` and payload->>'needsSlot' = 'true' and payload->>'phase' = any($2)`
+	locked, err := outboxread.LockReadable(ctx, tx, `issue in (select key from issues where `+string(by)+` = $1 and slot_binding_tree is not null)
+		and `+markedStarts, key, pastReviewSlotPhases[:])
+	if err != nil {
+		return fmt.Errorf("clear admission slot bindings and unmark their starts for %s: %w", key, err)
+	}
 	var cleared bool
-	err := tx.QueryRow(ctx, `with cleared as (
+	err = tx.QueryRow(ctx, `with cleared as (
 		update issues set slot_binding_tree = null, slot_binding_generation = null,
 			slot_binding_task = null, slot_binding_pr = null, slot_binding_entry = null, slot_binding_head = null,
 			slot_binding_at = null, slot_binding_owed = null
 		where `+string(by)+` = $1 and slot_binding_tree is not null returning key
 	), unmarked as (
 		update outbox set payload = payload - 'needsSlot'
-		where issue in (select key from cleared) and `+phaseStartRow+`
-			and payload->>'needsSlot' = 'true' and payload->>'phase' = any($2)
+		where issue in (select key from cleared) and `+markedStarts+` and outbox.id = any($3) and `+string(outboxReadable)+`
 	)
-	select exists (select 1 from cleared)`, key, pastReviewSlotPhases[:]).Scan(&cleared)
+	select exists (select 1 from cleared)`, key, pastReviewSlotPhases[:], locked.IDs).Scan(&cleared)
 	if err != nil {
 		return fmt.Errorf("clear admission slot bindings and unmark their starts for %s: %w", key, err)
 	}

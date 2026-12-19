@@ -255,7 +255,7 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 	client := &gatePublishDispatch{}
 	runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: gatePublishProject,
 		now: func() time.Time { return time.Now().UTC() }, log: quietLogger()}
-	if drained, _ := runner.drain(ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
+	if !drainOnly(ctx, runner, "", record.OutboxKindDesignGatesPublish) {
 		t.Fatal("the design-gates lane did not drain")
 	}
 	want := []gatePublished{{Issue: gated, Gates: wire(criteria, spec)}}

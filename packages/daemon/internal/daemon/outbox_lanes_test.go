@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -90,6 +91,39 @@ func liveLanes(runner *outbox) int {
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
 	return len(runner.lanes)
+}
+
+// laneListing is the lane, and the kinds it leaves out, that list the rows of kinds alone: their
+// one lane less its other kinds, or every lane less every other kind where kinds span lanes.
+func laneListing(kinds ...record.OutboxKind) (record.OutboxLane, []record.OutboxKind) {
+	lane := record.LaneOf(kinds[0])
+	for _, kind := range kinds[1:] {
+		if record.LaneOf(kind) != lane {
+			lane = ""
+		}
+	}
+	others := record.LaneKinds(lane)
+	if lane == "" {
+		for _, every := range record.OutboxLanes() {
+			others = append(others, record.LaneKinds(every)...)
+		}
+	}
+	return lane, slices.DeleteFunc(others, func(kind record.OutboxKind) bool { return slices.Contains(kinds, kind) })
+}
+
+// drainOnly runs runner's due rows of kinds alone of issue, "" for every issue, until a list finds
+// none, as a lane of those kinds would (drain), and reports whether it got that far.
+func drainOnly(ctx context.Context, runner *outbox, issue string, kinds ...record.OutboxKind) bool {
+	lane, except := laneListing(kinds...)
+	drain, _ := runner.drain(ctx, record.LaneKey{Issue: issue, Lane: lane}, except)
+	return drain == drainEmpty
+}
+
+// listDueOnly is runner's rows of kinds alone of issue, "" for every issue, that a lane may run at
+// now (listDue).
+func listDueOnly(ctx context.Context, runner *outbox, issue string, now time.Time, kinds ...record.OutboxKind) ([]record.OutboxRow, error) {
+	lane, except := laneListing(kinds...)
+	return runner.listDue(ctx, issue, lane, except, now)
 }
 
 // gate holds a fake's call until the test opens it, counting the calls that reached it.

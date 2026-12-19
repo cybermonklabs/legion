@@ -143,6 +143,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
 
+## [outbox-unreadable-two-builds.sh](docs/outbox-unreadable-two-builds.md)
+
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
 
 ## [verification-results.sh](docs/verification-results.md)

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    An outbox lane lists each row by the lane its writer stored, or by its kind where none is stored, and reads every row it lists before it claims one. A row this build cannot read (a kind, a crit name, a value or a lane it does not know) stays in place, never claimed, run or retried, and the rows after it on its lane wait while every other lane runs. The daemon logs each such row once and counts them by kind.
+time: 2026-12-19T06:40:32Z
+custom:
+    Issue: INFRA-8410

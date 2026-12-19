@@ -111,7 +111,7 @@ func startDue(t *testing.T, pool *pgxpool.Pool) bool {
 		t.Fatalf("begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	due, err := record.NewStore().DueRows(ctx, tx, "LEGION", "LEGION-208", record.LaneKinds(record.LaneLifecycle), time.Now().Add(time.Minute))
+	due, err := record.NewStore().DueRows(ctx, tx, "LEGION", "LEGION-208", record.LaneLifecycle, nil, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatalf("list the lifecycle lane's due rows: %v", err)
 	}

@@ -1692,7 +1692,7 @@ func TestMarkProcessedIsIdempotent(t *testing.T) {
 func claimEachDue(t *testing.T, records *Postgres, tx pgx.Tx, project string, now time.Time) []OutboxRow {
 	t.Helper()
 	ctx := context.Background()
-	due, err := records.DueRows(ctx, tx, project, "", nil, now)
+	due, err := records.DueRows(ctx, tx, project, "", "", nil, now)
 	must(t, err)
 	claimed := []OutboxRow{}
 	for _, row := range due {
@@ -1718,8 +1718,8 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 	now := time.Date(2026, 9, 22, 16, 0, 0, 0, time.UTC)
 	var row OutboxRow
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208", Payload: json.RawMessage(`{"status":"testing"}`), NextAt: now}))
-		due, err := records.DueRows(ctx, tx, "LEGION", "", nil, now)
+		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208", Payload: json.RawMessage(`{"kind":"ordinary","status":"testing"}`), NextAt: now}))
+		due, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, now)
 		must(t, err)
 		if len(due) != 1 || due[0].LeaseToken != "" || due[0].LeaseUntil != nil {
 			t.Fatalf("due rows = %#v, want the one row, unleased", due)
@@ -1758,7 +1758,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		due, err := records.DueRows(ctx, tx, "LEGION", "", nil, now)
+		due, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, now)
 		must(t, err)
 		if len(due) != 0 {
 			t.Fatalf("due rows while leased = %#v, want none", due)
@@ -1769,7 +1769,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 
 	lapsed := now.Add(2 * time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
-		due, err := records.DueRows(ctx, tx, "LEGION", "", nil, lapsed)
+		due, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, lapsed)
 		must(t, err)
 		if len(due) != 1 || due[0].ID != row.ID || due[0].Attempts != 0 {
 			t.Fatalf("due rows once the lease lapsed = %#v, want the original row, untouched by the stale retry", due)
@@ -1783,7 +1783,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		due, err := records.DueRows(ctx, tx, "LEGION", "", nil, now.Add(3*time.Minute))
+		due, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, now.Add(3*time.Minute))
 		must(t, err)
 		if len(due) != 0 {
 			t.Fatalf("finished row still due: %#v", due)
@@ -1810,7 +1810,7 @@ func TestClaimRowReEvaluatesTheOrderingRulesAtTheClaim(t *testing.T) {
 		row, err = NewOutboxRow("LEGION-208", SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1}, now)
 		must(t, err)
 		must(t, records.Enqueue(ctx, tx, row))
-		rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, now.Add(time.Hour))
+		rows, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, now.Add(time.Hour))
 		must(t, err)
 		if len(rows) != 1 || rows[0].Kind != OutboxKindIssueBranch {
 			t.Fatalf("due rows = %v, want the branch row alone", outboxKeys(rows))
@@ -1854,7 +1854,7 @@ func TestRenewOutboxLeaseRenewsOnlyUnderItsToken(t *testing.T) {
 	})
 	// dueAt is whether the row is due at at: a lease renewed to five minutes keeps it from the two-minute mark.
 	dueAt := func(tx pgx.Tx, at time.Time) bool {
-		due, err := records.DueRows(ctx, tx, "LEGION", "", nil, at)
+		due, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, at)
 		must(t, err)
 		return len(due) == 1
 	}
@@ -2025,20 +2025,20 @@ func TestNextDueIsTheEarliestLaterMomentAnUnleasedRowComesDue(t *testing.T) {
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		next, ok, err := records.NextDue(ctx, tx, "LEGION-208", LaneKinds(LaneLifecycle), now)
+		next, ok, err := records.NextDue(ctx, tx, "LEGION-208", LaneLifecycle, nil, now)
 		must(t, err)
 		if !ok || !next.Equal(now.Add(4*time.Minute)) {
 			t.Errorf("LEGION-208's lifecycle lane is next due at %s, %v, want %s: the row whose lease lapsed", next, ok, now.Add(4*time.Minute))
 		}
-		next, ok, err = records.NextDue(ctx, tx, "LEGION-208", nil, now)
+		next, ok, err = records.NextDue(ctx, tx, "LEGION-208", "", nil, now)
 		must(t, err)
 		if !ok || !next.Equal(now.Add(3*time.Minute)) {
 			t.Errorf("LEGION-208 is next due at %s, %v, want %s: its notice", next, ok, now.Add(3*time.Minute))
 		}
-		if next, ok, err := records.NextDue(ctx, tx, "LEGION-208", LaneKinds(LaneLifecycle), now.Add(5*time.Minute)); err != nil || ok {
+		if next, ok, err := records.NextDue(ctx, tx, "LEGION-208", LaneLifecycle, nil, now.Add(5*time.Minute)); err != nil || ok {
 			t.Errorf("LEGION-208's lifecycle lane once every row is due = %s, %v, %v, want nothing later", next, ok, err)
 		}
-		if next, ok, err := records.NextDue(ctx, tx, "LEGION-210", nil, now); err != nil || ok {
+		if next, ok, err := records.NextDue(ctx, tx, "LEGION-210", "", nil, now); err != nil || ok {
 			t.Errorf("an issue with no rows is next due at %s, %v, %v, want never", next, ok, err)
 		}
 	})
@@ -2065,7 +2065,7 @@ func TestTheOutboxIsEachProjectsOwn(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	status := json.RawMessage(`{"status":"in_progress"}`)
+	status := json.RawMessage(`{"kind":"ordinary","status":"in_progress"}`)
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []string{"LEGION-208", "OTHER-7", "LEGION2-5"} {
 			must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: issue, Payload: status, NextAt: now}))
@@ -2093,8 +2093,8 @@ func TestTheOutboxIsEachProjectsOwn(t *testing.T) {
 
 // DueRows lists what a lane may run now and nothing it may not: a newer status write of an issue
 // waits unlisted while an older one is unfinished and is listed once it is, a start waits unlisted
-// while an older issue_branch row of its issue exists, and a kinds or issue filter narrows the list
-// to those kinds or that issue.
+// while an older issue_branch row of its issue exists, and a lane, the kinds it leaves out or an
+// issue narrow the list to that lane, less those kinds, or that issue.
 func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -2112,22 +2112,25 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1})
 		enqueue(tx, "LEGION-209", Notice{Kind: "phase-finished", Role: claim.RoleTester, Summary: "Tests passed"})
 	})
-	due := func(tx pgx.Tx, issue string, kinds []OutboxKind) []string {
-		rows, err := records.DueRows(ctx, tx, "LEGION", issue, kinds, now)
+	due := func(tx pgx.Tx, issue string, lane OutboxLane, except ...OutboxKind) []string {
+		rows, err := records.DueRows(ctx, tx, "LEGION", issue, lane, except, now)
 		must(t, err)
 		return outboxKeys(rows)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:testing", "issue_branch:LEGION-208", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "", ""), []string{"dispatch_status:LEGION-208:testing", "issue_branch:LEGION-208", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows = %v, want %v: the newer status and the start behind their older rows", got, want)
 		}
-		if got, want := due(tx, "LEGION-209", nil), []string{"notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "LEGION-209", ""), []string{"notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows of LEGION-209 = %v, want %v", got, want)
 		}
-		if got, want := due(tx, "", []OutboxKind{OutboxKindIssueBranch, OutboxKindNotice}), []string{"issue_branch:LEGION-208", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("due branch and notice rows = %v, want %v", got, want)
+		if got, want := due(tx, "", LaneLifecycle), []string{"issue_branch:LEGION-208"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("due lifecycle rows = %v, want %v", got, want)
 		}
-		if got, want := due(tx, "LEGION-208", LaneKinds(LaneBoard)), []string{"dispatch_status:LEGION-208:testing"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "", LaneBoard, OutboxKindDispatchStatus), []string{"notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("due board rows less the status writes = %v, want %v", got, want)
+		}
+		if got, want := due(tx, "LEGION-208", LaneBoard), []string{"dispatch_status:LEGION-208:testing"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due board rows of LEGION-208 = %v, want %v", got, want)
 		}
 		for _, row := range claimEachDue(t, records, tx, "LEGION", now) {
@@ -2135,7 +2138,7 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:retro", "supervise:LEGION-208:start"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "", ""), []string{"dispatch_status:LEGION-208:retro", "supervise:LEGION-208:start"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows once the older ones finished = %v, want %v", got, want)
 		}
 	})
@@ -2157,7 +2160,7 @@ func TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish(t *testing.T) {
 		must(t, records.Enqueue(ctx, tx, row))
 	}
 	due := func(tx pgx.Tx, at time.Time) []OutboxRow {
-		rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, at)
+		rows, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, at)
 		must(t, err)
 		return rows
 	}
@@ -2215,8 +2218,8 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 		must(t, err)
 		return id
 	}
-	due := func(tx pgx.Tx, issue string, kinds []OutboxKind) []string {
-		rows, err := records.DueRows(ctx, tx, "LEGION", issue, kinds, now)
+	due := func(tx pgx.Tx, issue string, lane OutboxLane) []string {
+		rows, err := records.DueRows(ctx, tx, "LEGION", issue, lane, nil, now)
 		must(t, err)
 		return outboxKeys(rows)
 	}
@@ -2228,10 +2231,10 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("done", "in_progress", ""))
 		enqueue(tx, "LEGION-209", LingerClose{Generation: 1})
 		all := []string{"supervise:LEGION-208:suspend", "workspace_remove:LEGION-208", "dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}
-		if got := due(tx, "", nil); !reflect.DeepEqual(got, all) {
+		if got := due(tx, "", ""); !reflect.DeepEqual(got, all) {
 			t.Fatalf("due rows with nothing leased = %v, want %v", got, all)
 		}
-		rows, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", LaneKinds(LaneLifecycle), now)
+		rows, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", LaneLifecycle, nil, now)
 		must(t, err)
 		leased, ok, err := records.ClaimRow(ctx, tx, rows[0].ID, now, time.Minute)
 		must(t, err)
@@ -2243,13 +2246,13 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 	// Another daemon's lane holds the suspend (an earlier release's daemon, or a stopped daemon's
 	// lease): this one lists and claims nothing of 208's lifecycle.
 	inTx(t, st, func(tx pgx.Tx) {
-		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "", ""), []string{"dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows while the suspend runs = %v, want %v: 208's board row and 209's close, not 208's removal", got, want)
 		}
-		if got := due(tx, "LEGION-208", LaneKinds(LaneLifecycle)); len(got) != 0 {
+		if got := due(tx, "LEGION-208", LaneLifecycle); len(got) != 0 {
 			t.Fatalf("due lifecycle rows of LEGION-208 while its suspend runs = %v, want none", got)
 		}
-		if got, want := due(tx, "LEGION-208", LaneKinds(LaneBoard)), []string{"dispatch_status:LEGION-208:done"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "LEGION-208", LaneBoard), []string{"dispatch_status:LEGION-208:done"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due board rows of LEGION-208 while its suspend runs = %v, want %v", got, want)
 		}
 		if _, ok, err := records.ClaimRow(ctx, tx, removalID, now, time.Minute); err != nil || ok {
@@ -2258,7 +2261,7 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.FinishOutbox(ctx, tx, suspend.ID, suspend.LeaseToken))
-		if got, want := due(tx, "", nil), []string{"workspace_remove:LEGION-208", "dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "", ""), []string{"workspace_remove:LEGION-208", "dispatch_status:LEGION-208:done", "linger_close:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows once the suspend finished = %v, want %v", got, want)
 		}
 		var ok bool
@@ -2901,7 +2904,7 @@ func TestAStartWaitsForItsIssuesBranch(t *testing.T) {
 	claimed := func(at time.Time) []string {
 		var keys []string
 		inTx(t, st, func(tx pgx.Tx) {
-			rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, at)
+			rows, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, at)
 			must(t, err)
 			keys = outboxKeys(rows)
 			for _, row := range rows {
@@ -2955,7 +2958,7 @@ func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
 	claimed := func(at time.Time) []string {
 		var keys []string
 		inTx(t, st, func(tx pgx.Tx) {
-			rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, at)
+			rows, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, at)
 			must(t, err)
 			keys = outboxKeys(rows)
 			for _, row := range rows {
@@ -2989,8 +2992,8 @@ func TestPendingStatusWritesListsEveryUnfinishedStatusEffect(t *testing.T) {
 	records := NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208", Payload: json.RawMessage(`{"status":"testing"}`), NextAt: now}))
-		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-209", Payload: json.RawMessage(`{"status":"retro"}`), NextAt: now}))
+		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208", Payload: json.RawMessage(`{"kind":"ordinary","status":"testing"}`), NextAt: now}))
+		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-209", Payload: json.RawMessage(`{"kind":"ordinary","status":"retro"}`), NextAt: now}))
 		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindNotice, Issue: "LEGION-208", Payload: json.RawMessage(`{"kind":"phase-finished"}`), NextAt: now}))
 	})
 
@@ -3272,7 +3275,7 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 	_, err = st.Migrate(ctx)
 	must(t, err)
 	inTx(t, st, func(tx pgx.Tx) {
-		rows, err := NewStore().DueRows(ctx, tx, "LEGION", "", nil, time.Now().Add(time.Hour))
+		rows, err := NewStore().DueRows(ctx, tx, "LEGION", "", "", nil, time.Now().Add(time.Hour))
 		must(t, err)
 		kept := map[string]SuperviseRequest{}
 		for _, row := range rows {
@@ -3461,10 +3464,9 @@ func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
 	}
 }
 
-// RoleClaims reads the claims of the tokens it is given and nothing else: RoleRuns' second
-// statement without its first. A token no claim stands under is absent from the answer, which is
-// the nil claim RoleRuns reports for it. The
-// task a claim holds comes with it, as it does through RoleRuns, and so do the update round
+// RoleClaims returns the claims of the tokens it is given. A token no claim stands under is absent
+// from the answer, which is the nil claim RoleRuns reports for it. The task a claim holds comes
+// with it, as it does through RoleRuns, and so do the update round
 // the claim is in (RoleClaim.UpdateRound), the record of its agent's last step
 // (RoleClaim.Step) and what its own session last reported it was doing (RoleClaim.ActivityAt,
 // ActivityBackground, ActivityNextReminderAt), which a rule over a run reads to tell a worker

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -559,9 +560,9 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 // outbox id. It takes the project's transaction-scoped lock first, so the give-ups of the three
 // consumers, each in a transaction of its own, join one row rather than each opening one. The
 // notice it joins is the oldest of the project's that no publish has taken and this build reads:
-// no lease holds it, no attempt has run it, and DecodeOutboxPayload reads it. A row this build
-// cannot read stays as it is, and the next candidate is read. Its count rises by one, and it
-// names giveUp while it names fewer than giveUpNoticeNames. A count raised in a row a publish
+// no lease holds it, no attempt has run it, and outboxread.LockReadable locks and reads it. A row
+// this build cannot read stays as it is, and the next candidate is read. Its count rises by one,
+// and it names giveUp while it names fewer than giveUpNoticeNames. A count raised in a row a publish
 // took may never reach the controller: a leased row is being published, and a row the outbox
 // gave back to retry may have reached the controller in the attempt that failed, while its retry
 // publishes under the same key (OutboxKey), which Envoy does not deliver twice. So with no row
@@ -571,32 +572,27 @@ func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project str
 	if err := pg.TakeLock(ctx, tx, pg.KeyIntakeGiveUpNotice, project); err != nil {
 		return 0, fmt.Errorf("lock %s's intake-gave-up notice: %w", project, err)
 	}
-	var row OutboxRow
-	var notice ControllerNotice
-	open := true
-	for after := int64(0); open; after = row.ID {
-		next, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-			where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2 and lease_until is null and attempts = 0
-				and id > $3
-			order by id limit 1 for update`, project, string(IntakeGaveUpNotice), after))
-		if errors.Is(err, pgx.ErrNoRows) {
-			break
-		}
-		if err != nil {
-			return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
-		}
-		row = next
-		if payload, unreadable := DecodeOutboxPayload(row); unreadable == nil {
-			notice, open = payload.(ControllerNotice), false
-		}
+	locked, err := outboxread.LockReadable(ctx, tx, `kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2
+		and lease_until is null and attempts = 0`, project, string(IntakeGaveUpNotice))
+	if err != nil {
+		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
 	}
-	if open {
+	if len(locked.IDs) == 0 {
 		opened, err := NewOutboxRow(project, ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{giveUp}}, now.Add(giveUpNoticeDelay))
 		if err != nil {
 			return 0, fmt.Errorf("open %s's intake-gave-up notice: %w", project, err)
 		}
 		return s.EnqueueID(ctx, tx, opened)
 	}
+	row, err := scanOutbox(tx.QueryRow(ctx, string(lockedRowSQL), locked.IDs[0]))
+	if err != nil {
+		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
+	}
+	payload, unreadable := DecodeOutboxPayload(row)
+	if unreadable != nil {
+		return 0, fmt.Errorf("read %s's intake-gave-up notice: %s", project, unreadable)
+	}
+	notice := payload.(ControllerNotice)
 	notice.Count++
 	added := []NoticeGiveUp{}
 	if len(notice.GiveUps) < giveUpNoticeNames {
@@ -612,7 +608,8 @@ func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project str
 	}
 	if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{count}', to_jsonb($2::bigint))
 		|| jsonb_build_object('giveUps', (case when jsonb_typeof(payload->'giveUps') = 'array'
-			then payload->'giveUps' else '[]'::jsonb end) || $3::jsonb) where id = $1`, row.ID, notice.Count, string(encoded)); err != nil {
+			then payload->'giveUps' else '[]'::jsonb end) || $3::jsonb) where id = $1 and outbox.id = any($4) and `+string(outboxReadable),
+		row.ID, notice.Count, string(encoded), locked.IDs); err != nil {
 		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
 	}
 	return row.ID, nil

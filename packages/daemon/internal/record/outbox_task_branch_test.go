@@ -81,7 +81,7 @@ func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
 		})
 		var branch OutboxRow
 		inTx(t, st, func(tx pgx.Tx) {
-			due, err := records.DueRows(ctx, tx, "LEGION", "", nil, now.Add(time.Hour))
+			due, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, now.Add(time.Hour))
 			must(t, err)
 			if keys, want := outboxKeys(due), []string{"task_branch:LEGION-208", "supervise:LEGION-208:start", "supervise:LEGION-209:start"}; !reflect.DeepEqual(keys, want) {
 				t.Fatalf("due rows = %v, want %v: LEGION-208's start waits for no task's branch row", keys, want)
@@ -102,7 +102,7 @@ func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
 			must(t, records.RetryOutbox(ctx, tx, branch.ID, branch.LeaseToken, now.Add(time.Minute), "GitHub answered 500", nil))
 		})
 		inTx(t, st, func(tx pgx.Tx) {
-			due, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", nil, now)
+			due, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", "", nil, now)
 			must(t, err)
 			if keys, want := outboxKeys(due), []string{"supervise:LEGION-208:start"}; !reflect.DeepEqual(keys, want) {
 				t.Fatalf("due rows of LEGION-208 while its task's branch row waits on its backoff = %v, want %v", keys, want)
@@ -132,7 +132,7 @@ func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
 			must(t, records.RetryOutbox(ctx, tx, branch.ID, branch.LeaseToken, now.Add(time.Minute), "GitHub answered 500", nil))
 		})
 		inTx(t, st, func(tx pgx.Tx) {
-			due, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", nil, now)
+			due, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", "", nil, now)
 			must(t, err)
 			if keys, want := outboxKeys(due), []string{"supervise:LEGION-208:start"}; !reflect.DeepEqual(keys, want) {
 				t.Fatalf("due rows of LEGION-208 while its task's branch row waits on its backoff = %v, want %v", keys, want)
