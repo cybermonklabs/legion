@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -23,11 +24,13 @@ import (
 const commentUnitsCeiling = 90000
 
 // dispatchStandIn records each call's arguments, one a line and an empty line after the call,
-// answers an artifact upload with DISPATCH_ANSWER, and keeps the comment's body it reads.
+// answers the listing of the issue's artifacts with DISPATCH_ARTIFACTS and an upload with
+// DISPATCH_ANSWER, and keeps the comment's body it reads.
 const dispatchStandIn = `#!/bin/sh
 printf '%s\n' "$@" >>"$DISPATCH_CALLS"
 printf '\n' >>"$DISPATCH_CALLS"
 case "$1" in
+api) printf '%s\n' "$DISPATCH_ARTIFACTS" ;;
 artifact) printf '%s\n' "$DISPATCH_ANSWER" ;;
 comment) cat >"$DISPATCH_BODY" ;;
 esac
@@ -40,11 +43,34 @@ const (
 	concurrents = 195
 )
 
-// postedReading is one run of reading-report --post-issue against the stand-in.
+var (
+	listCall    = []string{"api", "--path", "/api/v1/issues/" + postKey + "/artifacts"}
+	commentCall = []string{"comment", "--issue", postKey, "--body-file", "-"}
+)
+
+// postCase is one run of reading-report --post-issue against the stand-in, over a summary whose
+// report is report and an invocation that inventoried it in run 4242.
+type postCase struct {
+	report []string
+	// answer is the stand-in's answer to an upload, uploaded(postedRef) where empty.
+	answer string
+	// summaryFor is the summary the invocation inventories, where it is not the run's own.
+	summaryFor []byte
+	// held is the issue's artifacts as `dispatch api` lists them, given the report the run writes;
+	// the issue holds none where it is nil.
+	held func(report []byte) string
+	// written says the output holds the report already, as a run that stopped after writing it
+	// left it.
+	written bool
+}
+
+// postedReading is what a postCase's run did: its exit, the report it writes, the stand-in's calls
+// in order and the comment's body.
 type postedReading struct {
 	status int
 	err    error
 	output string
+	report []byte
 	calls  [][]string
 	body   string
 }
@@ -53,10 +79,17 @@ func uploaded(ref string) string {
 	return fmt.Sprintf("Uploaded %s as version 1, a file (kind file; artifact slug %s; %s)", postedName, strings.TrimPrefix(ref, "dispatch://ACME-7798/artifact/"), ref)
 }
 
-// postReport runs reading-report --post-issue over a summary whose report is report, with the
-// stand-in first on PATH answering the upload with answer, and an invocation that inventoried
-// the summary in run 4242. summaryFor, when set, is the summary the invocation inventories instead.
-func postReport(t *testing.T, report []string, answer string, summaryFor []byte) postedReading {
+// heldAs is the issue's artifacts holding postedName under slug, its latest version text and an
+// earlier version of other text.
+func heldAs(slug string, text []byte) string {
+	raw, _ := json.Marshal([]map[string]any{{"name": "other.txt", "slug": "other-txt", "versions": []map[string]any{{"number": 1, "sha256": "0"}}},
+		{"name": postedName, "slug": slug, "versions": []map[string]any{
+			{"number": 1, "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte("an earlier text")))},
+			{"number": 2, "sha256": fmt.Sprintf("%x", sha256.Sum256(text))}}}})
+	return string(raw)
+}
+
+func postReport(t *testing.T, c postCase) postedReading {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
@@ -70,31 +103,44 @@ func postReport(t *testing.T, report []string, answer string, summaryFor []byte)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("DISPATCH_CALLS", calls)
 	t.Setenv("DISPATCH_BODY", body)
-	t.Setenv("DISPATCH_ANSWER", answer)
+	t.Setenv("DISPATCH_ANSWER", cmp.Or(c.answer, uploaded(postedRef)))
 
 	pin := readingPins["ci-reading-v23"]
 	summary := readingSummary{Profile: pin.Profile, Reader: pin, State: "complete", Arguments: []string{},
-		WindowStart: "2026-12-05T08:40:17Z", WindowEnd: "2026-12-12T08:40:17Z", Report: report, Stderr: []string{}}
+		WindowStart: "2026-12-05T08:40:17Z", WindowEnd: "2026-12-12T08:40:17Z", Report: c.report, Stderr: []string{}}
 	var concurrent strings.Builder
 	for i := range concurrents {
 		n := int64(7000 + i)
 		summary.Merges = append(summary.Merges, windowMerge{Number: n, MergedAt: "2026-12-05T08:40:17Z"})
 		fmt.Fprintf(&concurrent, "#%d ACME-%d\n", n, 8000+i)
 	}
+	lines, err := readingReport(summary, []byte(concurrent.String()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := postedReading{output: filepath.Join(dir, "report.txt"), report: []byte(strings.Join(lines, "\n") + "\n")}
+	t.Setenv("DISPATCH_ARTIFACTS", "[]")
+	if c.held != nil {
+		t.Setenv("DISPATCH_ARTIFACTS", c.held(p.report))
+	}
+	if c.written {
+		if err := os.WriteFile(p.output, p.report, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	raw, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
 	inventoried := raw
-	if summaryFor != nil {
-		inventoried = summaryFor
+	if c.summaryFor != nil {
+		inventoried = c.summaryFor
 	}
 	invocation, err := json.Marshal(map[string]any{"schema": 1, "mode": "actions-own-token", "run_id": "4242",
 		"files": []fileIdentity{{Kind: "reading-summary", Member: "reading.json", SHA256: fmt.Sprintf("%x", sha256.Sum256(inventoried)), Bytes: int64(len(inventoried))}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := postedReading{output: filepath.Join(dir, "report.txt")}
 	files := map[string][]byte{"reading.json": raw, "keys.json": []byte("{}\n"), "concurrent.txt": []byte(concurrent.String()), "invocation.json": invocation}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
@@ -116,6 +162,17 @@ func postReport(t *testing.T, report []string, answer string, summaryFor []byte)
 		t.Fatal(err)
 	}
 	return p
+}
+
+// postedNothing fails t unless p made no call of the stand-in and wrote no report.
+func postedNothing(t *testing.T, p postedReading) {
+	t.Helper()
+	if p.calls != nil {
+		t.Errorf("dispatch was called %q", p.calls)
+	}
+	if _, err := os.Stat(p.output); !os.IsNotExist(err) {
+		t.Errorf("the report was written (%v)", err)
+	}
 }
 
 // sevenDayReport is a report shaped as the seven-day reading's whose whole report Dispatch refused
@@ -158,28 +215,39 @@ func countRows(text string, prefixes ...string) map[string]int {
 	return counts
 }
 
-// The comment measures and cuts the blocks markdown reads, so a list that runs on past an empty
-// line, into an item with its marker or into an indented line, is one block, and so is an
-// indented block that runs on into another indented line; a list with another marker is not.
-func TestReportBlocksJoinWhatMarkdownReadsAsOneBlock(t *testing.T) {
+// The comment is held to Dispatch's bounds as Dispatch cuts a body: at the starts of the blocks
+// its markdown parse reads, so a fence or a list holding empty lines, an indented list and an
+// indented code block are one block each, and a heading and the paragraph right under it are two;
+// and, for a body it cannot parse, at every line of only blanks.
+func TestCommentBlocksAreTheBlocksDispatchCuts(t *testing.T) {
 	t.Parallel()
-	got := reportBlocks([]string{"Lead.", "", "- a", "", "- b", "", "  more of b", "", "Then.", "", "    code", "", "    more code", "", "* another list", "", ""})
-	want := [][]string{{"Lead."}, {"- a", "", "- b", "", "  more of b"}, {"Then."}, {"    code", "", "    more code"}, {"* another list"}}
-	if fmt.Sprintf("%q", got) != fmt.Sprintf("%q", want) {
-		t.Errorf("blocks %q, want %q", got, want)
+	body := "# Heading\nLead paragraph.\n\n```text\na\n\nb\n```\n\n  - parent\n    - child\n\n  - sibling\n\nThen.\n\n    code\n\n    more code\n\n" +
+		"| a | b |\n| --- | --- |\n| 1 | 2 |\n"
+	texts := func(blocks []markdownBlock) []string {
+		var got []string
+		for _, b := range blocks {
+			got = append(got, body[b.from:b.to])
+		}
+		return got
+	}
+	blocks, parsed := blockStarts(body)
+	want := []string{"# Heading", "Lead paragraph.", "```text\na\n\nb\n```", "  - parent\n    - child\n\n  - sibling", "Then.", "    code\n\n    more code", "| a | b |\n| --- | --- |\n| 1 | 2 |"}
+	if got := texts(blocks); !parsed || fmt.Sprintf("%q", got) != fmt.Sprintf("%q", want) {
+		t.Errorf("blocks at their starts %q (%t), want %q", got, parsed, want)
+	}
+	body = "a\r\n \t\r\nb\n\n\nc"
+	if got, want := texts(blankLineBlocks(body)), []string{"a", "b", "c"}; fmt.Sprintf("%q", got) != fmt.Sprintf("%q", want) {
+		t.Errorf("blocks at blank lines %q, want %q", got, want)
 	}
 }
 
 func TestReadingReportAttachesTheReportThenPostsACommentThatFits(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
-	p := postReport(t, sevenDayReport(), uploaded(postedRef), nil)
+	p := postReport(t, postCase{report: sevenDayReport()})
 	if p.status != 0 || p.err != nil {
 		t.Fatalf("status %d, error %v", p.status, p.err)
 	}
-	want := [][]string{
-		{"artifact", "--issue", postKey, "--name", postedName, "--path", p.output},
-		{"comment", "--issue", postKey, "--body-file", "-"},
-	}
+	want := [][]string{listCall, {"artifact", "--issue", postKey, "--name", postedName, "--path", p.output}, commentCall}
 	if fmt.Sprint(p.calls) != fmt.Sprint(want) {
 		t.Fatalf("dispatch calls %q, want %q", p.calls, want)
 	}
@@ -250,17 +318,24 @@ func TestReadingReportAttachesTheReportThenPostsACommentThatFits(t *testing.T) {
 func TestReadingReportRefusesABlockPastTheBoundAndPostsNothing(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	for _, c := range []struct {
-		name, paragraph, want string
+		name   string
+		report []string
+		want   string
 	}{
 		// A rune count would take 16,001 characters outside the Basic Multilingual Plane, which
 		// Dispatch counts as two units each, and a byte count would refuse 32,000 two-byte ones.
-		{"32,002 units in 16,001 characters", strings.Repeat("𝄞", 16001), `the comment's block 4, under "## Queue at the window's end", opening "` + strings.Repeat("𝄞", 60) + `…", is 32002 UTF-16 units, past Dispatch's 32000-unit block bound; nothing is posted`},
-		{"32,000 units in 64,000 bytes", strings.Repeat("é", 32000), ""},
+		{"32,002 units in 16,001 characters", []string{"# CI and merge-path reading", "", "## Queue at the window's end", "", strings.Repeat("𝄞", 16001)},
+			`the comment's block 4, cut at its block starts, under "## Queue at the window's end", opening "` + strings.Repeat("𝄞", 60) + `…", is 32002 UTF-16 units, past Dispatch's 32000-unit block bound; nothing is posted`},
+		{"32,000 units in 64,000 bytes", []string{"# CI and merge-path reading", "", "## Queue at the window's end", "", strings.Repeat("é", 32000)}, ""},
+		// Dispatch keeps a fence whole across its empty lines: "body block 3 (code_block) is
+		// 8014 characters over the 32000-character block limit (40014/32000)".
+		{"a fence of 40,014 units", []string{"# Report", "", "```text", strings.Repeat("a", 20000), "", strings.Repeat("b", 20000), "```"},
+			"the comment's block 3, cut at its block starts, under \"# Report\", opening \"```text\", is 40014 UTF-16 units, past Dispatch's 32000-unit block bound; nothing is posted"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			p := postReport(t, []string{"# CI and merge-path reading", "", "## Queue at the window's end", "", c.paragraph}, uploaded(postedRef), nil)
+			p := postReport(t, postCase{report: c.report})
 			if c.want == "" {
-				if p.status != 0 || p.err != nil || len(p.calls) != 2 || !strings.Contains(p.body, c.paragraph) {
+				if p.status != 0 || p.err != nil || len(p.calls) != 3 || !strings.Contains(p.body, c.report[len(c.report)-1]) {
 					t.Fatalf("status %d, error %v, calls %q: a block at the bound is not posted whole", p.status, p.err, p.calls)
 				}
 				return
@@ -268,29 +343,88 @@ func TestReadingReportRefusesABlockPastTheBoundAndPostsNothing(t *testing.T) {
 			if p.status != 1 || p.err == nil || p.err.Error() != c.want {
 				t.Fatalf("status %d, error %v; want 1 and %q", p.status, p.err, c.want)
 			}
-			if p.calls != nil {
-				t.Errorf("dispatch was called %q for a comment past the bound", p.calls)
-			}
-			if _, err := os.Stat(p.output); !os.IsNotExist(err) {
-				t.Errorf("the report was written (%v) for a comment past the bound", err)
-			}
+			postedNothing(t, p)
 		})
+	}
+}
+
+func TestReadingReportRefusesMoreBlocksThanDispatchTakes(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
+	report := make([]string, 0, 2*commentBlocks)
+	for range commentBlocks {
+		report = append(report, "p", "")
+	}
+	p := postReport(t, postCase{report: report})
+	if p.status != 1 || p.err == nil || !strings.HasPrefix(p.err.Error(), "the comment cut at its block starts is ") ||
+		!strings.HasSuffix(p.err.Error(), " blocks, past Dispatch's 32768-block bound; nothing is posted") {
+		t.Fatalf("status %d, error %v; want 1 and the block count refused", p.status, p.err)
+	}
+	postedNothing(t, p)
+}
+
+// A list whose items stand two columns in is a list, and the cap counts its items at every depth.
+func TestReadingReportCutsAnIndentedList(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
+	report := []string{"## Runs", "", "  - parent"}
+	for i := range 150 {
+		report = append(report, fmt.Sprintf("    - child %d", i+1))
+	}
+	p := postReport(t, postCase{report: report})
+	if p.status != 0 || p.err != nil {
+		t.Fatalf("status %d, error %v", p.status, p.err)
+	}
+	note := "This list shows the first 100 of its 151 items; the report holds them all: " + postedRef + "."
+	if !strings.Contains(p.body, "\n  - parent\n") || !strings.Contains(p.body, "\n    - child 99\n\n"+note+"\n") || strings.Contains(p.body, "child 100\n") {
+		t.Errorf("the comment holds %q, want the parent, its first 99 children and %q", p.body, note)
 	}
 }
 
 func TestReadingReportLinksTheSlugDispatchNames(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	taken := postedRef + "-2"
-	p := postReport(t, sevenDayReport(), uploaded(taken), nil)
+	p := postReport(t, postCase{report: sevenDayReport(), answer: uploaded(taken)})
 	if p.status != 0 || p.err != nil {
 		t.Fatalf("status %d, error %v", p.status, p.err)
 	}
 	if strings.Count(p.body, taken+".") != 4 {
 		t.Errorf("the comment links %s %d times, want its lead and its three notes", taken, strings.Count(p.body, taken+"."))
 	}
-	p = postReport(t, sevenDayReport(), "Uploaded, with no reference", nil)
-	if p.status != 1 || p.err == nil || len(p.calls) != 1 || p.body != "" {
+	p = postReport(t, postCase{report: sevenDayReport(), answer: "Uploaded, with no reference"})
+	if p.status != 1 || p.err == nil || len(p.calls) != 2 || p.body != "" {
 		t.Errorf("status %d, error %v, calls %q: an answer that names no reference gets a comment", p.status, p.err, p.calls)
+	}
+}
+
+// A run again after one that attached the report and wrote it but posted no comment links the file
+// the issue holds, under the slug Dispatch gave it, and uploads nothing.
+func TestReadingReportLinksTheReportTheIssueHolds(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
+	slug := "ci-reading-4242-txt-2"
+	p := postReport(t, postCase{report: sevenDayReport(), held: func(report []byte) string { return heldAs(slug, report) }, written: true})
+	if p.status != 0 || p.err != nil {
+		t.Fatalf("status %d, error %v", p.status, p.err)
+	}
+	if want := [][]string{listCall, commentCall}; fmt.Sprint(p.calls) != fmt.Sprint(want) {
+		t.Errorf("dispatch calls %q, want %q", p.calls, want)
+	}
+	if held := "dispatch://ACME-7798/artifact/" + slug + "."; strings.Count(p.body, held) != 4 {
+		t.Errorf("the comment links %s %d times, want its lead and its three notes", held, strings.Count(p.body, held))
+	}
+}
+
+func TestReadingReportRefusesAnotherTextUnderItsName(t *testing.T) {
+	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
+	other := []byte("another reading's report\n")
+	p := postReport(t, postCase{report: sevenDayReport(), held: func([]byte) string { return heldAs("ci-reading-4242-txt", other) }})
+	want := fmt.Sprintf("ACME-7798 already holds ci-reading-4242.txt with sha256 %x, not the report's %x; nothing is posted", sha256.Sum256(other), sha256.Sum256(p.report))
+	if p.status != 1 || p.err == nil || p.err.Error() != want {
+		t.Fatalf("status %d, error %v; want 1 and %q", p.status, p.err, want)
+	}
+	if fmt.Sprint(p.calls) != fmt.Sprint([][]string{listCall}) {
+		t.Errorf("dispatch calls %q, want only the listing", p.calls)
+	}
+	if _, err := os.Stat(p.output); !os.IsNotExist(err) {
+		t.Errorf("the report was written (%v)", err)
 	}
 }
 
@@ -318,10 +452,11 @@ func TestReadingArtifactNameIsTheRunThatInventoriedTheSummary(t *testing.T) {
 			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
 		}
 	}
-	p := postReport(t, []string{"# CI and merge-path reading"}, uploaded(postedRef), []byte("{}"))
-	if p.status != 1 || p.err == nil || !strings.Contains(p.err.Error(), "inventories no reading.json") || p.calls != nil {
-		t.Errorf("status %d, error %v, calls %q: an invocation of another summary names the artifact", p.status, p.err, p.calls)
+	p := postReport(t, postCase{report: []string{"# CI and merge-path reading"}, summaryFor: []byte("{}")})
+	if p.status != 1 || p.err == nil || !strings.Contains(p.err.Error(), "inventories no reading.json") {
+		t.Errorf("status %d, error %v: an invocation of another summary names the artifact", p.status, p.err)
 	}
+	postedNothing(t, p)
 	if status, err := readingReportCommand(t.Context(), []string{"--summary", "s", "--keys", "k", "--concurrent", "c", "--output", "o", "--post-issue", postKey}); status != 2 || err == nil {
 		t.Errorf("--post-issue without --invocation: status %d, error %v", status, err)
 	}

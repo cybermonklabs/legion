@@ -33,6 +33,11 @@ go_library(
         "//tools/bazelci/bep",
         "//tools/bazelci/github",
         "@com_github_bazelbuild_buildtools//build",
+        "@com_github_yuin_goldmark//:goldmark",
+        "@com_github_yuin_goldmark//ast",
+        "@com_github_yuin_goldmark//extension",
+        "@com_github_yuin_goldmark//extension/ast",
+        "@com_github_yuin_goldmark//text",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

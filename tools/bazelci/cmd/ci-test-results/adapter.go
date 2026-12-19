@@ -18,6 +18,12 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	extast "github.com/yuin/goldmark/extension/ast"
+	"github.com/yuin/goldmark/text"
 )
 
 // The private adapter runs in the issue pod, never in Actions. train-lines reduces the train's
@@ -255,6 +261,10 @@ func qualificationLabel(s readingSummary) string {
 // the 32000-character block limit (216711/32000)".
 const commentBlockUnits = 32000
 
+// commentBlocks is the most blocks Dispatch takes in one comment's body. It refuses more: "body
+// is 2 blocks over the 32768-block limit (32770/32768)".
+const commentBlocks = 32768
+
 // commentRows is how many rows of a table, and how many items of a list (at any depth), the
 // comment carries; the attached report holds them all. Dispatch reads a body that weighs more than
 // 65,536 elements as no markdown and cuts it at its blank lines into "(text)" blocks, as in that
@@ -263,119 +273,213 @@ const commentBlockUnits = 32000
 // count, and its longest block is 15,877 units.
 const commentRows = 100
 
-// What makes a line of the report a table's delimiter row, a list item or a heading, and
-// --post-issue an issue key.
+// What makes a line a heading, and --post-issue an issue key.
 var (
-	tableDelimiter = regexp.MustCompile(`^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$`)
-	listItem       = regexp.MustCompile(`^([-*+]|[0-9]{1,9}[.)])( |$)`)
-	heading        = regexp.MustCompile(`^#{1,6} `)
-	postIssueKey   = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
+	heading      = regexp.MustCompile(`^#{1,6} `)
+	postIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 )
 
-// reportBlocks cuts the report's lines into its top-level blocks as markdown reads them: at empty
-// lines, except where a list runs on past one into an item with its marker or into an indented
-// line, or an indented block runs on into another indented line, which markdown reads as one block.
-func reportBlocks(report []string) [][]string {
-	var blocks [][]string
-	var chunk []string
-	for _, l := range append(slices.Clip(report), "") {
-		if l != "" {
-			chunk = append(chunk, l)
-			continue
+// commonMark reads a body's blocks as Dispatch's own parser (internal/dispatch/pmdoc) reads those a
+// reading's report holds: goldmark v1.8.6, the version Dispatch builds with, with its CommonMark
+// block parsers and GFM tables. Dispatch's typed directives, footnotes and front matter are not
+// read here; a reading's report writes none of them.
+var commonMark = goldmark.New(goldmark.WithExtensions(extension.Table))
+
+// markdownBlock is one top-level block of a body, body[from:to], and the node goldmark read it as:
+// nil for a block cut at blank lines.
+type markdownBlock struct {
+	from, to int
+	node     ast.Node
+}
+
+// blockStarts cuts body as Dispatch's itemblocks.Split cuts a body it parses: each top-level block
+// from the start of the line where goldmark opened it (a paragraph where its first line's text
+// starts) to the next block's line, less the blanks and line ends that close it. It reports false
+// where a start is unknown or out of order or a block holds no text, where Split cuts at blank
+// lines instead.
+func blockStarts(body string) ([]markdownBlock, bool) {
+	var blocks []markdownBlock
+	for n := commonMark.Parser().Parse(text.NewReader([]byte(body))).FirstChild(); n != nil; n = n.NextSibling() {
+		start := n.Pos()
+		if _, paragraph := n.(*ast.Paragraph); paragraph || start < 0 {
+			if n.Lines().Len() == 0 {
+				return nil, false
+			}
+			start = n.Lines().At(0).Start
 		}
-		if len(chunk) == 0 {
-			continue
+		start = strings.LastIndexAny(body[:start], "\r\n") + 1
+		if k := len(blocks); k > 0 && start <= blocks[k-1].from {
+			return nil, false
 		}
-		if n := len(blocks); n > 0 && runsOn(blocks[n-1][0], chunk[0]) {
-			blocks[n-1] = append(append(blocks[n-1], ""), chunk...)
+		blocks = append(blocks, markdownBlock{from: start, node: n})
+	}
+	for i := range blocks {
+		end := len(body)
+		if i+1 < len(blocks) {
+			end = blocks[i+1].from
+		}
+		blocks[i].to = blocks[i].from + len(strings.TrimRight(body[blocks[i].from:end], " \t\r\n"))
+		if blocks[i].to == blocks[i].from {
+			return nil, false
+		}
+	}
+	return blocks, true
+}
+
+// blankLineBlocks cuts body as itemblocks.Split cuts a body Dispatch cannot parse, one past its
+// element bound among them: at each line of only spaces and tabs.
+func blankLineBlocks(body string) []markdownBlock {
+	var blocks []markdownBlock
+	from, to := -1, 0
+	for start := 0; start < len(body); {
+		end := strings.IndexAny(body[start:], "\r\n")
+		if end < 0 {
+			end = len(body)
 		} else {
-			blocks = append(blocks, chunk)
+			end += start
 		}
-		chunk = nil
+		if strings.Trim(body[start:end], " \t") == "" {
+			if from >= 0 {
+				blocks = append(blocks, markdownBlock{from: from, to: to})
+			}
+			from = -1
+		} else {
+			if from < 0 {
+				from = start
+			}
+			to = end
+		}
+		start = end + 1
+		if end+1 < len(body) && body[end] == '\r' && body[end+1] == '\n' {
+			start++
+		}
+	}
+	if from >= 0 {
+		blocks = append(blocks, markdownBlock{from: from, to: to})
 	}
 	return blocks
 }
 
-func runsOn(first, next string) bool {
-	indented := func(l string) bool { return l[0] == ' ' || l[0] == '\t' }
-	marker := func(l string) string {
-		m := listItem.FindStringSubmatch(l)
-		if m == nil {
-			return ""
-		}
-		return m[1][len(m[1])-1:]
-	}
-	list := marker(first) != ""
-	if indented(next) {
-		return list || indented(first)
-	}
-	return list && marker(next) == marker(first)
-}
-
-// cutBlock is block as the comment carries it: whole, or, for a table or a list longer than
-// commentRows, its header and first commentRows rows or its first commentRows items, then a line
-// that says how many the report holds and links it at ref.
-func cutBlock(block []string, ref string) [][]string {
-	if len(block) > 1 && block[0][0] == '|' && tableDelimiter.MatchString(block[1]) {
-		if rows := len(block) - 2; rows > commentRows {
-			return [][]string{block[:2+commentRows], {fmt.Sprintf("This table shows the first %d of its %d rows; the report holds them all: %s.", commentRows, rows, ref)}}
-		}
-		return [][]string{block}
-	}
-	var items []int
-	if listItem.MatchString(block[0]) {
-		for i, l := range block {
-			if listItem.MatchString(strings.TrimLeft(l, " \t")) {
-				items = append(items, i)
+// cutBlock is report[from:end], a block goldmark read as node, as the comment carries it: whole,
+// or, for a table or a list of more than commentRows rows or items, cut at the line of its first
+// row or item past them, then a line that says how many it shows of how many the report holds and
+// links the report at ref. Either keeps the report's lines as they are, less the blank ones that
+// end the block.
+func cutBlock(report string, from, end int, node ast.Node, ref string) []string {
+	var starts []int
+	what := ""
+	switch node.(type) {
+	case *extast.Table:
+		what = "table shows the first %d of its %d rows"
+		for row := node.FirstChild(); row != nil; row = row.NextSibling() {
+			if _, ok := row.(*extast.TableRow); ok {
+				starts = append(starts, row.Pos())
 			}
 		}
+	case *ast.List:
+		what = "list shows the first %d of its %d items"
+		_ = ast.Walk(node, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+			if _, ok := n.(*ast.ListItem); ok && entering {
+				starts = append(starts, n.Pos())
+			}
+			return ast.WalkContinue, nil
+		})
 	}
-	if len(items) <= commentRows {
-		return [][]string{block}
+	if len(starts) <= commentRows || starts[commentRows] < 0 {
+		return []string{untilLastLine(report[from:end])}
 	}
-	kept := block[:items[commentRows]]
-	for kept[len(kept)-1] == "" {
-		kept = kept[:len(kept)-1]
+	cut := strings.LastIndexAny(report[:starts[commentRows]], "\r\n") + 1
+	shown := 0
+	for _, s := range starts {
+		if s >= 0 && s < cut {
+			shown++
+		}
 	}
-	return [][]string{kept, {fmt.Sprintf("This list shows the first %d of its %d items; the report holds them all: %s.", commentRows, len(items), ref)}}
+	return []string{untilLastLine(report[from:cut]),
+		fmt.Sprintf("This "+what+"; the report holds them all: %s.", shown, len(starts), ref)}
 }
 
-// utf16Units is text's length as Dispatch counts it, in UTF-16 code units.
-func utf16Units(text string) int {
+// untilLastLine is s less the blank lines that end it, its last line that is not blank kept whole.
+func untilLastLine(s string) string {
+	t := strings.TrimRight(s, " \t\r\n")
+	if end := strings.IndexAny(s[len(t):], "\r\n"); end >= 0 {
+		return s[:len(t)+end]
+	}
+	return s
+}
+
+// utf16Units is s's length as Dispatch counts it, in UTF-16 code units.
+func utf16Units(s string) int {
 	n := 0
-	for _, r := range text {
+	for _, r := range s {
 		n += utf16.RuneLen(r)
 	}
 	return n
 }
 
+// checkComment refuses body where Dispatch would refuse it for its blocks: more than commentBlocks
+// of them, or one past commentBlockUnits. Dispatch cuts a body it parses at its block starts, and
+// one it cannot parse, as one past its element bound, at its blank lines, so body is held to both.
+func checkComment(body string) error {
+	starts, parsed := blockStarts(body)
+	cuts := []struct {
+		name   string
+		blocks []markdownBlock
+	}{{"block starts", starts}, {"blank lines", blankLineBlocks(body)}}
+	if !parsed {
+		cuts = cuts[1:]
+	}
+	for _, cut := range cuts {
+		if n := len(cut.blocks); n > commentBlocks {
+			return fmt.Errorf("the comment cut at its %s is %d blocks, past Dispatch's %d-block bound; nothing is posted", cut.name, n, commentBlocks)
+		}
+		under := "the report's start"
+		for i, b := range cut.blocks {
+			block := body[b.from:b.to]
+			for _, l := range strings.Split(block, "\n") {
+				if heading.MatchString(l) {
+					under = fmt.Sprintf("%q", l)
+				}
+			}
+			if units := utf16Units(block); units > commentBlockUnits {
+				first, _, _ := strings.Cut(block, "\n")
+				opening := []rune(first)
+				if len(opening) > 60 {
+					opening = append(opening[:60], '…')
+				}
+				return fmt.Errorf("the comment's block %d, cut at its %s, under %s, opening %q, is %d UTF-16 units, past Dispatch's %d-unit block bound; nothing is posted", i+1, cut.name, under, string(opening), units, commentBlockUnits)
+			}
+		}
+	}
+	return nil
+}
+
 // readingComment is the comment that stands for a reading's report on the consumer's issue: a line
 // that links the whole report at ref, then the report's blocks, each table and list longer than
-// commentRows cut by cutBlock. It refuses a comment any block of which passes commentBlockUnits,
-// naming the block, so no section too long for Dispatch is ever posted.
+// commentRows cut by cutBlock. It refuses a comment checkComment refuses, so nothing Dispatch would
+// refuse for its blocks is ever posted.
 func readingComment(report []string, ref string) (string, error) {
-	blocks := [][]string{{"The whole report, as `ci-test-results reading-report` wrote it: " + ref + ". Each table and list cut below says how many rows the report holds."}}
-	for _, block := range reportBlocks(report) {
-		blocks = append(blocks, cutBlock(block, ref)...)
+	whole := strings.Join(report, "\n")
+	blocks, parsed := blockStarts(whole)
+	if !parsed {
+		blocks = blankLineBlocks(whole)
 	}
-	under := "the report's start"
-	parts := make([]string, len(blocks))
-	for i, block := range blocks {
-		for _, l := range block {
-			if heading.MatchString(l) {
-				under = fmt.Sprintf("%q", l)
-			}
+	parts := []string{"The whole report, as `ci-test-results reading-report` wrote it: " + ref + ". Each table and list cut below says how many rows the report holds."}
+	for i, b := range blocks {
+		from, end := b.from, len(whole)
+		if i == 0 {
+			from = 0
 		}
-		parts[i] = strings.Join(block, "\n")
-		if units := utf16Units(parts[i]); units > commentBlockUnits {
-			opening := []rune(block[0])
-			if len(opening) > 60 {
-				opening = append(opening[:60], '…')
-			}
-			return "", fmt.Errorf("the comment's block %d, under %s, opening %q, is %d UTF-16 units, past Dispatch's %d-unit block bound; nothing is posted", i+1, under, string(opening), units, commentBlockUnits)
+		if i+1 < len(blocks) {
+			end = blocks[i+1].from
 		}
+		parts = append(parts, cutBlock(whole, from, end, b.node, ref)...)
 	}
-	return strings.Join(parts, "\n\n") + "\n", nil
+	body := strings.Join(parts, "\n\n") + "\n"
+	if err := checkComment(body); err != nil {
+		return "", err
+	}
+	return body, nil
 }
 
 // readingArtifactName names the report's artifact after the reading's Actions run, read from the
@@ -404,24 +508,103 @@ func readingArtifactName(invocationRaw, summaryRaw []byte) (string, error) {
 	return fmt.Sprintf("ci-reading-%d.txt", run), nil
 }
 
-// postReading attaches the report at output to the issue as the file name, then posts body, the
-// comment built to link it at ref. Dispatch names the file by its own answer, which differs from
-// ref only where ref's slug is taken; the comment is then built and checked again with the
-// reference the answer names.
-func postReading(ctx context.Context, issue, name, output string, report []string, ref, body string) error {
-	var answer bytes.Buffer
-	upload := exec.CommandContext(ctx, "dispatch", "artifact", "--issue", issue, "--name", name, "--path", output)
-	upload.Stdout, upload.Stderr = io.MultiWriter(os.Stdout, &answer), os.Stderr
-	if err := upload.Run(); err != nil {
-		return fmt.Errorf("dispatch artifact --issue %s --name %s: %w; no comment is posted", issue, name, err)
+// heldReport is the slug of the issue's artifact named name and the sha256 of its latest version,
+// as `dispatch api` lists the issue's artifacts; found is false where the issue holds none so named.
+func heldReport(ctx context.Context, issue, name string) (slug, digest string, found bool, err error) {
+	list := exec.CommandContext(ctx, "dispatch", "api", "--path", "/api/v1/issues/"+issue+"/artifacts")
+	list.Stderr = os.Stderr
+	out, err := list.Output()
+	if err != nil {
+		return "", "", false, fmt.Errorf("dispatch api --path /api/v1/issues/%s/artifacts: %w; nothing is posted", issue, err)
 	}
-	named := regexp.MustCompile(`dispatch://` + regexp.QuoteMeta(issue) + `/artifact/[a-z0-9]+(-[a-z0-9]+)*`).FindString(answer.String())
-	if named == "" {
-		return fmt.Errorf("dispatch artifact's answer names no dispatch://%s/artifact/ reference for %s; no comment is posted", issue, name)
+	var artifacts []struct {
+		Name     string `json:"name"`
+		Slug     string `json:"slug"`
+		Versions []struct {
+			Number int    `json:"number"`
+			SHA256 string `json:"sha256"`
+		} `json:"versions"`
 	}
-	if named != ref {
-		var err error
-		if body, err = readingComment(report, named); err != nil {
+	if err := json.Unmarshal(out, &artifacts); err != nil {
+		return "", "", false, fmt.Errorf("the artifacts of %s: %w; nothing is posted", issue, err)
+	}
+	for _, a := range artifacts {
+		if a.Name != name {
+			continue
+		}
+		latest := 0
+		for _, v := range a.Versions {
+			if v.Number > latest {
+				latest, digest = v.Number, v.SHA256
+			}
+		}
+		return a.Slug, digest, true, nil
+	}
+	return "", "", false, nil
+}
+
+// writeReport writes report to output, which must not exist yet or must hold report already, as
+// the one a run that stopped after writing it left.
+func writeReport(output string, report []byte) error {
+	err := writeNew(output, report)
+	if !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if held, readErr := os.ReadFile(output); readErr == nil && bytes.Equal(held, report) {
+		return nil
+	}
+	return err
+}
+
+// postReading attaches the report to the issue as the file name and posts the comment that links
+// it, once that comment passes checkComment. A file the issue already holds under name with the
+// report's text is the one an earlier run attached, and is linked as it stands, so a run that
+// stopped after its upload can run again; one that holds other text refuses the post. Dispatch
+// names a new upload in its answer, whose slug differs from the expected one only where that one
+// is taken; the comment is then built and checked again with the reference the answer names.
+func postReading(ctx context.Context, issue, name, output string, lines []string, report []byte) error {
+	// Dispatch spells an artifact's slug as its name with each run of characters other than a
+	// lower-case letter or a digit written as one dash, so of this name only the "." changes.
+	ref := "dispatch://" + issue + "/artifact/" + strings.ReplaceAll(name, ".", "-")
+	body, err := readingComment(lines, ref)
+	if err != nil {
+		return err
+	}
+	relink := func(named string) (err error) {
+		if named != ref {
+			ref = named
+			body, err = readingComment(lines, named)
+		}
+		return err
+	}
+	slug, held, found, err := heldReport(ctx, issue, name)
+	if err != nil {
+		return err
+	}
+	if found {
+		if digest := fmt.Sprintf("%x", sha256.Sum256(report)); held != digest {
+			return fmt.Errorf("%s already holds %s with sha256 %s, not the report's %s; nothing is posted", issue, name, held, digest)
+		}
+		if err := relink("dispatch://" + issue + "/artifact/" + slug); err != nil {
+			return err
+		}
+		fmt.Printf("%s already holds %s with the report's text: %s\n", issue, name, ref)
+	}
+	if err := writeReport(output, report); err != nil {
+		return err
+	}
+	if !found {
+		var answer bytes.Buffer
+		upload := exec.CommandContext(ctx, "dispatch", "artifact", "--issue", issue, "--name", name, "--path", output)
+		upload.Stdout, upload.Stderr = io.MultiWriter(os.Stdout, &answer), os.Stderr
+		if err := upload.Run(); err != nil {
+			return fmt.Errorf("dispatch artifact --issue %s --name %s: %w; no comment is posted", issue, name, err)
+		}
+		named := regexp.MustCompile(`dispatch://` + regexp.QuoteMeta(issue) + `/artifact/[a-z0-9]+(-[a-z0-9]+)*`).FindString(answer.String())
+		if named == "" {
+			return fmt.Errorf("dispatch artifact's answer names no dispatch://%s/artifact/ reference for %s; no comment is posted", issue, name)
+		}
+		if err := relink(named); err != nil {
 			return err
 		}
 	}
@@ -429,7 +612,7 @@ func postReading(ctx context.Context, issue, name, output string, report []strin
 	comment.Stdin = strings.NewReader(body)
 	comment.Stdout, comment.Stderr = os.Stdout, os.Stderr
 	if err := comment.Run(); err != nil {
-		return fmt.Errorf("dispatch comment --issue %s: %w; the report is attached as %s", issue, err, named)
+		return fmt.Errorf("dispatch comment --issue %s: %w; the report is attached as %s", issue, err, ref)
 	}
 	return nil
 }
@@ -439,7 +622,7 @@ func readingReportCommand(ctx context.Context, args []string) (int, error) {
 	summaryPath := flags.String("summary", "", "the public reading.json of the reading")
 	keysPath := flags.String("keys", "", "the keys.json a recording of the reader wrote: each citation marker and ACME key, and what it stands for")
 	concurrentPath := flags.String("concurrent", "", "the consumer's concurrent CI changes, one `#<pull request> <issue key>` a line")
-	output := flags.String("output", "", "new file for the full private report")
+	output := flags.String("output", "", "new file for the full private report; with --post-issue, one that holds that report already is taken as it is")
 	post := flags.String("post-issue", "", "the consumer's issue key: attach the report there as a .txt file, then post a comment that links it")
 	invocationPath := flags.String("invocation", "", "with --post-issue, the invocation.json of the run that wrote the summary, whose run names the attached file")
 	if err := flags.Parse(args); err != nil {
@@ -489,17 +672,7 @@ func readingReportCommand(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	// Dispatch spells an artifact's slug as its name with each run of characters other than a
-	// lower-case letter or a digit written as one dash, so of this name only the "." changes.
-	ref := "dispatch://" + *post + "/artifact/" + strings.ReplaceAll(name, ".", "-")
-	body, err := readingComment(lines, ref)
-	if err != nil {
-		return 1, err
-	}
-	if err := writeNew(*output, report); err != nil {
-		return 1, err
-	}
-	if err := postReading(ctx, *post, name, *output, lines, ref, body); err != nil {
+	if err := postReading(ctx, *post, name, *output, lines, report); err != nil {
 		return 1, err
 	}
 	return 0, nil
