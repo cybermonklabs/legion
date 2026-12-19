@@ -1,10 +1,11 @@
 package stream_test
 
 // The shim–listener integration test: the real `legion worker-shim` binary, built from
-// cmd/legion by this test, dials the real Listener — over a unix socket and over TCP — and
-// bridges a fake Oh My Pi, which is this test binary re-executed. Neither end is a stand-in: the
-// hello, its ack, the spawn that waits for the ack, the prompt and its turn, the shim's dedupe of a
-// repeated delivery, and the reconnect across a daemon restart all run through the code that ships.
+// cmd/legion (by Bazel, or by this test under go test: buildLegion), dials the real Listener —
+// over a unix socket and over TCP — and bridges a fake Oh My Pi, which is this test binary
+// re-executed. Neither end is a stand-in: the hello, its ack, the spawn that waits for the ack,
+// the prompt and its turn, the shim's dedupe of a repeated delivery, and the reconnect across a
+// daemon restart all run through the code that ships.
 
 import (
 	"bufio"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -63,7 +65,10 @@ const (
 
 var (
 	legionOnce sync.Once
+	// legionDir is the directory a go test run builds `legion` into, which TestMain removes; a
+	// Bazel run names its built binary and makes none.
 	legionDir  string
+	legionPath string
 	legionErr  error
 )
 
@@ -222,20 +227,26 @@ func fakeOMP() int {
 	return 0
 }
 
-// buildLegion builds cmd/legion once per test binary: the shim under test is the real command. A
-// copy started as the fake OMP builds nothing (fakeOMPCopyRefusal): it runs no shim, and in a build
-// without TestMain no TestMain would remove what it built.
+// buildLegion is cmd/legion's `legion`, once per test binary: the shim under test is the real
+// command. Under Bazel it is the binary the target names in LEGION_TEST_BUILD_LEGION
+// (testbin.Built); under go test this binary builds it in the checkout. A copy started as the fake
+// OMP builds nothing (fakeOMPCopyRefusal): it runs no shim, and in a build without TestMain no
+// TestMain would remove what it built.
 func buildLegion(t *testing.T) string {
 	t.Helper()
 	if err := fakeOMPCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
 	legionOnce.Do(func() {
+		var built bool
+		if legionPath, built, legionErr = testbin.Built("LEGION_TEST_BUILD_LEGION"); built || legionErr != nil {
+			return
+		}
 		if legionDir, legionErr = os.MkdirTemp("", "legion-it-bin"); legionErr != nil {
 			return
 		}
-		build := exec.Command("go", "build", "-o", filepath.Join(legionDir, "legion"),
-			"github.com/sjawhar/legion/daemon/cmd/legion")
+		legionPath = filepath.Join(legionDir, "legion")
+		build := exec.Command("go", "build", "-o", legionPath, "github.com/sjawhar/legion/daemon/cmd/legion")
 		if build.Dir, legionErr = testcheckout.Find(); legionErr != nil {
 			return
 		}
@@ -247,7 +258,7 @@ func buildLegion(t *testing.T) string {
 	if legionErr != nil {
 		t.Fatal(legionErr)
 	}
-	return filepath.Join(legionDir, "legion")
+	return legionPath
 }
 
 // lockedBuffer collects one process's output or one listener's log while the test reads it.

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The composite actions `.github/actions/architecture-check` and `.github/actions/spec-check`
+  install the Go that this repository's root `go.work` names, where they read
+  `packages/envoy/go.mod`. With `go: path`, `architecture-check` compares the release of the Go on
+  `PATH` with the `toolchain` line of `go.work`, else its `go` line, and its refusal names
+  `go.work`. A caller that installs its own Go installs the release `go.work` names; today it is
+  the release `packages/envoy/go.mod` names too, go 1.27.3.
+time: 2026-12-18T21:43:25Z
+custom:
+    Issue: INFRA-8857
