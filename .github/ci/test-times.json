@@ -1004,14 +1004,6 @@
       "uncached_seconds": 2.5,
       "uncached_runs": ["49384059347"]
     },
-    "//packages/daemon/internal/testport:testport_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384059347"]
-    },
-    "//packages/daemon/internal/testtmp:testtmp_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384059347"]
-    },
     "//packages/daemon/internal/testtypes:testtypes_test": {
       "uncached_seconds": 0.1,
       "uncached_runs": ["49384059347"]
