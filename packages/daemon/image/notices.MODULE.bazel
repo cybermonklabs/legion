@@ -52,7 +52,7 @@ http_file(
 
 http_file(
     name = "notices_bazelbuild_bazel_third_party_build",
-    downloaded_file_path = "8.9.0/BUILD",
+    downloaded_file_path = "8.9.0/BUILD.txt",
     sha256 = "09d82629d45c9934000c78a549ce007f9fb5ac1cf3e8eafc8428194e7629ed39",
     urls = ["https://raw.githubusercontent.com/bazelbuild/bazel/b8ba1a3e027f566d2b22b9a51d2f946cadc9830d/third_party/BUILD"],
 )

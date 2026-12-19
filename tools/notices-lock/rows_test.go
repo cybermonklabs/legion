@@ -48,7 +48,8 @@ func parseRows(t *testing.T, text string) []parsedRow {
 // repository they name and a local server of their files: every request must come out as one row,
 // named by its repository and path, whose address is the file at the commit its tag names, the
 // commit an annotated tag peels to among them, whose sha256 is that of the bytes the server served
-// there, and whose downloaded_file_path is the tag and the file's name. --check passes the rows.
+// there, and whose downloaded_file_path is the tag and the file's name, BUILD.txt for Bazel's
+// third_party/BUILD. --check passes the rows.
 func TestTheRowsBindEachReadToTheCommitItsTagNamesAndTheBytesThere(t *testing.T) {
 	reqs := requests(capturePins(t))
 	s := newSources(t, reqs)
@@ -74,7 +75,11 @@ func TestTheRowsBindEachReadToTheCommitItsTagNamesAndTheBytesThere(t *testing.T)
 		if want := githubRaw + req.repo + "/" + commit + "/" + req.path; row.url != want {
 			t.Errorf("%s %s: the row reads %s, want %s, the file at the commit the tag names", req.repo, req.path, row.url, want)
 		}
-		if want := req.tag + "/" + filepath.Base(req.path); row.downloaded != want {
+		want := req.tag + "/" + filepath.Base(req.path)
+		if req.path == "third_party/BUILD" {
+			want = req.tag + "/BUILD.txt"
+		}
+		if row.downloaded != want {
 			t.Errorf("%s %s: downloaded_file_path %s, want %s", req.repo, req.path, row.downloaded, want)
 		}
 		data, ok := served[s.path(req)]
@@ -117,6 +122,36 @@ func TestTheCheckNamesEachRowAMovedHomeLeftStale(t *testing.T) {
 	}
 	if lines := strings.Count(err.Error(), "\n") + 1; lines != 1 {
 		t.Errorf("the check names %d rows, want the one row of the gh release: %v", lines, err)
+	}
+}
+
+// A row that downloads Bazel's third_party/BUILD as <tag>/BUILD, a file Bazel reads as a package
+// boundary inside the row's file/, is not the row notices-lock writes: the check names it.
+func TestTheCheckNamesARowThatDownloadsABuildFileAsBUILD(t *testing.T) {
+	reqs := requests(capturePins(t))
+	path := writeEarlierRows(t)
+	if err := newSources(t, reqs).rowsWriter().write(testContext(t), reqs, path); err != nil {
+		t.Fatal(err)
+	}
+	stale := strings.Replace(readFile(t, path), `downloaded_file_path = "8.9.0/BUILD.txt",`, `downloaded_file_path = "8.9.0/BUILD",`, 1)
+	if !strings.Contains(stale, `downloaded_file_path = "8.9.0/BUILD",`) {
+		t.Fatalf("the rows hold no row that downloads 8.9.0/BUILD:\n%s", stale)
+	}
+	if err := os.WriteFile(path, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := check(reqs, path)
+	if err == nil {
+		t.Fatal("the check passes a row that downloads third_party/BUILD as 8.9.0/BUILD")
+	}
+	for _, says := range []string{
+		`the row notices_bazelbuild_bazel_third_party_build reads ["` + githubRaw + `bazelbuild/bazel/`,
+		`/third_party/BUILD"] at "8.9.0/BUILD", where a row reads one ` + githubRaw + `<repo>/<commit>/<path> at <tag>/BUILD.txt`,
+		"holds no row notices_bazelbuild_bazel_third_party_build, the file third_party/BUILD of bazelbuild/bazel at 8.9.0, which .bazelversion gives: run notices-lock",
+	} {
+		if !strings.Contains(err.Error(), says) {
+			t.Errorf("the check says %q, want %q", err, says)
+		}
 	}
 }
 

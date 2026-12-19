@@ -64,9 +64,23 @@ func rowName(req request) string {
 	return b.String()
 }
 
-// downloadedPath is the row's downloaded_file_path: the tag, then the file's base name, from which
-// the image derives the release a notice names.
-func downloadedPath(req request) string { return req.tag + "/" + path.Base(req.path) }
+// bazelFileNames are the names Bazel reads as a package's or a repository's own file. Inside an
+// http_file's file/, a file of one of these names is a package boundary that cuts the file off
+// from the row's //file target, so a row downloads such a file with .txt after its name.
+var bazelFileNames = []string{"BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel"}
+
+// downloadedName is the name a row downloads the file at p as.
+func downloadedName(p string) string {
+	name := path.Base(p)
+	if slices.Contains(bazelFileNames, name) {
+		return name + ".txt"
+	}
+	return name
+}
+
+// downloadedPath is the row's downloaded_file_path: the tag, then the file's downloaded name, from
+// which the image derives the release a notice names.
+func downloadedPath(req request) string { return req.tag + "/" + downloadedName(req.path) }
 
 // write reads the source of every request and replaces the rows file at path with their rows.
 // Where a tag or a file could not be read, it names each one that failed and leaves path as it was.
@@ -247,12 +261,13 @@ func check(reqs []request, rowsPath string) error {
 			m = rawAddress.FindStringSubmatch(urls[0])
 		}
 		downloaded := stringAttr(call, "downloaded_file_path")
-		tag, ok := "", false
+		tag, ok, file := "", false, "<file>"
 		if m != nil {
-			tag, ok = strings.CutSuffix(downloaded, "/"+path.Base(m[3]))
+			file = downloadedName(m[3])
+			tag, ok = strings.CutSuffix(downloaded, "/"+file)
 		}
 		if m == nil || !ok || tag == "" {
-			problems = append(problems, fmt.Errorf("%s:%d: the row %s reads %q at %q, where a row reads one %s<repo>/<commit>/<path> at <tag>/<file>", rowsPath, line.Line, name, urls, downloaded, githubRaw))
+			problems = append(problems, fmt.Errorf("%s:%d: the row %s reads %q at %q, where a row reads one %s<repo>/<commit>/<path> at <tag>/%s", rowsPath, line.Line, name, urls, downloaded, githubRaw, file))
 			continue
 		}
 		rows[name] = written{repo: m[1], path: m[3], tag: tag, line: line.Line}
