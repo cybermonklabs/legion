@@ -40,7 +40,7 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 	if err != nil {
 		return 0, err
 	}
-	id, err := w.client.CreateCheckRun(call.ctx, call.token, call.owner, call.name, post)
+	id, err := w.client.CreateCheckRun(call.ctx, call.grant.Placeholder, call.owner, call.name, post)
 	return id, call.failure(err)
 }
 
@@ -72,7 +72,7 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 	if err != nil {
 		return "", err
 	}
-	commit, err := w.client.SquashMergePullRequest(call.ctx, call.token, call.owner, call.name, number, head)
+	commit, err := w.client.SquashMergePullRequest(call.ctx, call.grant.Placeholder, call.owner, call.name, number, head)
 	return commit, call.mergeFailure(err)
 }
 
@@ -81,7 +81,7 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head s
 	if err != nil {
 		return "", err
 	}
-	request, err := w.client.MergePullRequestAsync(call.ctx, call.token, call.owner, call.name, top, head)
+	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head)
 	return request, call.mergeFailure(err)
 }
 
@@ -91,7 +91,7 @@ func (w LandWrites) StackMerge(ctx context.Context, repo string, top int, reques
 	if err != nil {
 		return mergebot.StackMerge{}, err
 	}
-	state, err := w.client.MergeRequestStatus(call.ctx, call.token, call.owner, call.name, top, request)
+	state, err := w.client.MergeRequestStatus(call.ctx, call.grant.Placeholder, call.owner, call.name, top, request)
 	if err != nil {
 		return mergebot.StackMerge{}, call.failure(err)
 	}
@@ -155,14 +155,12 @@ func landProfile(workflows bool) string {
 const placeholderLife = time.Hour
 
 // grantCall is one land write's call: its context, which carries the grant
-// (brokertokens.WithGrant), the repository's owner and name, the grant, whose placeholder the call
-// carries as its token, and the grant's credentials, which no error of the call may print.
+// (brokertokens.WithGrant), the repository's owner and name, and the grant, whose placeholder the
+// call carries as its token, and whose credentials no error of the call may print.
 type grantCall struct {
 	ctx         context.Context
 	owner, name string
-	token       string
 	grant       brokertokens.Grant
-	credentials []string
 }
 
 // write is a write's call to repo with profile's grant. The placeholder is registered as a token
@@ -182,7 +180,7 @@ func (w LandWrites) write(ctx context.Context, repo, profile string) (grantCall,
 		expires = time.Now().Add(placeholderLife)
 	}
 	w.client.RegisterInstallationToken(grant.Placeholder, brokertokens.WriterInstallationID, expires)
-	return grantCall{ctx: brokertokens.WithGrant(ctx, grant), owner: owner, name: name, token: grant.Placeholder, grant: grant, credentials: grant.Credentials()}, nil
+	return grantCall{ctx: brokertokens.WithGrant(ctx, grant), owner: owner, name: name, grant: grant}, nil
 }
 
 // redacted stands in an error's text for a credential taken out of it.
@@ -191,27 +189,29 @@ const redacted = "[redacted]"
 // redact is text with each credential of the call taken out, and with the start of one that a
 // cut of GitHub's text left right before the cut's `…` (githubapp.ShownBody) taken out too.
 func (c grantCall) redact(text string) string {
-	for _, credential := range c.credentials {
+	credentials := c.grant.Credentials()
+	for _, credential := range credentials {
 		text = strings.ReplaceAll(text, credential, redacted)
 	}
-	var shown strings.Builder
-	for {
-		head, rest, cut := strings.Cut(text, "…")
-		if !cut {
-			shown.WriteString(head)
-			return shown.String()
-		}
-		for _, credential := range c.credentials {
-			for n := min(len(credential)-1, len(head)); n > 0; n-- {
-				if strings.HasSuffix(head, credential[:n]) {
-					head = head[:len(head)-n] + redacted
-					break
-				}
+	pieces := strings.Split(text, "…")
+	for i := range len(pieces) - 1 {
+		pieces[i] = redactCredentialStart(pieces[i], credentials)
+	}
+	return strings.Join(pieces, "…")
+}
+
+// redactCredentialStart is head with the longest start of each credential that head ends with
+// taken out.
+func redactCredentialStart(head string, credentials []string) string {
+	for _, credential := range credentials {
+		for n := min(len(credential)-1, len(head)); n > 0; n-- {
+			if strings.HasSuffix(head, credential[:n]) {
+				head = head[:len(head)-n] + redacted
+				break
 			}
 		}
-		shown.WriteString(head + "…")
-		text = rest
 	}
+	return head
 }
 
 // failure is err, an error of the call, as a grantCallError, nil for nil.

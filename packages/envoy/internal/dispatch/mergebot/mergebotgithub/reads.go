@@ -68,13 +68,14 @@ func (r Reads) WithWriterApp(id int64, slug string) Reads {
 	return r
 }
 
-// writerApp is the App the bot's writes are made as: the one WithWriterApp named, else the
-// client's own, which an App without a slug does not identify.
-func (r Reads) writerApp(ctx context.Context) (int64, string, error) {
+// writerSlug is the slug of the App the bot's writes are made as: the one WithWriterApp named,
+// else the client's own, which an App without a slug does not identify.
+func (r Reads) writerSlug(ctx context.Context) (string, error) {
 	if r.writer != nil {
-		return r.writer.id, r.writer.slug, nil
+		return r.writer.slug, nil
 	}
-	return r.client.AppIdentity(ctx)
+	_, slug, err := r.client.AppIdentity(ctx)
+	return slug, err
 }
 
 // listAttemptJobs is shared by both evidence views. Only staging asks whether
@@ -503,7 +504,7 @@ func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, er
 }
 
 // EventRuns lists ci.yaml's runs of event at the exact commit that the App making the bot's writes
-// started (writerApp), each as its first attempt: a staging's push run (mergebot.StagingRunEvent).
+// started (writerSlug), each as its first attempt: a staging's push run (mergebot.StagingRunEvent).
 // A run another account's push started at the same commit is none of the bot's, whatever its
 // branch. The caller picks the run of its own branch.
 func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
@@ -511,7 +512,7 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 	if err != nil {
 		return nil, err
 	}
-	_, slug, err := r.writerApp(ctx)
+	slug, err := r.writerSlug(ctx)
 	if err != nil || slug == "" {
 		return nil, fmt.Errorf("cannot identify the App whose %s runs are the bot's: %w", event, err)
 	}
