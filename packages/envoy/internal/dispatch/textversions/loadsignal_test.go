@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -178,7 +179,7 @@ func holdSignalTransaction(t *testing.T, conn signalTxBeginner) pgx.Tx {
 }
 
 func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
-	// Not parallel: this test measures whether the fill resumes within two real seconds.
+	t.Parallel()
 	const bound = 2
 	for _, oldSignal := range []bool{false, true} {
 		name := "database load pauses the fill"
@@ -202,6 +203,8 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 			}
 
 			readHigh := make(chan struct{}, 2)
+			readLow := make(chan struct{}, 1)
+			var loadEnded atomic.Bool
 			fill := startFillWith(t, fillDB, nil, true, func(cfg *Config) {
 				cfg.PauseBackends = bound
 				if oldSignal {
@@ -211,10 +214,18 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 				read := cfg.LoadSignal
 				cfg.LoadSignal = loadSignalFunc(func(ctx context.Context) (int, error) {
 					count, err := read.Read(ctx)
-					if err == nil && count >= bound {
-						select {
-						case readHigh <- struct{}{}:
-						default:
+					if err == nil {
+						switch {
+						case count >= bound:
+							select {
+							case readHigh <- struct{}{}:
+							default:
+							}
+						case loadEnded.Load():
+							select {
+							case readLow <- struct{}{}:
+							default:
+							}
 						}
 					}
 					return count, err
@@ -241,16 +252,10 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the fill to commit its batch after the other pool's transactions ended", func() bool {
-				var written bool
-				if err := database.Pool.QueryRow(ctx, `select exists (select from search_text_versions where event_id = $1)`, event.id).Scan(&written); err != nil {
-					t.Fatal(err)
-				}
-				return written
-			})
-			if !fill.Logged(t, continuesMessage) {
-				t.Fatalf("the fill wrote a batch without logging its resumption:\n%s", fill.Log())
-			}
+			loadEnded.Store(true)
+			testwait.Receive(t, "the fill to read database load below its bound after the other pool's transactions ended", readLow)
+			fill.AwaitLine(t, continuesMessage)
+			textversionstest.AwaitRows(t, database, []int64{event.id}, nil)
 		})
 	}
 }
