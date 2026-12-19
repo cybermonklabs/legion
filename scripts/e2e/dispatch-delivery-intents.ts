@@ -810,6 +810,13 @@ if (mode === "timing") {
       }
     };
     pgss();
+    const serverLines = (start: number, label: string) => {
+      const lines = readFileSync(dispatchLogFile).subarray(start).toString("utf8").split("\n");
+      for (const line of lines.filter((l) => l.trim() !== "" && !l.includes(requestLine)).slice(0, 80)) {
+        console.log(`log ${label}: ${line.slice(0, 300)}`);
+      }
+    };
+    if (size === 10) serverLines(from, "cold");
     if (size === 10) {
       const warmMarker = (index: number) => markerFor(`warm${size}-${String(index).padStart(2, "0")}`);
       psql("select 1 from (select pg_stat_statements_reset()) r", "reset the statement statistics");
@@ -824,6 +831,7 @@ if (mode === "timing") {
         `burst warm: ${size} more at once on the same server: p50 ${percentileOf(warmTimes, 0.5)}ms p95 ${percentileOf(warmTimes, 0.95)}ms p99 ${percentileOf(warmTimes, 0.99)}ms (${warmTimes.join(" ")})`
       );
       pgss();
+      serverLines(warmFrom, "warm");
     }
     if (burstTimes.length !== size) {
       burstFaults.push(`the burst of ${size} left ${burstTimes.length} access lines, not ${size}`);
