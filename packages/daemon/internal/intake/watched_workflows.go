@@ -128,7 +128,6 @@ type WatchedRun struct {
 	EventID    string
 }
 
-// failed reports whether the run's conclusion is one of failedConclusions.
 func (r WatchedRun) failed() bool {
 	return slices.Contains(failedConclusions, r.Conclusion)
 }
@@ -139,7 +138,6 @@ func (r WatchedRun) workflow() string {
 	return r.Workflow.Repository.String() + "/" + r.Workflow.File
 }
 
-// ended is the run's end, or now's answer where the event gives none.
 func (r WatchedRun) ended(now func() time.Time) time.Time {
 	if r.EndedAt.IsZero() {
 		return now()
@@ -331,9 +329,10 @@ func (f *watchedFolds) fold(run WatchedRun, alert alertline.Alert, now func() ti
 }
 
 // end records run, a successful run of a watched workflow, so that the workflow's next failed run
-// opens a new alert: a failed run that ends after it shares no alert whose first run ended before
-// it. A failed run that ended before it, delivered late, still shares the alert it belongs to. A
-// nil fold records nothing.
+// opens a new alert: a failed run that ends after it shares no alert whose first run ended by it,
+// a success in the same second as that first run counting as after it, since whole-second ends
+// cannot order the two. A failed run that ended before it, delivered late, still shares the alert
+// it belongs to. A nil fold records nothing.
 func (f *watchedFolds) end(run WatchedRun, now func() time.Time) {
 	if f == nil {
 		return
@@ -365,8 +364,8 @@ func (f *watchedFolds) kept(run WatchedRun, at time.Time) *workflowFolds {
 // alertOf is the alert of the workflow that a failed run, whose own alert is keyed key and which
 // ended at at, belongs to: the alert that counts it already, so a run delivered again keeps its
 // alert; else the latest-opened alert whose first run ended at or before at and less than
-// foldWindow before it, with no successful run of the workflow ending after that first run and by
-// at; else none.
+// foldWindow before it, with no successful run of the workflow ending between that first run's end
+// and at, both included (watchedFolds.end); else none.
 func (w *workflowFolds) alertOf(key string, at time.Time) *watchedFold {
 	var belongs *watchedFold
 	for _, alert := range w.alerts {
@@ -376,7 +375,7 @@ func (w *workflowFolds) alertOf(key string, at time.Time) *watchedFold {
 		if at.Before(alert.opened) || at.Sub(alert.opened) >= foldWindow || (belongs != nil && !alert.opened.After(belongs.opened)) {
 			continue
 		}
-		if !slices.ContainsFunc(w.successes, func(ended time.Time) bool { return ended.After(alert.opened) && !ended.After(at) }) {
+		if !slices.ContainsFunc(w.successes, func(ended time.Time) bool { return !ended.Before(alert.opened) && !ended.After(at) }) {
 			belongs = alert
 		}
 	}

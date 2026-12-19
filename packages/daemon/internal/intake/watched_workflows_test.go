@@ -619,8 +619,9 @@ func TestFailedRunsOfTwoWatchedWorkflowsAreTwoAlerts(t *testing.T) {
 // A successful run of a watched workflow ends the sharing of its alert: a failed run that ends
 // after the success opens a new alert, though within 15 minutes of the first, while a failed run
 // that ended before the success, delivered after it, still shares the alert it belongs to. A
-// success of another workflow, and one that ended before an alert's first run, delivered late,
-// end nothing.
+// success in the same second as an alert's first run, whose order whole-second ends cannot tell,
+// ends that alert's sharing too. A success of another workflow, and one that ended before an
+// alert's first run, delivered late, end nothing.
 func TestASuccessfulRunEndsItsWatchedWorkflowsAlert(t *testing.T) {
 	t.Parallel()
 	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
@@ -641,6 +642,12 @@ func TestASuccessfulRunEndsItsWatchedWorkflowsAlert(t *testing.T) {
 	assertFolds(t, spec, []foldStep{{shared, "run/acme/gadgets/74/1", foldedText(shared, 2, "2026-11-30T05:05:00Z", thisNewest), ""}})
 	spec.watched.folds.end(foldedRun(nightly, 70, "success", -time.Minute), spec.Now)
 	assertFolds(t, spec, []foldStep{{stillShared, "run/acme/gadgets/74/1", foldedText(stillShared, 3, "2026-11-30T05:05:00Z", thisNewest), ""}})
+
+	deployFirst := foldedRun(deploy, 83, "failure", 10*time.Minute)
+	deployNext := foldedRun(deploy, 85, "failure", 11*time.Minute)
+	assertFolds(t, spec, []foldStep{{deployFirst, "run/acme/gadgets/83/1", deployFirst.alert("ACME", "").Text, ""}})
+	spec.watched.folds.end(foldedRun(deploy, 84, "success", 10*time.Minute), spec.Now)
+	assertFolds(t, spec, []foldStep{{deployNext, "run/acme/gadgets/85/1", deployNext.alert("ACME", "").Text, ""}})
 }
 
 // The fold keeps the cancelled run's own rule: a cancelled run a newer run replaced is quiet and
