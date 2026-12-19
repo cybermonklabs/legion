@@ -94,6 +94,7 @@ func (startup *startupState) startOutbox() {
 		outboxPublisher = running
 	}
 	outboxStopped = make(chan struct{})
+	// Held duty.
 	go func() {
 		defer close(outboxStopped)
 		running.Run(ctx)
