@@ -1,0 +1,8 @@
+{
+  "name": "check-bun-lock-fixture",
+  "private": true,
+  "workspaces": ["member"],
+  "dependencies": {
+    "member": "workspace:*"
+  }
+}

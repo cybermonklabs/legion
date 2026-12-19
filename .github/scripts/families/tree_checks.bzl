@@ -296,8 +296,9 @@ def tree_checks_targets():
     # Job test-arm64: "Check each image stage copies every file its Bun builds read". It runs each
     # Bun build an image stage runs, with the pinned Bun, in the target's own copy of the whole tree
     # on the declared install (bazel/bun/defs.bzl), which runs no install script, as the leg's
-    # `bun install --ignore-scripts` it replaces ran none, and reads every Dockerfile of that copy
-    # with the declared PyYAML.
+    # `bun install --frozen-lockfile --ignore-scripts`, which it no longer reads, runs none, and
+    # reads every Dockerfile of that copy with the declared PyYAML. Its key is the whole tree, as
+    # what it reads is found while it runs, so the cache serves it only for a tree tested again.
     bun_script_test(
         name = "check_image_build_inputs",
         timeout = "long",
@@ -328,6 +329,20 @@ def tree_checks_targets():
         directory = "",
         install = False,
         tags = ["block-network"],
+    )
+
+    # Job test-arm64: check_bun_lock's cases, with the pinned Bun and no network, as the check runs:
+    # a fixture workspace whose bun.lock agrees, one whose manifest names a registry dependency
+    # bun.lock does not resolve, and one whose member's version bun.lock does not hold.
+    tool_harness_test(
+        name = "check_bun_lock_test",
+        src = "check-bun-lock.test.sh",
+        data = native.glob(["testdata/check-bun-lock/**"]) + [
+            "check-bun-lock.sh",
+            "test-lib.sh",
+        ],
+        tags = ["block-network"],
+        tools = ["bun"],
     )
 
     # Job test-arm64: the two halves of the check "Check the daemon API contract: no numbered entry

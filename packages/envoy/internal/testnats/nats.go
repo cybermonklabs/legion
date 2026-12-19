@@ -80,9 +80,10 @@ const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:fa092d225d8f01cf6a2e8dd
 // refuses to run its session consumers on (natsversion.Refusal), and the one server older than the
 // v2.15.0 the listener requires that a test can still start. A test names it only for a behaviour
 // of that server itself: the listener's refusal of it and that refusal's control
-// (session_consumer_scan_live_test.go), and internal/bus's natslive rows that read the
+// (session_consumer_scan_live_test.go), internal/bus's natslive rows that read the
 // consumer-cap behaviour of a server that caps no stream which sets none, and that refuses a
-// change of MaxConsumers on a stream it already holds. CI's test-arm64 job reads this declaration
+// change of MaxConsumers on a stream it already holds, and the daemon's image helper
+// (cmd/natsimage) for nats-server 2.10.29. CI's test-arm64 job reads this declaration
 // and pulls the image before each leg's bazel test; keep it a single-line string constant. A
 // requires-docker target loads //bazel/images:ci_nats_2_10 and passes its tag in
 // LEGION_TEST_TESTNATS_LEGACY_IMAGE.

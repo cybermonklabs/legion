@@ -65,8 +65,8 @@ export const PARSER_BUILD: Wait = {
 export const RIG_STEP: Wait = { part: "a rig.sh step", boundMs: 240_000 };
 
 /**
- * Normal work allowed for a judge-omp row in rig.test.ts, besides the bounds below: profile
- * builds, Docker calls and omp runs. In 19 green CI pull-request and merge-queue runs, the
+ * Normal work allowed for a judge-omp row in rig-judge-omp.test.ts, besides the bounds below:
+ * profile builds, Docker calls and omp runs. In 19 green CI pull-request and merge-queue runs, the
  * slowest measured complete judge row took 2,519.76 to 5,445.92 ms.
  */
 export const JUDGE_ROW_WORK: Wait = { part: "a judge-omp row's normal work", boundMs: 5_446 };
@@ -98,8 +98,8 @@ export const JUDGE_DOCKER_CALL: Wait = {
 };
 
 /**
- * omp's own run in a judge of rig.test.ts: the stand-in omp the rows mount, a bash script that
- * writes the judge's answer file and exits. JUDGE_OMP_ENVIRONMENT gives it to rig.sh as
+ * omp's own run in a judge of rig-judge-omp.test.ts: the stand-in omp the rows mount, a bash script
+ * that writes the judge's answer file and exits. JUDGE_OMP_ENVIRONMENT gives it to rig.sh as
  * SKILL_SCENARIOS_TIMEOUT, which bounds omp inside the container. The bound was set against an
  * earlier reading: when judge-omp's describe had nine rows, they took 47 s together, Docker
  * included. The describe has fewer rows now, and 120 s is still over twice that nine-row total,
@@ -109,13 +109,13 @@ export const JUDGE_DOCKER_CALL: Wait = {
 export const JUDGE_STANDIN_OMP: Wait = { part: "the judge's stand-in omp", boundMs: 120_000 };
 
 /**
- * The wait of one row of judge-omp's describe in rig.test.ts, and of each judge it starts: the
- * row's normal work (JUDGE_ROW_WORK) and one Docker call's bound, the largest of them, the run's,
- * which is the daemon's part (JUDGE_DOCKER_CALL) and omp's own (JUDGE_STANDIN_OMP). A call its
- * bound ends ends the judge at once with rig.sh's refusal, with no further call and no further
- * pull, and the row at once with that refusal, starting no judge after it; each later row of the
- * describe that needs Docker fails at once with the same refusal. So a stalled daemon costs the
- * describe one call's bound, not the sum of every call's.
+ * The wait of one row of judge-omp's describe in rig-judge-omp.test.ts, and of each judge it
+ * starts: the row's normal work (JUDGE_ROW_WORK) and one Docker call's bound, the largest of them,
+ * the run's, which is the daemon's part (JUDGE_DOCKER_CALL) and omp's own (JUDGE_STANDIN_OMP). A
+ * call its bound ends ends the judge at once with rig.sh's refusal, with no further call and no
+ * further pull, and the row at once with that refusal, starting no judge after it; each later row
+ * of the describe that needs Docker fails at once with the same refusal. So a stalled daemon costs
+ * the describe one call's bound, not the sum of every call's.
  */
 export const JUDGE_OMP: Wait = {
   part: "rig.sh judge-omp",
@@ -129,10 +129,11 @@ export const JUDGE_OMP_ENVIRONMENT: Readonly<Record<string, string>> = {
 };
 
 /**
- * One Docker call of `rig.sh judge-image`, the pull judge-omp's describe in rig.test.ts makes once,
- * in a hook, so that no row waits for it: the image's inspect, or one pull of it. Its bound is at
- * least twice the slowest pull CI read, 119,329.07 ms, so a pull a row's JUDGE_DOCKER_CALL would
- * refuse is made here. JUDGE_IMAGE_ENVIRONMENT gives it to rig.sh as SKILL_SCENARIOS_DOCKER_TIMEOUT.
+ * One Docker call of `rig.sh judge-image`, the pull judge-omp's describe in rig-judge-omp.test.ts
+ * makes once, in a hook, so that no row waits for it: the image's inspect, or one pull of it. Its
+ * bound is at least twice the slowest pull CI read, 119,329.07 ms, so a pull a row's
+ * JUDGE_DOCKER_CALL would refuse is made here. A requires-docker target holds the image loaded, and
+ * the hook pulls nothing. JUDGE_IMAGE_ENVIRONMENT gives it to rig.sh as SKILL_SCENARIOS_DOCKER_TIMEOUT.
  */
 export const JUDGE_IMAGE_CALL: Wait = {
   part: "a Docker call of rig.sh judge-image",

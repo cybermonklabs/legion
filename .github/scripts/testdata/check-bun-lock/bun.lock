@@ -1,0 +1,19 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "check-bun-lock-fixture",
+      "dependencies": {
+        "member": "workspace:*",
+      },
+    },
+    "member": {
+      "name": "member",
+      "version": "1.0.0",
+    },
+  },
+  "packages": {
+    "member": ["member@workspace:member"],
+  }
+}
