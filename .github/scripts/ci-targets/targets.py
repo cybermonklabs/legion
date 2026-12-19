@@ -4,7 +4,7 @@
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
 and .github/scripts/edited-migrations-base.sh its base. Its one command:
 
-select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
+select --route <route> [--job <job>] --execution <file> [--impacted <file> [--base <sha>]] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
      wrappers, which only their wrapper runs, without the tests tagged ci-step, which a leg runs
      as a step of its own and never in its part (the test Docker's canary, ci.yaml's "Check the
@@ -17,9 +17,12 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      targets on release and other named dispatches. This placement changes no test population.
      The repository-cache fill still fetches the audits. The universe is the impacted targets
      .github/scripts/ci-targets/impacted.sh wrote on the pull_request route (all of them, //...,
-     where it wrote that pattern), and //... on every other route: group (a merge group, the
-     train or the merge bot's dispatch) requests every required test, and Bazel's test cache
-     answers the ones the change did not touch (root R6), so bazel-diff serves pull requests alone.
+     where it wrote that pattern), which takes --impacted and --base; on the named route given
+     --impacted, the targets that file names (a label pair's manifest, of the pair's own labels),
+     with no --base, which that route neither needs nor reads; and //... on every other route, the
+     named route without --impacted among them: group (a merge group, the train or the merge
+     bot's dispatch) requests every required test, and Bazel's test cache answers the ones the
+     change did not touch (root R6), so bazel-diff serves pull requests alone.
      On the pull_request route an empty answer is a fault, not a pass: every tracked file is data
      of a //:tree check, so a change always reaches a test. The route refuses, as UNKNOWN, an
      impacted file whose lines name no target of this repository, and a change between --base and
@@ -59,8 +62,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      workflow_dispatch starts it (a manual dispatch of main or main-bypass-check.yaml's), leave out
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
-     keeps only the named job's class, slow and merge-group-placement included. A ci-step test is
-     kept or left out by the same rules, by its own tags.
+     keeps only the named job's class, slow and merge-group-placement included, within its
+     universe: the whole class without --impacted, as ci.yaml's named dispatches run it, and only
+     the class's tests the file names with it, which refuses the selection where it names none,
+     since each leg's empty part would prepare nothing and pass. A ci-step test is kept or left
+     out by the same rules, by its own tags.
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
      test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
@@ -734,6 +740,12 @@ def select(args):
             print("select: the change adds, removes or edits an option line of .bazelrc or of an rc file it imports "
                   "(bazel/rc/), which can change what any test runs, so every test is selected", file=sys.stderr)
             universe = None
+    elif args.route == "named" and args.impacted:
+        # A label pair's manifest (.github/ci-notes/ci-job-targets.md, "Routes and events"): the
+        # named job's class within the pair's own labels, which the pull_request route would drop
+        # where they are slow or merge-group-placement. No change base is read: the file names the
+        # labels, not a change.
+        universe = read_impacted(args.impacted)
     else:
         # group (a merge group, the train or the merge bot's dispatch) requests every required
         # test, as full does, and Bazel's test cache answers the ones the change did not touch: root R6.
@@ -798,6 +810,11 @@ def select(args):
             readers.append(label)
         if klass == "browser":
             expected.append(browser_identity(label, tags))
+
+    if args.route == "named" and args.impacted and not chosen[args.job]:
+        raise Refusal(f"{args.impacted} names no test of {args.job}'s {JOBS[args.job][0]} class that the named route "
+                      f"keeps, so each of the job's legs would hold an empty part, prepare nothing and pass: name the "
+                      f"job of the class the file's tests run in")
 
     selected = [label for labels in chosen.values() for label in labels]
     reach, inherited = data_reach(selected, tests)
@@ -947,7 +964,8 @@ def main(argv):
     chooser.add_argument("--route", required=True)
     chooser.add_argument("--job", default="")
     chooser.add_argument("--impacted")
-    chooser.add_argument("--base", help="the change's base, on the pull_request route")
+    chooser.add_argument("--base", help="the change's base, on the pull_request route; the named route, given "
+                                        "--impacted or not, neither needs nor reads it")
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)

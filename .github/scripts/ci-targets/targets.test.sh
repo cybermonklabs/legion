@@ -13,9 +13,13 @@
 # exactly one class population; pull_request leaves out
 # slow and merge-group-placement, which every other route keeps; merge-group, train and manual
 # main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
-# fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
+# fixtures keep e2e_ask_card; the named route takes its job's whole class without --impacted and,
+# given --impacted and no --base, only the class's tests the file names, merge-group-placement and
+# slow among them; the release fixture selects exactly the release-comparison set), the refusals (a
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
-# leg-prepare tag, a browser test tagged requires-docker, ci-step or not, or closed-egress, and on
+# leg-prepare tag, a browser test tagged requires-docker, ci-step or not, or closed-egress, on the
+# named route given --impacted a file that names no test of its job's class (labels of another
+# class, no test, an empty file), and on
 # pull_request an empty answer: an impacted file naming no target of this repository, and a change
 # whose impacted targets hold no test, where an empty change passes; a failed bazel query, the CI tools'
 # dependency query among them, run with --keep_going so Bazel names every missing label and its
@@ -349,14 +353,18 @@ class Graph:
                 "GITHUB_OUTPUT": str(self.output), "GITHUB_RUN_ID": "46000000001", "GITHUB_RUN_ATTEMPT": "2",
                 "GITHUB_SHA": SHA, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_DAILY_PAIR": daily_pair}
 
-    def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge", daily_pair=""):
+    def select(self, route, *, job="", impacted=None, base=True, event="pull_request", ref="refs/pull/1/merge",
+               daily_pair=""):
+        """targets.py select on the route; with impacted, --impacted naming a file of those lines and,
+        unless base is False, --base naming the graph's first commit, as ci.yaml's pull_request
+        route passes both, where a label pair's named route passes --impacted alone."""
         args = ["select", "--route", route, "--out", str(self.out)]
         if job:
             args += ["--job", job]
         if impacted is not None:
             path = self.tmp / "impacted.txt"
             path.write_text("".join(f"{line}\n" for line in impacted))
-            args += ["--impacted", str(path), "--base", self.base]
+            args += ["--impacted", str(path)] + (["--base", self.base] if base else [])
         return self.run(args, event=event, ref=ref, daily_pair=daily_pair)
 
     def run(self, args, **env):
@@ -827,6 +835,34 @@ class Routes(unittest.TestCase):
         unknown = Graph()
         self.assertEqual(unknown.select("named", job="lint").returncode, 1)
         self.assertIn("no job a dispatch can name", unknown.stderr)
+
+    def test_named_given_impacted_takes_only_the_impacted_tests_of_its_class(self):
+        # A label pair's manifest: the named route over the pair's labels, with no --base, which
+        # that route neither needs nor reads. It keeps the placed and the slow test the file names,
+        # and leaves out dispatch_twobuild_same_test, of the same class and placed too but not
+        # named, and the arm64 test the file names.
+        placed = "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test"
+        graph = Graph()
+        result = graph.select("named", job="test-x86_64", impacted=[placed, "//x:x86_slow_test", "//a:arm_test", "//a:lib"],
+                              base=False, event="workflow_dispatch", ref="refs/heads/scratch/pair")
+        self.assertEqual(result.returncode, 0, graph.stderr)
+        self.assertSelected(graph, [], [placed, "//x:x86_slow_test"], [])
+        self.assertEqual(graph.selection()["started"], ["test-x86_64"])
+        population = graph.queries()[0]
+        self.assertTrue(population.startswith('let t = tests(set("//'), population)
+
+    def test_named_refuses_an_impacted_file_that_names_no_test_of_its_class(self):
+        # Each leg's part would be empty, and an empty part prepares nothing and passes: labels of
+        # other classes (a wrong --job), a file that names no test, and an empty file.
+        for impacted in (["//a:arm_test", "//packages/dispatch:e2e_chromium_bus"], ["//a:lib"], []):
+            with self.subTest(impacted=impacted):
+                graph = Graph()
+                result = graph.select("named", job="test-x86_64", impacted=impacted, base=False,
+                                      event="workflow_dispatch")
+                self.assertEqual(result.returncode, 1, graph.stderr)
+                self.assertIn(f"::error::{graph.tmp / 'impacted.txt'} names no test of test-x86_64's x86_64 class",
+                              graph.stderr)
+                self.assertFalse((graph.out / "selection.json").exists())
 
     def test_release_selects_exactly_the_release_comparison_set(self):
         graph = Graph()

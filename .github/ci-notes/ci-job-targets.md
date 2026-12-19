@@ -49,7 +49,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declara
 | `group` | Merge group, authorized train dispatch, or the merge bot's dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
-| `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement` |
+| `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`; `targets.py select` given `--impacted`, which a label pair passes and ci.yaml does not, keeps only that class's tests the file names |
 
 No route selects `ci-inner` tests directly: their wrappers run them.
 The ask-card exclusions use these existing routes; they add no route.
@@ -76,6 +76,9 @@ The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `mer
 This changes test-cache reuse, not selection or route.
 A dispatch that names a job or release comparison has no aggregate `ci-ok` verdict.
 Release and named runs are evidence for that workload, not full CI passes; running the graph checks changes neither population.
+The named route also serves a label pair, a scratch workflow that runs only a change's own labels in jobs set up as each leg is, and writes its selection with `targets.py select --route named --job <job> --impacted <file of its labels>`: the route then keeps only the named job's class within those labels, `slow` and `merge-group-placement` included, which the pull_request route would drop.
+It reads no `--base`, since the file names labels, not a change.
+A file that names no test of that class, such as labels of another class under the wrong `--job`, refuses the selection, since every leg's empty part would prepare nothing and pass.
 
 ## The pull-request gate
 
@@ -137,7 +140,7 @@ Where a read fails, the run tests as with no gate, so a read failure costs runne
 
 ## Graph selection and partitioning
 
-`.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests, and `//...` on every other route.
+`.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests, in the labels an `--impacted` file names on a named route given one (a label pair's), and `//...` on every other route.
 A merge group, the train and the merge bot's dispatch request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
 The impacted universe comes from bazel-diff over the base and head, each hashed in the current run.
 A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.

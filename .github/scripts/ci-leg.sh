@@ -131,9 +131,13 @@
 #             the mode to the tests that inherit it, in their keys;
 #             and, where a target of the part, or the inner test of a wrapper it holds, links the
 #             daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER, a bazel
-#             query), the stamp daemon-go's merge-order unit gave
-#             its run: runtime.bazelrc.d/stamp.bazelrc, two lines, `test:ci --stamp=true` and
-#             `test:ci --workspace_status_command=bazel/go/contract-order-status.sh`, which the
+#             query), or the part holds a test of the worker image (IMAGE_STAMP_TESTS), whose
+#             image links the image's own stamp keys, the stamp of the leg's runs:
+#             runtime.bazelrc.d/stamp.bazelrc, two lines, `test:ci --stamp=true` and
+#             `test:ci --workspace_status_command=<command>`, the command
+#             bazel/go/contract-order-status.sh for the contract order alone, as daemon-go's
+#             merge-order unit stamped its run, packages/daemon/image/status/status-ci.sh for the
+#             image alone, and packages/daemon/image/status/status-ci-ordered.sh for both, which the
 #             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp;
 #             leg/go-tests, the part's Go tests, one label a line (go_tests: each go_test, and
 #             each wrapper whose data holds a ci-inner go_test), whose executed results the
@@ -278,6 +282,12 @@ rc_record=$legdir/runtime.bazelrc.sha256
 # ci-shared-image so that no route selects it and no ordinary run builds it again.
 SMOKE_IMAGE_TARGET=//packages/envoy:smoke_image
 HELD_PORT_IMAGE_TARGET=//packages/envoy/infra/host/heldportwrapper:heldport_image
+# The tests whose image links the worker image's own stamp keys (STABLE_IMAGE_*, the x_defs of
+# //packages/daemon/image/go:legion_image), which prepare stamps with the image's CI status. They
+# are named, not found by a query of the deps the part reaches: such a query loads every package
+# the part reaches and fetches the repository of each branch of each select() on the way, both
+# CPUs' release of each linux_tool among them (bazel/tools/defs.bzl), in every leg.
+IMAGE_STAMP_TESTS=(//packages/daemon/image:probes_test //packages/daemon/image:release_marker_refusal_test)
 # The run from nothing: an output base no other invocation uses, so every action of the set
 # executes, and no convenience symlinks, so bazel-testlogs stays the ordinary run's.
 fresh_base=$RUNNER_TEMP/bazel-from-nothing
@@ -509,12 +519,16 @@ cmd_prepare() {
   # or the inner test a wrapper holds in its data. The worker image's target reads that history
   # too, for the build's LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and needs no
   # stamp. The leg's step "Fetch HEAD's and main's history, without their files" put the history
-  # both read in the checkout before any of this, so nothing is fetched here.
-  local stamped
+  # both read in the checkout before any of this, so nothing is fetched here. The tests of the
+  # rebuilt worker image (IMAGE_STAMP_TESTS) take a stamp too, whose CI status reads no history.
+  local stamped image_tests=() label
   stamped=$(query_part "the part's targets that link the contract order" \
     "attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps($(part_set), 1))")
-  if [ -n "$stamped" ]; then
-    stamp_leg "$stamped"
+  for label in "${IMAGE_STAMP_TESTS[@]}"; do
+    ! holds "$label" || image_tests+=("$label")
+  done
+  if [ -n "$stamped" ] || [ "${#image_tests[@]}" -gt 0 ]; then
+    stamp_leg "$stamped" "$(printf '%s\n' "${image_tests[@]}")"
   fi
   # The part's Go tests, whose executed results the evidence step converts to test2json events.
   mkdir -p "$legdir"
@@ -576,20 +590,31 @@ go_tests() {
     | .name' <<<"$rules"
 }
 
-# stamp_leg <targets, one a line>: stamps the leg's test runs with the daemon API's contract order,
-# as daemon-go's merge-order unit stamped its run (--stamp
-# --workspace_status_command=bazel/go/contract-order-status.sh), and records the targets in
-# leg/stamp. The two options go in runtime.bazelrc.d/stamp.bazelrc, which the service step adds to
-# the frozen runtime.bazelrc, so the ordinary and the daily runs take them and no other leg does.
-# The status command runs scripts/daemon-contract-order.sh over HEAD's history, which the leg's
-# step "Fetch HEAD's and main's history, without their files" fetched.
+# stamp_leg <targets that link the contract order> <tests of the worker image>, each one a line,
+# either empty: stamps the leg's test runs (--stamp) with the status command that writes the keys
+# they link, and records the targets in leg/stamp: bazel/go/contract-order-status.sh for the
+# contract order alone, as daemon-go's merge-order unit stamped its run;
+# packages/daemon/image/status/status-ci.sh for the image alone; and status-ci-ordered.sh beside
+# it, which runs contract-order-status.sh first, for both. The two options go in
+# runtime.bazelrc.d/stamp.bazelrc, which the service step adds to the frozen runtime.bazelrc, so
+# the ordinary and the daily runs take them and no other leg does. The contract order's status
+# runs scripts/daemon-contract-order.sh over HEAD's history, which the leg's step "Fetch HEAD's and
+# main's history, without their files" fetched; the image's CI status reads no history.
 stamp_leg() {
-  local stamped=$1
-  echo "ci-leg: $job leg $leg: stamping the leg's test runs with the contract order, for:"
-  sed 's/^/  /' <<<"$stamped"
+  local order=$1 image=$2 status_command what
+  if [ -n "$order" ] && [ -n "$image" ]; then
+    status_command=packages/daemon/image/status/status-ci-ordered.sh
+    what="the contract order and the worker image's CI stamp"
+  elif [ -n "$image" ]; then
+    status_command=packages/daemon/image/status/status-ci.sh what="the worker image's CI stamp"
+  else
+    status_command=bazel/go/contract-order-status.sh what="the contract order"
+  fi
+  echo "ci-leg: $job leg $leg: stamping the leg's test runs with $what ($status_command), for:"
+  printf '%s\n' "$order" "$image" | sed '/^$/d; s/^/  /'
   mkdir -p "$rc_lines" "$legdir"
-  printf '%s\n' "test:ci --stamp=true" "test:ci --workspace_status_command=bazel/go/contract-order-status.sh" > "$rc_lines/stamp.bazelrc"
-  printf '%s\n' "$stamped" > "$legdir/stamp"
+  printf '%s\n' "test:ci --stamp=true" "test:ci --workspace_status_command=$status_command" > "$rc_lines/stamp.bazelrc"
+  printf '%s\n' "$order" "$image" | sed '/^$/d' > "$legdir/stamp"
 }
 
 # build_image <variable> <tag> <labels, one a line> <bazel test argument>...: builds the image the

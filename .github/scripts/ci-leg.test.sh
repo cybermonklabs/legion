@@ -79,8 +79,10 @@
 #     otherwise, a failure refused by name; no git call at all, so no fetch, where a target of the
 #     part links the contract order or the part holds the worker image's target, since the leg's
 #     history step fetched HEAD's history; the contract-order stamp, where a target of the part
-#     links it and not otherwise, its two options in the frozen runtime.bazelrc; and the usage
-#     errors.
+#     links it and not otherwise, its two options in the frozen runtime.bazelrc; the worker image's
+#     CI stamp, where the part holds probes_test or release_marker_refusal_test, with status-ci.sh
+#     alone, asking git nothing, and with status-ci-ordered.sh beside a target that links the
+#     contract order; and the usage errors.
 #
 # Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under
@@ -1775,6 +1777,9 @@ held_port_test=//packages/envoy/infra/host:host_pulumilive_test
 smoke_tag=legion-envoy-smoke:$head_sha
 held_port_tag=legion-envoy-smoke-heldport:$head_sha
 merge_order_test=//packages/daemon/internal/api:api_merge_order_test
+# The tests of the worker image whose image links the image's own stamp keys.
+probes_test=//packages/daemon/image:probes_test
+refusal_test=//packages/daemon/image:release_marker_refusal_test
 group2_test=//packages/envoy/internal/dispatch/api:api_group2_test
 omp_test=//packages/daemon/internal/podsafety:podsafety_test
 omp_dir=omp-$omp_digest
@@ -2201,6 +2206,37 @@ leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "asks git nothing" "$(is "$git_calls" "")"
 check "stamps for the target that links the order alone" "$(is "$(cat "$temp/leg/stamp")" "${merge_order_test}_inner")"
+
+for image_test in "$probes_test" "$refusal_test"; do
+  new_case "prepare stamps the leg's runs with the worker image's CI status where the part holds $image_test and no target that links the contract order"
+  select_leg test-x86_64 1 "[\"//:pass_test\", \"$image_test\"]" '[]' '.legs["test-x86_64"]["1"].bun_checkout = true'
+  export STUB_INHERITS=$inherits_all
+  leg prepare test-x86_64 1
+  check "exits 0" "$(is "$status" 0)"
+  check "says which test it stamps for" "$(has "$out" "  $image_test")"
+  check "asks git nothing: the image's CI status reads no history" "$(is "$git_calls" "")"
+  check "writes the image's CI status for the service step" \
+    "$(is "$(cat "$temp/runtime.bazelrc.d/stamp.bazelrc")" "test:ci --stamp=true
+test:ci --workspace_status_command=packages/daemon/image/status/status-ci.sh")"
+  check "records the test" "$(is "$(cat "$temp/leg/stamp")" "$image_test")"
+  leg service test-x86_64 1
+  check "the service step exits 0" "$(is "$status" 0)"
+  check "the frozen runtime.bazelrc holds both options" \
+    "$(is "$(grep -c -x -e 'test:ci --stamp=true' -e 'test:ci --workspace_status_command=packages/daemon/image/status/status-ci.sh' "$temp/runtime.bazelrc")" 2)"
+done
+
+new_case "a part that holds a test of the worker image and a target that links the contract order stamps both with the ordered status"
+select_leg test-x86_64 1 "[\"$merge_order_test\", \"$probes_test\"]" '[]' '.legs["test-x86_64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all
+leg prepare test-x86_64 1
+check "exits 0" "$(is "$status" 0)"
+check "asks git nothing" "$(is "$git_calls" "")"
+check "writes status-ci-ordered.sh, which runs daemon-go's merge-order status first, for the service step" \
+  "$(is "$(cat "$temp/runtime.bazelrc.d/stamp.bazelrc")" "test:ci --stamp=true
+test:ci --workspace_status_command=packages/daemon/image/status/status-ci-ordered.sh")"
+check "records the target that links the order, then the image's test" \
+  "$(is "$(cat "$temp/leg/stamp")" "${merge_order_test}_inner
+$probes_test")"
 
 new_case "prepare needs no host PostgreSQL client for api_group2_test"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$group2_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
