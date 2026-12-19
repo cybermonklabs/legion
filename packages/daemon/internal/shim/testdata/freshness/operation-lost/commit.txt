@@ -1,0 +1,42 @@
+# jj --ignore-working-copy debug object commit 3e3271e9cb27e8fe262d087219b2177f04912354 --color=never, printed by jj 0.46.0-sami.20261127-111037-13d6540c23ece8c970fef2f8978f939ebf7dede9 in a workspace whose recorded operation another workspace abandoned (jj op abandon) and then deleted (jj util gc --expire=now), the tree kept
+Commit {
+    parents: [
+        CommitId(
+            "148cf38f0031a69a99da9b7c574c54e3b51374c5",
+        ),
+    ],
+    predecessors: [],
+    root_tree: Resolved(
+        TreeId(
+            "673edaa82af0c5ff70d281e4f00e0b8b4e5340c2",
+        ),
+    ),
+    conflict_labels: Resolved(
+        "",
+    ),
+    change_id: ChangeId(
+        "b6734fcee66584905c7a3cee9cca13d2",
+    ),
+    description: "",
+    author: Signature {
+        name: "tester",
+        email: "tester@example.test",
+        timestamp: Timestamp {
+            timestamp: MillisSinceEpoch(
+                1795939410000,
+            ),
+            tz_offset: 0,
+        },
+    },
+    committer: Signature {
+        name: "tester",
+        email: "tester@example.test",
+        timestamp: Timestamp {
+            timestamp: MillisSinceEpoch(
+                1795939410000,
+            ),
+            tz_offset: 0,
+        },
+    },
+    secure_sig: None,
+}
