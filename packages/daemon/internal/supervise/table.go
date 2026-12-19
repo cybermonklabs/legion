@@ -144,7 +144,8 @@ type StreamPromptResult struct {
 type StreamClosed struct{ Claim claim.Token }
 
 // StreamLateRefusal is Oh My Pi refusing a prompt after it acknowledged it: a failed response for
-// the same request, following the successful one. Outcome is what the stream minted from the
+// the same request, following the successful one; or refusing a prompt whose send's wait ran out
+// before any answer came (Unanswered). Outcome is what the stream minted from the
 // refusal's code (stream.PromptRefusalOutcome): runtime.OutcomeAgentBusy for the agent's answer
 // that it is in a turn of its own, runtime.OutcomePromptRefused for any other code, and
 // runtime.OutcomeUnrecognised for none. Error is the refusal's words, for the log and nothing else.
@@ -160,6 +161,12 @@ type StreamLateRefusal struct {
 	// it and the task was not sent through the connection it arrived on or a newer one
 	// (takesBackConfirmed).
 	Replayed bool
+	// Unanswered is a refusal of a prompt whose send's wait ran out before this answer came
+	// (runtime.ErrPromptUnanswered, refused). It says the prompt ran no turn, so it ends what that
+	// send's mark stood for, and takes back a confirmation in doubt that a turn took for that
+	// prompt; it charges nothing, since the send's own outcome already counted it as lost
+	// (unansweredRefused).
+	Unanswered bool
 	// ConnSequence is the registration sequence of the connection the refusal arrived on
 	// (runtime.Conn.Sequence).
 	ConnSequence uint64
@@ -2374,10 +2381,11 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	m.helloDuringSend = false
 	p := m.claim.Pending
 	unanswered := p.ID == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
-	// A confirmation a turn took while the send was out is kept, in doubt, and is that turn's: no
-	// later turn needs taking for the prompt, so the mark is set only for a send no turn took.
+	// The mark stands even where a turn took the task while the send was out and keeps that
+	// confirmation: that turn may be another input's, one that started while the send was still
+	// adopting (turnBySend), and the prompt's own turn then starts after it, naming no prompt.
 	kept := unanswered && !p.ConfirmedAt.IsZero() && !m.awaitsResult()
-	if unanswered && !kept {
+	if unanswered {
 		m.unansweredPrompt = r.DeliveryID
 	}
 	untold, cleared, handshakeMoved := false, false, false
@@ -2498,6 +2506,8 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 			m.waitedOut = waitedOut{}
 		}
 		return true, nil
+	case r.Unanswered:
+		return true, m.unansweredRefused(ctx, r)
 	case m.takesBackConfirmed(r):
 		m.log.Warn("supervise: a replayed refusal names the prompt a foreign turn confirmed; the task goes back unread",
 			"delivery", r.DeliveryID, "outcome", string(r.Outcome), "error", r.Error)
@@ -2516,6 +2526,34 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 		return true, m.markUnread(ctx)
 	}
 	return false, nil
+}
+
+// unansweredRefused is Oh My Pi's refusal of a prompt whose send's wait ran out before the answer
+// came (StreamLateRefusal.Unanswered): the prompt ran no turn. So no later turn is taken for it, and
+// the mark its send set goes (Machine.unansweredPrompt); and a confirmation in doubt that a turn
+// took for that prompt, or that its send's outcome kept (doubtEventUnanswered), is that turn's and
+// not the task's, so the task goes back unread now, rather than once the doubt's bound passes, and
+// the turn's end sends it again. It charges nothing: the send's own outcome counted the prompt as
+// lost (refused). A send in flight is the newer prompt of the task, whose own outcome decides it, so
+// with one out only the mark goes.
+func (m *Machine) unansweredRefused(ctx context.Context, r StreamLateRefusal) error {
+	if m.unansweredPrompt == r.DeliveryID {
+		m.unansweredPrompt = ""
+	}
+	p := m.claim.Pending
+	doubted := p != nil && p.ID == r.DeliveryID && m.send == nil &&
+		m.restoredDoubtStands() && m.restoredDoubt.event == doubtEventUnanswered
+	if !doubted {
+		m.log.Info("supervise: the agent refused a prompt after its send's wait ran out; no turn is taken for it",
+			"delivery", r.DeliveryID, "request", r.Request, "outcome", string(r.Outcome), "error", r.Error)
+		return nil
+	}
+	m.log.Warn("supervise: the agent refused a prompt after its send's wait ran out; the turn taken for it was not its own, and the task goes back unread",
+		"delivery", r.DeliveryID, "request", r.Request, "outcome", string(r.Outcome), "error", r.Error)
+	m.answered(r.DeliveryID)
+	err := m.takeBackPending(ctx, taskUnread)
+	m.disownTurn()
+	return err
 }
 
 // takesBackConfirmed is whether a replayed refusal of the pending prompt says the turn that
@@ -2661,9 +2699,10 @@ func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 	// otherwise, and an earlier prompt's no-turn answer would then find the turn the task was
 	// confirmed by still waiting on a send whose prompt has said it ran none (waitedOutAnswer). A
 	// refusal of an earlier send answers nothing of this one: one that came on an older connection
-	// or from the shim's backlog (answersAnEarlierSend), and one naming a send whose outcome the
-	// machine has already read (readSend), since the send in flight has not had its outcome read.
-	earlier := m.answersAnEarlierSend(r) || m.readSend(r)
+	// or from the shim's backlog (answersAnEarlierSend), one naming a send whose outcome the
+	// machine has already read (readSend), since the send in flight has not had its outcome read,
+	// and one of a prompt whose send's wait ran out (Unanswered), which was that earlier send's.
+	earlier := r.Unanswered || m.answersAnEarlierSend(r) || m.readSend(r)
 	if send := m.send; send != nil && send.id == r.DeliveryID && !earlier {
 		send.resulted = true
 	}

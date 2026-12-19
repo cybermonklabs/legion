@@ -2117,15 +2117,18 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   and `event=` (`refused claim write`, `daemon restart`, `restart question` or `unanswered
   prompt`), means the daemon built the claim from the store after a refused write or at its start
   and found that task confirmed with no result of its prompt recorded, or confirmed it at a
-  restart on the agent's word that it is in a turn, or (`unanswered prompt`) took a turn for the
-  task's whose start named no prompt because the task's prompt had been written and no answer came
-  within the send's wait: a slow agent takes such a prompt late and runs its turn. That turn may
-  have been another input's, so the task is not retired at the turn's end: it waits for its own
-  result. The result comes live after `agent_end` for a turn still running at the restart, for any
-  turn after a refused write, whose connection stays, and for the turn of an unanswered prompt;
-  for a turn that ended while the daemon was down, the shim replays it after its hello. With the
-  result the task is retired once and nothing more is logged. Nothing to do; the next line says
-  when no result came.
+  restart on the agent's word that it is in a turn, or (`unanswered prompt`) the task's prompt was
+  written and no answer came within the send's wait: a slow agent takes such a prompt late and runs
+  its turn. With `unanswered prompt` the line comes either when a turn whose start named no prompt
+  is taken for the task's, or, at the send's outcome, when a turn that started while the send was
+  still out had already taken the task. That turn may have been another input's, so the task is not
+  retired at the turn's end: it waits for its own result. The result comes live after `agent_end`
+  for a turn still running at the restart, for any turn after a refused write, whose connection
+  stays, and for the turn of an unanswered prompt; for a turn that ended while the daemon was down,
+  the shim replays it after its hello. With the result the task is retired once and nothing more is
+  logged. Nothing to do; the next line says when no result came. If the agent refuses the
+  unanswered prompt late instead, the daemon logs `supervise: the agent refused a prompt after its
+  send's wait ran out` and the task goes back unread at once.
 - **`supervise: no result came for a task whose confirmation was in doubt; it is taken back and
   goes out again`** at Info, with `delivery=` (the delivery in doubt, which keeps its id) and
   `event=` (as above), means no result of that task came within

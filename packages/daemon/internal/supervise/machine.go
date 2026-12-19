@@ -2241,16 +2241,19 @@ type Machine struct {
 	// and so do a new send and a let-go (startSend, forgetSend). It is memory only.
 	heldSend string
 	// unansweredPrompt is the delivery id of the pending task whose send wrote its prompt's frame
-	// and had no answer within its wait (runtime.ErrPromptUnanswered, refused), with no turn having
-	// taken the task while that send was out: the frame went out, so Oh My Pi may have taken it and
-	// be about to run its turn, which starts naming no prompt. A turn that starts while it stands is
-	// taken for that task's, in doubt (turnByUnansweredPrompt, confirmInDoubt), so the claim is read
-	// on the task's own entry through that turn and the task's own result settles it. A re-send
-	// that fails before its prompt is written leaves it standing, since that says nothing of the
-	// first prompt; the agent's own answer to a re-send (busy, refused, or a refusal with no code)
-	// clears it, since the shim answers a re-send of the same id with Oh My Pi's answer to the
-	// first prompt (refused). An acknowledgement, a let-go, a turn taken for the task and the
-	// task's result clear it too (takeAck, forgetSend, beginTurn, promptResulted). It is memory only.
+	// and had no answer within its wait (runtime.ErrPromptUnanswered, refused): the frame went out,
+	// so Oh My Pi may have taken it and be about to run its turn, which starts naming no prompt. It
+	// is set also where a turn took the task while that send was out (a kept confirmation), since
+	// that turn may have been another input's and the prompt's own turn may still come. A turn that
+	// starts while it stands is taken for that task's, in doubt (turnByUnansweredPrompt,
+	// confirmInDoubt), so the claim is read on the task's own entry through that turn and the
+	// task's own result settles it. A re-send that fails before its prompt is written leaves it
+	// standing, since that says nothing of the first prompt; the agent's own answer to a prompt of
+	// the task, a re-send's or the first prompt's arriving late (busy, refused, or a refusal with no
+	// code), clears it, since the shim answers a re-send of the same id with Oh My Pi's answer to
+	// the first prompt (refused, lateRefusal). An acknowledgement, a let-go, a turn taken for the
+	// task and the task's result clear it too (takeAck, forgetSend, beginTurn, promptResulted). It
+	// is memory only.
 	unansweredPrompt string
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
 	// it the store did not take (saved), a row another write the daemon never heard of left under

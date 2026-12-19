@@ -176,6 +176,7 @@ func TestTheAgentsRefusalOfAReSendEndsWhatAnUnansweredPromptStoodFor(t *testing.
 		entry  int64
 	}{
 		{name: "the agent answers the re-send busy", resend: busyRefusal(), entry: 1},
+		{name: "the agent refuses the re-send while in no turn", resend: outcomeRefusal(runtime.OutcomePromptRefused), entry: 1},
 		{name: "the re-send fails before its prompt is written", resend: errBoom, entry: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -202,11 +203,13 @@ func TestTheAgentsRefusalOfAReSendEndsWhatAnUnansweredPromptStoodFor(t *testing.
 	}
 }
 
-// A confirmation an unanswered send kept, in doubt, belongs to the turn that took it while the
-// send was out. When the bound then passes with no result, the task is taken back, and a later
-// turn that names no prompt is not taken for the task again on the strength of that first send:
-// the bound has shown no result came of it.
-func TestAKeptConfirmationTheBoundTakesBackLeavesNoMarkForALaterTurn(t *testing.T) {
+// A turn of another input's can take the task while an unanswered send is still adopting
+// (turnBySend), and the send's outcome then keeps that confirmation in doubt. The prompt's own turn
+// can still come after that turn, once the bound has taken the task back, with the re-send held
+// for it and its start naming no prompt: that turn is the task's, in doubt, so the claim is read
+// on the task's own entry through it, its end sends nothing, and the task's result retires the
+// task with no further prompt.
+func TestAnUnansweredPromptsLateTurnAfterAKeptConfirmationIsTheTasks(t *testing.T) {
 	t.Parallel()
 	h, gated, handle := adoptionGatedReady(t)
 
@@ -237,9 +240,81 @@ func TestAKeptConfirmationTheBoundTakesBackLeavesNoMarkForALaterTurn(t *testing.
 	if lines := h.logs.lines(ResentInDoubtLine, task.ID); len(lines) != 1 {
 		t.Fatalf("lines of the bound's take-back = %v, want one", lines)
 	}
+	sent := len(h.prompts())
 	handle(StreamTurnStart{Claim: testToken})
 	h.m.Wait()
-	if lines := h.logs.lines(AwaitsResultLine, task.ID, "unanswered prompt"); len(lines) != 1 {
-		t.Fatalf("doubt lines naming the unanswered prompt = %v, want only the kept confirmation's", lines)
+	if _, entry := h.claim().ServingAt(7, phase.Implementing, ""); entry != 2 {
+		t.Fatalf("in the prompt's late turn the claim serves entry %d, want 2: it is the entry a completion of the turn is weighed against", entry)
+	}
+	if lines := h.logs.lines(AwaitsResultLine, task.ID, "unanswered prompt"); len(lines) != 2 {
+		t.Fatalf("doubt lines naming the unanswered prompt = %v, want the kept confirmation's and the late turn's", lines)
+	}
+
+	h.conn.SetStreaming(false)
+	handle(StreamTurnEnd{Claim: testToken})
+	handle(StreamPromptResult{Claim: testToken, DeliveryID: task.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
+	h.m.Wait()
+	if c := h.claim(); c.Pending != nil || c.ServingEntry("") != 2 {
+		t.Fatalf("after the turn's result the claim holds %+v and serves entry %d, want the task retired at entry 2",
+			c.Pending, c.ServingEntry(""))
+	}
+	if prompts := h.prompts(); len(prompts) != sent {
+		t.Fatalf("prompts after the late turn = %+v, want none past the %d before it", prompts, sent)
+	}
+}
+
+// Oh My Pi can answer an unanswered prompt late, refusing it: the stream posts that as a late
+// refusal marked unanswered. It says the prompt ran no turn, so the mark its send set goes: a turn
+// that starts after it, naming no prompt, is the agent's own, and the claim stays on the entry it
+// served. A turn already taken for the prompt, in doubt, was not the task's either: the task goes
+// back unread at once, and the turn's end sends it again, with no wait for the doubt's bound. The
+// control rows are the same turns with no refusal: each is taken for the task.
+func TestAnUnansweredPromptsLateRefusalEndsWhatItsSendStoodFor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		refused       bool
+		refusedInTurn bool
+		entry         int64
+	}{
+		{name: "the refusal comes before a turn starts", refused: true, entry: 1},
+		{name: "the refusal comes inside the turn taken for the prompt", refusedInTurn: true, entry: 1},
+		{name: "no refusal comes", entry: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := adoptingHarness(t)
+			servingEntryOne(t, h)
+
+			h.conn.FailPrompt(unansweredFrame)
+			h.must(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
+			h.conn.FailPrompt(nil)
+			task := h.pending()
+			sent := len(h.prompts())
+			refusal := StreamLateRefusal{Claim: testToken, DeliveryID: task.ID, Error: "the model provider refused the request",
+				Outcome: runtime.OutcomePromptRefused, Unanswered: true}
+
+			if tc.refused {
+				h.mustQuiet(refusal)
+			}
+			h.mustQuiet(StreamTurnStart{Claim: testToken})
+			if tc.refusedInTurn {
+				h.mustQuiet(refusal)
+			}
+			if _, entry := h.claim().ServingAt(7, phase.Implementing, ""); entry != tc.entry {
+				t.Fatalf("in the turn the claim serves entry %d, want %d", entry, tc.entry)
+			}
+			if tc.entry == 2 {
+				return
+			}
+
+			h.mustQuiet(StreamTurnEnd{Claim: testToken})
+			if prompts := h.prompts(); len(prompts) != sent+1 || prompts[sent].DeliveryID != task.ID {
+				t.Fatalf("prompts after the turn = %+v, want the task sent again under its id at the turn's end", prompts)
+			}
+			if lines := h.logs.lines(ResentInDoubtLine, task.ID); len(lines) != 0 {
+				t.Fatalf("lines of a bound's take-back = %v, want none: the refusal settled the prompt", lines)
+			}
+		})
 	}
 }
