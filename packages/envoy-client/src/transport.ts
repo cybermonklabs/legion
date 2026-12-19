@@ -364,7 +364,8 @@ export type EnvoyClientConfig = {
   readonly timeoutMs?: number;
   /** Whether a request that failed with a network error or a 5xx is sent once more, after a
    * uniform draw from 125 to 250 ms. Default true; false for a best-effort read that must not
-   * hold its caller past one timeout. */
+   * hold its caller past one timeout; with it off, the one attempt is the call's last, so a trade
+   * still unanswered then goes without the credential (`attemptOnce`). */
   readonly retry?: boolean;
   /** The retry wait's draw from 0 to 1, Math.random unless a test supplies its own. */
   readonly retryDraw?: () => number;
@@ -1286,6 +1287,13 @@ type RequestOptions = {
   /** Whether the call names the key-taken answer as one it reads (`READS_HEADER`): a send or a
    *  publish that names its source session. */
   readonly readsKeyTaken?: boolean;
+  /**
+   * Whether the call's last attempt is its caller's last word: `false` for a caller that makes
+   * the call again itself while its own budget fits another round (`setRole`'s conditional
+   * rounds), so a trade still unanswered holds that attempt back too (`attemptOnce`). Unset, the
+   * call's last attempt is the last.
+   */
+  readonly lastAttempt?: boolean;
 };
 
 /** One attempt's outcome: the listener's status and body; no answer, and why; nothing that
@@ -1492,7 +1500,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         options.timeoutMs ?? timeoutMs,
         options.actingSession,
         refusedByStop,
-        lastAttempt
+        lastAttempt && options.lastAttempt !== false
       );
       if ("stopping" in outcome) {
         // A retry the gate refused after an attempt was sent ends the call as its retries running
@@ -1867,6 +1875,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                   retry: false,
                   afterUnanswered: conditioned,
                   timeoutMs: Math.min(timeoutMs, remaining, 5_000),
+                  // A round held for a trade still unanswered is not sent and is made again, so
+                  // it is held while the budget fits two more 5 s rounds and their 2 s wait.
+                  lastAttempt: remaining <= 2 * 5_000 + 2_000,
                   onUnanswered: () => {
                     unanswered = true;
                   },

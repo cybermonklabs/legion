@@ -359,6 +359,78 @@ test("a trade that never answers holds back every attempt but the call's last, w
   expect(told).toEqual(asked);
 });
 
+/** A listener that grants every role claim, recording each claim's `Authorization`. */
+function claimListener() {
+  const claimed: (string | null)[] = [];
+  const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    if (init?.signal?.aborted) throw init.signal.reason;
+    claimed.push(new Headers(init?.headers).get("Authorization"));
+    return Response.json({ session_id: POD_SESSION, machine_id: "host", dir: "/work", topics: [] });
+  };
+  return { claimed, fetch };
+}
+
+test("a conditional role claim whose trade outlasts a round's share sends nothing in that round, and claims with the token in the next", async () => {
+  // Each round of the claim is one attempt (`retry: false`), and the claim makes the next round
+  // itself: a round held for a trade still unanswered sends nothing, and the next waits on it.
+  const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
+  const release = Promise.withResolvers<void>();
+  let trades = 0;
+  const broker = brokerAt(async () => {
+    trades += 1;
+    await release.promise;
+    return granted();
+  });
+  const { claimed, fetch } = claimListener();
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    fetch,
+    credential: brokerCredential(podEnvironment(broker, "http://dispatch.test"), POD_SESSION),
+  });
+  const claim = client.setRole({
+    sessionID: POD_SESSION,
+    role: "implementer",
+    retryUnansweredConditionally: true,
+  });
+  await until(
+    "the first round's trade under way and its share armed",
+    () => trades > 0 && share.held.length > 0
+  );
+  share.end();
+  await until(
+    "the next round's share armed, or a claim sent",
+    () => share.held.length > 1 || claimed.length > 0
+  );
+  expect(claimed, "the first round went without the credential").toEqual([]);
+  release.resolve();
+  const result = await settled("the claim with the token", claim);
+  expect(claimed).toHaveLength(1);
+  expect(claimed[0]).toStartWith("DPoP ");
+  expect(result.claimed).toBe(true);
+});
+
+test("a conditional role claim whose trade failed sends its first round without the credential, at once", async () => {
+  // Control: a failed trade holds no round back; the row never ends the credential's share.
+  holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
+  const broker = brokerAt(async () => new Response("the broker is away", { status: 503 }));
+  const { claimed, fetch } = claimListener();
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    fetch,
+    credential: brokerCredential(podEnvironment(broker, "http://dispatch.test"), POD_SESSION),
+  });
+  const result = await settled(
+    "the claim with the credential's share held",
+    client.setRole({
+      sessionID: POD_SESSION,
+      role: "implementer",
+      retryUnansweredConditionally: true,
+    })
+  );
+  expect(claimed).toEqual([null]);
+  expect(result.claimed).toBe(true);
+});
+
 test("a trade that failed still sends the call's first attempt without the credential, at once", async () => {
   // Control: a broker that answered with a failure is no credential on its way, so the first
   // attempt goes without it at once; the row never ends the credential's share, and counts the

@@ -1518,8 +1518,9 @@ credential its own deadline (`RequestCredential.headers`), so a call still waiti
 registration at that deadline fails with `RegistrationPendingError`, which names the session.
 An Envoy call whose first trade (or the first since its token lapsed) is still out when an
 attempt's share of the deadline ends sends nothing on that attempt and waits on the same trade in
-the next; only its last attempt goes without the credential (`TradeUnansweredError`). A trade that
-failed, and a machine with no broker route, send without it at once.
+the next; only its last attempt goes without the credential (`TradeUnansweredError`). A call
+whose first attempt is held has one attempt left that reaches the listener. A trade that failed,
+and a machine with no broker route, send without it at once.
 Once a renewal has failed, a call made while the token in hand is live goes on with that token.
 
 The identity the client trades depends on the sign-ins on the machine (`brokerTokenClient`). With
