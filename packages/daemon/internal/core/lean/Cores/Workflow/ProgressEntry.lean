@@ -1634,8 +1634,10 @@ theorem grows_owed (E : Stepping) (s : State) (kind : EffectKind) (o : Owe) (st'
     (hl : st'.s.lastEffect = E.s.lastEffect + 1 + 1) : Grows E st' :=
   ⟨[E.s.lastEffect + 1, E.s.lastEffect + 1 + 1], by simp [he, owedEffects], Or.inr (by simp [hl])⟩
 
-/-- Where the entry's merge cannot be taken, a merged pull request is in the issue's base or the close holds. -/
-theorem untaken {s : State} {step : LineStep} (hT : (step.phase == Merging && takesMergeAtMove s) = false) :
+/-- Where the entry's merge cannot be taken, a merged pull request is in the issue's base or the close holds: the
+issue's pull request's case of `takesMergeAtMove` is false (its own-work-on-main case may be either). -/
+theorem untaken {s : State} {t : Task} {step : LineStep}
+    (hT : (step.phase == Merging && takesMergeAtMove s t) = false) :
     step.phase = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true := by
   intro hm hpm
@@ -1700,7 +1702,7 @@ theorem grows_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   have hE := grows_entered st t step (st.s.agentWaiters.filter (·.task != t.id))
     (if (enteredRow st.s t step).2 = true then putRow st.s.rows (enteredRow st.s t step).1 else st.s.rows) _ _
     (grows_withdrawals st t.id)
-  cases hT : (step.phase == Merging && takesMergeAtMove st.s)
+  cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
   · cases hB : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
         st.s.pullRequest.mergedIntoIssueBase)
     · rw [enterReady_owe st t step claim mb c reason n hT hB]
@@ -1732,7 +1734,7 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
   have hE := keeps_entered h (fun _ => htm) hw hP step _ (Or.inr rfl)
     (if (enteredRow st.s t step).2 = true then putRow st.s.rows (enteredRow st.s t step).1 else st.s.rows) _ _
     (grows_withdrawals st t.id)
-  cases hT : (step.phase == Merging && takesMergeAtMove st.s)
+  cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
   · cases hB : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
         st.s.pullRequest.mergedIntoIssueBase)
     · rw [enterReady_owe st t step claim mb c reason n hT hB]
@@ -1767,7 +1769,7 @@ theorem grows_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (cla
     Grows st (enterReady st t step claim mb c reason n true failed) := by
   have hE := grows_entered st t step st.s.agentWaiters (agentRows st.s.rows t step) st.effects st.s.lastEffect
     (grows_of_eq rfl rfl)
-  cases hT : (step.phase == Merging && takesMergeAtMove st.s)
+  cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
   · cases hB : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
         st.s.pullRequest.mergedIntoIssueBase)
     · rw [enterReady_agent_owe st t step claim mb c reason n failed hT hB]
@@ -1800,7 +1802,7 @@ theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h
   have htm : t ∈ st.s.tasks := ht ▸ getD_mem hi
   have hE := keeps_entered h (fun _ => htm) hw hP step st.s.agentWaiters (Or.inl rfl) (agentRows st.s.rows t step)
     st.effects st.s.lastEffect (grows_of_eq rfl rfl)
-  cases hT : (step.phase == Merging && takesMergeAtMove st.s)
+  cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
   · cases hB : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
         st.s.pullRequest.mergedIntoIssueBase)
     · rw [enterReady_agent_owe st t step claim mb c reason n failed hT hB]
