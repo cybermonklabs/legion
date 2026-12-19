@@ -547,11 +547,12 @@ func (f *historyFiller) observe(r historyRange) {
 
 // historyConnectionLost answers whether err, the failure of a range's write on conn, is the loss of
 // the range's connection rather than a refusal of its write: Postgres's connection exception
-// (class 08) or its end of the session (admin_shutdown, crash_shutdown, cannot_connect_now), or
-// any failure after which pgx has closed conn, as pgx v5 does on every I/O error but a timeout and
-// on every FATAL error (pgconn's receiveMessage and its default OnPgError). The range that met it
-// would meet the same rows again on a connection that holds. Any other error, Postgres's refusal or
-// one pgx raises before it sends, such as an argument it cannot encode, halves the range.
+// (class 08), its end of the session or its refusal of one (admin_shutdown, crash_shutdown,
+// cannot_connect_now), or any failure after which pgx has closed conn, as pgx v5 does when a
+// statement's send or read fails and on every FATAL error (pgconn's asyncClose and its default
+// OnPgError). The range that met it would meet the same rows again on a connection that holds. Any
+// other error, Postgres's refusal or one pgx raises before it sends, such as an argument it cannot
+// encode, halves the range.
 func historyConnectionLost(err error, conn *pgconn.PgConn) bool {
 	if conn.IsClosed() {
 		return true

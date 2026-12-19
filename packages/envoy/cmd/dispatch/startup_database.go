@@ -135,8 +135,8 @@ func (startup *startupState) openDatabase() {
 	// Horizons both observe through, and the lease pool, which is handed out only as reservations
 	// (openLeasePool). The document service declares its own three (docs.RoomsPurpose and the
 	// others), the events outbox's is declared where the outbox is built, and the display tree
-	// fill's inside its Run. Shutdown closes them all (closePool): the health pool last, once the
-	// shared pool has closed.
+	// fill's inside its Run, which closes it. Shutdown closes the others (closePool): the health
+	// pool last, once the shared pool has closed.
 	startup.budget = budget
 	startup.health = store.NewPurposePool(database.Pool, processes.HealthPurpose)
 	startup.listen = store.NewPurposePool(database.Pool, listenPurpose)
