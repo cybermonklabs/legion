@@ -575,6 +575,12 @@ func main() {
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
 		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
 	}
+	// The one precedence of the settings over a person's pod: an account BROKER_POD_OPERATORS,
+	// BROKER_SERVICE_LOGINS or BROKER_SERVICES names is that setting's, at the token login, the
+	// enrolment and the token exchange alike (podperson.Persons.PodAccount reads it at each call).
+	if persons != nil {
+		persons.Named = enr.SettingThatNames
+	}
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
 	// A machine login the edge opened is signed for BROKER_EDGE_URL, and the launcher credential
 	// its approval mints authenticates through this chain as any other does.

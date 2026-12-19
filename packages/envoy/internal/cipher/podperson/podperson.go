@@ -93,7 +93,11 @@ type Cluster interface {
 // BROKER_K8S_OIDC_ISSUER, of the cluster the person pods run on; Rosters each of its role
 // namespaces' roster group; Domain the person's domain (BROKER_PERSON_DOMAIN); Audiences every
 // audience the broker takes a pod's token for, which each TokenReview names; Cluster that
-// cluster's API server; Groups the broker's group reader. A nil Persons rosters nobody.
+// cluster's API server; Groups the broker's group reader. Named answers why a setting of the
+// broker holds an account (BROKER_POD_OPERATORS, BROKER_SERVICE_LOGINS or BROKER_SERVICES), ""
+// for none: an account a setting names is that setting's, never a person's pod's (PodAccount).
+// cmd/cipherd sets it to the enroll service's SettingThatNames once that service exists, and it is
+// read at each call; nil names no account. A nil Persons rosters nobody.
 type Persons struct {
 	Issuer    string
 	Rosters   map[string]string
@@ -101,6 +105,33 @@ type Persons struct {
 	Audiences []string
 	Cluster   Cluster
 	Groups    record.Groups
+	Named     func(subject string) string
+}
+
+// named is Named's answer for subject, "" where no Named is set.
+func (p *Persons) named(subject string) string {
+	if p == nil || p.Named == nil {
+		return ""
+	}
+	return p.Named(subject)
+}
+
+// PodAccount reports whether subject, the account of a token of the issuer named issuer, is a
+// person's pod's: Rostered, and named by no setting (Named). Every path that takes a person's pod
+// (the token login, the enrolment, the token exchange) asks it before PersonOfPod, so all of them
+// keep one precedence.
+func (p *Persons) PodAccount(issuer, subject string) bool {
+	return p.named(subject) == "" && p.Rostered(issuer, subject)
+}
+
+// NotAPodAccount is why subject is no person's pod's account (PodAccount): the setting that holds
+// it (Named), or the rule of the rosters it fails (NotRostered). It is "" for a person's pod's
+// account.
+func (p *Persons) NotAPodAccount(issuer, subject string) string {
+	if reason := p.named(subject); reason != "" {
+		return reason
+	}
+	return p.NotRostered(issuer, subject)
 }
 
 // Namespace is the namespace of the ServiceAccount subject,

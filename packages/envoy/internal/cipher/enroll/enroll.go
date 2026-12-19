@@ -2399,23 +2399,32 @@ func (s *Service) ActingPerson(issuer, service, subject, operator string) string
 }
 
 // PodPersonAccount reports whether subject, the account of a token of the issuer named issuer, is
-// a person's pod's (podperson.Persons.Rostered) that no setting this service reads names:
-// BROKER_POD_OPERATORS, BROKER_SERVICE_LOGINS or BROKER_SERVICES. An account a setting names is
-// that setting's, its exact person's or a service's, at every decision, so the settings a decision
-// reads decide it, whatever namespace the account is in. machine.Service's token login reads it
-// too.
+// a person's pod's (podperson.Persons.Rostered) that no setting this service reads names
+// (SettingThatNames). An account a setting names is that setting's, its exact person's or a
+// service's, at every decision, so the settings a decision reads decide it, whatever namespace the
+// account is in. machine.Service's token login reads it too. It is podperson.Persons.PodAccount's
+// formula on this service's own settings, so it holds also where Persons.Named is unset.
 func (s *Service) PodPersonAccount(issuer, subject string) bool {
-	_, mapped := s.PodOperators[subject]
-	_, logsIn := s.ServiceLogins[subject]
-	_, bound := s.ServicesByAccount[subject]
-	return !mapped && !logsIn && !bound && s.Persons.Rostered(issuer, subject)
+	return s.SettingThatNames(subject) == "" && s.Persons.Rostered(issuer, subject)
 }
 
 // NotAPersonPod is why subject, the account of a token of the issuer named issuer, is no person's
-// pod's (PodPersonAccount): the setting that names it, or the rule of the rosters it fails
-// (podperson.Persons.NotRostered). It is "" for a person's pod's account. A refused login quotes
-// it, so an operator reads which rule turned the account away.
+// pod's (PodPersonAccount): the setting that names it (SettingThatNames), or the rule of the
+// rosters it fails (podperson.Persons.NotRostered). It is "" for a person's pod's account. A
+// refused login quotes it, so an operator reads which rule turned the account away.
 func (s *Service) NotAPersonPod(issuer, subject string) string {
+	if reason := s.SettingThatNames(subject); reason != "" {
+		return reason
+	}
+	return s.Persons.NotRostered(issuer, subject)
+}
+
+// SettingThatNames is why a setting this service reads holds subject, "" for none:
+// BROKER_POD_OPERATORS maps it to a person, BROKER_SERVICE_LOGINS names it as a service's account,
+// or BROKER_SERVICES binds it to a service. It is the one source of that precedence:
+// PodPersonAccount reads it, and cmd/cipherd sets podperson.Persons.Named to it, so the token
+// exchange's PodAccount reads the same settings.
+func (s *Service) SettingThatNames(subject string) string {
 	if _, mapped := s.PodOperators[subject]; mapped {
 		return "BROKER_POD_OPERATORS maps it to a person, and such an account logs in only through its BROKER_SERVICE_LOGINS entry"
 	}
@@ -2425,7 +2434,7 @@ func (s *Service) NotAPersonPod(issuer, subject string) string {
 	if service, bound := s.ServicesByAccount[subject]; bound {
 		return fmt.Sprintf("BROKER_SERVICES binds it to the service %s", service)
 	}
-	return s.Persons.NotRostered(issuer, subject)
+	return ""
 }
 
 // authorized reports whether cred may act on an enrollment of the given kind and operator. It is

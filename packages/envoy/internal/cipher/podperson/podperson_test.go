@@ -307,6 +307,35 @@ func TestRefusalSaysWhyTheRosterRefusesThePerson(t *testing.T) {
 	}
 }
 
+// TestPodAccountIsRosteredAndNamedByNoSetting: an account a setting names (Named) is that
+// setting's, never a person's pod's, whatever its namespace; and the reason says which setting.
+// With no Named, no setting names any account.
+func TestPodAccountIsRosteredAndNamedByNoSetting(t *testing.T) {
+	r := newRig()
+	if !r.persons.PodAccount(cluster, session) || r.persons.NotAPodAccount(cluster, session) != "" {
+		t.Fatalf("PodAccount(engineering's agent-session, no Named) = %v, %q; want a person's pod's account", r.persons.PodAccount(cluster, session), r.persons.NotAPodAccount(cluster, session))
+	}
+	r.persons.Named = func(subject string) string {
+		if subject == session {
+			return "BROKER_SERVICES binds it to the service legion-daemon"
+		}
+		return ""
+	}
+	if r.persons.PodAccount(cluster, session) {
+		t.Error("PodAccount(an account a setting names) = true, want false")
+	}
+	if got := r.persons.NotAPodAccount(cluster, session); got != "BROKER_SERVICES binds it to the service legion-daemon" {
+		t.Errorf("NotAPodAccount(an account a setting names) = %q, want the setting's reason", got)
+	}
+	if got := r.persons.NotAPodAccount(cluster, "system:serviceaccount:legion:agent-session"); !strings.Contains(got, `"legion"`) {
+		t.Errorf("NotAPodAccount(a namespace no roster names, no setting naming it) = %q, want the roster's reason", got)
+	}
+	var none *podperson.Persons
+	if none.PodAccount(cluster, session) {
+		t.Error("nil Persons: PodAccount = true, want false")
+	}
+}
+
 // TestRosterGroupsIsEachGroupOnce: the groups the reader must read beside the policy's.
 func TestRosterGroupsIsEachGroupOnce(t *testing.T) {
 	p := &podperson.Persons{Rosters: map[string]string{"engineering": engineering, "research": research, "platform": engineering}}
