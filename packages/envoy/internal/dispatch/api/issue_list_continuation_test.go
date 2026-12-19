@@ -3152,6 +3152,75 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 	}
 }
 
+// TestAContinuedFirstPageKeepsItsAsynchronousCommitInsideItsTransaction holds the synchronous_commit
+// a first page with continuation=true turns off to that page's own transaction
+// (dispatch://INFRA-7641/spec, "The first page's statements": for itself alone): on a database
+// whose own synchronous_commit is on, so a connection that sends no setting reads on, the pooled
+// connection that ran the page's transaction still reads synchronous_commit on once the page has
+// answered. A setting made for the whole session would stay on that connection for every later
+// statement of the server, and fails the read.
+//
+// Base verdict: fails at the base commit (continuation=true is refused 400 QUERY_KEY_UNKNOWN).
+func TestAContinuedFirstPageKeepsItsAsynchronousCommitInsideItsTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.Scale(120))
+	if err != nil {
+		t.Fatalf("seed Scale(120): %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set synchronous_commit = on', current_database()); end $$`); err != nil {
+		t.Fatalf("make synchronous_commit = on the database's own default: %v", err)
+	}
+	rig := newContinuationRig(t, database, newFakeListenerServer(t, &fakeRoster{}))
+	pool := rig.served.deps.Store.Pool
+	setting := func(query func(ctx context.Context, sql string, args ...any) pgx.Row) string {
+		t.Helper()
+		var value string
+		if err := query(ctx, `select current_setting('synchronous_commit')`).Scan(&value); err != nil {
+			t.Fatalf("read synchronous_commit: %v", err)
+		}
+		return value
+	}
+	if got := setting(pool.QueryRow); got != "on" {
+		t.Fatalf("control: a connection of the server's pool reads synchronous_commit %q before any page, want the database's on", got)
+	}
+
+	var served atomic.Uint32
+	rig.trace.setHook(func(_ context.Context, connection *pgx.Conn, sql string, _ []any) {
+		if namesContinuationTable(sql) {
+			served.Store(connection.PgConn().PID())
+		}
+	})
+	first := "/api/v2/projects/" + corpus.LargestProject + "/issues?limit=10&continuation=true"
+	resp := rig.serve(t, issuelistseed.Login(1), first)
+	rig.trace.setHook(nil)
+	if resp.Code != http.StatusOK || !hasNextLink(resp) {
+		t.Fatalf("the first page: status=%d next=%v body=%s, want 200 with rel=\"next\"", resp.Code, hasNextLink(resp), resp.Body.String())
+	}
+	pid := served.Load()
+	if pid == 0 {
+		t.Fatal("no statement of the first page wrote the continuation tables, so no connection served its transaction")
+	}
+
+	idle := pool.AcquireAllIdle(ctx)
+	defer func() {
+		for _, conn := range idle {
+			conn.Release()
+		}
+	}()
+	for _, conn := range idle {
+		if conn.Conn().PgConn().PID() != pid {
+			continue
+		}
+		if got := setting(conn.QueryRow); got != "on" {
+			t.Errorf("the connection (backend %d) whose transaction kept the first page's list reads synchronous_commit %q after the page answered, want on: the page's setting outlived its transaction", pid, got)
+		}
+		return
+	}
+	t.Fatalf("the connection (backend %d) whose transaction kept the first page's list is not idle in the server's pool among %d connections", pid, len(idle))
+}
+
 // planSettings are the three planner settings a plain continued first page pins off for its key
 // statement alone (enable_seqscan, enable_bitmapscan and enable_sort).
 type planSettings struct {
