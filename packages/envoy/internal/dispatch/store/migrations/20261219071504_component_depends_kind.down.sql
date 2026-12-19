@@ -169,7 +169,8 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
             where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
             offset 0)
           -- By the tuple's source alone, with the kind and the target tested on the rows read
-          -- (header; refs' TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource holds its plan).
+          -- (20261218043224's header; refs' TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource
+          -- holds its plan).
           when 'block_ref' then exists (
             select 1 from (
               select projected.kind, projected.to_kind, projected.to_id from block_refs projected

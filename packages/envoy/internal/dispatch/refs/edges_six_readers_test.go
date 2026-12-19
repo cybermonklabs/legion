@@ -3,7 +3,6 @@ package refs
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
 	"strings"
 	"testing"
 
@@ -12,13 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// blockRefProbeRestatement is the migration that restates graph_edges with the block_ref probe
-// read by the tuple's source alone, and blockRefProbeKindTest the probe's test of the kind, which
-// the kind control takes out.
-const (
-	blockRefProbeRestatement = "20261218043224_graph_edges_block_ref_probe_by_source"
-	blockRefProbeKindTest    = "projected.kind = edge.stated and "
-)
+// blockRefProbeKindTest is the block_ref probe's test of the kind, which the kind control takes
+// out.
+const blockRefProbeKindTest = "projected.kind = edge.stated and "
 
 // edgeReaders is the reader matrix the inbound edge read is held over, six readers: no
 // credential, which proves no author, as the deployment's shared bearer; alice, who owns the
@@ -209,23 +204,14 @@ func carries(answer []string, sources []edgeSource) []edgeSource {
 	return carried
 }
 
-// migrationText is the embedded text of migration name's up file.
-func migrationText(t *testing.T, name string) string {
-	t.Helper()
-	text, err := fs.ReadFile(store.Migrations(), "migrations/"+name+".up.sql")
-	if err != nil {
-		t.Fatalf("read migration %s: %v", name, err)
-	}
-	return string(text)
-}
-
 // The inbound edge read (refs.Edges, direction in, which sends readEdgeRows' statement) answers,
 // into an issue, a document and a comment, for each reader of the matrix (edgeReaders), exactly
 // what it answered through graph_edges as the migration before its restatement states it
 // (blockRefProbeBefore): the test reads every answer through the view as the database migrated
 // it, then restates the view as that migration states it, with the eighth column the reads select
-// (viewBeforeText), in the same transaction, which it rolls back, and reads every answer again. The fixture (seedEdgeReaders) plants links into each
-// target from nodes reserved for another author and from a private project.
+// (viewBeforeText), in the same transaction, which it rolls back, and reads every answer again.
+// The fixture (seedEdgeReaders) plants links into each target from nodes reserved for another
+// author and from a private project.
 //
 // Reserved: no reader of the matrix reads a link from the reserved block or the reserved comment
 // through either view; their author, other-author, the plants' control, reads both through both.

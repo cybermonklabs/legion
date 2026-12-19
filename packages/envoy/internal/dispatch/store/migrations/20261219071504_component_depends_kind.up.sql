@@ -21,7 +21,7 @@
 -- depends_on arm and null on every other. A restatement written from an older file drops every
 -- change made since it, as 20261126050007's own header says. This version is numbered after
 -- 20261218043224, so a database runs it after that one: from empty in version order, and on a
--- database that ran 20261218043224 already as a pending version, which the runner applies whatever
+-- database that already ran 20261218043224, since the runner applies a pending version whatever
 -- its number. `create or replace view` may add a column at the end but not take one away, so no
 -- later restatement may leave dependency_kind out, and the release before reads the view by its
 -- column names, never by position. No migration defines a view or function that reads graph_edges.
@@ -190,7 +190,8 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
             where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
             offset 0)
           -- By the tuple's source alone, with the kind and the target tested on the rows read
-          -- (header; refs' TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource holds its plan).
+          -- (20261218043224's header; refs' TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource
+          -- holds its plan).
           when 'block_ref' then exists (
             select 1 from (
               select projected.kind, projected.to_kind, projected.to_id from block_refs projected

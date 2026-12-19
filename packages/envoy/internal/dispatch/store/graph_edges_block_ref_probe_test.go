@@ -81,7 +81,8 @@ func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t 
 
 // The rollback an operator runs by hand, probeRestatement's .down.sql, states graph_edges as
 // storeClassLastRestatement does. The test runs it on a database migrated through
-// probeRestatement, every migration but kindsRestatement, in a transaction it rolls back, and reads the definition the catalogue holds; then it restates the view with
+// probeRestatement, every migration but kindsRestatement, in a transaction it rolls back, and
+// reads the definition the catalogue holds; then it restates the view with
 // storeClassLastRestatement's own text and reads the definition again. The two are equal, and
 // neither is the definition the database migrated to, so the rollback changes the view.
 func TestTheBlockRefProbeRollbackStatesTheViewBeforeIt(t *testing.T) {

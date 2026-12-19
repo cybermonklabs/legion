@@ -200,23 +200,20 @@ const edgeSuffix = "_edge"
 // edge the view answers that no tuple states is a row no tuple states, a tuple the view answers no
 // edge for is a tuple no row projects, and an edge that reaches the wrong node reads as both.
 //
-// The view's last restatement (store/migrations/20261219071504_component_depends_kind.up.sql,
-// 20261218043224's definition with dependency_kind as an eighth column; 20261218043224 restated
-// 20261126050007's with the tuple arm's block_ref probe read by the tuple's source alone:
-// 20261125163553's arms with 20261120122700's filter of the tuple arm, and 20261126050002's class
-// `store` and lens_block arm, which answer none of these ties) answers each of these ties from one
-// arm, which the projection row decides. For a row that names its
-// node, the tuple arm answers the newest tuple of the triple while it asserts, out of a node not
-// gone: shaped, from_ask and decided_by out of a block node, and shaped out of an ask's node, while
-// a block_refs row of that node, kind and far end stands (a block's pointer only while its target
-// is of a type the attribute lists, and shaped, from_ask and decided_by list none); anchored_to
-// and owned_by out of an ask's node while an asks row names that node; and followed_by while the
-// ask_followers row of that ask and that session names it. For a row that names no node, which a
-// process of the release before wrote, an old arm answers the row alone: the block_refs arm its
-// link, the two asks arms its anchored_to and owned_by, and the ask_followers arm its
-// followed_by. No arm answers a reading's part_of or an ask's part_of (the tuple arm answers a
-// block's in_document, as its part_of to its document), so the parent of a reading has no kind
-// here, and an ask's placement is held by its owned_by alone (ask_parent_edge).
+// The view as its last restatement states it
+// (store/migrations/20261219071504_component_depends_kind.up.sql) answers each of these ties from
+// one arm, which the projection row decides; its class `store` and its lens_block arm answer none
+// of them. For a row that names its node, the tuple arm answers the newest tuple of the triple
+// while it asserts, out of a node not gone: shaped, from_ask and decided_by out of a block node,
+// and shaped out of an ask's node, while a block_refs row of that node, kind and far end stands (a
+// block's pointer only while its target is of a type the attribute lists, and shaped, from_ask and
+// decided_by list none); anchored_to and owned_by out of an ask's node while an asks row names that
+// node; and followed_by while the ask_followers row of that ask and that session names it. For a
+// row that names no node, which a process of the release before wrote, an old arm answers the row
+// alone: the block_refs arm its link, the two asks arms its anchored_to and owned_by, and the
+// ask_followers arm its followed_by. No arm answers a reading's part_of or an ask's part_of (the
+// tuple arm answers a block's in_document, as its part_of to its document), so the parent of a
+// reading has no kind here, and an ask's placement is held by its owned_by alone (ask_parent_edge).
 //
 // unmarked is a predicate over the node n and its edge that holds where an old arm answers the
 // edge from a row that names no node - an asks or ask_followers row a process of the release

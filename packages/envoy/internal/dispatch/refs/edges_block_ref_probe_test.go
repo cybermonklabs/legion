@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,15 +19,17 @@ import (
 )
 
 // blockRefProbeBefore is the migration that stated graph_edges last before its tuple arm read the
-// block_ref probe by the tuple's source alone; kindsRestatement the migration that restates the
-// view last, after blockRefProbeRestatement, with dependency_kind, which refs' reads select, as an
+// block_ref probe by the tuple's source alone; blockRefProbeRestatement the migration that
+// restates graph_edges with that probe; kindsRestatement the migration that restates the view
+// last, after blockRefProbeRestatement, with dependency_kind, which refs' reads select, as an
 // eighth column; and viewBefore the name a control gives the view as blockRefProbeBefore states it
 // with that eighth column (viewBeforeText), created beside the view the database migrated to
 // (createViewBefore).
 const (
-	blockRefProbeBefore = "20261126050007_graph_edges_store_class_last"
-	kindsRestatement    = "20261219071504_component_depends_kind"
-	viewBefore          = "graph_edges_before"
+	blockRefProbeBefore      = "20261126050007_graph_edges_store_class_last"
+	blockRefProbeRestatement = "20261218043224_graph_edges_block_ref_probe_by_source"
+	kindsRestatement         = "20261219071504_component_depends_kind"
+	viewBefore               = "graph_edges_before"
 )
 
 // The sizes of the probe fixture (seedBlockRefProbe): the blocks that mention its issue, the
@@ -236,11 +239,15 @@ func createViewBefore(t *testing.T, ctx context.Context, pool *store.Pool) {
 // graphEdgesStatement opens the view statement of a migration that restates graph_edges.
 const graphEdgesStatement = "create or replace view graph_edges "
 
-// viewText is the view statement of migration name, read from its own text, after
-// graphEdgesStatement: its column list, its arms and its closing semicolon.
+// viewText is the view statement of migration name, read from the embedded text of its up file,
+// after graphEdgesStatement: its column list, its arms and its closing semicolon.
 func viewText(t *testing.T, name string) string {
 	t.Helper()
-	_, view, found := strings.Cut(migrationText(t, name), graphEdgesStatement)
+	text, err := fs.ReadFile(store.Migrations(), "migrations/"+name+".up.sql")
+	if err != nil {
+		t.Fatalf("read migration %s: %v", name, err)
+	}
+	_, view, found := strings.Cut(string(text), graphEdgesStatement)
 	if !found {
 		t.Fatalf("%s states no %q", name, graphEdgesStatement)
 	}
@@ -251,11 +258,12 @@ func viewText(t *testing.T, name string) string {
 // dependency_kind, that kindsRestatement adds and refs' reads select: kindsRestatement's own view
 // statement with its tuple arm's block_ref probe as blockRefProbeBefore states it. The probe is
 // the run of lines in which blockRefProbeBefore's view and blockRefProbeRestatement's differ, and
-// kindsRestatement, which restates blockRefProbeRestatement's view, holds that run once.
+// kindsRestatement, which restates blockRefProbeRestatement's view, holds that run once. Each
+// view is read without its comment lines (statementLines), which a restatement may word anew.
 func viewBeforeText(t *testing.T) string {
 	t.Helper()
-	before := strings.Split(viewText(t, blockRefProbeBefore), "\n")
-	after := strings.Split(viewText(t, blockRefProbeRestatement), "\n")
+	before := statementLines(viewText(t, blockRefProbeBefore))
+	after := statementLines(viewText(t, blockRefProbeRestatement))
 	start := 0
 	for start < len(before) && start < len(after) && before[start] == after[start] {
 		start++
@@ -269,11 +277,23 @@ func viewBeforeText(t *testing.T) string {
 	if probeAfter == "" {
 		t.Fatalf("%s and %s state graph_edges alike, so neither has a probe of its own", blockRefProbeBefore, blockRefProbeRestatement)
 	}
-	kinds := viewText(t, kindsRestatement)
+	kinds := strings.Join(statementLines(viewText(t, kindsRestatement)), "\n")
 	if count := strings.Count(kinds, probeAfter); count != 1 {
 		t.Fatalf("%s holds %s's block_ref probe %d times, not once:\n%s", kindsRestatement, blockRefProbeRestatement, count, probeAfter)
 	}
 	return strings.Replace(kinds, probeAfter, probeBefore, 1)
+}
+
+// statementLines is the lines of view, a view statement, except each line that holds a comment
+// alone.
+func statementLines(view string) []string {
+	var lines []string
+	for _, line := range strings.Split(view, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 // statementRows is every row statement answers, each as its text, sorted.
