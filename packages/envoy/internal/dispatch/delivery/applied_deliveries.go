@@ -208,15 +208,11 @@ func probeClaim(ctx context.Context, pool *store.Pool, busy *claimBusy, bound ti
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	bounds := &pgx.Batch{}
-	bounds.Queue(claimSetTimeout, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
-	bounds.Queue(store.StatementTimeoutSetting(bound))
-	if err := tx.SendBatch(ctx, bounds).Close(); err != nil {
-		return err
-	}
-	probe := &pgx.Batch{}
-	probe.Queue(claimInsert, busy.delivery, busy.effect)
-	return tx.SendBatch(ctx, probe).Close()
+	batch := &pgx.Batch{}
+	batch.Queue(claimSetTimeout, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
+	batch.Queue(store.StatementTimeoutSetting(bound))
+	batch.Queue(claimInsert, busy.delivery, busy.effect)
+	return tx.SendBatch(ctx, batch).Close()
 }
 
 // effectClaimed reports whether the delivery ctx carries recorded effect before: false for a ctx
