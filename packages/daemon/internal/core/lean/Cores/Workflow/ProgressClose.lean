@@ -339,18 +339,19 @@ theorem not_unstarted_of_step {t : Task} (h : (stepAt t t.«at»).2 = true) : ¬
 
 /-! ## A task that waits for its agent -/
 
-/-- M2, by induction on the index of the held start in the queue: an occupant that holds the agent names a task that
-waits for nothing at a step or for a join (`Occupants`), and an earlier held start of the agent is its own task's held
-start. -/
+/-- M2, by induction on the index of the held start in the queue: its agent is held (`HeldBlocked`, which the close's
+`AgentAvailable` leaves); an occupant that holds the agent names a task that waits for nothing at a step or for a join
+(`Occupants`), and an earlier held start of the agent, at a lower index, is its own task's held start. -/
 theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
-    (hR : ∀ t n, NoticeOwed s t n → reaches n) :
+    (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     ∀ i, ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → NextMove reaches s t := by
   have hN := nodup_of_inv hI
   intro i
   induction i using Nat.strongRecOn with
   | _ i ih =>
     intro t ht hs hw hh
-    refine NextMove.held i hs hw hh (fun a ha => ?_) (fun a ha u hu hua => ?_) (fun j hj u hu hju => ?_)
+    refine NextMove.held i hs hw hh (hB t ht hs hw i hh) (fun a ha => ?_) (fun a ha u hu hua => ?_)
+      (fun j hj u hu hju => ?_)
     · obtain ⟨u, hu, hid, -⟩ := hI.2.2.2.2 a ha.1
       exact ⟨u, hu, hid⟩
     · obtain ⟨v, hv, hid, hvs⟩ := hI.2.2.2.2 a ha.1
@@ -377,7 +378,7 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoM
 /-- An open task that neither attests nor has yet to start has a next move without reading any other task's move but
 through M2: it waits for nothing at a step, for its agent, or for a join. -/
 theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
-    (hR : ∀ t n, NoticeOwed s t n → reaches n) {t : Task} (ht : t ∈ s.tasks)
+    (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) {t : Task} (ht : t ∈ s.tasks)
     (hF : Finished t = false) (hA : ¬ Attesting t) (hU : ¬ Unstarted t) : NextMove reaches s t := by
   obtain ⟨hst, hwt, -, -, -, -, -, -, hheld⟩ := carried_of_inv hI ht
   have hrun : t.state = TaskRunning := by
@@ -391,7 +392,7 @@ theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoM
   rcases hwt with h | ⟨-, h | h | h⟩
   · exact idle_direct hI hC hR ht ⟨hrun, h⟩ hU
   · obtain ⟨i, hi⟩ := hheld hrun h
-    exact held_next hI hC hR i t ht hrun h hi
+    exact held_next hI hC hR hB i t ht hrun h hi
   · exact NextMove.join hrun h
   · exact absurd (Or.inr ⟨hrun, h⟩) hA
 
@@ -554,7 +555,7 @@ def ByRank (t : Task) : Prop :=
 by induction on the rank the needs lower: a need not done has not passed (`open_of_not_needDone`) and does not merge,
 and a waiting task's need or input that has not passed is lower than it. -/
 theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
-    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) :
+    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     ∀ t ∈ s.tasks, Finished t = false → ByRank t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
   have hNK : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n := hI.1.2.2.2.2.2.2.2.2.2
@@ -574,7 +575,7 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
         · exact ih _ hr u hu rfl huF (Or.inr ⟨hrun, hwt, hmu⟩)
       · by_cases huu : Unstarted u
         · exact ih _ hr u hu rfl huF (Or.inl huu)
-        · exact free_next hI hC hR hu huF hau huu
+        · exact free_next hI hC hR hB hu huF hau huu
     rcases hb with hun | ⟨hrun, hwt, hmt⟩
     · by_cases hall : ∀ m ∈ t.needs, ∃ u ∈ s.tasks, u.id = m ∧ NeedDone s u
       · exact NextMove.startReady hun hall
@@ -596,7 +597,7 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
         have hum := hw.mem
         have huF := waitsFor_open hw
         rcases hu with ⟨hau, huu⟩ | ⟨hin, hnp⟩ | ⟨hpm, -⟩
-        · exact free_next hI hC hR hum huF hau huu
+        · exact free_next hI hC hR hB hum huF hau huu
         · obtain ⟨hmu, hr⟩ := downEdge_lower hI hrank ht hum (Or.inl hin)
           rcases hr with hr | hr
           · exact lower u hum (hn ▸ hr) huF hnp hmu
@@ -609,27 +610,27 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
 (`byRank_next`); then the passed tasks that do not merge, by induction on the rank the needs lower; then the task that
 merges, whose lower tasks do not merge. A task that does not attest is read by rank (has yet to start) or directly. -/
 theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
-    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) :
+    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     ∀ t ∈ s.tasks, Finished t = false → Attesting t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
   have nonAtt : ∀ u ∈ s.tasks, Finished u = false → ¬ Attesting u → NextMove reaches s u := fun u hu huF hau => by
     by_cases huu : Unstarted u
-    · exact byRank_next hI hC hA hR u hu huF (Or.inl huu)
-    · exact free_next hI hC hR hu huF hau huu
+    · exact byRank_next hI hC hA hR hB u hu huF (Or.inl huu)
+    · exact free_next hI hC hR hB hu huF hau huu
   -- one step: from the moves of the lower attesting tasks
   have step : ∀ t ∈ s.tasks, Finished t = false → Attesting t →
       (∀ u ∈ s.tasks, Finished u = false → Attesting u → merges u = false →
         (rank u.id < rank t.id ∨ merges t = true) → NextMove reaches s u) → NextMove reaches s t := by
     intro t ht hF ha ih
     by_cases hwn : t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = false
-    · exact byRank_next hI hC hA hR t ht hF (Or.inr hwn)
+    · exact byRank_next hI hC hA hR hB t ht hF (Or.inr hwn)
     rcases hA t ht hF ha with hr | ⟨u, hwu, hu⟩
     · exact NextMove.read ha hr
     · have hum := hwu.mem
       have huF := waitsFor_open hwu
       refine NextMove.waitsOn ha hwu ?_
       rcases hu with ⟨hau, huu⟩ | ⟨hin, -⟩ | ⟨-, hu⟩
-      · exact free_next hI hC hR hum huF hau huu
+      · exact free_next hI hC hR hB hum huF hau huu
       · obtain ⟨hmu, hr⟩ := downEdge_lower hI hrank ht hum (Or.inl hin)
         by_cases hau : Attesting u
         · exact ih u hum huF hau hmu hr
@@ -643,7 +644,7 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
           · refine NextMove.waitsOn hau hw' ?_
             rcases hnw with hnw | hbr
             · exact nonAtt w hw'.mem (waitsFor_open hw') hnw
-            · exact byRank_next hI hC hA hR w hw'.mem (waitsFor_open hw') (Or.inr hbr)
+            · exact byRank_next hI hC hA hR hB w hw'.mem (waitsFor_open hw') (Or.inr hbr)
         · exact nonAtt u hum huF hau
   -- the tasks that do not merge
   have nomerge : ∀ n, ∀ t ∈ s.tasks, rank t.id = n → merges t = false → Finished t = false → Attesting t →
@@ -664,17 +665,19 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
 /-! ## The guarantee from the result -/
 
 /-- **The reading of the close's result.** A state that keeps the invariant, holds no merge at rest on a closed pull
-request (the finding `MergeAtClosedPull`), and whose attesting tasks are settled (`AttestSettled`), has a next move for
-each of its open tasks, where each notice it owes reaches its recipient: an attesting task by `attest_next`, a task that
-has yet to start by `byRank_next` (M9, or M6 on a need), any other by `free_next`. -/
+request (the finding `MergeAtClosedPull`), whose attesting tasks are settled (`AttestSettled`) and whose held starts'
+agents are held (`HeldBlocked`, what the close's `AgentAvailable` leaves), has a next move for each of its open tasks,
+where each notice it owes reaches its recipient: an attesting task by `attest_next`, a task that has yet to start by
+`byRank_next` (M9, or M6 on a need), any other by `free_next`. -/
 theorem progressing_of_settled (reaches : Notice → Prop) (s : State) (hI : Inv s) (hC : NoMergeAtClosedPull s)
-    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) : Progressing reaches s := by
+    (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
+    Progressing reaches s := by
   intro _ t ⟨ht, hF⟩
   by_cases ha : Attesting t
-  · exact attest_next hI hC hA hR t ht hF ha
+  · exact attest_next hI hC hA hR hB t ht hF ha
   · by_cases hu : Unstarted t
-    · exact byRank_next hI hC hA hR t ht hF (Or.inl hu)
-    · exact free_next hI hC hR ht hF ha hu
+    · exact byRank_next hI hC hA hR hB t ht hF (Or.inl hu)
+    · exact free_next hI hC hR hB ht hF ha hu
 
 /-- info: 'Workflow.Progress.Close.progressing_of_settled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms progressing_of_settled

@@ -9,8 +9,8 @@ import Cores.Workflow.ProgressWrites
 meet `FactActs` after which the issue, which wants agents, has an open task with no next move for any `reaches`; and the
 control: the same fact from the state without the hold meets `FactActs` and leaves that task a next move (M1, its start
 owed), so the issue progresses. Hold (6) gives the same, but its fact has a write after which the hold still stands, so
-it meets every contract of `FactActs` but that write's `NoHolds`. Holds (4) and (5) give no such counterexample; each
-says what excludes it instead.
+it meets every contract of `FactActs` but that write's `NoHolds`. Hold (5) gives a counterexample from a state that
+fails `NoHolds` in that part, as (1) to (3) do. Hold (4) gives no such counterexample; it says what excludes it instead.
 `Occupants`, which M2's release reads through `Inv` (`ProgressRelease2.lean`, `HeldOccupantCx`), reads every occupant,
 one held for its children too (LEGION 2026-12-18 08:34Z, decision 11). No state here records an occupant held for its
 children (the one occupant, of `planning`, names task `a`, idle at its step), so each `Occupants` part below holds under
@@ -28,10 +28,12 @@ the old reading and the new.
   (`review_holds_none`). No rule file of the copy writes `held`; they only read it (`Step.lean:55, 95, 774`,
   `Stepping.lean:152, 301`). A held task has no next move (`stopped_no_move`), shown on a state outside `Ledger []`:
   `held_cx`, control `held_control`.
-- (5) An agent held by children (R29): no progress counterexample. The held start of a task whose agent is held by
-  children stays held after every fact (`agentWaitReady`, `Step.lean:163-164`), yet M2 holds of it, since no occupant
-  and no earlier held start holds its agent: `agent_held_moves`; control `agent_free_control`. What refutes this hold
-  is the no-obsolete-hold invariant (draft section 8): the start is held, and its agent does no other step.
+- (5) An agent held by children (R29): the held start of a task whose agent is held by children stays held after every
+  fact (`agentWaitReady`, `Step.lean:163-164`), and nothing holds its agent (no running step, no earlier held start), so
+  M2, which needs a blocker (Main, 2026-12-19), does not apply: the task has no next move (`held_free_no_move`):
+  `agent_held_cx`; control `agent_free_control`, where the close's `AgentAvailable` releases it. Before M2 needed a
+  blocker this hold was no counterexample (`agent_held_moves`, restated as `agent_held_cx` with its negation; ported
+  from G1On10082's 8b4a8ec1).
 - (6) A held start held by children (`AgentWaiter.childrenHeld`, R29): no progress counterexample. Code reading, not
   proved here: such a start is valid only while its task waits for its agent at its place in its generation, and then
   `Ledger []` gives the task a valid held start that children do not hold, with the same task, place and generation.
@@ -91,7 +93,7 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
   intro h
   cases h with
   | owed hi _ => exact hr hi.1
-  | held _ hs _ _ _ _ _ => exact hr hs
+  | held _ hs _ _ _ _ _ _ => exact hr hs
   | report hi _ => exact hr hi.1
   | read ha _ =>
     rcases ha with ha | ha
@@ -117,7 +119,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
   intro h
   cases h with
   | owed _ ho => exact hO ho
-  | held _ _ hw' _ _ _ _ => rw [hw] at hw'; exact absurd hw' (by decide)
+  | held _ _ hw' _ _ _ _ _ => rw [hw] at hw'; exact absurd hw' (by decide)
   | report _ hr =>
     obtain ⟨r, hr, h1, h2, h3, _⟩ := hr
     exact hR ⟨r, hr, h1, h2, h3⟩
@@ -156,7 +158,7 @@ theorem waiting_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs :
   intro h
   cases h with
   | owed hi _ => exact hne hi.2
-  | held i _ _ hh _ _ _ => exact hH ⟨i, hh⟩
+  | held i _ _ hh _ _ _ _ => exact hH ⟨i, hh⟩
   | report hi _ => exact hne hi.2
   | read ha _ =>
     rcases ha with ha | ha
@@ -172,13 +174,28 @@ theorem waiting_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs :
   | needsWait hu _ _ _ _ => exact hne hu.2.1
   | startReady hu _ => exact hne hu.2.1
 
-/-- M2 with nothing holding the agent: the held start at index 0 of a state with no running steps. -/
-theorem held_unoccupied {reaches : Notice → Prop} {s : State} {t : Task} (hs : t.state = TaskRunning)
-    (hw : t.wait = WaitAgent) (hH : HeldStart s t 0) (hr : s.runningAgents = []) : NextMove reaches s t :=
-  NextMove.held 0 hs hw hH
-    (fun a ha => by have h := ha.1; rw [hr] at h; cases h)
-    (fun a ha => by have h := ha.1; rw [hr] at h; cases h)
-    (fun j hj => absurd hj.1 (Nat.not_lt_zero j))
+/-- A task that waits for its agent has no next move where no held start of it is blocked (`Blocked`): its only move
+would be M2, which needs a blocker (Main, 2026-12-19). -/
+theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs : t.state = TaskRunning)
+    (hw : t.wait = WaitAgent) (hB : ∀ i, HeldStart s t i → ¬ Blocked s i) : ¬ NextMove reaches s t := by
+  have hni : ¬ Idle t := fun h => absurd (hw.symm.trans h.2) (by decide)
+  have hu : ¬ Unstarted t := fun h => absurd (hw.symm.trans h.2.1) (by decide)
+  have hna : ¬ Attesting t := fun h => by
+    rcases h with h | h
+    · rw [hs] at h; exact absurd h (by decide)
+    · exact absurd (hw.symm.trans h.2) (by decide)
+  intro h
+  cases h with
+  | owed hi _ => exact hni hi
+  | held i _ _ hH hb _ _ _ => exact hB i hH hb
+  | report hi _ => exact hni hi
+  | read ha _ => exact hna ha
+  | join _ hj => exact absurd (hw.symm.trans hj) (by decide)
+  | waitsOn ha _ _ => exact hna ha
+  | needsWait hu' _ _ _ _ => exact hu hu'
+  | notice _ hn _ => cases hn <;> exact hni ‹Idle t›
+  | mergeQueued hm => exact hni hm.1
+  | startReady hu' _ => exact hu hu'
 
 /-- The only task of a state. -/
 def onlyTask (s : State) : Task := s.tasks.getD 0 default
@@ -630,21 +647,35 @@ theorem agent_free_control :
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
-/-- (5) is no progress counterexample: the close changes nothing (`agentWaitReady` is false for a task whose agent is
-held by children), so the start stays held after this fact and every later one, yet task `a` has M2: its held start is
-valid and no occupant or earlier held start holds its agent. -/
-theorem agent_held_moves :
+/-- **(5) An agent held by children**: from `agentHeld`, which meets `Contract`, `Ledger []` and `Occupants` and fails
+`NoHolds` in that part, the close changes nothing (`agentWaitReady` is false for a task whose agent is held by
+children), so the start stays held after this fact and every later one; nothing holds its agent (no running step, no
+earlier held start), so task `a` has no next move (`held_free_no_move`).
+
+Restated with M2's blocker (Main's decision of 2026-12-19; G1On10082's `agent_held_cx`, 8b4a8ec1). The old statement,
+`agent_held_moves`, ended `∀ reaches, Progressing reaches (factOf step agentHeld [] 300 [])` (M2 held of `a` with
+nothing holding its agent); it is now false, and its last conjunct here is that statement's negation, kernel-checked on
+the same fact. -/
+theorem agent_held_cx :
     Contract agentHeld ∧ Ledger [] agentHeld ∧ Occupants agentHeld ∧ ¬ NoHolds agentHeld ∧
     agentHeld = { waitingAgent with tasks := waitingAgent.tasks.map fun t => { t with agentHeldByChildren := true } } ∧
     FactActs step 300 [] agentHeld [] [] ∧ factOf step agentHeld [] 300 [] = agentHeld ∧
-    ∀ reaches, Progressing reaches (factOf step agentHeld [] 300 []) := by
+    ∀ reaches, ¬ Progressing reaches (factOf step agentHeld [] 300 []) := by
   have hf : factOf step agentHeld [] 300 [] = agentHeld := by decide +kernel
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, hf, fun reaches => ?_⟩
   · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
   · rw [hf]
-    exact progressing_one (by decide +kernel) (held_unoccupied (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel))
+    refine not_progressing (by decide +kernel) (by decide +kernel)
+      (held_free_no_move (by decide +kernel) (by decide +kernel) fun i hH hb => ?_)
+    have hi : i = 0 := by have := hH.1; simp [agentHeld, waitingAgent] at this; omega
+    subst hi
+    rcases hb with ⟨a, ha⟩ | ⟨j, hj⟩
+    · have h0 : agentHeld.runningAgents = [] := rfl
+      have hm := ha.1
+      rw [h0] at hm
+      cases hm
+    · exact absurd hj.1 (Nat.not_lt_zero j)
 
 /-! ## (6) A held start held by children (R29) -/
 
@@ -735,8 +766,10 @@ theorem stale_children_moves :
 #guard_msgs in #print axioms held_cx
 /-- info: 'Workflow.Progress.Holds.agent_free_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms agent_free_control
-/-- info: 'Workflow.Progress.Holds.agent_held_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agent_held_moves
+/-- info: 'Workflow.Progress.Holds.agent_held_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms agent_held_cx
+/-- info: 'Workflow.Progress.Holds.held_free_no_move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms held_free_no_move
 /-- info: 'Workflow.Progress.Holds.stale_free_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stale_free_control
 /-- info: 'Workflow.Progress.Holds.stale_children_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -9,10 +9,14 @@ the operator's frame of 22:17Z: "the model makes guarantees about the correctnes
 happens to match the code"), with M8 as LEGION decided it at 23:07Z.
 
 A **fact** is what the engine applies to one issue in one transaction (`Fact.lean`, shared with the no-obsolete-hold
-invariant): its acts (the engine's writes, `EngineWrite`, and the core's events), then its close: the core's `Settle`,
-the engine's acts at the end of that apply (`CloseAct`: the starts and run ends the `Settle` queued and the start of
-each task it made ready), then `AgentAvailable` at the issue's generation (`closeFact`: `workflow/run_end.go:121-165`
-calls `corerun/workflowcore/events.go:68-87` at daemon-cutover 8ddf85a2; Main's decision of 2026-12-18).
+invariant): its acts (the engine's writes, `EngineWrite`, and the core's events), then its close, in the order Go runs
+it with LEGION's fix of the held start (`closeFact`: HeldReleaseFix 216cc20f, `HeldRelease.closeFact`; the hand-offs
+before the `AgentAvailable` as on main, `workflow/run_end.go:125-144` at 6ad3bb3e; Main's decisions of 2026-12-18 and
+2026-12-19): the core's `Settle`, the engine's acts at the end of that apply and the hand-offs they queued (`CloseAct`:
+the starts and run ends the `Settle` queued, the start of each task it made ready, and the hand-off of each start
+queued, a `SettleStart` then `AwaitAgent`), then `AgentAvailable` at the issue's generation (`workflow/run_end.go:121-165`
+calls `corerun/workflowcore/events.go:68-87` at daemon-cutover 8ddf85a2). The `AgentAvailable` apply's own end is a
+named gap (`closeFact`'s docstring).
 
 A task is **open** when the core has not finished it: it is not verifying or done, and its own pull request did not
 merge to main after its steps passed (`Finished`, which is the copy's `inputDone`: R7, R12, R24).
@@ -22,7 +26,9 @@ lemmas, `ProgressRelease.lean`):
 
 - M1 `owed`: Legion owes the start of its step (R7; INFRA-6532 R7's `step` row): the delivery.
 - M2 `held`: the start is held because its agent does another step (R6; the held start row of R7,
-  dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2), and each task that holds that agent can move itself.
+  dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2): something holds the agent (`Blocked`: a running step,
+  or an earlier held start), and each task that holds that agent can move itself. A held start whose agent is free is
+  no move (Main, 2026-12-19): the close's `AgentAvailable` leaves none (`HeldBlocked`).
 - M3 `report`: the run of its step is open and its report is owed (R17, R34, R42's silence sweep).
 - M4 `read`: the read of its own head is due (R24).
 - M5 `join`: its join is asked (R8, R24).
@@ -119,6 +125,15 @@ def EarlierHolds (s : State) (i j : Nat) : Prop :=
       { planned := (s.agentWaiters.getD j default).agent, claim := (s.agentWaiters.getD j default).claimAgent } = true
 
 instance (s : State) (i j : Nat) : Decidable (EarlierHolds s i j) := by unfold EarlierHolds; infer_instance
+
+/-- Something holds the agent the held start at index `i` waits for: an occupant of the running steps, or an earlier
+held start of the generation (Go's `agentWaitReady` is false, `Step.lean:169-174`). -/
+def Blocked (s : State) (i : Nat) : Prop := (∃ a, OccupantHolds s i a) ∨ ∃ j, EarlierHolds s i j
+
+/-- Every held start of a task that waits for its agent has a blocker (`Blocked`): no held start's agent is free. The
+close's `AgentAvailable` leaves this (`agentAvailable_blocked`, `ProgressHeldBlocked.lean`). -/
+def HeldBlocked (s : State) : Prop :=
+  ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → ∀ i, HeldStart s t i → Blocked s i
 
 /-! ## M6: what an attesting task waits for in another task -/
 
@@ -218,8 +233,14 @@ instance (s : State) (t : Task) : Decidable (MergeQueued s t) := by unfold Merge
 inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   /-- M1 -/
   | owed {t : Task} : Idle t → StartOwed s t → NextMove reaches s t
-  /-- M2: each task that holds the held start's agent can move. -/
-  | held {t : Task} (i : Nat) : t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i →
+  /-- M2: the held start's agent is held (`Blocked`: an occupant of the running steps, or an earlier held start, holds
+  it; Main's decision of 2026-12-19, LEGION's held-start fix: a held start whose agent is free is no move, as no fact
+  starts it before the next one), and each task that holds it can move. The blockers are well founded: an earlier held
+  start that blocks `t` stands at a lower index (`EarlierHolds`: `j < i`), and its task's move is a smaller `NextMove`
+  (the type is inductive), so every chain of held starts blocking each other is finite and ends in a held start a
+  running step blocks, whose task moves (`HeldChain.chain_ends`); no held start blocks itself through a chain
+  (`HeldChain.earlier_wf`, `ProgressHeldChain.lean`). -/
+  | held {t : Task} (i : Nat) : t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → Blocked s i →
       (∀ a, OccupantHolds s i a → ∃ u ∈ s.tasks, u.id = a.task) →
       (∀ a, OccupantHolds s i a → ∀ u ∈ s.tasks, u.id = a.task → NextMove reaches s u) →
       (∀ j, EarlierHolds s i j → ∀ u ∈ s.tasks, u.id = (s.agentWaiters.getD j default).task → NextMove reaches s u) →
@@ -460,9 +481,11 @@ def ActsOK (stepFn : State → Event → State × List Effect) (guard : State �
     (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧
       ActsOK stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
-/-- The contract on the close of a fact, from the state `s` its acts left (`closeFact`, `Fact.lean`): the `Settle` mints
-ids above 0; the engine's acts inside the close are `CloseAct`s meeting the contract on acts, and give every start they
-leave owed; the `AgentAvailable` mints ids above 0. -/
+/-- The contract on the close of a fact, from the state `s` its acts left (`closeFact`, `Fact.lean`), in the order of
+LEGION's fix of the held start (Main's decision of 2026-12-19): the `Settle` mints ids above 0; the engine's acts inside
+the close (the end of its apply and every hand-off it queued) are `CloseAct`s meeting the contract on acts, and give
+every start they leave owed before the `AgentAvailable` (`ActsOK`: none owed at its end); the `AgentAvailable` mints ids
+above 0. -/
 def CloseOK (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid : List Act) (s : State) : Prop :=
   IdsPositive (stepFn s (NewSettle «at»)).2 ∧
     ActsOK stepFn CloseAct
@@ -563,7 +586,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   intro h
   cases h with
   | owed hi _ => exact hI hi
-  | held _ hs hw _ _ _ _ => exact hA ⟨hs, hw⟩
+  | held _ hs hw _ _ _ _ _ => exact hA ⟨hs, hw⟩
   | report hi _ => exact hI hi
   | read ha hr => exact hR ⟨ha, hr⟩
   | join hs hw => exact hJ ⟨hs, hw⟩

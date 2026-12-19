@@ -116,7 +116,10 @@ func TestLean_Progress_apart_moves(t *testing.T) {
 
 var progressCloseWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseWhole",
 	"Workflow.Progress.Close.close_progress",
-	"Workflow.Progress.Close.closeProgressExcluded_step")
+	"Workflow.Progress.Close.closeProgressExcluded_step",
+	"Workflow.Progress.Close.close_heldBlocked",
+	"Workflow.Progress.Close.mid_generation",
+	"Workflow.Progress.Close.midActs_keep")
 
 func TestLean_Progress_close_progress(t *testing.T) {
 	progressCloseWhole.Check(t, "Workflow.Progress.Close.close_progress")
@@ -126,26 +129,127 @@ func TestLean_Progress_closeProgressExcluded_step(t *testing.T) {
 	progressCloseWhole.Check(t, "Workflow.Progress.Close.closeProgressExcluded_step")
 }
 
+func TestLean_Progress_close_heldBlocked(t *testing.T) {
+	progressCloseWhole.Check(t, "Workflow.Progress.Close.close_heldBlocked")
+}
+
+func TestLean_Progress_mid_generation(t *testing.T) {
+	progressCloseWhole.Check(t, "Workflow.Progress.Close.mid_generation")
+}
+
+func TestLean_Progress_midActs_keep(t *testing.T) {
+	progressCloseWhole.Check(t, "Workflow.Progress.Close.midActs_keep")
+}
+
+var progressHeldBlocked = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldBlocked",
+	"Workflow.Progress.agentAvailable_blocked")
+
+func TestLean_Progress_agentAvailable_blocked(t *testing.T) {
+	progressHeldBlocked.Check(t, "Workflow.Progress.agentAvailable_blocked")
+}
+
+var progressHeldChain = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldChain",
+	"Workflow.Progress.HeldChain.earlier_wf",
+	"Workflow.Progress.HeldChain.no_self_block",
+	"Workflow.Progress.HeldChain.occupant_not_held",
+	"Workflow.Progress.HeldChain.chain_ends",
+	"Workflow.Progress.HeldChain.EH.route",
+	"Workflow.Progress.HeldChain.EH.t_moves_only_held",
+	"Workflow.Progress.HeldChain.EH.blocker_moves")
+
+func TestLean_Progress_HeldChain_earlier_wf(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.earlier_wf")
+}
+
+func TestLean_Progress_HeldChain_no_self_block(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.no_self_block")
+}
+
+func TestLean_Progress_HeldChain_occupant_not_held(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.occupant_not_held")
+}
+
+func TestLean_Progress_HeldChain_chain_ends(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.chain_ends")
+}
+
+func TestLean_Progress_HeldChain_EH_route(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.route")
+}
+
+func TestLean_Progress_HeldChain_EH_t_moves_only_held(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.t_moves_only_held")
+}
+
+func TestLean_Progress_HeldChain_EH_blocker_moves(t *testing.T) {
+	progressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.blocker_moves")
+}
+
 var progressCloseActs = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseActs",
+	"Workflow.Progress.Close.ActsControl.x1_write",
 	"Workflow.Progress.Close.ActsControl.midU_acts",
+	"Workflow.Progress.Close.ActsControl.closeU_ok",
 	"Workflow.Progress.Close.ActsControl.no_acts_release",
+	"Workflow.Progress.Close.ActsControl.between_acts",
 	"Workflow.Progress.Close.ActsControl.acts_hold",
-	"Workflow.Progress.Close.ActsControl.acts_held_move")
+	"Workflow.Progress.Close.ActsControl.acts_unoccupied",
+	"Workflow.Progress.Close.ActsControl.acts_release",
+	"Workflow.Progress.Close.ActsControl.acts_held_move",
+	"Workflow.Progress.Close.ActsControl.acts_progress",
+	"Workflow.Progress.Close.ActsControl.regression_hold",
+	"Workflow.Progress.Close.ActsControl.regression_ok",
+	"Workflow.Progress.Close.ActsControl.preFix_refuted")
+
+func TestLean_Progress_x1_write(t *testing.T) {
+	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.x1_write")
+}
 
 func TestLean_Progress_midU_acts(t *testing.T) {
 	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.midU_acts")
+}
+
+func TestLean_Progress_closeU_ok(t *testing.T) {
+	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.closeU_ok")
 }
 
 func TestLean_Progress_no_acts_release(t *testing.T) {
 	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.no_acts_release")
 }
 
+func TestLean_Progress_between_acts(t *testing.T) {
+	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.between_acts")
+}
+
 func TestLean_Progress_acts_hold(t *testing.T) {
 	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.acts_hold")
 }
 
+func TestLean_Progress_acts_unoccupied(t *testing.T) {
+	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.acts_unoccupied")
+}
+
+func TestLean_Progress_acts_release(t *testing.T) {
+	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.acts_release")
+}
+
 func TestLean_Progress_acts_held_move(t *testing.T) {
 	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.acts_held_move")
+}
+
+func TestLean_Progress_acts_progress(t *testing.T) {
+	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.acts_progress")
+}
+
+func TestLean_Progress_regression_hold(t *testing.T) {
+	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.regression_hold")
+}
+
+func TestLean_Progress_regression_ok(t *testing.T) {
+	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.regression_ok")
+}
+
+func TestLean_Progress_preFix_refuted(t *testing.T) {
+	progressCloseActs.Check(t, "Workflow.Progress.Close.ActsControl.preFix_refuted")
 }
 
 var progressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx",
@@ -289,7 +393,8 @@ var progressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressH
 	"Workflow.Progress.Holds.write_keeps_unheld",
 	"Workflow.Progress.Holds.held_cx",
 	"Workflow.Progress.Holds.held_control",
-	"Workflow.Progress.Holds.agent_held_moves",
+	"Workflow.Progress.Holds.agent_held_cx",
+	"Workflow.Progress.Holds.held_free_no_move",
 	"Workflow.Progress.Holds.agent_free_control",
 	"Workflow.Progress.Holds.stale_children_moves",
 	"Workflow.Progress.Holds.stale_free_control")
@@ -338,8 +443,12 @@ func TestLean_Progress_held_control(t *testing.T) {
 	progressHolds.Check(t, "Workflow.Progress.Holds.held_control")
 }
 
-func TestLean_Progress_agent_held_moves(t *testing.T) {
-	progressHolds.Check(t, "Workflow.Progress.Holds.agent_held_moves")
+func TestLean_Progress_agent_held_cx(t *testing.T) {
+	progressHolds.Check(t, "Workflow.Progress.Holds.agent_held_cx")
+}
+
+func TestLean_Progress_held_free_no_move(t *testing.T) {
+	progressHolds.Check(t, "Workflow.Progress.Holds.held_free_no_move")
 }
 
 func TestLean_Progress_agent_free_control(t *testing.T) {
@@ -1109,4 +1218,108 @@ func TestLean_Faults_ProgressPullCleared_restart_refutes(t *testing.T) {
 
 func TestLean_Faults_ProgressPullCleared_clear_control(t *testing.T) {
 	faultsProgressPullCleared.Check(t, "Workflow.Faults.ProgressPullCleared.clear_control")
+}
+
+// HeldReleaseFix (216cc20f on #10082's line, ported): the close's hand-on after every hand-off, and the bridge from
+// guarantee 1's close to it (ProgressHeldBridge.lean).
+
+var heldRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeldRelease",
+	"Workflow.HeldRelease.agent_available_none_ready",
+	"Workflow.HeldRelease.close_releases_held",
+	"Workflow.HeldRelease.close_starts_earliest",
+	"Workflow.HeldRelease.fixed_starts_a",
+	"Workflow.HeldRelease.fixed_releases",
+	"Workflow.HeldRelease.waitAgentOf_twin",
+	"Workflow.HeldRelease.not_ready_of_twin",
+	"Workflow.HeldRelease.notReady_before",
+	"Workflow.HeldRelease.contract_after",
+	"Workflow.HeldRelease.pass_none_ready")
+
+func TestLean_HeldRelease_agent_available_none_ready(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.agent_available_none_ready")
+}
+
+func TestLean_HeldRelease_close_releases_held(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.close_releases_held")
+}
+
+func TestLean_HeldRelease_close_starts_earliest(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.close_starts_earliest")
+}
+
+func TestLean_HeldRelease_fixed_starts_a(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.fixed_starts_a")
+}
+
+func TestLean_HeldRelease_fixed_releases(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.fixed_releases")
+}
+
+func TestLean_HeldRelease_waitAgentOf_twin(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.waitAgentOf_twin")
+}
+
+func TestLean_HeldRelease_not_ready_of_twin(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.not_ready_of_twin")
+}
+
+func TestLean_HeldRelease_notReady_before(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.notReady_before")
+}
+
+func TestLean_HeldRelease_contract_after(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.contract_after")
+}
+
+func TestLean_HeldRelease_pass_none_ready(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.pass_none_ready")
+}
+
+var heldReleaseEarly = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HeldReleaseEarly",
+	"Workflow.Faults.HeldReleaseEarly.fires",
+	"Workflow.Faults.HeldReleaseEarly.fixed",
+	"Workflow.Faults.HeldReleaseEarly.refutes",
+	"Workflow.Faults.HeldReleaseEarly.control_point",
+	"Workflow.Faults.HeldReleaseEarly.control_join")
+
+func TestLean_Faults_HeldReleaseEarly_fires(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.fires")
+}
+
+func TestLean_Faults_HeldReleaseEarly_fixed(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.fixed")
+}
+
+func TestLean_Faults_HeldReleaseEarly_refutes(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.refutes")
+}
+
+func TestLean_Faults_HeldReleaseEarly_control_point(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.control_point")
+}
+
+func TestLean_Faults_HeldReleaseEarly_control_join(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.control_join")
+}
+
+var progressHeldBridge = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldBridge",
+	"Workflow.Progress.HeldBridge.close_eq_heldRelease",
+	"Workflow.Progress.HeldBridge.waitersRunNothing_of_inv",
+	"Workflow.Progress.HeldBridge.Twin.inv_two_held_starts",
+	"Workflow.Progress.HeldBridge.loadContract_of_inv")
+
+func TestLean_Progress_HeldBridge_close_eq_heldRelease(t *testing.T) {
+	progressHeldBridge.Check(t, "Workflow.Progress.HeldBridge.close_eq_heldRelease")
+}
+
+func TestLean_Progress_HeldBridge_waitersRunNothing_of_inv(t *testing.T) {
+	progressHeldBridge.Check(t, "Workflow.Progress.HeldBridge.waitersRunNothing_of_inv")
+}
+
+func TestLean_Progress_HeldBridge_Twin_inv_two_held_starts(t *testing.T) {
+	progressHeldBridge.Check(t, "Workflow.Progress.HeldBridge.Twin.inv_two_held_starts")
+}
+
+func TestLean_Progress_HeldBridge_loadContract_of_inv(t *testing.T) {
+	progressHeldBridge.Check(t, "Workflow.Progress.HeldBridge.loadContract_of_inv")
 }

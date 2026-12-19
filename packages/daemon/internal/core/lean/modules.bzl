@@ -917,6 +917,9 @@ MODULES = {
     "Cores.Workflow.Faults.HeadsUnrecorded": [
         "Cores.Workflow.Proofs",
     ],
+    "Cores.Workflow.Faults.HeldReleaseEarly": [
+        "Cores.Workflow.HeldRelease",
+    ],
     "Cores.Workflow.Faults.KeptStartsBare": [
         "Cores.Workflow.VersionRules",
     ],
@@ -1274,6 +1277,9 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.PullRequestRules",
     ],
+    "Cores.Workflow.HeldRelease": [
+        "Cores.Workflow.StartAgentRelease",
+    ],
     "Cores.Workflow.LackingOnce": [
         "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.LackingRules",
@@ -1375,6 +1381,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressCloseActs": [
         "Cores.Workflow.ProgressCloseWhole",
+        "Cores.Workflow.ProgressHolds",
     ],
     "Cores.Workflow.ProgressCloseAvail": [
         "Cores.Workflow.C5",
@@ -1424,7 +1431,11 @@ MODULES = {
         "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.ProgressCloseAvail",
         "Cores.Workflow.ProgressCloseSettle",
+        "Cores.Workflow.ProgressEventsWhole",
+        "Cores.Workflow.ProgressHeldBlocked",
         "Cores.Workflow.ProgressWhole",
+        "Cores.Workflow.ProgressWrites",
+        "Cores.Workflow.StartRunFrame",
     ],
     "Cores.Workflow.ProgressEntry": [
         "Cores.Workflow.C5Frames",
@@ -1471,6 +1482,19 @@ MODULES = {
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.Rows.InputsOf",
         "Cores.Workflow.Rows.LastImpl",
+    ],
+    "Cores.Workflow.ProgressHeldBlocked": [
+        "Cores.Workflow.ProgressRelease2",
+    ],
+    "Cores.Workflow.ProgressHeldBridge": [
+        "Cores.Workflow.HeldRelease",
+        "Cores.Workflow.ProgressCloseWhole",
+        "Cores.Workflow.ProgressHeldChain",
+    ],
+    "Cores.Workflow.ProgressHeldChain": [
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProgressHolds",
+        "Cores.Workflow.ProgressKept",
     ],
     "Cores.Workflow.ProgressHolds": [
         "Cores.Workflow.ProgressWrites",
@@ -2085,6 +2109,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
+            "Cores.Workflow.Faults.HeldReleaseEarly",
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",
             "Cores.Workflow.Faults.ProgressAttesterUnreadWaits",
@@ -2104,6 +2129,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.HeldRelease",
             "Cores.Workflow.MergedNeverBackStep",
             "Cores.Workflow.OutOfWorkflowFrame",
             "Cores.Workflow.ProgressCloseActs",
@@ -2113,6 +2139,8 @@ ENTRIES = {
             "Cores.Workflow.ProgressCloseRoute",
             "Cores.Workflow.ProgressEventsFindings",
             "Cores.Workflow.ProgressFinal",
+            "Cores.Workflow.ProgressHeldBridge",
+            "Cores.Workflow.ProgressHeldChain",
             "Cores.Workflow.ProgressHolds",
             "Cores.Workflow.ProgressKept",
             "Cores.Workflow.ProgressPassHead",

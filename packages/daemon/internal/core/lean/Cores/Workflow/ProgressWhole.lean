@@ -6,8 +6,8 @@ import Cores.Workflow.Progress
 `fact_keeps_progress_of` puts the parts of `Progress.lean` together for any step function: every event keeps the
 invariant within a fact (`AllEventsKeep`), every write of the engine does (`WriteKeeps`), and the close leaves a next
 move for each open task (`CloseProgress`). The close (`closeFact`, `Fact.lean`) is the `Settle`, the engine's acts at
-the end of its apply, then `AgentAvailable`; its acts meet the same contract as a fact's. `run_keeps_progress_of`
-carries it over a run of facts.
+the end of its apply and the hand-offs they queued, then `AgentAvailable` (the order of LEGION's fix of the held
+start); its acts meet the same contract as a fact's. `run_keeps_progress_of` carries it over a run of facts.
 -/
 
 namespace Workflow

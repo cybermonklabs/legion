@@ -13,21 +13,42 @@ INFRA-6532. A **fact** is what the engine applies to one issue in one transactio
 is, in order:
 
 1. its **acts**: the engine's writes (`EngineWrite`) and the core's events, as the fact's handlers make them;
-2. its **close** (`corerun/workflowcore/events.go:68-87`, `Events.Settle`, from `workflow/run_end.go:121-165`):
-   - the core's `Settle`, applied as its own runner apply;
+2. its **close**, as Go runs it with LEGION's fix of the held start (HeldReleaseFix 216cc20f on #10082's line,
+   `HeldRelease.closeFact`, `HeldRelease.lean`: the hand-on after every hand-off, main's order, `workflow/run_end.go:125-144`
+   at main 6ad3bb3e, `handOnAgents` after the settle's starts). `Engine.SettleFact` (`workflow/run_end.go:161-197` at
+   #10082's head 0d2156a2) applies the core's `Settle` (`Events.Settle`, `corerun/workflowcore/events.go:65-81`) and
+   gives the fact's hand-offs (`giveStarts`, `run_end.go:184, 194, 331-366`); the fix gives them before the
+   `AgentAvailable` (`events.go:77` at 0d2156a2, the REGRESSION `origin/infra-6532/held-release-test-10082` 31b64a10
+   found against main's 29a37362; `ProgressCloseActs.lean` plants that order and refutes it):
+   - the core's `Settle`, applied as its own runner apply (`corerun/workflowcore/events.go:68-87` at daemon-cutover
+     8ddf85a2, from `workflow/run_end.go:121-165`);
    - that apply's end (`Core.SettleFact`, `corerun/workflowcore/workflowcore.go:155-164`): the starts its effects queued
-     (`runStarts`: `record.StartRun`, the run ends its `end_step`s name) and the engine's start of each task the
-     `Settle` made ready (`runReady`, `carry.go:708-724`, through `Engine.StartReady` and `startReady`,
-     `workflow/tasks.go:96`: the task moves to its first step and its role starts, its start handed to the core where
-     its agent is busy): the acts `CloseAct` names;
-   - then `AgentAvailable` at the issue's generation, as its own runner apply.
+     (`runStarts`: a nested `SettleStart`, then `record.StartRun`; the run ends its `end_step`s name) and the engine's
+     start of each task the `Settle` made ready (`runReady`, `carry.go:708-724`, through `Engine.StartReady` and
+     `startReady`, `workflow/tasks.go:96`: the task moves to its first step and its start is queued, `handOff`,
+     `workflow/effects_tasks.go:83-93` at 0d2156a2); then each queued hand-off, a `SettleStart` of its place with entry 0
+     and no role, then the core's `AwaitAgent` (`giveStarts`, `run_end.go:346-352` at 0d2156a2; `HeldRelease.give`):
+     the acts `CloseAct` names;
+   - then `AgentAvailable` at the issue's generation, as its own runner apply, after every hand-off.
+
+   **Named gap: the `AgentAvailable` apply's own end.** Go ends that apply as it ends every runner apply
+   (`Core.SettleFact`): its `runStarts` start each held start the hand-on released, a nested `SettleStart` then the
+   run's start (`corerun/workflowcore/carry.go:1051-1079` at 216cc20f, each queued start through `start`, `:341-372`,
+   whose waited case is `Engine.StartWaitedStep`, `:366-370`; `workflow/steps.go:342-369`). `closeFact` ends at the
+   hand-on, as `HeldRelease.closeFact` does, so these acts are not this fact's: a later fact's acts admit them
+   (`EngineWrite.startRun`, a `SettleStart` event). G1On10082's copy (`origin/infra-6532/g1-on-head` aede0fc8) states
+   them in the close (`post`, `AvailAct`). Plan, Main's condition of 2026-12-19: once JoinedHeadKept lands on
+   `infra-6532/progress`, either add `post` as that copy has it (75bf59e7..e8bc023e), or prove the deferral sound (the
+   next fact's first acts are exactly those starts, nothing interleaves, `run_end.go`'s apply order, and the guarantee
+   at this close implies it after them).
 
 Citations are at daemon-cutover 8ddf85a2 (`packages/daemon/internal/`), and the engine's writes (`EngineWrite`,
 `CloseAct`) at daemon-cutover 1f57adef, from the audit of every engine write there (`local-notes/engine-writes-1f57.md`
-in the coordinator's session folder, 2026-12-18). Main decided this shape on 2026-12-18 (option (a): a guarantee over a
-fact the runner does not apply proves nothing about the runner); LEGION agreed the guarantee's fact on 2026-12-17 22:45Z
-as the event, then `Settle`, then `AgentAvailable`, which this shape refines with the writes the runner makes between
-them.
+in the coordinator's session folder, 2026-12-18), where they do not say. Main decided this shape on 2026-12-18 (option
+(a): a guarantee over a fact the runner does not apply proves nothing about the runner) and its order on 2026-12-19 (the
+guarantee is stated at a fact's close over Go's acts, in the order of LEGION's fix of the held start); LEGION agreed the
+guarantee's fact on 2026-12-17 22:45Z as the event, then `Settle`, then `AgentAvailable`, which this shape refines with
+the writes the runner makes between them.
 
 The names are in namespace `Workflow.Progress`.
 -/
@@ -1309,11 +1330,14 @@ def pendAfter (P : List (String × Int64)) (e : Event) : List (String × Int64) 
   else if e.kind = EventSettleStart then P ++ [(e.starting.task, e.starting.place)]
   else P
 
-/-- An act the engine makes between the close's `Settle` and its `AgentAvailable`: the end of the `Settle`'s apply
+/-- An act the engine makes between the close's `Settle` and its `AgentAvailable`, in the order of LEGION's fix of the
+held start (HeldReleaseFix 216cc20f, `HeldRelease.closeFact`; the module's docstring): the end of the `Settle`'s apply
 (`Core.SettleFact`, `corerun/workflowcore/workflowcore.go:159-168` at daemon-cutover 1f57adef), which runs the starts
-the `Settle`'s effects queued (`runStarts`: a run's start, `record.StartRun`; a run's end its `end_step` names) and then
-starts each task the `Settle` made ready (`runReady`, `carry.go:740-757`; `startReady`, `workflow/tasks.go:96-222`), and
-the record's running steps the `AgentAvailable`'s load reads. -/
+the `Settle`'s effects queued (`runStarts`: a nested `SettleStart`, then a run's start, `record.StartRun`; a run's end
+its `end_step` names) and then starts each task the `Settle` made ready (`runReady`, `carry.go:740-757`; `startReady`,
+`workflow/tasks.go:96-222`), the record's running steps the next load reads, and the hand-off of each start the fact
+queued (`giveStarts`, `workflow/run_end.go:346-352` at #10082's head 0d2156a2: a `SettleStart`, then the core's
+`AwaitAgent`), every one before the `AgentAvailable`. The guard admits these acts in any order. -/
 inductive CloseAct : State → Act → Prop
   /-- A run's end (`record.EndRun`). -/
   | runEnd (s : State) (r : OpenRun) : CloseAct s (.write { s with openRuns := s.openRuns.erase r })
@@ -1330,6 +1354,12 @@ inductive CloseAct : State → Act → Prop
       run.task = r.task → run.place = r.place → run.role = r.role → run.claim = r.claim → run.entry = r.entry →
       (0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role) + 1) →
       StartRows s r rows → StartsStep s r → CloseAct s (.write (startWrite s r run rows))
+  /-- The nested `SettleStart` apply before each start's run (`workflow/steps.go:344` → `run_end.go:485-488` →
+  `corerun/workflowcore/events.go:91-112`, at #10082's head 0d2156a2), and before each hand-off, of its place with entry
+  0 and no role (`giveStarts`, `run_end.go:348`; `HeldRelease.give`, `HeldRelease.lean`). The start it precedes is owed
+  to the fact until its run's start or its hand-off gives it (`pendAfter`). -/
+  | settleStart (s : State) («at» : Core.Time) (p : StartPlace) :
+      CloseAct s (.event (NewSettleStartAgain «at» p.task p.place p.entry p.role))
   /-- The record's running steps the next load reads. -/
   | snapshot (s : State) (ra : List AgentOccupant) : CloseAct s (.write { s with runningAgents := ra })
   /-- W4, G13. The move of a ready task (`ReadyAt`) to its first step (place 1), running and waiting for nothing, its
@@ -1356,8 +1386,10 @@ inductive CloseAct : State → Act → Prop
       (∀ r ∈ s.runs, ∀ t ∈ s.tasks, t.id = r.task → r.place ≤ t.«at» → ¬ Unstarted t ∧ t.wait ≠ WaitJoin) →
       (∀ t ∈ s.tasks, t.joinedHead = "" → t.joinedInputs = []) →
       CloseAct s (.write { s with attests := true, tasks })
-  /-- The hand-off of a ready task's start to the core where its agent is busy (`Events.AwaitAgent`,
-  `corerun/workflowcore/events.go:180-203`). -/
+  /-- The hand-off of a start the fact queued to the core (`Events.Start`, `corerun/workflowcore/events.go:156-192`, from
+  `giveStarts`, `workflow/run_end.go:352`, at #10082's head 0d2156a2; `Events.AwaitAgent`, `events.go:180-203` at
+  daemon-cutover 8ddf85a2): the core's `AwaitAgent`, which holds the start where its agent is busy and owes it where
+  it is free. -/
   | handOff (s : State) («at» : Core.Time) (start : Owe) : CloseAct s (.event (NewAwaitAgent «at» start))
 
 /-- `CloseAct.readyMove`'s write is the move `engineMove` admits with the running steps kept: one place on from place 0,
@@ -1418,9 +1450,20 @@ def CloseActs (stepFn : State → Event → State × List Effect) : State → Li
   | _, [] => True
   | s, a :: acts => CloseAct s a ∧ CloseActs stepFn (applyAct stepFn s a) acts
 
-/-- The close of a fact (`Events.Settle`, `corerun/workflowcore/events.go:68-87`): the core's `Settle`, the engine's
-acts `mid` at the end of its apply (`CloseAct`), then the hand-on of each agent the fact freed, `AgentAvailable` at the
-issue's generation. -/
+/-- The close of a fact, in the order Go runs it with LEGION's fix of the held start (HeldReleaseFix 216cc20f,
+`HeldRelease.closeFact`, `HeldRelease.lean`; main's order, `workflow/run_end.go:125-144` at main 6ad3bb3e; Main's
+decisions of 2026-12-19): the core's `Settle` (`Events.Settle`, `corerun/workflowcore/events.go:68-87`), the engine's
+acts `mid` (`CloseAct`: the end of its apply and the hand-off of every start the fact queued), then the hand-on of each
+agent the fact freed, `AgentAvailable` at the issue's generation, after every hand-off (`Progress.CloseOK` asks that no
+start is owed there).
+
+**Named gap: the `AgentAvailable` apply's own end** (the module's docstring). Go's `runStarts` at that apply's end start
+each held start the hand-on released, a nested `SettleStart` then the run's start (`corerun/workflowcore/carry.go:1051-1079`
+at 216cc20f, through `start`, `:341-372`, `Engine.StartWaitedStep`, `:366-370`; `workflow/steps.go:342-369`). This close
+ends at the hand-on, as `HeldRelease.closeFact` does; those acts fall to a later fact's acts (`EngineWrite.startRun`, a
+`SettleStart` event). `origin/infra-6532/g1-on-head` aede0fc8 states them in the close (`post`, `AvailAct`). Plan (Main,
+2026-12-19): once JoinedHeadKept lands on `infra-6532/progress`, add `post` as that copy has it, or prove the deferral
+sound. -/
 def closeFact (stepFn : State → Event → State × List Effect) (s : State) («at» : Core.Time) (mid : List Act) : State :=
   let s1 := (stepFn s (NewSettle «at»)).1
   (stepFn (runActs stepFn s1 mid) (NewAgentAvailable «at» s1.generation)).1
