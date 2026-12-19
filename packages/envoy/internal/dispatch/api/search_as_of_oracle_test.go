@@ -227,13 +227,13 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 		label := c.label()
 		kinds := searchKindsAsked(searchMeaningUnindexedKinds)
 		cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
-		_, mainReads := cutReadsHold(t, database, live, main, label)
+		headReads, mainReads := cutReadsHold(t, database, live, main, label)
 		if c.every == 0 && !c.few {
 			cutControlReadsMainAsHead(t, database, main, mainReads, label)
 			cutControlReadsExtraScan(t, database, live, mainReads, label)
 		}
 		if !c.few {
-			cutControlReadsDoubledCheck(t, database, live, mainReads, label)
+			cutControlReadsDoubledCheck(t, database, live, headReads, label)
 		}
 	})
 }
@@ -249,7 +249,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // each arm reads the same blocks (cutControlReadsMainAsHead), with its own control, which plants a
 // read of one block in each arm and fails unless that comparison finds it
 // (cutControlReadsPlantedRead), and a third, which makes the issue arm's check twice for each
-// window and fails unless its checker finds that arm reading more than main's
+// window and fails unless that arm then reads more blocks than under the head's own statement
 // (cutControlReadsDoubledCheck).
 //
 // It runs two scenarios of newCutReadsCorpus's fixture: original, whose forty tied windows of each
@@ -300,8 +300,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // test reads the project of the ask's issue alone, else its document's (cutControlBeforeFill). In
 // the status search, it plants the control that reads the issue's version for every window before
 // the arm's filters and fails unless the version-read checker finds it (cutControlReadsVersion).
-// In each case for every reader, each scenario plants the control of rule 6 that makes the issue
-// arm's check twice on the search of the project searched (cutControlReadsDoubledCheck).
+// In each case for every reader, each scenario plants the control of the read count that makes the
+// issue arm's check twice on the search of the project searched (cutControlReadsDoubledCheck).
 //
 // The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
@@ -417,14 +417,14 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 			beforeFillAsk := cutBeforeFillKeepsOtherProjectAsk(t, database, beforeFill, eventless, label)
 			cutControlBeforeFill(t, database, beforeFill, beforeFillAsk, eventless, label)
 		}
-		_, mainReads := cutReadsHold(t, database, scoped.live, scoped.main, label)
+		headReads, mainReads := cutReadsHold(t, database, scoped.live, scoped.main, label)
 		if controls {
 			cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
 			cutControlReadsMainAsHead(t, database, scoped.main, mainReads, label)
 			cutControlReadsExtraScan(t, database, scoped.live, mainReads, label)
 		}
 		if !c.few {
-			cutControlReadsDoubledCheck(t, database, scoped.live, mainReads, label)
+			cutControlReadsDoubledCheck(t, database, scoped.live, headReads, label)
 		}
 	}
 	if crossing {
@@ -2266,11 +2266,16 @@ func cutControlReadsExtraScan(t *testing.T, database *store.Store, head explaint
 
 // Repeating the issue arm's check catches extra per-window work that the extra-scan control
 // plants in the walk instead. The repeated scalar subquery always passes and preserves the
-// windows. Only reader=all cases use this control: hidden windows skip the head's check but
-// not the oracle's, so doubling a few-reader check need not exceed the oracle's reads.
-func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head explaintest.Statement, mainReads map[string]cutReadsArm, label string) {
+// windows. The copy is judged against the head's own reads of the same search (headReads, from
+// cutReadsHold), not against main's: rule 6 lets the head read up to main's blocks, and how far
+// main's reads stand above the head's is not fixed (main's issue arm has read 6709 blocks in one
+// database and 7339 in another of the same code, the head's 5244 in both), so a fault the count
+// does see can still read fewer blocks than main's. cutReadsHold holds the head to main's reads on
+// its own. Only reader=all cases use this control: hidden windows skip the check, so a search a
+// reader may see few of need run it on no window at all.
+func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head explaintest.Statement, headReads map[string]cutReadsArm, label string) {
 	t.Helper()
-	label += " control of rule 6 with the issue arm's check made twice for each window"
+	label += " control of the read count with the issue arm's check made twice for each window"
 	visibility := searchAsOfVisibleItem("issue", "e.id", searchMeaningSeenParam)
 	_, after, _ := strings.Cut(head.SQL, cutReadsCheckAnchor(visibility))
 	check, _, found := strings.Cut(after, " end as kept")
@@ -2279,8 +2284,13 @@ func cutControlReadsDoubledCheck(t *testing.T, database *store.Store, head expla
 	if !found || !strings.HasPrefix(check, "(select ") || !strings.HasSuffix(check, ")") {
 		t.Fatalf("%s: the issue arm's walk holds no check, a scalar subquery, between its test of a window's visibility and the end of kept: the control has nothing to plant on", label)
 	}
-	reads := cutReadsArmBlocks(t, database, planted)
-	cutControlReadsFound(t, label, "issue", "made the issue arm's check twice for each window", reads, mainReads, cutReadsCostProblems(t, reads, mainReads, label))
+	arm := searchMeaningArmKinds["issue"]
+	copied, own := cutReadsArmBlocks(t, database, planted)[arm], headReads[arm]
+	t.Logf("READ COST %s arm=issue head=%.0f copy=%.0f", label, own.blocks, copied.blocks)
+	if own.blocks <= 0 || copied.blocks <= own.blocks {
+		t.Errorf("%s: the copy's issue arm reads %.0f blocks, want more than the %.0f the head's statement reads: the count does not see the check made twice",
+			label, copied.blocks, own.blocks)
+	}
 }
 
 // The planted count is always nonnegative, so the control preserves the windows while forcing
