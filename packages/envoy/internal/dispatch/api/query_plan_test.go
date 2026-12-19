@@ -139,6 +139,32 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	}
 }
 
+// A viewer's unread replies are read under every root they sent a session, for the count of every
+// session and for one conversation by its root, and both walk each visited message's replies by
+// that message's id: no read of messages that no index condition keys.
+func TestUnreadDirectRepliesWalkSeeksEachParent(t *testing.T) {
+	t.Parallel()
+	_, database := newTestHandlerWithStore(t)
+	session := "s1"
+	for _, form := range []struct {
+		name string
+		cte  string
+		args []any
+	}{
+		{"every session's unread replies", unreadDirectRepliesCTE, unreadDirectRepliesArgs("alice", nil)},
+		{"one conversation's unread replies", unreadDirectRepliesOfRootCTE,
+			append(unreadDirectRepliesArgs("alice", &session), "10000000-0000-0000-0000-000000000001")},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			plan := planWithoutSeqScans(t, database, `with recursive`+form.cte+`
+				select count(*) from unread_direct_replies`, form.args...)
+			if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, "messages"); len(unkeyed) > 0 {
+				t.Fatalf("the walk reads messages with no index condition in %v:\n%s", unkeyed, plan)
+			}
+		})
+	}
+}
+
 func assertPlanAvoidsSequentialRelation(t *testing.T, ctx context.Context, tx queryer, query, relation string, args ...any) {
 	t.Helper()
 	var planJSON []byte
