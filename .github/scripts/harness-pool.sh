@@ -23,14 +23,16 @@
 #     harness whose waits give up at a deadline and name what they waited for.
 #   harness-pool.sh wait [--allow-none] [--now]
 #     Waits until every harness queued has ended and its recorder has written its status.
-#     Prints each one's log in a group of its own, in the order they were queued, headed by its
-#     name, its exit status, its wall and CPU seconds (`?` for seconds that could not be read)
-#     and the seconds it waited for a slot; prints an ::error:: line naming each that failed;
-#     writes one table row per harness to GITHUB_STEP_SUMMARY when that is set. Exits 1 when any
-#     harness exited other than 0 or left no exit status. Exits 2 when no harness was queued,
-#     since a wait that judged nothing must not read as a pass; --allow-none makes that 0, for a
-#     job whose every harness step has an `if:` of its own, where a run whose change reached none
-#     of them rightly starts none.
+#     Prints each one's log in a group of its own on standard error, in the order they were
+#     queued, headed by its name, its exit status, its wall and CPU seconds (`?` for seconds that
+#     could not be read) and the seconds it waited for a slot; prints an ::error:: line naming each
+#     that failed; writes one table row per harness to GITHUB_STEP_SUMMARY when that is set. A log
+#     can quote a server's words, so it is printed inside a stop-commands block (ci-log-guard.sh
+#     beside this file), where the runner acts on none of its lines, a harness's own workflow
+#     commands among them. Exits 1 when any harness exited other than 0 or left no exit status.
+#     Exits 2 when no harness was queued, since a wait that judged nothing must not read as a
+#     pass; --allow-none makes that 0, for a job whose every harness step has an `if:` of its own,
+#     where a run whose change reached none of them rightly starts none.
 #     An INT stops the wait. The runner sends one first when it cancels a step, when the step
 #     times out and when the runner itself shuts down (actions/runner's ProcessInvoker,
 #     CancelAndKillProcessTree). The wait then prints the log so far of each harness still
@@ -116,6 +118,8 @@
 # Its tests are in harness-pool.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 dir=${HARNESS_POOL_DIR:-${RUNNER_TEMP:?RUNNER_TEMP or HARNESS_POOL_DIR must name the directory of the pool}/harness-pool}
 slots=${HARNESS_POOL_SLOTS:-$(nproc)}
@@ -523,7 +527,7 @@ wait_all() {
     if [[ -n $stopped ]] && alive "$base"; then
       unfinished=$((unfinished + 1))
       if [[ ! -e $base.started ]]; then
-        echo "::error title=$name::was still waiting for a slot when the wait was stopped, and never ran"
+        echo "::error title=$name::was still waiting for a slot when the wait was stopped, and never ran" >&2
         if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
           printf '| %s | - | - | ? | never started |\n' "$name" >> "$GITHUB_STEP_SUMMARY"
         fi
@@ -532,20 +536,20 @@ wait_all() {
       if [[ -e $base.ended ]]; then
         read -r ended_at 2> /dev/null < "$base.ended" || ended_at=""
         wall=$(awk -v a="$(< "$base.started")" -v b="$ended_at" 'BEGIN { if (b == "") print "?"; else printf "%.1f", b - a }')
-        echo "::group::$name: ended after $wall s, and its status was not yet written when the wait was stopped; its log"
-        cat "$base.log" 2> /dev/null || echo "harness-pool: $name left no log"
-        echo "::endgroup::"
-        echo "::error title=$name::ended after $wall s, but its recorder had not yet written its status when the wait was stopped; its log is in the group of that name above"
+        echo "::group::$name: ended after $wall s, and its status was not yet written when the wait was stopped; its log" >&2
+        [[ -e $base.log ]] && ci_log_guard cat "$base.log" || echo "harness-pool: $name left no log" >&2
+        echo "::endgroup::" >&2
+        echo "::error title=$name::ended after $wall s, but its recorder had not yet written its status when the wait was stopped; its log is in the group of that name above" >&2
         if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
           printf '| %s | %s | ? | ? | unfinished |\n' "$name" "$wall" >> "$GITHUB_STEP_SUMMARY"
         fi
         continue
       fi
       wall=$(awk -v a="$(< "$base.started")" -v b="$now" 'BEGIN { printf "%.1f", b - a }')
-      echo "::group::$name: still running after $wall s when the wait was stopped; its log so far"
-      cat "$base.log" 2> /dev/null || echo "harness-pool: $name has no log yet"
-      echo "::endgroup::"
-      echo "::error title=$name::was still running after $wall s when the wait was stopped; its log so far is in the group of that name above"
+      echo "::group::$name: still running after $wall s when the wait was stopped; its log so far" >&2
+      [[ -e $base.log ]] && ci_log_guard cat "$base.log" || echo "harness-pool: $name has no log yet" >&2
+      echo "::endgroup::" >&2
+      echo "::error title=$name::was still running after $wall s when the wait was stopped; its log so far is in the group of that name above" >&2
       if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
         printf '| %s | %s | ? | ? | unfinished |\n' "$name" "$wall" >> "$GITHUB_STEP_SUMMARY"
       fi
@@ -568,13 +572,13 @@ wait_all() {
       fi
     fi
     read -r wall cpu waited 2> /dev/null < "$base.seconds" || { wall='?'; cpu='?'; waited='?'; }
-    echo "::group::$name: exit $status, $wall s, $cpu s of CPU, after $waited s waiting for a slot"
-    cat "$base.log" 2> /dev/null || echo "harness-pool: $name left no log"
+    echo "::group::$name: exit $status, $wall s, $cpu s of CPU, after $waited s waiting for a slot" >&2
+    [[ -e $base.log ]] && ci_log_guard cat "$base.log" || echo "harness-pool: $name left no log" >&2
     if [[ -s $base.recorder.log ]]; then
-      echo "harness-pool: what the recorder of $name printed:"
-      cat "$base.recorder.log"
+      echo "harness-pool: what the recorder of $name printed:" >&2
+      cat "$base.recorder.log" >&2
     fi
-    echo "::endgroup::"
+    echo "::endgroup::" >&2
     result=pass
     if [[ $status != 0 ]]; then
       failed=$((failed + 1))
@@ -586,9 +590,9 @@ wait_all() {
       fi
       if [[ ($status == 124 || $status == 137) && -n $bound_seconds ]] &&
         awk -v w="$wall" -v s="$bound_seconds" 'BEGIN { exit !(w >= s) }'; then
-        echo "::error title=$name::ran past its bound of $bound_minutes minutes and was stopped (exit $status); its log is in the group of that name above"
+        echo "::error title=$name::ran past its bound of $bound_minutes minutes and was stopped (exit $status); its log is in the group of that name above" >&2
       else
-        echo "::error title=$name::exited $status after $wall s; its log is in the group of that name above"
+        echo "::error title=$name::exited $status after $wall s; its log is in the group of that name above" >&2
       fi
     fi
     if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then

@@ -46,7 +46,9 @@ range=${2:?commit range (e.g. tag..HEAD, or HEAD for full history)}
 if ! [[ $prev_version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
   printf -v shown_version '%q' "$prev_version"
   printf -v shown_range '%q' "$range"
-  echo "::error::release-bump.sh: previous version $shown_version (range $shown_range) is not a plain X.Y.Z version; refusing it" >&2
+  # shellcheck source=.github/scripts/ci-log-guard.sh
+  source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
+  echo "::error::release-bump.sh: previous version $(ci_log_first_line <<<"$shown_version") (range $shown_range) is not a plain X.Y.Z version; refusing it" >&2
   exit 2
 fi
 shift 2

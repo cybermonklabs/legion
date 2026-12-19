@@ -239,7 +239,7 @@ fi
 
 note "building $commit ($sha) in $out/src"
 mkdir -- "$out/src"
-git -C "$source_repo" archive "$sha" | tar -x -C "$out/src" || fail "the archive of $sha did not extract into $out/src."
+ci_log_guard_stderr git -C "$source_repo" archive "$sha" | tar -x -C "$out/src" || fail "the archive of $sha did not extract into $out/src."
 readonly src=$out/src
 
 # The JavaScript parts: the install, the Go contracts the server compiles (regenerated, never the

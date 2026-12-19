@@ -16,16 +16,18 @@
 #   .github/scripts/dispatch-browser-reading-row-durations.sh
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Reading four, the row durations".
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 report="$RUNNER_TEMP/report.json"
 if [ ! -f "$report" ]; then
-  echo "::warning::no merged report, so no durations; reading one above says why"
+  echo "::warning::no merged report, so no durations; reading one above says why" >&2
   exit 0
 fi
 # One line per passing result: the class it belongs to and its duration in
 # milliseconds. `stub`, `stub-phone` and `stub-layout`, each a project whose name starts
 # with `stub`, are the stubbed layer; every other project is a row against the real stack.
-jq -r '[.. | objects | select(has("specs")) | .specs[] | .tests[]] | .[]
+ci_log_guard_stderr jq -r '[.. | objects | select(has("specs")) | .specs[] | .tests[]] | .[]
   | (if (.projectName | startswith("stub")) then "stubbed" else "real-stack" end) as $class
   | .results[] | select(.status == "passed") | "\($class) \(.duration)"' "$report" \
   > "$RUNNER_TEMP/durations.txt"
@@ -50,5 +52,5 @@ for class in stubbed real-stack; do
   set -- $stats
   echo "| $class | $1 | $2 | $3 |" >> "$GITHUB_STEP_SUMMARY"
   echo "::notice title=dispatch-browser row durations::$class: $1 rows," \
-    "median $2 ms, 95th percentile $3 ms"
+    "median $(ci_log_first_line <<<"$2") ms, 95th percentile $(ci_log_first_line <<<"$3") ms" >&2
 done

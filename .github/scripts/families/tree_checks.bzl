@@ -106,6 +106,7 @@ def tree_checks_targets():
         src = "check-private-names-port.test.sh",
         data = [
             "check-private-names.sh",
+            "ci-log-guard.sh",
             "test-lib.sh",
             "//:.github/private-names.toml",
             "//packages/daemon/cmd/legion",

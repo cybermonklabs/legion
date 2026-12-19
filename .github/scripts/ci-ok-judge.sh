@@ -24,6 +24,8 @@
 # DECISION, CHECK and WHY (the gate's outputs, empty off a pull request), GITHUB_EVENT_NAME and
 # GITHUB_REF.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
 summary() {
@@ -31,7 +33,7 @@ summary() {
 }
 case ${DECISION:-} in
   '' | test) ;;
-  tested-before) echo "::notice::ci-ok judges this run's jobs: ${WHY:-}" ;;
+  tested-before) echo "::notice::ci-ok judges this run's jobs: $(ci_log_first_line <<< "${WHY:-}")" ;;
   *)
     if [ "${CHECK:-ci-ok}" = ci-ok ]; then
       case $DECISION in
@@ -41,11 +43,11 @@ case ${DECISION:-} in
       esac
       # The title leads the message too: GitHub keeps a check run's output.title empty here and
       # shows the title only as an annotation's, while the job log carries the message alone.
-      echo "::error title=$title::$title. ci-ok fails, gate decision $DECISION: ${WHY:-the gate gave no reason}"
+      echo "::error title=$title::$title. ci-ok fails, gate decision $DECISION: $(ci_log_first_line <<< "${WHY:-the gate gave no reason}")"
       summary "$title"
       exit 1
     fi
-    echo "::notice title=$CHECK::${WHY:-}"
+    echo "::notice title=$CHECK::$(ci_log_first_line <<< "${WHY:-}")"
     summary "$CHECK"
     exit 0
     ;;

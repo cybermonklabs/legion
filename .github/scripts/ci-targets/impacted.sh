@@ -58,7 +58,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-git -C "$root" worktree add --quiet --detach "$worktree" "$base" >&2
+ci_log_guard git -C "$root" worktree add --quiet --detach "$worktree" "$base"
 ci_log_guard "$tool" generate-hashes --workspacePath "$worktree" --bazelPath "$bazel" --partialGraph "$scratch/base.json"
 ci_log_guard "$tool" generate-hashes --workspacePath "$root" --bazelPath "$bazel" --partialGraph --baseHashes "$scratch/base.json" \
   --partialGraphRebuildPattern go.mod --partialGraphRebuildPattern go.sum --partialGraphRebuildPattern go.work.sum \

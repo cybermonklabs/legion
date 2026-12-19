@@ -487,6 +487,8 @@ describe("lib/loopback-dsn.sh's helpers trace no DSN of their own", () => {
 // These cases execute the entrypoints themselves and the real libpq guard. Go, psql, the optional
 // bun install and service binaries are stand-ins. The env recorder delegates to the real env.
 // The child environment is built from scratch, so no live credential or service is reachable.
+// od and tr make the token of each stop-commands block .github/scripts/ci-log-guard.sh writes
+// around dispatch-broker.sh's bun install and go test output.
 const proofTools = [
   "bash",
   "sh",
@@ -501,6 +503,8 @@ const proofTools = [
   "paste",
   "grep",
   "rm",
+  "od",
+  "tr",
 ];
 const proofPrograms = new Map(proofTools.map((name) => [name, hostTool(name)] as const));
 const proofHost = hostGate({ programs: proofTools });

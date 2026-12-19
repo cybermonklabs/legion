@@ -160,7 +160,7 @@ usage() {
   echo "::error::postgres-service-settings.sh takes --command, or two arguments, the service's" \
     "container id and its service id: .github/scripts/postgres-service-settings.sh <container id>" \
     "<service id>, with the repository and commit of the workflow file that defines the job in" \
-    "WORKFLOW_REPOSITORY and WORKFLOW_SHA, or neither. It was given: $*"
+    "WORKFLOW_REPOSITORY and WORKFLOW_SHA, or neither. It was given: $*" >&2
   exit 1
 }
 
@@ -171,18 +171,18 @@ usage() {
 revision_variable() {
   if [ -z "${!1+set}" ]; then
     echo "::error::$label: $1 is unset while $3 is set: the read-back step's env: must set $1 to" \
-      "\${{ $2 }} beside $3"
+      "\${{ $2 }} beside $3" >&2
     exit 1
   fi
   if [ -z "${!1}" ]; then
-    echo "::error::$label: $1 is empty: the \${{ $2 }} the read-back step's env: sets it to evaluated empty"
+    echo "::error::$label: $1 is empty: the \${{ $2 }} the read-back step's env: sets it to evaluated empty" >&2
     exit 1
   fi
 }
 
 # refuse <variable> <value> <shape>: a variable of the workflow revision that is not of its shape.
 refuse() {
-  echo "::error::$label: $1 is '$2', not $3"
+  echo "::error::$label: $1 is '$2', not $3" >&2
   exit 1
 }
 
@@ -219,7 +219,7 @@ label=$2
 [ -n "$label" ] || usage "$@"
 if [ -z "$id" ]; then
   echo "::error::$label: the container id is empty, which is what the runner gives a step for" \
-    "a service id the job does not declare"
+    "a service id the job does not declare" >&2
   exit 1
 fi
 
@@ -253,7 +253,7 @@ else
   at=$repository@$sha
   if ! head=$(git -C "$here" rev-parse HEAD); then
     echo "::error::$label: git could not read the checked-out commit at $here, which the" \
-      "workflow revision $at is compared with"
+      "workflow revision $at is compared with" >&2
     exit 1
   fi
   if [ "$sha" = "$head" ]; then
@@ -274,32 +274,32 @@ else
     scratch=$(mktemp -d)
     trap 'rm -rf "$scratch"' EXIT
     from=$here
+    # git's words can quote the server's, so a failed fetch or read prints them inside a block of
+    # their own (ci-log-guard.sh, beside this file in the checkout; a revision's copy runs only
+    # --command, which returns before here).
+    # shellcheck source=.github/scripts/ci-log-guard.sh
+    . "$here/ci-log-guard.sh"
     if ! GIT_NO_LAZY_FETCH=1 git -C "$here" cat-file -e "$sha^{commit}" 2>/dev/null; then
       url=${GITHUB_SERVER_URL:-https://github.com}/$repository
       from=$scratch
-      # git's words can quote the server's, so a failed fetch prints them inside a block of their
-      # own (ci-log-guard.sh, beside this file in the checkout; a revision's copy runs only
-      # --command, which returns before here).
       if ! fetched=$( (git init -q "$scratch" && git -C "$scratch" remote add origin "$url" &&
         git -C "$scratch" fetch --quiet --depth=1 --no-tags --filter=blob:none origin "$sha") 2>&1); then
-        # shellcheck source=.github/scripts/ci-log-guard.sh
-        . "$here/ci-log-guard.sh"
         [ -z "$fetched" ] || ci_log_guard printf '%s\n' "$fetched"
         echo "::error::$label: git could not fetch the workflow revision $at from $url into a" \
-          "scratch repository of its own"
+          "scratch repository of its own" >&2
         exit 1
       fi
     fi
     copy=$scratch/copy
-    if ! git -C "$from" show "$sha:$self" >"$copy"; then
-      echo "::error::$label: git could not read $self at the workflow revision $at"
+    if ! ci_log_guard_stderr git -C "$from" show "$sha:$self" >"$copy"; then
+      echo "::error::$label: git could not read $self at the workflow revision $at" >&2
       exit 1
     fi
     status=0
     line=$(bash "$copy" --command </dev/null) || status=$?
     if [ "$status" -ne 0 ]; then
       echo "::error::$label: $self --command at the workflow revision $at exited $status, so it" \
-        "gives no settings list"
+        "gives no settings list" >&2
       exit 1
     fi
     if ! list_from "$line"; then
@@ -308,7 +308,7 @@ else
       shown=${line//$'\r'/\\r}
       shown=${shown//$'\n'/\\n}
       echo "::error::$label: $self --command at the workflow revision $at printed '$shown', not" \
-        "postgres and one or more -c <name>=<value>"
+        "postgres and one or more -c <name>=<value>" >&2
       exit 1
     fi
     relation="beside the checked-out commit $head"
@@ -324,21 +324,21 @@ for want in "${settings[@]}"; do
 done
 shows+=(-c "show shared_memory_size")
 if ! values=$(docker exec "$id" psql -U postgres -XAt -v ON_ERROR_STOP=1 "${shows[@]}"); then
-  echo "::error::$label: docker exec into $id could not read the server's settings"
+  echo "::error::$label: docker exec into $id could not read the server's settings" >&2
   exit 1
 fi
 mapfile -t read_values <<<"$values"
 if [ "${#read_values[@]}" -ne $((${#settings[@]} + 1)) ]; then
   echo "::error::$label: the server in $id answered ${#read_values[@]} lines for" \
-    "$((${#settings[@]} + 1)) settings: $values"
+    "$((${#settings[@]} + 1)) settings: $values" >&2
   exit 1
 fi
 if ! shm=$(docker inspect --format '{{.HostConfig.ShmSize}}' "$id"); then
-  echo "::error::$label: docker inspect could not read the shared memory size of $id"
+  echo "::error::$label: docker inspect could not read the shared memory size of $id" >&2
   exit 1
 fi
 if [ -n "${DATA_TMPFS:-}" ] && ! tmpfs=$(docker inspect --format '{{json .HostConfig.Tmpfs}}' "$id"); then
-  echo "::error::$label: docker inspect could not read the tmpfs mounts of $id"
+  echo "::error::$label: docker inspect could not read the tmpfs mounts of $id" >&2
   exit 1
 fi
 
@@ -350,20 +350,20 @@ for index in "${!settings[@]}"; do
   value=${read_values[$index]}
   read_back+=" $setting=$value"
   if [ "$value" != "${want#*=}" ]; then
-    echo "::error::the Postgres service $label reports $setting=$value, not ${want#*=}"
+    echo "::error::the Postgres service $label reports $setting=$value, not ${want#*=}" >&2
     failed=1
   fi
 done
 read_back+=" shm_size=$shm"
 if [ "$shm" != "$shm_size" ]; then
-  echo "::error::the Postgres service $label has a /dev/shm of $shm bytes, not $shm_size (--shm-size=1g)"
+  echo "::error::the Postgres service $label has a /dev/shm of $shm bytes, not $shm_size (--shm-size=1g)" >&2
   failed=1
 fi
 if [ -n "${DATA_TMPFS:-}" ]; then
   if [[ $tmpfs == *"\"$DATA_TMPFS\":"* ]]; then
     read_back+=" data_tmpfs=$DATA_TMPFS"
   else
-    echo "::error::the Postgres service $label has no tmpfs at $DATA_TMPFS (--tmpfs $DATA_TMPFS); docker reports $tmpfs"
+    echo "::error::the Postgres service $label has no tmpfs at $DATA_TMPFS (--tmpfs $DATA_TMPFS); docker reports $tmpfs" >&2
     failed=1
   fi
 fi

@@ -1,10 +1,11 @@
 # shellcheck shell=bash
 # The verdict of scripts/e2e/tar-pin.sh: the parse of its reads, and what it prints and exits on.
-# Sourced, never run: it defines the tar_pin_ functions, sets no variable, and needs nothing of
-# its caller's. Each function is pure over its arguments and the files they name, and runs no
-# container and no dpkg: tar-pin.sh makes every read in its containers and writes it to the run's
-# evidence directory, and lib/tar-pin-verdict.test.ts runs these functions on fixtures of those
-# reads (lib/testdata/tar-pin/), one test for each row of the report's state table.
+# Sourced, never run: it sources .github/scripts/ci-log-guard.sh, defines the tar_pin_ functions,
+# sets no variable, and needs nothing of its caller's. Each function is pure over its arguments and
+# the files they name, and runs no container and no dpkg: tar-pin.sh makes every read in its
+# containers and writes it to the run's evidence directory, and lib/tar-pin-verdict.test.ts runs
+# these functions on fixtures of those reads (lib/testdata/tar-pin/), one test for each row of the
+# report's state table.
 #
 # The evidence directory a verdict reads holds these files, which tar_pin_inputs names:
 #
@@ -25,18 +26,26 @@
 # -v: awk reads an operand of the form name=value as an assignment, and -v reads backslash escapes.
 #
 # tar_pin_verdict prints a line for each part that holds, and a failure for each part that does
-# not. Each failure is printed twice (tar_pin_error): as its message, and as a GitHub annotation,
-# so that a failed run of e2e.yaml names its cause in the run's summary, among the nightly's other
-# failures.
+# not. Each failure goes to standard error, printed twice (tar_pin_error): as its message, and as a
+# GitHub annotation, so that a failed run of e2e.yaml names its cause in the run's summary, among
+# the nightly's other failures. A line that holds the archive's text which no check here holds to a
+# fixed form (a version of a stanza or of dpkg's answer, or a file name made from one) is printed
+# inside a stop-commands block of ci-log-guard.sh, since a line break or a `##[` in it would
+# otherwise reach the job log as a workflow command: such a failure prints its message there, and
+# then the message and annotation of tar_pin_error say that it is above.
+
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/.github/scripts/ci-log-guard.sh"
 
 # tar_pin_error MESSAGE prints MESSAGE, which may be several lines, then the annotation
 # `::error title=tar pin::MESSAGE` on one line, escaped as a workflow command needs: % as %25, a
-# carriage return as %0D and a newline as %0A.
+# carriage return as %0D and a newline as %0A. Both go to standard error, where the annotation
+# stays in order beside a block (ci-log-guard.sh).
 tar_pin_error() {
   local escaped=${1//%/%25}
   escaped=${escaped//$'\r'/%0D}
   escaped=${escaped//$'\n'/%0A}
-  printf '%s\n::error title=tar pin::%s\n' "$1" "$escaped"
+  printf '%s\n::error title=tar pin::%s\n' "$1" "$escaped" >&2
 }
 
 # tar_pin_note MESSAGE prints a part of the verdict that holds, or a fact.
@@ -316,7 +325,7 @@ tar_pin_updates() {
       equal) against="the pin's version" ;;
       *) against="older than the pin $1" ;;
     esac
-    tar_pin_note "resolute-updates main holds tar $newest, $against (a fact: only resolute-security moves the pin)"
+    ci_log_guard tar_pin_note "resolute-updates main holds tar $newest, $against (a fact: only resolute-security moves the pin)"
   else
     tar_pin_note "no tar version was read from resolute-updates main (newest-updates.txt)"
   fi
@@ -344,11 +353,13 @@ tar_pin_pocket() {
     ! against=$(tar_pin_answer "$dir/newest.txt" against-pin) ||
     ! grep -qxF -e "$newest" <<< "$versions" ||
     ! [[ $against =~ ^(newer|equal|older)$ ]]; then
-    tar_pin_error "$read_failed: newest.txt holds no answer of dpkg --compare-versions (\`newest <one of the stanzas' versions>\`, then \`against-pin newer\`, \`equal\` or \`older\`) for the stanzas' versions ${versions//$'\n'/ }"
+    ci_log_guard printf '%s\n' "$read_failed: newest.txt holds no answer of dpkg --compare-versions (\`newest <one of the stanzas' versions>\`, then \`against-pin newer\`, \`equal\` or \`older\`) for the stanzas' versions ${versions//$'\n'/ }"
+    tar_pin_error "$read_failed: newest.txt holds no answer of dpkg --compare-versions for the stanzas' versions (the message above names them)"
     return 1
   fi
   if [ "$against" = older ]; then
-    tar_pin_error "resolute-security main does not hold the pinned tar $version: its newest tar is $newest, older than the pin; pin a version that pocket publishes"
+    ci_log_guard printf '%s\n' "resolute-security main does not hold the pinned tar $version: its newest tar is $newest, older than the pin; pin a version that pocket publishes"
+    tar_pin_error "resolute-security main does not hold the pinned tar $version: its newest tar, which the message above names, is older than the pin; pin a version that pocket publishes"
     return 1
   fi
   orig_file="tar_${newest%-*}.orig.tar.xz"
@@ -356,12 +367,14 @@ tar_pin_pocket() {
   orig_index=$(tar_pin_sha256 "$dir/sources-tar.txt" "$newest" "$orig_file") || missing+=" and $orig_file"
   debian_index=$(tar_pin_sha256 "$dir/sources-tar.txt" "$newest" "$debian_file") || missing+=" and $debian_file"
   if [ -n "$missing" ]; then
-    tar_pin_error "$read_failed: the stanza of tar $newest holds no SHA-256 line for ${missing# and } (sources-tar.txt)"
+    ci_log_guard printf '%s\n' "$read_failed: the stanza of tar $newest holds no SHA-256 line for ${missing# and } (sources-tar.txt)"
+    tar_pin_error "$read_failed: the stanza of its newest tar holds no SHA-256 line for a file the message above names (sources-tar.txt)"
     return 1
   fi
   if [ "$against" = newer ]; then
     if ! tar_pin_version_ok "$newest"; then
-      tar_pin_error "resolute-security main holds tar $newest, newer than the pin $version, and the tar stage takes no version of that form (<upstream>-<revision> of [A-Za-z0-9.+~-] without an epoch): read its stanza (sources-tar.txt)"
+      ci_log_guard printf '%s\n' "resolute-security main holds tar $newest, newer than the pin $version, and the tar stage takes no version of that form (<upstream>-<revision> of [A-Za-z0-9.+~-] without an epoch): read its stanza (sources-tar.txt)"
+      tar_pin_error "resolute-security main holds a tar newer than the pin $version, which the message above names, and the tar stage takes no version of its form (<upstream>-<revision> of [A-Za-z0-9.+~-] without an epoch): read its stanza (sources-tar.txt)"
       return 1
     fi
     tar_pin_error "resolute-security main holds tar $newest, newer than the pin $version. Move the pin to it: paste these three lines over the ARG TAR_ lines of packages/daemon/docker/worker.Dockerfile, and set its ARG UBUNTU_SNAPSHOT to the UTC time of that commit in the form YYYYMMDDTHHMMSSZ, in one commit:
@@ -371,10 +384,11 @@ $(tar_pin_lines "$newest" "$orig_index" "$debian_index")"
   [ "$orig" = "$orig_index" ] || differ+="; $orig_file is $orig in the pin and $orig_index in the index"
   [ "$debian" = "$debian_index" ] || differ+="; $debian_file is $debian in the pin and $debian_index in the index"
   if [ -n "$differ" ]; then
-    tar_pin_error "the pin's SHA-256s differ from the resolute-security main stanza of tar $newest: ${differ#; }; read both before moving either"
+    ci_log_guard printf '%s\n' "the pin's SHA-256s differ from the resolute-security main stanza of tar $newest: ${differ#; }; read both before moving either"
+    tar_pin_error "the pin's SHA-256s differ from the resolute-security main stanza of its newest tar, as the message above names them; read both before moving either"
     return 1
   fi
-  tar_pin_note "the pin, tar $version, is the newest tar of resolute-security main ($index), whose stanza gives the pin's two SHA-256s: $orig for $orig_file and $debian for $debian_file"
+  ci_log_guard tar_pin_note "the pin, tar $version, is the newest tar of resolute-security main ($index), whose stanza gives the pin's two SHA-256s: $orig for $orig_file and $debian for $debian_file"
 }
 
 # tar_pin_debian DIR judges Debian's control, the runs debian-kernel and debian-enosys of Debian

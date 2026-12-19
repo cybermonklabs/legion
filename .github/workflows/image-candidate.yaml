@@ -110,21 +110,24 @@ jobs:
             return "$s"
           }
           ci_log_guard() { ci_log_guard_stderr "$@" >&2; }
+          # The digest of an archive's one manifest; tar's and jq's words quote the uploaded archive.
+          index_digest() { tar -xOf "$1" index.json | jq -r 'if (.manifests | length) == 1 then .manifests[0].digest else "" end'; }
           if [[ ! $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::the run's head_sha '$HEAD_SHA' is not a full commit sha"
+            echo "::error::the run's head_sha '$HEAD_SHA' is not a full commit sha" >&2
             exit 1
           fi
           shopt -s nullglob
           archives=("$RUNNER_TEMP"/oci/*/*.oci.tar)
           if [ "${#archives[@]}" -ne "$LEGS" ]; then
-            echo "::error::$IMAGE expected $LEGS archives from the run's legs, found ${#archives[@]}"
+            echo "::error::$IMAGE expected $LEGS archives from the run's legs, found ${#archives[@]}" >&2
             exit 1
           fi
           sources=()
           for archive in "${archives[@]}"; do
-            digest=$(tar -xOf "$archive" index.json | jq -r 'if (.manifests | length) == 1 then .manifests[0].digest else "" end')
+            digest=$(ci_log_guard_stderr index_digest "$archive")
             if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "::error::${archive##*/}'s index.json names no single sha256 manifest"
+              ci_log_guard printf 'archive: %s\n' "${archive##*/}"
+              echo "::error::the archive named above holds an index.json that names no single sha256 manifest" >&2
               exit 1
             fi
             for attempt in 1 2 3; do

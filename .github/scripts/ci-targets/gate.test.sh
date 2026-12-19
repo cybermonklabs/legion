@@ -698,13 +698,13 @@ class Scripts(unittest.TestCase):
         # A run that has not decided is waited for, then the job fails and says to re-run it.
         result, writes = self.approve(runs=[{**done, "status": "queued"}])
         self.assertEqual((result.returncode, writes), (1, []))
-        self.assertIn("still waiting after 0 minutes", result.stdout)
-        self.assertIn("re-run this job", result.stdout)
+        self.assertIn("::error::start-approved-tests.sh: still waiting after 0 minutes", result.stderr)
+        self.assertIn("re-run this job", result.stderr)
         # The control: a refused re-run fails the job.
         (self.fake / "post-7-rerun.txt").write_text("gh: Resource not accessible by integration (HTTP 403)\n")
         result, writes = self.approve(runs=[done], artifacts=[(7, 1, "unapproved")])
         self.assertEqual(result.returncode, 1)
-        self.assertIn("was not sent rerun", result.stdout)
+        self.assertIn("::error::start-approved-tests.sh: run 7 was not sent rerun", result.stderr)
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

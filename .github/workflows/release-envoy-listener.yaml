@@ -399,7 +399,7 @@ jobs:
           files=("$RUNNER_TEMP"/digests/*)
           hex=${files[0]##*/}
           if [ "${#files[@]}" -ne 1 ] || [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::$IMAGE expected one sha256 digest from its build leg, found ${#files[@]} file(s)"
+            echo "::error::$IMAGE expected one sha256 digest from its build leg, found ${#files[@]} file(s)" >&2
             exit 1
           fi
           for attempt in 1 2 3; do
@@ -520,13 +520,13 @@ jobs:
           files=("$RUNNER_TEMP"/digests/*)
           sources=()
           if [ "${#files[@]}" -ne 2 ]; then
-            echo "::error::$IMAGE expected 2 digests from the docker legs, found ${#files[@]}"
+            echo "::error::$IMAGE expected 2 digests from the docker legs, found ${#files[@]}" >&2
             exit 1
           fi
           for file in "${files[@]}"; do
             hex=${file##*/}
             if [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
-              echo "::error::$IMAGE got an invalid sha256 digest from a docker leg"
+              echo "::error::$IMAGE got an invalid sha256 digest from a docker leg" >&2
               exit 1
             fi
             sources+=("$IMAGE@sha256:$hex")
@@ -935,7 +935,7 @@ jobs:
                   exit 1
                 fi
                 echo "Resolved legacy latest to $latest_sha"
-              elif [ -z "$latest_sha" ] || ! git cat-file -e "${latest_sha}^{commit}" 2>/dev/null ||
+              elif [[ ! $latest_sha =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "${latest_sha}^{commit}" 2>/dev/null ||
                 ! git merge-base --is-ancestor "$latest_sha" origin/main; then
                 echo "::error title=Cannot establish latest provenance::latest has an unknown or non-main revision annotation." >&2
                 exit 1
@@ -1228,7 +1228,7 @@ jobs:
           previous=$(git for-each-ref --count=1 --sort=-v:refname --merged "$GITHUB_SHA" --no-contains "$GITHUB_SHA" \
             --format='%(refname:strip=2)' 'refs/tags/legion-envoy-v*')
           if [ -z "$previous" ]; then
-            echo "::warning::no legion-envoy-v* release before $TAG is in the history of $GITHUB_SHA, so no two-build run is dispatched"
+            echo "::warning::no legion-envoy-v* release before $TAG is in the history of $GITHUB_SHA, so no two-build run is dispatched" >&2
             exit 0
           fi
           commit=$(git rev-parse --verify "refs/tags/$previous^{commit}")

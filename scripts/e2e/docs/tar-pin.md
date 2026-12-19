@@ -45,7 +45,8 @@ The verdict judges every part, and a run prints each failure it finds:
 |a control run exited 3, since its probe did not answer as its path needs|that the control proves nothing, with the probe's answer; exit 1|
 |any other shape of a control|that the control changed, with each run's lines, and which evidence files to read; exit 1|
 
-Each failure is printed as its message, then as the annotation `::error title=tar pin::<message>`, so the job's failure names its cause in the run's summary among the nightly's other failures.
+Each failure is printed on standard error as its message, then as the annotation `::error title=tar pin::<message>`, so the job's failure names its cause in the run's summary among the nightly's other failures.
+A message that quotes text the run read from the archive or the pocket is printed first inside a stop-commands block of `ci-log-guard.sh`, and the annotation then says, in fixed words, that the text is above.
 A step that fails before the verdict, such as an `apt-get update` that fails, prints its own message and annotation the same way.
 
 The pin moves in one commit: paste the three lines a failed run prints over the three `ARG TAR_` lines of `worker.Dockerfile`, and a run of this proof at that branch then passes.

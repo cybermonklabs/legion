@@ -760,7 +760,7 @@ check "and says the queue tested it" \
 # merge_commit_sha, and fails every call it has no answer for, a read at another commit among them.
 step_dir="$work/step"
 mkdir -p "$step_dir/checkout/.github/scripts" "$step_dir/bin" "$step_dir/runner"
-cp "$script_dir/main-bypass-check.sh" "$script_dir/gh-read.sh" "$step_dir/checkout/.github/scripts/"
+cp "$script_dir/main-bypass-check.sh" "$script_dir/gh-read.sh" "$script_dir/ci-log-guard.sh" "$step_dir/checkout/.github/scripts/"
 yq -r '.jobs[].steps[] | select(.env.HEAD_SHA != null) | .run' "$bypass_workflow" > "$step_dir/run.sh"
 cat > "$step_dir/bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -850,6 +850,10 @@ check "the step passes" "$(is "$status" 0)"
 check "starts no run" "$(is "$dispatched" "")"
 check "and its summary says the merge bot landed the head" \
   "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of a pull request the merge bot landed: no run is started\$")"
+check "and its log holds that reasoning on standard error" \
+  "$(contains "$err" "^this push's head is the squash commit of a pull request the merge bot landed: no run is started\$")"
+check "and the summary holds no line of the reasoning's blocks' markers" \
+  "$(is "$(grep -cE '^- (::|$)' "$step_dir/summary")" 0)"
 
 echo "case: the workflow's step starts ci.yaml for a head GitHub associates with no pull request"
 # The control of the case above: the same stand-ins record the dispatch an untested push gets.

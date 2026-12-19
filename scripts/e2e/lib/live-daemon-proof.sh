@@ -341,7 +341,7 @@ live_daemon_proof() {
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     TMPDIR="$work" \
     "$driver" -test.count=1 -test.timeout="$timeout" -test.v \
-    -test.run "^$test_name\$" 2>&1 | tee "$evidence/proof.log" ||
+    -test.run "^$test_name\$" 2>&1 | ci_log_guard tee "$evidence/proof.log" ||
     fail "the proof's driver failed; see $evidence/proof.log and $evidence/daemon.log"
   # A driver that skipped, or whose -test.run matched nothing, exits 0 having proved nothing.
   missing=$(go_tests_passed "$evidence/proof.log" "$test_name") ||

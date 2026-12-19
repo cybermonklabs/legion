@@ -2445,7 +2445,7 @@ ho="$work/hand-over"
 mkdir -p "$ho/repo/.github/scripts"
 git init -q -b main "$ho/repo"
 identity "$ho/repo"
-cp "$release_push" "$ho/repo/.github/scripts/release-push.sh"
+cp "$release_push" "$script_dir/ci-log-guard.sh" "$ho/repo/.github/scripts/"
 for manifest in pi-envoy:@sjawhar/pi-envoy pi-legion:@sjawhar/pi-legion \
   claude-envoy:@sjawhar/claude-envoy claude-envoy/codex:@sjawhar/codex-envoy; do
   mkdir -p "$ho/repo/packages/${manifest%%:*}"

@@ -241,15 +241,20 @@ for label in "${released[@]}"; do
   version=$(jq -r .version "$work/downloads/$label.json")
   tarball=$(jq -r .dist.tarball "$work/downloads/$label.json")
   integrity=$(jq -r .dist.integrity "$work/downloads/$label.json")
-  ci_log_guard curl -fsS --max-time 120 "$tarball" -o "$work/downloads/$label.tgz" ||
-    fail "could not download @sjawhar/pi-envoy $version"
+  ci_log_guard curl -fsS --max-time 120 "$tarball" -o "$work/downloads/$label.tgz" || {
+    ci_log_guard printf '@sjawhar/pi-envoy %s: %s\n' "$label" "$version"
+    fail "could not download @sjawhar/pi-envoy $label, whose version is above"
+  }
   got="sha512-$(openssl dgst -sha512 -binary "$work/downloads/$label.tgz" | base64 -w0)"
-  [ "$got" = "$integrity" ] || fail "@sjawhar/pi-envoy $version's tarball is $got, its dist.integrity $integrity"
+  [ "$got" = "$integrity" ] || {
+    ci_log_guard printf "@sjawhar/pi-envoy %s's tarball is %s, its dist.integrity %s\n" "$version" "$got" "$integrity"
+    fail "@sjawhar/pi-envoy $label's tarball is not its dist.integrity (both are above)"
+  }
   unpack_client "$label" "$work/downloads/$label.tgz"
   clients=$(jq --arg label "$label" --arg dir "$work/clients/$label/package" --arg version "$version" \
     --arg integrity "$integrity" --arg source "$tarball" \
     '. + {($label): {dir: $dir, version: $version, integrity: $integrity, source: $source}}' <<<"$clients")
-  note "client $label: @sjawhar/pi-envoy $version, integrity $integrity checked"
+  ci_log_guard note "client $label: @sjawhar/pi-envoy $version, integrity $integrity checked"
 done
 jq -n --argjson clients "$clients" --argjson cpus "$(nproc)" \
   --arg head "$head_commit" --arg head_sha "$head_sha256" \

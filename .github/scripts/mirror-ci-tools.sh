@@ -171,7 +171,7 @@ origin="$origin_scheme://$origin_host"
 # command line. None follows a redirect, so neither the token nor the credential it is minted
 # with reaches an origin a redirect names.
 if ! token=$(ci_tools_ghcr_token "" pull,push "$GITHUB_ACTOR:$GITHUB_TOKEN"); then
-  error "the registry would not answer a pull,push token request for $registry ($token), so this run reads nothing and fills nothing."
+  error "the registry would not answer a pull,push token request for $registry ($(ci_log_first_line <<<"$token")), so this run reads nothing and fills nothing."
   exit 1
 fi
 
@@ -213,7 +213,7 @@ push_blob() {
     http://* | https://*) ;;
     /*) location="$origin$location" ;;
     *)
-      error "$row: the upload of the $what answered 202 with Location '$location', and this run reads an absolute URL or a path. The copy of this row is unchanged."
+      error "$row: the upload of the $what answered 202 with Location '$(ci_log_first_line <<<"$location")', and this run reads an absolute URL or a path. The copy of this row is unchanged."
       return 1
       ;;
   esac
@@ -226,7 +226,7 @@ push_blob() {
       -H @- -H 'Content-Type: application/octet-stream' \
       --data-binary "@$file" "${location}${separator}digest=sha256:$digest") || status=000
   if [ "$status" != 201 ]; then
-    error "$row: the $what was PUT to $location and the package answered $status where the registry API answers 201. The copy of this row is unchanged."
+    error "$row: the $what was PUT to $(ci_log_first_line <<<"$location") and the package answered $status where the registry API answers 201. The copy of this row is unchanged."
     return 1
   fi
 }
@@ -255,7 +255,8 @@ PY
   config_digest=${config_digest%% *}
   config_size=$(wc -c < "$config")
   push_blob "$row" "$config" "$config_digest" "config of the copy" || return 1
-  PYTHONDONTWRITEBYTECODE=1 python3 - "$document" "$MANIFEST_TYPE" "$CONFIG_TYPE" \
+  # The size is the registry's content-length header, which python's int() error would quote.
+  PYTHONDONTWRITEBYTECODE=1 ci_log_guard_stderr python3 - "$document" "$MANIFEST_TYPE" "$CONFIG_TYPE" \
     "$config_digest" "$config_size" "$media" "$digest" "$size" "$title" <<'PY'
 import json
 import sys
@@ -390,7 +391,7 @@ for name in $rows; do
   bytes="$asset"
   if [ -n "$member" ]; then
     bytes="$work/$name.member"
-    if ! tar -xzOf "$asset" "$member" > "$bytes"; then
+    if ! ci_log_guard_stderr tar -xzOf "$asset" "$member" > "$bytes"; then
       error "$name: $from answered, and its archive holds no member $member, which is the part of it this row pins. Nothing is pushed."
       exit 1
     fi

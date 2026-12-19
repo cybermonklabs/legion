@@ -2253,6 +2253,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "ci_log_guard (ci-log-guard.sh:109-115) hands its arguments to ci_log_guard_stderr, which prints the stop-commands markers and runs the words unchanged (:125). The words that read as a shell are the container programs of five guarded docker runs (claude-plugin-layout-kind.sh:118 and :170, controller-exchange.sh:160, first-message-pod-kind.sh:70, role-profile-kind.sh:167): docker's --entrypoint /bin/sh or /bin/bash, or the image's sh -c, each with literal program text that runs inside the container and takes its settings from docker's --env-file or -e flags. docker is no runner of this reader, so it reads none of those container programs where they stand either; this exception covers the forwarding site, not arbitrary programs run through it.",
+        refused: [
+          '.github/scripts/ci-log-guard.sh:: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
+      {
         why: "psql_env in dispatch-historical-search-two-builds.sh reads DATABASE_URL through database_url, then pg_url_run removes its password from psql's arguments. pg_url_decode's callers name only pg_url_split_password or key (pg-url.sh:114, :167-168); its printf -v at :199 fills that shell variable, never a process argument. The reader merges positional taints and cannot resolve the output-variable name through these calls.",
         refused: [
           'packages/envoy/scripts/lib/pg-url.sh:199: printf -v "$1": a write whose target name this reader cannot read, of a tainted value',

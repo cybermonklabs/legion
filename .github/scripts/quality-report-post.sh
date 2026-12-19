@@ -32,6 +32,8 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/ci-log-guard.sh
+source "$script_dir/ci-log-guard.sh"
 
 refuse() {
   echo "::error::quality-report-post.sh: $1; nothing is posted" >&2
@@ -60,11 +62,11 @@ run_id=$(field run_id)
 run_attempt=$(field run_attempt)
 head_sha=$(field head_sha)
 [ "$run_id" = "$RUN_ID" ] ||
-  refuse "the artifact names run '${run_id:-none}', and the event's run is $RUN_ID"
+  refuse "the artifact names run '$(ci_log_first_line <<< "${run_id:-none}")', and the event's run is $RUN_ID"
 [ "$run_attempt" = "$RUN_ATTEMPT" ] ||
-  refuse "the artifact names attempt '${run_attempt:-none}' of run $RUN_ID, and the event's attempt is $RUN_ATTEMPT"
+  refuse "the artifact names attempt '$(ci_log_first_line <<< "${run_attempt:-none}")' of run $RUN_ID, and the event's attempt is $RUN_ATTEMPT"
 [ "$head_sha" = "$HEAD_SHA" ] ||
-  refuse "the artifact names head '${head_sha:-none}', and the event's head is $HEAD_SHA"
+  refuse "the artifact names head '$(ci_log_first_line <<< "${head_sha:-none}")', and the event's head is $HEAD_SHA"
 echo "quality-report-post.sh: the artifact is run $RUN_ID's, attempt $RUN_ATTEMPT, at $HEAD_SHA"
 
 conclusion=

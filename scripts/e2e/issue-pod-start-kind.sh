@@ -164,7 +164,10 @@ in_workspace() {
 
 read_in_workspace() {
   local out
-  out=$(in_workspace "$@") || fail "$* in $workspace, as role $role: $(cat "$arm_work/stderr")"
+  out=$(in_workspace "$@") || {
+    ci_log_guard printf '%s in %s, as role %s: %s\n' "$*" "$workspace" "$role" "$(cat "$arm_work/stderr")"
+    fail "$* in the workspace, as role $role, failed (its words are above)"
+  }
   [ ! -s "$arm_work/stderr" ] || note "$* wrote on stderr: $(tr '\n' ' ' <"$arm_work/stderr")" >&2
   printf '%s' "$out"
 }
@@ -264,7 +267,10 @@ run_arm() {
 
   begin "$arm-log"
   local log
-  log=$(kind_k -n legion logs "$pod" -c workspace-init) || fail "kubectl logs $pod -c workspace-init: $log"
+  log=$(kind_k -n legion logs "$pod" -c workspace-init) || {
+    ci_log_guard printf '%s\n' "$log"
+    fail "kubectl logs $pod -c workspace-init failed (what it read is above)"
+  }
   printf '%s\n' "$log" >"$arm_evidence/workspace-init.log"
   workspace=$(sed -n 's|^workspace-init: \(/[^ ]*\) on [^ ]* from [^ ]*$|\1|p' <<<"$log" | tail -n 1)
   [ -n "$workspace" ] || {
@@ -275,7 +281,10 @@ run_arm() {
     local steps bad sum total
     steps=$(grep '^workspace-init: step ' <<<"$log") || fail "pod $pod's workspace-init log has no step line"
     bad=$(grep -Ev '^workspace-init: step [a-z]+(-[a-z]+)* took [0-9]+\.[0-9]s$' <<<"$steps") || true
-    [ -z "$bad" ] || fail "step lines with no duration: $(tr '\n' ' ' <<<"$bad")"
+    [ -z "$bad" ] || {
+      ci_log_guard printf '%s\n' "$bad"
+      fail "the step lines above have no duration"
+    }
     total=$(sed -n 's/^workspace-init: steps took \([0-9]*\.[0-9]\)s$/\1/p' <<<"$log")
     [ -n "$total" ] || fail "pod $pod's workspace-init log has no steps took line"
     sum=$(awk '{ sub(/s$/, "", $5); sum += $5 } END { printf "%.1f", sum }' <<<"$steps")
@@ -286,10 +295,10 @@ run_arm() {
     local summary
     summary=$(grep -E '^workspace-init: [0-9,]+ bytes from the repository cache .+ in [^ ]+, its history verified in [^;]+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs?\)$' <<<"$log" | tail -n 1) ||
       { ci_log_guard tail -n 3 <<<"$log"; fail "pod $pod's workspace-init log has no summary line of the repository cache (its last lines are above)"; }
-    note "the summary line's durations: the transfer $(sed -E 's/.* in ([^ ]+), its history verified in .*/\1/' <<<"$summary"), the history check $(sed -E 's/.*, its history verified in ([^;]+);.*/\1/' <<<"$summary")"
-    note "$summary"
+    ci_log_guard note "the summary line's durations: the transfer $(sed -E 's/.* in ([^ ]+), its history verified in .*/\1/' <<<"$summary"), the history check $(sed -E 's/.*, its history verified in ([^;]+);.*/\1/' <<<"$summary")"
+    ci_log_guard note "$summary"
   fi
-  note "the workspace: $workspace"
+  ci_log_guard note "the workspace: $workspace"
   pass
 
   begin "$arm-workspace"
@@ -336,9 +345,9 @@ run_arm() {
     git -C "$scratch" remote add origin "https://github.com/$repository"
     GIT_TERMINAL_PROMPT=0 ci_log_guard git -C "$scratch" fetch -q --no-tags --filter=tree:0 origin "$tip_t1" ||
       fail "git fetch --filter=tree:0 of $tip_t1 from https://github.com/$repository"
-    git -C "$scratch" merge-base --is-ancestor "$tip_t0" "$parent" ||
+    ci_log_guard git -C "$scratch" merge-base --is-ancestor "$tip_t0" "$parent" ||
       fail "GitHub's tip before the second launch, $tip_t0 (T0), is no ancestor of @- $parent"
-    git -C "$scratch" merge-base --is-ancestor "$parent" "$tip_t1" ||
+    ci_log_guard git -C "$scratch" merge-base --is-ancestor "$parent" "$tip_t1" ||
       fail "@- $parent is no ancestor of GitHub's tip once the second pod started, $tip_t1 (T1)"
     note "@- $parent is the clone's origin/$default_branch, between T0 $tip_t0 and T1 $tip_t1 by git ancestry"
   fi
@@ -350,7 +359,10 @@ run_arm() {
     fail "list refs in pod $pod's $clone: $refs"
   refs=$(grep -v '^refs/jj/' <<<"$refs") || true
   want=$(printf 'refs/heads/legion/%s\nrefs/heads/%s\nrefs/remotes/origin/HEAD\nrefs/remotes/origin/%s\n' "$second_issue" "$default_branch" "$default_branch" | LC_ALL=C sort)
-  [ "$refs" = "$want" ] || fail "pod $pod's clone refs outside refs/jj/ are $(printf %q "$refs"), want $(printf %q "$want")"
+  [ "$refs" = "$want" ] || {
+    ci_log_guard printf '%q\n' "$refs"
+    fail "pod $pod's clone refs outside refs/jj/ are above, want $(printf %q "$want")"
+  }
   note "git -C $clone for-each-ref outside refs/jj/: $(tr '\n' ' ' <<<"$refs")"
   pass
 
@@ -416,9 +428,9 @@ head_run=$arm_run head_create_to_roles=$arm_create_to_roles
 
 begin verdict
 echo "ARM base commit=$base image=$base_image run=${base_run}s create-to-roles=${base_create_to_roles}s"
-cat "$evidence/base/workspace-init.log"
+ci_log_guard cat "$evidence/base/workspace-init.log"
 echo "ARM head commit=$head image=$head_image run=${head_run}s create-to-roles=${head_create_to_roles}s"
-cat "$evidence/head/workspace-init.log"
+ci_log_guard cat "$evidence/head/workspace-init.log"
 [ "$base_run" -gt 0 ] || fail "the base arm's workspace-init ran ${base_run}s, which no ratio can divide"
 ratio=$(awk -v head="$head_run" -v base="$base_run" 'BEGIN { printf "%.2f", head / base }')
 echo "ratio: the head's run is $ratio of the base's (${head_run}s / ${base_run}s)"

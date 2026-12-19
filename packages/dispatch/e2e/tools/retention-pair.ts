@@ -49,6 +49,7 @@
  *  directory's repository.
  */
 
+import { randomBytes } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,6 +75,14 @@ const lastLineCount = 40;
 
 /** A failure that ends the tool with exit 1 and its message on stderr. */
 class Stop extends Error {}
+
+/** Writes text to stderr inside a stop-commands block of its own, with the markers
+ *  `.github/scripts/ci-log-guard.sh` writes, and a fresh token: a Stop can quote the builder's last
+ *  lines, which hold a server's words and the builder's own markers. */
+function guarded(text: string): void {
+  const token = randomBytes(16).toString("hex");
+  process.stderr.write(`\n::stop-commands::${token}\n${text}\n::${token}::\n`);
+}
 
 interface Release {
   readonly tag: string;
@@ -337,7 +346,7 @@ async function main(argv: readonly string[]): Promise<number> {
     return 0;
   } catch (error) {
     if (!(error instanceof Stop)) throw error;
-    console.error(error.message);
+    guarded(error.message);
     return 1;
   }
 }

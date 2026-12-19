@@ -67,7 +67,7 @@ printf 'POSTGRES-MAX-CONNECTIONS %s\n' "$pg_max"
 host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
 kubectl_bin=$(command -v kubectl)
-ci_log_guard_stderr docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
+ci_log_guard docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
   --cpus 4 --memory 8g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
   -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
   -e HOME="$work" -e TMPDIR="$work/tmp" \

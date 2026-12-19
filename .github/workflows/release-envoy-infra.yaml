@@ -145,12 +145,12 @@ jobs:
                 "$PWD"/tools/go.mod | "$PWD"/tools/go.sum | \
                 "$PWD"/tools/pinned/go-licenses/go.mod | "$PWD"/tools/pinned/go-licenses/go.sum)
                 paths+=("${1#"$PWD"/}") ;;
-              *) echo "::error::$1, a path the plugin builds from, is not one the push paths cover"; exit 1 ;;
+              *) echo "::error::$1, a path the plugin builds from, is not one the push paths cover" >&2; exit 1 ;;
             esac
           }
           . .github/scripts/ci-log-guard.sh
           targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json)
-          [ -n "$targets" ] || { echo "::error::.github/envoy-infra-targets.json lists no envoy-infra target"; exit 1; }
+          [ -n "$targets" ] || { echo "::error::.github/envoy-infra-targets.json lists no envoy-infra target" >&2; exit 1; }
           for target in $targets; do
             dirs=$(CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" ci_log_guard_stderr go -C "$infra" list -deps \
               -f '{{with .Module}}{{if .Main}}{{$.Dir}}{{end}}{{end}}' ./cmd/...)

@@ -14,16 +14,18 @@
 #   .github/scripts/dispatch-browser-reading-flake-rate.sh
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Reading two, the flake rate".
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 report="$RUNNER_TEMP/report.json"
 if [ ! -f "$report" ]; then
-  echo "::warning::no merged report, so no flake rate; the step above says why"
+  echo "::warning::no merged report, so no flake rate; the step above says why" >&2
   exit 0
 fi
-total=$(jq '.stats.expected + .stats.unexpected + .stats.flaky + .stats.skipped' "$report")
+total=$(ci_log_guard_stderr jq '.stats.expected + .stats.unexpected + .stats.flaky + .stats.skipped' "$report")
 flaky=$(jq '.stats.flaky' "$report")
 rate=$(awk -v f="$flaky" -v t="$total" 'BEGIN { printf "%.2f", t ? 100 * f / t : 0 }')
-rows=$(jq -r '[.. | objects | select(has("specs")) | .specs[] as $spec | $spec.tests[]
+rows=$(ci_log_guard_stderr jq -r '[.. | objects | select(has("specs")) | .specs[] as $spec | $spec.tests[]
   | select(.status == "flaky")
   | "\($spec.file):\($spec.line) [\(.projectName)] \($spec.title)"] | sort | .[]' "$report")
 {
@@ -37,9 +39,9 @@ rows=$(jq -r '[.. | objects | select(has("specs")) | .specs[] as $spec | $spec.t
     echo "No row passed on a retry."
   fi
 } >> "$GITHUB_STEP_SUMMARY"
-echo "::notice title=dispatch-browser flake rate::$flaky flaky rows of $total, $rate per cent"
+echo "::notice title=dispatch-browser flake rate::$(ci_log_first_line <<<"$flaky") flaky rows of $(ci_log_first_line <<<"$total"), $rate per cent" >&2
 # One line per flaky row, so a log reader gets what the summary got. A row's trace is in
 # its leg's dispatch-browser-test-results artifact, which is uploaded on a green run too.
 [ -z "$rows" ] || echo "$rows" | while IFS= read -r row; do
-  echo "::notice title=dispatch-browser flaky row::$row"
+  echo "::notice title=dispatch-browser flaky row::$(ci_log_first_line <<<"$row")" >&2
 done

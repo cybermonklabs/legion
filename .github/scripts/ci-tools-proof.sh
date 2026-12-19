@@ -1567,9 +1567,9 @@ ladder_report() {
     # The `|| [ -n "$line" ]` of the loop header reads a last line that has no newline, which a
     # plain `read` drops.
     [[ $line =~ ^seconds=([0-9]{1,6})\ decision=(full|shortened)\ host=([^ ]+)\ exit=([0-9]{1,3})\ full-ladder=([^ ]+)$ ]] ||
-      die "ladder-report: this line of $curl_log is not the five-field line write_stand_in's printf writes (seconds= decision= host= exit= full-ladder=, each value without a space): $line"
+      die "ladder-report: this line of $curl_log is not the five-field line write_stand_in's printf writes (seconds= decision= host= exit= full-ladder=, each value without a space): $(ci_log_first_line <<<"$line")"
     seconds=${BASH_REMATCH[1]} decision=${BASH_REMATCH[2]} host=${BASH_REMATCH[3]} status=${BASH_REMATCH[4]} bypass=${BASH_REMATCH[5]}
-    printf '  %s: %s, curl exit %s, %ss, full-ladder %s\n' "$host" "$decision" "$status" "$seconds" "$bypass"
+    ci_log_guard printf '  %s: %s, curl exit %s, %ss, full-ladder %s\n' "$host" "$decision" "$status" "$seconds" "$bypass"
     if [ "$bypass" != none ]; then
       bypass_records=$((bypass_records + 1))
       case " $names " in
@@ -1601,7 +1601,7 @@ ladder_report() {
   kept=${names# }
 
   for who in $rode_out; do
-    echo "::warning::ci-tools-proof: the fetch of $who stayed on the pinned ladder, took at least $LADDER_FLOOR s and served the bytes, so it rode out a flap of that source or it is one of this job's large downloads; that is the work this ladder is kept for, and this reading refuses nothing for it"
+    echo "::warning::ci-tools-proof: the fetch of $(ci_log_first_line <<<"$who") stayed on the pinned ladder, took at least $LADDER_FLOOR s and served the bytes, so it rode out a flap of that source or it is one of this job's large downloads; that is the work this ladder is kept for, and this reading refuses nothing for it" >&2
   done
   measured="$longest s"
   [ -n "$kept" ] || measured="no fetch at all"
@@ -1629,11 +1629,11 @@ ladder_report() {
     problems=$((problems + 1))
   fi
   if [ -n "$unrecognised" ]; then
-    echo "::error::ci-tools-proof: the fetch of$unrecognised stayed on the pinned ladder, took at least $LADDER_FLOOR s and failed, so this job arranged a refusal whose shape the stand-in curl does not recognise and slept a whole ladder for it: read the seam that carried it against FAULT_HOSTS and DEAD_ADDRESS at the top of this script." >&2
+    echo "::error::ci-tools-proof: the fetch of$(ci_log_first_line <<<"$unrecognised") stayed on the pinned ladder, took at least $LADDER_FLOOR s and failed, so this job arranged a refusal whose shape the stand-in curl does not recognise and slept a whole ladder for it: read the seam that carried it against FAULT_HOSTS and DEAD_ADDRESS at the top of this script." >&2
     problems=$((problems + 1))
   fi
   if [ -n "$served" ]; then
-    echo "::error::ci-tools-proof: the fetch of$served was shortened and then served the bytes, so it is no refusal this job arranged: the shortening took the pinned ladder off a fetch this job means to succeed, and a flap of that source now reddens this job where the ladder rode it out. Read the point the shorten-ladder step runs at against the fetches this job makes before its fault is up." >&2
+    echo "::error::ci-tools-proof: the fetch of$(ci_log_first_line <<<"$served") was shortened and then served the bytes, so it is no refusal this job arranged: the shortening took the pinned ladder off a fetch this job means to succeed, and a flap of that source now reddens this job where the ladder rode it out. Read the point the shorten-ladder step runs at against the fetches this job makes before its fault is up." >&2
     problems=$((problems + 1))
   fi
 

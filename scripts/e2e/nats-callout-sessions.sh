@@ -459,7 +459,7 @@ stack_pid=$!
 stack_ready() {
   rig_banner_complete "$stack_log" "${DEV_STACK_BANNER[@]}" && return 0
   kill -0 "$stack_pid" 2>/dev/null || {
-    tail -n 30 "$stack_log" >&2
+    ci_log_guard tail -n 30 "$stack_log"
     refuse "dev-stack.sh stopped before it was ready"
   }
   return 1

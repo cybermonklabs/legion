@@ -144,7 +144,7 @@ jobs:
           # first_parents <commit>: the commit and the 99 under it, first parents only, by sha and
           # tree, as JSON; what the commits fetched with --depth=100 hold.
           first_parents() {
-            git log --first-parent -n 100 --format='%H %T' "$1" | jq -nRc '[inputs | split(" ") | {sha: .[0], tree: .[1]}]'
+            ci_log_guard_stderr git log --first-parent -n 100 --format='%H %T' "$1" | jq -nRc '[inputs | split(" ") | {sha: .[0], tree: .[1]}]'
           }
           # The tree the push's head names, and the head's history. The checkout fetched
           # github.sha, which is the push's head; this fetch adds the commits under it without
@@ -186,7 +186,7 @@ jobs:
             group='[]'
             if [[ $(jq -r .event <<<"$run") == workflow_dispatch && $(jq -r .headBranch <<<"$run") == force-march/* ]]; then
               if gh_wait_reset gh run download "$id" --repo "$GITHUB_REPOSITORY" -n event-fields -D "$RUNNER_TEMP/event-fields-$id" </dev/null >/dev/null; then
-                inputs=$(jq -c '.inputs // null' "$RUNNER_TEMP/event-fields-$id/event-fields.json")
+                inputs=$(ci_log_guard_stderr jq -c '.inputs // null' "$RUNNER_TEMP/event-fields-$id/event-fields.json")
               fi
               if ci_log_guard git fetch --quiet --no-tags --filter=tree:0 --depth=100 origin "$head" </dev/null; then
                 group=$(first_parents "$head")
@@ -202,11 +202,12 @@ jobs:
           tokens=$(.github/scripts/main-bypass-check.sh 2>"$RUNNER_TEMP/reasoning")
           decided=$?
           set -e
-          cat "$RUNNER_TEMP/reasoning"
+          cat "$RUNNER_TEMP/reasoning" >&2
+          # The summary drops each block's two marker lines and the blank line before each marker.
           {
             echo "## What this push's head carried"
             echo
-            sed 's/^/- /' "$RUNNER_TEMP/reasoning"
+            sed -E '/^$/d; /^::stop-commands::[0-9a-f]{32}$/d; /^::[0-9a-f]{32}::$/d; s/^/- /' "$RUNNER_TEMP/reasoning"
           } >>"$GITHUB_STEP_SUMMARY"
           [ "$decided" -eq 0 ] || exit "$decided"
 

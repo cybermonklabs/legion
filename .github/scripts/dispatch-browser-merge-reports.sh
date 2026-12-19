@@ -26,7 +26,7 @@ set -euo pipefail
 blobs="$RUNNER_TEMP/selected-blobs/blob-report"
 if [ ! -d "$blobs" ] || [ -z "$(ls -A "$blobs" 2>/dev/null)" ]; then
   echo "::error::no leg uploaded a blob report, so there is nothing to merge;" \
-    "the reading below names the legs that owed one"
+    "the reading below names the legs that owed one" >&2
   exit 1
 fi
 export PLAYWRIGHT_HTML_OUTPUT_DIR="$RUNNER_TEMP/report-html"
@@ -41,6 +41,6 @@ ci_log_guard bunx playwright merge-reports --reporter=html,json,list "$blobs" ||
 # read.
 if [ ! -f "$RUNNER_TEMP/report.json" ]; then
   echo "::error::merge-reports wrote no JSON report (it exited $status), so the legs'" \
-    "blob reports could not be joined"
+    "blob reports could not be joined" >&2
   exit 1
 fi

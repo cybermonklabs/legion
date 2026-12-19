@@ -41,6 +41,7 @@ filegroup(
     srcs = [
         # The claude-envoy tests copy the release's scripts into roots of their own and run them.
         "check-private-names.sh",
+        "ci-log-guard.sh",
         "release-claude-envoy-check-packed.sh",
         "release-claude-envoy-manifest-repository.sh",
         "release-claude-envoy-version.sh",

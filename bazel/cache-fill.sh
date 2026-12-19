@@ -143,12 +143,12 @@ case "${1:-}" in
     fetch_batch() {
       local name=$1
       shift
-      echo "::group::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $*"
+      echo "::group::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $*" >&2
       if ! ci_log_guard "$bazel" build --config=ci --keep_going --nobuild "$@"; then
-        echo "::error::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $* failed"
+        echo "::error::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $* failed" >&2
         failed=1
       fi
-      echo "::endgroup::"
+      echo "::endgroup::" >&2
     }
     fetch_batch graph //...
     # The module graph bazel-diff reads in the `targets` job (`bazel mod graph --output=json`), on
@@ -156,12 +156,12 @@ case "${1:-}" in
     # needs, such as rules_jvm_external's, so without them in the cache every pull request's
     # selection downloads them from GitHub and fails while GitHub's release downloads do.
     if [ "$(jobs_of selector "$os" "$arch")" = true ]; then
-      echo "::group::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json"
+      echo "::group::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json" >&2
       if ! ci_log_guard_stderr "$bazel" mod graph --output=json > /dev/null; then
-        echo "::error::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json failed"
+        echo "::error::cache-fill: repository ($os/$arch): module graph: bazel mod graph --output=json failed" >&2
         failed=1
       fi
-      echo "::endgroup::"
+      echo "::endgroup::" >&2
     fi
     if [ "${#classes[@]}" -gt 0 ]; then
       # The class queries of the `targets` job: the tests a leg can run, less the inner tests
@@ -178,17 +178,17 @@ case "${1:-}" in
       for part in "${parts[@]:1}"; do union="$union + $part"; done
       expression="let t = tests(//...) except attr(tags, \"\\bci-inner\\b\", //...) in $union"
       name="classes ${classes[*]}"
-      echo "::group::cache-fill: repository ($os/$arch): $name: bazel query $expression"
+      echo "::group::cache-fill: repository ($os/$arch): $name: bazel query $expression" >&2
       if ci_log_guard_stderr "$bazel" query --output=label "$expression" > "$work/population.txt"; then
-        echo "::endgroup::"
+        echo "::endgroup::" >&2
         if [ -s "$work/population.txt" ]; then
           fetch_batch "$name ($(wc -l < "$work/population.txt" | tr -d ' ') tests)" --target_pattern_file="$work/population.txt"
         else
           echo "cache-fill: repository ($os/$arch): $name: the population holds no test"
         fi
       else
-        echo "::endgroup::"
-        echo "::error::cache-fill: repository ($os/$arch): $name: bazel query $expression failed"
+        echo "::endgroup::" >&2
+        echo "::error::cache-fill: repository ($os/$arch): $name: bazel query $expression failed" >&2
         failed=1
       fi
     fi

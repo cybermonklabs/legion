@@ -54,6 +54,7 @@ def browser_targets():
         name = "dispatch_browser_latest_blobs_test",
         src = "dispatch-browser-latest-blobs.test.sh",
         data = [
+            "ci-log-guard.sh",
             "dispatch-browser-latest-blobs.sh",
             "test-lib.sh",
         ],

@@ -54,11 +54,11 @@ if [ "$decision" = stale ]; then
   exit 0
 fi
 if [ "$(jq -r '.read' "$gate")" != true ]; then
-  echo "::warning::cancel-runs.sh: the pull request's state could not be read, so no run is known to be of an older head and none is cancelled"
+  echo "::warning::cancel-runs.sh: the pull request's state could not be read, so no run is known to be of an older head and none is cancelled" >&2
   exit 0
 fi
 if jq -e '.unread? == true' "$runs" > /dev/null 2>&1; then
-  echo "::warning::cancel-runs.sh: the pull request's runs could not be read ($(jq -r .why "$runs")), so none is cancelled"
+  echo "::warning::cancel-runs.sh: the pull request's runs could not be read ($(jq -r .why "$runs")), so none is cancelled" >&2
   exit 0
 fi
 jq -e 'type == "array"' "$runs" > /dev/null || {
@@ -80,13 +80,13 @@ for target in "${targets[@]}"; do
   sha=${target#* }
   err=$(mktemp)
   if gh_wait_reset --stderr "$err" gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" > /dev/null; then
-    echo "cancel-runs.sh: cancelled run $id of $sha"
+    ci_log_guard echo "cancel-runs.sh: cancelled run $id of $sha"
   elif grep -q 'HTTP 409' "$err"; then
-    echo "::notice::cancel-runs.sh: run $id of $sha ended before its cancel"
+    echo "::notice::cancel-runs.sh: run $(ci_log_first_line <<<"$id") of $(ci_log_first_line <<<"$sha") ended before its cancel" >&2
   elif grep -q 'HTTP 403' "$err"; then
-    echo "::notice::cancel-runs.sh: this run's token may not cancel run $id of $sha (a fork's run holds a read-only token)"
+    echo "::notice::cancel-runs.sh: this run's token may not cancel run $(ci_log_first_line <<<"$id") of $(ci_log_first_line <<<"$sha") (a fork's run holds a read-only token)" >&2
   else
-    echo "::warning::cancel-runs.sh: run $id of $sha was not cancelled: $(ci_log_first_line "$err")"
+    echo "::warning::cancel-runs.sh: run $(ci_log_first_line <<<"$id") of $(ci_log_first_line <<<"$sha") was not cancelled: $(ci_log_first_line "$err")" >&2
   fi
   rm -f "$err"
 done

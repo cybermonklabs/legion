@@ -290,7 +290,7 @@ jq -r '.headRefName' "$live" | tr -d '\000' > "$text/branch"
 base_ref=$(jq -r '.baseRefName // "main"' "$live")
 title_status=0
 if ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
-  echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
+  echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read." >&2
   title_status=1
 fi
 # A squash merge into main, by the merge queue or by the merge bot's PUT /pulls/{n}/merge, which
@@ -298,7 +298,7 @@ fi
 # a commit whose message holds a skip marker: a marker in a title would skip every workflow main's
 # push starts.
 if grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' "$text/title"; then
-  echo "::error::PR title holds a CI skip marker ([skip ci], [ci skip], [no ci], [skip actions] or [actions skip]). A squash merge into main takes the title as the commit subject, and GitHub starts no push run of a commit that holds one, so main's own push workflows would not run for it."
+  echo "::error::PR title holds a CI skip marker ([skip ci], [ci skip], [no ci], [skip actions] or [actions skip]). A squash merge into main takes the title as the commit subject, and GitHub starts no push run of a commit that holds one, so main's own push workflows would not run for it." >&2
   title_status=1
 fi
 
@@ -314,7 +314,7 @@ git_unknown() {
 commits_json="$work/commits.json"
 broken=$(jq -r '.commits.broken // empty' "$reads")
 if [ -n "$broken" ]; then
-  echo "::error::GitHub's GraphQL API answered no page $broken of the commits from $base_ref to $head," \
+  echo "::error::GitHub's GraphQL API answered no page $broken of the commits from $(ci_log_first_line <<<"$base_ref") to $head," \
     "so they cannot all be checked" >&2
   exit 1
 fi
@@ -334,12 +334,12 @@ else
   # its history, and the fetch by id would never run. A read that fails, or a list whose records
   # do not all parse or do not add up to `git rev-list --count`, is UNKNOWN: refused with exit 2,
   # never passed.
-  echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
+  ci_log_guard echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
     "commits, so git reads them instead"
   clone="$work/clone.git"
   if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" \
     "${GITHUB_SERVER_URL:-https://github.com}/$repository" "$clone" 2> "$work/git-error"; then
-    git_unknown "$base_ref's history"
+    git_unknown "$(ci_log_first_line <<<"$base_ref")'s history"
   fi
   git -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
     "+refs/pull/$number/head:refs/pull/$number/head" 2> "$work/git-error" || true
@@ -351,7 +351,7 @@ else
   if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" log -z --reverse --date-order --no-show-signature \
     --no-mailmap --format='%H%n%B' "$range" > "$work/git-commits" 2> "$work/git-error" ||
     ! listed_commits=$(GIT_NO_LAZY_FETCH=1 git -C "$clone" rev-list --count "$range" 2> "$work/git-error"); then
-    git_unknown "the commits from $base_ref to $head"
+    git_unknown "the commits from $(ci_log_first_line <<<"$base_ref") to $head"
   fi
   # Each record: the sha, then the message, which git ends with a newline that GitHub's message
   # does not carry.
@@ -359,15 +359,15 @@ else
       split("\u0000")[:-1]
       | map(capture("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\n(?<message>[\\s\\S]*)\\z") | .message | chomp)' \
     "$work/git-commits" > "$commits_json" 2> "$work/git-error"; then
-    git_unknown "the commits from $base_ref to $head as records"
+    git_unknown "the commits from $(ci_log_first_line <<<"$base_ref") to $head as records"
   fi
   parsed_commits=$(jq length "$commits_json")
   if [ "$parsed_commits" != "$listed_commits" ]; then
     echo "git lists $listed_commits commits and $parsed_commits of its records parse" > "$work/git-error"
-    git_unknown "the commits from $base_ref to $head whole"
+    git_unknown "the commits from $(ci_log_first_line <<<"$base_ref") to $head whole"
   fi
   if [ "$listed_commits" -gt 1000 ]; then
-    echo "check-pr-text: git lists $listed_commits commits from $base_ref to $head, past the 1000 that" \
+    ci_log_guard echo "check-pr-text: git lists $listed_commits commits from $base_ref to $head, past the 1000 that" \
       "GitHub's comparison lists; every one is read" >&2
   fi
 fi
@@ -403,7 +403,7 @@ write_items() {
     if [ "$trust" = true ]; then
       base64 -d <<< "$body" > "$text/$kind/$id"
     else
-      echo "skipped $kind:$id: its author ($association) is not trusted"
+      ci_log_guard echo "skipped $kind:$id: its author ($association) is not trusted"
     fi
   done < "$work/items"
 }

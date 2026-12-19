@@ -3,6 +3,7 @@
 
 import os
 import re
+import secrets
 import subprocess
 import sys
 from pathlib import PurePosixPath
@@ -25,8 +26,21 @@ def escape(value):
     return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
+def guarded(text):
+    """Writes text to stderr inside a stop-commands block of its own, with the markers
+    .github/scripts/ci-log-guard.sh writes, and nothing where text is empty: git writes a server's
+    words on its stderr, and no line of them may become a workflow command."""
+    if text:
+        token = secrets.token_hex(16)
+        sys.stderr.write(f"\n::stop-commands::{token}\n{text}\n::{token}::\n")
+
+
 def issue_pattern():
-    refs = git("ls-remote", "origin", "refs/heads/legion/*")
+    result = subprocess.run(["git", "ls-remote", "origin", "refs/heads/legion/*"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    guarded(result.stderr.decode(errors="replace"))
+    result.check_returncode()
+    refs = result.stdout
     projects = set()
     for line in refs.splitlines():
         match = LEGION_REF.fullmatch(line.partition(b"\t")[2])
@@ -52,7 +66,7 @@ def report(warnings):
             suffix = f" {len(warnings)} findings in total. See this step's log for the full list."
         file_property = escape(path).replace(":", "%3A").replace(",", "%2C")
         annotation = f"{escape(reason)[:3000]} {README_FORM}{suffix}"
-        print(f"::warning file={file_property}::{annotation}")
+        print(f"::warning file={file_property}::{annotation}", file=sys.stderr)
 
 
 def fragment_findings(path, data, issue_key):

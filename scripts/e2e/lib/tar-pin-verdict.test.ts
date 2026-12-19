@@ -9,7 +9,9 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 // evidence directory and runs tar_pin_verdict on them, sourced as the script sources it. No row
 // runs docker or dpkg: the newest version of a pocket is the answer dpkg --compare-versions
 // printed in the Ubuntu container (newest-*.txt). The tests of the shared shapes read the real
-// worker.Dockerfile's pin, and read the lines a newer version prints back as a pin.
+// worker.Dockerfile's pin, and read the lines a newer version prints back as a pin. A failure goes
+// to stderr, and a line that quotes the archive's text goes there inside a stop-commands block of
+// .github/scripts/ci-log-guard.sh, so the rows read each block's text apart from the rest.
 
 const root = join(import.meta.dir, "..", "..", "..");
 const lib = join(import.meta.dir, "tar-pin-verdict.sh");
@@ -158,12 +160,24 @@ function verdict(inputs: Inputs): Run {
 
 const annotation = "::error title=tar pin::";
 
+/** A stop-commands block of ci-log-guard.sh: its open marker, the guarded text, its close marker. */
+const block = /\n::stop-commands::([0-9a-f]{32})\n([\s\S]*?)\n::\1::\n/g;
+
+/** The text of each block in STDERR, in order, without the newline the guarded text ends with. */
+const guarded = (stderr: string): string[] =>
+  [...stderr.matchAll(block)].map((match) => (match[2] ?? "").replace(/\n$/, ""));
+
+/** STDERR with each block cut out. */
+const unguarded = (stderr: string): string => stderr.replaceAll(block, "");
+
 /**
- * The message of each `::error title=tar pin::` annotation a run printed, its escapes undone,
- * once each is seen printed as plain lines right before its annotation.
+ * The message of each `::error title=tar pin::` annotation a run printed on stderr outside the
+ * blocks, its escapes undone, once each is seen printed as plain lines right before its
+ * annotation.
  */
 function failures(run: Run): string[] {
-  const messages = run.stdout
+  const outside = unguarded(run.stderr);
+  const messages = outside
     .split("\n")
     .filter((line) => line.startsWith(annotation))
     .map((line) =>
@@ -173,12 +187,14 @@ function failures(run: Run): string[] {
         .replaceAll("%0D", "\r")
         .replaceAll("%25", "%")
     );
-  for (const message of messages) expect(run.stdout).toContain(`${message}\n${annotation}`);
+  for (const message of messages) expect(outside).toContain(`${message}\n${annotation}`);
   return messages;
 }
 
 const securityIndex =
   "/var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_resolute-security_main_source_Sources.lz4";
+const updatesEqual =
+  "tar pin: resolute-updates main holds tar 1.35+dfsg-4ubuntu0.4, the pin's version (a fact: only resolute-security moves the pin)";
 const debianHolds =
   "tar pin: Debian's control holds: debian-kernel and debian-enosys pass every case but jail-rel and jail-abs, which escape, so Debian 13's stock tar still needs the custom tar";
 const ubuntuHolds =
@@ -253,13 +269,16 @@ describe("the fixtures of the controls", () => {
 describe("the report's verdict, one test for each row of its state table", () => {
   test("row 1: the pin is the newest, its SHA-256s are the index's, both controls hold: exit 0", () => {
     const got = verdict(current);
-    expect({ code: got.code, stderr: got.stderr }).toEqual({ code: 0, stderr: "" });
+    expect({ code: got.code, outside: unguarded(got.stderr) }).toEqual({ code: 0, outside: "" });
     expect(failures(got)).toEqual([]);
     expect(got.stdout.split("\n").filter((line) => line.startsWith("tar pin: "))).toEqual([
-      "tar pin: resolute-updates main holds tar 1.35+dfsg-4ubuntu0.4, the pin's version (a fact: only resolute-security moves the pin)",
-      `tar pin: the pin, tar 1.35+dfsg-4ubuntu0.4, is the newest tar of resolute-security main (${securityIndex}), whose stanza gives the pin's two SHA-256s: ${orig} for tar_1.35+dfsg.orig.tar.xz and ${pinned.debian} for tar_1.35+dfsg-4ubuntu0.4.debian.tar.xz`,
       debianHolds,
       ubuntuHolds,
+    ]);
+    // The two parts that quote the archive's version, each in a block of its own.
+    expect(guarded(got.stderr)).toEqual([
+      updatesEqual,
+      `tar pin: the pin, tar 1.35+dfsg-4ubuntu0.4, is the newest tar of resolute-security main (${securityIndex}), whose stanza gives the pin's two SHA-256s: ${orig} for tar_1.35+dfsg.orig.tar.xz and ${pinned.debian} for tar_1.35+dfsg-4ubuntu0.4.debian.tar.xz`,
     ]);
   });
 
@@ -269,11 +288,13 @@ describe("the report's verdict, one test for each row of its state table", () =>
     expect(failures(got)).toEqual([newerPin(pinned, older)]);
     // The parts that hold are judged and printed too.
     expect(got.stdout.split("\n").filter((line) => line.startsWith("tar pin: "))).toEqual([
-      "tar pin: resolute-updates main holds tar 1.35+dfsg-4ubuntu0.4, newer than the pin 1.35+dfsg-4ubuntu0.3 (a fact: only resolute-security moves the pin)",
       debianHolds,
       ubuntuHolds,
     ]);
-    expect(parse(got.stdout)).toEqual(parsed(pinned));
+    expect(guarded(got.stderr)).toEqual([
+      "tar pin: resolute-updates main holds tar 1.35+dfsg-4ubuntu0.4, newer than the pin 1.35+dfsg-4ubuntu0.3 (a fact: only resolute-security moves the pin)",
+    ]);
+    expect(parse(unguarded(got.stderr))).toEqual(parsed(pinned));
   });
 
   test("row 3: the pocket does not hold the pinned version", () => {
@@ -285,6 +306,10 @@ describe("the report's verdict, one test for each row of its state table", () =>
     });
     expect(got.code).toBe(1);
     expect(failures(got)).toEqual([
+      "resolute-security main does not hold the pinned tar 1.35+dfsg-4ubuntu0.5: its newest tar, which the message above names, is older than the pin; pin a version that pocket publishes",
+    ]);
+    expect(guarded(got.stderr)).toEqual([
+      "tar pin: resolute-updates main holds tar 1.35+dfsg-4ubuntu0.4, older than the pin 1.35+dfsg-4ubuntu0.5 (a fact: only resolute-security moves the pin)",
       "resolute-security main does not hold the pinned tar 1.35+dfsg-4ubuntu0.5: its newest tar is 1.35+dfsg-4ubuntu0.4, older than the pin; pin a version that pocket publishes",
     ]);
   });
@@ -294,6 +319,10 @@ describe("the report's verdict, one test for each row of its state table", () =>
     const got = verdict({ ...current, pin: { ...pinned, orig: other } });
     expect(got.code).toBe(1);
     expect(failures(got)).toEqual([
+      "the pin's SHA-256s differ from the resolute-security main stanza of its newest tar, as the message above names them; read both before moving either",
+    ]);
+    expect(guarded(got.stderr)).toEqual([
+      updatesEqual,
       `the pin's SHA-256s differ from the resolute-security main stanza of tar 1.35+dfsg-4ubuntu0.4: tar_1.35+dfsg.orig.tar.xz is ${other} in the pin and ${orig} in the index; read both before moving either`,
     ]);
   });
@@ -337,6 +366,10 @@ describe("the report's verdict, one test for each row of its state table", () =>
     const noSha = verdict({ ...current, sources: "sources-tar-no-sha256.txt" });
     expect(noSha.code).toBe(1);
     expect(failures(noSha)).toEqual([
+      `${failed}: the stanza of its newest tar holds no SHA-256 line for a file the message above names (sources-tar.txt)`,
+    ]);
+    expect(guarded(noSha.stderr)).toEqual([
+      updatesEqual,
       `${failed}: the stanza of tar 1.35+dfsg-4ubuntu0.4 holds no SHA-256 line for tar_1.35+dfsg.orig.tar.xz and tar_1.35+dfsg-4ubuntu0.4.debian.tar.xz (sources-tar.txt)`,
     ]);
   });
@@ -345,7 +378,7 @@ describe("the report's verdict, one test for each row of its state table", () =>
     const got = verdict({ ...behind, runs: { ...expectedRuns, ...passingDebian } });
     expect(got.code).toBe(1);
     expect(failures(got)).toEqual([newerPin(pinned, older), debianCanGo]);
-    expect(parse(got.stdout)).toEqual(parsed(pinned));
+    expect(parse(unguarded(got.stderr))).toEqual(parsed(pinned));
   });
 
   test("row 9: a control run that exited 3 proves nothing, and the probe's answer is printed", () => {
@@ -363,7 +396,7 @@ describe("the report's verdict, one test for each row of its state table", () =>
     const got = verdict({ ...current, sources: "sources-tar-two.txt", newest: "newest-two.txt" });
     expect(got.code).toBe(1);
     expect(failures(got)).toEqual([newerPin(newer, pinned)]);
-    expect(parse(got.stdout)).toEqual(parsed(newer));
+    expect(parse(unguarded(got.stderr))).toEqual(parsed(newer));
   });
 
   test("row 11: another shape of Debian's control fails as a changed control", () => {
@@ -392,11 +425,11 @@ describe("the report's verdict, one test for each row of its state table", () =>
 });
 
 describe("tar_pin_error", () => {
-  test("prints the message, then the annotation with the workflow command's escapes", () => {
+  test("prints the message, then the annotation with the workflow command's escapes, on stderr", () => {
     expect(call("tar_pin_error", "100% read\nARG TAR_VERSION=1.35-1")).toEqual({
       code: 0,
-      stdout: `100% read\nARG TAR_VERSION=1.35-1\n${annotation}100%25 read%0AARG TAR_VERSION=1.35-1\n`,
-      stderr: "",
+      stdout: "",
+      stderr: `100% read\nARG TAR_VERSION=1.35-1\n${annotation}100%25 read%0AARG TAR_VERSION=1.35-1\n`,
     });
   });
 });

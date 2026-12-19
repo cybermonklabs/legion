@@ -125,7 +125,7 @@ if ! checks=$(gh_read gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?
   unread head-runs.json "GitHub did not answer the read of $head's ci-ok check runs (gh-read.sh exit $?)"
   exit 0
 fi
-verdicts=$(jq -c --argjson app "$ACTIONS_APP" --argjson runs "$runs" '[.check_runs[]
+verdicts=$(ci_log_guard_stderr jq -c --argjson app "$ACTIONS_APP" --argjson runs "$runs" '[.check_runs[]
   | select(.app.id == $app and .status == "completed")
   | {run: (.details_url // "" | capture("/actions/runs/(?<run>[0-9]+)/")? | .run | tonumber), conclusion}
   | select(.run as $run | $runs | any(.id == $run))]' <<< "$checks")
@@ -157,6 +157,6 @@ while IFS=$'\t' read -r id attempt status; do
   made=$(decision "$id" "$attempt" "$status")
   others=$(jq -c --argjson id "$id" --arg status "$status" --argjson decision "$made" \
     '. + [{id: $id, status: $status, decision: $decision}]' <<< "$others")
-done < <(jq -r --arg head "$head" --argjson self "$GITHUB_RUN_ID" \
+done < <(ci_log_guard_stderr jq -r --arg head "$head" --argjson self "$GITHUB_RUN_ID" \
   '.[] | select(.head_sha == $head and .id != $self) | [.id, .run_attempt, .status] | @tsv' <<< "$runs")
 jq -n --argjson verdicts "$verdicts" --argjson runs "$others" '{verdicts: $verdicts, runs: $runs}' > "$out/head-runs.json"

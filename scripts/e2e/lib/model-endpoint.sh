@@ -76,7 +76,7 @@ model_key_preflight() {
     [ "$code" != 200 ] || alias=$(jq -r '(.key_alias // .info.key_alias) | strings' "$header.key-info" 2>/dev/null) || alias=
     rm -f "$header.key-info"
     if [[ $alias =~ ^[[:graph:]][[:print:]]*$ ]]; then
-      note "the model key is $alias: the endpoint's name for the key in $what (GET /key/info)"
+      ci_log_guard note "the model key is $alias: the endpoint's name for the key in $what (GET /key/info)"
     else
       note "the model endpoint $endpoint names no key alias for the key in $what: GET /key/info answered $code"
     fi

@@ -130,7 +130,10 @@ jobs:
           READING_LIMIT: ${{ inputs.reading && '340m' || '0s' }}
         run: |
           umask 077
-          "$RUNNER_TEMP/ci-test-results" proof --output "$REPORT_DIR" \
+          # The reader's output quotes git's fetch and GitHub's answers, so all of it is inside a
+          # block: an annotation it writes is text there.
+          . .github/scripts/ci-log-guard.sh
+          ci_log_guard "$RUNNER_TEMP/ci-test-results" proof --output "$REPORT_DIR" \
             --source-commit "$MANIFEST_COMMIT" --source-path "$MANIFEST_PATH" \
             --manifest-sha256 "$MANIFEST_SHA256" --independent-of-run "$INDEPENDENT_OF_RUN" \
             --reading-limit "$READING_LIMIT"

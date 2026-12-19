@@ -115,9 +115,10 @@
 # `$GITHUB_WORKSPACE/` (or `${GITHUB_WORKSPACE}/`): a bare or `./` path, a `../` in front, or a
 # path from another directory names whatever file sits there once a working-directory or a `cd`
 # earlier in the `run:` has moved the shell, which this check cannot follow, so it is dependency
-# code. check-private-names.sh is not dependency code: it sources nothing, and runs bash builtins
-# and dirname, mktemp, rm, git (ls-files), grep, find, sort, xargs, env, sh, tr, cat and wc, all
-# the runner's own. The names jobs run it through .github/actions/private-names-packed-plugin
+# code. check-private-names.sh is not dependency code: it sources only ci-log-guard.sh, beside it,
+# whose functions run shell builtins, od, tr and head, and it runs bash builtins and dirname,
+# mktemp, rm, git (ls-files), grep, find, sort, xargs, env, sh, tr, cat and wc, all the runner's
+# own. The names jobs run it through .github/actions/private-names-packed-plugin
 # or .github/actions/private-names-release-notes.
 # The classification is of a command a step runs, never of a word a comment or another command's
 # argument holds: a script named only that way is no exemption. A step whose `uses:` is a local

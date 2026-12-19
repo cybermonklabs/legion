@@ -225,7 +225,9 @@
 # It prints one line on stdout, `dispatch <sha>`, naming the head when it reached main untested;
 # a head the queue or a group run tested or the merge bot landed, or one carrying a skip marker,
 # prints nothing. The reasoning — what was read of the head and what that made of it — goes to
-# stderr, which the workflow puts in the job log and the job summary. It exits 0 whenever it could
+# stderr, which the workflow puts in the job log and the job summary. Each line of it quotes what
+# GitHub answered, so it goes inside a stop-commands block of its own (ci-log-guard.sh beside this
+# file), and an input this refuses is quoted to its first line. It exits 0 whenever it could
 # decide, and non-zero only on a bad input, which it names.
 #
 # Run from anywhere:
@@ -234,6 +236,8 @@
 # Its tests are in main-bypass-check.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 fail() {
   echo "::error::$1" >&2
@@ -255,7 +259,7 @@ HEAD_MESSAGE=${HEAD_MESSAGE:-}
 
 for input in RUNS CI_OK; do
   jq -e 'type == "array" and all(.[]; type == "object")' <<<"${!input}" >/dev/null 2>&1 ||
-    fail "$input is not a JSON array of what was read at the push's head: ${!input}"
+    fail "$input is not a JSON array of what was read at the push's head: $(ci_log_first_line <<<"${!input}")"
 done
 jq -se 'length == 1 and (.[0] | type == "array" and all(.[]; type == "object"))' "$TREE_RUNS_FILE" >/dev/null 2>&1 ||
   fail "TREE_RUNS_FILE does not contain one JSON array of runs"
@@ -444,6 +448,6 @@ rows=$(jq -rn --arg sha "$HEAD_SHA" --arg message "$HEAD_MESSAGE" --arg tree "$H
 while IFS=$'\t' read -r kind text; do
   case $kind in
     out) echo "$text" ;;
-    log) echo "$text" >&2 ;;
+    log) ci_log_guard echo "$text" ;;
   esac
 done <<<"$rows"

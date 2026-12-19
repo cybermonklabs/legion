@@ -42,7 +42,7 @@ unhappy="$RUNNER_TEMP/unhappy-jobs.tsv"
 # run 42468236584. That step says why the route is this attempt's. It is read here
 # rather than read again so the two readings cannot disagree about which attempt ran.
 if [ ! -f "$jobs" ]; then
-  echo "::warning::no jobs list, so no leg exits; reading one above says why"
+  echo "::warning::no jobs list, so no leg exits; reading one above says why" >&2
   exit 0
 fi
 # Every one of those jobs that has concluded and did not succeed. This job's own
@@ -66,7 +66,7 @@ jq -r '.[]
 } >> "$GITHUB_STEP_SUMMARY"
 if [ ! -s "$unhappy" ]; then
   echo "Every leg of this workflow concluded success." >> "$GITHUB_STEP_SUMMARY"
-  echo "::notice title=dispatch-browser leg exits::every leg of this workflow concluded success"
+  echo "::notice title=dispatch-browser leg exits::every leg of this workflow concluded success" >&2
   exit 0
 fi
 while IFS="$(printf '\t')" read -r id conclusion leg name; do
@@ -120,7 +120,7 @@ while IFS="$(printf '\t')" read -r id conclusion leg name; do
       text="job $id ($name) ended $conclusion and its blob report could not be read, so what it ran is unknown"
     else
       failed=$(jq '.stats.unexpected' "$work/report.json")
-      if [ "$failed" -eq 0 ]; then
+      if ci_log_guard_stderr [ "$failed" -eq 0 ]; then
         text="job $id ($name) ended $conclusion with no failed row in the merged report, so it died outside the suite"
       else
         text="job $id ($name) ended $conclusion with $failed failed rows in the merged report"
@@ -128,5 +128,5 @@ while IFS="$(printf '\t')" read -r id conclusion leg name; do
     fi
   fi
   echo "- $text" >> "$GITHUB_STEP_SUMMARY"
-  echo "::notice title=dispatch-browser leg exits::$text"
+  echo "::notice title=dispatch-browser leg exits::$(ci_log_first_line <<<"$text")" >&2
 done < "$unhappy"

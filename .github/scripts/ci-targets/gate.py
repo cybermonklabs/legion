@@ -30,6 +30,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import sys
 from pathlib import Path
 
@@ -61,6 +62,15 @@ class Refusal(Exception):
 
 def one_line(text):
     return " ".join(text.split())
+
+
+def guarded(text):
+    """Writes text to stderr inside a stop-commands block of its own, with the markers
+    .github/scripts/ci-log-guard.sh writes: a why can quote the pull request's review decision, a
+    server's text, and no line of it may become a workflow command."""
+    token = secrets.token_hex(16)
+    sys.stderr.write(f"\n::stop-commands::{token}\n{text}\n::{token}::\n")
+    sys.stderr.flush()
 
 
 def read_json(path, what):
@@ -240,12 +250,13 @@ def decide(args):
     # The record of this attempt that outlives a re-run: GitHub deletes a re-run job's artifacts of
     # the attempt before, and keeps each attempt's job log, so the whole record is this one line,
     # printed before anything here can fail. ci-gate-<attempt> keeps the newest attempt's file.
-    print(f"{RECORD_PREFIX}{json.dumps(record, sort_keys=True, separators=(',', ':'))}", file=sys.stderr, flush=True)
+    guarded(f"{RECORD_PREFIX}{json.dumps(record, sort_keys=True, separators=(',', ':'))}")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "gate.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    # $GITHUB_OUTPUT holds one name=value a line, so a line break in why would write another output.
     outputs = {"decision": decision, "tests": "" if decision == "test" else "none", "check": check, "head": head,
-               "run": "" if run is None else str(run), "why": why}
+               "run": "" if run is None else str(run), "why": re.sub(r"[\r\n]", " ", why)}
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a") as handle:
@@ -254,7 +265,7 @@ def decide(args):
     if summary:
         with open(summary, "a") as handle:
             handle.write(f"**{decision}** (`{check}`): {why}\n")
-    print(f"gate: {decision}: {why}", file=sys.stderr)
+    guarded(f"gate: {decision}: {why}")
 
 
 def approved(args):

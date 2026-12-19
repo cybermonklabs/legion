@@ -83,7 +83,7 @@ two_tree_build() {
   git -C "$root" ls-tree -r --name-only "$commit" packages/daemon/internal/api >"$dest/source-api-paths.txt" || return 1
   if [ "$source" = archive ]; then
     mkdir -p "$dest/source"
-    git -C "$root" archive "$commit" | tar -xf - -C "$dest/source" || return 1
+    ci_log_guard_stderr git -C "$root" archive "$commit" | tar -xf - -C "$dest/source" || return 1
     source=$dest/source
     (cd "$source" && ci_log_guard bun install --frozen-lockfile) || return 1
   else
@@ -196,7 +196,7 @@ two_tree_prepare() {
   grep 'contract_' "$evidence/server-api-paths.txt" >&2 || true
   for entry in 20261203053525_defect-calls 20261208050656_unread-merger-completion; do
     if grep -Fq "contract_$entry.go" "$evidence/server-api-paths.txt"; then
-      git -C "$root" show "$server_commit:packages/daemon/internal/api/contract_$entry.go" >&2 || return 1
+      ci_log_guard git -C "$root" show "$server_commit:packages/daemon/internal/api/contract_$entry.go" || return 1
     else
       printf 'PAIRING FAILURE: %s lacks %s\n' "$server_ref" "$entry" >&2
       return 1

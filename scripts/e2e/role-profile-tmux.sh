@@ -160,7 +160,7 @@ repository=${LEGION_E2E_REPOSITORY:-octocat/Hello-World}
 [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || refuse "LEGION_E2E_REPOSITORY is '$repository'; it names <owner>/<repo>"
 repository_head "$repository"
 export LEGION_E2E_REPOSITORY=$repository LEGION_E2E_DEFAULT_BRANCH=$default_branch LEGION_E2E_REVIEW_HEAD=$review_head
-note "the issues' repository $repository, default branch $default_branch at $review_head"
+ci_log_guard note "the issues' repository $repository, default branch $default_branch at $review_head"
 pass
 
 begin build

@@ -44,5 +44,5 @@ for attempt in 1 2 3; do
   while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
   find .git -name '*.lock' -delete
 done
-echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
+echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each." >&2
 exit 1

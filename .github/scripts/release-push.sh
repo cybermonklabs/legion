@@ -917,7 +917,9 @@ check_hand_over() {
     refused=true
   done
   if [ ${#unlisted[@]} -gt 0 ]; then
-    echo "::error::release-push.sh $command: $(quote_all "$dir") holds what $what: $(quote_all "${unlisted[@]}")" >&2
+    # shellcheck source=.github/scripts/ci-log-guard.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
+    echo "::error::release-push.sh $command: $(quote_all "$dir") holds what $what: $(quote_all "${unlisted[@]}" | ci_log_first_line)" >&2
     refused=true
   fi
   if "$refused"; then
@@ -975,8 +977,10 @@ checkout_run_commit() {
 # where a followed rename leads, so the first add is outside too. legion_build
 # clones without old file versions (`filter: blob:none`), and diff-tree -M
 # fetches the deleted files of each commit it reads, one round trip per commit,
-# so each fragment an earlier release shipped would cost one. No commit at all
-# (a file that only a merge added) goes on to diff-tree, which refuses it.
+# so each fragment an earlier release shipped would cost one; that fetch's
+# words are the server's, so diff-tree's standard error goes inside a block. No
+# commit at all (a file that only a merge added) goes on to diff-tree, which
+# refuses it. The caller sources ci-log-guard.sh.
 added_in_group() {
   local path=$1 rev=HEAD commit status from to renamed
   while :; do
@@ -987,7 +991,7 @@ added_in_group() {
     fi
     renamed=''
     # pipefail gives git's status: a commit git could not read names no rename.
-    if ! git diff-tree -r -z -M --root --no-commit-id --name-status "$commit" |
+    if ! ci_log_guard_stderr git diff-tree -r -z -M --root --no-commit-id --name-status "$commit" |
       while IFS= read -r -d '' status; do
         if [[ $status == R* ]]; then
           IFS= read -r -d '' from && IFS= read -r -d '' to
@@ -1361,7 +1365,9 @@ case "$command" in
       fi
     fi
     if [ -n "$version" ] && ! is_plain_version "$version"; then
-      echo "::error::release-push.sh version: the version $(quote_all "$version") is not X.Y.Z; refusing it" >&2
+      # shellcheck source=.github/scripts/ci-log-guard.sh
+      source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
+      echo "::error::release-push.sh version: the version $(quote_all "$version" | ci_log_first_line) is not X.Y.Z; refusing it" >&2
       exit 1
     fi
     echo "$log" >&2
@@ -1427,7 +1433,7 @@ case "$command" in
     # gh prints the new run's URL: gh 2.102.0 on ubuntu-24.04 did on 2026-10-25.
     started=$(gh_wait_reset gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$branch" \
       -f "lost_races=$next")
-    echo "::notice title=Release run started::another run took this run's version first, so a new run on $branch, ${started:-the newest run of $workflow}, releases this commit (lost_races $next)" >&2
+    echo "::notice title=Release run started::another run took this run's version first, so a new run on $branch, $(ci_log_first_line <<<"${started:-the newest run of $workflow}"), releases this commit (lost_races $next)" >&2
     ;;
   release)
     shift
@@ -1438,19 +1444,19 @@ case "$command" in
       case $1 in
         --notes)
           if [ $# -lt 2 ]; then
-            echo "::error::release-push.sh release: --notes needs a text; $usage"
+            echo "::error::release-push.sh release: --notes needs a text; $usage" >&2
             exit 2
           fi
           notes=(--notes "$2")
           shift 2
           ;;
         --upload-to-published) upload_to_published=true; shift ;;
-        -*) echo "::error::release-push.sh release: unknown option $1; $usage"; exit 2 ;;
+        -*) echo "::error::release-push.sh release: unknown option $1; $usage" >&2; exit 2 ;;
         *) break ;;
       esac
     done
     if [ $# -lt 3 ]; then
-      echo "::error::release-push.sh release: a tag, a title and at least one asset are needed; $usage"
+      echo "::error::release-push.sh release: a tag, a title and at least one asset are needed; $usage" >&2
       exit 2
     fi
     tag=$1 title=$2
@@ -1523,7 +1529,7 @@ case "$command" in
         ;;
       *)
         printf -v shown '%q' "$is_draft"
-        echo "::error::GitHub's release lookup for $tag answered $shown for isDraft, not true or false" >&2
+        echo "::error::GitHub's release lookup for $tag answered $(ci_log_first_line <<<"$shown") for isDraft, not true or false" >&2
         exit 1
         ;;
     esac
@@ -1552,7 +1558,7 @@ case "$command" in
       fail_error "GitHub's release lookup for $tag failed, as gh says above, so nothing was put on it"
     fi
     [ "$draft" = false ] ||
-      fail_error "GitHub's release lookup for $tag answered $(quote_all "$draft") for draft, not false, so nothing was put on it"
+      fail_error "GitHub's release lookup for $tag answered $(quote_all "$draft" | ci_log_first_line) for draft, not false, so nothing was put on it"
     leak_guard 'the new asset upload to the published release' "$asset" --
     # No --clobber: an asset of that name the release holds is refused, by gh from its own read of
     # the release, or by GitHub for one an asset took since (docs.github.com, REST API, "Upload a
@@ -1735,6 +1741,8 @@ case "$command" in
     git rev-parse HEAD | git commit-graph write --stdin-commits --changed-paths >&2 ||
       echo "::warning::release-push.sh fold-notes: writing the commit graph of HEAD's history failed, so each fragment's walk reads every tree" >&2
     group_commits "$prefix" "$version"
+    # shellcheck source=.github/scripts/ci-log-guard.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
     # The release's own entries: the fragments the commits of this release
     # first added, which is what its tag will hold and no tag before it does.
     group=()
@@ -1834,12 +1842,12 @@ case "$command" in
     case $rc in
       0)
         printf '  %s\n' "${matches//$'\n'/$'\n  '}"
-        echo "::error::git holds credential or SSH configuration"
+        echo "::error::git holds credential or SSH configuration" >&2
         status=1
         ;;
       1) echo "  none" ;;
       *)
-        echo "::error::git config --get-regexp exited $rc, so the git configuration could not be read"
+        echo "::error::git config --get-regexp exited $rc, so the git configuration could not be read" >&2
         status=1
         ;;
     esac
@@ -1854,15 +1862,15 @@ case "$command" in
       rc=0
       extra=$(find ~/.ssh/ -mindepth 1 ! -name known_hosts) || rc=$?
       if [ "$rc" != 0 ]; then
-        echo "::error::find exited $rc listing ~/.ssh, so what it holds could not be read"
+        echo "::error::find exited $rc listing ~/.ssh, so what it holds could not be read" >&2
         status=1
       elif [ -n "$extra" ]; then
-        echo "::error::~/.ssh holds entries other than known_hosts"
+        echo "::error::~/.ssh holds entries other than known_hosts" >&2
         status=1
       fi
     elif [ -e ~/.ssh ] || [ -L ~/.ssh ]; then
       ls -la ~/.ssh
-      echo "::error::~/.ssh is not a directory"
+      echo "::error::~/.ssh is not a directory" >&2
       status=1
     else
       echo "  absent"
@@ -1870,7 +1878,7 @@ case "$command" in
     for var in GIT_SSH_COMMAND SSH_AUTH_SOCK DEPLOY_KEY ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
       if [ -n "${!var+x}" ]; then
         echo "$var: set"
-        echo "::error::$var is set"
+        echo "::error::$var is set" >&2
         status=1
       else
         echo "$var: unset"
@@ -1880,7 +1888,7 @@ case "$command" in
     exit "$status"
     ;;
   *)
-    echo "::error::unknown release-push command: $command"
+    echo "::error::unknown release-push command: $command" >&2
     exit 1
     ;;
 esac

@@ -825,7 +825,7 @@ class QualityGoCache(unittest.TestCase):
             action = str(step.get("uses", "")).split("@")[0]
             if action == "actions/cache/restore":
                 active.append(("restore", index, step))
-            elif re.search(r"(?m)^\s*go\s", str(step.get("run", ""))):
+            elif re.search(r"(?m)^\s*(ci_log_guard\s+)?go\s", str(step.get("run", ""))):
                 active.append(("go", index, step))
         report = case.event == "pull_request" and not case.other_label
         self.assertEqual([kind for kind, _, _ in active], ["restore", "go"] if report else [], case.name)
@@ -1342,6 +1342,8 @@ class Verdict(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ci-route-verdict-") as directory:
             script = Path(directory) / "ci-ok-judge.sh"
             script.write_text(self.script() if text is None else text)
+            # ci-ok-judge.sh sources the guard beside it.
+            shutil.copy(SCRIPTS / "ci-log-guard.sh", directory)
             return subprocess.run(["bash", str(script)],
                                   env={**os.environ, "NEEDS": json.dumps(needs), "GITHUB_EVENT_NAME": event,
                                        "GITHUB_REF": ref, "UNTOUCHED": untouched, "DECISION": decision,

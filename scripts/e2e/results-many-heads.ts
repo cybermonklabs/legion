@@ -136,6 +136,16 @@ function stopped(step: string, error: unknown): never {
   process.exit(2);
 }
 
+/** Writes `text` to stderr inside a stop-commands block of its own, with the markers
+ *  .github/scripts/ci-log-guard.sh writes, and nothing where text is empty: a cell's notes and the
+ *  report's table quote each released client's version, which the npm registry served, and the
+ *  words that client printed, and no line of them may become a workflow command. */
+function guarded(text: string): void {
+  if (text === "") return;
+  const token = randomBytes(16).toString("hex");
+  process.stderr.write(`\n::stop-commands::${token}\n${text}\n::${token}::\n`);
+}
+
 /** A file this run wrote (the manifest, provenance.json, a stack, a cell's record), read back as
  *  the type its writer wrote it with. */
 function readOwn<T>(path: string): T {
@@ -1585,7 +1595,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     server: { commit: server.commit, label: cell.server, sha256: server.sha256 },
   };
   writeJson(join(stack.cell_dir, "cell.json"), stored);
-  for (const line of stored.notes) note(line);
+  guarded(stored.notes.map((line) => `   ${line}`).join("\n"));
   for (const row of rows) note(`${row.credential}: ${row.status} ${row.code}`.trim());
   const shown = stored.problems.slice(0, 6).join("; ");
   const more = stored.problems.length > 6 ? ` (and ${stored.problems.length - 6} more)` : "";
@@ -1880,7 +1890,7 @@ function report(): number {
     "",
   ];
   writeFileSync(join(evidenceDir, "summary.md"), lines.join("\n"));
-  console.log(table.join("\n"));
+  guarded(table.join("\n"));
   for (const control of controls) {
     console.log(`cell 8: ${control.name}: ${control.rejected ? "rejected" : "NOT REJECTED"}`);
   }

@@ -37,6 +37,7 @@ def github_targets():
         name = "harness_pool_test",
         src = "harness-pool.test.sh",
         data = [
+            "ci-log-guard.sh",
             "harness-pool.sh",
             "harness_line_times.py",
             "test-lib.sh",
@@ -157,6 +158,7 @@ def github_targets():
         name = "main_bypass_check_test",
         src = "main-bypass-check.test.sh",
         data = native.glob(["testdata/main-bypass-check/**"]) + [
+            "ci-log-guard.sh",
             "gh-read.sh",
             "main-bypass-check.sh",
             "test-lib.sh",

@@ -68,6 +68,7 @@ function checkout(dir: string): string {
   for (const file of [
     ".github/ci-tools.yaml",
     ".github/scripts/ci-tools.sh",
+    ".github/scripts/ci-log-guard.sh",
     ".github/scripts/fetch-ci-tool.sh",
   ]) {
     copyFileSync(join(root, file), join(repo, file));

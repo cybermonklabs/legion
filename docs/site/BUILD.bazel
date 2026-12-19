@@ -60,6 +60,7 @@ step_test(
         "//:bun_install_inputs",
         "//:deploy_kubernetes",
         "//.github/scripts:check-private-names.sh",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:repo-paths.sh",
         "//:go_work",
         "//packages/contracts:api_documents",

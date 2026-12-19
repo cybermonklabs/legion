@@ -48,7 +48,7 @@ if ! gh_read download >&2; then
 fi
 base=$(cat "$work/targets/base.txt" 2> /dev/null || true)
 if ! [[ $base =~ ^[0-9a-f]{40}$ ]]; then
-  note "ci-ok untouched: UNKNOWN: ci-targets' base.txt holds \"$base\", not a commit id"
+  ci_log_guard note "ci-ok untouched: UNKNOWN: ci-targets' base.txt holds \"$base\", not a commit id"
   finish
 fi
 if ! git cat-file -e "$base^{commit}" 2> /dev/null && ! ci_log_guard git fetch --no-tags --depth=1 origin "$base"; then

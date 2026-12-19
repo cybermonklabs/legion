@@ -191,7 +191,7 @@ jobs:
         working-directory: packages/contracts
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+        run: . .github/scripts/ci-log-guard.sh && ci_log_guard bazel build --config=ci //packages/dispatch:e2e_harness_data
       # why: .github/ci-notes/dispatch-browser.md#alone-postgres
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
@@ -199,7 +199,8 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#layout-budget
         timeout-minutes: 15
         run: >-
-          bazel test --config=ci --test_env=GITHUB_WORKSPACE
+          . .github/scripts/ci-log-guard.sh &&
+          ci_log_guard bazel test --config=ci --test_env=GITHUB_WORKSPACE
           --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
           //packages/dispatch:e2e_layout
       # why: .github/ci-notes/dispatch-browser.md#alone-blobs

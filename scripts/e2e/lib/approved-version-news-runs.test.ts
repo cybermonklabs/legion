@@ -187,6 +187,9 @@ const reviewerPrompt = join(promptsDir, "roles", "reviewer.md");
 const commonPrompt = join(promptsDir, "roles", "common.md");
 const basePrompt = "the base's prompt\n";
 const changedPrompt = `${basePrompt}the change's own sentence\n`;
+// The log guard lib/live-daemon-proof.sh and packages/envoy/scripts/lib/nats-host.sh source from
+// the checkout's root.
+const logGuard = join(".github", "scripts", "ci-log-guard.sh");
 // What the script's refusal of a clone that lacks the base's history says to do.
 const fetchRemedy =
   "a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>";
@@ -298,11 +301,11 @@ const mergedForward: History = (scratch, c0) => {
 
 /**
  * Lays out a scratch checkout in DIR/checkout and builds its history. Its first commit holds the
- * script and the libraries it sources, part one's three driver files and the Go of each of the
- * control's seams (controlSeamFiles), each at the path it has here, a placeholder of
- * packages/envoy, which the control's base must hold, and the two prompt files part two's base arm
- * takes, each holding basePrompt. HISTORY builds the rest on that commit, each commit of it a
- * change of the tree.
+ * script and the libraries it sources, the log guard (logGuard), part one's three driver files and
+ * the Go of each of the control's seams (controlSeamFiles), each at the path it has here, a
+ * placeholder of packages/envoy, which the control's base must hold, and the two prompt files part
+ * two's base arm takes, each holding basePrompt. HISTORY builds the rest on that commit, each
+ * commit of it a change of the tree.
  */
 function scratchCheckout(dir: string, history: History) {
   const checkout = join(dir, "checkout");
@@ -317,7 +320,7 @@ function scratchCheckout(dir: string, history: History) {
   for (const path of sourcedLibraries(script)) {
     copyFileSync(path, place(join("scripts", "e2e", relative(dirname(script), path))));
   }
-  for (const path of [...partOneDriverFiles, ...controlSeamFiles]) {
+  for (const path of [...partOneDriverFiles, ...controlSeamFiles, logGuard]) {
     copyFileSync(join(repoRoot, path), place(path));
   }
   write({

@@ -59,10 +59,10 @@ check() {
   timeout --kill-after=10s "$seconds" "$@" || status=$?
   local took=$((SECONDS - start))
   if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
-    echo "::error::$name ran past its $seconds s ceiling and was stopped after $took s, so it is incomplete, not passed"
+    echo "::error::$name ran past its $seconds s ceiling and was stopped after $took s, so it is incomplete, not passed" >&2
     failed=1
   elif [ "$status" -ne 0 ]; then
-    echo "::error::$name failed (exit $status) after $took s"
+    echo "::error::$name failed (exit $status) after $took s" >&2
     failed=1
   else
     echo "graph-checks: $name passed in $took s (ceiling $seconds s)"

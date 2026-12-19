@@ -44,11 +44,13 @@ root=$(cd "$here/../.." && pwd)
 # daemon_go_tools_tar <tar>: the Job's tools.tar: the runner, the port reporter it sources, and the
 # nats-server fetch it runs beside itself. The Job checks out REF, which may predate
 # .github/scripts/fetch-ci-tool.sh, so the runner never takes the fetch from REF. The three fetch
-# files keep their layout from the root, so ci-tools.sh's default manifest, ../ci-tools.yaml from
-# its own directory, resolves. lib/daemon-go-job.test.ts stages its runner with this function.
+# files, and the ci-log-guard.sh ci-tools.sh sources beside itself, keep their layout from the
+# root, so ci-tools.sh's default manifest, ../ci-tools.yaml from its own directory, resolves.
+# lib/daemon-go-job.test.ts stages its runner with this function.
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-job-run.sh report-port.sh \
-    -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh .github/ci-tools.yaml
+    -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh \
+    .github/scripts/ci-log-guard.sh .github/ci-tools.yaml
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
 step_json='[]'

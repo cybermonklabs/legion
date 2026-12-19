@@ -71,12 +71,14 @@ set -euo pipefail
 # `wait "$!"` is not reliable: bash 5.2 answers it with a status that is not the command's (-1)
 # about once in 2,000 reads (release-push.sh, at its shopt line).
 shopt -s inherit_errexit lastpipe
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 if [ "$#" -ne 3 ] || [ -z "$3" ]; then
   echo "::error::dispatch-browser-latest-blobs.sh takes the download directory, the directory" \
     "to write and the id of the job that calls dispatch-browser.yaml, and was given $#" \
     "argument(s):" \
-    ".github/scripts/dispatch-browser-latest-blobs.sh <download-dir> <out-dir> <job>"
+    ".github/scripts/dispatch-browser-latest-blobs.sh <download-dir> <out-dir> <job>" >&2
   exit 1
 fi
 download_dir=$1
@@ -115,12 +117,12 @@ if [ -e "$download_dir/blob-report" ] || [ -e "$download_dir/rows" ]; then
   fi
   if [ "${#strays[@]}" -gt 0 ]; then
     for name in "${strays[@]}"; do
-      echo "::error::$download_dir/$name is not part of a leg's blob report: $download_dir" \
+      echo "::error::$download_dir/$(ci_log_first_line <<<"$name") is not part of a leg's blob report: $download_dir" \
         "holds blob-report/ or rows/ at its top, which is how actions/download-artifact" \
         "extracts an artifact when exactly one matched, and a leg's artifact holds the" \
         "directories blob-report/ and rows/ and nothing else. This entry is in that one" \
         "artifact: upload only those two directories from the leg in" \
-        ".github/workflows/dispatch-browser.yaml."
+        ".github/workflows/dispatch-browser.yaml." >&2
     done
     exit 1
   fi
@@ -136,7 +138,7 @@ if [ -e "$download_dir/blob-report" ] || [ -e "$download_dir/rows" ]; then
     done; then
     list_failed "$out_dir"
   fi
-  echo "$download_dir holds $held at its top, which is how actions/download-artifact extracts" \
+  ci_log_guard echo "$download_dir holds $held at its top, which is how actions/download-artifact extracts" \
     "an artifact when exactly one matched, rather than into a directory named for it. One" \
     "artifact is one leg at one attempt, so it is taken whole: ${list:-no file}."
   exit 0
@@ -180,11 +182,11 @@ fi
 
 if [ "${#unreadable[@]}" -gt 0 ]; then
   for name in "${unreadable[@]}"; do
-    echo "::error::$download_dir/$name is not a leg's blob report: this step reads a directory" \
+    echo "::error::$download_dir/$(ci_log_first_line <<<"$name") is not a leg's blob report: this step reads a directory" \
       "named ${prefix}<leg>-<attempt>, where <attempt> is the run of digits at the end" \
       "(${prefix}shard-1-2, ${prefix}alone-webkit-alone-1). Name the upload in" \
       ".github/workflows/dispatch-browser.yaml that way, or narrow the download step's pattern" \
-      "so it does not match this artifact."
+      "so it does not match this artifact." >&2
   done
   exit 1
 fi
@@ -207,7 +209,7 @@ while IFS= read -r leg; do
         while IFS= read -r -d '' file; do
           relative=${file#"$src/$part/"}
           if [ -e "$out_dir/$part/$relative" ]; then
-            echo "::error::multiple selected legs supplied $part/$relative; refusing to overwrite it" >&2
+            echo "::error::multiple selected legs supplied $part/$(ci_log_first_line <<<"$relative"); refusing to overwrite it" >&2
             collision=1
           fi
         done; then
@@ -218,9 +220,9 @@ while IFS= read -r leg; do
     fi
   done
   if [ -n "${passed_over[$leg]:-}" ]; then
-    echo "$leg: attempt ${taken[$leg]}, passing over attempt(s) ${passed_over[$leg]}"
+    ci_log_guard echo "$leg: attempt ${taken[$leg]}, passing over attempt(s) ${passed_over[$leg]}"
   else
-    echo "$leg: attempt ${taken[$leg]}"
+    ci_log_guard echo "$leg: attempt ${taken[$leg]}"
   fi
 done <<< "$(printf '%s\n' "${!taken[@]}" | LC_ALL=C sort)"
 

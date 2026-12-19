@@ -660,6 +660,24 @@ func realPrivateNamesScript(t *testing.T) string {
 	return script
 }
 
+// ciLogGuardEnv names the repository's ci-log-guard.sh the same way: check-private-names.sh
+// sources it from its own directory, so the copy the test runs needs it beside it.
+const ciLogGuardEnv = "CI_LOG_GUARD_SCRIPT"
+
+// realLogGuard is the repository's ci-log-guard.sh: under Bazel the runfile ciLogGuardEnv names,
+// and a target that names none fails the test by name; outside Bazel the one beside script.
+func realLogGuard(t *testing.T, script string) string {
+	t.Helper()
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		runfile := os.Getenv(ciLogGuardEnv)
+		if runfile == "" {
+			t.Fatalf("%s is unset under Bazel: the target holds //.github/scripts:ci-log-guard.sh in its data and names its rlocationpath in %s", ciLogGuardEnv, ciLogGuardEnv)
+		}
+		return filepath.Join(srcdir, runfile)
+	}
+	return filepath.Join(filepath.Dir(script), "ci-log-guard.sh")
+}
+
 // TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost: a reading whose report prints an
 // issue key, a Dispatch link and a session id is published with them, and one whose report prints
 // a private internal host is refused by the repository's own check-private-names.sh, the control
@@ -668,6 +686,10 @@ func TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost(t *testing.T) {
 	// Not parallel: t.Setenv puts the reader and GitHub stand-ins first on PATH.
 	real := realPrivateNamesScript(t)
 	check, err := os.ReadFile(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := os.ReadFile(realLogGuard(t, real))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,6 +712,9 @@ func TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost(t *testing.T) {
 				}
 			}
 			if err := os.WriteFile(filepath.Join(scanner, "check-private-names.sh"), check, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(scanner, "ci-log-guard.sh"), guard, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			python := "#!/bin/sh\nif [ \"$2\" = -c ]; then\n  printf '3.14.0\\n'\nelse\n" +

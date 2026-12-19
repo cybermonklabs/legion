@@ -93,6 +93,7 @@ fixture() {
   mkdir -p "$root/temp" "$root/.github/scripts"
   : > "$root/summary.md"
   cp "$rows_script" "$root/.github/scripts/dispatch-browser-reading-rows.sh"
+  ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   cat > "$root/.github/scripts/dispatch-browser-run-reads.sh" <<'STANDIN'
 #!/usr/bin/env bash
 set -euo pipefail

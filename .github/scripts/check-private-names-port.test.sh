@@ -253,6 +253,7 @@ read_frozen() {
 corpus="$work/corpus"
 mkdir -p "$corpus/.github/scripts" "$corpus/docs"
 ln -s "$frozen_script" "$corpus/.github/scripts/check-private-names.sh"
+ln -s "$script_dir/ci-log-guard.sh" "$corpus/.github/scripts/ci-log-guard.sh"
 printf '# Notes\n\nNothing private here.\n' > "$corpus/docs/notes.md"
 git -C "$corpus" init -q
 git -C "$corpus" add docs/notes.md
@@ -480,6 +481,7 @@ echo "rule case 10: a file git has not been told about, and an ignored one"
 untracked=$(mktemp -d "$work/untracked.XXXX")
 mkdir -p "$untracked/.github/scripts" "$untracked/docs"
 ln -s "$frozen_script" "$untracked/.github/scripts/check-private-names.sh"
+ln -s "$script_dir/ci-log-guard.sh" "$untracked/.github/scripts/ci-log-guard.sh"
 printf 'clean\n' > "$untracked/docs/notes.md"
 git -C "$untracked" init -q
 git -C "$untracked" add docs/notes.md
@@ -528,6 +530,7 @@ push_fixture() {
   git -C "$root" add seed.txt
   git -C "$root" commit -q -m "chore: seed"
   ln -s "$frozen_script" "$root/.github/scripts/check-private-names.sh"
+  ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   echo "$root"
 }
 
@@ -618,6 +621,7 @@ arg_fixture() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/docs"
   ln -s "$frozen_script" "$root/.github/scripts/check-private-names.sh"
+  ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   printf '# Notes\n\nNothing private here.\n' > "$root/docs/notes.md"
   git -C "$root" init -q
   git -C "$root" add docs/notes.md

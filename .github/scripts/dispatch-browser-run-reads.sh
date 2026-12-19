@@ -100,7 +100,7 @@ usage() {
     ".github/scripts/dispatch-browser-run-reads.sh jobs <out-file> <job>, which writes this" \
     "run's attempt's jobs under the caller <job>, or .github/scripts/dispatch-browser-run-reads.sh" \
     "blobs-refused, which prints the line for a blob download that could not be completed. It" \
-    "was given: $*"
+    "was given: $*" >&2
   exit 1
 }
 
@@ -110,7 +110,7 @@ need() {
   local input
   for input in "$@"; do
     if [ -z "${!input:-}" ]; then
-      echo "::error::dispatch-browser-run-reads.sh needs $input in its environment"
+      echo "::error::dispatch-browser-run-reads.sh needs $input in its environment" >&2
       exit 1
     fi
   done
@@ -274,7 +274,7 @@ case "$mode" in
         "unknown: of GET $route, attempt $attempts, which decided the failure," \
         "$deciding$earlier; the ladder made $attempts attempts, all on run attempt" \
         "$GITHUB_RUN_ATTEMPT. This error is a failed read of the jobs API, not a failed browser" \
-        "row. Re-running this job reads the list again."
+        "row. Re-running this job reads the list again." >&2
       exit 1
     fi
 
@@ -342,7 +342,7 @@ case "$mode" in
     echo "::error::the legs' blob report artifacts could not be downloaded: the step" \
       "\"Download every leg's blob report\" failed on run attempt $GITHUB_RUN_ATTEMPT, and" \
       "that step's own error line in this job's log says why. This error is a failed read of the" \
-      "run's artifacts, not a failed browser row."
+      "run's artifacts, not a failed browser row." >&2
     ;;
   *)
     usage "$@"

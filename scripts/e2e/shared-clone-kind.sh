@@ -207,7 +207,10 @@ begin refs
 for proof_pod in "$pod" "$second"; do
   refs=$(refs_in_clone "$proof_pod")
   want=$(expected_refs "$proof_pod")
-  [ "$refs" = "$want" ] || fail "pod $proof_pod's clone refs are $(printf %q "$refs"), want $(printf %q "$want")"
+  [ "$refs" = "$want" ] || {
+    ci_log_guard printf '%q\n' "$refs"
+    fail "pod $proof_pod's clone refs are above, want $(printf %q "$want")"
+  }
   note "pod $proof_pod git -C $clone for-each-ref outside refs/jj/: $(tr '\n' ' ' <<<"$refs")"
 done
 pass
@@ -345,13 +348,17 @@ for _ in $(seq 1 90); do
   role_exec true >/dev/null 2>&1 && break
   sleep 2
 done
-git_log=$(role_exec git --git-dir="$clone/.git" log -1 --format='%H %s' refs/remotes/origin/master 2>&1) ||
-  fail "git log of origin/master in the clone, as role $role: $git_log"
-note "git log -1 origin/master → $git_log"
+git_log=$(role_exec git --git-dir="$clone/.git" log -1 --format='%H %s' refs/remotes/origin/master 2>&1) || {
+  ci_log_guard printf '%s\n' "$git_log"
+  fail "git log of origin/master in the clone, as role $role, failed (its words are above)"
+}
+ci_log_guard note "git log -1 origin/master → $git_log"
 # shellcheck disable=SC2016 # a jj template, not the shell's
-jj_log=$(role_exec sh -c "cd $clone && jj log --ignore-working-copy --no-graph --color=never -r 'master@origin' -T 'commit_id ++ \" \" ++ description.first_line() ++ \"\\n\"'" 2>&1) ||
-  fail "jj log of master@origin in the clone, as role $role: $jj_log"
-note "jj log -r master@origin → $jj_log"
+jj_log=$(role_exec sh -c "cd $clone && jj log --ignore-working-copy --no-graph --color=never -r 'master@origin' -T 'commit_id ++ \" \" ++ description.first_line() ++ \"\\n\"'" 2>&1) || {
+  ci_log_guard printf '%s\n' "$jj_log"
+  fail "jj log of master@origin in the clone, as role $role, failed (its words are above)"
+}
+ci_log_guard note "jj log -r master@origin → $jj_log"
 [ "${git_log%% *}" = "${jj_log%% *}" ] || fail "git and jj read origin's master as ${git_log%% *} and ${jj_log%% *}"
 pass
 
@@ -377,21 +384,25 @@ other_branch=$(ci_log_guard_stderr role_exec git -C "$clone" ls-remote --heads o
   awk '$2 != "refs/heads/master" { sub("^refs/heads/", "", $2); print $2; exit }')
 [ -n "$other_branch" ] || fail "tmux/tmux names no branch other than master"
 named_fetch=$(role_exec jj -R "$clone" git fetch --branch "$other_branch" 2>&1) || {
-  ci_log_guard printf '%s\n' "$named_fetch"
-  fail "jj git fetch --branch $other_branch as role $role failed (its words are above)"
+  ci_log_guard printf 'jj git fetch --branch %s:\n%s\n' "$other_branch" "$named_fetch"
+  fail "jj git fetch --branch of the branch above as role $role failed (its words are above)"
 }
 # shellcheck disable=SC2016 # a jj template, not the shell's
-other_row=$(role_exec jj -R "$clone" --ignore-working-copy log --no-graph --color=never -r "$other_branch@origin" -T 'commit_id ++ "\n"' 2>&1) ||
-  fail "jj has no $other_branch@origin after its named fetch: $other_row"
+other_row=$(role_exec jj -R "$clone" --ignore-working-copy log --no-graph --color=never -r "$other_branch@origin" -T 'commit_id ++ "\n"' 2>&1) || {
+  ci_log_guard printf 'jj log -r %s@origin: %s\n' "$other_branch" "$other_row"
+  fail "jj has no origin branch of the name above after its named fetch (its words are above)"
+}
 ci_log_guard note "jj git fetch --branch $other_branch: $(tr '\n' ' ' <<<"$named_fetch")"
-note "jj log -r $other_branch@origin: $(tr '\n' ' ' <<<"$other_row")"
+ci_log_guard note "jj log -r $other_branch@origin: $(tr '\n' ' ' <<<"$other_row")"
 pass
 
 begin cache-second-pod
 fetched=$(kind_k -n legion logs "$second" -c workspace-init |
   grep -E "^workspace-init: [0-9,]+ bytes from the repository cache http://$cache_sandbox\.legion\.svc:[0-9]+ in .+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs?\)$" |
-  tail -1) ||
-  fail "pod $second's workspace-init log names no stream from repository cache $cache_sandbox: $(kind_k -n legion logs "$second" -c workspace-init | tail -5)"
+  tail -1) || {
+  kind_k -n legion logs "$second" -c workspace-init | ci_log_guard tail -5 || :
+  fail "pod $second's workspace-init log names no stream from repository cache $cache_sandbox (its last lines are above)"
+}
 delta=$(sed -E 's/.*; ([0-9,]+) bytes from GitHub for the delta.*/\1/' <<<"$fetched" | tr -d ,)
 [[ $delta =~ ^[0-9]+$ ]] && [ "$delta" -lt 1048576 ] || fail "pod $second fetched $delta bytes from GitHub beside the cache's tar, want under 1 MiB: $fetched"
 note "workspace-init: $fetched"
@@ -407,9 +418,14 @@ health_json=${health%$'\n'*}
 default_branch_only=$(jq -r '.defaultBranchOnly // false' <<<"$health_json") ||
   fail "cache $cache_sandbox /healthz is not JSON: $health_json"
 [ "$default_branch_only" = true ] || fail "cache $cache_sandbox /healthz defaultBranchOnly is $default_branch_only, want true"
-cache_refs=$(kind_k -n legion exec "$cache_sandbox" -c cache -- git --git-dir="$cache_clone" for-each-ref --format='%(refname)') ||
-  fail "list cache refs: $cache_refs"
-[ "$cache_refs" = refs/heads/master ] || fail "cache refs are $(printf %q "$cache_refs"), want refs/heads/master alone"
+cache_refs=$(kind_k -n legion exec "$cache_sandbox" -c cache -- git --git-dir="$cache_clone" for-each-ref --format='%(refname)') || {
+  ci_log_guard printf '%s\n' "$cache_refs"
+  fail "list cache refs failed (what it listed is above)"
+}
+[ "$cache_refs" = refs/heads/master ] || {
+  ci_log_guard printf '%q\n' "$cache_refs"
+  fail "cache refs are above, want refs/heads/master alone"
+}
 # shellcheck disable=SC2016 # expanded by the cache pod's shell
 # `git show-index` runs inside the cache's repository (--git-dir), which names the object format:
 # the image's git segfaults (exit 139) reading an index outside any repository.

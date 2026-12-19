@@ -129,6 +129,7 @@ def release_targets():
         name = "release_bump_test",
         src = "release-bump.test.sh",
         data = [
+            "ci-log-guard.sh",
             "release-bump.sh",
             "test-lib.sh",
         ],

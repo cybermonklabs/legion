@@ -415,12 +415,17 @@ read_back_a="postgres: c0ffee: $all (shared_memory_size=171MB)"
 read_back_b="postgres: c0ffee: ${all% shm_size=*} log_error_verbosity=verbose shm_size=1073741824 (shared_memory_size=171MB)"
 listed="postgres: the settings list of cybermonklabs/legion"
 defined="the workflow revision that defined the service"
+# The read of the revision's copy runs git show inside a stop-commands block (ci-log-guard.sh), and
+# a read git says nothing in leaves the block empty; tokened writes $out with each block's token as
+# <token>, since the token is random.
+read_block=$'\n::stop-commands::<token>\n\n::<token>::'
+tokened() { sed -E 's/^::(stop-commands::)?[0-9a-f]{32}(::)?$/::\1<token>\2/' <<<"$out"; }
 
 echo "case: a server started on main's list (A), beside a checkout of a branch (B) whose list adds a setting, with A named"
 at checkout "TMPDIR=$scratch_home" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_a" -- c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
 check "names A's list, beside B, and reads A's five settings back" \
-  "$(is "$out" "$listed@$rev_a, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
+  "$(is "$(tokened)" "$read_block"$'\n'"$listed@$rev_a, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
 check "asks the server nothing of log_error_verbosity" \
   "$(is "$(contains "$calls" log_error_verbosity)" false)"
 check "it reads A through a scratch repository of its own: the checkout still lacks A" \
@@ -469,7 +474,7 @@ echo "case: a whole clone, as a developer's is, with a revision it lacks (C, on 
 at full "TMPDIR=$scratch_home" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_c" -- c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
 check "names C's list, beside B, and reads A's five settings back" \
-  "$(is "$out" "$listed@$rev_c, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
+  "$(is "$(tokened)" "$read_block"$'\n'"$listed@$rev_c, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
 check "it reads C through a scratch repository of its own: the clone still lacks C" \
   "$(is "$(holds full "$rev_c")" false)"
 check "and deletes that repository" "$(is "$(ls -A "$scratch_home")" "")"
@@ -482,7 +487,7 @@ at history GITHUB_SERVER_URL="file://$work/nowhere" WORKFLOW_REPOSITORY=cybermon
   c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
 check "names A's list, beside B, and reads A's five settings back: it reads A from the checkout, whose own origin serves A's file" \
-  "$(is "$out" "$listed@$rev_a, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
+  "$(is "$(tokened)" "$read_block"$'\n'"$listed@$rev_a, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
 check "and leaves the checkout whole" \
   "$(is "$(fixture_git -C "$work/history" rev-parse --is-shallow-repository)" false)"
 
@@ -490,7 +495,7 @@ echo "case: the same checkout, with a revision it lacks (C) named"
 at history "TMPDIR=$scratch_home" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_c" -- c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
 check "names C's list, beside B, and reads A's five settings back" \
-  "$(is "$out" "$listed@$rev_c, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
+  "$(is "$(tokened)" "$read_block"$'\n'"$listed@$rev_c, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
 check "it reads C through a scratch repository of its own: the checkout still lacks C" \
   "$(is "$(holds history "$rev_c")" false)"
 check "and deletes that repository" "$(is "$(ls -A "$scratch_home")" "")"
@@ -553,15 +558,15 @@ printed_other "$rev_not_c" "postgres -c fsync=off -C full_page_writes=off"
 echo "case: a revision whose copy prints two lines with --command"
 at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_two_lines" -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
-check "names the service, the revision and both lines its copy printed, the line break shown as \\n, in one line and nothing else" \
-  "$(is "$out" "::error::postgres: $self --command at $at_revision@$rev_two_lines printed 'postgres -c fsync=off\\npostgres -c full_page_writes=off', not postgres and one or more -c <name>=<value>")"
+check "names the service, the revision and both lines its copy printed, the line break shown as \\n, in one line and nothing else after the read's empty block" \
+  "$(is "$(tokened)" "$read_block"$'\n'"::error::postgres: $self --command at $at_revision@$rev_two_lines printed 'postgres -c fsync=off\\npostgres -c full_page_writes=off', not postgres and one or more -c <name>=<value>")"
 check "asks docker nothing" "$(is "$calls" "")"
 
 echo "case: a revision whose copy prints a carriage return with --command, which ends a line for the runner too"
 at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_carriage" -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
-check "names the service, the revision and what its copy printed, the carriage return shown as \\r, in one line and nothing else" \
-  "$(is "$out" "::error::postgres: $self --command at $at_revision@$rev_carriage printed 'postgres -c\\rfsync=off', not postgres and one or more -c <name>=<value>")"
+check "names the service, the revision and what its copy printed, the carriage return shown as \\r, in one line and nothing else after the read's empty block" \
+  "$(is "$(tokened)" "$read_block"$'\n'"::error::postgres: $self --command at $at_revision@$rev_carriage printed 'postgres -c\\rfsync=off', not postgres and one or more -c <name>=<value>")"
 check "asks docker nothing" "$(is "$calls" "")"
 
 echo "case: a malformed sha and an empty repository"

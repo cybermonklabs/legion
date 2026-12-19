@@ -314,7 +314,13 @@ check "each wrote its own report" \
   "$(is "$(reports)" "$(report_line actions-token core 6000 15000 3000 "$reset" "$(served_at 1)")
 $(report_line actions-token core 5000 15000 3000 "$reset" "$(served_at 2)")")"
 
-rate_case "post-check-run.sh, whose EXIT trap comes after it sources gh-read.sh, reports once with its stdout and status as before"
+# block_text: the lines of $err inside each stop-commands block, its blank lines left out.
+block_text() {
+  awk '/^::stop-commands::[0-9a-f]{32}$/ { token = substr($0, 18); inside = 1; next }
+    inside && $0 == "::" token "::" { inside = 0; next }
+    inside && $0 != ""' <<<"$err"
+}
+rate_case "post-check-run.sh, whose EXIT trap comes after it sources gh-read.sh, reports once with its status, and prints what it posted inside a block on stderr"
 sha=0000000000000000000000000000000000000000
 printf '%s\n' '{"html_url": "https://example.invalid/runs/1"}' > "$work/state/body"
 echo "a summary" > "$work/summary.md"
@@ -322,16 +328,16 @@ post_env=(GITHUB_ACTIONS=true RESET="$reset" GITHUB_REPOSITORY=o/r HEAD_SHA="$sh
   CONCLUSION=success TITLE=t SUMMARY_FILE="$work/summary.md" DETAILS_URL=https://example.invalid/job
   EXTERNAL_ID=quality-report:1 POST="$script_dir/post-check-run.sh")
 drive_rate "${post_env[@]}" -- 'answer-rate 1000 15000 core "$RESET"; "$POST"'
-check "exits 0 and prints what it posted" \
-  "$(is "$status|$out" "0|posted ci-ok (success) on $sha: https://example.invalid/runs/1")"
+check "exits 0, with nothing on stdout, and prints what it posted inside a stop-commands block" \
+  "$(is "$status|$out|$(block_text)" "0||posted ci-ok (success) on $sha: https://example.invalid/runs/1")"
 check "one warning" "$(is "$(rate_warnings)" "$(warning actions-token core 1000 15000 3000 "$reset" "$(served_at 1)")")"
 check "one report line" "$(is "$(reports)" "$(expected_reports actions-token 20)")"
 check "and one request, the post (got $(requests))" "$(is "$(requests)|$(calls /repos/o/r/check-runs)" '1|1')"
 rate_case "post-check-run.sh refused at every attempt reports once, over its three attempts"
 reply 422 "Validation Failed"
 drive_rate "${post_env[@]}" -- 'answer-rate 1000 15000 core "$RESET"; "$POST"'
-check "exits 1, naming the refusal on stdout as before" \
-  "$(is "$status|$out" "1|::error::GitHub refused the ci-ok check run on $sha at every attempt gh-read.sh made")"
+check "exits 1, with nothing on stdout, naming the refusal on stderr" \
+  "$(is "$status|$out|$(contains "$err" "^::error::GitHub refused the ci-ok check run on $sha at every attempt gh-read.sh made$")" "1||true")"
 check "three posts, each answered with the rate headers" "$(is "$(calls /repos/o/r/check-runs)|$(lines "$(served)")" '3|3')"
 check "one warning and one report line" \
   "$(is "$(rate_warnings)|$(reports)" "$(warning actions-token core 1000 15000 3000 "$reset" "$(served_at 1)")|$(expected_reports actions-token 20)")"

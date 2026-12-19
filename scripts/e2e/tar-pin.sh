@@ -129,16 +129,18 @@ stanzas() {
   note "$pocket main: $index"
   in_ubuntu /usr/lib/apt/apt-helper cat-file "$index" | awk 'BEGIN{RS="";ORS="\n\n"} /^Package: tar\n/' > "$file" ||
     fail "/usr/lib/apt/apt-helper cat-file $index failed"
-  indent "$file"
+  ci_log_guard indent "$file"
   mapfile -t versions < <(tar_pin_versions "$file")
   if [ "${#versions[@]}" -eq 0 ]; then
     note "$pocket main holds no Package: tar stanza"
     return 0
   fi
-  in_ubuntu sh -c "$dpkg_answer" sh "$pin_version" "${versions[@]}" > "$answer" ||
-    fail "dpkg --compare-versions failed on $pocket's tar versions ${versions[*]}"
-  note "dpkg --compare-versions of ${versions[*]} against the pin $pin_version:"
-  indent "$answer"
+  in_ubuntu sh -c "$dpkg_answer" sh "$pin_version" "${versions[@]}" > "$answer" || {
+    ci_log_guard printf '%s\n' "${versions[*]}"
+    fail "dpkg --compare-versions failed on $pocket's tar versions, which are above"
+  }
+  ci_log_guard note "dpkg --compare-versions of ${versions[*]} against the pin $pin_version:"
+  ci_log_guard indent "$answer"
 }
 
 # control RUN CONTAINER COMMAND... runs COMMAND in CONTAINER, with OPENAT2_ENOSYS naming the
@@ -209,10 +211,10 @@ in_ubuntu apt-get install -y --no-install-recommends binutils >> "$evidence/ubun
 in_ubuntu apt-get install -y --only-upgrade tar >> "$evidence/ubuntu-apt.log" 2>&1 ||
   fail "apt-get install --only-upgrade tar failed in ubuntu 26.04; read ubuntu-apt.log"
 # shellcheck disable=SC2016 # dpkg-query's own format field, not the shell's
-note "installed for tar-check.sh --imports: binutils $(in_ubuntu dpkg-query -W -f '${Version}' binutils)"
-note "dpkg-query -W tar: $(in_ubuntu dpkg-query -W tar)"
+ci_log_guard note "installed for tar-check.sh --imports: binutils $(in_ubuntu dpkg-query -W -f '${Version}' binutils)"
+ci_log_guard note "dpkg-query -W tar: $(in_ubuntu dpkg-query -W tar)"
 in_ubuntu apt-cache policy tar > "$evidence/ubuntu-policy.txt" || fail "apt-cache policy tar failed in ubuntu 26.04"
-indent "$evidence/ubuntu-policy.txt"
+ci_log_guard indent "$evidence/ubuntu-policy.txt"
 control ubuntu-imports "$ubuntu" sh "$tar_check" --imports /usr/bin/tar
 control ubuntu-kernel "$ubuntu" setpriv --reuid=1000 --regid=1000 --clear-groups sh "$tar_check" /usr/bin/tar kernel ubuntu-kernel
 control ubuntu-enosys "$ubuntu" setpriv --reuid=1000 --regid=1000 --clear-groups "$wrapper" run sh "$tar_check" /usr/bin/tar enosys ubuntu-enosys
@@ -228,9 +230,9 @@ note "$(in_debian sh -c '. /etc/os-release && echo "$PRETTY_NAME"')"
   fail "apt-get update or the upgrade of tar failed in debian trixie-slim; its log is above"
 }
 note "installed: nothing beyond the upgrade of tar, since tar-check.sh's runs need no program trixie-slim lacks"
-note "dpkg-query -W tar: $(in_debian dpkg-query -W tar)"
+ci_log_guard note "dpkg-query -W tar: $(in_debian dpkg-query -W tar)"
 in_debian apt-cache policy tar > "$evidence/debian-policy.txt" || fail "apt-cache policy tar failed in debian trixie-slim"
-indent "$evidence/debian-policy.txt"
+ci_log_guard indent "$evidence/debian-policy.txt"
 control debian-kernel "$debian" setpriv --reuid=1000 --regid=1000 --clear-groups sh "$tar_check" /usr/bin/tar kernel debian-kernel
 control debian-enosys "$debian" setpriv --reuid=1000 --regid=1000 --clear-groups "$wrapper" run sh "$tar_check" /usr/bin/tar enosys debian-enosys
 pass

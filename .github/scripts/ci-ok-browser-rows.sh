@@ -30,6 +30,8 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$script_dir/../.." && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+source "$script_dir/ci-log-guard.sh"
 
 fail() {
   echo "::error::ci-ok browser rows: $1" >&2
@@ -65,15 +67,15 @@ if ! selected=$(jq -r --arg run "$GITHUB_RUN_ID" '
   if (.run_id | tostring) != $run then error("selection.json names run \(.run_id), not run \($run)")
   elif .complete != true then error("selection.json does not say its selection is complete")
   else [.legs["test-browser"] // {} | .[] | .labels // [] | .[]] | sort | .[] end' "$selection" 2> "$work/jq.err"); then
-  fail "$(tail -n 1 "$work/jq.err")"
+  fail "$(tail -n 1 "$work/jq.err" | ci_log_first_line)"
 fi
 if ! listed=$(jq -r '[.targets[] | .label] | sort | .[]' "$expected" 2> "$work/jq.err"); then
-  fail "browser-expected.json is not a list of targets: $(tail -n 1 "$work/jq.err")"
+  fail "browser-expected.json is not a list of targets: $(tail -n 1 "$work/jq.err" | ci_log_first_line)"
 fi
 if [ "$selected" != "$listed" ]; then
   missing=$(comm -23 <(printf '%s\n' "$selected" | sed '/^$/d') <(printf '%s\n' "$listed" | sed '/^$/d') | paste -sd ' ' -)
   extra=$(comm -13 <(printf '%s\n' "$selected" | sed '/^$/d') <(printf '%s\n' "$listed" | sed '/^$/d') | paste -sd ' ' -)
-  fail "browser-expected.json and the test-browser legs of selection.json name different targets (selected, not expected: ${missing:-none}; expected, not selected: ${extra:-none})"
+  fail "browser-expected.json and the test-browser legs of selection.json name different targets (selected, not expected: $(ci_log_first_line <<< "${missing:-none}"); expected, not selected: $(ci_log_first_line <<< "${extra:-none}"))"
 fi
 
 names=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
@@ -83,7 +85,7 @@ count=0
 while IFS= read -r name; do
   [[ $name == bazel-bep-test-browser-* ]] || continue
   gh_read download "$name" "$work/records/$name" >&2 ||
-    fail "the artifact $name of run $GITHUB_RUN_ID could not be downloaded"
+    fail "the artifact $(ci_log_first_line <<< "$name") of run $GITHUB_RUN_ID could not be downloaded"
   count=$((count + 1))
 done <<< "$names"
 echo "ci-ok browser rows: $(printf '%s\n' "$listed" | sed '/^$/d' | wc -l | tr -d ' ') expected targets, $count test-browser leg artifacts"

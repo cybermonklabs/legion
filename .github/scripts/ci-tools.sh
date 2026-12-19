@@ -935,7 +935,7 @@ ci_tools_registry_head() {
       if [ -z "$location" ]; then
         ci_tools__error "a HEAD of $url answered $status, a redirect that names no address"
       elif ! ci_tools__store_address "$location"; then
-        ci_tools__error "a HEAD of $url answered $status, a redirect to $(ci_tools__redirect_target "$location"), which this run does not follow: it reads a store at an https address alone"
+        ci_tools__error "a HEAD of $url answered $status, a redirect to $(ci_tools__redirect_target "$location" | ci_log_first_line), which this run does not follow: it reads a store at an https address alone"
       else
         status=$(ci_tools__guarded curl -sS --proto "$(ci_tools__store_proto)" -o /dev/null -D "$headers" -w '%{http_code}' \
           -I -L "$@" "$location") || status=000
@@ -1303,9 +1303,9 @@ ci_tools__second_source() {
       return 1
     fi
     if [ -n "$primary_word" ]; then
-      ci_tools__error "$row: no source served the bytes; $primary_word: $primary_report; $source: $report"
+      ci_tools__error "$row: no source served the bytes; $primary_word: $primary_report; $source: $(ci_log_first_line <<<"$report")"
     else
-      ci_tools__error "$row: no source served the bytes; $source: $report"
+      ci_tools__error "$row: no source served the bytes; $source: $(ci_log_first_line <<<"$report")"
     fi
     return 1
   fi

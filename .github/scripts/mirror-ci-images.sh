@@ -149,12 +149,12 @@ check_go() {
   local reference=$1 claimed_go=$2 upstream=$3 carried_go carries
   carried_go=$(image_go "$reference")
   if [ "$carried_go" != "$claimed_go" ]; then
-    carries="Go $carried_go"
+    carries="Go $(ci_log_first_line <<<"$carried_go")"
     [ -n "$carried_go" ] || carries="no GOLANG_VERSION, which every library/golang image declares"
     echo "::error file=.github/ci-images.yaml::$reference carries $carries, and this row's upstream tag names Go $claimed_go. The row's label and its bytes disagree, and every other gate reads the label: it is the row's upstream text that says which Go this image is. That read named $reference, which holds this row's digest. Write the digest $upstream names now, or label this row with the version its digest carries." >&2
     exit 1
   fi
-  echo "go     $reference carries Go $carried_go, the version its upstream tag names"
+  ci_log_guard echo "go     $reference carries Go $carried_go, the version its upstream tag names"
 }
 
 held=0
@@ -191,7 +191,7 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   ci_log_guard crane copy "$source" "$registry:$tag"
   have=$(ci_log_guard_stderr crane digest "$registry:$tag")
   if [ "$have" != "$digest" ]; then
-    echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run the ci-images job." >&2
+    echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $(ci_log_first_line <<<"$have"), and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run the ci-images job." >&2
     exit 1
   fi
   echo "copied $registry:$tag $digest"

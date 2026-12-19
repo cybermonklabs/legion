@@ -52,7 +52,7 @@ post() {
   if [ "$1" = cancel ] && grep -q 'HTTP 409' "$err"; then
     return 0
   fi
-  echo "::error::start-approved-tests.sh: run $2 was not sent $1 ($(ci_log_first_line "$err")): $3; re-run this job"
+  echo "::error::start-approved-tests.sh: run $2 was not sent $1 ($(ci_log_first_line "$err")): $3; re-run this job" >&2
   exit 1
 }
 
@@ -65,7 +65,7 @@ ended() {
     status=$(gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq .status) || status=unread
     [ "$status" = completed ] && return 0
     if [ "$(date +%s)" -ge "$until" ]; then
-      echo "::error::start-approved-tests.sh: run $1 did not end after its cancel (status $status); re-run this job"
+      echo "::error::start-approved-tests.sh: run $1 did not end after its cancel (status $(ci_log_first_line <<<"$status")); re-run this job" >&2
       exit 1
     fi
     sleep 10
@@ -80,11 +80,11 @@ while :; do
   run=$(jq -r '.run // empty' <<< "$answer")
   case $action in
     none)
-      echo "start-approved-tests.sh: nothing to start: $why" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+      echo "start-approved-tests.sh: nothing to start: $why" | ci_log_guard tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
       exit 0
       ;;
     fail)
-      echo "::error::start-approved-tests.sh: $why; re-run this job"
+      echo "::error::start-approved-tests.sh: $(ci_log_first_line <<<"$why"); re-run this job" >&2
       exit 1
       ;;
     cancel-rerun | rerun)
@@ -99,14 +99,14 @@ while :; do
       ;;
     wait)
       if [ "$(date +%s)" -ge "$deadline" ]; then
-        echo "::error::start-approved-tests.sh: still waiting after ${WAIT_MINUTES:-60} minutes: $why; re-run this job"
+        echo "::error::start-approved-tests.sh: still waiting after ${WAIT_MINUTES:-60} minutes: $why; re-run this job" >&2
         exit 1
       fi
       echo "start-approved-tests.sh: waiting: $why"
       sleep "${WAIT_SECONDS:-60}"
       ;;
     *)
-      echo "::error::start-approved-tests.sh: gate.py approved answered $answer" >&2
+      echo "::error::start-approved-tests.sh: gate.py approved answered $(ci_log_first_line <<<"$answer")" >&2
       exit 1
       ;;
   esac

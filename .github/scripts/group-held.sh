@@ -115,7 +115,7 @@ read_branch() {
 }
 
 # shown <read>: a read's answer as words.
-shown() { if [ "$1" = absent ]; then echo "absent"; else echo "at $1"; fi; }
+shown() { if [ "$1" = absent ]; then echo "absent"; else echo "at $(ci_log_first_line <<<"$1")"; fi; }
 
 # contains: whether the base's history holds this run's head, read from git (see the header).
 # Prints yes or no; returns 1, with a ::warning::, for a clone that failed or an answer git could
@@ -186,11 +186,11 @@ fi
 
 what="the merge queue no longer holds this run's group: $branch was $(shown "$first"), and $pause s later $(shown "$second"), where this run's head is $head"
 if [ "$withhold" = false ]; then
-  echo "::error::$what. This job starts no more work for it; what the run's legs finished is in the remote cache."
+  echo "::error::$what. This job starts no more work for it; what the run's legs finished is in the remote cache." >&2
   exit 1
 fi
 
-echo "group-held: $what. ci-ok withholds the verdict: it force-cancels this run, every other job of which has ended, so its check run concludes cancelled, with no verdict."
+ci_log_guard echo "group-held: $what. ci-ok withholds the verdict: it force-cancels this run, every other job of which has ended, so its check run concludes cancelled, with no verdict."
 if ! ci_log_guard gh api --silent --method POST "repos/$GITHUB_REPOSITORY/actions/runs/${GITHUB_RUN_ID:?GITHUB_RUN_ID must name this run}/force-cancel"; then
   echo "::error::group-held: GitHub refused the force-cancel of run $GITHUB_RUN_ID, so ci-ok fails rather than judge a group the queue no longer holds" >&2
   exit 1

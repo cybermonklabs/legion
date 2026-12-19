@@ -67,10 +67,11 @@
 #
 # The jobs that run this script with that secret run no dependency code and no code a pull request
 # can change: each checks out the repository, or downloads what another job built, and runs this
-# script and system tools alone, and each reads the list from a GitHub Environment that admits runs
-# from main only (`release` for the release workflows, `private-names` for docs-pages.yaml's site
-# scan and for .github/workflows/private-names.yaml, which checks a pull request with the base
-# branch's copy of this script). A job that runs a pull request's own workflow files holds no
+# script, the ci-log-guard.sh beside it that it sources, and system tools alone, and each reads the
+# list from a GitHub Environment that admits runs from main only (`release` for the release
+# workflows, `private-names` for docs-pages.yaml's site scan and for
+# .github/workflows/private-names.yaml, which checks a pull request with the base branch's copy of
+# this script). A job that runs a pull request's own workflow files holds no
 # secret, since that pull request could print it: it sets PRIVATE_NAME_PUBLIC_ONLY=yes, and the
 # check runs the rules it spells, on any event, says so in a notice, and fails with exit 2 if it was
 # handed a list anyway. Without it, with the variable unset or empty (no
@@ -149,6 +150,8 @@ set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.
 set +x
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(dirname -- "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 # A relative path argument is read from the caller's directory, so it is prefixed with that
 # directory's path from the repository root (or its absolute path, outside the repository) before
@@ -436,12 +439,19 @@ elif [ ${#terms[@]} -eq 0 ]; then
   esac
 fi
 
-# sanitized <command...>: runs the command with its error output masked line by line, since a
-# command's message can carry a path that names something private; returns the command's exit.
-sanitized() {
-  local status=0 line
-  "$@" 2> "$errors" || status=$?
+# masked_errors: each line of $errors, masked, on standard error.
+masked_errors() {
+  local line
   while IFS= read -r line; do printf '%s\n' "$(mask "$line")" >&2; done < "$errors"
+}
+
+# sanitized <command...>: runs the command with its error output masked line by line, since a
+# command's message can carry a path that names something private, and printed in a block, since
+# a path of a downloaded tree can also spell a workflow command; returns the command's exit.
+sanitized() {
+  local status=0
+  "$@" 2> "$errors" || status=$?
+  [ ! -s "$errors" ] || ci_log_guard masked_errors
   return "$status"
 }
 
@@ -573,10 +583,10 @@ if [ -s "$hits" ]; then
     label=${rest%%$'\t'*}
     path=$(mask "${rest#*$'\t'}")
     if [ "$line" = 0 ]; then
-      printf '::error::%s\n' "$(escape_data "$path: $label")"
+      printf '::error::%s\n' "$(escape_data "$path: $label")" >&2
     else
       printf '::error file=%s,line=%s::%s\n' "$(escape_property "$path")" "$line" \
-        "$(escape_data "$path:$line: $label")"
+        "$(escape_data "$path:$line: $label")" >&2
     fi
   done < "$hits"
   echo "check-private-names: $findings finding(s) ($scanned). This repository is public, so:"
