@@ -165,6 +165,64 @@ func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *test
 	}
 }
 
+// A boot whose version only a detach-pending partition covers, while a transaction older than the
+// repair's FINALIZE stays open for 20 s - past the FINALIZE's lock timeout and its statement
+// timeout - does not give up: the FINALIZE ends with its lock timeout (55P03), which the boot tries
+// again, and the boot repairs the partition once the old transaction ends, within its window. The
+// old transaction stays on the test goroutine; the boot's ensure runs on a goroutine of its own.
+func TestTheBootRepairsAPendingPartitionOnceAnOldSnapshotEnds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+		t.Fatalf("make the partition of version %d: %v", version, err)
+	}
+	storetest.LeaveTextTreePartitionPending(t, database, fmt.Sprintf("text_trees_v%d", version))
+	old, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = old.Close(context.Background()) })
+	snapshot, err := old.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	// A transaction id committed after the snapshot, so the FINALIZE's own snapshot is newer.
+	if _, err := database.Pool.Exec(ctx, `select pg_current_xact_id()`); err != nil {
+		t.Fatal(err)
+	}
+	const held = 20 * time.Second
+
+	type ensureResult struct {
+		err  error
+		took time.Duration
+	}
+	result := make(chan ensureResult, 1)
+	began := time.Now()
+	go func() {
+		err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, textTreePartitionBootWindow)
+		result <- ensureResult{err, time.Since(began)}
+	}()
+	time.Sleep(held)
+	if err := snapshot.Rollback(ctx); err != nil {
+		t.Errorf("end the old transaction: %v", err)
+	}
+	ensured := <-result
+	if ensured.err != nil {
+		t.Fatalf("the boot's ensure beside a %s old transaction answered %v after %s, want it to repair the partition once the transaction ends", held, ensured.err, ensured.took)
+	}
+	if ensured.took < held {
+		t.Errorf("the boot's ensure returned after %s, before the old transaction ended at %s", ensured.took, held)
+	}
+	if !textTreePartitionOf(t, database, version) {
+		t.Errorf("text_trees has no attached partition of version %d after the boot's ensure", version)
+	}
+}
+
 // A process boots over a database whose text_trees holds no partition of its version and makes
 // it before it serves, with the display tree fill off, so nothing but the boot makes it.
 func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {

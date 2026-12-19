@@ -431,9 +431,94 @@ func TestAConcurrentDetachWaitsOutAReaderOfTextTrees(t *testing.T) {
 	}
 }
 
-// The detach's 15 s statement_timeout and lock_timeout are session SETs on one connection, which
-// the pass resets: every connection of the display tree fill's pool reads the pool's own minute and
-// no lock_timeout after a pass that detached.
+// A concurrent detach beside a reader that holds text_trees past the detach's lock timeout ends
+// with that lock timeout (55P03), which the next pass tries again, and not with its statement
+// timeout (57014): the lock timeout is below the statement timeout. The reader's transaction stays
+// on the test goroutine; the detach runs on a goroutine of its own.
+func TestAConcurrentDetachBehindAReaderPastItsLockTimeoutEndsWithIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	ensure(t, store, 9)
+	reader := connectForTest(t, ctx, store)
+	reading, err := reader.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reading.Rollback(context.Background()) })
+	if _, err := reading.Exec(ctx, `select from public.text_trees limit 0`); err != nil {
+		t.Fatalf("hold a reader's lock on text_trees: %v", err)
+	}
+	began := time.Now()
+	err = detachTextTreePartition(ctx, otherProcessPool(t, store, 1), "text_trees_v9", detachConcurrently)
+	took := time.Since(began)
+	if !IsLockNotAvailable(err) {
+		t.Errorf("the detach beside a reader that outlasts it answered %v after %s, want its lock timeout (55P03)", err, took)
+	}
+	if took < textTreeDetachLockTimeout {
+		t.Errorf("the detach ended after %s, before its lock timeout %s", took, textTreeDetachLockTimeout)
+	}
+}
+
+// The detach sets its own lock_timeout rather than take its pool's: on a pool whose connections
+// start with a lock_timeout of 500 ms, a concurrent detach beside a reader that holds text_trees for
+// 2 s still waits the reader out and detaches, and its connection reads the pool's 500 ms again
+// afterwards.
+func TestADetachOnAPoolWithAShortLockTimeoutWaitsOutAReader(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	ensure(t, store, 9)
+	config := store.Pool.Config()
+	config.MaxConns = 1
+	config.MinConns = 0
+	config.MinIdleConns = 0
+	config.ConnConfig.RuntimeParams["lock_timeout"] = "500"
+	opened, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(opened.Close)
+	pool := NewPool(opened)
+	var poolLockTimeout string
+	if err := pool.QueryRow(ctx, `select current_setting('lock_timeout')`).Scan(&poolLockTimeout); err != nil || poolLockTimeout != "500ms" {
+		t.Fatalf("control: the pool's connection reads lock_timeout = %q (%v), want 500ms", poolLockTimeout, err)
+	}
+	reader := connectForTest(t, ctx, store)
+	reading, err := reader.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reading.Exec(ctx, `select from public.text_trees limit 0`); err != nil {
+		t.Fatalf("hold a reader's lock on text_trees: %v", err)
+	}
+	const held = 2 * time.Second
+	type detachResult struct {
+		err  error
+		took time.Duration
+	}
+	result := make(chan detachResult, 1)
+	began := time.Now()
+	go func() {
+		err := detachTextTreePartition(ctx, pool, "text_trees_v9", detachConcurrently)
+		result <- detachResult{err, time.Since(began)}
+	}()
+	time.Sleep(held)
+	if err := reading.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	detached := <-result
+	if detached.err != nil || detached.took < held {
+		t.Fatalf("the detach on a pool whose lock_timeout is 500 ms, beside a %s reader, answered %v after %s, want it to wait the reader out", held, detached.err, detached.took)
+	}
+	if err := pool.QueryRow(ctx, `select current_setting('lock_timeout')`).Scan(&poolLockTimeout); err != nil || poolLockTimeout != "500ms" {
+		t.Errorf("the pool's connection reads lock_timeout = %q (%v) after the detach, want the pool's 500ms", poolLockTimeout, err)
+	}
+}
+
+// The detach's 15 s statement_timeout and 14 s lock_timeout are session SETs on one connection,
+// which the pass resets: every connection of the display tree fill's pool reads the pool's own
+// minute and no lock_timeout after a pass that detached.
 func TestADetachLeavesItsConnectionAtThePoolsStatementTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

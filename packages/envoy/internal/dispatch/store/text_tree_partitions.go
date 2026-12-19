@@ -39,22 +39,32 @@ const TextTreePartitionLockKey int64 = 0x5454524550415254
 const (
 	// textTreeEnsureLockTimeout bounds each lock an ensure waits for: the advisory lock another
 	// ensure holds, and SHARE UPDATE EXCLUSIVE on text_trees for its ATTACH, which a retention's
-	// detach or FINALIZE in another process holds for at most textTreeDetachTimeout. The boot tries
-	// again after it (cmd/dispatch).
+	// detach or FINALIZE in another process holds for at most textTreeDetachStatementTimeout. The
+	// boot tries again after it (cmd/dispatch).
 	textTreeEnsureLockTimeout = 500 * time.Millisecond
-	// textTreeDetachTimeout is both the statement_timeout and the lock_timeout of the retention's
-	// and the repairs' DETACH ... CONCURRENTLY and FINALIZE (withDetachTimeouts). Each holds SHARE
-	// UPDATE EXCLUSIVE on text_trees while it waits - the first step behind an anti-wraparound
-	// autovacuum of the partition, the last behind a transaction that read the partition by name,
-	// FINALIZE behind every older snapshot in the database, and FINALIZE ACCESS EXCLUSIVE on the
-	// pending partition too - which holds back an ensure's ATTACH and its make under the partition
-	// key; those time out at textTreeEnsureLockTimeout and are tried again, by the boot for a minute.
-	// No read or store waits on them: the read of the partitions opens no partition
-	// (TextTreePartitions). So the lock timeout is as long as the statement timeout, and set
-	// explicitly so a pool's own lock_timeout cannot cut a wait shorter: a shorter one made a detach
-	// beside a reader of a few seconds fail and leave the partition pending. A detach or FINALIZE that
-	// reaches it leaves the partition pending, which the next pass or boot attempt finishes.
-	textTreeDetachTimeout = 15 * time.Second
+	// textTreeDetachStatementTimeout and textTreeDetachLockTimeout are the statement_timeout and the
+	// lock_timeout of the retention's and the repairs' DETACH ... CONCURRENTLY and FINALIZE
+	// (withDetachTimeouts). Each holds SHARE UPDATE EXCLUSIVE on text_trees while it waits - the
+	// first step behind an anti-wraparound autovacuum of the partition, the last behind a transaction
+	// that read the partition by name, FINALIZE behind every older snapshot in the database, and
+	// FINALIZE ACCESS EXCLUSIVE on the pending partition too - which holds back an ensure's ATTACH
+	// and its make under the partition key; those time out at textTreeEnsureLockTimeout and are tried
+	// again, by the boot for a minute. No read or store waits on them: the read of the partitions
+	// opens no partition (TextTreePartitions). So they wait long, and the lock timeout is set
+	// explicitly so a pool's own lock_timeout cannot cut a wait shorter: a 2 s one made a detach
+	// beside a reader of a few seconds fail and leave the partition pending.
+	//
+	// The lock timeout is 1 s below the statement timeout, so that a wait which outlasts it - FINALIZE
+	// behind an old snapshot, the detach behind a reader - ends with 55P03, which the boot tries again
+	// within its window and the fill and retention on their next pass. With the two equal the
+	// statement timer, which starts first, fired first: the error was 57014, and the boot gave up on
+	// a FINALIZE behind a 20 s snapshot with 45 s of its window left. 57014 stays an error no caller
+	// tries again, since a statement past its timeout may be a slow one. Each lock wait has a lock
+	// timeout of its own, so a statement whose several waits add up past the statement timeout still
+	// ends with 57014. A detach or FINALIZE that times out leaves the partition pending, which the
+	// next pass or boot attempt finishes.
+	textTreeDetachStatementTimeout = 15 * time.Second
+	textTreeDetachLockTimeout      = textTreeDetachStatementTimeout - time.Second
 	// textTreeDropLockTimeout bounds the guarded drop's wait for ACCESS EXCLUSIVE on the table it
 	// drops. A table attached again meanwhile is read by this release's generic plans, which queue
 	// behind that wait for at most this long. A guard that reaches it skips the table, and the next
@@ -646,16 +656,16 @@ func detachTextTreePartitionOn(ctx context.Context, conn *pgxpool.Conn, name, ho
 }
 
 // withDetachTimeouts runs statement, a DETACH ... CONCURRENTLY or FINALIZE, on conn under a
-// statement_timeout and a lock_timeout of textTreeDetachTimeout each (its comment says why). Both
-// refuse to run in a transaction block, so the bounds are session SETs: it runs the two SETs, the
-// statement and the two RESETs as separate statements, never one multi-statement string, which is
-// an implicit transaction block. RESET gives back the pool's own bounds, startup parameters of its
-// connections (TextTreeStatementTimeout; no lock_timeout); a connection whose RESET fails is closed
-// rather than given back with a SET on it.
+// statement_timeout of textTreeDetachStatementTimeout and a lock_timeout of
+// textTreeDetachLockTimeout (their comment says why). Both refuse to run in a transaction block, so
+// the bounds are session SETs: it runs the two SETs, the statement and the two RESETs as separate
+// statements, never one multi-statement string, which is an implicit transaction block. RESET gives
+// back the pool's own bounds, startup parameters of its connections (TextTreeStatementTimeout; no
+// lock_timeout); a connection whose RESET fails is closed rather than given back with a SET on it.
 func withDetachTimeouts(ctx context.Context, conn *pgxpool.Conn, statement string) error {
 	for _, set := range []string{
-		fmt.Sprintf(`set statement_timeout = %d`, textTreeDetachTimeout.Milliseconds()),
-		fmt.Sprintf(`set lock_timeout = %d`, textTreeDetachTimeout.Milliseconds()),
+		fmt.Sprintf(`set statement_timeout = %d`, textTreeDetachStatementTimeout.Milliseconds()),
+		fmt.Sprintf(`set lock_timeout = %d`, textTreeDetachLockTimeout.Milliseconds()),
 	} {
 		if _, err := conn.Exec(ctx, set); err != nil {
 			return err
@@ -726,14 +736,15 @@ func standaloneTextTreeTables(ctx context.Context, pool *Pool, bound int) ([]str
 //     below bound is dropped; one the bound keeps - its detach was interrupted, and a rollback
 //     brought back a build that reads its version - is attached again with its rows
 //     (attachPendingTextTreePartitionAgain). Where another session holds the key, the partition is
-//     skipped.
+//     skipped and the pass ends there: Postgres refuses to detach another partition while one is
+//     pending (55000, "already pending detach").
 //   - Then each attached partition whose upper bound is at or below bound, detached concurrently
 //     and dropped.
 //
-// Every DROP is guarded (guardedDropTextTreePartition), and every detach and FINALIZE is bounded at
-// textTreeDetachTimeout, its statement and lock timeouts. A detach or FINALIZE that fails ends the pass
-// with its error, the partition left pending for the next pass. Two passes do not run at once:
-// retention runs inside the display tree fill's pass, under its lease.
+// Every DROP is guarded (guardedDropTextTreePartition), and every detach and FINALIZE is bounded by
+// textTreeDetachLockTimeout and textTreeDetachStatementTimeout. A detach or FINALIZE that fails ends
+// the pass with its error, the partition left pending for the next pass. Two passes do not run at
+// once: retention runs inside the display tree fill's pass, under its lease.
 func DropTextTreePartitionsBelow(ctx context.Context, pool *Pool, bound int) (dropped, skipped []string, err error) {
 	drop := func(name string) error {
 		gone, err := guardedDropTextTreePartition(ctx, pool, name)
@@ -775,7 +786,7 @@ func DropTextTreePartitionsBelow(ctx context.Context, pool *Pool, bound int) (dr
 		switch {
 		case errors.Is(repaired, ErrTextTreePartitionRepairBusy):
 			skipped = append(skipped, p.Name)
-			continue
+			return dropped, skipped, nil
 		case repaired != nil:
 			return dropped, skipped, repaired
 		case p.To > bound:

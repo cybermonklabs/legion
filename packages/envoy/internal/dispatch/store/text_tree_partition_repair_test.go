@@ -349,10 +349,9 @@ func TestConcurrentRepairsOfOnePendingPartitionFinalizeItOnce(t *testing.T) {
 }
 
 // A FINALIZE of a pending partition waits for every snapshot older than it in the database while it
-// holds SHARE UPDATE EXCLUSIVE on text_trees, which holds back an ensure's ATTACH. It is bounded at
-// 15 s (textTreeDetachTimeout, its statement and its lock timeout alike), which ends it with 55P03 or
-// 57014, whichever Postgres reaches first, so an ensure that tries again meanwhile succeeds once it
-// ends: within the boot's 60 s window.
+// holds SHARE UPDATE EXCLUSIVE on text_trees, which holds back an ensure's ATTACH. Its lock timeout
+// (textTreeDetachLockTimeout, 14 s, 1 s below its statement timeout) ends it with 55P03, so an
+// ensure that tries again meanwhile succeeds once it ends: within the boot's 60 s window.
 func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -411,11 +410,11 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 	if !finalizeEnded {
 		finalizeErr = <-finalized
 	}
-	if !isSQLState(finalizeErr, "55P03") && !isSQLState(finalizeErr, "57014") {
-		t.Errorf("the FINALIZE beside an older snapshot answered %v, want its lock or statement timeout (55P03 or 57014)", finalizeErr)
+	if !isSQLState(finalizeErr, "55P03") {
+		t.Errorf("the FINALIZE beside an older snapshot answered %v, want its lock timeout (55P03)", finalizeErr)
 	}
-	if finalizeTook < textTreeDetachTimeout || finalizeTook > textTreeDetachTimeout+10*time.Second {
-		t.Errorf("the FINALIZE ended after %s, want about its bound %s", finalizeTook, textTreeDetachTimeout)
+	if finalizeTook < textTreeDetachLockTimeout || finalizeTook >= textTreeDetachStatementTimeout+5*time.Second {
+		t.Errorf("the FINALIZE ended after %s, want about its lock timeout %s", finalizeTook, textTreeDetachLockTimeout)
 	}
 	if p := partitionNamed(t, store, "text_trees_v14"); p.DetachPending {
 		t.Errorf("text_trees_v14 is %+v, want it attached", p)
@@ -528,5 +527,67 @@ func TestAnEnsureRepairsAPartitionThatStaysPendingThreeTimesAndAnswersItsError(t
 	}
 	if repairs != 3 {
 		t.Errorf("an ensure whose repairs leave text_trees_v12 pending repaired it %d times, want 3", repairs)
+	}
+}
+
+// A repair whose FINALIZE waits behind a snapshot older than itself for longer than its lock
+// timeout ends with that lock timeout (55P03), which the boot tries again, and not with its
+// statement timeout (57014), which no caller tries again, since a statement past it may be a slow
+// one: the lock timeout is below the statement timeout. The partition stays pending.
+func TestARepairBehindAnOldSnapshotEndsWithItsLockTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	ensure(t, store, 12)
+	leaveDetachPending(t, store, "text_trees_v12")
+	holdOldSnapshot(t, store)
+	began := time.Now()
+	err := EnsureTextTreePartition(ctx, otherProcessPool(t, store, 1), 12)
+	took := time.Since(began)
+	if !IsLockNotAvailable(err) {
+		t.Errorf("a repair behind a snapshot older than its FINALIZE answered %v after %s, want its lock timeout (55P03)", err, took)
+	}
+	if took < textTreeDetachLockTimeout {
+		t.Errorf("the repair ended after %s, before its FINALIZE's lock timeout %s", took, textTreeDetachLockTimeout)
+	}
+	if p := partitionNamed(t, store, "text_trees_v12"); !p.DetachPending {
+		t.Errorf("text_trees_v12 is %+v after the timed-out repair, want it still pending", p)
+	}
+}
+
+// A retention pass that skips a pending partition because another session holds the partition key
+// ends its pass there, with no error: while one partition is pending Postgres refuses to detach
+// another (55000, "already pending detach"), so the pass detaches nothing more, and the next pass
+// tries again. The control is the same pass once the key is free, which finishes the pending detach
+// and drops every partition below the bound.
+func TestARetentionPassThatSkipsABusyRepairEndsThere(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	for _, version := range []int{9, 10, 11} {
+		ensure(t, store, version)
+	}
+	leaveDetachPending(t, store, "text_trees_v9")
+	holder := connectForTest(t, ctx, store)
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, TextTreePartitionLockKey); err != nil {
+		t.Fatalf("hold the partition key: %v", err)
+	}
+	retention := otherProcessPool(t, store, 1)
+	dropped, skipped, err := DropTextTreePartitionsBelow(ctx, retention, 11)
+	if err != nil || len(dropped) > 0 || !slices.Equal(skipped, []string{"text_trees_v9"}) {
+		t.Errorf("the pass below 11 beside a holder of the partition key dropped %v, skipped %v and answered %v, want only text_trees_v9 skipped and no error", dropped, skipped, err)
+	}
+	for _, name := range []string{"text_trees_legacy", "text_trees_v10"} {
+		if p := partitionNamed(t, store, name); p.DetachPending {
+			t.Errorf("%s is %+v after the pass that skipped text_trees_v9, want it attached: the pass ends at the skip", name, p)
+		}
+	}
+
+	if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1)`, TextTreePartitionLockKey); err != nil {
+		t.Fatalf("let go of the partition key: %v", err)
+	}
+	dropped, skipped, err = DropTextTreePartitionsBelow(ctx, retention, 11)
+	if want := []string{"text_trees_v9", "text_trees_legacy", "text_trees_v10"}; err != nil || !slices.Equal(dropped, want) || len(skipped) > 0 {
+		t.Errorf("control: the pass below 11 once the key is free dropped %v, skipped %v and answered %v, want %v dropped", dropped, skipped, err, want)
 	}
 }
