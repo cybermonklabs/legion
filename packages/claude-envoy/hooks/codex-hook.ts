@@ -51,16 +51,7 @@ import {
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { threadIdShape } from "../src/codex/codex-thread-id"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-
-/** How long the open-asks read may take before the summary says it is unavailable. */
-const OPEN_ASKS_TIMEOUT_MS = 3_000
-
-/** Limit gate acquisition so the hook can report failure before Codex's 20-second timeout. */
-const SHARED_RECORD_TIMEOUT_MS = 3_000
-
-/** What `SessionStart`'s reads of the codex process leave for the steps after them at their
- *  least: the record's writes, the shared record's gate and the open-asks read. */
-const AFTER_READS_MS = HOOK_WRITES_MS + SHARED_RECORD_TIMEOUT_MS + OPEN_ASKS_TIMEOUT_MS
+import { AFTER_READS_MS, OPEN_ASKS_TIMEOUT_MS, SHARED_RECORD_TIMEOUT_MS } from "./codex-hook-bounds"
 
 /** What every Dispatch request of this hook names it as: the program and the release of the
  *  package a Codex session runs (`codex/package.json`), as Claude Code's session hooks name

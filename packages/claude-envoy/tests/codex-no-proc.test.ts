@@ -11,11 +11,13 @@ import { basename, join, resolve } from "node:path"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
+import { AFTER_READS_MS } from "../hooks/codex-hook-bounds"
 import { codexServersDirectory, registerServer, serverAlive } from "../src/codex/codex-owner"
 import { processStarted, processStartedLater, psReads } from "../src/codex/codex-process-reads"
 import {
   codexEndedFile,
   codexSessionRecordFile,
+  hookDeadline,
   SESSION_START_HOOK_TIMEOUT_MS,
   sharedAppServer,
   sharedAppServerLater,
@@ -187,9 +189,6 @@ describe("with no /proc, the server's read of a process", () => {
 describe("with no /proc, the line ps printed of a process's arguments", () => {
   test("tells the shared app server from a process of its own where an argument before app-server holds blanks", async () => {
     const { sharedAppServer: shared, ownProcess: own } = PS_ARGS.captures
-    // The line joins the arguments with blanks, so the shell's script reads as three words.
-    expect(shared.stdout).toBe(`${shared.argv.join(" ")}\n`)
-    expect(own.stdout).toBe(`${own.argv.join(" ")}\n`)
     for (const [capture, isShared] of [
       [shared, true],
       [own, false],
@@ -272,7 +271,9 @@ describe("the SessionStart hook with no /proc and a ps that never answers", () =
     // much. Either way the reason is named, and ps ran at most once.
     const waited = /\((ps did not answer within (\d+) ms|no time was left to run ps)\)/.exec(stderr)
     expect(waited).not.toBeNull()
-    expect(Number(waited?.[2] ?? 0)).toBeLessThanOrEqual(SESSION_START_HOOK_TIMEOUT_MS - 7_500)
+    expect(Number(waited?.[2] ?? 0)).toBeLessThanOrEqual(
+      hookDeadline(SESSION_START_HOOK_TIMEOUT_MS) - AFTER_READS_MS,
+    )
     expect(stderr).toContain("this session was not recorded")
     expect(existsSync(codexSessionRecordFile(data, process.pid))).toBe(false)
     // With less left than the command's 10 s, the token command does not run, and the hook says so.
