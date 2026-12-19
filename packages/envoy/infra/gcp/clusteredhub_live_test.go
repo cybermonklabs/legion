@@ -1179,6 +1179,7 @@ func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 // only on a restart, which is why the hub rolls its pods for one.
 func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Parallel()
+	forcedStart(t, "arm-clusteredhub-live-natshubcluster")
 	r := renderClusteredHub(t)
 	bin := t.TempDir()
 	tools := installTools(t, bin, natsServerTool, reloaderTool, exporterTool)
@@ -1412,6 +1413,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 			acked.Store(int64(i))
 			time.Sleep(5 * time.Millisecond)
 		}
+		forcedPublisherEnds()
 		published <- nil
 	}()
 	within(t, 30*time.Second, "the publisher's first 200 acknowledgements", func() error {
@@ -1523,6 +1525,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Logf("(b) SIGKILL of %s (pid %d), which led both %s and the JetStream meta group, after %d of %d messages acknowledged; %s leads %s %s later, and %s leads the meta group %s after the kill",
 		leader, killed.proc.Cmd.Process.Pid, r3, atKill, messages, newLeader, r3, elected.Round(time.Millisecond),
 		newMeta.name, metaElected.Round(time.Millisecond))
+	forcedPublisherWaitBegins()
 	select {
 	case err := <-published:
 		require.NoError(t, err)
