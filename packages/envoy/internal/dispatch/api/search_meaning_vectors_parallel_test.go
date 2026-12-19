@@ -131,13 +131,22 @@ type armsWorld struct {
 	last  string
 }
 
+// armsAcquireForTest is how long an arms world's server waits for the arms' connection
+// (server.meaningArmsAcquire): the deployment's 5 ms sent a search's arms inline on a loaded
+// machine (one subtest in six runs of the identical-rows test, at a load average of 1,200 on 288
+// CPUs), and a test that reads the arms beside the keyword read must not depend on the machine.
+// TestASearchWithNoSecondConnectionRunsTheOneStatement keeps the deployment's wait for its held
+// pool.
+const armsAcquireForTest = 10 * time.Second
+
 // newArmsWorld is buildVectorArmWorld of project on a server of options with residency, nil for a
-// server with the arms off, its pool traced.
+// server with the arms off, its pool traced, waiting armsAcquireForTest for the arms' connection.
 func newArmsWorld(t *testing.T, project string, options testServerOptions, residency *MeaningVectorResidency) *armsWorld {
 	t.Helper()
 	trace := &armsTrace{}
 	options.tracer = trace
 	w := &armsWorld{vectorArmWorld: buildVectorArmWorld(t, project, options, residency), trace: trace}
+	w.served.meaningArmsAcquire = armsAcquireForTest
 	w.served.searchScanned = func(response displaymodel.SearchResponse) {
 		encoded, err := json.Marshal(response)
 		if err != nil {
@@ -385,7 +394,8 @@ func (w *armsWorld) holdPool(t *testing.T) func() {
 // A search whose second connection cannot be had, the server's pool held but for the one its
 // meaning transaction takes, waits meaningArmsAcquireWait for it in the arms' goroutine and runs
 // the vector form whole after its keyword read: it answers 200 and the rows of the one statement,
-// and runs no arms' statement. The control is the same search once the pool is let go: it runs its
+// and runs no arms' statement. The held search keeps the deployment's wait (no
+// server.meaningArmsAcquire). The control is the same search once the pool is let go: it runs its
 // arms on a backend of their own, so the held pool is what kept them inline.
 func TestASearchWithNoSecondConnectionRunsTheOneStatement(t *testing.T) {
 	t.Parallel()
@@ -393,7 +403,9 @@ func TestASearchWithNoSecondConnectionRunsTheOneStatement(t *testing.T) {
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PNOC"}})
 	reference := w.inline(t, target)
 	release := w.holdPool(t)
+	w.served.meaningArmsAcquire = 0
 	answer, run := w.search(t, target)
+	w.served.meaningArmsAcquire = armsAcquireForTest
 	release()
 	if !run.inline() || len(run.exports) != 1 {
 		t.Errorf("with no second connection the search ran %s, want one export and the vector form whole", run)

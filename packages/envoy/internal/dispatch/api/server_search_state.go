@@ -67,10 +67,14 @@ type serverSearchState struct {
 	// the one to send, so a test commits a write between the export and the import, or holds the
 	// arms running. keepMeaningArms leaves running the arms of a search that ended before they
 	// answered (meaningArms.stop), the control of the test that reads them cancelled.
+	// meaningArmsAcquire, where not 0, replaces meaningArmsAcquireWait: a test that must see the
+	// arms beside the keyword read waits long enough for their connection that the machine's load
+	// cannot send them inline, and the test of a missing connection keeps the deployment's wait.
 	meaningArmsInline     bool
 	meaningArmsExport     string
 	beforeMeaningArmsOpen func(open string) string
 	keepMeaningArms       bool
+	meaningArmsAcquire    time.Duration
 	// meaningSlots bounds the meaning work this process runs at once; the first call of
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots

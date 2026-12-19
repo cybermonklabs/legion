@@ -423,7 +423,7 @@ var meaningArmsLockTimeout = "set local lock_timeout = " + strconv.FormatInt(mea
 // bound to what arguments builds from the vector. It answers held false where no connection was
 // had, and rolls the transaction back and returns the connection before it answers.
 func (s *server) runMeaningArms(ctx context.Context, snapshot, statement string, embedding *queryEmbedding, arguments func(vector []float32) []any, projects []string, deadline time.Time) meaningArmsAnswer {
-	acquiring, stopAcquiring := context.WithTimeout(ctx, meaningArmsAcquireWait)
+	acquiring, stopAcquiring := context.WithTimeout(ctx, cmp.Or(s.meaningArmsAcquire, meaningArmsAcquireWait))
 	conn, err := s.deps.Store.Pool.Acquire(acquiring)
 	stopAcquiring()
 	if err != nil {
