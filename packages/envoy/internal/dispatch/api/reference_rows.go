@@ -11,6 +11,7 @@ package api
 
 import (
 	"context"
+	"golang.org/x/sync/errgroup"
 	"net/http"
 	"slices"
 	"strings"
@@ -196,15 +197,23 @@ func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, referencedByIssueMissing(listing))
 		return
 	}
-	var count int
-	if err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
-		var err error
-		count, err = refs.ReferencedByCount(ctx, tx, who, listing)
-		return err
-	}); err != nil {
+	parts := []string{"block", "comment_block", "rest"}
+	counts := make([]int, len(parts))
+	group, groupCtx := errgroup.WithContext(ctx)
+	for index, part := range parts {
+		group.Go(func() error {
+			return s.inJITOffRead(groupCtx, "", func(tx pgx.Tx) error {
+				var err error
+				counts[index], err = refs.DiagCountPart(groupCtx, tx, who, listing, part)
+				return err
+			})
+		})
+	}
+	if err := group.Wait(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	count := counts[0] + counts[1] + counts[2]
 	WriteJSON(w, http.StatusOK, referencedByCountV2{Count: count})
 }
 

@@ -144,3 +144,26 @@ func diagExplainWith(ctx context.Context, tx pgx.Tx, statement string, args []an
 	}
 	return strings.Join(lines, "\n"), nil
 }
+
+// DiagCountPart (scratch) is the count of the rows of one group of source kinds: block,
+// comment_block or rest, planned with its values.
+func DiagCountPart(ctx context.Context, tx pgx.Tx, who model.Actor, query ReferencedByQuery, part string) (int, error) {
+	statement, args, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, counted: query.counted(), viewer: &query.Viewer})
+	if err != nil {
+		return 0, err
+	}
+	condition := "other_kind not in ('block', 'comment_block')"
+	switch part {
+	case "block":
+		condition = "other_kind = 'block'"
+	case "comment_block":
+		condition = "other_kind = 'comment_block'"
+	}
+	statement = strings.Replace(statement, "where true", "where true and "+condition, 1)
+	args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
+	var count int
+	if err := tx.QueryRow(ctx, statement, args...).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
