@@ -973,6 +973,9 @@ type Client struct {
 	// streamConfig is the stream an owning client ensures on its first connect and on every
 	// connection event after it (ensureStreamOn); nil for a client that owns no stream.
 	streamConfig *nats.StreamConfig
+	// addressed is what the owning client's passes over the durable that holds the addressed
+	// lanes remember (holdAddressedLanes): a grant's refusal of it, after which they ask no more.
+	addressed addressedLanes
 	// deployedSubjects holds the read of the deployed stream's subjects the client keeps
 	// (DeployedStreamCaptures, keepSubjects): the subjects that read answered, and when it started
 	// among the client's reads; nil until the client has kept one.
@@ -1555,7 +1558,21 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 		}
 	}
 	c.keepSubjects(started, subjects)
+	c.holdAddressedLanesLogged(ctx, js)
 	return nil
+}
+
+// holdAddressedLanesLogged is the retention step an owning client makes after each ensure of the
+// stream and in each keeper pass (holdAddressedLanes), with the stream's own hang guard and read
+// limit. Its failure is logged at WARN and returned to no one: the stream works under its earlier
+// retention, and the next keeper pass makes the step again.
+func (c *Client) holdAddressedLanesLogged(ctx context.Context, js nats.JetStreamContext) {
+	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.ownStartGuard())
+	defer cancel()
+	if _, err := holdAddressedLanes(withReadLimit(ctx), c.log(), js, c.streamConfig, &c.addressed); err != nil {
+		c.log().Warn("envoy nats stream retention not switched; the keeper tries again", slog.String("name", c.name),
+			slog.String("stream", Stream), slog.String("durable", AddressedDurable), slog.String("error", err.Error()))
+	}
 }
 
 // ensureStreamOn is an owning client's reconnect hook: it ensures the stream on conn after each

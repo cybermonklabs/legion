@@ -897,14 +897,14 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 }
 
 // streamConfigGeneration is the generation of streamCfg's settings, stamped on the stream as its
-// streamGenerationKey metadata. Every change to streamCfg's MaxAge, Duplicates, Discard or
-// Subjects takes a new generation and a new row in
+// streamGenerationKey metadata. Every change to streamCfg's MaxAge, Duplicates, Discard, Subjects
+// or Retention takes a new generation and a new row in
 // TestTheStreamConfigEqualsItsGenerationsPinnedRow. A build that finds a higher generation
-// deployed leaves the stream as it is, at the start (ensureStreamWithConfig) and in the keeper
-// (keepStream), so while two builds run, the older one never reverts what the newer one set.
-// The consumer cap (streamMaxConsumers) takes none: like the copies and the byte limit it is
-// only ever raised, so two builds that compile different caps never lower each other's.
-const streamConfigGeneration = 5
+// deployed leaves the stream as it is, at the start (ensureStreamWithConfig, holdAddressedLanes)
+// and in the keeper (keepStream), so while two builds run, the older one never reverts what the
+// newer one set. The consumer cap (streamMaxConsumers) takes none: like the copies and the byte
+// limit it is only ever raised, so two builds that compile different caps never lower each other's.
+const streamConfigGeneration = 6
 
 // streamGenerationKey is the stream metadata key that holds the generation of its settings. A
 // stream without it was last set by a build before generations: generation 0.
@@ -1077,10 +1077,18 @@ func versionNumber(field string) int {
 // (WithReplicas) and byte limit (WithStreamMaxBytes). Its age equals the duplicate window by
 // construction: the dashboard promises a same-mode retry cannot deliver twice for exactly as long
 // as the stream can still recognise the repeat, and a deployment where the two differed would break
-// that promise. A full stream refuses a new message (DiscardNew) rather than drop a stored one, so a
-// stored message leaves only by age: the stream holds every message it took for the whole window,
-// byte limit or not, and the promise holds. The refused publish's sender gets ErrStreamFull, which
-// is not an ErrRefused: the same publish is taken once age has made room.
+// that promise. The stream recognises a repeat by its record of message ids, which keeps each id
+// for the whole window whether or not the message is still stored (nats-server v2.15.4
+// server/stream.go, purgeMsgIds).
+//
+// Its retention is interest: a stored message stays while some durable whose filter covers it has
+// not acknowledged it, and never past the age. AddressedDurable, which nothing reads, covers every
+// lane addressed to one reader who may be away, so each of those messages stays the whole window;
+// every other message leaves once each durable that covers it has acknowledged it, and at once when
+// none does. A full stream refuses a new message (DiscardNew) rather than drop a stored one. The
+// refused publish's sender gets ErrStreamFull, which is not an ErrRefused: the same publish is
+// taken once room is made. A create writes limits retention and holdAddressedLanes switches it
+// after it has made the durable, so no stored message is ever left uncovered by the switch.
 //
 // It carries the consumer cap (streamMaxConsumers) as well, which a create takes on every
 // nats-server; an update that changes a deployed stream's cap needs streamMaxConsumersFloor or
@@ -1088,7 +1096,7 @@ func versionNumber(field string) int {
 var streamCfg = &nats.StreamConfig{
 	Name:         Stream,
 	Subjects:     streamCarriedSubjects,
-	Retention:    nats.LimitsPolicy,
+	Retention:    nats.InterestPolicy,
 	MaxConsumers: streamMaxConsumers,
 	MaxAge:       streamDuplicateWindow,
 	Duplicates:   streamDuplicateWindow,
@@ -1397,6 +1405,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
+		// A create takes limits retention whatever cfg's: holdAddressedLanes switches it once the
+		// durable that holds the addressed lanes exists, so nothing is stored uncovered meanwhile.
+		created.Retention = nats.LimitsPolicy
 		created.Metadata = stampGeneration(cfg.Metadata)
 		created.Metadata[StreamIDMetadataKey] = id.New()
 		// A create whose answer was lost is made again with the same configuration and the same
