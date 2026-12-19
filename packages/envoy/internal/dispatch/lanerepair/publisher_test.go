@@ -34,14 +34,16 @@ const (
 
 // repairRig is a Publisher over a hub of the test's own, whose CI events stream is the topology
 // row changed by change, and a GitHub stand-in that answers octo-org/octo-repo's installation, a
-// token for it, and the check runs runs holds (404 for any other).
+// token for it, and the check runs runs holds (404 for any other), calling duringRead, where it is
+// set, before it answers a check run's read.
 type repairRig struct {
-	publisher *Publisher
-	js        nats.JetStreamContext
-	mu        sync.Mutex
-	runs      map[int64]string
-	reads     []string
-	callers   []string
+	publisher  *Publisher
+	js         nats.JetStreamContext
+	mu         sync.Mutex
+	runs       map[int64]string
+	reads      []string
+	callers    []string
+	duringRead func()
 }
 
 func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
@@ -73,7 +75,11 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
 		rig.mu.Lock()
 		rig.reads = append(rig.reads, r.URL.Path)
 		body, known := rig.runs[id]
+		during := rig.duringRead
 		rig.mu.Unlock()
+		if during != nil {
+			during()
+		}
 		if !known || r.PathValue("owner")+"/"+r.PathValue("repo") != repairRepo {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			return
@@ -188,9 +194,11 @@ func checkRunAnswer(id int64) string {
 // Each read the repair publisher makes is published under its own id: one GET of the check run
 // under the caller kind given, one message on the repository's repair subject whose id ends in the
 // read's time and whose payload holds GitHub's answer without output.text, with the stream's last
-// sequence when the read began as its boundary. A second read of the same answer publishes a
-// second message. A read GitHub answers 404 publishes one message with status 404, reason
-// read_failed and no body. A reader that answers three answers publishes three messages.
+// sequence when the read began as its boundary: the stand-in stores one more message on the lane
+// while it answers the read, so a boundary read after GitHub's answer names that message instead.
+// A second read of the same answer publishes a second message. A read GitHub answers 404 publishes
+// one message with status 404, reason read_failed and no body. A reader that answers three
+// answers publishes three messages.
 func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	rig := newRepairRig(t, nil)
 	rig.runs[7001] = checkRunAnswer(7001)
@@ -198,6 +206,12 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	ctx := testwait.Context(t)
 	object := Object{Kind: contracts.GithubCheckRun, Repo: repairRepo, HeadSHA: repairSHA, ID: 7001}
 	fields := Fields{Reason: contracts.RepairOverdue, Need: "1"}
+	// The stand-in stores one message on the lane while it answers each read of a check run.
+	rig.duringRead = func() {
+		if _, err := rig.js.Publish("notifications.ci.octo-org.octo-repo.workflow_job", []byte(`{"during":"the read"}`)); err != nil {
+			t.Errorf("store a message during the read: %v", err)
+		}
+	}
 
 	var reads []stored
 	for range 2 {
@@ -205,6 +219,9 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 		acks, err := rig.publisher.Repair(ctx, object, fields, "ci_repair")
 		if err != nil || len(acks) != 1 {
 			t.Fatalf("Repair = %v, %v; want one acknowledgement", acks, err)
+		}
+		if acks[0].Sequence != boundary+2 {
+			t.Fatalf("the read's answer is at %d, want %d: the stream held %d when the read began and the stand-in stored one message during it", acks[0].Sequence, boundary+2, boundary)
 		}
 		held := rig.messages(t, acks[0].Sequence)
 		if len(held) != 1 {
@@ -335,6 +352,34 @@ func listing(n int) Read {
 		read.Answers = append(read.Answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(`{"id":` + strconv.FormatInt(id, 10) + `}`)})
 	}
 	return read
+}
+
+// Every check run Publish puts on the lane is without its output.text, whoever read it: a read the
+// backfill made itself, handed to Publish as it stands, is stored without the text and with the
+// rest of GitHub's answer, and the read the caller holds is left as it was.
+func TestEveryPublishedCheckRunLeavesOutItsOutputText(t *testing.T) {
+	rig := newRepairRig(t, nil)
+	read := listing(1)
+	read.Answers[0].Body = json.RawMessage(checkRunAnswer(1))
+	acks, err := rig.publisher.Publish(testwait.Context(t), repairSubject, read, Fields{Reason: contracts.RepairColdStart, Need: "10"})
+	if err != nil || len(acks) != 1 {
+		t.Fatalf("Publish = %v, %v; want one acknowledgement", acks, err)
+	}
+	held := rig.messages(t, acks[0].Sequence)
+	if len(held) != 1 {
+		t.Fatalf("Publish stored %d messages, want one", len(held))
+	}
+	body := member[map[string]json.RawMessage](t, held[0], "body")
+	output := map[string]json.RawMessage{}
+	if err := json.Unmarshal(body["output"], &output); err != nil {
+		t.Fatalf("decode the stored answer's output: %v", err)
+	}
+	if _, kept := output["text"]; kept || string(output["title"]) != `"Build passed"` || string(body["id"]) != "1" {
+		t.Fatalf("the stored answer is %s, want GitHub's answer without output.text", held[0].payload["body"])
+	}
+	if string(read.Answers[0].Body) != checkRunAnswer(1) {
+		t.Fatalf("Publish changed the caller's read to %s", read.Answers[0].Body)
+	}
 }
 
 // A publish that fails partway is published again from the first answer not acknowledged, under

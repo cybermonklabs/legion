@@ -5199,9 +5199,9 @@ Its durable must exist before publication starts, because interest retention kee
 when no consumer wants it.
 
 `ENVOY_CI_EVENTS` is the CI lane's stream: it captures `notifications.ci.>`, where the webhook
-listener stores each GitHub `workflow_job` delivery on `notifications.ci.<owner>.<repo>.workflow_job`
-and each `workflow_run` delivery on `notifications.ci.<owner>.<repo>.workflow_run`, of every action,
-with `ENVOY_CI_LANE=on`.
+listener stores each GitHub `workflow_job`, `workflow_run` and `check_run` delivery on
+`notifications.ci.<owner>.<repo>.<event>`, of every action, with `ENVOY_CI_LANE=on`, and
+Dispatch publishes its repair and backfill answers on `notifications.ci.<owner>.<repo>.repair`.
 It uses limits retention, file storage, three replicas, discard old, a 72-hour age and a 2-minute
 duplicate window, so a reader reads up to 72 hours back.
 Its one declared consumer is ClickHouse's durable `clickhouse-ci`: a pull consumer of explicit
@@ -6227,16 +6227,15 @@ server refuses each to every other set built on these entries:
   event there. `WebhookListenerHostPermissions` takes this lane off its deny, and so does the auth
   service's `webhook-listener` kind (`natsgrant.WebhookListener`). Its `listener` kind keeps the
   deny.
-- `notifications.ci.>`, the CI lane. Only the user of the listener that receives GitHub's webhook
-  publishes it: that listener's webhook route publishes each `workflow_job` and `workflow_run` delivery there, and
-  the `ENVOY_CI_EVENTS` stream stores it. `WebhookListenerHostPermissions` and the
-  `webhook-listener` kind take this lane off their deny. `DispatchPermissions` and the `dispatch`
-  kind keep it open too, though Dispatch publishes nothing there: the deployment repository's pin
-  mover moves the broker only to a release whose Dispatch grant still contains the grant of every
-  Dispatch build that may serve, and the Dispatch release in production holds a grant with no deny
-  of the CI lane, so Dispatch's grant keeps the lane open until Dispatch's server pin passes this
-  release. No session connects as Dispatch's user. `HostPermissions` also denies a subscription to
-  the lane (below).
+- `notifications.ci.>`, the CI lane. The user of the listener that receives GitHub's webhook
+  publishes it: that listener's webhook route publishes each `workflow_job`, `workflow_run` and
+  `check_run` delivery there, and the `ENVOY_CI_EVENTS` stream stores it.
+  `WebhookListenerHostPermissions` and the `webhook-listener` kind take this lane off their deny.
+  `DispatchPermissions` and the `dispatch` kind keep it open too: Dispatch publishes its repair and
+  backfill answers on `notifications.ci.<owner>.<repo>.repair`, and pulls its durable `dispatch-ci`.
+  No session connects as Dispatch's user, and the listener's publish and send routes refuse a topic
+  under the lane and the source `dispatch-repair` from every caller. `HostPermissions` also denies
+  a subscription to the lane (below).
 
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
 deciding review from an event on GitHub's lane. The deny refuses a direct publish on each lane by

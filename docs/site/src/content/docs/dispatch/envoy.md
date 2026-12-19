@@ -186,10 +186,12 @@ notifications.ci.<owner>.<repo>.repair         Dispatch's repair and backfill an
 
 Each delivery is stored under its `X-GitHub-Delivery` GUID as its message id, so a redelivery
 within the stream's 2-minute duplicate window leaves one copy. A `workflow_job` or `workflow_run`
-is stored after its `notifications.github` envelopes. A `check_run` is folded into the listener's
-CI record first, as with the lane off, and stored on the lane after: the route tries that publish
-three times within the delivery's deadline, and answers `200` only when the fold and the publish
-both succeeded. Each try that fails before the last logs `github ci lane try failed`, which no
+is stored after its `notifications.github` envelopes. A `check_run` that names a pull request is
+folded into the listener's CI record first, as with the lane off, and stored on the lane after; one
+that names none, which the record does not take, is stored after its `notifications.github`
+envelopes. The route tries a `check_run`'s publish three times within the delivery's deadline, and
+answers `200` only when its publishes all succeeded. Each try that fails before the last logs
+`github ci lane try failed`, which no
 alarm counts. A publish that still fails is answered `503` and logs `github publish failed`, the
 line the `publish-failure` alarm counts, and GitHub's redelivery folds the same observation again,
 which changes nothing, and stores the delivery. So a CI lane outage never holds back the
@@ -393,22 +395,25 @@ listener. A subscription to `<subject>.>` also covers `<subject>` itself, so sub
 request's `.>` gets its lifecycle events as well as its comments and checks.
 
 The listener's publish route (`POST /v1/messages/publish`) and send route
-(`POST /v1/messages/send`) take the sources `dispatch` and `github` from almost no caller, since a
-session shows a message under either as Dispatch's delivery or as GitHub's event. The publish
-route refuses a body whose `source` is `dispatch` or `github` with `400` naming `source`, on every
-topic. Of the refusals of the topic, only those of a field that needs a role topic (`keep_for`,
-`connected_only`, `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a
-post (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
-(`keep_for`), each of which it takes from Dispatch's own verified principal (below). It
-still refuses a topic under `notifications.dispatch.` or `notifications.github.` with `400` naming
-`topic`, under any other source. The send route refuses source `github` with `400` naming
-`source`, and takes source `dispatch` only from a request whose identity token proves Dispatch's
-principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and every caller of a listener that
-names no principal, is refused `403` naming `source`, before the target is read. The request line
-of a refused send (`listener send`) records its status and its source. A refused message is not
-stored and reports no wake, and every other source (`agent`, `human`, `envoy`, `slack`,
-`whatsapp`, `ghostwispr`) is taken as before. An edge listener answers first by its own rule:
-`403` `sender_not_session` for every source but `agent`. The listener's start log names whom its
+(`POST /v1/messages/send`) take the sources `dispatch`, `github` and `dispatch-repair` from almost
+no caller, since a session shows a message under `dispatch` as Dispatch's delivery and one under
+`github` as GitHub's event, and a reader of the CI lane takes one under `dispatch-repair` as
+Dispatch's read of GitHub, which Dispatch publishes straight to the bus. The publish route refuses
+a body whose `source` is `dispatch`, `github` or `dispatch-repair` with `400` naming `source`, on
+every topic. Of the refusals of the topic, only those of a field that needs a role topic
+(`keep_for`, `connected_only`, `dispatch_post`) answer first. Its two exceptions are Dispatch's
+delivery of a post (`dispatch_post`) and a role publish under source `dispatch` that asks for a
+keep time (`keep_for`), each of which it takes from Dispatch's own verified principal (below). It
+still refuses a topic under `notifications.dispatch.`, `notifications.github.` or
+`notifications.ci.` with `400` naming `topic`, under any other source. The send route refuses
+sources `github` and `dispatch-repair` with `400` naming `source`, and takes source `dispatch`
+only from a request whose identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`):
+any other caller, and every caller of a listener that names no principal, is refused `403` naming
+`source`, before the target is read. The request line of a refused send (`listener send`) records
+its status and its source. A refused message is not stored and reports no wake, and every other
+source (`agent`, `human`, `envoy`, `slack`, `whatsapp`, `ghostwispr`) is taken as before. An edge
+listener answers first by its own rule: `403` `sender_not_session` for every source but `agent`.
+The listener's start log names whom its
 send route takes source `dispatch` from, on its `listener role marks:` line: Dispatch's principal
 alone, or no caller while `ENVOY_DISPATCH_PRINCIPAL` is unset. Every Dispatch send carries source
 `dispatch`, so a Dispatch whose own listener names no `ENVOY_DISPATCH_PRINCIPAL`, or that presents
@@ -1068,7 +1073,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_VERDICT_APP_ID` | Required with `github`, unless the former `ENVOY_REVIEWER_APP_ID` is set: the id of the GitHub App that writes `legion-verdict`. The listener records a `tester` or `architect` check run only from that App, and no `legion-verdict` run from any App. It leaves the App's own check suites out of the CI record in every action, and logs `ci: left out the verdict App's own check suite` or `ci: left out the verdict App's own legion-verdict run` for each of the App's own, so a head settles beside the suite GitHub makes the App on each push, and the daemon's own verdict wakes no role. A value that is not a whole number above 0 with no leading zero refuses startup. Give Dispatch the same value as `DISPATCH_VERDICT_APP_ID` so both programs accept `tester` and `architect` check runs from the same App. |
 | `ENVOY_MERGE_WINDOW_APP_ID` | Read with `github`: Dispatch's numeric GitHub App id, the App that posts the merge window's runs. Only the listener may first mark a run, and only when its name is `merge-window` and this App posted it. A marked run leaves a waiting claim and its request in place. On a settled head it re-arms the record; an already-verified snapshot then settles again without a new request. Unset or blank, the listener marks no run. Dispatch never first marks a run, and every writer preserves the stored mark for the same `CheckRunID`, including an absent mark. A run first found by Dispatch stays ordinary. A malformed nonempty value refuses startup: use a positive whole number with no leading zero. Give it Dispatch's `DISPATCH_APP_ID`. Deploy Dispatch with support for the new CI record fields before this listener release, and roll the listener back before rolling Dispatch below that support. See the [CI listener rollout](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#ci-listener-rollout). |
 | `ENVOY_GITHUB_MENTION_TRIGGER` | The mention that publishes a `.mention` event. Defaults to `@legion`. |
-| `ENVOY_CI_LANE` | Read with `github`: `on` stores each GitHub `workflow_job` delivery, of every action (`queued`, `waiting`, `in_progress`, `completed`), on the CI lane, `notifications.ci.<owner>.<repo>.workflow_job`, and each `workflow_run` delivery, of every action (`requested`, `in_progress`, `completed`) and whether or not it names a pull request, on `notifications.ci.<owner>.<repo>.workflow_run`, in the stream `ENVOY_CI_EVENTS`, keyed on GitHub's delivery GUID, so a redelivery within 2 minutes leaves one message. A run is stored after its `notifications.github` envelopes, which are as they are with the switch unset, so a failure of the CI lane holds back none of them, and GitHub's redelivery republishes them as duplicates the notification stream drops. A delivery whose body holds no `workflow_job` or `workflow_run` object, as its `X-GitHub-Event` names, is answered `422` and not stored, since the signature does not cover that header. The webhook listener alone publishes there: every other listener's NATS user is denied the lane, and Dispatch's user, whose grant still holds it, publishes nothing there. At start the listener creates `ENVOY_CI_EVENTS` and ClickHouse's durable `clickhouse-ci` exactly as their topology row declares them when the hub lacks them; a hub that holds either keeps it as it is, and the listener logs each way it differs from the row. The durable has no replica count of its own and keeps as many copies as the stream, so a held stream of fewer copies still takes it. A refused read or create ends the start, naming the refused call; one that draws no answer, or the answer "temporarily unavailable" or "no suitable peers", as while the stream has no leader or a hub server restarts, is tried again until the start's 36 s hang guard passes. The row has three replicas, so use it only on a hub of three or more servers. A delivery whose publish the stream does not confirm is answered `503` so GitHub can redeliver it. An envelope past the hub's maximum payload is stored as a marker whose payload holds `body_omitted` and names the event, delivery, repository, job or run, its run's attempt and head commit without the body; a reader skips a marker or reads that job or run from GitHub. `envoy_webhook_ci_lane_total` counts each delivery by `event`, `action` and `result`. Unset or blank, the listener stores no `workflow_job`, publishes `workflow_run` on GitHub's lane alone and makes no call on the stream or its durable. Any other value refuses startup. |
+| `ENVOY_CI_LANE` | Read with `github`: `on` stores each GitHub `workflow_job` delivery, of every action (`queued`, `waiting`, `in_progress`, `completed`), on the CI lane, `notifications.ci.<owner>.<repo>.workflow_job`, each `workflow_run` delivery, of every action (`requested`, `in_progress`, `completed`) and whether or not it names a pull request, on `notifications.ci.<owner>.<repo>.workflow_run`, and each `check_run` delivery, of every action, on `notifications.ci.<owner>.<repo>.check_run`, in the stream `ENVOY_CI_EVENTS`, keyed on GitHub's delivery GUID, so a redelivery within 2 minutes leaves one message. A run is stored after its `notifications.github` envelopes, which are as they are with the switch unset, so a failure of the CI lane holds back none of them, and GitHub's redelivery republishes them as duplicates the notification stream drops. A `check_run` that names a pull request is stored after the CI record folds it, one that names none after its `notifications.github` envelopes, and its publish is tried three times within the delivery's deadline ([The CI lane](#the-ci-lane)). A delivery whose body holds no object of the kind its `X-GitHub-Event` names is answered `422` and not stored, since the signature does not cover that header. Of the listeners, the webhook listener alone publishes there: every other listener's NATS user is denied the lane, and no listener route takes a topic under it or the source `dispatch-repair` from a caller. Dispatch's user publishes its repair and backfill answers on each repository's `repair` subject there. At start the listener creates `ENVOY_CI_EVENTS` and ClickHouse's durable `clickhouse-ci` exactly as their topology row declares them when the hub lacks them; a hub that holds either keeps it as it is, and the listener logs each way it differs from the row. The durable has no replica count of its own and keeps as many copies as the stream, so a held stream of fewer copies still takes it. A refused read or create ends the start, naming the refused call; one that draws no answer, or the answer "temporarily unavailable" or "no suitable peers", as while the stream has no leader or a hub server restarts, is tried again until the start's 36 s hang guard passes. The row has three replicas, so use it only on a hub of three or more servers. A delivery whose publish the stream does not confirm is answered `503` so GitHub can redeliver it. An envelope past the hub's maximum payload is stored as a marker whose payload holds `body_omitted` and names the event, delivery, repository, job, run or check run, its run's attempt and head commit without the body; a reader skips a marker or reads that object from GitHub. `envoy_webhook_ci_lane_total` counts each delivery by `event`, `action` and `result`. Unset or blank, the listener stores no `workflow_job`, publishes `workflow_run` on GitHub's lane alone, folds `check_run` into the CI record alone and makes no call on the stream or its durable. Any other value refuses startup. |
 | `ENVOY_SLACK_SIGNING_SECRET` | Required with `slack`: the Slack app's signing secret. |
 | `ENVOY_WEBHOOK_BODY_BUDGET` | The bytes of webhook body the listener holds at once across every webhook route; default 64 MiB. A delivery that finds no room within its route's short wait is answered `503` with `Retry-After: 1`. |
 

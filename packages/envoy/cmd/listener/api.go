@@ -1035,10 +1035,10 @@ func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *list
 // Before that count is read, a send under a source one publisher alone writes is refused, with
 // nothing read, reported or stored. Source dispatch is taken only from Dispatch's own verified
 // principal, by the rule a role mark follows (dispatchFieldRefusal), so a listener that names no
-// Dispatch principal takes it from no caller: any other caller's is the 403 naming source. Source
-// github is the 400 naming source from every caller (publisherSourceRefusal). Each is refused once
-// the envelope is built, so this route's line records the refused source, and after the role
-// mark's refusal and the edge's sender rule (edgeSenderRefusal), which answer first.
+// Dispatch principal takes it from no caller: any other caller's is the 403 naming source. Sources
+// github and dispatch-repair are the 400 naming source from every caller (publisherSourceRefusal).
+// Each is refused once the envelope is built, so this route's line records the refused source, and
+// after the role mark's refusal and the edge's sender rule (edgeSenderRefusal), which answer first.
 //
 // A send carrying role, the role a Dispatch send for a route to a role is sent for, is taken only
 // from Dispatch's own verified principal (refuseRoleMark): any other caller carrying it is the
@@ -1118,11 +1118,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
 		}
-		// Source dispatch and source github are their publishers' own (publisherLanes): a session
-		// reads a message under either as that publisher's. Dispatch's sends carry dispatch, which
-		// is taken from its verified principal alone, as its role mark is; no send carries another
-		// publisher's source. Validate took only a source of the schema's, written exactly, so the
-		// source is read here as it stands.
+		// Sources dispatch, github and dispatch-repair are their publishers' own (publisherSources):
+		// a session reads a message under one as that publisher's. Dispatch's sends carry dispatch,
+		// which is taken from its verified principal alone, as its role mark is; no send carries
+		// another publisher's source. Validate took only a source of the schema's, written exactly,
+		// so the source is read here as it stands.
 		switch item.Source {
 		case "dispatch":
 			if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "source"); refusal != "" {
@@ -1621,40 +1621,6 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return true
 }
 
-// publisherLanes are the three lanes of notifications.> that one publisher alone writes, each with
-// the source that publisher alone writes under and the publisher the route's refusals name. The
-// Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
-// deciding review from an event on GitHub's lane; a reader of the CI lane (contracts.CITopicPrefix)
-// takes each workflow_job and workflow_run there as GitHub's body; Envoy's clients show an
-// envelope of source dispatch as Dispatch's delivery and one of source github as GitHub's event
-// (packages/envoy-client's delivery.ts and dispatch-subscribe.ts). The publish deny of every
-// other user's grant refuses a direct publish on each lane (packages/envoy/natsgrant,
-// dispatchLane, githubLane and ciLane), and no grant reads an envelope's source. No grant can
-// refuse a caller of this route on the two listeners whose own user holds a lane: the listener
-// beside envoy-dispatch, which shares Dispatch's user, and the webhook listener. Each publisher
-// writes its lane straight to NATS, so no caller of this route needs any of the lanes, nor either
-// source but Dispatch, for its delivery of a post and for a role publish that asks for a keep time
-// (refuseDispatchPost, parseKeepFor, publisherSourceRefusal). A Legion daemon's token may ask for a
-// keep time too, under no source of a publisher's: a keep time makes no publish Dispatch's.
-var publisherLanes = []struct{ prefix, source, publisher string }{
-	{bus.DispatchTopicPrefix, "dispatch", "Dispatch"},
-	{contracts.GithubTopicPrefix, "github", "the listener that receives GitHub's webhook"},
-	{contracts.CITopicPrefix, "github", "the listener that receives GitHub's webhook"},
-}
-
-// publisherSourceRefusal is why a message under source, a source one publisher alone writes under
-// (publisherLanes), is refused, or "" for every other source. The source is trimmed as
-// edgeSenderRefusal trims it, so " dispatch " is refused as dispatch is.
-func publisherSourceRefusal(source string) string {
-	source = strings.TrimSpace(source)
-	for _, lane := range publisherLanes {
-		if source == lane.source {
-			return "source " + source + " is refused: only " + lane.publisher + " writes it, and a session reads a message under it as that publisher's own; name source agent, or none"
-		}
-	}
-	return ""
-}
-
 // publishHandler rejects a body under a source one publisher alone writes (publisherSourceRefusal),
 // on every topic, agent-targeted topics (must use /v1/messages/send instead), Dispatch's lane,
 // GitHub's lane and the CI lane (publisherLanes), every Legion wake subject (bus.IsLegionWakeSubject) and the
@@ -1768,15 +1734,15 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, refusal.status, outcomeCapabilityRefused, refusal.body)
 			return
 		}
-		// Source dispatch and source github are their publishers' own (publisherLanes): a session
-		// reads a message under either as that publisher's, so the route takes neither from any
+		// Sources dispatch, github and dispatch-repair are their publishers' own (publisherSources):
+		// a session reads a message under one as that publisher's, so the route takes none from any
 		// caller, on any topic. Of the refusals of the topic, only those of a field that needs a
 		// role topic (keep_for, connected_only, dispatch_post) answer before this one. The
 		// publishes under source dispatch it takes are Dispatch's own, from Dispatch's verified
 		// principal alone: its delivery of a post, which refuseDispatchPost took from that
 		// principal above, and a role publish with a keep time. A Legion daemon's token may ask
 		// for a keep time too (parseKeepFor), and that makes no publish Dispatch's: its source
-		// dispatch is refused here. Source github is refused whatever the body carries.
+		// dispatch is refused here. Sources github and dispatch-repair are refused from any body.
 		fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
 		takenFromDispatch := request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
 		if !takenFromDispatch {
