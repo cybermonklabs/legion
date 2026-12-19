@@ -22,7 +22,11 @@ import { SUBJECT_TOKEN_TYPE_GITHUB } from "@legion/cipher-client/wire";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { runDispatchCli } from "../dispatch-cli";
-import { type ResultEntry, readResultsSince } from "../dispatch-session-state";
+import {
+  type ResultEntry,
+  readResultsSince,
+  saveWritingRulesSettings,
+} from "../dispatch-session-state";
 import { brokerStandIns } from "./broker-stand-ins";
 
 const { servers, tempDir, stubBroker, podEnvironment } = brokerStandIns("dispatch-api");
@@ -1019,6 +1023,11 @@ describe("each write method", () => {
       const broker = stubBroker(300);
       const server = stubDispatch();
       const stateDir = tempDir();
+      // The written-rules settings read is not what this test counts: the session holds them.
+      saveWritingRulesSettings(`${stateDir}/sessions/${SESSION}`, {
+        readAt: new Date().toISOString(),
+        refusal: false,
+      });
       const env =
         run === "with a host"
           ? sessionEnvironment(broker.url, server.url, stateDir)

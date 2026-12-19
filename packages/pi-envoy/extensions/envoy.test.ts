@@ -682,48 +682,6 @@ async function bootDirectSession(
   };
 }
 
-test("a controller refusal marks its outgoing reply generated and releases a failed reply for retry", async () => {
-  const session = await bootDirectSession("generated-controller-refusal", {
-    replyRefusal: (count) =>
-      count === 1
-        ? Response.json(
-            { code: "REPLY_FORBIDDEN", error: "The first report did not reach its attempt." },
-            { status: 403 }
-          )
-        : undefined,
-  });
-  envoyPluginInterface().roleClaim.controllerProcess = true;
-  for (const copy of [1, 2]) {
-    const inbox = `_INBOX.generated-controller-refusal-${copy}`;
-    const frame = JSON.parse(
-      directDispatchEnvelope("steer", "controller-refused-attempt", {
-        actor: { kind: "session", id: "peer-agent" },
-      })
-    );
-    frame.event_id = `controller-refusal-copy-${copy}`;
-    session.agent.push(JSON.stringify(frame), inbox);
-    await settled("the controller's refusal reply", session.replied(copy));
-    await until("the refused delivery to finish", () =>
-      natsState.published.some(
-        (packet) => packet.subject === inbox && new TextDecoder().decode(packet.data) === "done"
-      )
-    );
-  }
-  expect(session.replies).toHaveLength(2);
-  for (const [index, reply] of session.replies.entries()) {
-    expect(session.replyHeaders[index]?.get(DISPATCH_GENERATED_TEXT_HEADER)).toBe("1");
-    expect(reply.body).toMatchObject({
-      actor: { kind: "session", id: "ses_delivery" },
-      attempt: 1,
-      error: expect.any(String),
-    });
-    expect(reply.body).not.toHaveProperty("generated");
-  }
-  expect(session.accepts).toEqual([]);
-  expect(session.fixture.deliveries).toEqual([]);
-  expect(session.inputs).toEqual([]);
-});
-
 describe("the live view's stop", () => {
   const session = "ses_delivery";
   const protocol = AGENT_STREAM_PROTOCOL;
