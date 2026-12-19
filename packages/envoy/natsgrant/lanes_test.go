@@ -171,10 +171,13 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 func TestADenyIsTheCallersToChange(t *testing.T) {
 	const id = "example-host-a"
 	host := natsgrant.Host(id)
+	require.NotEmpty(t, host.PublishDeny, "Host holds no publish deny to edit")
+	require.NotEmpty(t, host.SubscribeDeny, "Host holds no subscribe deny to edit")
 	host.PublishDeny[0] = "edited"
 	host.SubscribeDeny[0] = "edited"
 	require.Equal(t, listenerDeny, natsgrant.Host(id).PublishDeny)
 	require.Equal(t, []string{"notifications.ci.>"}, natsgrant.Host(id).SubscribeDeny)
+	require.Equal(t, []string{"notifications.ci.>"}, natsgrant.ListenerHost(id).SubscribeDeny)
 	dispatch := natsgrant.Dispatch(id)
 	dispatch.PublishDeny[0] = "edited"
 	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.resume.>"}, natsgrant.Dispatch(id).PublishDeny)

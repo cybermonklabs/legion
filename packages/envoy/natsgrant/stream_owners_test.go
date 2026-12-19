@@ -431,9 +431,8 @@ func awaitLaneBody(t *testing.T, js natsgo.JetStreamContext, body string) []*nat
 }
 
 // directGetHeaders are the headers the server sets on each answer to a direct get, naming the
-// stream, the subject, the sequence and the time of the message it answers with. The webhook
-// listener sets none of them on a lane envelope, and the readers of the CI lane refuse a message
-// that carries any of them.
+// stream, the subject, the sequence and the time of the message it answers with, and on each copy
+// a stream's republish makes. The webhook listener sets none of them on a lane envelope.
 var directGetHeaders = []string{"Nats-Stream", "Nats-Subject", "Nats-Sequence", "Nats-Time-Stamp"}
 
 // laneEnvelope reports whether data reads as an envelope of the CI lane: an envelope
@@ -447,6 +446,23 @@ func laneEnvelope(data []byte) bool {
 // headersHeld are the directGetHeaders header holds.
 func headersHeld(header natsgo.Header) []string {
 	return slices.DeleteFunc(slices.Clone(directGetHeaders), func(name string) bool { return header.Get(name) == "" })
+}
+
+// laneAccepts is the rule each reader of the CI lane (Dispatch's CI intake, ClickHouse's) applies
+// to a message of the CI events stream before it applies the message's dedupe key: the message is
+// stored under a subject of the lane (the reader's filter subject), it carries none of
+// directGetHeaders, and it reads as a lane envelope. A reader then applies a dedupe key once.
+func laneAccepts(msg *natsgo.RawStreamMsg) bool {
+	return strings.HasPrefix(msg.Subject, contracts.CITopicPrefix) && len(headersHeld(msg.Header)) == 0 && laneEnvelope(msg.Data)
+}
+
+// dedupeKeyOf is the dedupe key of the envelope data holds, empty for no envelope.
+func dedupeKeyOf(data []byte) string {
+	var envelope contracts.Envelope
+	if json.Unmarshal(data, &envelope) != nil {
+		return ""
+	}
+	return envelope.DedupeKey
 }
 
 // forgedEnvelope is a CI-lane envelope on laneProbe that names role in its source event, as a
@@ -493,72 +509,165 @@ func apiProbes(t *testing.T, grant natsgrant.Permissions, key string) []apiProbe
 	return probes
 }
 
-// A JetStream API request is answered on whatever reply subject its sender names, through the
-// server's own client, so no permission of the sender's holds the answer back, and a stream that
-// captures that subject stores it. The readers of the CI lane (Dispatch's CI intake and
-// ClickHouse's) therefore accept only a lane envelope that carries none of the headers the server
-// sets on a direct get's answer (directGetHeaders), and this test holds the server to what that
-// rule relies on. On a real nats-server holding the CI events stream, the user every session on a
-// host shares (Host) and Dispatch's user each write a forged lane envelope as a key of the interest
-// bucket and send every JetStream API request of theirs the server answers (apiProbes), the direct
-// get and the stored-message get of that key among them, with its reply on a check_run subject of
-// the lane, while the administrator subscribes that subject. The CI events stream stores the
-// answers, and each is either no lane envelope (an API answer, the stored-message get's among them,
-// whose value is base64 inside it) or carries every header of directGetHeaders (each direct get's,
-// whose body is the forged envelope whole). The control is the webhook listener's user publishing
-// the same kind of envelope on the lane, as its webhook route does: it is stored, and it reads as
-// an envelope with none of those headers, the one message the readers accept, so an answer that
-// read that way would fail this test.
-func TestEveryJetStreamAnswerStoredOnTheCILaneIsNoEnvelopeOrCarriesADirectGetsHeaders(t *testing.T) {
+// A user that may not publish on the CI lane can still have the server store a message in the CI
+// events stream, through the server's own client, which no permission of the user's holds back:
+// the answer to a JetStream API request whose reply subject is on the lane, a pull request's
+// delivery to such a reply subject, and a copy a stream republishes onto the lane. So the lane's
+// readers apply only the messages laneAccepts accepts, each dedupe key once, and this test holds
+// the server to what that rule relies on: every message a user other than the webhook listener has
+// stored there is refused by the rule or repeats a dedupe key the webhook listener published.
+//
+// On a real nats-server holding the CI events stream with ClickHouse's durable, the webhook
+// listener's user first publishes a lane envelope on a check_run subject of the lane, as its
+// webhook route does: the control, which the rule accepts. Then each route runs, aimed at that
+// subject or another of the lane:
+//   - the user every session on a host shares (Host) and Dispatch's user each write a forged lane
+//     envelope as a key of the interest bucket and send every JetStream API request of theirs the
+//     server answers (apiProbes), a direct get and a stored-message get of that key among them;
+//     the stream stores each answer under the lane subject, and each is no envelope or carries the
+//     direct get's headers;
+//   - an edge listener pulls its own forged publish, and the daemon pulls the host's, each through
+//     a pull consumer it creates on the notification stream; the stream stores each delivery, with
+//     no header, under the subject it was published on, which is no subject of the lane;
+//   - ClickHouse's user pulls its durable with its reply on another subject of the lane; the stream
+//     stores the control again, under the control's own subject, a repeat of its dedupe key;
+//   - a listener's own user, which owns the interest bucket, gives that bucket's stream a republish
+//     onto the lane and writes a forged envelope; the stream stores the copy under the lane
+//     subject with the republish's headers.
+//
+// The test first waits until the stream holds a copy from every route, so the rule is read over
+// each of them.
+func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKey(t *testing.T) {
 	t.Parallel()
 	grants := map[string]natsgrant.Permissions{
 		"host":             natsgrant.Host("box-c"),
 		"dispatch":         natsgrant.Dispatch("example-dispatch"),
 		"webhook listener": natsgrant.WebhookListener("hook-a"),
+		"edge":             edge(t, "edge-a", "PRIV"),
+		"daemon":           natsgrant.Daemon(),
+		"clickhouse":       natsgrant.ClickHouse(),
+		"listener":         natsgrant.Listener("hub-a"),
 	}
 	hub := startProbeHub(t, grants)
-	lane := hub.subscribe(t, laneProbe)
-	sent, forged := 0, map[string]bool{}
-	for _, role := range []string{"host", "dispatch"} {
-		conn, refusals := streamNamesConnection(t, hub.server.URL(), hub.seeds[role], role)
-		key := "$KV." + bus.InterestBucket + "." + role
-		value := forgedEnvelope(t, role)
-		forged[value] = false
-		write(t, role, conn, key, value)
-		_, err := hub.js.GetLastMsg("KV_"+bus.InterestBucket, key)
-		require.NoError(t, err, "%s: the interest bucket holds no write of its", role)
-		for _, probe := range apiProbes(t, grants[role], key) {
-			require.NoError(t, conn.PublishRequest(probe.subject, laneProbe, probe.body), "%s: %s", role, probe.subject)
-			sent++
+	for _, store := range topology.Declared() {
+		if store.Name() != topology.CIEventsStream {
+			continue
 		}
-		require.NoError(t, conn.FlushWithContext(testnats.Context(t)), "%s: flush", role)
+		for _, consumer := range store.Consumers {
+			if consumer.Config.Durable == natsgrant.ClickHouseCIDurable {
+				config := consumer.Config
+				_, err := hub.js.AddConsumer(topology.CIEventsStream, &config)
+				require.NoError(t, err, "make %s", natsgrant.ClickHouseCIDurable)
+			}
+		}
+	}
+	conns := map[string]*natsgo.Conn{}
+	refusals := map[string]<-chan error{}
+	for role := range grants {
+		conns[role], refusals[role] = streamNamesConnection(t, hub.server.URL(), hub.seeds[role], role)
+	}
+	noRefusal := func(role string) {
+		t.Helper()
+		require.NoError(t, conns[role].FlushWithContext(testnats.Context(t)), "%s: flush", role)
 		select {
-		case err := <-refusals:
-			t.Fatalf("%s: the server refused a request its grant holds: %v", role, err)
+		case err := <-refusals[role]:
+			t.Fatalf("%s: the server refused a call its grant holds: %v", role, err)
 		default:
 		}
 	}
-	received(t, "the answers on "+laneProbe, lane, sent)
 
-	hook, _ := streamNamesConnection(t, hub.server.URL(), hub.seeds["webhook listener"], "webhook listener")
 	control := forgedEnvelope(t, "webhook listener")
-	write(t, "webhook listener", hook, laneProbe, control)
-	held := awaitLaneBody(t, hub.js, control)
-	require.Greater(t, len(held), 1, "the CI events stream stores no answer, so the rule below reads nothing")
-	for _, msg := range held {
-		envelope, headers := laneEnvelope(msg.Data), headersHeld(msg.Header)
-		if string(msg.Data) == control {
-			require.True(t, envelope && len(headers) == 0, "the webhook listener's envelope reads as no accepted envelope (envelope %v, headers %v), so the rule refuses the lane's own", envelope, headers)
-			continue
+	write(t, "webhook listener", conns["webhook listener"], laneProbe, control)
+	awaitLaneBody(t, hub.js, control)
+
+	interests := "KV_" + bus.InterestBucket
+	answered := map[string]bool{}
+	for _, role := range []string{"host", "dispatch"} {
+		key := "$KV." + bus.InterestBucket + "." + role
+		value := forgedEnvelope(t, role)
+		answered[value] = true
+		write(t, role, conns[role], key, value)
+		_, err := hub.js.GetLastMsg(interests, key)
+		require.NoError(t, err, "%s: the interest bucket holds no write of its", role)
+		for _, probe := range apiProbes(t, grants[role], key) {
+			require.NoError(t, conns[role].PublishRequest(probe.subject, laneProbe, probe.body), "%s: %s", role, probe.subject)
 		}
-		require.True(t, !envelope || len(headers) > 0, "the CI events stream stores an answer of the server's that the readers would accept: %q with headers %v", msg.Data, msg.Header)
-		if _, ok := forged[string(msg.Data)]; ok && envelope {
-			require.Equal(t, directGetHeaders, headers, "a direct get's answer of a forged envelope carries %v of the headers", headers)
-			forged[string(msg.Data)] = true
-		}
+		noRefusal(role)
 	}
-	for value, seen := range forged {
-		require.True(t, seen, "the CI events stream stores no direct get's answer of %s, so the test read no forged envelope", value)
+
+	pulled := map[string]bool{}
+	for _, pull := range []struct{ writer, puller, inbox, consumer string }{
+		{"edge", "edge", natsgrant.EdgeInboxPrefix("edge-a"), "ses_probe"},
+		{"host", "daemon", "_INBOX", "daemon-probe"},
+	} {
+		subject := contracts.AgentTopicPrefix + "probe-" + pull.consumer
+		value := forgedEnvelope(t, pull.writer+" pulled by "+pull.puller)
+		pulled[value] = true
+		write(t, pull.writer, conns[pull.writer], subject, value)
+		body, err := json.Marshal(map[string]any{"stream_name": bus.Stream, "config": map[string]any{
+			"durable_name": pull.consumer, "ack_policy": "none", "deliver_policy": "all", "filter_subject": subject,
+		}})
+		require.NoError(t, err)
+		made := callStream(t, pull.puller, conns[pull.puller], refusals[pull.puller], pull.inbox+".pull-"+pull.consumer, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+pull.consumer, body)
+		require.True(t, made.answered && made.failed == nil, "%s: the server %s the create of %s", pull.puller, made, pull.consumer)
+		require.NoError(t, conns[pull.puller].PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+pull.consumer, laneProbe, []byte(`{"batch":1}`)))
+		noRefusal(pull.puller)
+	}
+
+	otherRepo := contracts.CITopicPrefix + "octo-org.other-repo.check_run"
+	require.NoError(t, conns["clickhouse"].PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+topology.CIEventsStream+"."+natsgrant.ClickHouseCIDurable, otherRepo, []byte(`{"batch":1}`)))
+	noRefusal("clickhouse")
+
+	info, err := hub.js.StreamInfo(interests)
+	require.NoError(t, err)
+	republishing := info.Config
+	republishing.RePublish = &natsgo.RePublish{Source: "$KV." + bus.InterestBucket + ".listener", Destination: laneProbe}
+	made := callStream(t, "listener", conns["listener"], refusals["listener"], "_INBOX.republish", "$JS.API.STREAM.UPDATE."+interests, configJSON(t, republishing))
+	require.True(t, made.answered && made.failed == nil, "listener: the server %s the update of %s", made, interests)
+	republished := forgedEnvelope(t, "listener")
+	write(t, "listener", conns["listener"], "$KV."+bus.InterestBucket+".listener", republished)
+
+	held := testwait.Until(t, "the CI events stream to hold a copy from every route", func() ([]*natsgo.RawStreamMsg, bool) {
+		held, read := laneMessages(hub.js)
+		if !read {
+			return held, false
+		}
+		count := func(body string) int {
+			return len(slices.DeleteFunc(slices.Clone(held), func(msg *natsgo.RawStreamMsg) bool { return string(msg.Data) != body }))
+		}
+		for value := range answered {
+			if count(value) == 0 {
+				return held, false
+			}
+		}
+		for value := range pulled {
+			if count(value) == 0 {
+				return held, false
+			}
+		}
+		return held, count(control) >= 2 && count(republished) >= 1
+	})
+
+	controlKey := dedupeKeyOf([]byte(control))
+	for _, msg := range held {
+		body := string(msg.Data)
+		headers := headersHeld(msg.Header)
+		switch {
+		case body == control:
+			require.True(t, laneAccepts(msg), "the rule refuses the webhook listener's envelope (subject %s, headers %v)", msg.Subject, headers)
+		case body == republished:
+			require.Equal(t, laneProbe, msg.Subject, "the republished copy's subject")
+			require.NotEmpty(t, headers, "the republished copy carries none of the direct get's headers: %v", msg.Header)
+			t.Logf("the republished copy, under %s, carries %v", msg.Subject, headers)
+		case pulled[body]:
+			require.False(t, strings.HasPrefix(msg.Subject, contracts.CITopicPrefix), "a pull delivery is stored under %s, a subject of the lane", msg.Subject)
+			t.Logf("a pull delivery is stored under %s with headers %v", msg.Subject, msg.Header)
+		case answered[body]:
+			require.Equal(t, directGetHeaders, headers, "a direct get's answer of a forged envelope carries %v of the headers", headers)
+		}
+		if laneAccepts(msg) {
+			require.Equal(t, controlKey, dedupeKeyOf(msg.Data), "the rule accepts a message of a key the webhook listener did not publish: %q under %s with headers %v", body, msg.Subject, msg.Header)
+		}
 	}
 }
 

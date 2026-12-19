@@ -6373,13 +6373,27 @@ lane but through JetStream (the webhook listener publishes it, and its readers p
 while a client holds a subscription to that very subject, and no set here admits one on the lane,
 so a push consumer that any user aims at the lane finds no subscriber and delivers nothing there.
 
-The server answers a JetStream API request on whatever reply subject its sender names, and a
-stream that captures that subject stores the answer, so any user that holds a JetStream request,
-every set here but `SessionPermissions`, can have an answer stored on the lane, and one that holds
-a direct get of a bucket it writes can have a body of its choice stored there with the headers of a
-direct get's answer (`Nats-Stream`, `Nats-Subject`, `Nats-Sequence`, `Nats-Time-Stamp`). No grant can
-refuse that, so a reader of the lane must accept only a lane envelope that carries none of those
-headers.
+The server sends some messages through its own client, which no permission of a user's holds back,
+so any user that holds a JetStream request, every set here but `SessionPermissions`, can have
+`ENVOY_CI_EVENTS` store a message:
+
+- An API request's answer goes to whatever reply subject its sender names. A direct get of a bucket
+  the sender writes stores a body of its choice under a lane subject, with the headers of a direct
+  get's answer (`Nats-Stream`, `Nats-Subject`, `Nats-Sequence`, `Nats-Time-Stamp`).
+- A pull request (`CONSUMER.MSG.NEXT`) delivers to its reply subject, and the stream stores each
+  delivery under the subject the message was published on, with that message's own headers. A
+  forged envelope pulled this way lands under a subject outside the lane, and a pull of ClickHouse's
+  durable stores a genuine envelope again, under its own lane subject.
+- A stream's republish onto the lane, which only the users that keep a stream's update can add,
+  stores each copy under the lane subject with all four headers above.
+
+No grant can refuse these. So a reader of the lane applies a message only when it is stored under a
+subject of the lane (its filter subject), carries none of those four headers, and reads as a lane
+envelope, and it applies each dedupe key once. `natsgrant`'s
+`TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKey` holds the server to
+that. The stream discards its oldest messages at its byte limit, so enough of these messages can
+evict genuine ones before a reader reads them. A reader must therefore record the sequences it
+lost and repair them from their source.
 
 After those entries, and in `ListenerPermissions`, `ListenerHostPermissions` and
 `WebhookListenerHostPermissions` alone, come the
