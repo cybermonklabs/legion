@@ -270,7 +270,7 @@ func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m he
 			m.what, m.role, held.Generation, held.State)
 	}
 	if held.Generation < m.sentLaunch {
-		return wait.Errorf("%s was sent at launch %d of its %s, and launch %d holds the role: it is not published to an earlier launch, and reaches the controller at the end of Envoy's keep",
+		return wait.Errorf("%s was sent at launch %d of its %s, and launch %d holds the role: it is not published to an earlier launch, and is written on its issue at the core's bound",
 			m.what, m.sentLaunch, m.role, held.Generation)
 	}
 	if m.reviews {
@@ -330,7 +330,7 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 // (beforeUndeliveredEnd), then end, where the message has one (a merge-forward ask's,
 // endMergeForwardAsk, a conflict notice's), as undelivered to no launch. Every way a held message
 // ends undelivered takes it: the workflow's rule of a merge-forward message before the core raised
-// it (mergeForwardMessage), and the core's sending it to the controller or the outage item.
+// it (mergeForwardMessage), and the core's writing it on its issue.
 func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end func(context.Context, bool, uint64) error) error {
 	if r.beforeUndeliveredEnd != nil {
 		r.beforeUndeliveredEnd(row)

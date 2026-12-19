@@ -168,8 +168,8 @@ type deliveryAnswer struct {
 // holder of the role the message waits at, as the runner reads them now (controllerHolder,
 // roleHolder; the controller first, so one project pause never publishes to the paused controller),
 // then the clock, and carries out the effects the core asked for this message, in order: a publish
-// to the recipient or to the controller, whose answer goes back to the core; a start of the
-// target; a message on the issue; an alert; a write into the outage item. A publish the listener
+// to the recipient, or to the controller for a notice addressed to it, whose answer goes back to the
+// core; a start of the target; a message on the issue; an alert. A publish the listener
 // did not take, and one the job held, which did not happen and so answers the core as failed, is
 // published again at the row's next attempt, on its backoff. A publish answered is ended by Envoy's
 // receipt and moved on by its dead letter (noticeReports), and the row runs again no later than
@@ -732,8 +732,8 @@ func (r *outbox) startQueued(ctx context.Context, tx pgx.Tx, token claim.Token, 
 // controllerHolder is what the core is told of the project's controller: no holder while no
 // controller is registered, and running while one is. No executor starts the controller, so the
 // core is never told it is startable: a registered controller whose session does not hold its role
-// live is published to again on the row's backoff (escalate answers failed), and Envoy's keep
-// bounds how long a notice waits for it before it goes into the outage item. The controller is
+// live is published to again on the row's backoff (escalate answers failed), and the core's bound
+// there bounds how long a notice waits for it before it is written on its issue. The controller is
 // eligible while its project is not paused: a person stops the controller by pausing its project.
 func (r *outbox) controllerHolder(ctx context.Context) (notice.Holder, error) {
 	session, err := r.registeredController(ctx)

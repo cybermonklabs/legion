@@ -961,9 +961,10 @@ type keptRun struct {
 // Three the machinery has are left out. A newer decision on a reference already kept replaces its
 // row (Store.AddParkedDecision), so that reference is told twice by design and "told once per
 // reference" stops meaning anything; every decision here is made on a reference of its own. The
-// outbox's own parkDecision, which keeps the decision a spec-decision notice could not deliver,
-// reaches the same record.RelayParkedDecision this test calls directly, and adds only the notice
-// routing its own tests cover. The notice the executor cannot route (errNoticeUnroutable) needs a
+// outbox's own keepIssueDecision, which keeps the decision a spec-decision notice written on its
+// issue reported, reaches the same keep (record.KeepParkedDecision) this test makes through
+// record.RelayParkedDecision, and adds only the notice routing its own tests cover. The notice the
+// executor cannot route (errNoticeUnroutable) needs a
 // record with no such issue, no tree or no recorded root, which the rest of the run reads as a
 // broken record rather than as a state the root can be in.
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {

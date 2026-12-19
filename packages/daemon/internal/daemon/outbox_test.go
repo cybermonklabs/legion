@@ -3894,12 +3894,14 @@ func outboxTreeStore(t *testing.T, pool *store.Pool, roots ...string) *store.Sto
 // outboxPublisher is the listener as a publish that it answers with err meets it: every publish
 // is recorded, kept or not, and a kept publish (PublishKept) is answered as a live holder's 200
 // when err is nil, never as kept. Its role read is fakeRoleListener's: no holder of any role until
-// a test names one (holds).
+// a test names one (holds). The publishes it answered with no error are its deliveries
+// (delivered), each of which the notice core holds until Envoy's receipt that a session took it.
 type outboxPublisher struct {
 	fakeRoleListener
-	mu      sync.Mutex
-	publish []outboxPublish
-	err     error
+	mu        sync.Mutex
+	publish   []outboxPublish
+	succeeded []outboxPublish
+	err       error
 }
 
 // outboxPublish is one publish a fake publisher recorded. keep is that the publish asked the
@@ -3924,6 +3926,9 @@ func (p *outboxPublisher) record(published outboxPublish) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.publish = append(p.publish, published)
+	if p.err == nil {
+		p.succeeded = append(p.succeeded, published)
+	}
 	return p.err
 }
 
@@ -3931,6 +3936,13 @@ func (p *outboxPublisher) publishes() []outboxPublish {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]outboxPublish(nil), p.publish...)
+}
+
+// delivered is every publish p answered with no error, in order.
+func (p *outboxPublisher) delivered() []outboxPublish {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]outboxPublish(nil), p.succeeded...)
 }
 
 func (p *outboxPublisher) topics() []string {

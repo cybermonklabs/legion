@@ -2710,7 +2710,7 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // of the workflow, a task-stopped notice its own architect stopped, an owner-step whose run ended,
 // and a close-wait notice no longer true of its issue. Before the core raised it, such a row
 // finishes with nothing published; once raised, the core withdraws nothing, so the notice is held,
-// never published to its architect, and reaches the controller at the end of Envoy's keep. A
+// never published to its architect, and written on its issue with one alert at the core's bound. A
 // catch-up that publishes records the telling
 // and forgets the decisions it named (toldKept, settleTold), but for a kept approval that the told
 // standing alone withheld from a text published under its key before that telling, which the
@@ -2984,20 +2984,25 @@ func (r *outbox) architectNoticeJob(row record.OutboxRow, payload record.Notice,
 			if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
 				return r.toldKept(ctx, tree.root.Key, key)
 			}
-			return r.noReaderNoticeDelivered(ctx, row, payload)
+			return nil
 		},
 		escalation: payload,
 		ended: func(ctx context.Context, how string) error {
-			if how != noticeToIssue {
-				return nil
+			switch how {
+			case noticeReached:
+				// A notice of a pod no path can read is delivered once a session of its architect
+				// took it, by Envoy's receipt; a publish Envoy only kept or stored is no delivery yet.
+				return r.noReaderNoticeDelivered(ctx, row, payload)
+			case noticeToIssue:
+				// A person's spec decision the notice reports is kept for the root's next architect
+				// start, which names it: the runner's bookkeeping beside the core's issue page.
+				_, key := payload.Published(row.ID)
+				if err := r.keepIssueDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
+					return err
+				}
+				return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect could not take it, so it is written on its issue")
 			}
-			// A person's spec decision the notice reports is kept for the root's next architect
-			// start, which names it: the runner's bookkeeping beside the core's issue page.
-			_, key := payload.Published(row.ID)
-			if err := r.keepIssueDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
-				return err
-			}
-			return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect could not take it, so it is written on its issue")
+			return nil
 		},
 		wakeMark: row.HeldByPause,
 	}
@@ -3070,7 +3075,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 //
 // The row goes through the notice core (runRoleNotice): the message is published to the role and
 // Envoy keeps it for the role's next session, a released role is started, and a role that cannot
-// take it, or no session of which took it within Envoy's keep, sends it to the controller. The
+// take it, or no session of which took it by the core's bound, has it written on its issue. The
 // phases the message names tell its reader which round it was for.
 func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload record.PhaseEnded) error {
 	if r.notices == nil {
@@ -3161,8 +3166,8 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 //
 // The row goes through the notice core (runRoleNotice): the prompt is published to the role and
 // Envoy keeps it for the role's next session, a released role is started, and a role that cannot
-// take it, or no session of which took it within Envoy's keep, sends it to the controller, never to
-// a message on the issue. The move back and the counts the prompt names tell its reader which round
+// take it, or no session of which took it by the core's bound, has it written on its issue with one
+// alert. The move back and the counts the prompt names tell its reader which round
 // it was for.
 func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload record.HookPrompt) error {
 	if r.notices == nil {
@@ -3266,7 +3271,7 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 			case supervise.UpdateAskAlreadyDelivered:
 				return deliveryAnswer{}, nil
 			}
-			return deliveryAnswer{}, wait.Errorf("the ask of round %s for %s is no longer owed to its %s (%s): it is not published, and reaches the controller at the end of Envoy's keep",
+			return deliveryAnswer{}, wait.Errorf("the ask of round %s for %s is no longer owed to its %s (%s): it is not published, and is written on its issue at the core's bound",
 				payload.Round, row.Issue, payload.Role, updateAskStale(outcome))
 		}})
 }

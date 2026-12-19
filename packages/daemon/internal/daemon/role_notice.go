@@ -87,7 +87,6 @@ func (r *outbox) runRoleNotice(ctx context.Context, row record.OutboxRow, m role
 			}
 			return nil
 		},
-		escalation: record.Notice{Kind: record.RoleMessageUndeliveredNotice, Role: m.role, Claim: m.token, Reason: m.message},
 		ended: func(ctx context.Context, how string) error {
 			if how == noticeToIssue {
 				r.log.Info("outbox message to a role written on its issue: the role could not take it, or no session of it took it by the core's bound",

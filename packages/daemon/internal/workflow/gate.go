@@ -417,8 +417,8 @@ func registeredVerdict(built record.DesignGate, stored *record.DesignGate, fact 
 // With notify false the review is marked processed and nothing is sent: a root waiting on a person
 // has the review named by the task that resumes it, and the mark keeps a redelivery after that
 // resume from telling it again. reviewer is the person who asked the changes, named on the notice:
-// the decision a parked tree's undelivered notice carries goes to the controller (the outbox's
-// parkDecision), which needs to know who made it.
+// the decision a parked tree's undelivered notice carries is kept for the root's next architect
+// start (the outbox's keepIssueDecision), whose task names who made it.
 //
 // Before anything is marked or sent, the gates as the record holds them now are asked whether an
 // approval of the document followed the review (SupersedingApproval), whichever path carried the review
@@ -950,10 +950,10 @@ func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.Ga
 // status after it, which the issue's Dispatch event log showed when the fact was prepared
 // (fact.StatusChangedSeq). It queues nothing, and is no silent drop: the root's own gate takes it
 // as quietly (recordHandover), and the controller is told (refuseHandover). Through applyArtifact
-// the root's own gate would write a design-approved notice that nobody in the parked tree hears,
-// which the outbox would relay to the controller (its parkDecision) with no word of the refusal,
-// so the gate's quiet record is what leaves refuseHandover's relay the one parked-decision of the
-// approval.
+// the root's own gate would write a design-approved notice that nobody in the parked tree takes,
+// which the outbox would write on its issue and keep for the root's next start (its
+// keepIssueDecision) with no word of the refusal, so the gate's quiet record is what leaves
+// refuseHandover's relay the one parked decision of the approval.
 //
 // Only an approval Dispatch records as a person's opens anything: a person's own or Dispatch's
 // carry of it (intake.DispatchArtifact.OpensGate). An approval that is no
@@ -1596,7 +1596,7 @@ func (e *Engine) seedOlderReview(ctx context.Context, tx pgx.Tx, gate record.Des
 //
 // The notice tells a person's approval, so it is asked first whether that approval is still the
 // person's word (SupersedingApproval), as every sender of one asks and as the relay of the notice
-// asks it again (NoticeSuperseded, the outbox's parkDecision): of updated, the row as this fact
+// asks it again (NoticeSuperseded, the outbox's keepIssueDecision): of updated, the row as this fact
 // writes it, under whether a person approves the step (gatesStep), for the version the notice
 // names and Dispatch's mark of that approval. One that is no longer their word is told to nobody:
 // an opening Dispatch's verdict gives on a row that records no person's approval would name a
@@ -1604,8 +1604,8 @@ func (e *Engine) seedOlderReview(ctx context.Context, tx pgx.Tx, gate record.Des
 func (e *Engine) tellArtifactOpening(ctx context.Context, tx pgx.Tx, gate, updated record.DesignGate, fact intake.DispatchArtifact,
 	carried, withApproval bool) error {
 	key := gate.Issue
-	// Who approved is named on the notice, since nobody in a parked tree hears it and the decision
-	// then goes to the controller instead (the outbox's parkDecision).
+	// Who approved is named on the notice, since nobody in a parked tree takes it and the decision
+	// is then kept for the root's next architect start (the outbox's keepIssueDecision).
 	version, review, actor := fact.Version, fact.Mark, fact.Actor.Name()
 	if !withApproval {
 		version, review, actor = updated.LatestVersion, record.EventMark{}, ""

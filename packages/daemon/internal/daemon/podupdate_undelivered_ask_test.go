@@ -490,8 +490,12 @@ func (p stoppingPublisher) PublishKept(ctx context.Context, topic, message strin
 // deadline (supervise's Machine.PublishUpdateAsk), as the outbox's own settle takes a fresh
 // context. Otherwise every ordinary stop after a delivered publish would leave the stored claim
 // unmarked, and the next boot would ask the role again. The negative control is dc009ea4, which
-// wrote the mark under the lane's context: the store refused the write as cancelled, the row
-// answered an error and the stored claim held no mark.
+// wrote the mark under the lane's context: the store refused the write as cancelled, and the
+// stored claim held no mark.
+//
+// Before the notice core, the row finished at the publish. Under it, a delivered ask is held until
+// Envoy's receipt that a session took it, so the run answers either the stop or that wait, and the
+// row runs again at the next boot, where the machine finds the mark and publishes nothing new.
 func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -504,8 +508,8 @@ func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	stopping, stop := context.WithCancel(rig.ctx)
 	defer stop()
 	rig.lane.notices = stoppingPublisher{outboxNotices: rig.listener, cancel: stop}
-	if err := rig.lane.execute(stopping, row); err != nil {
-		t.Fatalf("the ask delivered as the daemon stopped = %v, want the row finished", err)
+	if err := rig.lane.execute(stopping, row); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the ask delivered as the daemon stopped = %v, want the stop or the wait for Envoy's receipt", err)
 	}
 	if n := rig.deliveredTo(claim.RoleImplementer); n != 1 {
 		t.Fatalf("the implementer's topic was delivered %d asks, want one", n)

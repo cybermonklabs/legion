@@ -89,7 +89,7 @@ func treeRootOf(ctx context.Context, tx pgx.Tx, store record.Store, key string) 
 
 // ParkedDecisionTask is what root's architect is told at its start when the daemon kept a person's
 // decision on an issue of its tree while nobody in the tree could hear it (relayParkedDecision,
-// the outbox's parkDecision): each decision's ref, kind and author, newest first, so the architect
+// the outbox's keepIssueDecision): each decision's ref, kind and author, newest first, so the architect
 // reads what brought it back, as ResumeAwaitedRoot names an answered root's answer. Admission's
 // start carries it as its task; every later launch's ready (claimReady: a relaunch, `legion claims
 // retry`) adds what was kept since to its catch-up. When the re-admission found the root's spec
@@ -217,7 +217,7 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // (SupersedingApproval), so no task can name a kept decision that nobody asked about. A kept
 // decision is asked as its relay is: at the version reviewed, at its own place in Dispatch's log
 // and of the document reviewed (record.DecisionMark.Version, Seq, At and Artifact, which the
-// outbox's parkDecision keeps from the notice's Version, Review and Artifact). The approval is
+// outbox's keepIssueDecision keeps from the notice's Version, Review and Artifact). The approval is
 // the root's own, and it is named only while a person approves its step (record.TakesStep:
 // gates.design off asks no person, and a step the deployment stopped gating asks no person either,
 // unless it is criteria the root registered beside a deployment that gates spec and not criteria),
@@ -540,7 +540,7 @@ func (e *Engine) GatedSteps() []record.DesignStep { return e.cfg.Steps }
 // issue's spec for the spec step, which is the reference every design decision carried before a
 // deployment could gate more than one step, and the slug Dispatch files the Verification document
 // under for the criteria step. A person's decision is kept and relayed under it
-// (record.ParkedDecision.Ref, the outbox's parkDecision), and the newest decision per reference is
+// (record.ParkedDecision.Ref, the outbox's keepIssueDecision), and the newest decision per reference is
 // the one kept, so two steps of one root must answer to two references or each person's decision
 // would replace the other's.
 func stepRef(key string, step record.DesignStep) string {
@@ -569,13 +569,13 @@ func refStep(key, ref string) (record.DesignStep, bool) {
 // records every changes request it applies as told (applyArtifact), and tells one a newer review
 // already replaced without recording it, as the person's words, when no approval followed it; so a
 // notice the gate's record does not match is of a request the person has since replaced. The
-// outbox's parkDecision relays no such notice to the controller: kept, it would take the place of
-// the newer decision kept under the same document's ref, and of the claim a start holds on it. A
-// gate that records no request, or no gate of the notice's document, says nothing against it.
-// It does not decide whether the request is still the person's word, which SupersedingApproval
-// decides and parkDecision asks first (NoticeSuperseded): a request a newer one replaced
-// still is, and the workflow tells it. It decides only which request holds the document's place
-// among what is kept and relayed.
+// outbox's keepIssueDecision keeps no such notice's decision: kept, it would take the place of the
+// newer decision kept under the same document's ref, and of the claim a start holds on it. A gate
+// that records no request, or no gate of the notice's document, says nothing against it. It does
+// not decide whether the request is still the person's word, which SupersedingApproval decides and
+// keepIssueDecision asks first (NoticeSuperseded): a request a newer one replaced still is, and the
+// workflow tells it. It decides only which request holds the document's place among what is kept
+// and relayed.
 func ChangesSuperseded(gates map[record.DesignStep]record.DesignGate, issue string, notice record.Notice) bool {
 	for step, gate := range gates {
 		if stepRef(issue, step) == notice.Ref {

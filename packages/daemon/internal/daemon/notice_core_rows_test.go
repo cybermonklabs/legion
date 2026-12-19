@@ -306,6 +306,22 @@ func sessionsTakeDelivered(t *testing.T, runner *outbox, delivered []outboxPubli
 	}
 }
 
+// deliveredBy is every publish the fake listener notices delivered, for sessionsTakeDelivered: an
+// outboxPublisher's publishes answered with no error, and a holderPublisher's or a hookPublisher's
+// deliveries. Any other publisher delivers nothing a rig takes.
+func deliveredBy(notices outboxNotices) []outboxPublish {
+	switch p := notices.(type) {
+	case *outboxPublisher:
+		return p.delivered()
+	case *holderPublisher:
+		_, delivered := p.snapshot()
+		return delivered
+	case *hookPublisher:
+		return p.published()
+	}
+	return nil
+}
+
 // noticeBound is the notice core's bound at each target: Envoy's keep and its longest expiry lag
 // (noticeLimits), past which the core moves a notice on where no report came.
 const noticeBound = noticeKeep + noticeLag

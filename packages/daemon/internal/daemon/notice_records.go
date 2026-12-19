@@ -47,8 +47,10 @@ func noReaderNoticeRow(row int64, notice record.Notice) (int64, bool) {
 }
 
 // noReaderNoticeDelivered writes that a session of its architect took the publish of row, the
-// notice of a pod no path can read, under the lifecycle serializer the store's record takes. A
-// notice of any other kind writes nothing.
+// notice of a pod no path can read, under the lifecycle serializer the store's record takes. It is
+// written when the notice core ends the notice as reached, by Envoy's receipt that the session took
+// it: a publish Envoy only stored or kept is no delivery yet. A notice of any other kind writes
+// nothing.
 func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxRow, notice record.Notice) error {
 	observed, ok := noReaderNoticeRow(row.ID, notice)
 	if !ok {
