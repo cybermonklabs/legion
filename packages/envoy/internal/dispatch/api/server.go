@@ -1413,6 +1413,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.writeNeedsASignedInPerson(handler)
 		handler = s.refuseChangedLogin(handler)
 	}
+	// Just inside the prefix layer and outside every other, so a request for an ask of a project
+	// its caller does not read is marked before any layer or the handler reads the ask, and each
+	// read of it by its id answers as for an id no ask has (withinSeenAsk).
+	handler = s.withinSeenAsk(route, handler)
 	// Outside the two scope checks and outside the GET test, so it runs before them and
 	// before every handler, on a read as on a write: the whole id it resolves a path
 	// prefix into is the value the project check resolves and the value the handler

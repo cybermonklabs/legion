@@ -819,7 +819,8 @@ func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string)
 // who deleted it and when, before any model call, so nothing of it is defined and no definition is
 // stored. A document named by its id whose project caller, the request's credential, does not read
 // now (callerReads) is 404 ARTIFACT_NOT_FOUND before anything else of it is judged, by the rule
-// withinSeenDocument states.
+// withinSeenDocument states, and an ask of such a project is 404 NOT_FOUND, the answer of an
+// ask_id no ask has, by the rule withinSeenAsk states: no model is called and nothing is stored.
 func (s *server) defineSubject(ctx context.Context, input defineInput, person, caller model.Actor, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
@@ -839,17 +840,23 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 		if err != nil {
 			return defineSubject{}, err
 		}
-		if err := refuseDeletedAskDocument(ctx, s.deps.Store.Pool, subject.DocumentID); err != nil {
-			return defineSubject{}, err
-		}
-		subject.Reader = person.ID
 		project, err := readAskProject(ctx, s.deps.Store.Pool, askID)
+		if err == nil && project != "" {
+			var reads bool
+			if reads, err = s.callerReads(ctx, caller, project); err == nil && !reads {
+				err = pgx.ErrNoRows
+			}
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
 		}
 		if err != nil {
 			return defineSubject{}, err
 		}
+		if err := refuseDeletedAskDocument(ctx, s.deps.Store.Pool, subject.DocumentID); err != nil {
+			return defineSubject{}, err
+		}
+		subject.Reader = person.ID
 		rewrites, err := readAskRewrites(ctx, s.deps.Store.Pool, []string{askID})
 		if err != nil {
 			return defineSubject{}, err
