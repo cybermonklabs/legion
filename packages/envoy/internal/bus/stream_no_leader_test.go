@@ -1,12 +1,14 @@
 package bus
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,9 +113,21 @@ func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, forcing noLea
 			slices.Concat(options, []ConnectOption{WithLogger(slog.New(slog.NewJSONHandler(logs, nil)))})...)
 		done <- started{client, err}
 	}()
-	testwait.Receive(t, fmt.Sprintf("the start's %s to draw the answer of a cluster with no JetStream leader", forcing.refused), refused)
-	stopAnswering()
 	var result started
+	testwait.Until(t, fmt.Sprintf("the start's %s to draw the answer of a cluster with no JetStream leader", forcing.refused), func() (string, bool) {
+		select {
+		case <-refused:
+			return "", true
+		case result = <-done:
+			return "", true
+		default:
+		}
+		return "no send of it yet", false
+	})
+	stopAnswering()
+	if result.client != nil || result.err != nil {
+		t.Fatalf("the start returned before its %s drew the answer of a cluster with no JetStream leader: %v", forcing.refused, result.err)
+	}
 	if thaw {
 		testwait.Until(t, "the start to say it waits for a JetStream leader, or to return", func() (string, bool) {
 			select {
@@ -195,11 +209,53 @@ func TestAStartWhoseRaiseMeetsAClusterWithNoLeaderRaisesTheStreamOnceALeaderAnsw
 	if err != nil {
 		t.Fatalf("read the one-copy stream: %v", err)
 	}
+	var answer struct {
+		Error *nats.APIError `json:"error"`
+		nats.StreamInfo
+	}
+	if err := json.Unmarshal(read.Data, &answer); err != nil || answer.Error != nil || answer.Config.Replicas != 1 {
+		t.Fatalf("control: the read of the stream the second start is to be answered with = %s (error %v), want the one-copy stream", read.Data, err)
+	}
 	if _, err := startMeetingNoLeader(t, cluster, atRaise(read.Data), true, WithReplicas(3)); err != nil {
 		t.Fatalf("the start that raises the stream to three copies: %v", err)
 	}
 	if info := testnats.AwaitSettledStream(t, js, Stream); info.Config.Replicas != 3 {
 		t.Fatalf("the stream the start raised has %d copies, want 3", info.Config.Replicas)
+	}
+}
+
+// noLeaderFirstReads answers its first read of a stream 10008, as a member does while the cluster's
+// metadata group has no leader, and every later read with a stream whose leader serves
+// (servingStreamInfo). No server is behind it. The count is atomic because a read the wait
+// abandons at its limit runs on beside the next one.
+type noLeaderFirstReads struct {
+	nats.JetStreamContext
+	reads atomic.Int32
+}
+
+func (r *noLeaderFirstReads) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if r.reads.Add(1) == 1 {
+		return nil, &nats.APIError{Code: 503, ErrorCode: nats.JSErrCodeJetStreamNotAvailable, Description: "JetStream system temporarily unavailable"}
+	}
+	return servingStreamInfo(stream), nil
+}
+
+// A wait on a stream after a create, a raise or a read (awaitStream: awaitStreamLeader,
+// awaitReplicasCurrent) whose read draws 10008 reads the stream again rather than end the start:
+// the answer says the metadata group has no leader, nothing of the stream, and a member that does not
+// lead the stream answers its read so (nats-server v2.15.4 jsStreamInfoRequest,
+// server/jetstream_api.go:2110-2113). The fake answers the first read 10008 and the next with a
+// stream whose leader serves (noLeaderFirstReads).
+func TestAWaitOnAStreamWhoseReadDrawsNoLeaderReadsItAgain(t *testing.T) {
+	t.Parallel()
+	for _, step := range []streamStep{afterCreate, afterRaise, afterOpen} {
+		reads := &noLeaderFirstReads{}
+		if err := awaitStreamLeader(t.Context(), slog.New(slog.DiscardHandler), reads, step, "KV_envoy_noleader_test"); err != nil {
+			t.Fatalf("after %s: the wait = %v, want nil once a read finds the stream's leader serving", step, err)
+		}
+		if got := reads.reads.Load(); got != 2 {
+			t.Fatalf("after %s: the wait read the stream %d times, want 2: the read that drew 10008 and the one after it", step, got)
+		}
 	}
 }
 
