@@ -820,6 +820,70 @@ theorem leftFrom_leavesFor (B : Stepping) (T : Task) (d : Int64) : leftFrom B T 
     simp only [h, h', ↓reduceIte]
     exact mootOwed_leaves B T.id T.«at»
 
+/-- The place a task leaves holds no start owed to it: the form `LeavesFor` gives, for a return to another place. -/
+theorem LeavesFor_owed {B : Stepping} {T : Task} {d : Int64} (hd : d ≠ T.«at») (o : Owed)
+    (ho : o ∈ (LeavesFor B T d).s.owed) : ¬ (o.task = T.id ∧ o.place = T.«at») := by
+  rw [show LeavesFor B T d = Leaves B T.id T.«at» from if_neg hd] at ho
+  exact ((Leaves_owed B T.id T.«at» o).1 ho).2
+
+/-! ## No start stays owed at the place a move leaves (LEGION 2026-12-19 04:37:14Z, #10082 design row 3)
+
+One lemma per move of a task off a place, each over the copy's own function. The move writes the task's new place
+only from the stepping these name, so at the moment the task's standing changes `Owed` holds no start of it at the
+place it left:
+
+- `moveOn_leaves_place`: a move on, from the stepping its pass leaves (`moveOn_through`);
+- `returnWork_leaves_place`: a fail's return to another place (`returnWork_back`);
+- `returnInput_leaves_place`: an input's return to another place (`returnInput_eq`).
+
+A return to the task's own place leaves nothing, and its entry withdraws the start owed there as any entry does
+(`LeavesFor`, the `d = T.at` branch). `rejoinAttester` moots every owe of its task already (`entry_superseded`).
+
+The step-wide invariant these discharge at each move site is being proved, stacked on this head, as:
+
+```
+def OwesAtStanding (s : State) : Prop :=
+  ∀ o ∈ s.owed, ∀ t ∈ s.tasks, o.task = t.id → o.place = t.«at»
+
+theorem step_owes_at_standing (s : State) (e : Event) (h : OwesAtStanding s) :
+    OwesAtStanding (step s e).1
+```
+
+It must cover every function of `step` that writes a task's place or its owed starts: `moveOn`, `returnWork`,
+`returnInput` and `returnInputs`, `returnMoved` and `returnLacking`, `rejoinAttester`, `endHold`, `applyOnMain`,
+`settleRound`, `enter` and `enterReady`, `owe`, `mootOwed`, `closeOwed` and `leftFrom`. Its walk mirrors `KeepsPast`
+of `DoneKeptWalk.lean`: a relation over a stepping, one lemma per function with the `ok_step` dispatch, then the walk
+over `step`'s events. The three lemmas below discharge its move cases, and `Leaves_owed` its withdrawal step. -/
+
+/-- A move on leaves no start owed to the task at the place it left: `moveOn` enters the next place from
+`Leaves B T.id T.at` (`moveOn_through`), which withdraws every start owed to `T` there. -/
+theorem moveOn_leaves_place {st : Stepping} {ti : Nat} (h : (passAttested st ti).1 = false) (o : Owed)
+    (ho : o ∈ (Leaves (passAttested st ti).2 ((passAttested st ti).2.s.tasks.getD ti default).id
+      ((passAttested st ti).2.s.tasks.getD ti default).«at»).s.owed) :
+    ¬ (o.task = ((passAttested st ti).2.s.tasks.getD ti default).id ∧
+       o.place = ((passAttested st ti).2.s.tasks.getD ti default).«at») :=
+  ((Leaves_owed _ _ _ o).1 ho).2
+
+/-- A fail's return to another place leaves no start owed to the task at the place it left: `returnWork` enters the
+place it returns to from `LeavesFor st T (returnPlace T rt)` (`returnWork_back`, whose `targetOf` is this
+`returnPlace`). -/
+theorem returnWork_leaves_place {st : Stepping} {ti : Nat} {rt : Int64}
+    (hd : returnPlace (st.s.tasks.getD ti default) rt ≠ (st.s.tasks.getD ti default).«at») (o : Owed)
+    (ho : o ∈ (LeavesFor st (st.s.tasks.getD ti default) (returnPlace (st.s.tasks.getD ti default) rt)).s.owed) :
+    ¬ (o.task = (st.s.tasks.getD ti default).id ∧ o.place = (st.s.tasks.getD ti default).«at») :=
+  LeavesFor_owed hd o ho
+
+/-- An input's return to another place leaves no start owed to it at the place it left: `returnInput` enters its last
+implementing place from `leftFrom st X place` (`returnInput_eq`, `leftFrom_leavesFor`). -/
+theorem returnInput_leaves_place {st : Stepping} {id : String} {place : Int64}
+    (hd : place ≠ (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).«at») (o : Owed)
+    (ho : o ∈ (leftFrom st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place).s.owed) :
+    ¬ (o.task = (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).id ∧
+       o.place = (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).«at») := by
+  rw [leftFrom_leavesFor] at ho
+  exact LeavesFor_owed hd o ho
+
+
 /-- A move's entry from the stepping `B` the move starts at: `T` put as `T'` at its index, told the step's end,
 followed by the effects `tail` after the run's end. -/
 def EntersFrom (B : Stepping) (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) (T' : Task)
@@ -9396,6 +9460,16 @@ theorem valid_report_advances : ValidReportAdvances step := by
 
 /-- info: 'Workflow.valid_report_advances' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms valid_report_advances
+/-- info: 'Workflow.Leaves_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Leaves_owed
+/-- info: 'Workflow.moveOn_leaves_place' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms moveOn_leaves_place
+/-- info: 'Workflow.returnWork_leaves_place' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnWork_leaves_place
+/-- info: 'Workflow.returnInput_leaves_place' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnInput_leaves_place
+/-- info: 'Workflow.clause4a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms clause4a
 /-- info: 'Workflow.ValidReportAdvances.at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms ValidReportAdvances.at
 /-- info: 'Workflow.mem_put_cases' depends on axioms: [propext] -/
