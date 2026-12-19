@@ -2240,21 +2240,22 @@ type Machine struct {
 	// the prompt still on its way to its turn. Its outcome reads the mark (refused) and clears it,
 	// and so do a new send and a let-go (startSend, forgetSend). It is memory only.
 	heldSend string
-	// unansweredPrompt is the delivery id of the pending task whose send wrote its prompt's frame
-	// and had no answer within its wait (runtime.ErrPromptUnanswered, refused): the frame went out,
-	// so Oh My Pi may have taken it and be about to run its turn, which starts naming no prompt. It
-	// is set also where a turn took the task while that send was out (a kept confirmation), since
-	// that turn may have been another input's and the prompt's own turn may still come. A turn that
-	// starts while it stands is taken for that task's, in doubt (turnByUnansweredPrompt,
-	// confirmInDoubt), so the claim is read on the task's own entry through that turn and the
-	// task's own result settles it. A re-send that fails before its prompt is written leaves it
-	// standing, since that says nothing of the first prompt; the agent's own answer to a prompt of
-	// the task, a re-send's or the first prompt's arriving late (busy, refused, or a refusal with no
-	// code), clears it, since the shim answers a re-send of the same id with Oh My Pi's answer to
-	// the first prompt (refused, lateRefusal). An acknowledgement, a let-go, a turn taken for the
-	// task and the task's result clear it too (takeAck, forgetSend, beginTurn, promptResulted). It
-	// is memory only.
-	unansweredPrompt string
+	// unansweredPrompt is the pending task's send that wrote its prompt's frame and had no answer
+	// within its wait (runtime.ErrPromptUnanswered, refused): its delivery id and the request id the
+	// frame went out under. The frame went out, so Oh My Pi may have taken it and be about to run
+	// its turn, which starts naming no prompt. It is set also where a turn took the task while that
+	// send was out (a kept confirmation), since that turn may have been another input's and the
+	// prompt's own turn may still come. A turn that starts while it stands is taken for that task's,
+	// in doubt (turnByUnansweredPrompt, confirmInDoubt), so the claim is read on the task's own
+	// entry through that turn and the task's own result settles it. A re-send that fails before its
+	// prompt is written leaves it standing, since that says nothing of the first prompt; the
+	// agent's own answer to a re-send (busy, refused, or a refusal with no code) clears it, since
+	// the shim answers a re-send of the same id with Oh My Pi's answer to the first prompt
+	// (refused); so does the agent's late refusal of that very request (unansweredRefused), which
+	// is why the request is kept: a late refusal of an earlier send's request leaves a newer send's
+	// mark. An acknowledgement, a let-go, a turn taken for the task and the task's result clear it
+	// too (takeAck, forgetSend, beginTurn, promptResulted). It is memory only.
+	unansweredPrompt unansweredSend
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
 	// it the store did not take (saved), a row another write the daemon never heard of left under
 	// another id (retirePending), or the copy of an unconfirmed task's news that letGo dropped in
@@ -3008,6 +3009,11 @@ type restoredDoubt struct {
 	due      time.Time
 }
 
+// unansweredSend is a send whose prompt frame went out and had no answer within its wait
+// (Machine.unansweredPrompt): the delivery it carried and the request id it went out under, each
+// "" for none.
+type unansweredSend struct{ delivery, request string }
+
 // The events that leave a confirmation in doubt with nothing of the machine's own to settle it
 // (restoredDoubt.event): a build from the store, the read after a refused claim write's (reread)
 // or a daemon start's (NewMachine), the confirmation the question a restart leaves makes on the
@@ -3086,7 +3092,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
-	m.send, m.helloDuringSend, m.heldSend, m.unansweredPrompt, m.unsaved, m.owedWrite = nil, false, "", "", false, nil
+	m.send, m.helloDuringSend, m.heldSend, m.unansweredPrompt, m.unsaved, m.owedWrite = nil, false, "", unansweredSend{}, false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
 	m.markedThrough = 0
@@ -7943,7 +7949,7 @@ func (m *Machine) disarmAll() {
 // forgetSend drops everything the machine knew about talking to the agent it had: a new process,
 // or none, has no memory of the old one's prompts.
 func (m *Machine) forgetSend() {
-	m.send, m.helloDuringSend, m.askFirst, m.heldSend, m.unansweredPrompt = nil, false, false, "", ""
+	m.send, m.helloDuringSend, m.askFirst, m.heldSend, m.unansweredPrompt = nil, false, false, "", unansweredSend{}
 }
 
 // write runs one store write of a decision under the claim-write deadline (bounded), derived from

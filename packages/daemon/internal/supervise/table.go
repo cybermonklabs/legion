@@ -2197,7 +2197,7 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 // what a turn of the task is credited with is the one rule's (creditNews), read when the turn is
 // credited. It answers the pending delivery.
 func (m *Machine) takeAck(ev Event) *Delivery {
-	m.helloDuringSend, m.heldSend, m.unansweredPrompt = false, "", ""
+	m.helloDuringSend, m.heldSend, m.unansweredPrompt = false, "", unansweredSend{}
 	p := m.claim.Pending
 	m.awaitResult(p.ID)
 	if a, ok := ev.(PromptAcked); ok {
@@ -2386,7 +2386,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	// adopting (turnBySend), and the prompt's own turn then starts after it, naming no prompt.
 	kept := unanswered && !p.ConfirmedAt.IsZero() && !m.awaitsResult()
 	if unanswered {
-		m.unansweredPrompt = r.DeliveryID
+		m.unansweredPrompt = unansweredSend{delivery: r.DeliveryID, request: r.Request}
 	}
 	untold, cleared, handshakeMoved := false, false, false
 	switch {
@@ -2408,8 +2408,8 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		// The agent itself answered the task's prompt, refusing it; the shim fans its answer to an
 		// earlier prompt of the same id out to a re-send rather than writing the prompt again, so
 		// no prompt of the task is to run, and no later turn is taken for one.
-		if m.unansweredPrompt == r.DeliveryID {
-			m.unansweredPrompt = ""
+		if m.unansweredPrompt.delivery == r.DeliveryID {
+			m.unansweredPrompt = unansweredSend{}
 		}
 	}
 	level, msg := slog.LevelWarn, "supervise: the agent refused the prompt"
@@ -2537,8 +2537,12 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 // lost (refused). A send in flight is the newer prompt of the task, whose own outcome decides it, so
 // with one out only the mark goes.
 func (m *Machine) unansweredRefused(ctx context.Context, r StreamLateRefusal) error {
-	if m.unansweredPrompt == r.DeliveryID {
-		m.unansweredPrompt = ""
+	// The mark is the newest unanswered send's: a refusal of an earlier send's request, which can
+	// reach the machine after a newer send's own outcome, leaves it. A refusal that names no
+	// request says nothing of which send it answers, and ends the mark of its delivery.
+	mark := m.unansweredPrompt
+	if mark.delivery == r.DeliveryID && (r.Request == "" || mark.request == "" || r.Request == mark.request) {
+		m.unansweredPrompt = unansweredSend{}
 	}
 	p := m.claim.Pending
 	doubted := p != nil && p.ID == r.DeliveryID && m.send == nil &&
@@ -2887,7 +2891,7 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 				}
 			}
 		}
-		m.unansweredPrompt = ""
+		m.unansweredPrompt = unansweredSend{}
 		persist, task = func(ctx context.Context) error { return confirm(ctx, news) }, p.ID
 	}
 	// The start is dated and logged before the write, never after it: the decision this line
@@ -3391,8 +3395,8 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	if send := m.send; send != nil && send.id == r.DeliveryID {
 		send.resulted = true
 	}
-	if m.unansweredPrompt == r.DeliveryID {
-		m.unansweredPrompt = ""
+	if m.unansweredPrompt.delivery == r.DeliveryID {
+		m.unansweredPrompt = unansweredSend{}
 	}
 	if !r.AgentInvoked {
 		m.completedTask = ""

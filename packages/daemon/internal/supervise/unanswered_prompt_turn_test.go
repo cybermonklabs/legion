@@ -292,7 +292,7 @@ func TestAnUnansweredPromptsLateRefusalEndsWhatItsSendStoodFor(t *testing.T) {
 			task := h.pending()
 			sent := len(h.prompts())
 			refusal := StreamLateRefusal{Claim: testToken, DeliveryID: task.ID, Error: "the model provider refused the request",
-				Outcome: runtime.OutcomePromptRefused, Unanswered: true}
+				Outcome: runtime.OutcomePromptRefused, Unanswered: true, Request: h.prompts()[sent-1].Request}
 
 			if tc.refused {
 				h.mustQuiet(refusal)
@@ -314,6 +314,49 @@ func TestAnUnansweredPromptsLateRefusalEndsWhatItsSendStoodFor(t *testing.T) {
 			}
 			if lines := h.logs.lines(ResentInDoubtLine, task.ID); len(lines) != 0 {
 				t.Fatalf("lines of a bound's take-back = %v, want none: the refusal settled the prompt", lines)
+			}
+		})
+	}
+}
+
+// A late refusal of an unanswered send can reach the machine after a newer send of the task has
+// had its own outcome read, since the refusal comes through the stream and the claim's inbox while
+// each send posts its outcome itself: Oh My Pi refused the first prompt, the shim dropped its
+// record, and the sweep's re-send reached Oh My Pi as a real prompt and went unanswered in turn.
+// The refusal answers the first send's request, so the re-send's mark stands, and a turn that
+// starts after it, naming no prompt, is still taken for the task. The control is the refusal of
+// the re-send's own request, which ends that mark.
+func TestALateRefusalOfAnEarlierUnansweredSendLeavesTheNewerSendsMark(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refuses int
+		entry   int64
+	}{
+		{name: "the refusal names the first send's request", refuses: 0, entry: 2},
+		{name: "the refusal names the re-send's request", refuses: 1, entry: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := adoptingHarness(t)
+			servingEntryOne(t, h)
+			h.conn.FailPrompt(unansweredFrame)
+			h.must(RequestDeliver{Claim: testToken, Task: "implement the plan again", Phase: phase.Implementing, Generation: 7, Entry: 2})
+			task := h.pending()
+			// The sweep's re-send, with the agent not streaming, goes unanswered too.
+			h.observe(runtime.Alive)
+			h.conn.FailPrompt(nil)
+			prompts := h.prompts()
+			if len(prompts) < 3 || prompts[len(prompts)-2].DeliveryID != task.ID || prompts[len(prompts)-1].DeliveryID != task.ID {
+				t.Fatalf("prompts = %+v, want the task's first send and the sweep's re-send", prompts)
+			}
+			sends := prompts[len(prompts)-2:]
+
+			h.mustQuiet(StreamLateRefusal{Claim: testToken, DeliveryID: task.ID, Error: "the model provider refused the request",
+				Outcome: runtime.OutcomePromptRefused, Unanswered: true, Request: sends[tc.refuses].Request})
+			h.mustQuiet(StreamTurnStart{Claim: testToken})
+			if _, entry := h.claim().ServingAt(7, phase.Implementing, ""); entry != tc.entry {
+				t.Fatalf("in the turn after the refusal the claim serves entry %d, want %d", entry, tc.entry)
 			}
 		})
 	}

@@ -3089,7 +3089,7 @@ func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
 		return news, turnByTurnTimer
 	}
-	if p != nil && m.unansweredPrompt == p.ID {
+	if p != nil && m.unansweredPrompt.delivery == p.ID {
 		return news, turnByUnansweredPrompt
 	}
 	if m.askFirst && (p == nil || !m.askFirstNeverTakes(ctx, *p)) {
