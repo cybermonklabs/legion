@@ -37,14 +37,15 @@ type testLock struct {
 
 // holdLock takes the lock statement takes, in a transaction it leaves open, on a connection opened
 // from poolConfig, the parsed configuration of the store's pool, and returns it held. The connection
-// runs the pool's AfterConnect, the store's codec rule, as holdFacts' does, so a row it writes
-// passes the rule the daemon's writes pass, and it is opened from the parsed configuration rather
-// than the DSN, since a plain pgx.Connect would send the DSN's pool_max_conns to the server as a
-// setting. It sets idle_in_transaction_session_timeout to 0 before its begin: the store's pool
-// sets that bound (30 s), and the server would end a transaction left idle longer, dropping the
-// lock while the test still means to hold it. Everything runs on the test's own context
-// (testwait.Context), never on a call of the daemon's. The lock is let go when the test ends, if
-// the test has not let it go itself; what names it in the test's messages.
+// runs the pool's AfterConnect, the store's codec rule, as every connection of the store's pool
+// does, so a row it writes passes the rule the daemon's writes pass, and it is opened from the
+// parsed configuration rather than the DSN, since a plain pgx.Connect would send the DSN's
+// pool_max_conns to the server as a setting. It sets idle_in_transaction_session_timeout to 0
+// before its begin: the store's pool sets that bound (30 s), and the server would end a
+// transaction left idle longer, dropping the lock while the test still means to hold it.
+// Everything runs on the test's own context (testwait.Context), never on a call of the daemon's.
+// The lock is let go when the test ends, if the test has not let it go itself; what names it in
+// the test's messages.
 func holdLock(t *testing.T, poolConfig *pgxpool.Config, what, statement string, args ...any) *testLock {
 	t.Helper()
 	ctx := testwait.Context(t)
