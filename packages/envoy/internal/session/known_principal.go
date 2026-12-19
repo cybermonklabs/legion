@@ -142,13 +142,14 @@ func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission 
 // principal it registers as. Any other answer of the leader, or a read that failed, leaves the
 // compare-and-swap's ErrPrincipalUnrecorded and ErrRecordWrittenSince as RecordRegistrationWithin
 // answers it. Every other failed write is read against the leader as RecordRegistrationWithin
-// reads it.
-func (s *KnownSessions) RecordRegistrationAgainWithin(writeCtx, readCtx context.Context, admission Admission, record KnownSession) error {
+// reads it. sent is the series the caller counts this call's bucket writes on, nil for none, as
+// RecordRegistrationWithin's is.
+func (s *KnownSessions) RecordRegistrationAgainWithin(writeCtx, readCtx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {
 	if admission.notOpen {
 		return ErrKnownSessionsUnavailable
 	}
 	record.PrincipalRecorded = true
-	err := s.writeWithin(writeCtx, record, true, &admission)
+	err := s.writeWithin(writeCtx, record, true, &admission, sent)
 	switch {
 	case err == nil || errors.Is(err, ErrKnownSessionsUnavailable):
 		return err

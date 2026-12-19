@@ -112,7 +112,7 @@ func assertNothingKept(t *testing.T, client *bus.Client, role string) {
 func claimRoleWith(t *testing.T, harness listenerDeliveryHarness, sessionID, role string, entry session.SessionEntry) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	if _, err := harness.sessions.PutWithin(ctx, sessionID, entry); err != nil {
+	if _, _, err := harness.sessions.PutWithin(ctx, sessionID, entry, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	if _, err := harness.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {

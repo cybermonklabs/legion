@@ -967,7 +967,7 @@ func TestARegistrationWriteSentAgainAfterItsAnswerWasLost(t *testing.T) {
 		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.first"}, Principal: service}); err != nil {
 			t.Fatalf("record the first registration: %v", err)
 		}
-		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal)
+		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
 		if err != nil {
 			t.Fatalf("admit the registration as %q: %v", principal, err)
 		}
@@ -981,11 +981,11 @@ func TestARegistrationWriteSentAgainAfterItsAnswerWasLost(t *testing.T) {
 		admission := admit(t, known, sessionID, service)
 		useKnownKV(t, known, writesLandUnanswered{known.watch().KV().Legacy()})
 		record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: service}
-		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, record); !errors.Is(err, errWriteUnanswered) {
+		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, record, nil); !errors.Is(err, errWriteUnanswered) {
 			t.Fatalf("the first attempt answered %v; want its lost answer, %v", err, errWriteUnanswered)
 		}
 		landed := revisionOf(t, known, sessionID)
-		err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, record)
+		err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, record, nil)
 		if !errors.Is(err, ErrRecordStands) || !errors.Is(err, ErrRecordWrittenSince) || errors.Is(err, ErrPrincipalUnrecorded) {
 			t.Fatalf("the retry answered %v; want ErrRecordStands beside ErrRecordWrittenSince, for the route's 200", err)
 		}
@@ -1003,7 +1003,7 @@ func TestARegistrationWriteSentAgainAfterItsAnswerWasLost(t *testing.T) {
 		const sessionID = "ses_retry_written_since"
 		admission := admit(t, known, sessionID, person)
 		since := behindCopy(t, known, sessionID, []string{"notifications.team.between"}, clock.UnixMilli(), service, service)
-		err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: person})
+		err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: person}, nil)
 		if !errors.Is(err, ErrPrincipalUnrecorded) || !errors.Is(err, ErrRecordWrittenSince) || errors.Is(err, ErrRecordStands) {
 			t.Fatalf("the retry answered %v; want ErrPrincipalUnrecorded beside ErrRecordWrittenSince, for the route's 503", err)
 		}
@@ -1020,7 +1020,7 @@ func TestARegistrationWriteSentAgainAfterItsAnswerWasLost(t *testing.T) {
 		known := openKnown(t, now)
 		const sessionID = "ses_retry_unlanded"
 		admission := admit(t, known, sessionID, person)
-		if err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: person}); err != nil {
+		if err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: person}, nil); err != nil {
 			t.Fatalf("the retry answered %v; want nil", err)
 		}
 		if stored := storedPrincipal(t, known, sessionID); stored != person {
