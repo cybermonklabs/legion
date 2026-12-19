@@ -2021,9 +2021,10 @@ A migration creates each of the three extensions.
 A server that does not load it in `shared_preload_libraries` fails that migration, and the boot says so (`explainMigrateError`).
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
 The script creates the container with `-c pg_textsearch.compress_segments=off`, as production's Cloud SQL flag sets it, since pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end (Keyword search of the present, below).
+It also creates it with `-c max_prepared_transactions=10`, since the event horizon's tests prepare transactions, which PostgreSQL allows none of by default (Tests, below).
 It refuses a `dispatch-pg` on any other image or major.
 It refuses a stopped `dispatch-pg` on the pinned image that was created without `-c pg_textsearch.compress_segments=off`, and does not start it, since the server takes that setting from the arguments the container was created with.
-It refuses a running `dispatch-pg` on the pinned image, or one it has just started, whose server does not preload both `pg_stat_statements` and `pg_textsearch` (Tests, below), or reports `pg_textsearch.compress_segments` as anything but `off`.
+It refuses a running `dispatch-pg` on the pinned image, or one it has just started, whose server reports `max_prepared_transactions` below 10, does not preload both `pg_stat_statements` and `pg_textsearch` (Tests, below), or reports `pg_textsearch.compress_segments` as anything but `off`.
 Each refusal prints the commands that dump that container's databases and restore them into a new container on the pinned image, and the script never stops, renames, removes or recreates the old container.
 The database retains the migrated schema; tests only truncate rows they create.
 
@@ -4095,6 +4096,12 @@ A relation of that name that is no index at all is refused by name, with its rel
 An index of another name, INVALID or not, is neither dropped nor refused.
 A marked drop needs no such step: its `IF EXISTS` makes a repeat drop nothing, and a drop that failed part-way, after Postgres had marked the index INVALID, is finished by the next attempt's drop of the same index.
 The broker applies marked statements outside a transaction too; it commits each preceding transactional batch before the concurrent statement and holds a separate session key across the mixed run.
+
+`Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
+An already-applied migration takes no xid at that recheck.
+Recording the version already needs an xid, so this assigns it earlier rather than consuming another.
+The xid remains visible through the first-table locks and statements of each attempt, including lock-timeout retries, so the horizon cannot use its fast path while that attempt runs.
+Older observers remain correct: the migration takes its xid before an event default can draw an id.
 
 Every transactional migration's lock waits are bounded by the [default migration lock timeout](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) (`pgmigrate.LockTimeout`), set transaction-local in `pgmigrate.Exec` after the runner's advisory lock.
 A non-transactional migration's concurrent build or drop, and the drop of a build's leftover (below), wait up to five minutes for each lock (`pgmigrate.IndexBuildLockTimeout`), set session-local in `pgmigrate.ExecNonTransactional` after the runner's advisory lock and restored on return.
@@ -9035,7 +9042,8 @@ go vet ./...
 
 `./scripts/dev-postgres.sh` prints the database URL to set (Local Postgres, above).
 Its server preloads `pg_stat_statements` and `pg_textsearch` (`-c shared_preload_libraries=pg_stat_statements,pg_textsearch`: the argument replaces the image's own preload of `pg_textsearch`, so it names both); the priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from `pg_stat_statements` and stops where the server does not preload it.
-The script refuses a `dispatch-pg` whose server lacks either library (a container created before the script passed that argument), as it refuses one whose server runs, or would start, with pg_textsearch's segment compression on (Local Postgres, above).
+It also starts the server with `-c max_prepared_transactions=10`, since four tests prepare transactions, which PostgreSQL allows none of by default: `TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon` and `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `internal/dispatch/events`, and `TestMeaningVectorOwnerRepairPreparedTransaction` and `TestMeaningVectorRepairNamesStalledTransactions` in `internal/dispatch/store`. The first fails without them; the other three skip.
+The script refuses a `dispatch-pg` whose server lacks either library (a container created before the script passed that argument) or reports `max_prepared_transactions` below 10, as it refuses one whose server runs, or would start, with pg_textsearch's segment compression on (Local Postgres, above).
 One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
 `TestTheHistoricalApprovalReadKeepsItsAnswer` checks approval membership, versions and turn across cuts, including a later legacy writer that removes secondary membership.
 `TestTheHistoricalApprovalReadReadsOnlyMatchingAsks` measures shared blocks and event rows per call while unrelated approval histories grow.
