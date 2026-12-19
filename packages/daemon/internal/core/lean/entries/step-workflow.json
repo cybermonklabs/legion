@@ -7493,6 +7493,11 @@
       "test": "TestLean_Progress_write_selfCovered"
     },
     {
+      "name": "Workflow.Progress.write_noMergeWaits",
+      "module": "Cores.Workflow.ProgressSelfCovered",
+      "test": "TestLean_Progress_write_noMergeWaits"
+    },
+    {
       "name": "Workflow.Progress.selfStale_selfFail_fail",
       "module": "Cores.Workflow.ProgressSelfCovered",
       "test": "TestLean_Progress_selfStale_selfFail_fail"
@@ -7673,6 +7678,11 @@
       "test": "TestLean_Progress_Stalls_readmit_agent_stalls"
     },
     {
+      "name": "Workflow.Progress.Stalls.readmit_needs_noMergeWaits",
+      "module": "Cores.Workflow.ProgressStalls",
+      "test": "TestLean_Progress_Stalls_readmit_needs_noMergeWaits"
+    },
+    {
       "name": "Workflow.Progress.Stalls.reviewWrite_stalls",
       "module": "Cores.Workflow.ProgressStallsReview",
       "test": "TestLean_Progress_Stalls_reviewWrite_stalls"
@@ -7746,6 +7756,16 @@
       "name": "Workflow.Progress.Writes.ledger_gitHub",
       "module": "Cores.Workflow.ProgressWrites",
       "test": "TestLean_Progress_Writes_ledger_gitHub"
+    },
+    {
+      "name": "Workflow.Progress.Writes.heldStart_phase",
+      "module": "Cores.Workflow.ProgressWrites",
+      "test": "TestLean_Progress_Writes_heldStart_phase"
+    },
+    {
+      "name": "Workflow.Progress.Writes.closeAct_noMergeWaits",
+      "module": "Cores.Workflow.ProgressWrites",
+      "test": "TestLean_Progress_Writes_closeAct_noMergeWaits"
     },
     {
       "name": "Workflow.Witnesses.ReachFinishedOnMain.witness_stuck",

@@ -255,6 +255,7 @@ inductive ModelledWrite : State → State → Prop
   | readmit (s s' : State) : Readmitted s s' → ModelledWrite s s'
   | readmitFresh (s s' : State) : ReadmittedFresh s s' → ModelledWrite s s'
   | firstPlan (s s' : State) : FirstPlan s s' → ModelledWrite s s'
+  | runStarted (s s' : State) : RunStarted s s' → ModelledWrite s s'
   | ancestry (s : State) (tasks : List Task) : AncestryWrite s tasks → ModelledWrite s { s with tasks }
   | engineMove (s : State) (i : Nat) (t : Task) : i < s.tasks.length →
       t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
@@ -286,6 +287,7 @@ theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, E
   | readmit s' h1 => exact ⟨_, _, .readmit s s' h1⟩
   | readmitFresh s' h1 => exact ⟨_, _, .readmitFresh s s' h1⟩
   | firstPlan s' h1 => exact ⟨_, _, .firstPlan s s' h1⟩
+  | runStarted s' h1 => exact ⟨_, _, .runStarted s s' h1⟩
   | ancestry tasks h1 => exact ⟨_, _, .ancestry s tasks h1⟩
   | engineMove i t h1 h2 h3 h4 => exact ⟨_, _, .engineMove s i t h1 h2 h3 h4⟩
   | wanted out => exact ⟨_, _, .wanted s out⟩
@@ -296,11 +298,11 @@ theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, E
   | childrenHold i cw since mf h1 h2 => exact ⟨_, _, .childrenHold s i cw since mf h1 h2⟩
 
 /-- **Every engine write the copy models keeps `SelfCovered`**, wherever the written state has distinct task ids
-(`Contract`): the writes but five keep what it reads (`selfCovered_congr`); a re-admission that does not carry the
-plan and the first step's plan leave no task passed; the engine's move, the stop of a lost role and the hold on the
-issue's children each write a task that keeps its id and is not passed (verifying, done, running, held or awaiting its
-children), and keep every other task (`selfCovered_unpassed`). #10082's review handler (`reviewWrite`) and the
-unmodelled writes (`unlisted`) admit any state: `round_write_breaks`. -/
+(`Contract`): the writes but six keep what it reads (`selfCovered_congr`); a re-admission that does not carry the
+plan, the first step's plan and the run's row a first start writes leave no task passed; the engine's move, the stop of
+a lost role and the hold on the issue's children each write a task that keeps its id and is not passed (verifying,
+done, running, held or awaiting its children), and keep every other task (`selfCovered_unpassed`). #10082's review
+handler (`reviewWrite`) and the unmodelled writes (`unlisted`) admit any state: `round_write_breaks`. -/
 theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tasks.map (·.id)).Nodup)
     (h : SelfCovered s) : SelfCovered s' := by
   cases hw with
@@ -337,6 +339,10 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
     intro t ht _ hp
     rw [(hr.2.1 t ht).1.1] at hp
     exact absurd hp (by decide)
+  | runStarted s' hr =>
+    intro t ht _ hp
+    rw [(Writes.runStarted_unstarted hr t ht).1] at hp
+    exact absurd hp (by decide)
   | ancestry tasks ha =>
     obtain ⟨hl, hk⟩ := ha
     refine selfCovered_congr (s := s) rfl rfl ?_ h
@@ -364,6 +370,30 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
         «at» := 1, state := TaskAwaitingChildren, pullMergeForward := mf }) :=
       selfCovered_unpassed rfl (show TaskAwaitingChildren ≠ TaskPassed by decide) hN h
     refine selfCovered_congr ?_ ?_ ?_ hw <;> rfl
+
+/-- **Every engine write the copy models keeps `NoMergeWaits`** (no held start is a merge's, `Progress.lean`): each
+keeps the held starts but the re-admissions, whose held starts name the phases held starts before them named, or none
+(`WaitersReadAgain`, `Fact.lean`). #10082's review handler (`reviewWrite`) and the unmodelled writes (`unlisted`) admit
+any state; the statement reads `ContractL`, `NoMergeWaits` among it, of the state every write leaves. -/
+theorem write_noMergeWaits {s s' : State} (hw : ModelledWrite s s') (h : NoMergeWaits s) : NoMergeWaits s' := by
+  have hread : WaitersReadAgain s s' → NoMergeWaits s' := fun hr w hw' => by
+    rcases (hr w hw').2 with ⟨v, hv, he⟩ | he
+    · rw [← he]; exact h v hv
+    · rw [he]; decide
+  cases hw
+  case readmit hr =>
+    obtain ⟨-, -, -, -, hw', -⟩ := hr
+    exact hread hw'
+  case readmitFresh hr =>
+    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hw', -⟩ := hr
+    exact hread hw'
+  case firstPlan hr =>
+    obtain ⟨-, -, he⟩ := hr
+    rw [he]; exact h
+  case runStarted hr =>
+    obtain ⟨-, -, -, he⟩ := hr
+    rw [he]; exact h
+  all_goals exact h
 
 /-! ## The contracts the routes break, each kept by the Go (daemon-cutover 1f57adef, `packages/daemon/internal/`) -/
 
@@ -767,6 +797,8 @@ end Workflow
 
 /-- info: 'Workflow.Progress.write_selfCovered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.write_selfCovered
+/-- info: 'Workflow.Progress.write_noMergeWaits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.write_noMergeWaits
 /-- info: 'Workflow.Progress.selfStale_selfFail_fail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.selfStale_selfFail_fail
 /-- info: 'Workflow.Progress.selfCovered_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/

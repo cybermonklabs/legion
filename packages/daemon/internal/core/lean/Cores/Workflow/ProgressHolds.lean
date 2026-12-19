@@ -422,6 +422,9 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
   | firstPlan s' hr =>
     refine Or.inl fun t ht => ?_
     exact running_unheld (hr.2.1 t ht).1.1
+  | runStarted s' hr =>
+    refine Or.inl fun t ht => ?_
+    exact running_unheld (Writes.runStarted_unstarted hr t ht).1
   | ancestry tasks ha =>
     refine Or.inl (unheld_pointwise h ha.1 fun k hk => ?_)
     have he := congrArg Task.state (ha.2 k hk).1
@@ -556,7 +559,7 @@ theorem readmit_ends_waits {s s' : State} (h : Readmitted s s') :
     have hm : s'.agentWaiters.getD i default ∈ s'.agentWaiters := by
       rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
       exact List.getElem_mem hi
-    exact hw _ hm hg
+    exact (hw _ hm).1 hg
 
 /-- (6)'s control: before a re-admission, `readmit_ends_waits`' conclusion fails. In `staleFree`, which keeps the
 invariant, and in `staleChildren`, task `a` waits for its agent on a held start of its generation (M2's read). -/

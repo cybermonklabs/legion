@@ -105,7 +105,7 @@ theorem eventKeeps_awaitAgent : EventKeeps step EventAwaitAgent := by
         (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
           o.role == step.role) Core.EntrySuperseded (s.tasks.getD ti default).id
       refine waitAgent_keeps K2 (by rw [hT]; exact hlt) (by rw [hT]) hrun (by rw [hstep]) (by rw [hstep])
-        ?_ (by rw [hw]; decide) ?_ (fun x hx hne => filter_keeps hid' hx hne) _
+        ?_ (by rw [hw]; decide) ?_ (fun x hx hne => filter_keeps hid' hx hne) _ hnm
       · have hc : claimOf (forgetRunningAgent (mootOwed { s, effects := [], «at» := e.«at» }
             (fun o => o.task == (s.tasks.getD ti default).id && o.place == (s.tasks.getD ti default).«at» &&
               o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id).s

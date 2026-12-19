@@ -298,6 +298,18 @@ def RunsApart (s : State) : Prop :=
   ∀ r ∈ s.openRuns, ∀ u ∈ s.runs, r.task = u.task → r.role = u.role → r.entry = u.entry → 0 < r.entry →
     r.place = u.place ∧ r.generation = s.generation
 
+/-- No held start is a merge's: every wait for an agent stands at a step that is no merge. The core waits for an agent
+only where `agentBusy` holds (`enter`, `awaitAgent`), and that read is false at a merge (`agentBusyUnder`,
+`Step.lean:186-187`; Go's `agentBusyUnder`, `core/workflow/step.go:464-466` at #10082's head 0d2156a2); the start it keeps names
+the phase of that step (`waitAgent`, `Step.lean:129-139`). The loader reads a held start's phase from the step at the
+place of a plan row that waits for its agent (`corerun/workflowcore/settle_inputs.go:105-129`), a row only the core's
+wait writes, or, for an open start obligation, from the step at the obligation's place where the obligation's role
+works it (`openedAs`, `settle_inputs.go:173-201`), a place the core's wait opened. With `HeldStart` it gives that no
+task waiting for its agent stands at its merge (`Writes.heldStart_phase`, `ProgressWrites.lean`). -/
+def NoMergeWaits (s : State) : Prop := ∀ w ∈ s.agentWaiters, w.start.phase ≠ Merging
+
+instance (s : State) : Decidable (NoMergeWaits s) := by unfold NoMergeWaits; infer_instance
+
 /-- The proof's form of the loader's contract on every state an event reads (README, "The input's contracts"; the
 statement reads `ContractL`, `ProgressStated.lean`, which leaves out `OwesApart`): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
@@ -305,11 +317,12 @@ running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not belo
 plan's needs acyclic and one merge, and every wait for an agent the core's own (its `Episode` the `await_agent` that
 opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/settle_inputs.go:99-157`, and `adoptWaits` hands the core every other wait,
-`corerun/workflowcore/events.go:126-160`), and every need naming a task of the plan (`plan.Validate` refuses a `needs`
-word that names no task, `plan/validate.go:179, 240`). -/
+`corerun/workflowcore/events.go:126-160`), no held start a merge's (`NoMergeWaits`, kept beside `RunsApart` so the
+contract keeps its shape for the proofs that read its parts by position), and every need naming a task of the plan
+(`plan.Validate` refuses a `needs` word that names no task, `plan/validate.go:179, 240`). -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
-    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ RunsApart s ∧
+    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
 /-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
