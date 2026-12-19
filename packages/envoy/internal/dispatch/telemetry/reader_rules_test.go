@@ -313,7 +313,7 @@ func laneCases(t *testing.T, examples []laneExample) []laneCase {
 			}},
 		laneCase{name: "Dispatch's issue event on another project's form of its subject", stream: notifications, reason: "subject", rule: "topic", unruled: 1,
 			put: func(t *testing.T, l *lane) []placed {
-				return []placed{{stored: l.publish(t, otherProject, dispatchProject.Data, telemetrytest.ProducerMsgID(otherProject, dispatchProject.Data))}}
+				return []placed{{stored: l.publish(t, otherProject, dispatchProject.Data, testnatsstream.ProducerMsgID(otherProject, dispatchProject.Data))}}
 			}},
 	)
 	for _, dir := range []string{"github-delivery", "dispatch-event", "daemon-state"} {

@@ -90,7 +90,7 @@ func (s *Store) Dropped(t testing.TB) map[Drop]int {
 	if err != nil {
 		t.Fatalf("read the reader's /metrics: %v", err)
 	}
-	defer answer.Body.Close()
+	defer func() { _ = answer.Body.Close() }()
 	body, err := io.ReadAll(answer.Body)
 	if err != nil || answer.StatusCode != http.StatusOK {
 		t.Fatalf("read the reader's /metrics: %s, %v", answer.Status, err)

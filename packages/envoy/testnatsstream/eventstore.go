@@ -1,14 +1,17 @@
 package testnatsstream
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -50,6 +53,36 @@ func DurableOf(carried []string, subject string) (stream, durable string, ok boo
 		}
 	}
 	return "", "", false
+}
+
+// ProducerMsgID is the Nats-Msg-Id the producer of a message with data on subject sends, which the
+// event store's reader requires (internal/dispatch/telemetry/reader/redpanda-connect.yaml): on the
+// CI lane, the envelope's source event id (bus.Client.PublishCI); on the notification stream,
+// envelopeMsgID's key, the dedupe key where it names its event
+// (contracts.DedupeKeyNamesTheUpstreamEvent) and else the event id, with the subject
+// (bus.ForwardMsgID). That is envelopeMsgID itself for an envelope on its own topic, and Dispatch's
+// outbox's id for its copy on the project's form of an issue's subject (outbox.OwnerSubjects). A
+// delivery exception, an envelope with neither key and a body that is no envelope have none. The
+// routes' own tests (cmd/listener's TestOneRecordThroughTheListener, cmd/dispatch's
+// TestDispatchAppliesTheEventStoreAtBoot) hold the producers to the same ids through the reader.
+func ProducerMsgID(subject string, data []byte) string {
+	var item contracts.Envelope
+	if json.Unmarshal(data, &item) != nil {
+		return ""
+	}
+	if strings.HasPrefix(subject, contracts.CITopicPrefix) {
+		return item.SourceEventID
+	}
+	if strings.HasPrefix(item.Topic, bus.ExceptionTopicPrefix) {
+		return ""
+	}
+	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
+		return bus.ForwardMsgID(item.DedupeKey, subject)
+	}
+	if strings.TrimSpace(item.EventID) == "" {
+		return ""
+	}
+	return bus.ForwardMsgID(item.EventID, subject)
 }
 
 // ProvisionNotifications removes both streams the event store reads, so a test that runs on

@@ -177,7 +177,9 @@ processor_resources:
   #     members are each of their field's JSON type (a string, an integer, a map of strings, the
   #     sender object, expects_reply's false, "optional", "required" or "none"), or null, with a
   #     topic that is not empty (laneaccept.Notification); it does not take a member under another
-  #     case of its name, as encoding/json would;
+  #     case of its name, as encoding/json would. The other rules read each member they need as
+  #     encoding/json fills it whatever the rest holds, "" where it is no string, so each rule judges
+  #     one thing;
   #   - the republish id is <id>.republish.<n>, n a decimal of no leading zero from 1 to 2^64-1, its
   #     last ".republish." the one taken (laneaccept.RepublishOf);
   #   - the notification lanes judged are laneaccept.Covers': notifications.dispatch.>,
@@ -190,25 +192,32 @@ processor_resources:
     mapping: |
       let subject = @nats_subject
       let env = content().parse_json().catch(null)
+      let object = $env.type() == "object"
       let strings = ["event_id", "source", "source_event_id", "source_session", "topic", "dedupe_key", "role", "payload_summary", "payload_ref", "payload", "trace_id", "in_reply_to", "supersedes", "urgency"]
       let integers = ["issued_at", "expires_at", "kept_at"]
-      let envelope = $env.type() == "object" && $strings.all(k -> ["string", "null"].contains($env.get(k).type())) && $integers.all(k -> $env.get(k).type() == "null" || ($env.get(k).type() == "number" && $env.get(k).floor() == $env.get(k))) && ($env.mention_dedupe_keys.type() == "null" || ($env.mention_dedupe_keys.type() == "object" && $env.mention_dedupe_keys.values().all(v -> ["string", "null"].contains(v.type())))) && ($env.sender.type() == "null" || ($env.sender.type() == "object" && ["session_id", "machine", "cwd", "title"].all(k -> ["string", "null"].contains($env.sender.get(k).type())) && ($env.sender.roles.type() == "null" || ($env.sender.roles.type() == "array" && $env.sender.roles.all(r -> ["string", "null"].contains(r.type())))))) && [null, false, "optional", "required", "none"].contains($env.expects_reply) && $env.topic.or("") != ""
+      let topic = if $object && $env.topic.type() == "string" { $env.topic } else { "" }
+      let source = if $object && $env.source.type() == "string" { $env.source } else { "" }
+      let source_event_id = if $object && $env.source_event_id.type() == "string" { $env.source_event_id } else { "" }
+      let dedupe_key = if $object && $env.dedupe_key.type() == "string" { $env.dedupe_key } else { "" }
+      let event_id = if $object && $env.event_id.type() == "string" { $env.event_id } else { "" }
+      let payload = if $object && $env.payload.type() == "string" { $env.payload } else { "" }
+      let envelope = $object && $strings.all(k -> ["string", "null"].contains($env.get(k).type())) && $integers.all(k -> $env.get(k).type() == "null" || ($env.get(k).type() == "number" && $env.get(k).floor() == $env.get(k))) && ($env.mention_dedupe_keys.type() == "null" || ($env.mention_dedupe_keys.type() == "object" && $env.mention_dedupe_keys.values().all(v -> ["string", "null"].contains(v.type())))) && ($env.sender.type() == "null" || ($env.sender.type() == "object" && ["session_id", "machine", "cwd", "title"].all(k -> ["string", "null"].contains($env.sender.get(k).type())) && ($env.sender.roles.type() == "null" || ($env.sender.roles.type() == "array" && $env.sender.roles.all(r -> ["string", "null"].contains(r.type())))))) && [null, false, "optional", "required", "none"].contains($env.expects_reply) && $topic != ""
       let header = metadata("Nats-Msg-Id").or("")
       let republish = "^(.+)\\.republish\\.([1-9][0-9]*)$"
       let seq = if $header.re_match($republish) { $header.re_replace_all($republish, "$2") } else { "" }
       let republish_of = if $seq != "" && ($seq.length() < 20 || ($seq.length() == 20 && $seq <= "18446744073709551615")) { $header.re_replace_all($republish, "$1") } else { "" }
-      let names = $envelope && ($env.source == "dispatch" || $env.dedupe_key.or("").re_match("^(?:envoy\\.role\\.forward\\.)?(?:publish|agent\\.[^.]+)\\.(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$") || (["github", "slack"].contains($env.source) && $env.source_event_id.or("") != "" && $env.dedupe_key == $env.source + "." + $env.source_event_id))
-      let notification_id = if !$envelope { "" } else if $names { $env.dedupe_key.or("") + ":" + $subject } else if $env.event_id.or("").trim() == "" { "" } else { $env.event_id + ":" + $subject }
-      let event = if $envelope && $env.source == "dispatch" && $env.topic != $subject && $env.payload.type() == "string" { $env.payload.parse_json().catch(null) } else { null }
-      let project_form = $event.type() == "object" && $event.project.type() == "string" && $event.project != "" && $event.issue_key.type() == "string" && $event.type.type() == "string" && $event.artifact_id == null && $env.topic == "notifications.dispatch.issue." + $event.issue_key + "." + $event.type && $subject == "notifications.dispatch.issue." + $event.project + "." + $event.issue_key + "." + $event.type
-      let ci_id = if $envelope && $env.topic.has_prefix("notifications.ci.") && $env.source_event_id.type() == "string" { $env.source_event_id } else { "" }
+      let names = $source == "dispatch" || $dedupe_key.re_match("^(?:envoy\\.role\\.forward\\.)?(?:publish|agent\\.[^.]+)\\.(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$") || (["github", "slack"].contains($source) && $source_event_id != "" && $dedupe_key == $source + "." + $source_event_id)
+      let notification_id = if $topic == "" { "" } else if $names { $dedupe_key + ":" + $subject } else if $event_id.trim() == "" { "" } else { $event_id + ":" + $subject }
+      let event = if $source == "dispatch" && $topic != "" && $topic != $subject && $payload != "" { $payload.parse_json().catch(null) } else { null }
+      let project_form = $event.type() == "object" && $event.project.type() == "string" && $event.project != "" && $event.issue_key.type() == "string" && $event.type.type() == "string" && $event.artifact_id == null && $topic == "notifications.dispatch.issue." + $event.issue_key + "." + $event.type && $subject == "notifications.dispatch.issue." + $event.project + "." + $event.issue_key + "." + $event.type
+      let ci_id = if $topic.has_prefix("notifications.ci.") { $source_event_id } else { "" }
       meta legion_direct_get = ["Nats-Stream", "Nats-Sequence", "Nats-Subject", "Nats-Time-Stamp"].any(h -> metadata(h).or("") != "")
       meta legion_lane_owned = $subject.has_prefix("notifications.dispatch.") || $subject.has_prefix("notifications.github.") || $subject.re_match("^notifications\\.legion\\.[^.]+\\.state$")
       meta legion_envelope = $envelope
-      meta legion_owner_subject = $envelope && ($env.topic == $subject || $project_form)
+      meta legion_owner_subject = $topic != "" && ($topic == $subject || $project_form)
       meta legion_notification_id = $notification_id
       meta legion_notification_id_ok = $notification_id != "" && ($header == $notification_id || $republish_of == $notification_id)
-      meta legion_ci_envelope = $ci_id != ""
+      meta legion_ci_envelope = $envelope && $ci_id != ""
       meta legion_ci_id = $ci_id
       meta legion_ci_id_ok = $ci_id != "" && ($header == $ci_id || $republish_of == $ci_id)
 

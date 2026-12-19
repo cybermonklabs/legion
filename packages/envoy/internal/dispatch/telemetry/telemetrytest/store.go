@@ -15,7 +15,6 @@ package telemetrytest
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,8 +25,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage/helper"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -347,8 +344,8 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 
 // Direct is the direct sender: it builds each message of p with its route's own function
 // (Publish.Messages), publishes it on its subject under the Nats-Msg-Id its producer sends
-// (ProducerMsgID), so the stream and the reader judge it as they judge the producer's, and reads
-// back what the stream stored.
+// (testnatsstream.ProducerMsgID), so the stream and the reader judge it as they judge the
+// producer's, and reads back what the stream stored.
 func Direct(t testing.TB, s *Store, p Publish) Sent {
 	t.Helper()
 	messages, err := p.Messages()
@@ -358,7 +355,7 @@ func Direct(t testing.TB, s *Store, p Publish) Sent {
 	sent := Sent{Duplicate: len(messages) > 0}
 	for _, message := range messages {
 		msg := &nats.Msg{Subject: message.Subject, Data: message.Data}
-		if id := ProducerMsgID(message.Subject, message.Data); id != "" {
+		if id := testnatsstream.ProducerMsgID(message.Subject, message.Data); id != "" {
 			msg.Header = nats.Header{nats.MsgIdHdr: []string{id}}
 		}
 		ack, err := s.JS.PublishMsg(msg)
@@ -376,35 +373,6 @@ func Direct(t testing.TB, s *Store, p Publish) Sent {
 		sent.Duplicate = sent.Duplicate && ack.Duplicate
 	}
 	return sent
-}
-
-// ProducerMsgID is the Nats-Msg-Id the producer of a message with data on subject sends, which the
-// reader's rules require (reader/redpanda-connect.yaml): on the CI lane, the envelope's source event
-// id (bus.Client.PublishCI); on the notification stream, bus.envelopeMsgID's key, the dedupe key
-// where it names its event (contracts.DedupeKeyNamesTheUpstreamEvent) and else the event id, with
-// the subject (bus.ForwardMsgID). That is bus.envelopeMsgID itself for an envelope on its own topic,
-// and Dispatch's outbox's id for its copy on the project's form of an issue's subject
-// (outbox.OwnerSubjects). A delivery exception, an envelope with neither key and a body that is no
-// envelope have none. The routes' own tests (cmd/listener's TestOneRecordThroughTheListener,
-// cmd/dispatch's event store boot test) hold the producers to the same ids through the reader.
-func ProducerMsgID(subject string, data []byte) string {
-	var item contracts.Envelope
-	if json.Unmarshal(data, &item) != nil {
-		return ""
-	}
-	if strings.HasPrefix(subject, contracts.CITopicPrefix) {
-		return item.SourceEventID
-	}
-	if strings.HasPrefix(item.Topic, bus.ExceptionTopicPrefix) {
-		return ""
-	}
-	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		return bus.ForwardMsgID(item.DedupeKey, subject)
-	}
-	if strings.TrimSpace(item.EventID) == "" {
-		return ""
-	}
-	return bus.ForwardMsgID(item.EventID, subject)
 }
 
 // Message is one NATS message: its subject and its bytes.
