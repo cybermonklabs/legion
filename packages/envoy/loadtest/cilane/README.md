@@ -92,6 +92,8 @@ load.sh refuses (exit 64) a rates file with two phases of one name, before it st
 A send of `cilanehub replay` or a message of `cilanehub flood` due while the rig was stopped, as a shared build node stops it for about 250 ms, goes out late, never dropped, and the sends due meanwhile go out at once after it; so does a send that finds every slot of the replay's `concurrency` taken.
 A schedule keeps up when it issued every scheduled send, at least 99% of them within the phase's window (its `duration` from the schedule's start, and 100 ms for the send due at its end), and its last within 10 s after the window.
 A sender that cannot keep up with its rate falls further behind each second and below that 99%; one stopped for a moment catches up.
+A send not issued by the window's end and the 10 s grace has failed the phase already, so the generator issues nothing after them: a listener that answers nothing ends the phase there, not hours later.
+A pause anywhere but the phase's last moments leaves its window whole; one that runs to the window's end may leave out of it only the 1% the floor allows, about 100 ms and 1% of the duration of sending: 3.1 s for a 5-minute phase, 18.1 s for a 30-minute one, and 0.3 s for the 20-second base phase of `rates-smoke.json`, whose short phases a 500 ms pause at their end fails.
 
 | Check | Passes when |
 | --- | --- |
@@ -102,7 +104,7 @@ A sender that cannot keep up with its rate falls further behind each second and 
 | `no-5xx` | no send was answered 5xx or failed |
 | `schedule` | `cilanehub replay` issued every scheduled send of every class, the corpus included, and kept up with each schedule, each class's schedule was within 1% of its rate, and every answer was 2xx |
 | `flood-<kind>` | the stream acknowledged every message the flood's schedule asked for, and the flood kept up with its schedule |
-| `<class>-lateness`, `flood-<kind>-lateness` | an `INFO` line, never gated: the largest lateness of a send of the class or flood, and its count of sends later than 100 ms (`UNKNOWN` when the replay or the flood reported none) |
+| `<class>-lateness`, `flood-<kind>-lateness` | an `INFO` line, never gated: the largest lateness of a send of the class or flood, and its count of sends later than 100 ms; `PASS` says only that the replay or the flood reported them, `UNKNOWN` that it reported none |
 | `no-stray-or-double` | no stored id was unsent, none is no delivery GUID, none is stored twice, no kind but a lane class's holds a message that is not a flood's, and no kind but a flood's holds a flood message |
 | `stream-kept-all` | the stream dropped no message: its first sequence is 1 and it holds every sequence to its last |
 | `clickhouse-ci-pending` | at the end, `clickhouse-ci` holds every message of the stream pending |
