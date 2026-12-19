@@ -638,6 +638,9 @@ interface AwaitedRow {
   readonly key: string
   readonly uuid?: string
   readonly written?: () => Promise<void>
+  /** Its place among the rows this router expected (`expectRow`): a row held while a Send of its
+   *  words wrote goes only to a Send expected before that row came (`endWrite`). */
+  readonly order: number
 }
 
 export interface UserTurnRouterOptions {
@@ -958,10 +961,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** The pictures this session has been shown, so one is sent once (`withDeliveredPictures`). */
   const shownPictures = new Set<string>()
   const awaited: AwaitedRow[] = []
-  /** The awaited Sends that took a row by its words alone, by that row, newest kept
-   *  (`AWAITED_ROWS_MAX`): where the mod then names the row as another Send's, the Send that
-   *  took it waits for its own row again (`giveBackWordsTake`). */
-  const wordsTakes = new Map<string, AwaitedRow>()
+  /** How many rows this router has expected (`expectRow`), which orders each `AwaitedRow`. */
+  let expectations = 0
+  /** The Sends of a terminal session whose write the mod has not answered yet (`inject`). A row
+   *  the mod wrote carries no line's id, so only its words tie it to a Send, and while a Send of
+   *  those words writes, the row may be that Send's own, which only the write's answer can tell:
+   *  an answer that names a row makes the row that Send's, and an answer of "prompt", which names
+   *  none, lets the Send take a row by its words from then on (`ModSession.deliver`). */
+  const writing = new Set<AwaitedRow>()
+  /** The rows of a terminal session that came while a Send of their words wrote, oldest first
+   *  (`AWAITED_ROWS_MAX`), each with its words and how many rows had been expected when it came
+   *  (`endWrite`). */
+  const held: { readonly row: string; readonly words: string; readonly expected: number }[] = []
   /** The user rows this session saw that matched no message, each with when it came, oldest first
    *  (`UNMATCHED_ROWS_MAX`, `UNMATCHED_ROW_MS`). */
   const unmatched = new Map<string, number>()
@@ -1338,20 +1349,56 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const takeAwaited = (index: number, row: string): void => {
     const [taken] = awaited.splice(index, 1)
     if (taken === undefined) return
-    if (taken.uuid === undefined) rememberBoundedEntry(wordsTakes, row, taken, AWAITED_ROWS_MAX)
     record(row, taken.messageId, taken.uuid === undefined ? "words" : "identity")
     void taken
       .written?.()
       .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
   }
 
-  /** Gives the row `row`, which the mod named as the message `messageId`'s, to that message
-   *  alone: an awaited Send of another message that took the row by its words before the mod's
-   *  answer waits for its own row again, so that row is recorded and tagged when it comes. */
-  const giveBackWordsTake = (row: string, messageId: string): void => {
-    const taken = wordsTakes.get(row)
-    wordsTakes.delete(row)
-    if (taken !== undefined && taken.messageId !== messageId) awaited.unshift(taken)
+  /** Takes a row the mod wrote in a terminal session, whose words `said` gives: the row is held
+   *  while a Send of those words writes (`writing`), and otherwise the first awaited Send of those
+   *  words that the mod answered "prompt" takes it. */
+  const takeByWords = (row: string, said: () => string): void => {
+    const sameWords = (send: AwaitedRow): boolean =>
+      comparableLines(send.body).join("\n") === said()
+    if ([...writing].some(sameWords)) {
+      held.push({ row, words: said(), expected: expectations })
+      for (const dropped of held.splice(0, Math.max(0, held.length - AWAITED_ROWS_MAX))) {
+        options.log?.(
+          `row ${dropped.row}, held while a Send of its words wrote, is no Send's: more than ${AWAITED_ROWS_MAX} rows are held`,
+        )
+      }
+      return
+    }
+    const index = awaited.findIndex(
+      (send) => send.uuid === undefined && !writing.has(send) && sameWords(send),
+    )
+    if (index >= 0) takeAwaited(index, row)
+  }
+
+  /** Ends the write of the terminal Send `send` (`writing`). Once no Send of its words writes,
+   *  each row held for those words goes, oldest first, to the first awaited Send of them that the
+   *  mod answered "prompt" and that was expected before the row came. A row recorded as a message
+   *  meanwhile, as the row the write's answer named is, or one no such Send waits for, is no
+   *  Send's by its words. */
+  const endWrite = (send: AwaitedRow): void => {
+    writing.delete(send)
+    const words = comparableLines(send.body).join("\n")
+    const sameWords = (other: AwaitedRow): boolean =>
+      comparableLines(other.body).join("\n") === words
+    if ([...writing].some(sameWords)) return
+    for (const row of held.filter((row) => row.words === words)) {
+      held.splice(held.indexOf(row), 1)
+      if (state.messageOf(row.row) !== undefined) continue
+      const index = awaited.findIndex(
+        (other) =>
+          other.uuid === undefined &&
+          !writing.has(other) &&
+          other.order <= row.expected &&
+          sameWords(other),
+      )
+      if (index >= 0) takeAwaited(index, row.row)
+    }
   }
 
   /** Remembers the user row `row`, which matched no message, for a line that may name it later
@@ -1454,6 +1501,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       key,
       ...(uuid === undefined ? {} : { uuid }),
       ...(written === undefined ? {} : { written }),
+      order: ++expectations,
     }
     awaited.push(row)
     while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()
@@ -1916,15 +1964,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const { inbox } = options
       if (inbox === undefined) {
         let recovered = false
-        const started = await begin((expected) =>
-          session.deliver({
+        const started = await begin((expected) => {
+          writing.add(expected)
+          return session.deliver({
             content: blocks,
             ...(envelope?.event_id === undefined ? {} : { eventId: envelope.event_id }),
             messageId: turn.messageId,
             text: turn.body,
             recordRecovered: async (uuid) => {
               forgetRow(expected)
-              giveBackWordsTake(uuid, turn.messageId)
               recovered = true
               const landed = state.delivered(uuid, turn.messageId, "identity")
               // The record and the take after it are one write the router keeps (`idle`).
@@ -1940,25 +1988,27 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               forgetRow(expected)
               void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
             },
-          }),
-        )
+          })
+        })
         if (typeof started !== "object" || !("writing" in started)) return started
         let row: string | undefined
         try {
           row = await started.writing
         } catch (error) {
           forgetRow(started.expected)
+          endWrite(started.expected)
           if (!(error instanceof ComposerSendRefused)) throw error
           await post(delivery, { error: error.message })
           return "refused"
         }
-        // The mod named the Send's row, so the Send waits for no row of its words any more, and
-        // no other Send keeps that row.
+        // The mod named the Send's row, so the Send waits for no row of its words any more.
         if (row !== undefined) {
           forgetRow(started.expected)
-          giveBackWordsTake(row, turn.messageId)
           record(row, turn.messageId, "identity")
         }
+        // The answer ends the write: a Send the mod took as a prompt, which names no row, takes a
+        // row of its words from now on, and a row held for those words can go to it.
+        endWrite(started.expected)
         // A recovered composer prompt is a native row too, recorded by its own uuid.
         if (row !== undefined || recovered) await written?.()
       } else {
@@ -3236,7 +3286,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // drift from it, but it reads the streamed row - a frame any client of the bus can
       // publish - by a check of its own first (`turnSaysBody` and `rowLines`,
       // `packages/dispatch/web/src/features/agent-view/conversation.ts`).
-      // The row's words are read once, and only where an awaited row has no id to match.
+      // The row's words are read once, and only where a Send of a terminal session waits or writes.
       let words: string | undefined
       const said = (): string => (words ??= comparableLines(rowText(message.content)).join("\n"))
       // In a Legion pane the bridge writes a Send's line under the line's own row id
@@ -3246,15 +3296,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // words is not that Send's, and the same words do not make it the same message: it can be
       // another attempt's, or another message's, which the session tags by its own record
       // (`UserTurnState.messageOf`). The words decide only where the mod wrote the row, which
-      // carries no such id, and only for a row not recorded as a message already, as the row the
-      // mod answered a Send's write with is: another awaited Send of the same words is not that
-      // row's.
+      // carries no such id, only for a row not recorded as a message already, as the row the mod
+      // answered a Send's write with is, and only for a Send the mod took as a prompt, whose
+      // answer named no row (`takeByWords`).
       const recorded = state.messageOf(event.uuid) !== undefined
-      const index = awaited.findIndex((row) =>
-        row.uuid === undefined
-          ? !recorded && comparableLines(row.body).join("\n") === said()
-          : row.uuid === line,
-      )
+      const index = awaited.findIndex((row) => row.uuid === line)
       if (index >= 0) takeAwaited(index, event.uuid)
       // A user row no line matched can be one the bridge handed over again under a row id of its
       // own, which the line's take names only later (`rehanded`).
@@ -3265,7 +3311,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         event.door !== "tool-result"
       ) {
         rememberUnmatched(event.uuid)
-      }
+      } else if (!recorded) takeByWords(event.uuid, said)
     },
   }
 }

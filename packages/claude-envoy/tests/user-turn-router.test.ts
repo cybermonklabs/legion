@@ -1168,24 +1168,40 @@ test("a terminal session's row of a Send shows it delivered, after a restart too
   }
 })
 
-/** The second message of the terminal rows below, whose words are the first's. */
+/** The second and third messages of the terminal rows below, whose words are the first's. */
 const SAME_WORDS_SECOND = "44444444-4444-4444-8444-444444444444"
+const SAME_WORDS_THIRD = "55555555-5555-4555-8555-555555555555"
 
-/** A terminal session whose mod answers each Send's write as `answers` gives, in order, accepting
- *  each message with the words "ship it"; `append` reports a user row of those words. */
+/** A terminal session whose mod answers each Send's write as `answers` gives, in order, and as a
+ *  prompt past them. Each message is accepted with the words "ship it" and a write receipt still
+ *  to post, and `receipts` lists the messages whose receipt posted, in order. `send` routes a Send
+ *  of those words as the message it names, and `append` reports a user row of them. */
 async function sameWordsSession(answers: readonly Answer<"session.message">[]): Promise<{
   readonly session: Harness
   readonly mod: FakeMod
+  readonly send: (messageId: string) => Promise<boolean | "withdrawn" | "refused">
   readonly append: (uuid: string) => void
+  readonly receipts: readonly string[]
 }> {
   let writes = 0
+  const receipts: string[] = []
   const mod = fakeMod({
     "session.message": (args) => answers[writes++]?.(args) ?? { as: "prompt" },
   })
+  const stored = (id: string) => ({ message_id: id, body: "ship it", delivery: "steer" })
   const session = await harness({
     link: mod.link,
-    accept: (id) => ({ message_id: id, body: "ship it", delivery: "steer" }),
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async (id: string) => ({ ...stored(id), write_receipt: "pending" }),
+        confirmMessageDeliveryWritten: async (id: string) => {
+          receipts.push(id)
+          return { ...stored(id), write_receipt: "written" }
+        },
+      }) as unknown as DispatchClient,
   })
+  const send = (messageId: string) =>
+    session.router.route(frame(personSends("ship it", { messageId, eventId: `evt-${messageId}` })))
   const append = (uuid: string): void =>
     session.observe({
       kind: "append",
@@ -1194,7 +1210,7 @@ async function sameWordsSession(answers: readonly Answer<"session.message">[]): 
       origin: { kind: "sdk" },
       message: { type: "user", content: [{ type: "text", text: "ship it" }] },
     })
-  return { session, mod, append }
+  return { session, mod, send, append, receipts }
 }
 
 // Two Sends of the same words in a terminal session: the mod answers the first one's write with
@@ -1211,14 +1227,12 @@ test.each([
 ] as const)(
   "in a terminal session, a row the mod answered a Send's write with stays that Send's, marked, and another Send of the same words takes only its own row, where %s",
   async (_name, appends) => {
-    const { session, append } = await sameWordsSession([() => ({ as: "row", uuid: "row-first" })])
+    const { session, send, append } = await sameWordsSession([
+      () => ({ as: "row", uuid: "row-first" }),
+    ])
     try {
-      expect(await session.router.route(frame(personSends("ship it")))).toBe(true)
-      expect(
-        await session.router.route(
-          frame(personSends("ship it", { messageId: SAME_WORDS_SECOND, eventId: "evt-second" })),
-        ),
-      ).toBe(true)
+      expect(await send(MESSAGE)).toBe(true)
+      expect(await send(SAME_WORDS_SECOND)).toBe(true)
       for (const row of appends) append(row)
       await session.router.idle()
       expect(session.state.messageOf("row-first")).toBe(MESSAGE)
@@ -1236,35 +1250,195 @@ test.each([
   },
 )
 
-// In a terminal session the mod takes a Send as a prompt, which answers no row, so the Send waits
-// for a row of its words. A second Send of the same words follows, and its row's append comes
-// before the mod's answer to its write: the waiting Send takes that row by its words, and the
-// answer then names it as the second Send's. The waiting Send waits for its own row again, so its
-// row, when it comes, is recorded and tagged as its message. Control: a Send whose row the answer
-// takes back stays unwaited, so its own row goes unrecorded and the live view draws it untagged.
-test("in a terminal session, a Send that took another Send's row by its words before the mod named that row waits for its own row again", async () => {
-  let answer: (result: ModCallResults["session.message"]) => void = () => undefined
-  const named = new Promise<ModCallResults["session.message"]>((resolve) => {
-    answer = resolve
-  })
-  const { session, mod, append } = await sameWordsSession([() => ({ as: "prompt" }), () => named])
+/** A Send's write that never answers, unless the test settles it: the mod's answer to it. */
+function pendingAnswer(): {
+  readonly answer: Answer<"session.message">
+  readonly settle: (result: ModCallResults["session.message"]) => void
+  readonly lose: () => void
+} {
+  const answered = Promise.withResolvers<ModCallResults["session.message"]>()
+  // An answer lost before the write asks for it rejects with nothing waiting on it yet.
+  void answered.promise.catch(() => undefined)
+  return {
+    answer: () => answered.promise,
+    settle: answered.resolve,
+    lose: () => answered.reject(new Error("the mod's answer was lost")),
+  }
+}
+
+/** The answers that end a Send's write other than as a prompt: the row it names, a row the
+ *  session refuses, and a prompt it drops. */
+const NAMES_ITS_ROW = { as: "row", uuid: "row-second" } as const
+const REFUSES_THE_ROW = { as: "row", deny: "the session is busy" } as const
+const DROPS_THE_PROMPT = { as: "prompt", deny: "a UserPromptSubmit hook blocked it" } as const
+
+// Schedule A, in a terminal session: the mod takes the first Send as a prompt, which names no
+// row, so it waits for a row of its words, and a second Send of the same words is still writing
+// when a row of those words comes. The row may be the writing Send's own, which only the answer
+// to that write can tell, so it is held, untagged and with no receipt posted, until the write
+// ends; then it goes to the waiting Send, whose receipt posts then. However the write ends, the
+// waiting Send gets its own row, and a third Send of the words that the mod takes as a prompt
+// later gets its row and its receipt. Controls: a writing Send that takes a row by its words, and
+// held rows that no end of a write gives out.
+test.each([
+  [
+    "the answer names the writing Send's row, which came first",
+    NAMES_ITS_ROW,
+    ["row-second", "row-first"],
+    [],
+  ],
+  [
+    "the answer names the writing Send's row, and the waiting Send's row comes after it",
+    NAMES_ITS_ROW,
+    ["row-second"],
+    ["row-first"],
+  ],
+  ["the session refuses the writing Send's row", REFUSES_THE_ROW, ["row-first"], []],
+  ["the session drops the writing Send's prompt", DROPS_THE_PROMPT, ["row-first"], []],
+] as const)(
+  "in a terminal session, a row of a Send's words that comes while another Send of them writes is held until that write ends, where %s",
+  async (_name, end, before, after) => {
+    const write = pendingAnswer()
+    const { session, mod, send, append, receipts } = await sameWordsSession([
+      () => ({ as: "prompt" }),
+      write.answer,
+    ])
+    try {
+      expect(await send(MESSAGE)).toBe(true)
+      const writing = send(SAME_WORDS_SECOND).catch(() => "rejected")
+      await waitFor(async () => mod.madeOf("session.message").length === 2, "the second write")
+      for (const row of before) append(row)
+      await session.router.idle()
+      for (const row of before) expect(session.state.messageOf(row)).toBeUndefined()
+      expect(receipts).toEqual([])
+      write.settle(end)
+      await writing
+      for (const row of after) append(row)
+      await session.router.idle()
+      expect(session.state.messageOf("row-first")).toBe(MESSAGE)
+      expect(session.state.deliveredRowLink(MESSAGE)).toBe("words")
+      const named = end === NAMES_ITS_ROW
+      expect(session.state.messageOf("row-second")).toBe(named ? SAME_WORDS_SECOND : undefined)
+      expect(await send(SAME_WORDS_THIRD)).toBe(true)
+      append("row-third")
+      await session.router.idle()
+      expect(session.state.messageOf("row-third")).toBe(SAME_WORDS_THIRD)
+      expect([...receipts].sort()).toEqual(
+        named ? [MESSAGE, SAME_WORDS_SECOND, SAME_WORDS_THIRD] : [MESSAGE, SAME_WORDS_THIRD],
+      )
+    } finally {
+      await session.close()
+    }
+  },
+)
+
+// Schedule B, in a terminal session: the mod's answer to the first Send's write is lost, so its
+// frame waits for Envoy to send it again, and its row, which Claude Code writes late, comes while
+// a second Send of the same words writes. Only the answer to that write can tell whose the row
+// is, so the row is held. An answer that names the writing Send's own row leaves the held row no
+// Send's; an answer of "prompt" gives it to the writing Send, whose receipt posts then, since the
+// mod did take that Send; a write whose row the session refuses takes nothing and posts no
+// receipt. A third Send of the words that the mod takes as a prompt later gets its row and its
+// receipt. Controls: a writing Send that takes a row by its words, and held rows that no end of a
+// write gives out.
+test.each([
+  ["the answer names the writing Send's own row", NAMES_ITS_ROW, undefined, [SAME_WORDS_SECOND]],
+  [
+    "the answer takes the writing Send as a prompt",
+    { as: "prompt" },
+    SAME_WORDS_SECOND,
+    [SAME_WORDS_SECOND],
+  ],
+  ["the session refuses the writing Send's row", REFUSES_THE_ROW, undefined, []],
+] as const)(
+  "in a terminal session, a late row of a Send whose answer was lost, coming while another Send of its words writes, is held, where %s",
+  async (_name, end, lateRowOf, posted) => {
+    const lost = pendingAnswer()
+    const write = pendingAnswer()
+    const { session, mod, send, append, receipts } = await sameWordsSession([
+      lost.answer,
+      write.answer,
+    ])
+    try {
+      const unanswered = send(MESSAGE).catch(() => "rejected")
+      lost.lose()
+      await unanswered
+      const writing = send(SAME_WORDS_SECOND).catch(() => "rejected")
+      await waitFor(async () => mod.madeOf("session.message").length === 2, "the second write")
+      append("row-first")
+      await session.router.idle()
+      expect(session.state.messageOf("row-first")).toBeUndefined()
+      expect(receipts).toEqual([])
+      write.settle(end)
+      await writing
+      append("row-second")
+      await session.router.idle()
+      expect(session.state.messageOf("row-first")).toBe(lateRowOf)
+      expect(session.state.messageOf("row-second")).toBe(
+        end === NAMES_ITS_ROW ? SAME_WORDS_SECOND : undefined,
+      )
+      expect(receipts).toEqual([...posted])
+      expect(await send(SAME_WORDS_THIRD)).toBe(true)
+      append("row-third")
+      await session.router.idle()
+      expect(session.state.messageOf("row-third")).toBe(SAME_WORDS_THIRD)
+      expect([...receipts].sort()).toEqual([...posted, SAME_WORDS_THIRD])
+    } finally {
+      await session.close()
+    }
+  },
+)
+
+// In a terminal session the row of a Send that the mod takes as a prompt can come before the mod's
+// answer to its write. Until that answer the row may be the Send's own or not, so it is held,
+// untagged and with no receipt posted, and the answer of "prompt" gives it to the Send, whose
+// receipt posts then. Control: held rows that no end of a write gives out.
+test("in a terminal session, a Send's row that comes before the mod takes the Send as a prompt is the Send's once the answer comes", async () => {
+  const write = pendingAnswer()
+  const { session, mod, send, append, receipts } = await sameWordsSession([write.answer])
   try {
-    expect(await session.router.route(frame(personSends("ship it")))).toBe(true)
-    const routing = session.router.route(
-      frame(personSends("ship it", { messageId: SAME_WORDS_SECOND, eventId: "evt-second" })),
-    )
-    await waitFor(async () => mod.madeOf("session.message").length === 2, "the second Send's write")
-    append("row-second")
-    await session.router.idle()
-    expect(session.state.messageOf("row-second")).toBe(MESSAGE)
-    answer({ as: "row", uuid: "row-second" })
-    expect(await routing).toBe(true)
+    const writing = send(MESSAGE)
+    await waitFor(async () => mod.madeOf("session.message").length === 1, "the write")
     append("row-first")
     await session.router.idle()
-    expect(session.state.messageOf("row-second")).toBe(SAME_WORDS_SECOND)
+    expect(session.state.messageOf("row-first")).toBeUndefined()
+    expect(receipts).toEqual([])
+    write.settle({ as: "prompt" })
+    expect(await writing).toBe(true)
+    await session.router.idle()
     expect(session.state.messageOf("row-first")).toBe(MESSAGE)
-    expect(session.state.deliveredRowLink(SAME_WORDS_SECOND)).toBe("identity")
     expect(session.state.deliveredRowLink(MESSAGE)).toBe("words")
+    expect(receipts).toEqual([MESSAGE])
+  } finally {
+    await session.close()
+  }
+})
+
+// A row held while a Send of its words wrote goes only to a Send handed over before the row came.
+// The first Send's row comes while its write waits for the mod's answer, a second Send of the same
+// words is handed over after that row and taken as a prompt, and then the first answer is lost:
+// the held row is not the second Send's, so the second Send's own row, when it comes, is its row.
+// Control: a held row that goes to a Send handed over after it came.
+test("in a terminal session, a held row goes to no Send handed over after it came", async () => {
+  const lost = pendingAnswer()
+  const { session, mod, send, append, receipts } = await sameWordsSession([
+    lost.answer,
+    () => ({ as: "prompt" }),
+  ])
+  try {
+    const unanswered = send(MESSAGE).catch(() => "rejected")
+    await waitFor(async () => mod.madeOf("session.message").length === 1, "the first write")
+    append("row-first")
+    expect(await send(SAME_WORDS_SECOND)).toBe(true)
+    lost.lose()
+    await unanswered
+    await session.router.idle()
+    expect(session.state.messageOf("row-first")).toBeUndefined()
+    expect(receipts).toEqual([])
+    append("row-second")
+    await session.router.idle()
+    expect(session.state.messageOf("row-second")).toBe(SAME_WORDS_SECOND)
+    expect(receipts).toEqual([SAME_WORDS_SECOND])
   } finally {
     await session.close()
   }
@@ -2543,8 +2717,11 @@ for (const restart of [false, true]) {
   })
 }
 
+// A terminal session's row of the Send's words that comes while its write waits for the mod's
+// answer is held, so nothing posts the Send's write receipt until the answer names the row; a row
+// that comes after the answer is the recorded row. Either way the receipt posts once.
 for (const appendFirst of [false, true]) {
-  test(`Claude shares ${appendFirst ? "in-flight" : "successful"} native confirmation between delivery and observation`, async () => {
+  test(`Claude posts one native confirmation for a row that comes ${appendFirst ? "before" : "after"} the write's answer`, async () => {
     const returned = Promise.withResolvers<ModCallResults["session.message"]>()
     const confirming = Promise.withResolvers<void>()
     const modes: string[] = []
@@ -2583,7 +2760,8 @@ for (const appendFirst of [false, true]) {
         })
       if (appendFirst) {
         observe()
-        await waitFor(async () => modes.includes("written"), "the observer's receipt POST")
+        await settled()
+        expect(modes).toEqual(["required"])
         recovery = session.recover()
       }
       returned.resolve({ as: "row", uuid: "native-shared-row" })

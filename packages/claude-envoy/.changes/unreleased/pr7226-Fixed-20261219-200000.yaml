@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In a terminal session, a row that Claude Code writes while a person's Send of the same words waits for the mod's answer to its write is no longer taken as that Send's by its words. The row may be the writing Send's own or another Send's, which only the answer can tell, so it is held until the write ends: an answer that names the row makes it that Send's, and a Send the mod took as a prompt, which names no row, takes a row of its words only from then on. A Send whose write the session refuses, or whose answer is lost, takes no row and posts no write receipt, and a later Send of the same words gets its own row.
+time: 2026-12-19T20:00:00Z
+custom:
+  Issue: pr7226

@@ -1634,10 +1634,10 @@ export function userTurnState(
           recoveryKeys.has(key) && (status === "queued" || status === "interrupted"),
       ),
     delivered(row, messageId, link) {
-      // The router can record a pair twice: a row it took by its words before the mod named it as
-      // the same message, and a recovered prompt's row, which the recovery and the write's answer
-      // both name. The second call has nothing to add unless it carries the identity the first
-      // lacked. Both callers see the actual write result, including a failure to persist the row.
+      // The router records a recovered composer prompt's row twice: from the write
+      // (`recordRecovered`, `./user-turn-router`) and from the mod's append stamped as the message
+      // (`observe`). A second call for a pair has nothing to add unless it carries the identity the
+      // first lacked. Each caller sees the actual write result, including a failure to persist it.
       const exact = link === "identity" && !rowNamesMessage(row, messageId)
       const recorded = rows.get(row)
       if (recorded?.messageId === messageId && (recorded.exact || !exact)) return lastWrite
