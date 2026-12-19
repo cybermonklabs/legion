@@ -55,10 +55,24 @@ const PLACED: readonly [string, string, readonly string[]][] = [
   ["focus.tsx", '<a className="outline-focus focus-visible:ring-focus" />;', []],
   ["focus-ring.tsx", '<a className="focus-visible:ring-surface" />;', ["focus"]],
   ["focus-outline.css", ".a:focus-visible { outline: 2px solid var(--color-surface); }", ["focus"]],
-  ["control.tsx", '<button className="h-9 md:h-7 min-h-11" />;', []],
-  ["control-height.tsx", '<button className="h-8" />;', ["height"]],
-  ["check.tsx", '<input type="checkbox" className="size-4" />;', []],
-  ["check-size.tsx", '<input type="checkbox" className="size-5" />;', ["height"]],
+  ["control.tsx", '<button className="h-9 md:h-7 min-h-11" />;', ["nativeControl"]],
+  ["control-height.tsx", '<button className="h-8" />;', ["height", "nativeControl"]],
+  ["check.tsx", '<input type="checkbox" className="size-4" />;', ["nativeControl"]],
+  ["check-size.tsx", '<input type="checkbox" className="size-5" />;', ["height", "nativeControl"]],
+  ["native-select.tsx", "<select>{options}</select>;", ["nativeControl"]],
+  [
+    "native-input.tsx",
+    '<input type={kind} />;\n<input type={"hidden"} />;\n<input type="file" />;',
+    ["nativeControl"],
+  ],
+  [
+    "native-made.ts",
+    'document.createElement("button");\ndocument.createElement("div");',
+    ["nativeControl"],
+  ],
+  ["render-element.tsx", '<Trigger render={<button type="button" />} />;', []],
+  ["render-function.tsx", "<Trigger render={(props) => <input {...props} />} />;", []],
+  ["render-inner.tsx", "<Trigger render={<span><button /></span>} />;", ["nativeControl"]],
   ["apply.css", ".a { @apply p-4; }", ["apply"]],
   ["style-key.tsx", '<div style={{ color: "red" }} />;', ["style"]],
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the row's text is source that writes a template.
@@ -180,7 +194,7 @@ const PLACED: readonly [string, string, readonly string[]][] = [
     'import { STAR } from "./star-index";\n<div style={{ padding: STAR }} />;',
     ["style"],
   ],
-  ["textarea.tsx", '<textarea className="h-8" />;', []],
+  ["textarea.tsx", '<textarea className="h-8" />;', ["nativeControl"]],
   [
     "path-like-class.tsx",
     '<div className="m-5 h-10 z-50" />;\nconst classes = "m-5 -mt-3";',
@@ -270,6 +284,20 @@ test("a finding names the file, the line and the class or text that breaks the r
       rule: "spacing",
       says: expect.any(String),
     },
+  ]);
+});
+
+test("a native control's finding names the package's control to use", () => {
+  expect(
+    found
+      .filter(({ rule }) => rule === "nativeControl")
+      .filter(({ file }) => ["native-select.tsx", "native-made.ts", "check.tsx"].includes(file))
+      .map(({ file, line, text }) => [file, line, text])
+      .sort(([one], [other]) => String(one).localeCompare(String(other)))
+  ).toEqual([
+    ["check.tsx", 1, "<input>: use Input, Checkbox, Radio or Switch"],
+    ["native-made.ts", 1, "<button>: use Button or IconButton"],
+    ["native-select.tsx", 1, "<select>: use Select"],
   ]);
 });
 
