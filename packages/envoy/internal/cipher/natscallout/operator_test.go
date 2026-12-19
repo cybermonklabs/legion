@@ -463,11 +463,7 @@ func (o *operatorConn) reconnect(t *testing.T) {
 	t.Helper()
 	drain(o.reconnected)
 	require.NoError(t, o.ForceReconnect())
-	select {
-	case <-o.reconnected:
-	case <-time.After(15 * time.Second):
-		t.Fatal("the forced reconnect never reconnected")
-	}
+	testwait.Receive(t, "the forced reconnect to reconnect", o.reconnected)
 	drain(o.disconnected)
 }
 
@@ -794,8 +790,11 @@ func newOperatorRigSigned(t *testing.T, read func(context.Context) (natshold.Rea
 		read = r.hold.read
 	}
 	metrics := NewMetrics(r.registry)
+	// The rig's broker reads the hold row and, as one whose hub's programs read their streams and
+	// make none (BROKER_NATS_STREAMS_OPERATOR_MADE on), answers every other client without a
+	// stream call.
 	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken, Metrics: metrics,
-		Hold: NewHoldView(read, signer.HoldKeys, nil, metrics)}
+		Hold: NewHoldView(read, signer.HoldKeys, nil, metrics), StreamsOperatorMade: true}
 	r.service = startReplica(t, r.cluster, keys, holdServices, deps, r.decisions.wrap(Decide))
 	return r
 }

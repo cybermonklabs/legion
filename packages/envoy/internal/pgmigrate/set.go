@@ -186,7 +186,7 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			problems = append(problems, err)
 			continue
 		}
-		migration.NonTransactional = nonTransactionalHeader(migration.SQL)
+		migration.NonTransactional = NonTransactionalHeader(migration.SQL)
 		if migration.NonTransactional && parse {
 			if _, err := concurrentIndex(migration.SQL); err != nil {
 				problems = append(problems, fmt.Errorf("migration %s: %w", name, err))

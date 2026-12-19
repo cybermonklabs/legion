@@ -62,7 +62,18 @@
 #      segment or query value is refused, also before a URL's trailing sentence punctuation, a
 #      backtick or a `]`, where a known id maps with the punctuation kept, as does an id after the
 #      `](` of a markdown link whose text is a pathless URL; and an id-equal token outside a
-#      recognized id form in a field a consumer reads is refused.
+#      recognized id form in a field a consumer reads is refused;
+#   8. mentions, `@<login>` as the generator's scan reads one: the two mentions in the summary of
+#      octokit/webhooks' `check_run` `requested_action` example, whose logins no login field holds,
+#      take the next numbers after the login fields, and their other words in that text take them
+#      too; a mention of a login a login field holds takes that field's value, and one login in
+#      mixed letter case takes one value in every mention and every word of it; a mention before
+#      sentence or markdown punctuation or a `/` maps with the punctuation kept; an email's host,
+#      a git address's `git@` and an `@` glued to the word before it begin no mention, so no word
+#      of theirs becomes a login; an `@` before a dotted name is the scan's host to judge, not a
+#      mention to map; a URL's userinfo is refused, printing no part of it, though its user is
+#      mentioned elsewhere; and an `@` form the scrub cannot classify, a mention whose login is
+#      made only of digits, is refused, naming its field and printing no number.
 #
 # It prints a PASS: or FAIL: line per property and then `scrub-github-fixture.test.sh: passed` or
 # `scrub-github-fixture.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
@@ -1081,6 +1092,100 @@ scrub consumer-url
 judge "$(refused consumer-url '.workflow_job.check_run_url: a number in a field a consumer reads equals an id (5)')" \
   "7: a known id in an unrecognized URL path or query form still refuses in a consumer field" \
   "$(seen consumer-url)"
+
+echo "scrub-github-fixture.test.sh: 8, mentions" >&2
+# The summary of octokit/webhooks' check_run requested_action example, as the pinned commit
+# publishes it: its two mentions name logins that no login field holds.
+printf '%s\n' '{"action":"requested_action","check_run":{"output":{"summary":"<!-- ||  {\"approved\":[\"MarshallOfSound\",\"nornagon\"],\"declined\":[],\"requestedChanges\":[]}  || -->\n#### Approved\n\n* @MarshallOfSound \n ,* @nornagon \n \n"}},"sender":{"login":"codebytere"}}' >"$WORK/mention-pinned.in"
+cat >"$WORK/mention-pinned.expected" <<'EOF'
+{
+  "action": "requested_action",
+  "check_run": {
+    "output": {
+      "summary": "<!-- ||  {\"approved\":[\"scrubbed-login-2\",\"scrubbed-login-3\"],\"declined\":[],\"requestedChanges\":[]}  || -->\n#### Approved\n\n* @scrubbed-login-2 \n ,* @scrubbed-login-3 \n \n"
+    }
+  },
+  "sender": {
+    "login": "scrubbed-login-1"
+  }
+}
+EOF
+scrub mention-pinned
+judge "$([ "$(cat "$WORK/mention-pinned.exit")" = 0 ] && cmp -s "$WORK/mention-pinned.out" "$WORK/mention-pinned.expected" && echo 0 || echo 1)" \
+  "8: the requested_action example's two mentions, in no login field, take the next numbers, and their words in the text too" \
+  "$(seen mention-pinned); diff: $(diff "$WORK/mention-pinned.expected" "$WORK/mention-pinned.out" | tr '\n' '|')"
+printf '%s\n' '{"sender":{"login":"Octocat"},"issue":{"user":{"login":"hubot"},"body":"cc @OCTOCAT and @MonaLisa; @monalisa, @MONALISA: thanks"},"comment":{"body":"MonaLisa reviewed; @Hubot agreed"}}' >"$WORK/mention-login-field.in"
+cat >"$WORK/mention-login-field.expected" <<'EOF'
+{
+  "sender": {
+    "login": "scrubbed-login-1"
+  },
+  "issue": {
+    "user": {
+      "login": "scrubbed-login-2"
+    },
+    "body": "cc @scrubbed-login-1 and @scrubbed-login-3; @scrubbed-login-3, @scrubbed-login-3: thanks"
+  },
+  "comment": {
+    "body": "scrubbed-login-3 reviewed; @scrubbed-login-2 agreed"
+  }
+}
+EOF
+scrub mention-login-field
+judge "$([ "$(cat "$WORK/mention-login-field.exit")" = 0 ] && cmp -s "$WORK/mention-login-field.out" "$WORK/mention-login-field.expected" && echo 0 || echo 1)" \
+  "8: a mention of a login a login field holds takes the field's value, and a login in mixed case takes one value in every mention and word" \
+  "$(seen mention-login-field); diff: $(diff "$WORK/mention-login-field.expected" "$WORK/mention-login-field.out" | tr '\n' '|')"
+cat >"$WORK/mention-punctuation.in" <<'EOF'
+{"sender":{"login":"octocat"},"comment":{"body":"thanks @monalisa. (@monalisa), @monalisa! @monalisa? `@monalisa` *@monalisa* [@monalisa] @monalisa's turn: run `npx @biomejs/biome`; last @monalisa."}}
+EOF
+cat >"$WORK/mention-punctuation.expected" <<'EOF'
+{
+  "sender": {
+    "login": "scrubbed-login-1"
+  },
+  "comment": {
+    "body": "thanks @scrubbed-login-2. (@scrubbed-login-2), @scrubbed-login-2! @scrubbed-login-2? `@scrubbed-login-2` *@scrubbed-login-2* [@scrubbed-login-2] @scrubbed-login-2's turn: run `npx @scrubbed-login-3/biome`; last @scrubbed-login-2."
+  }
+}
+EOF
+scrub mention-punctuation
+judge "$([ "$(cat "$WORK/mention-punctuation.exit")" = 0 ] && cmp -s "$WORK/mention-punctuation.out" "$WORK/mention-punctuation.expected" && echo 0 || echo 1)" \
+  "8: a mention before sentence or markdown punctuation or a / maps, the punctuation kept" \
+  "$(seen mention-punctuation); diff: $(diff "$WORK/mention-punctuation.expected" "$WORK/mention-punctuation.out" | tr '\n' '|')"
+# The scan reads no mention in an email, a git address or an @ glued to the word before it, so
+# acme, github and main stay words of no login, while the email's own user maps as an email's.
+printf '%s\n' '{"sender":{"login":"octocat"},"comment":{"body":"@monalisa: mail help@acme.dev, clone git@github.com:o/r.git, uses o/r/.github/workflows/ci.yaml@main; acme and github stay"}}' >"$WORK/mention-boundaries.in"
+cat >"$WORK/mention-boundaries.expected" <<'EOF'
+{
+  "sender": {
+    "login": "scrubbed-login-1"
+  },
+  "comment": {
+    "body": "@scrubbed-login-3: mail scrubbed-login-2@example.invalid, clone git@example.invalid:o/r.git, uses o/r/.github/workflows/ci.yaml@main; acme and github stay"
+  }
+}
+EOF
+scrub mention-boundaries
+judge "$([ "$(cat "$WORK/mention-boundaries.exit")" = 0 ] && cmp -s "$WORK/mention-boundaries.out" "$WORK/mention-boundaries.expected" && echo 0 || echo 1)" \
+  "8: an email's host, a git address's git@ and an @ glued to the word before it begin no mention, and no word of theirs becomes a login" \
+  "$(seen mention-boundaries); diff: $(diff "$WORK/mention-boundaries.expected" "$WORK/mention-boundaries.out" | tr '\n' '|')"
+# An @ before a dotted name is a host's, as the scan reads it: the scan judges the whole name, and
+# the mention elsewhere of the same login maps.
+printf '%s\n' '{"sender":{"login":"octocat"},"comment":{"body":"@monalisa, see @monalisa.github.io"}}' >"$WORK/mention-host.in"
+scrub mention-host
+judge "$([ "$(refused mention-host '.comment.body: a host other than example.invalid (monalisa.github.io)')" = 0 ] && ! grep -qF 'a login the scrub did not write' "$WORK/mention-host.err" && echo 0 || echo 1)" \
+  "8: an @ before a dotted name is refused as the scan's host, not mapped as a mention, and the mention beside it maps" \
+  "$(seen mention-host)"
+printf '%s\n' '{"sender":{"login":"octocat"},"comment":{"body":"@monalisa, see https://monalisa@github.com/x"}}' >"$WORK/mention-userinfo.in"
+scrub mention-userinfo
+judge "$([ "$(refused mention-userinfo '.comment.body: a URL that carries userinfo')" = 0 ] && ! grep -qF 'monalisa' "$WORK/mention-userinfo.err" && echo 0 || echo 1)" \
+  "8: a URL's userinfo is refused, printing no part of it, though its user is mentioned elsewhere in the text" \
+  "$(seen mention-userinfo)"
+printf '%s\n' '{"comment":{"body":"ping @12345 now"}}' >"$WORK/mention-digits.in"
+scrub mention-digits
+judge "$([ "$(refused mention-digits '.comment.body: a mention of a login made only of digits, which the scrub cannot tell from a number')" = 0 ] && ! grep -qF '12345' "$WORK/mention-digits.err" && echo 0 || echo 1)" \
+  "8: an @ form the scrub cannot classify, a mention whose login is made only of digits, is refused, naming its field and printing no number" \
+  "$(seen mention-digits)"
 
 if [ "$FAILED" -ne 0 ]; then
   echo "scrub-github-fixture.test.sh: failed ($FAILED of $((PASSED + FAILED)))"

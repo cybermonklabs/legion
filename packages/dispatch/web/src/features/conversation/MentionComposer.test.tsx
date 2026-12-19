@@ -35,6 +35,7 @@ import {
   issueCollaborators,
   searchResponse,
 } from "../../__tests__/search-fixture";
+import { shownText } from "../../__tests__/shown-text";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   ApiError,
@@ -43,6 +44,7 @@ import {
   createApiClient,
   NetworkError,
   REQUEST_DEADLINE_MS,
+  type ReferenceSourceKind,
   requestTimeoutMessage,
 } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
@@ -56,6 +58,7 @@ import type {
   IssueReferenceSummary,
   Message,
 } from "../../api/types";
+import { relativeTimeLabel } from "../../components/list/relative-time";
 import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
@@ -67,7 +70,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { REF_PICKER_COMMENT_STOPPED_ROLE } from "../refs/ref-picker";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
-import { relativeTimeLabel } from "../refs/relative-time";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import {
@@ -88,9 +90,10 @@ import type {
   ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { EDIT_READ_FAILED } from "./composer-words";
+import { COMPOSER_WORDS, EDIT_READ_FAILED } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
+import { withInsertText } from "./textarea-history-fixture";
 import { unsentDraftsOf } from "./unsent-drafts";
 
 /** What each attempt of a send is held to, beside the request it carries: its deadline and the
@@ -645,7 +648,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={text}
-          source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
+          source={{ document: "spec-1", id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -678,47 +681,71 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
 
 // The record the write will have decides which question map a draft's `#id` reads, and nothing
 // else does (`draftSource`): a reply to a comment on an issue is in its parent's scope, so its
-// `#q2` gets the pill that scope declares, never the one the issue's spec would. The reply's
-// source names its document, `notes-1`, whose map the draft then reads (`useQuestionMap`).
-test("a reply's #id gets the pill its parent comment's scope declares, not the spec's", async () => {
-  const user = userEvent.setup();
-  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
-    async (kind, id) =>
-      (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
-        ? {
-            document: "notes-1",
-            questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
-          }
-        : {
-            document: "spec-1",
-            questions: [{ ask: "ask-3", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-3" }],
-          }
-  );
-  const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
-  const { view } = renderComposer({
-    replyTo: { actor: plannerAuthor, excerpt: "Question", id: "comment-9" },
-  });
-
-  try {
-    const field = screen.getByLabelText("Comment");
-    await user.click(field);
-    await user.paste("See #q2 here.");
-    const pills = await screen.findByRole("region", { name: "References" });
-    await waitFor(() =>
-      expect(pillsDrawn(pills)).toEqual([
-        { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
-      ])
-    );
-    expect(getReferenceQuestions.mock.calls).toEqual([
+// `#q2` gets the pill that scope declares, never the one the issue's spec would. Where the host's
+// read of the parent named its document (`ReplyTarget.questionDocument`), `notes-1`, the draft
+// reads that document's map alone; a parent no read named - a send kept before the field - is
+// first read for its own binding, which names the same document (`useQuestionMap`).
+for (const row of [
+  {
+    calls: [["artifact", "notes-1"]] as [ReferenceSourceKind, string][],
+    named: "notes-1" as string | undefined,
+    title: "a reply's #id gets the pill its named parent scope declares, not the spec's",
+  },
+  {
+    calls: [
       ["comment", "comment-9"],
       ["artifact", "notes-1"],
-    ]);
-  } finally {
-    view.unmount();
-    getReferenceQuestions.mockRestore();
-    getAsk.mockRestore();
-  }
-});
+    ] as [ReferenceSourceKind, string][],
+    named: undefined,
+    title: "a reply's #id under a parent no read named reads the parent's binding, then its map",
+  },
+]) {
+  test(row.title, async () => {
+    const user = userEvent.setup();
+    const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
+      async (kind, id) =>
+        (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
+          ? {
+              document: "notes-1",
+              questions: [
+                { ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" },
+              ],
+            }
+          : {
+              document: "spec-1",
+              questions: [
+                { ask: "ask-3", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-3" },
+              ],
+            }
+    );
+    const getAsk = spyOn(api, "getAsk").mockImplementation((id) => Promise.resolve(askRead(id)));
+    const { view } = renderComposer({
+      replyTo: {
+        actor: plannerAuthor,
+        excerpt: "Question",
+        id: "comment-9",
+        ...(row.named === undefined ? {} : { questionDocument: row.named }),
+      },
+    });
+
+    try {
+      const field = screen.getByLabelText("Comment");
+      await user.click(field);
+      await user.paste("See #q2 here.");
+      const pills = await screen.findByRole("region", { name: "References" });
+      await waitFor(() =>
+        expect(pillsDrawn(pills)).toEqual([
+          { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
+        ])
+      );
+      expect(getReferenceQuestions.mock.calls).toEqual(row.calls);
+    } finally {
+      view.unmount();
+      getReferenceQuestions.mockRestore();
+      getAsk.mockRestore();
+    }
+  });
+}
 
 /** The links of this dashboard a rendered body draws, by what each reads as and the page it
  *  opens. A link whose words are partly formatted is drawn as one anchor for each stretch of
@@ -752,7 +779,7 @@ async function expectPillsAsStored(
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={text}
-          source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
+          source={{ document: "spec-1", id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -3255,6 +3282,29 @@ test.each([
   }
 );
 
+// An ask option's label has no newline key: Enter and Shift+Enter add the next option there, on a
+// list item line too. The page is given the browser's `insertText` command, which happy-dom lacks,
+// so a list key that ran in the label would write its marker into it.
+test.each(["{Enter}", "{Shift>}{Enter}{/Shift}"])(
+  "%s on a list item line in an ask option's label adds an option and leaves the label as typed",
+  async (key) => {
+    await withInsertText(async () => {
+      const user = userEvent.setup();
+      const { view } = renderComposer({ kind: "ask" });
+      try {
+        const label = screen.getByLabelText<HTMLTextAreaElement>("Option 1 label");
+        await user.click(label);
+        await user.keyboard("- One");
+        await user.keyboard(key);
+        expect(screen.queryAllByLabelText(/^Option \d+ label$/)).toHaveLength(2);
+        expect(label.value).toBe("- One");
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+);
+
 // The same for Escape: one that ends an input method's composition raises no `Discard draft?`
 // over the draft, and a plain Escape still does.
 test.each([
@@ -5538,6 +5588,54 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
     view.unmount();
     uploadArtifact.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+/** The text of each line `button`'s `aria-describedby` names, in its order: an empty line reads
+ *  as an empty text, and a name of no element as that fault. */
+function describedLines(button: HTMLElement): string[] {
+  return (button.getAttribute("aria-describedby") ?? "")
+    .split(/\s+/u)
+    .filter((id) => id !== "")
+    .map((id) => document.getElementById(id)?.textContent ?? `no element ${id}`);
+}
+
+// The issue page's box draws why Send refuses only once the reader presses it, and Send says that
+// reason to a screen reader from the start: it names a line that holds the reason, never the
+// pressed-reason line while that line is empty. A press draws the reason, and Send names the line
+// it drew. Words in the box take the refusal away. Emptied again, the box draws no reason, since
+// the press was for the earlier draft, and Send names the reason again.
+test("the issue page's Send describes its actual refusal before a press, after it, and once the draft is emptied again", async () => {
+  const user = userEvent.setup();
+  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+  const { empty } = COMPOSER_WORDS.refusals;
+  const send = () => screen.getByRole("button", { name: "Post" });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    expect(send()).toHaveAttribute("aria-disabled", "true");
+    expect(describedLines(send())).toEqual([empty]);
+    expect(send()).toHaveAccessibleDescription(empty);
+    expect(shownText(view.container)).not.toContain(empty);
+
+    await user.click(send());
+    await waitFor(() => expect(shownText(view.container)).toContain(empty));
+    expect(describedLines(send())).toEqual([empty]);
+    expect(send()).toHaveAccessibleDescription(empty);
+
+    await user.click(field);
+    await user.paste("Agreed");
+    await waitFor(() => expect(send()).not.toHaveAttribute("aria-disabled"));
+    expect(describedLines(send())).toEqual([]);
+    expect(shownText(view.container)).not.toContain(empty);
+
+    await user.clear(field);
+    await waitFor(() => expect(send()).toHaveAttribute("aria-disabled", "true"));
+    expect(describedLines(send())).toEqual([empty]);
+    expect(send()).toHaveAccessibleDescription(empty);
+    expect(shownText(view.container)).not.toContain(empty);
+  } finally {
+    view.unmount();
   }
 });
 

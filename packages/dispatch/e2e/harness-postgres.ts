@@ -530,6 +530,9 @@ function imageProvider(
           await execFileAsync("docker", [
             "run",
             "--detach",
+            // A 1 GiB /dev/shm, as CI's Postgres services have (docs/testing/containers-a-test-starts.md).
+            "--shm-size",
+            "1g",
             "--name",
             container,
             "--user",

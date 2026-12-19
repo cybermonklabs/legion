@@ -1,6 +1,5 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_HISTORY_PROBE,
@@ -233,11 +232,21 @@ import {
   uncapturedTopicWarning,
 } from "../src/subject";
 import {
+  renderEnvelopeDecoderGo,
+  renderEnvelopeTypescript,
+  renderStatedEnvelopeGo,
+} from "./gen-envelope";
+import {
   renderDispatchFrameSchema,
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
+import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
+import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
+import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
+import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
 
 type ScalarKind = "string" | "integer" | "boolean";
 
@@ -249,6 +258,7 @@ type Prop = {
   type?: ScalarKind | "array" | "object";
   enum?: (string | boolean)[];
   minLength?: number;
+  minimum?: number;
   properties?: Record<string, Prop>;
   required?: string[];
   items?: Prop;
@@ -265,6 +275,7 @@ type Schema = {
 
 const envelopeFile = resolve(import.meta.dir, "../schemas/envelope.schema.json");
 const blockSchemaFile = resolve(import.meta.dir, "../schemas/block-schema.schema.json");
+const githubPayloadFile = resolve(import.meta.dir, "../schemas/github-payload.schema.json");
 // The dashboard's pages file: packages/dispatch's web/src/features/refs/dashboard-pages-file.ts
 // writes it from the dashboard's route table, and src/dispatch-href.ts imports it.
 const dashboardPagesFile = resolve(import.meta.dir, "../src/dashboard-pages.json");
@@ -274,43 +285,6 @@ const map = {
   integer: "int64",
   boolean: "bool",
 } satisfies Record<ScalarKind, string>;
-
-// splitAtSentinels is the text a builder puts around the values it interpolates: what comes
-// before the first value, between each pair of them, and after the last, read by building it with
-// one sentinel per value. A builder that stopped interpolating one of them, interpolated one
-// twice, or interpolated them in another order throws here rather than generating Go that reads
-// nothing like it.
-function splitAtSentinels(built: string, ...sentinels: string[]): string[] {
-  const parts: string[] = [];
-  let rest = built;
-  for (const sentinel of sentinels) {
-    const at = rest.indexOf(sentinel);
-    if (built.split(sentinel).length !== 2 || at < 0) {
-      throw new Error(`cannot split ${JSON.stringify(built)} at the sentinel ${sentinel}`);
-    }
-    parts.push(rest.slice(0, at));
-    rest = rest.slice(at + sentinel.length);
-  }
-  parts.push(rest);
-  return parts;
-}
-
-function goConcat(parts: string[], values: string[]): string {
-  const terms = parts.flatMap((part, index) => {
-    const value = values[index];
-    return [
-      ...(part === "" ? [] : [JSON.stringify(part)]),
-      ...(value === undefined ? [] : [value]),
-    ];
-  });
-  return terms.join(" + ");
-}
-
-// goNamedValues is one line of a Go const block for each of values: the constant prefix followed
-// by the value in Go's spelling (name), set to the value itself.
-function goNamedValues(prefix: string, values: readonly string[]): string {
-  return values.map((value) => `\t${prefix}${name(value)} = ${JSON.stringify(value)}`).join("\n");
-}
 
 // A Legion project token is lowercase alphanumeric (PROJECT_TOKEN in src/legion-roles.ts), which
 // this sentinel is, so both builders below accept it.
@@ -1651,7 +1625,12 @@ function renderEnvelope(schema: Schema) {
     ...keys.map((key) => envelopeKind(schema.properties[key], req, key).length)
   );
   const body = keys
-    .map((key) => envelopeField(key, schema.properties[key], req, wide, types))
+    .flatMap((key) => [
+      ...(key === "format"
+        ? ['\tIgnoredFormat ignoredEnvelopeFormat `json:"FORMAT,omitzero"`']
+        : []),
+      envelopeField(key, schema.properties[key], req, wide, types),
+    ])
     .join("\n");
   const checks = (schema.required ?? [])
     .map((key) => {
@@ -1786,11 +1765,17 @@ function renderListenerwireEnvelope(envelope: Schema) {
 package listenerwire
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 )
 
 ${renderEnvelope(envelope)}
+
+${renderEnvelopeDecoderGo(envelope)}
 
 // UncapturedTopicWarning is the warning POST /v1/interests/subscribe answers for topic, a
 // notification topic that no stream subject captures yet, that is no role lane and that reaches
@@ -1809,7 +1794,12 @@ func UncapturedTopicWarning(topic, sessionID string) string {
 // internal/contracts names each envelope type listenerwire declares, so the code of the envoy
 // module reads the one type as contracts.Envelope.
 function renderContracts(envelope: Schema) {
-  const aliases = ["Envelope", ...envelopeObjects(envelope).map((key) => `Envelope${name(key)}`)]
+  const aliases = [
+    "Envelope",
+    "EnvelopeFormat",
+    "UnsupportedEnvelopeFormatError",
+    ...envelopeObjects(envelope).map((key) => `Envelope${name(key)}`),
+  ]
     .map((type) => `type ${type} = listenerwire.${type}`)
     .join("\n");
   return `// Code generated by packages/contracts/scripts/gen-go.ts from
@@ -2056,12 +2046,62 @@ ${definitions.join("\n\n")}
 `;
 }
 
+// Author members use the schema's names in both languages. The Go writer adds them directly to
+// the payload's string members, without reflection or a JSON encode/decode pass.
+function renderGithubPayloadGo(document: BlockSchemaDocument) {
+  const shapes = [[document.title, document], ...Object.entries(document.$defs)] as const;
+  return `// Code generated by packages/contracts/scripts/gen-go.ts from
+// packages/contracts/schemas/github-payload.schema.json. DO NOT EDIT.
+
+package contracts
+
+${shapes
+  .map(([typeName, shape]) => {
+    const fields = blockFields(typeName, shape);
+    for (const { field } of fields) {
+      if (field.type !== "string") throw new Error("a GitHub author member must be a string");
+    }
+    return `${renderBlockGoStruct(typeName, shape)}
+
+// addTo adds the schema's author members to a normalized payload.
+func (author ${typeName}) addTo(payload map[string]string) {
+${fields.map(({ key }) => `\tpayload[${JSON.stringify(key)}] = author.${name(key)}`).join("\n")}
+}`;
+  })
+  .join("\n\n")}
+`;
+}
+
+function renderGithubPayloadTypes(document: BlockSchemaDocument) {
+  return (
+    `// Code generated by scripts/gen-go.ts from schemas/github-payload.schema.json. DO NOT EDIT.
+
+${renderBlockInterface(document.title, document)}
+
+${Object.entries(document.$defs)
+  .map(([typeName, shape]) => renderBlockInterface(typeName, shape))
+  .join("\n\n")}
+`.trimEnd() + "\n"
+  );
+}
+
 const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
+const githubPayload = (await Bun.file(githubPayloadFile).json()) as BlockSchemaDocument;
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
 
 const outputs = [
+  {
+    path: resolve(import.meta.dir, "../../envoy/internal/contracts/payload_author_generated.go"),
+    rendered: renderGithubPayloadGo(githubPayload),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../src/github-payload.generated.ts"),
+    rendered: renderGithubPayloadTypes(githubPayload),
+    language: "ts",
+  },
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go"),
     rendered: renderContracts(envelope),
@@ -2071,6 +2111,16 @@ const outputs = [
     path: resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go"),
     rendered: renderListenerwireEnvelope(envelope),
     language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
+    rendered: renderStatedEnvelopeGo(envelope),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../src/envelope.generated.ts"),
+    rendered: renderEnvelopeTypescript(envelope),
+    language: "ts",
   },
   {
     path: resolve(import.meta.dir, "../../envoy/internal/dispatch/pmdoc/schema_generated.go"),
@@ -2121,6 +2171,26 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
     rendered: renderDaemonKeyed(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
+    rendered: renderLegionProjectTokenGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
+    rendered: renderEnvoyNativeSubjectsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/records_generated.go"),
+    rendered: renderEnvoyNativeRecordsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
+    rendered: renderEnvoyNativeFramesGo(),
     language: "go",
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];

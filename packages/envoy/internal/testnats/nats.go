@@ -40,6 +40,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -557,6 +558,17 @@ func (s *Server) Terminate(t testing.TB) {
 func (s *Server) Freeze(t testing.TB) func() {
 	t.Helper()
 	return s.relay.freeze()
+}
+
+// Config is the server's configuration as its file holds it now, which a test changes and passes
+// to Reload: a reload takes a whole configuration.
+func (s *Server) Config(t testing.TB) string {
+	t.Helper()
+	data, err := os.ReadFile(s.configPath)
+	if err != nil {
+		t.Fatalf("read the server's configuration: %v", err)
+	}
+	return string(data)
 }
 
 // FreezeReplies stops the relay passing what the server sends its clients, while what they send
@@ -1299,6 +1311,13 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 	if opts.AuthCallout != nil && !settings.keepShortFirstPing {
 		opts.DisableShortFirstPing = true
 	}
+	// nats-server's diffOptions (v2.15.1 through v2.15.4, which this module links) sorts the live
+	// old Routes by URL.String() while routeStillValid reads them without a lock. Order each fresh
+	// parse before the server owns it so the later sort of the rig's small route lists needs no
+	// swaps.
+	slices.SortFunc(opts.Routes, func(a, b *url.URL) int {
+		return strings.Compare(a.String(), b.String())
+	})
 	return opts, nil
 }
 

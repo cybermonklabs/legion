@@ -26,7 +26,7 @@ import (
 // declaration and pulls the image before each leg's bazel test (.github/workflows/ci.yaml, "Pull
 // the test container images"), so no test fetches it mid-run; keep it a single-line string
 // constant.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:62290c152baede4ad93807440b93898a358586f5bf1aec0a9e5f1927522c006a"
 
 // imageEnv names the tag a requires-docker target's Docker holds the image under: a loaded tarball
 // records no registry digest, so Image would make that Docker pull, which it cannot.
@@ -117,6 +117,8 @@ func containerURL(t testing.TB, command ...string) string {
 			HostConfigModifier: func(hostConfig *container.HostConfig) {
 				hostConfig.NanoCPUs = 2_000_000_000
 				hostConfig.Memory = 2 << 30
+				// A 1 GiB /dev/shm, as CI's Postgres services have (docs/testing/containers-a-test-starts.md).
+				hostConfig.ShmSize = 1 << 30
 			},
 			WaitingFor: wait.ForLog("database system is ready to accept connections").WithOccurrence(2),
 		},

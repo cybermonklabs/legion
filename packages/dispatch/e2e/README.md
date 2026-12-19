@@ -235,11 +235,13 @@ of CI that run its Bazel target must pass at the head to prove the change.
 Each spec group target takes its inputs from a build action, `:e2e_<group>_closure`
 (`e2e/import-closure.bzl`): the group's specs, their import closure, and what the closure's modules
 read by path (`e2e/browser-reads.bzl`), which `e2e/browser-imports.ts` walks over the package's
-modules (`:e2e_closure_srcs`) in the tree being built. A spec you add, remove or rename, or a
-module whose imports you change, needs no file written again. An import of a file outside
-`:e2e_closure_srcs` fails that build (a module under `e2e/__tests__/`, or a test file, is not in
-it), and so does an import whose path is computed, unless it is inside a callback Playwright runs
-in the browser (`page.evaluate`, `evaluateHandle`), whose module the served web build offers.
+modules (`:e2e_closure_srcs`) in the tree being built. It resolves each import with TypeScript's
+resolver, under the options of the program that holds the module: `e2e/tsconfig.json` or a
+program it references. A spec you add, remove or rename, or a module whose imports you change,
+needs no file written again. An import of a file outside `:e2e_closure_srcs` fails that build (a
+module under `e2e/__tests__/`, or a test file, is not in it), and so does an import whose path is
+computed, unless it is inside a callback Playwright runs in the browser (`page.evaluate`,
+`evaluateHandle`), whose module the served web build offers.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -381,6 +383,10 @@ crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
 closed page left in flight can hold a table past the reset's 5 s.
+
+A Firefox that a worker launches makes its profile on `/dev/shm` where that is
+a writable tmpfs with 256 MiB free, else in `$TMPDIR` as before, for the same
+disk (e2e/browser-profiles.ts says why).
 
 ```bash
 cd packages/dispatch
@@ -666,7 +672,7 @@ The relay connects upstream to the TCP host or unix socket directory and port th
 It is refused outside the OIDC two-process run, without that binary or the `fixturebuckets` beside it, and for any value but `1`; the harness builds no listener.
 
 ACCOUNT's signed-IAP rows start an isolated pair of their own (`e2e/iap-pair.ts`) with `DISPATCH_E2E_IDENTITY=iap` behind `e2e/iap-fixture-proxy.ts`, which signs a fresh ES256 assertion per request with a throwaway key and strips every incoming `X-Goog-*` header.
-The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, cmd/dispatch's test binary: the Bazel target below takes Bazel's build of `//packages/envoy/cmd/dispatch:dispatch_test_inner`, the Go test binary under `dispatch_test`'s deadline wrapper, and a run outside Bazel builds it with `go test -c -o <build>/dispatch-iap-e2e ./cmd/dispatch` in packages/envoy; production's issuer, audience, signature and expiry checks stay, and only the key set address is the fixture's.
+The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, cmd/dispatch's test binary: the Bazel target below takes Bazel's build of `//packages/envoy/cmd/dispatch:dispatch_test_inner`, the Go test binary under `dispatch_test`'s deadline wrapper, and a run outside Bazel builds it with `go test -c -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` in packages/envoy; production's issuer, audience, signature and expiry checks stay, and only the key set address is the fixture's.
 A pair started on the stack's database shares its signing key too, so one row can hold a link made under the OIDC issuer and read it under IAP's.
 An isolated pair changes only the URL's database name (including any query `dbname` override), leaving encoded credentials, socket or TCP routing and other options intact; only its own database is created and dropped, never the stack's.
 
@@ -1313,7 +1319,8 @@ Run wall-clock tests with one worker so that other rows do not affect the readin
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
 `e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`,
 `e2e/selection-in-view-cost.e2e.ts`, `e2e/block-places.e2e.ts`,
-`e2e/deep-documents.e2e.ts` and `e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and
+`e2e/deep-documents.e2e.ts`, `e2e/inbox-dismissed-timing.e2e.ts` and
+`e2e/textarea-list-newline-timing.e2e.ts` read their own clocks and
 take the one worker from the command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
@@ -1813,6 +1820,29 @@ that an epic group's Merge hands the focus to the Epic actions of the heading li
 their place, whose heading line the merge takes away with the focused Epic actions, and
 `inbox-reading-pane`'s row that a question the server withdraws below 1280 px under the focus
 in its reading view leaves the focus on the body, whose answer box the view's going takes away.
+`inbox-reply-focus`'s first two rows, whose Send the column's switch takes away, read the same fixup when another tab dismisses the comment thread of the reader's own Inbox Reply.
+In the first the Reply's POST commits and its response is held: the live removal of the row leaves the held Send focused in the retained column, and once the response lands, the Inbox reads back and selects the next thread, the focus is on the body and no offset has moved.
+The second lets the Reply land and read back first, with its row kept, its Send focused and the reply stored, and only then dismisses the thread, with the same reading of focus and offsets.
+Run them with `bun run e2e -- e2e/inbox-reply-focus.e2e.ts --project=chromium --project=webkit --workers=1 --retries=0`.
+`inbox-reply-focus`'s three other rows read the same focus and offsets where the Reply waits at another step.
+In the first, the draft names an agent session the page has not read, so Send first reads that session's state (`GET /api/v1/agents/states`), and the row holds that read.
+Another tab dismisses the thread while no POST has gone out, and the column shows the next thread with the focus on the body and no offset moved.
+Once the row releases the read, the Reply goes out and lands, and the focus and offsets are still the same.
+The second holds the POST's response of a Reply on the Inbox's only thread, so once it lands the list is empty, and the focus stays on the body rather than on the list's own stop.
+The third holds that response for the same only thread open in the reading view at 1024 px, which gives way to the empty list once the Reply lands, with the same reading of focus and offsets.
+Its sixth row holds the first row's response after the reader stepped with `j` or `k` to the next thread and picked the thread again with the pointer.
+The read that hands the selection on to the next thread matches that earlier step, which the pick ended, so the focus stays on the body and no offset moves.
+Its seventh and eighth rows hold the POST's response of a Reply under an ask's record, in the reading column at 1440 px and in the reading view at 1024 px.
+The ask waits on bob, its issue's assignee, and a close withdrew it, so its thread is one of the reader's Reply rows and its record takes a Reply.
+Another session then reopens the issue, which brings the ask back open, and an open ask takes no reply, so the Reply's form goes with its focused button.
+The thread stays listed, since an open ask leaves only the Reply rows of the person it waits on.
+A Reply keeps its thread, so its form's going while the Reply is out is no act of the reader's, and the focus stays on the body and no offset moves.
+The command above runs all eight.
+`inbox-phone`'s row of a marked question another session withdraws while the reader's Reply is held reads the same fixup at a phone's whole screen, in `iphone` and in `webkit`.
+The reader marks the question, opens a comment thread, sends a Reply whose POST commits and whose response is held, and moves the focus by Shift+Tab onto More in the selection bar over the thread.
+The withdrawal empties the selection, and the bar goes with the focused More while the Reply's press is still live.
+No change of the marks of the reader's made the bar go (`barByReader` in `useInboxSelection.ts`), so the focus stays on the body and no offset moves.
+Run it with `bun run e2e -- e2e/inbox-phone.e2e.ts --project=iphone --project=webkit --workers=1 --retries=0 -g "Reply on the opened thread is held"`.
 A form's going with the focus in it is read by `spec-form`'s two rows of a kept answer that
 Dispatch accepts, whose record takes the answer form's place: the row that leaves the focus on
 the body once the reader left the form and came back, and the row that hands it to `main` as
@@ -1847,6 +1877,10 @@ module doc of `web/src/components/focus-place.ts`.
 It checks body focus and every scroll offset beside the populated left transcript as its pane widens.
 The empty composer must keep its height.
 See the module doc of `web/src/components/focus-place.ts`.
+`agent-workspace`'s wrapping-draft row reads the same passive removal with a fresh pair of sessions and an explicitly empty right transcript.
+Its fixed left draft must wrap in the split and fit on one line after the pane widens.
+It checks unchanged draft text, body focus, and the window and retained scroll boxes, excluding the removed right pane's detached elements.
+Typing afterward must still shrink the composer, grow it for multiple lines, and shrink it when cleared.
 Delayed margin disclosures, whose focus and scroll frames the engine schedules: `issue-page-h`'s
 marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
 the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
@@ -2197,6 +2231,9 @@ proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
 `deep-documents.e2e.ts` also runs only in `chromium-alone`; its default one-sample run asserts
 the editor call bounds and records the first-screen and key-to-display p90s, and
 `DISPATCH_E2E_DEEP_SAMPLES=20` asserts their measured targets too.
+`textarea-list-newline-timing.e2e.ts` also runs only in `chromium-alone`: it times the newline
+key in each writing box on a text of the boxes' size, and the key's other rows run in `chromium`,
+in `textarea-list-continue.e2e.ts`.
 The clock projects select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and
@@ -2406,7 +2443,14 @@ Bazel, where TEST_UNDECLARED_OUTPUTS_DIR is set, the list also holds Playwright'
 reporter, which writes playwright-report.json into the target's undeclared outputs, where
 tools/bazelci/cmd/bazel-cache and the stable-proof evaluator read it; a run given a
 `--reporter` of its own writes no such report, and a target that runs Playwright more than
-once in one action keeps the last run's report.
+once in one action keeps the last run's report. Where XML_OUTPUT_FILE is set, as Bazel sets it
+for a test action, the list also holds Playwright's `junit` reporter, writing the target's
+test.xml with each case's project in its name and each failed try before the last
+(`includeProjectInTestName`, `includeRetries`): the daily flaky-test reading
+(tools/bazelci/results) reads a browser target's cases from it. CI's browser targets run
+Playwright with a `--reporter` list of their own (.github/scripts/dispatch-browser-shard-suite.sh
+and dispatch-browser-alone-suite.sh), so each names `junit` there too, with the same file and
+options through Playwright's `PLAYWRIGHT_JUNIT_*` environment variables.
 
 `trace`:
 One value for both runs. `retain-on-first-failure` records the first attempt and keeps it

@@ -115,7 +115,7 @@
 # side's plans, main's MarkStaleExcerpts at a rollback above all, read the mention rows a day of
 # this build's versions leaves stamped below their document's latest version. Its documents are
 # the artifacts of kind doc, in id order, that belong to an open issue, hold at least one artifact
-# mention row of refs and fewer than 1,900 blocks (document_blocks), so each version cuts its
+# mention row of refs and fewer than 1,500 blocks (document_blocks), so each version cuts its
 # excerpts in its own request and none takes the large-version path, hold no decision block and no
 # anchored ask or comment, and are not the script's own two documents: the first
 # EXCERPT_WRITES_DAY_VERSIONS of them (default 19000: production's artifact_versions take about
@@ -143,13 +143,13 @@
 # `analyze refs, artifact_versions` gives the after side's plans the statistics production's
 # autovacuum keeps.
 #
-# The large mode (--large) measures a version of more than the 2,000 blocks a write indexes in its
-# own request (docs' deferBlockIndexBlocks), written through the same upload route
-# (docs.WriteDocumentText), which leaves its blocks to the block-index reconciliation and cuts no
-# excerpt in the request. It waits for no marking line: once each server's boot has settled, it
-# prints the first marking line the server logged by then, if any, since the seed of a build that
-# has reference_excerpt_freshness records the freshness of every document it writes, and a marking
-# that finds no document logs no line. On each server the document, named
+# The large mode (--large) measures a version of more blocks than either build indexes in its own
+# request (docs' deferBlockIndexBlocks: 2,000 in a build of the release before, 1,600 in this one),
+# written through the same upload route (docs.WriteDocumentText), which leaves its blocks to the
+# block-index reconciliation and cuts no excerpt in the request. It waits for no marking line: once
+# each server's boot has settled, it prints the first marking line the server logged by then, if
+# any, since the seed of a build that has reference_excerpt_freshness records the freshness of every
+# document it writes, and a marking that finds no document logs no line. On each server the document, named
 # excerpt-writes-large-<side>.md, is the one above followed by a list of 2,000 items, 2,053 blocks
 # (a list is one block and each item's paragraph another), and versions 2 and 3 edit what they
 # edit above. Once the create answers, the script prints the create's line of the kind below where
@@ -366,7 +366,8 @@ readonly root
 
 # list_items is how many items the list that ends the document holds: none by default, and under
 # --large 2,000, which with the list's own block, the heading and the 51 paragraphs makes 2,053
-# blocks, more than the 2,000 a write indexes in its own request (docs' deferBlockIndexBlocks).
+# blocks, more than either build indexes in its own request (docs' deferBlockIndexBlocks: 2,000 in
+# a build of the release before, 1,600 in this one).
 list_items=0
 if ((large)); then
   list_items=2000
@@ -561,12 +562,12 @@ take_tree() {
 step "build the base commit $base_sha's envoy-dispatch and dispatch-seed"
 take_tree "$base_sha" "$base_tree"
 mkdir -p "$scratch/bin/base" "$scratch/bin/head"
-(cd "$base_tree/packages/envoy" && go build -o "$scratch/bin/base/envoy-dispatch" ./cmd/dispatch)
+(cd "$base_tree/packages/envoy" && go build -tags testhooks -o "$scratch/bin/base/envoy-dispatch" ./cmd/dispatch)
 (cd "$base_tree/packages/envoy" && go build -o "$scratch/bin/base/dispatch-seed" ./cmd/dispatch-seed)
 
 step "build the head commit $head_sha's envoy-dispatch"
 take_tree "$head_sha" "$head_tree"
-(cd "$head_tree/packages/envoy" && go build -o "$scratch/bin/head/envoy-dispatch" ./cmd/dispatch)
+(cd "$head_tree/packages/envoy" && go build -tags testhooks -o "$scratch/bin/head/envoy-dispatch" ./cmd/dispatch)
 
 # 3. The database and its seed.
 step "make the database $database and seed it at --scale $scale with the base commit's dispatch-seed"
@@ -1123,15 +1124,15 @@ day_of_versions() {
   # upload removes an open decision block of the document, which is refused (400 INVALID_ASK_BLOCK),
   # and gives a seeded document's blocks new ids, so an ask or a comment anchored in one names a
   # block that is no longer found (404 NOT_FOUND). Each version this step writes adds one paragraph,
-  # one block, so fewer than 1,900 blocks keeps every version of a document well under the 2,000
-  # above which a write leaves its blocks and excerpts to the reconciliation.
+  # one block, so fewer than 1,500 blocks keeps every version of a document well under the 1,600
+  # above which this build's write leaves its blocks and excerpts to the reconciliation.
   documents="$(sql "select a.id::text || E'\t' || a.issue_key || E'\t' || a.slug || E'\t' || to_json(a.name)::text
     from artifacts a
     where a.kind = 'doc' and a.issue_key is not null
       and exists (select 1 from issues i where i.key = a.issue_key and i.closed_at is null)
       and a.name not in ('excerpt-writes-base.md', 'excerpt-writes-head.md')
       and exists (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text)
-      and (select count(*) from document_blocks b where b.artifact_id = a.id) < 1900
+      and (select count(*) from document_blocks b where b.artifact_id = a.id) < 1500
       and not exists (select 1 from asks k where k.block_artifact_id = a.id)
       and not exists (select 1 from asks k where k.anchor->>'artifact_id' = a.id::text)
       and not exists (select 1 from comments c where c.anchor->>'artifact_id' = a.id::text)

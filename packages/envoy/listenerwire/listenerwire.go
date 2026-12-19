@@ -398,8 +398,10 @@ type SendResponse struct {
 	// reads as connected, since that daemon answers it now from the agent's own conversation.
 	State string `json:"state"`
 	// LastSeen is that recipient's last registration (Unix ms), so an unresponsive recipient's
-	// sender can say how long it has been stalled: its entry's where it holds one, else its
-	// known-session record's last write.
+	// sender can say how long it has been stalled: its entry's where it holds one, else the later
+	// of the final heartbeat the listener still remembers of it and its known-session record's
+	// last_seen, which the session reaper sets to the session's last heartbeat before it deletes
+	// the entry.
 	LastSeen  int64 `json:"last_seen,omitempty"`
 	Duplicate bool  `json:"duplicate,omitempty"`
 }
@@ -588,12 +590,14 @@ type SessionInfo struct {
 // StoppedSessionInfo is what GET /v1/registry/<session_id>?include=unresponsive,stopped answers
 // for a session the session registry holds no entry for within the accepted states and the
 // known-session store holds a record of (session.KnownSession): the record's own fields, and
-// nothing it does not hold. It carries no port and no host, not even empty ones, because the
-// record holds neither and a session that is not running has no address to be reached at - a
-// caller that read an empty host as one would dial nothing. State is always stopped, which is
-// never a SessionState: a session that holds an entry is answered SessionInfo with the state its
-// entry's age gives it, so both shapes of this one request carry state, their shared fields under
-// the same names, and a reader of it needs no second rule.
+// nothing it does not hold, but for LastSeen, which is read as SendResponse.LastSeen is: the
+// heartbeat of an entry the listener still holds outside those states, else the later of the final
+// heartbeat it remembers of the session and the record's last_seen. It carries no port and no
+// host, not even empty ones, because the record holds neither and a session that is not running
+// has no address to be reached at - a caller that read an empty host as one would dial nothing.
+// State is always stopped, which is never a SessionState: a session that holds an entry is
+// answered SessionInfo with the state its entry's age gives it, so both shapes of this one request
+// carry state, their shared fields under the same names, and a reader of it needs no second rule.
 type StoppedSessionInfo struct {
 	SessionID    string   `json:"session_id"`
 	State        string   `json:"state"`
@@ -680,10 +684,12 @@ type Interest struct {
 // InterestRow is one persisted interest as GET /v1/interests/ and GET /v1/interests/<session_id>
 // answer it: the stored record plus LastSeen, the session's last heartbeat (Unix ms) as the
 // listener's session cache knows it, zero when it does not know it (it lost it in a restart, or
-// predates the field). UpdatedAt, the last write of a row that is not stopped, can lag that
-// heartbeat by up to the listener's interest refresh age (store.InterestRefreshAge), since an
-// unchanged row is rewritten only that often; a stopped row's is the time its stop wrote
-// (Interest.Stopped).
+// predates the field). LastSeen, not UpdatedAt, is the heartbeat. UpdatedAt, the last write of a
+// row that is not stopped, lags that heartbeat with no bound while the session changes nothing:
+// a heartbeat that changes nothing writes no row, and a full registration (a change, or a repair
+// the listener owes the session) rewrites an unchanged one only once it is the listener's interest
+// refresh age old (store.InterestRefreshAge). A stopped row's UpdatedAt is the time its
+// stop wrote (Interest.Stopped).
 type InterestRow struct {
 	Interest
 	LastSeen int64 `json:"last_seen,omitempty"`
@@ -1091,15 +1097,15 @@ const (
 )
 
 // Health is the body of every GET /healthz answer. Every answer carries Google and OIDC, which
-// report and never decide its status. A starting answer carries Status beside them alone; an
-// answer about one failed dependency carries Status and Error beside them, and only the fields
-// that name that dependency further (Bucket and Key, ConsumerNames and ConsumerNamesUnknown, or
-// MissingBuckets); a waiting answer carries Status, Error and MissingBuckets; a not_ready answer
-// carries Status, Error, Bucket, ConsumerNames, Reason and, where they apply, Key and Cutover;
-// every other answer carries the fields below that apply to it. The fields are declared in the
-// alphabetical order of their JSON names; a new field keeps that order. A group of fields some
-// answers carry at their zero values is an embedded pointer, set on every answer that carries the
-// group.
+// report and never decide its status. A starting answer carries Status and an optional Error
+// naming what it waits for beside them; an answer about one failed dependency carries Status and
+// Error beside them, and only the fields that name that dependency further (Bucket and Key,
+// ConsumerNames and ConsumerNamesUnknown, or MissingBuckets); a waiting answer carries Status,
+// Error and MissingBuckets; a not_ready answer carries Status, Error, Bucket, ConsumerNames,
+// Reason and, where they apply, Key and Cutover; every other answer carries the fields below that
+// apply to it. The fields are declared in the alphabetical order of their JSON names; a new field
+// keeps that order. A group of fields some answers carry at their zero values is an embedded
+// pointer, set on every answer that carries the group.
 type Health struct {
 	// Bucket names the selection bucket on a not_ready start answer or a stalled cutover marker
 	// read.
@@ -1115,8 +1121,9 @@ type Health struct {
 	// Cutover is the selection sentinel's cutover marker on a not_ready start answer whose cutover
 	// is not done, including an empty string when the sentinel carries no cutover marker yet.
 	Cutover *string `json:"cutover,omitempty"`
-	// Error names what made the answer waiting, degraded, unhealthy or not_ready; a degraded answer
-	// carries each report after the one before it.
+	// Error optionally names what a starting answer waits for, or what made the answer waiting,
+	// degraded, unhealthy or not_ready; a degraded answer carries each report after the one before
+	// it.
 	Error string `json:"error,omitempty"`
 	// Google is whether the listener has read the discovery document of Google's issuer, which its
 	// Google identity tokens are checked against: false until it has, when it answers each of them

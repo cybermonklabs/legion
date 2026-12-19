@@ -326,6 +326,8 @@ printf '%s\n' "$$" >"$run/nats-pid"
 [[ -z "$monitor" ]] || echo "[INF] Starting http monitor on $host:$monitor" >&2
 echo "[INF] Listening for client connections on $host:$client" >&2
 echo "[INF] Server is ready" >&2
+# Behind the callout the real natsd then makes the declared streams as its own admin user.
+[[ "$callout" != true ]] || echo "natsd: made the declared streams as its admin user"
 NATSD
       ;;
     listener)
@@ -340,6 +342,7 @@ if [[ ! -f "$store/copied-buckets" ||
   exit 1
 fi
 printf '{"level":"INFO","msg":"listener API auth: none","nats":"%s"}\n' "${NATS_URLS:-}" >&2
+echo "fake listener: operator-made=${ENVOY_STREAMS_OPERATOR_MADE:-}" >&2
 echo "fake listener: environ=$(tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort | tr '\n' ' ')" >&2
 echo "fake listener: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
 # It serves the socket it was handed, whose port held-port.py put in ENVOY_PUBLIC_URL; its own PID
@@ -352,6 +355,7 @@ LISTENER
     dispatch)
       cat >"$target" <<'DISPATCH'
 #!/usr/bin/env bash
+echo "fake dispatch: operator-made=${ENVOY_STREAMS_OPERATOR_MADE:-}" >&2
 echo "fake dispatch: environ=$(tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort | tr '\n' ' ')" >&2
 echo "fake dispatch: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
 port=$$
@@ -517,6 +521,9 @@ DEV_STACK_TEST_ARGV_FILE="$argv1" run_instance "$log1" "$psql_calls1"
 
 assert_instance_ready 'instance 1' "$log1" "$psql_calls1"
 work_dir1="$work_dir"
+grep -qx 'fake listener: operator-made=' "${work_dir1}/logs/listener.log" || fail "instance 1, run without --callout, set its listener's ENVOY_STREAMS_OPERATOR_MADE"
+grep -qx 'fake dispatch: operator-made=' "${work_dir1}/logs/dispatch.log" || fail "instance 1, run without --callout, set Dispatch's ENVOY_STREAMS_OPERATOR_MADE"
+
 # The broker, the listener and Dispatch are started with exactly the settings env -i gave
 # them, and neither the database URL, whose password is s3cret, nor the listener's bearer token
 # (the banner's ENVOY_TOKEN) is in any process's arguments: not the broker's, the listener's or
@@ -564,6 +571,12 @@ callout_url="$(exported "$log_callout" NATS_URLS)"
 [[ "$(exported "$log_callout" DEV_STACK_CALLOUT)" == 1 &&
   "$(exported "$log_callout" NATS_AUTH)" == broker ]] ||
   fail "callout startup did not export its authenticated stack"
+# Neither makes a stream beside the auth service: each is started with ENVOY_STREAMS_OPERATOR_MADE=1.
+# This checks that setting alone, not that natsd made the streams before either started.
+grep -qx 'fake listener: operator-made=1' "${work_dir}/logs/listener.log" ||
+  fail "the --callout run's listener was not started with ENVOY_STREAMS_OPERATOR_MADE=1"
+grep -qx 'fake dispatch: operator-made=1' "${work_dir}/logs/dispatch.log" ||
+  fail "the --callout run's Dispatch was not started with ENVOY_STREAMS_OPERATOR_MADE=1"
 printf 'PASS: callout startup provisions the reported address and retains its lease across bootstrap restart\n'
 kill -TERM "$instance_pid"
 wait_for_exit

@@ -94,7 +94,7 @@ done
 
 begin build-services
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/cipherd" ./cmd/cipherd
-CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/dispatch" ./cmd/dispatch
+CGO_ENABLED=0 go -C "$source/packages/envoy" build -tags testhooks -o "$work/bin/dispatch" ./cmd/dispatch
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/listener" ./cmd/listener
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 CGO_ENABLED=0 build_nats_server "$source/packages/envoy" v2.15.4 "$work/bin/nats-server"
@@ -123,7 +123,7 @@ node_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddres
 [ -n "$node_ip" ] || fail 'kind has no node address'
 
 begin postgres
-docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" -c pg_textsearch.compress_segments=off >/dev/null
+docker run -d --name "$pg" --cpus 2 --memory 2g --shm-size 1g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" -c pg_textsearch.compress_segments=off >/dev/null
 for _ in $(seq 1 60); do
   if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then break; fi
   sleep 1

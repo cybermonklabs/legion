@@ -8,8 +8,9 @@
 # start are exactly the route's jobs, and that a refusal fails the script and starts no work job.
 # The fixture's context holds the event fields and the run attempt alone, so a job condition that
 # read anything else (a job's output among them) would be unresolved here and fail. Broken copies of ci.yaml are the
-# negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, ci-ok's
-# refusal of a merge group's re-run attempt (the queue's or the merge bot's) is evaluated over
+# negative controls. The verdict step of ci-ok is run over fixtures of its needs, too, a merge
+# group's re-run attempt is held to run its checks as attempt 1 does, ci-ok's refusal of the merge
+# bot's re-run attempt is evaluated over
 # every case, ci-ok's own `if:` and each leg's evidence, upload and verdict steps run after a
 # failure and on no cancelled run, and every job of ci.yaml is in ci-ok's needs or exempt by name,
 # with why. The same
@@ -366,10 +367,9 @@ def mismatches(document, case):
     # A run of another label's event starts nothing, a draft's neither.
     if case.other_label:
         want = set()
-    # private-names keeps its own condition too: a merge group's first attempt, the scheduled run
+    # private-names keeps its own condition too: every attempt of a merge group, the scheduled run
     # and the merge bot's dispatch's first attempt.
-    if (case.event == "merge_group" and case.attempt == "1") or case.event == "schedule" or \
-            (case.bot and case.attempt == "1"):
+    if case.event == "merge_group" or case.event == "schedule" or (case.bot and case.attempt == "1"):
         want.add("private-names")
     if case.event == "schedule" or case.inputs.get("daily-comparison"):
         want.add("daily-report")
@@ -581,12 +581,13 @@ class Routes(unittest.TestCase):
             ("test-browser without the merge bot's dispatch",
              [(f"|| {BOT_CLAUSE} || inputs.job == 'test-browser') }}", "|| inputs.job == 'test-browser') }}")],
              "merge bot staging on a merge group's ref"),
-            ("private-names on every merge-group attempt",
-             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'",
-               "    if: github.event_name == 'merge_group' || github.event_name == 'schedule'")], "merge group re-run"),
+            ("private-names on a merge group's first attempt alone",
+             [("    if: (github.event_name == 'merge_group') || github.event_name == 'schedule'",
+               "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'")],
+             "merge group re-run"),
             ("private-names off the scheduled run",
-             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'",
-               "    if: github.event_name == 'merge_group' && github.run_attempt == '1'")], "schedule"),
+             [("    if: (github.event_name == 'merge_group') || github.event_name == 'schedule'",
+               "    if: (github.event_name == 'merge_group')")], "schedule"),
             ("private-names off the merge bot's dispatch",
              [(f" || {PRIVATE_NAMES_BOT}\n", "\n")], "merge bot staging on its staging ref"),
             ("private-names on the merge bot's re-run",
@@ -707,7 +708,7 @@ def walked_steps(document, case, name, *, failed=(), cancelled=False):
         kind = quality_kind(name, step)
         if admitted:
             active.append((index, kind, step))
-            refused = step.get("name") == "Refuse a re-run attempt of a merge-group run"
+            refused = step.get("name") == "Refuse a re-run attempt of a merge-bot staging run"
             outcome = "failure" if kind in failed or refused else "success"
             # continue-on-error is a boolean or an expression, as GitHub reads it.
             spared = step.get("continue-on-error", False)
@@ -735,12 +736,13 @@ class QualityReport(unittest.TestCase):
             self.assertEqual([quality_kind(name, step) for step in job.get("steps") or []
                               if quality_kind(name, step)], [], name)
         # The one fetch of history comes first wherever pr-title reads history: a pull request's
-        # report reads its base, and a merge group's text check reads the group's range.
+        # report reads its base, and a merge group's text check, on every attempt, reads the
+        # group's range.
         if case.other_label:
             expected = []
         elif case.event == "pull_request":
             expected = ["history", *self.REPORT] if case.draft else ["history", "title", *self.REPORT]
-        elif case.event in {"merge_group", "push"} and case.attempt == "1":
+        elif case.event == "merge_group" or (case.event == "push" and case.attempt == "1"):
             expected = ["history", "title"]
         else:
             expected = []
@@ -1061,7 +1063,7 @@ class Shape(unittest.TestCase):
     # The jobs each route starts with every test job at its most legs (targets.py's JOBS), held here
     # so that a change that starts more jobs on a route is seen.
     STARTED = {
-        "pull request": 38, "draft pull request": 3, "merge group": 38, "merge group re-run": 37,
+        "pull request": 38, "draft pull request": 3, "merge group": 38, "merge group re-run": 38,
         "pull request opened": 38, "pull request ready for review": 38,
         f"pull request labeled {HELD}": 38, f"pull request unlabeled {HELD}": 38,
         "pull request labeled another label": 0, "pull request unlabeled another label": 0,
@@ -1566,31 +1568,52 @@ class Verdict(unittest.TestCase):
                 with self.subTest(case=case.name, results=results):
                     self.assertEqual(runs(step, Evaluator(context), case.name), group and failed)
 
-    def test_ci_ok_refuses_a_merge_groups_re_run_attempt(self):
-        # A failed-only re-run keeps the jobs attempt 1 passed, so ci-ok itself fails any attempt but
-        # the first of a merge group, the queue's or the merge bot's, before it judges anything.
+    def test_a_merge_groups_re_run_attempt_is_checked_and_the_bots_is_refused(self):
+        # A merge group's failed jobs may be re-run on the same commit, GitHub's standard retry: no
+        # step of pr-title or ci-ok that reads the attempt runs on a merge group's attempt 2. The
+        # merge bot reads attempt 1 of its staging run alone, so ci-ok's first step refuses its
+        # re-run attempts (.github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict).
+        refusal = "Refuse a re-run attempt of a merge-bot staging run"
+
+        def attempt_steps(document, case):
+            context = case.context(document)
+            context["needs"] = {job: {"result": "success", "outputs": {}} for job in EVERY_JOB - {"ci-ok"}}
+            return [f"{job}: {step.get('name') or step.get('id')}" for job in ("pr-title", "ci-ok")
+                    for step in document["jobs"][job]["steps"]
+                    if "github.run_attempt" in str(step.get("if", "")) and runs(step, Evaluator(context), case.name)]
+
         document = load(CI_TEXT)
+        group = next(case for case in CASES if case.name == "merge group re-run")
+        bot = next(case for case in CASES if case.name == "merge bot staging re-run")
+        self.assertEqual(attempt_steps(document, group), [])
+        self.assertEqual(attempt_steps(document, bot), [f"ci-ok: {refusal}"])
         steps = document["jobs"]["ci-ok"]["steps"]
-        step = next(step for step in steps if step.get("name") == "Refuse a re-run attempt of a merge-group run")
+        step = next(step for step in steps if step.get("name") == refusal)
         self.assertEqual(steps.index(step), 0)
         for case in CASES:
             if case.refusal:
                 continue
             with self.subTest(case=case.name):
-                want = case.attempt != "1" and (case.event == "merge_group" or case.bot)
-                self.assertEqual(runs(step, Evaluator(case.context(document)), case.name), want)
+                self.assertEqual(runs(step, Evaluator(case.context(document)), case.name), case.attempt != "1" and case.bot)
         ran = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env={**os.environ, "RUN_ATTEMPT": "2"},
                              capture_output=True, text=True)
         self.assertEqual(ran.returncode, 1)
-        self.assertIn("::error::ci-ok is failure on attempt 2 of this merge-group run", ran.stdout)
-        # The control: the condition without the bot's dispatch lets the bot's re-run pass.
-        bot = next(case for case in CASES if case.name == "merge bot staging re-run")
-        broken = mutate(("(github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && "
-                         "(inputs.merge-bot-staging || inputs.merge-bot-intent != '')) && github.run_attempt != '1'",
-                         "github.event_name == 'merge_group' && github.run_attempt != '1'"))
-        step = next(step for step in broken["jobs"]["ci-ok"]["steps"]
-                    if step.get("name") == "Refuse a re-run attempt of a merge-group run")
-        self.assertFalse(runs(step, Evaluator(bot.context(broken)), bot.name))
+        self.assertIn("::error::ci-ok is failure on attempt 2 of this merge-bot staging run", ran.stdout)
+        # The controls: the refusal of every merge-group attempt, as before, fails the group's
+        # re-run; and the condition without the bot's dispatch lets the bot's re-run pass.
+        bot_only = ("github.event_name == 'workflow_dispatch' && (inputs.merge-bot-staging || "
+                    "inputs.merge-bot-intent != '') && github.run_attempt != '1'")
+        broken = mutate((bot_only, "(github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && "
+                                   "(inputs.merge-bot-staging || inputs.merge-bot-intent != '')) && github.run_attempt != '1'"))
+        self.assertEqual(attempt_steps(broken, group), [f"ci-ok: {refusal}"])
+        broken = mutate((bot_only, "github.event_name == 'merge_group' && github.run_attempt != '1'"))
+        self.assertEqual(attempt_steps(broken, bot), [])
+        # And pr-title's refusal of a group's re-run attempt, as main held it, is seen.
+        broken = load(CI_TEXT)
+        broken["jobs"]["pr-title"]["steps"].insert(0, {
+            "name": "Refuse a re-run attempt of a merge-group run", "run": "exit 1",
+            "if": "${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}"})
+        self.assertEqual(attempt_steps(broken, group), ["pr-title: Refuse a re-run attempt of a merge-group run"])
 
 
 def gate_module():

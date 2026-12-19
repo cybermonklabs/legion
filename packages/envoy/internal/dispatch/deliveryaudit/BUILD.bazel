@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "deliveryaudit_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 59.4 s
     srcs = ["deliveryaudit_test.go"],
     data = glob(["testdata/**"]),
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
@@ -26,6 +27,7 @@ go_test(
     deps = [
         ":deliveryaudit",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",

@@ -72,6 +72,13 @@ export interface ReplyTarget {
    *  reply is a comment naming it (`ask_id`) - an open ask's question back, or a word under an
    *  answered or resolved one, so a reader can answer the thread they are reading. */
   readonly parentKind: "ask" | "comment" | "message";
+  /** The document a `#id` in the parent's text resolves against for this reader, as the host's
+   *  read of the parent named it (`question_document`, `TextSource.document`): the Replying-to
+   *  chip's quote and a reply's draft, which is in its parent comment's scope (`draftSource`),
+   *  read that document's question map alone, or none for `null`. Absent where nothing named it -
+   *  a parent held from a live frame or an older Dispatch's answer, or a send kept before the
+   *  field - and then the parent's own binding is read. */
+  readonly questionDocument?: string | null;
   /** Canonical targets carried by a comment parent, prefilled as editable @ mentions. */
   readonly mentions?: readonly { readonly target: string; readonly title: string }[];
   /** Kept while old targeted-message threads remain readable; S2 writes comments only. */

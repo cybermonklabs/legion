@@ -18,6 +18,8 @@ import (
 // The envelope and the types of its object properties are listenerwire's
 // (listenerwire/envelope_generated.go), named here as well.
 type Envelope = listenerwire.Envelope
+type EnvelopeFormat = listenerwire.EnvelopeFormat
+type UnsupportedEnvelopeFormatError = listenerwire.UnsupportedEnvelopeFormatError
 type EnvelopeSender = listenerwire.EnvelopeSender
 
 func ValidateWire(raw []byte) error {
@@ -453,6 +455,7 @@ const DispatchEventBodyMax = 32000
 // TypeScript compiler holds to that union, so a Go reader that sorts every type, as the keyword
 // fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
 var DispatchEventTypes = []string{
+	"access_group.changed",
 	"architecture.sync_failed",
 	"architecture.synced",
 	"artifact.approved",

@@ -732,6 +732,13 @@ type DispatchArgs struct {
 	// The listener never lowers a deployed limit, so listeners with different limits leave the
 	// largest. Unset renders nothing and the listener leaves a deployed stream's limit as it is.
 	StreamMaxBytes *int `pulumi:"streamMaxBytes,optional"`
+	// StreamsOperatorMade is whether Dispatch runs beside the NATS auth service whose broker sets
+	// BROKER_NATS_STREAMS_OPERATOR_MADE true, so it answers no client but the operator with a
+	// stream create or update: true renders
+	// ENVOY_STREAMS_OPERATOR_MADE=1 on the same two containers, so each start reads its streams and
+	// makes none, and the operator's `envoy-infra streams update` makes them. Unset or false
+	// renders nothing, as before. The deployment's apply sets it together with the callout.
+	StreamsOperatorMade *bool `pulumi:"streamsOperatorMade,optional"`
 	// SenderMessagesPerMinute and SenderMessageBurst limit the messages each agent session sends
 	// through the listener: ENVOY_SENDER_MESSAGES_PER_MINUTE, from 1 to 60000, and
 	// ENVOY_SENDER_MESSAGE_BURST, at least 1 and only with a rate, on the listener's container
@@ -1323,6 +1330,7 @@ type dispatchSettings struct {
 	frontDoorReplicas, listenerReplicas         int
 	natsInCluster                               bool
 	natsReplicas, streamMaxBytes                int
+	streamsOperatorMade                         bool
 	senderMessagesPerMinute, senderMessageBurst int
 	consumerNames                               string
 	replaceUnderHold                            bool
@@ -1736,6 +1744,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"natsInCluster", args.NatsInCluster != nil},
 		{"natsReplicas", args.NatsReplicas != nil},
 		{"streamMaxBytes", args.StreamMaxBytes != nil},
+		{"streamsOperatorMade", args.StreamsOperatorMade != nil},
 		{"senderMessagesPerMinute", args.SenderMessagesPerMinute != nil},
 		{"senderMessageBurst", args.SenderMessageBurst != nil},
 		{"signingKeyGenerations", len(args.SigningKeyGenerations) > 0},
@@ -3056,6 +3065,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 		s.streamMaxBytes = *args.StreamMaxBytes
 	}
+	s.streamsOperatorMade = args.StreamsOperatorMade != nil && *args.StreamsOperatorMade
 	// The listener's sender limit, which the app does not read. It is checked here, before anything
 	// registers: dispatchListenerEnv runs only once natsUrl resolves, and reports every refusal of
 	// core's as natsUrl's.

@@ -272,6 +272,16 @@ type routeDecl struct {
 	// (refs.Reader).
 	ID *idRoute
 
+	// ResolvesQueryIDPrefix marks a route whose handler resolves an id its query writes short,
+	// which the prefix layer never sees (it rewrites path values alone): the reference of
+	// GET /api/v1/references (?to=, wholeReference) and the source of
+	// GET /api/v1/references/questions (?id=, readQuestionMapWithTag). Such a handler answers a
+	// prefix two items or more carry 409 ID_AMBIGUOUS itself (writeIDPrefixError), so v1Route
+	// copies the mark into the column a routeRow declares that refusal in, its Refusals
+	// (refPrefixAmbiguousRefusal), and the OpenAPI document declares the refusal's body for the
+	// route (apiRoute.answersAmbiguousID).
+	ResolvesQueryIDPrefix bool
+
 	// OAuthScopes is the set the route needs of the credential that calls it, which
 	// gateRouteScopes enforces; GET /api/v1 and `envoy-dispatch routes` list it.
 	//
@@ -646,7 +656,7 @@ func blockIndexOwedDescription(what, naming string) string {
 // its place (owedBlock), and the blocks the caller may not see, which answer it as a block the
 // document does not hold does (refs.OwedBlockNode); the pre-mortem conversion's names its entry as
 // well, and no decision or reading is a check.
-const blockIndexOwedResolved = "the document and that version, but for a decision or a reading whose node the store holds, not gone, and the caller may see, which answers that node: a write of more than 2,000 blocks states one for each decision and reading its version holds. A block the caller may not see, of a document the caller may see, is that 409, as a block the document does not hold is, and once the document is indexed both answer as a block nobody holds"
+const blockIndexOwedResolved = "the document and that version, but for a decision or a reading whose node the store holds, not gone, and the caller may see, which answers that node: a write of more than 1,600 blocks states one for each decision and reading its version holds. A block the caller may not see, of a document the caller may see, is that 409, as a block the document does not hold is, and once the document is indexed both answer as a block nobody holds"
 
 // referenceBlockIndexOwedDescription is blockIndexOwedDescription as both reference reads state it
 // (GET /api/v1/references and GET /api/v2/references), with the decisions and readings they refuse

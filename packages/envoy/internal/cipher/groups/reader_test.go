@@ -329,11 +329,7 @@ func TestRunReadsEveryWantedGroupEachTick(t *testing.T) {
 		return r.directory.calls(approvers) >= 4 && r.directory.calls(reviewers) >= 4
 	})
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run did not return within 10s of its context's end")
-	}
+	testwait.Receive(t, "Run to return once its context ended", done)
 }
 
 // TestAReadWantStartsEndsWithTheReadersContext: the read Want starts for a group it names first
@@ -353,11 +349,9 @@ func TestAReadWantStartsEndsWithTheReadersContext(t *testing.T) {
 		defer close(settled)
 		r.reader.WaitReads(context.Background())
 	}()
-	select {
-	case <-settled:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the read Want started outlived the reader's context by 10s")
-	}
+	// A read on a context of its own would hold on to its timeout and end by it, which the read's
+	// line below names by its class.
+	testwait.Receive(t, "the read Want started to end with the reader's context", settled)
 	if r.reader.Fresh(approvers) || r.reader.HasMember(approvers, member) {
 		t.Fatal("a read its context ended kept members")
 	}
@@ -460,6 +454,9 @@ func TestWaitReadsReturnsOnceTheFirstReadsEnd(t *testing.T) {
 		t.Fatal("WaitReads returned before the read Want started ended")
 	}
 	release := make(chan struct{})
+	// The read stays under way until the row lets it go, which it does as the row ends, however it
+	// ends.
+	defer close(release)
 	r.directory.set(func(d *directory) { d.hang, d.release = reviewers, release })
 	r.reader.Want([]string{approvers, reviewers})
 	ended, cancel := context.WithCancel(t.Context())
@@ -469,14 +466,12 @@ func TestWaitReadsReturnsOnceTheFirstReadsEnd(t *testing.T) {
 		defer close(returned)
 		r.reader.WaitReads(ended)
 	}()
-	select {
-	case <-returned:
-	case <-time.After(5 * time.Second):
-		close(release)
-		<-returned
-		t.Fatal("WaitReads on an ended context waited for a read still under way")
+	// The read is held until the row ends, or until its own timeout, a minute. A WaitReads that
+	// waited for it would return only once it had ended, and the read writes its line as it ends.
+	testwait.Receive(t, "WaitReads on an ended context to return", returned)
+	if lines := r.readsOf(reviewers); len(lines) != 0 {
+		t.Fatalf("WaitReads on an ended context returned once the read under way had ended (%+v); want it to return while the read is still under way", lines)
 	}
-	close(release)
 }
 
 // TestANewGroupIsReadAtOnce: a load that names a group for the first time reads it at once,

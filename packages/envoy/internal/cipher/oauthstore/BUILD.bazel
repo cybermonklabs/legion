@@ -32,6 +32,7 @@ go_library(
 
 go_test(
     name = "oauthstore_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 66.7 s
     srcs = [
         "access_lifetime_test.go",
         "exchange_test.go",
@@ -51,6 +52,7 @@ go_test(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/testpool",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//handler/rfc8693",

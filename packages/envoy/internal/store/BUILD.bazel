@@ -24,6 +24,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/kvrecords",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
@@ -38,6 +39,7 @@ go_library(
 
 go_test(
     name = "store_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 174.9 s
     srcs = [
         "callers_loss_recovery_test.go",
         "conditional_interest_write_test.go",
@@ -45,6 +47,7 @@ go_test(
         "delete_history_clock_test.go",
         "delete_newest_read_test.go",
         "heartbeat_reap_test.go",
+        "hold_barrier_skip_test.go",
         "index_walk_work_test.go",
         "interest_chunks_test.go",
         "interest_chunks_untrusted_test.go",
@@ -102,6 +105,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/bus/kvrecords",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",

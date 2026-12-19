@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    `scripts/e2e/lib/pack-plugin.sh pi-legion <out dir> --daemon-contract <n>` packs a plugin whose
+    packed `package.json` declares `legion.daemonApiVersion` n in place of the tree's contract, so
+    its bundle, which inlines that manifest, registers n: the plugin an older worker image carries,
+    which an end-to-end proof installs beside the tree's own. The option is refused with exit 2 for
+    pi-envoy, which speaks no contract, and for a value that is not a positive integer. Without it
+    the pack is as before.
+time: 2026-12-11T17:19:44Z
+custom:
+    Issue: INFRA-3916

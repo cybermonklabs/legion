@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+  Dispatch's document edits store what their writer sent in seven more cases, with no change to how
+  Markdown is written. A `move`'s answer names the block it moved: one moved into a typed block, a
+  list item or a quote as `moved into <type> <id>`, one moved out of such a block as moved, not as
+  new, and one moved from one typed block into another as `<id> <type>: moved into <type> <id>`. A
+  block that a batch moves out of a typed block and also changes reads back as its new text. A
+  `replace` whose `find` and `with` begin or end with the same space changes nothing beside its
+  match, where a space beside a code span or a bold run was doubled before. A `doc-edit` `find`
+  that ends in a space, or in the `&#32;` that `doc-read` prints at a block's end, now reaches that
+  space, so a replace leaves none and a delete removes the block. A row a `doc-edit` insert adds to
+  a table takes each column's alignment, and the insert is read back as
+  every other write is: a row whose stored Markdown would read back differently is refused
+  `400 INVALID_OP`. A `replace` whose `with` is blocks, in a paragraph that has no block id yet,
+  takes the spaces off the cut as it does in a paragraph that has one. `dispatch edit-ask` takes an
+  option sent back as its stored line, and a question sent back as stored, inline code included, as
+  unchanged, and writes an option's or a question's inline code as code rather than as escaped
+  backticks; a `doc-edit` move of an option out of an open ask is refused `400 INVALID_OP`, naming
+  the ask. After the block index indexes an owed comment or ask again, the comment list that holds
+  a reply to one of its blocks answers a new `ETag` and the block's new text, not `304` or the old
+  text.
+time: 2026-12-18T02:48:51Z
+custom:
+    Issue: INFRA-4345

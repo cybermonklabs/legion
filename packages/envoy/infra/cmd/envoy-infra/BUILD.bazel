@@ -6,11 +6,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
+        "//packages/envoy/infra/writerhold",
+        "//packages/envoy/infra/writerhold/heldcmd",
     ],
 )
 
@@ -31,6 +32,7 @@ go_binary(
 
 go_test(
     name = "envoy-infra_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 43.0 s
     srcs = ["main_test.go"],
     data = [
         ":envoy-infra",  # keep

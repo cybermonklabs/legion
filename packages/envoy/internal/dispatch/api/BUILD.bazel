@@ -71,6 +71,7 @@ go_library(
         "dashboard_builds.go",
         "decision_entries.go",
         "decisions.go",
+        "declared_routes.go",
         "decode_v2.go",
         "definitions.go",
         "delivery.go",
@@ -797,6 +798,7 @@ go_library(
         "test_hooks_fanout.go",
         "test_model.go",
         "text_rewrites.go",
+        "text_scopes.go",
         "text_trees.go",
         "thread_followers.go",
         "thread_logins.go",
@@ -981,6 +983,9 @@ MODULE_SOURCE_GUARDS = [
 
 go_test(
     name = "api_test",
+    # 2655.0 s in the scheduled run of 2026-12-14, more than half of eternal's 4200 s, so it can
+    # time out on a loaded runner; ShardApiTests splits it at its cause.
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 2730.5 s
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
         "access_log_bench_test.go",
@@ -1113,6 +1118,8 @@ go_test(
         "block_containers_test.go",
         "block_cut_hook_test.go",
         "block_edits_test.go",
+        "block_history_plans_test.go",
+        "block_history_reads_test.go",
         "block_id_bound_test.go",
         "block_id_write_test.go",
         "block_index_deferral_test.go",
@@ -1123,6 +1130,7 @@ go_test(
         "block_pointer_links_test.go",
         "block_pointers_test.go",
         "block_references_test.go",
+        "block_rules_test.go",
         "block_table_test.go",
         "block_text_content_corpus_test.go",
         "block_text_content_test.go",
@@ -1189,6 +1197,7 @@ go_test(
         "comment_document_authors_test.go",
         "comment_follow_node_order_test.go",
         "comment_list_rows_test.go",
+        "comment_list_scope_test.go",
         "comment_list_warm_test.go",
         "comment_list_watermark_test.go",
         "comment_mention_claim_model_checks_test.go",
@@ -1279,6 +1288,7 @@ go_test(
         "document_roles_test.go",
         "document_search_backfill_test.go",
         "document_search_oracle_test.go",
+        "document_search_rule_test.go",
         "document_search_test.go",
         "document_search_trigger_test.go",
         "document_size_test.go",
@@ -1287,6 +1297,7 @@ go_test(
         "duplicate_titles_test.go",
         "duplicates_force_test.go",
         "duplicates_test.go",
+        "edit_decode_cap_plain_test.go",
         "edit_read_back_test.go",
         "edit_refusals_both_versions_test.go",
         "embedding_project_key_test.go",
@@ -1302,6 +1313,7 @@ go_test(
         "event_list_bounds_test.go",
         "event_stream_relay_cadence_test.go",
         "event_stream_relay_test.go",
+        "event_type_census_test.go",
         "events_exclude_test.go",
         "events_identity_test.go",
         "events_log_test.go",
@@ -1393,6 +1405,7 @@ go_test(
         "issue_create_gated_steps_test.go",
         "issue_create_scope_test.go",
         "issue_create_self_reference_test.go",
+        "issue_create_task_count_test.go",
         "issue_cross_project_dependencies_test.go",
         "issue_dependencies_test.go",
         "issue_design_gates_test.go",
@@ -1607,6 +1620,7 @@ go_test(
         "prevention_gone_race_test.go",
         "priorities_read_test.go",
         "priority_backlog_move_test.go",
+        "priority_description_references_test.go",
         "priority_description_tree_exact_test.go",
         "priority_description_tree_test.go",
         "priority_expected_test.go",
@@ -1739,6 +1753,7 @@ go_test(
         "reply_quote_routes_test.go",
         "reply_quote_test.go",
         "repository_applicability_test.go",
+        "request_duration_test.go",
         "request_keys_precision_test.go",
         "request_keys_test.go",
         "request_keys_unkeyed_test.go",
@@ -1906,6 +1921,8 @@ go_test(
         "search_results_route_test.go",
         "search_round_trips_test.go",
         "search_scan_work_mem_test.go",
+        "search_slash_words_test.go",
+        "search_snippet_parts_test.go",
         "search_snippet_tags_test.go",
         "search_split_production_test.go",
         "search_split_test.go",
@@ -1971,10 +1988,16 @@ go_test(
         "suggestion_outcomes_test.go",
         "suggestions_test.go",
         "sweep_runners_test.go",
+        "table_sizes_test.go",
+        "task_count_route_test.go",
         "task_progress_worker_hooks_test.go",
         "test_hooks_fanout_test.go",
         "test_model_test.go",
         "test_server_release_test.go",
+        "text_read_costs_test.go",
+        "text_read_documents_test.go",
+        "text_read_inventory_test.go",
+        "text_read_validators_test.go",
         "text_trees_test.go",
         "the_write_names_the_person_test.go",
         "thread_followers_test.go",
@@ -1988,6 +2011,7 @@ go_test(
         "typed_block_trees_test.go",
         "typed_nodes_catch_up_test.go",
         "types_creatable_test.go",
+        "units16_cases_test.go",
         "upload_lock_test.go",
         "upload_precondition_test.go",
         "upload_refusal_order_test.go",
@@ -2097,6 +2121,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         # key_cases_test.go reads the shared key cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
@@ -2131,10 +2156,14 @@ go_test(
         "slow",
     ],  # keep
     # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
-    # packages/contracts' schema in the tree of the declared files (source_tree).
+    # packages/contracts' schema in the tree of the declared files (source_tree); and the
+    # PostgreSQL 18 pg_dump and pg_restore of the postgresql tool, first on PATH, since its restore
+    # tests restore a dump (storetest.Restore) and the runner's own clients are older than the
+    # server.
     tools = [
         "bun",
         "bun_checkout",
+        "postgresql",
         "source_tree",
     ],  # keep
     deps = [
@@ -2178,6 +2207,7 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
+        "//packages/envoy/internal/dispatch/api/answertreetest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/architecture",
@@ -2242,6 +2272,7 @@ go_test(
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/blocktexttest",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -2254,10 +2285,12 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/pgclienttest",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
@@ -2295,14 +2328,17 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@org_golang_x_sync//semaphore",
     ],
 )
@@ -2323,6 +2359,7 @@ _API_PART_TAGS = ["resources:memory:7500"]
 # keep
 go_test_part(
     name = "api_group1_test",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 1609.1 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2345,6 +2382,9 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_group2_test",
+    # 3853.8 s in the scheduled run of 2026-12-13, near eternal's 4200 s, so it can time out on a
+    # loaded runner; ShardApiTests splits it at its cause.
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 3853.8 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2370,6 +2410,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_access_plan_test",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 490.0 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2389,6 +2430,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",
@@ -2418,6 +2460,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_no_database_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 348.3 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2440,6 +2483,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_repository_walk_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",
@@ -2459,6 +2503,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_alone_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 185.4 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2475,6 +2520,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_pg_stat_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 407.5 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2491,21 +2537,25 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# Four of the six tests the race build cannot run, in the plain build, at full size and on the
+# Five of the seven tests the race build cannot run, in the plain build, at full size and on the
 # service's Postgres, all in //go:build !race files: the read route's 1 MB bound, a ratio of the
 # judging thread's CPU time and of the process's heap allocation (spec_form_bound_plain_test.go);
 # the two tests of the priorities read across the fill of the fields priority_members stores
-# (priority_read_fields_fill_test.go); and the test of what that fill costs an append
-# (priority_members_append_cost_test.go, which skips unless DISPATCH_APPEND_COST is 1). The other
-# two, which read raceEnabled, run in api_norace_counted_test.
+# (priority_read_fields_fill_test.go); the test of what that fill costs an append
+# (priority_members_append_cost_test.go, which skips unless DISPATCH_APPEND_COST is 1); and the
+# edits route's answer to an edit past the decode cap of 1 << 20 items
+# (edit_decode_cap_plain_test.go). The other two, which read raceEnabled, run in
+# api_norace_counted_test.
 # keep
 go_test_part(
     name = "api_norace_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 394.7 s
     of = "api_test",
     args = [
         "-test.run",
         anchored([
             "TestAnAppendWaitsAtMostOneFillBatchWithThePairStored",
+            "TestAnEditPastTheDecodeCapAnswersOverHTTP",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
             "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
@@ -2522,6 +2572,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_norace_counted_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 445.6 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2543,6 +2594,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_claim_model_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "api_test",
     args = [
         "-test.run",
@@ -2566,6 +2618,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_source_guards_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 391.5 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2574,6 +2627,7 @@ go_test_part(
             "TestCopyLockOrderGuardFollowsTheLockTakers",
             "TestEveryEnvoyReviewHolderIsInTheApprovalInventory",
             "TestEveryEnvoyReviewSelectIsInTheApprovalInventory",
+            "TestEveryEventTypeDispatchWritesIsAContractType",
             "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
             "TestEveryReviewReadOrdersByReviewOrder",
             "TestEveryRouteThatTakesABodyRefusesADecisionBlock",
@@ -2589,6 +2643,7 @@ go_test_part(
             "TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent",
             "TestTheCrossOwnerReviewOrderExceptionIsNamedAndOrdered",
             "TestTheDecisionBlockGuardSeesWhatItGuards",
+            "TestTheEventTypeCensusFollowsEveryShape",
             "TestTheGuardReadsABodyStringOffARequestType",
             "TestTheJudgedWriterGuardSeesAPlantedWriter",
             "TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes",
@@ -2687,6 +2742,7 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
+        "//packages/envoy/internal/dispatch/api/answertreetest:all_files",
         "//packages/envoy/internal/dispatch/api/apicode:all_files",
         "//packages/envoy/internal/dispatch/api/apitest:all_files",
     ],

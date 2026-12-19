@@ -3058,6 +3058,8 @@ PLUGIN_PACK = [
 # with no service, while every other part takes the target's nats_jetstream service.
 NATS_GRANT_SERVERS = [
     "TestDaemonPermissionsOnRealServers",
+    "TestEachFreshGenerationsConnectionIsWatchedForItsReconnect",
+    "TestEveryConnectionOfAFreshDaemonDialsAsItsOwn",
 ]
 
 # The kept-decision property test (daemon_kept_property_test), which no group holds and the race
@@ -3070,6 +3072,7 @@ KEPT_PROPERTY = [
 # The step-models chain, the late-completion proof and the stand-ins' unit tests, all in
 # //go:build e2e files (daemon_step_models_chain_test).
 STEP_MODELS_CHAIN = [
+    "TestAStandInSettlesOnlyOnceEverySubagentHasReported",
     "TestClaudeSkillListsKeepEveryExternalSkill",
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestQueuedConflictDequeueBeforeARefusalIsNotRetried",

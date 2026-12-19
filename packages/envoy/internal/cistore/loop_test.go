@@ -221,7 +221,9 @@ func TestSummaryTickPublishesOneChecksEnvelopeWithoutSuites(t *testing.T) {
 }
 
 // A suite that holds its head - GitHub Actions' - holds the settlement while it is not completed,
-// and its completion settles the head, again after the suite is opened and completed once more.
+// and its completion settles the head, again after the suite is opened once more for a re-run of
+// the head's check and completed with it: the re-run's id is new, so the second settlement is no
+// repeat of the first (publish).
 func TestSummaryTickRequiresCompletedSuitesWhenRecorded(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -259,12 +261,18 @@ func TestSummaryTickRequiresCompletedSuitesWhenRecorded(t *testing.T) {
 	if err := recordSuite(store, owner, repo, number, sha, "900", "in_progress", "", contracts.GithubActionsAppID, ""); err != nil {
 		t.Fatalf("reopen suite: %v", err)
 	}
+	if err := recordCheck(store, owner, repo, number, sha, "build", "802", "https://example-host/checks/802", "in_progress", "", "2026-09-07T03:01:00Z"); err != nil {
+		t.Fatalf("record the re-run check: %v", err)
+	}
 	setLastEventAt(t, store, owner, repo, number, sha, 0)
 	runSummaryTick(store, pub, 0, logging.New("test"))
 	if pub.count() != 1 {
 		t.Fatalf("reopened suite published %d envelopes", pub.count())
 	}
 
+	if err := recordCheck(store, owner, repo, number, sha, "build", "802", "https://example-host/checks/802", "completed", "success", "2026-09-07T03:02:00Z"); err != nil {
+		t.Fatalf("complete the re-run check: %v", err)
+	}
 	if err := recordSuite(store, owner, repo, number, sha, "900", "completed", "success", contracts.GithubActionsAppID, ""); err != nil {
 		t.Fatalf("recomplete suite: %v", err)
 	}
@@ -334,32 +342,33 @@ func TestSummaryTickRearmsGenerationForCheckAndNewSuite(t *testing.T) {
 		t.Fatalf("check re-armed state = %+v, want a newer version and another emitted settlement", rearmedForCheck)
 	}
 
+	// A suite recorded once the head has settled re-arms it at a newer generation, and the head
+	// settles again. No field of a settlement carries a suite but its snapshot, which the digest
+	// leaves out (settlementDigest), so that settlement repeats the last one published: it is
+	// marked settled with nothing published and no emission counted.
 	if err := recordSuite(store, owner, repo, number, sha, "900", "completed", "success", "77", ""); err != nil {
 		t.Fatalf("record new suite: %v", err)
 	}
 	setLastEventAt(t, store, owner, repo, number, sha, 0)
 	runSummaryTick(store, pub, time.Second, logging.New("test"))
-	if got := pub.count(); got != 3 {
-		t.Fatalf("new-suite re-arm published %d envelopes, want 3", got)
-	}
-	third := pub.last()
-	if third.DedupeKey == second.DedupeKey {
-		t.Fatalf("new-suite dedupe key = %q, want a new generation key", third.DedupeKey)
+	if got := pub.count(); got != 2 {
+		t.Fatalf("new-suite re-arm published %d envelopes, want the 2 before it: its settlement repeats the last one", got)
 	}
 	rearmedForSuite := getState(t, store, owner, repo, number, sha)
 	gen2 := rearmedForSuite.Generation
-	if gen2 <= gen1 || !rearmedForSuite.SettledEmitted || rearmedForSuite.EmittedCount <= rearmedForCheck.EmittedCount {
-		t.Fatalf("new-suite re-armed state = %+v, want a newer version and another emitted settlement", rearmedForSuite)
+	if gen2 <= gen1 || !rearmedForSuite.SettledEmitted || rearmedForSuite.EmittedCount != rearmedForCheck.EmittedCount ||
+		rearmedForSuite.PublishedDigest != rearmedForCheck.PublishedDigest {
+		t.Fatalf("new-suite re-armed state = %+v, want a newer version settled with no other emission", rearmedForSuite)
 	}
 	var summary Summary
-	if err := json.Unmarshal([]byte(third.Payload), &summary); err != nil {
+	if err := json.Unmarshal([]byte(second.Payload), &summary); err != nil {
 		t.Fatalf("decode re-settled payload: %v", err)
 	}
 	if summary.SupersededSettlement != "true" {
 		t.Fatalf("superseded_settlement = %q, want true", summary.SupersededSettlement)
 	}
-	if !strings.HasSuffix(third.PayloadSummary, " (re-settled)") {
-		t.Fatalf("re-settled summary = %q", third.PayloadSummary)
+	if !strings.HasSuffix(second.PayloadSummary, " (re-settled)") {
+		t.Fatalf("re-settled summary = %q", second.PayloadSummary)
 	}
 }
 
@@ -373,11 +382,10 @@ func TestSummaryTickCarriesGenerationAcrossResettlements(t *testing.T) {
 		secondRunID   string
 		secondRuns    map[string]uint64
 		secondFailed  string
-		secondPassed  string
 		secondPassedN int
 	}{
-		{name: "adds a lower-id name", secondName: "lint", secondRunID: "850", secondRuns: map[string]uint64{"build": 900, "lint": 850}, secondFailed: "lint", secondPassed: "build", secondPassedN: 1},
-		{name: "corrects a run in place", secondName: "build", secondRunID: "900", secondRuns: map[string]uint64{"build": 900}, secondFailed: "build", secondPassed: "", secondPassedN: 0},
+		{name: "adds a lower-id name", secondName: "lint", secondRunID: "850", secondRuns: map[string]uint64{"build": 900, "lint": 850}, secondFailed: "lint", secondPassedN: 1},
+		{name: "corrects a run in place", secondName: "build", secondRunID: "900", secondRuns: map[string]uint64{"build": 900}, secondFailed: "build", secondPassedN: 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -427,12 +435,12 @@ func TestSummaryTickCarriesGenerationAcrossResettlements(t *testing.T) {
 			assertCheckRuns(t, first.CheckRuns, map[string]uint64{"build": 900})
 			assertCheckRuns(t, second.CheckRuns, tc.secondRuns)
 			if first.Generation == nil || first.SupersededSettlement != "" ||
-				first.Passed.Count != 1 || strings.Join(first.Passed.Checks, ",") != "build" || first.Failed.Count != 0 {
+				first.Passed.Count != 1 || len(first.Passed.Checks) != 0 || first.Failed.Count != 0 {
 				t.Fatalf("first settlement = %+v, want initial green build at run 900", first)
 			}
 			if second.Generation == nil || *second.Generation <= *first.Generation ||
 				second.SupersededSettlement != "true" || second.Failed.Count != 1 || strings.Join(second.Failed.Checks, ",") != tc.secondFailed ||
-				second.Passed.Count != tc.secondPassedN || strings.Join(second.Passed.Checks, ",") != tc.secondPassed {
+				second.Passed.Count != tc.secondPassedN || len(second.Passed.Checks) != 0 {
 				t.Fatalf("second settlement = %+v, want a newer red settlement (%s)", second, tc.name)
 			}
 		})
@@ -517,8 +525,8 @@ func TestSummaryTickKeepsLatestCheckRunAcrossSuites(t *testing.T) {
 	if summary.Failed.Count != 0 || len(summary.Failed.Checks) != 0 {
 		t.Fatalf("failed checks = %+v, want none", summary.Failed)
 	}
-	if summary.Passed.Count != 1 || len(summary.Passed.Checks) != 1 || summary.Passed.Checks[0] != "test" {
-		t.Fatalf("passed checks = %+v, want the latest test run", summary.Passed)
+	if summary.Passed.Count != 1 || len(summary.Passed.Checks) != 0 {
+		t.Fatalf("passed checks = %+v, want the latest test run counted", summary.Passed)
 	}
 	if len(summary.FailingChecks) != 0 {
 		t.Fatalf("failing_checks = %+v, want none", summary.FailingChecks)
@@ -1218,9 +1226,10 @@ func TestSummaryTickReclaimsStaleClaim(t *testing.T) {
 }
 
 // A terminal check observed again with changed metadata re-arms its settled head, and the head
-// settles again only once it has been quiet for the debounce. The store stamps the observation on a
-// fake that stands, so the pass before the debounce runs at the observation's own moment, and the
-// pass after it a debounce later.
+// settles again only once it has been quiet for the debounce. The check failed, so the settlement
+// names its link (failing_checks), and the one after the change is no repeat of the first
+// (publish). The store stamps the observation on a fake that stands, so the pass before the
+// debounce runs at the observation's own moment, and the pass after it a debounce later.
 func TestSummaryTickWaitsForQuietChangedTerminalObservation(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -1234,7 +1243,7 @@ func TestSummaryTickWaitsForQuietChangedTerminalObservation(t *testing.T) {
 		sha    = "abcdef1234567890abcdef1234567890abcdef12"
 	)
 	debounce := time.Second
-	if err := recordCheck(store, owner, repo, number, sha, "build", "813", "https://example.test/813", "completed", "success", "2026-09-07T03:00:00Z"); err != nil {
+	if err := recordCheck(store, owner, repo, number, sha, "build", "813", "https://example.test/813", "completed", "failure", "2026-09-07T03:00:00Z"); err != nil {
 		t.Fatalf("record initial terminal check: %v", err)
 	}
 	waitCacheChecks(t, store, owner, repo, number, sha, 1)
@@ -1245,7 +1254,7 @@ func TestSummaryTickWaitsForQuietChangedTerminalObservation(t *testing.T) {
 	}
 	first := pub.last()
 
-	if err := recordCheck(store, owner, repo, number, sha, "build", "813", "https://example.test/813-rerendered", "completed", "success", "2026-09-07T03:00:00Z"); err != nil {
+	if err := recordCheck(store, owner, repo, number, sha, "build", "813", "https://example.test/813-rerendered", "completed", "failure", "2026-09-07T03:00:00Z"); err != nil {
 		t.Fatalf("record changed terminal check: %v", err)
 	}
 	// The pass before the debounce judges the re-armed record, unsettled and stamped at the fake's

@@ -58,18 +58,31 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
 handed each server's host name unresolved.
-Dispatch never creates or changes `ENVOY_NOTIFICATIONS`.
-Before starting Dispatch on a new bus, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
+
+Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper.
+Before starting Dispatch on a new bus without operator-made mode, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
 Dispatch waits up to five seconds to connect, then up to five seconds for a stream read.
 If the stream exists, Dispatch starts.
 If NATS confirms it is missing, Dispatch exits with an error before binding a port.
 If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
 It checks again after connecting and while connected, and the outbox retries unpublished events once the stream is available.
+These startup and read rules apply in operator-made mode too.
 
 Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
-It creates the bucket or raises its replica count when the sweep opens it.
+With `ENVOY_STREAMS_OPERATOR_MADE` unset or `0` (the default), it creates the bucket or raises its replica count when the first connected sweep opens it, not during boot.
 Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
 Dispatch ignores the setting and warns at startup if it is set.
+
+With `ENVOY_STREAMS_OPERATOR_MADE=1`, Dispatch opens the existing redelivery bucket without creating it or raising its replicas.
+Provision the notification stream and the redelivery bucket first with the held operator's `envoy-infra streams update` workflow, using the deployment's replica count and notification-stream byte limit.
+Then start Dispatch with `ENVOY_STREAMS_OPERATOR_MADE=1`.
+Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the NATS auth service starts in this mode.
+The auth service then removes stream create, update, delete and restore permissions from every non-operator client's grant.
+The operator procedures and deployment order are in `packages/envoy/infra/README.md`, under `envoy-infra streams`.
+
+A missing redelivery bucket does not end Dispatch's boot.
+It fails the sweep's open, and the next sweep tries again.
+The error names the bucket's stream and `envoy-infra streams update`; Dispatch creates nothing while it waits.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -691,6 +704,20 @@ the whole installation, so a rise can include points another server or program s
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
 
+`envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each
+request it writes a request line for, labelled `method`, `route` and `code`: from the route taking
+the request to the end of its answer's last write, or, for an answer that streams (a websocket's
+upgrade, an event stream, a file download), to its first byte. `method` is a method a route is
+mounted under, with `HEAD` beside `GET`, or `other` for any other method. `route` is the route
+pattern the request line names, or `unmatched` or `refused`. `code` is the status class, `1xx` to
+`5xx` (a status of 600 or more counts as `5xx`), where a request its client closed counts as `4xx`
+and one whose handler panicked as `5xx`. Those two read the request as its handler left it, so
+they reach a reply; an answer that streams keeps the class it was counted under at its first byte.
+Its 26 buckets run from 5 milliseconds to 60 seconds and hold each response-time limit Dispatch is
+judged by (0.3, 0.5, 1, 2 and 2.5 seconds), so the count of requests at or under a limit is exact.
+A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics` and the web
+app's pages and files write no request line, so they are not timed.
+
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
 A refused request writes no report line, so the two together say whether the count of reports is whole.
@@ -755,8 +782,9 @@ the counter in a refusal too: about 6 + 2N core calls an hour of each such insta
 server, N being the App's installations. A secondary limit is different: GitHub asks a client to
 send nothing while one holds, and may ban an integration that goes on. So once GitHub answers one
 of this server's calls with an installation's token with a secondary limit, the server sends that
-installation's reading nothing until the end GitHub asked for (its `Retry-After`, else a minute,
-at most an hour), and the line carries the hold as its `error`. A reading that fails carries
+installation's reading nothing for the full wait GitHub names: `Retry-After`, else until
+`x-ratelimit-reset` when the answer has no requests remaining, else one minute. The line carries
+the hold as its `error`. A reading that fails carries
 `error` in place of the counters: for example, when GitHub refuses the installation's token, does
 not answer, or a counter resets before the server reads its own-call counts. A zero-used answer
 is an idle counter: it starts no window and moves none. While a window is live, a non-idle reset

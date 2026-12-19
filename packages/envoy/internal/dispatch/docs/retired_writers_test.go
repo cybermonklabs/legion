@@ -12,12 +12,13 @@ import (
 // rebuild-refs (refs.RebuildAll) and a document's settlement leave a retired document as it is
 // (artifact_retirements, RetireDocument): a retired document keeps its versions and its blocks
 // readable as they stood when it was retired, and neither writes its refs, block_refs,
-// document_blocks or document_block_texts rows. The rebuild reads the retirement in its read of
-// the document's text under the document's owner lock (refs' replaceInTx), the lock RetireDocument
-// takes too, so that read is the one that decides; its listing of the documents, read before any
-// lock, leaves the retired ones out and decides nothing. A settlement reads the retirement beside
-// the owner lock it takes (lockArtifactOwner, artifactOwner.Retired), and opens no ask for a new
-// ask block of a retired document, whose ties would be block_refs rows of it (reconcileAskBlocks).
+// document_blocks, document_block_texts or document_block_spans rows. The rebuild reads the
+// retirement in its read of the document's text under the document's owner lock
+// (refs' replaceInTx), the lock RetireDocument takes too, so that read is the one that decides;
+// its listing of the documents, read before any lock, leaves the retired ones out and decides
+// nothing. A settlement reads the retirement beside the owner lock it takes (lockArtifactOwner,
+// artifactOwner.Retired), and opens no ask for a new ask block of a retired document, whose ties
+// would be block_refs rows of it (reconcileAskBlocks).
 
 // A rebuild that waited on a document's owner lock while the document was retired writes nothing
 // of it: its refs rows stand as they stood before the run, and the rebuild counts no document.
@@ -68,8 +69,8 @@ func TestARebuildThatWaitedOnARetirementWritesNoReferenceOfTheRetiredDocument(t 
 // The document's blocks, block references and block texts are the ones the request that wrote it
 // indexed, and its refs rows hold an edge its text does not, which a rebuild of its text deletes.
 // The document is retired before the run. Each of its document_blocks, block_refs,
-// document_block_texts and refs rows is read with the transaction that last wrote it, before the
-// run and after, so a write that left a row's values as they were still shows.
+// document_block_texts, document_block_spans and refs rows is read with the transaction that last
+// wrote it, before the run and after, so a write that left a row's values as they were still shows.
 func TestARebuildAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

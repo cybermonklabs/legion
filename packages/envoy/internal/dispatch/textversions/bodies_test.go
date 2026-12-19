@@ -42,7 +42,7 @@ func TestACutCommentBodyIsRebuiltFromItsFirstRevision(t *testing.T) {
 	broker := events.NewBroker()
 
 	first := longCommentBody()
-	if units := itemblocks.Units16(first); units <= contracts.DispatchEventBodyMax {
+	if units := text.Units16(first); units <= contracts.DispatchEventBodyMax {
 		t.Fatalf("the comment's body is %d UTF-16 units, which an event carries whole; it must be over %d",
 			units, contracts.DispatchEventBodyMax)
 	}

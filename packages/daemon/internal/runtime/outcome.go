@@ -6,7 +6,8 @@ import "errors"
 // turned, a process that died, a launch that failed. It is minted where the daemon learns the
 // fact — for an answer of the agent's, by the package that read the frame (internal/stream),
 // from the frame's machine-readable code and never from its words — and the supervisor decides on
-// the member alone. Whether an outcome charges a budget is supervise.Charges's alone.
+// the member alone. A site that charges a budget asks supervise.Charges whether the member charges
+// it; a site that handles the agent's answer to a prompt charges nothing and asks nothing.
 //
 // The set is declared here, below both the stream that mints its members and the supervisor that
 // charges them, so the transport depends on no package above it. The set is closed, and Outcomes
@@ -20,10 +21,12 @@ type Outcome string
 const (
 	// OutcomeUnrecognised is the zero value: an event no site named, or a value the set does not
 	// hold. A prompt refusal that carries no code is this, as internal/stream mints it
-	// (stream.PromptRefusalOutcome) — Oh My Pi's busy sentence with no code among them, since its
-	// words are not read — and so is a prompt refusal whose error carries no minted member
-	// (supervise's sendOutcome). Such a refusal is charged unless the supervisor reads it as the
-	// agent's busy answer from what it knows besides the words (supervise's agentRefusalOutcome).
+	// (stream.PromptRefusalOutcome), Oh My Pi's busy sentence with no code included, since its
+	// words are not read; so is a prompt refusal whose error carries no minted member (supervise's
+	// sendOutcome). No answer site charges a refusal, whatever outcome it carries, so a refusal
+	// with no code is charged nothing (supervise's Budgets). The policy still charges this zero
+	// value where a charge site asks it, so an unrecognised event that no answer site handles stays
+	// charged (supervise's Charges).
 	OutcomeUnrecognised Outcome = ""
 	// OutcomeAgentBusy is the agent answering that it is in a turn of its own, which it says by the
 	// code its answer carries (shimwire.CodeSessionBusy): Oh My Pi's refusal, and the Claude Code
@@ -41,10 +44,12 @@ const (
 	// which internal/stream mints on its refusal of that command.
 	OutcomeAdoptionRefused Outcome = "adoption_refused"
 	// OutcomeStartAtRefused is the shim refusing to start the working copy at the issue's branch
-	// (ErrStartAtRefused), which internal/stream mints on its refusal of that command. It charges
-	// nothing (supervise.Charges): what it waits for is a person's or the owning architect's act on
-	// the branch or on the working copy's work, and a charge that failed the claim would not wait
-	// for that act.
+	// (ErrStartAtRefused), which internal/stream mints on its refusal of that command. Like a
+	// refused adoption it is the far side's answer about the workspace, so it says the worker is
+	// live: the send's site charges it nothing and asks supervise.Charges nothing (supervise's
+	// refused), ends the claim's run of silent prompt failures, counts it on the pending task as an
+	// answered failure (supervise's answeredFailure), and tells the owning architect once per task
+	// (supervise's tellStartRefused). Its row in supervise.Charges is the policy's word on it.
 	OutcomeStartAtRefused Outcome = "start_at_refused"
 	// OutcomeIdentityUnavailable is the daemon failing to mint the role's GitHub App identity
 	// before any frame left (ErrIdentityUnavailable, supervise's Machine.adopt).
@@ -52,7 +57,10 @@ const (
 	// OutcomeBranchStartMarkUnavailable is the daemon's store failing to read or to write the
 	// issue's mark that its generation's start of the working copy at the branch ran, before any
 	// prompt left (ErrBranchStartMarkUnavailable, supervise's Machine.branchStarted and
-	// Machine.markBranchStarted).
+	// Machine.markBranchStarted). Like OutcomeTransportLost and OutcomeIdentityUnavailable, it is
+	// no answer of the far side: the send's site charges it nothing, counts it on no task as an
+	// answered failure and ends no run of silent prompt failures with it, and sends the task again
+	// on a hello that came while the send was out (supervise's refused).
 	OutcomeBranchStartMarkUnavailable Outcome = "branch_start_mark_unavailable"
 	// OutcomeTransportLost is a send that failed with no answer from the agent: a closed
 	// connection, no answer within the RPC timeout, a frame lost on the way (sendOutcome).

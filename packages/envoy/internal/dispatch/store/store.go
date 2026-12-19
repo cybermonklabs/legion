@@ -40,12 +40,19 @@ type Store struct {
 	// as Open leaves it and as production runs, is IssueSessionsFillBatch (5,000). A test sets a
 	// smaller value so a small fixture spans several batches.
 	IssueSessionsFillRows int
-	// afterNonTransactionalStatement runs on the connection a marked migration was applied on,
-	// once its statement has returned and before its version is recorded, and its error fails
-	// that migration. Only a test sets it: the runner closes that connection before Migrate
-	// returns, so this is the one place the session that applied the statement can be asked
-	// whether it held a transaction around it. Nil, as Open leaves it, runs nothing.
-	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
+	// Only tests set these observers; nil, as Open leaves them, runs nothing. They run on the
+	// applying connection immediately before and after a migration's SQL, before its version
+	// record, and an observer's error fails the step, rolling back a transactional migration with
+	// its effects. For a transactional migration the transaction is still open. For a marked
+	// migration the connection is idle, and the runner closes it before Migrate returns, so
+	// afterMigrationStatement is the one place the session that applied the statement can be
+	// asked whether it held a transaction around it.
+	beforeMigrationStatement func(context.Context, pgmigrate.Migration, *pgx.Conn) error
+	afterMigrationStatement  func(context.Context, pgmigrate.Migration, *pgx.Conn) error
+	// afterMigrationRecord observes a transactional migration after its real version insert
+	// and before commit, on that transaction's backend. Nil in production. Unlike the SQL
+	// hooks above, it can compare the version row with the migration's identity and bytes.
+	afterMigrationRecord func(context.Context, pgmigrate.Migration, *pgx.Conn) error
 	// locking is the store's lock discipline. A migration run uses its ForRun copy, sharing one
 	// retry budget and attempt cut across its steps. Timeout bounds transactional lock waits,
 	// closeAndDrop and the search index watch's pool wait; IndexBuildTimeout bounds concurrent
@@ -63,11 +70,12 @@ type Store struct {
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the search
 // index build's lock watch's wait for a connection of the shared pool (searchIndexWatchConn), of
-// the held time a search items fill batch answers (fillSearchItemsBatch) and of the issue_sessions
-// fill's retry pause after a batch's nowait lock failed (fillIssueSessionsBatch), and of no other
-// timer of the store: the Clock of locking, the clock a test set, or clock.Real where none is set,
-// as in every Store Open returns. pgmigrate reads the same field itself for the runner's own
-// timers, a nil Clock as clock.Real() too (locking's doc lists them).
+// the held time a search items walk batch answers (walkSearchItemsBatch) and the rest a paced walk
+// takes after each batch (walkSearchItems), and of the issue_sessions fill's retry pause after a
+// batch's nowait lock failed (fillIssueSessionsBatch), and of no other timer of the store: the
+// Clock of locking, the clock a test set, or clock.Real where none is set, as in every Store Open
+// returns. pgmigrate reads the same field itself for the runner's own timers, a nil Clock as
+// clock.Real() too (locking's doc lists them).
 func (s *Store) clk() clock.Clock {
 	if s.locking.Clock == nil {
 		return clock.Real()
@@ -903,10 +911,26 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if applied {
 			return nil
 		}
+		if s.beforeMigrationStatement != nil {
+			if err := s.beforeMigrationStatement(ctx, migration, tx.Conn()); err != nil {
+				return err
+			}
+		}
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
 		}
-		return pgmigrate.Record(ctx, tx, versionTable, migration)
+		if s.afterMigrationStatement != nil {
+			if err := s.afterMigrationStatement(ctx, migration, tx.Conn()); err != nil {
+				return err
+			}
+		}
+		if err := pgmigrate.Record(ctx, tx, versionTable, migration); err != nil {
+			return err
+		}
+		if s.afterMigrationRecord != nil {
+			return s.afterMigrationRecord(ctx, migration, tx.Conn())
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -981,11 +1005,16 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if applied {
 		return nil
 	}
+	if s.beforeMigrationStatement != nil {
+		if err := s.beforeMigrationStatement(ctx, migration, conn); err != nil {
+			return err
+		}
+	}
 	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return err
 	}
-	if s.afterNonTransactionalStatement != nil {
-		if err := s.afterNonTransactionalStatement(ctx, conn); err != nil {
+	if s.afterMigrationStatement != nil {
+		if err := s.afterMigrationStatement(ctx, migration, conn); err != nil {
 			return err
 		}
 	}

@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "report_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["report_test.go"],
     deadline = 900,  # keep
     embed = [":report"],

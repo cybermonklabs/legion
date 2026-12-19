@@ -16,10 +16,10 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd3
 # (sjawhar/legion#2512).
 ENV GOPROXY=https://proxy.golang.org|direct
 
-# The command builds in the workspace of packages/envoy/infra/go.work, which binds the envoy module
-# beside it, as the envoy-infra release builds it (.github/workflows/release-envoy-infra.yaml). The
-# whole of both modules' Go sources is copied, not the packages the command imports today, so a new
-# import of the command finds its Go sources here. Only those: the ignore file passes Go sources and
+# The command builds in module mode from packages/envoy/infra/go.mod, whose replace binds the envoy
+# module beside it; the copy holds no root go.work. The whole of both modules' Go sources is
+# copied, not the packages the command imports today, so a new import of the command finds its Go
+# sources here. Only those: the ignore file passes Go sources and
 # module files alone, so a package of either module the command imports that reads a file through
 # //go:embed (none does today) breaks this build, and no CI job builds this image to say so. The two
 # caches stay on the builder, so an `up` after a source change rebuilds only what changed.
@@ -28,8 +28,7 @@ COPY packages/envoy /src/packages/envoy
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -o /out/envoy-infra ./cmd/envoy-infra
 
-# The listener image's runtime (packages/envoy/docker/Dockerfile). It has the `sh` the writer proof
-# needs: --this-machine runs its process scan through `sh -c`.
+# The listener image's runtime (packages/envoy/docker/Dockerfile).
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 
@@ -37,8 +36,8 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
 COPY --from=build /out/envoy-infra /usr/local/bin/envoy-infra
 
-# nobody: the scan reads each process's /proc/<pid>/comm, which every user may read, and the
-# command needs no other privilege.
+# nobody: `create --break-glass` makes its missing buckets over NATS and needs no privilege of the
+# container's.
 USER 65534:65534
 
 ENTRYPOINT ["envoy-infra"]

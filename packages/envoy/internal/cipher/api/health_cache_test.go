@@ -5,8 +5,11 @@ package api
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheEdgesHealthPingsPostgresAtMostOnceASecond: the edge's GET /healthz answers from one
@@ -57,6 +60,10 @@ func TestTheEdgesHealthPingsPostgresAtMostOnceASecond(t *testing.T) {
 func TestTheEdgesHealthWaitersLeaveWhenTheirRequestEnds(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	// A waiting check that stayed behind the ping fails the wait below, and the ping is let go
+	// then, so the first check's goroutine ends with the test.
+	defer letGo()
 	started := make(chan struct{})
 	var pings int
 	c := &cachedPing{
@@ -71,16 +78,12 @@ func TestTheEdgesHealthWaitersLeaveWhenTheirRequestEnds(t *testing.T) {
 	defer cancel()
 	left := make(chan error, 1)
 	go func() { left <- c.result(waiting) }()
-	select {
-	case err := <-left:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("the waiting check whose request ended = %v, want its own deadline", err)
-		}
-	case <-time.After(5 * time.Second):
-		close(release)
-		t.Fatal("the waiting check stayed past its own deadline behind a ping that hangs")
+	// The ping hangs until the row lets it go, so a check that queued behind it would never
+	// leave: the wait fails naming it, however slow the machine.
+	if err := testwait.Receive(t, "the waiting check whose request ended to leave behind a ping that hangs", left); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the waiting check whose request ended = %v, want its own deadline", err)
 	}
-	close(release)
+	letGo()
 	if err := <-first; err != nil {
 		t.Fatalf("the first check = %v, want its ping's nil", err)
 	}

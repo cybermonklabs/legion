@@ -382,10 +382,10 @@ func (r *docsWriterRig) issueDocument(t *testing.T, ctx context.Context, issue, 
 		if _, err := tx.Exec(ctx, `
 			insert into artifact_versions (artifact_id, number, markdown, authors)
 			values ($1, 1, $2, jsonb_build_array(jsonb_build_object('kind', $3::text, 'id', $4::text)))
-		`, id, written, author.Kind, author.ID); err != nil {
+		`, id, written.Markdown, author.Kind, author.ID); err != nil {
 			return err
 		}
-		_, write, err := r.service.IndexDocumentReferences(ctx, id, 1, written)
+		_, write, err := r.service.IndexDocumentReferences(ctx, id, 1, written.Markdown)
 		if err != nil {
 			return err
 		}

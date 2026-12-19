@@ -15,6 +15,9 @@ GROUPS = [
         "TestAClaimedMachineLoginRevocationIsSendableWithinItsWindow",
         "TestAConcurrentWorkerKeepsAMarkOfItsOwn",
         "TestADeletedProjectTakesItsSessionRowsWithIt",
+        # In group 1: store_group1_test alone carries the postgresql tool, whose PostgreSQL 18
+        # client this restore test runs.
+        "TestADumpTakenBetweenC1AndC2RestoresInParallel",
         "TestAFailedBuildEndsThePartAtItsStatement",
         "TestALadderAskWaitsForNoBuildItDoesNotStartFrom",
         "TestAMultiVersionInsertReVectorsItsIssueOnce",

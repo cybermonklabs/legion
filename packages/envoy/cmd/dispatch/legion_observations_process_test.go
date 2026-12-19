@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,11 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// TestLegionObservationsProcess boots this checkout's real Dispatch with cmdtest.BuildStamped and
-// the actual checkout commit, not an in-process handler. It uses startDispatchProcessWith and a
+// TestLegionObservationsProcess boots this tree's real Dispatch, stamped as the image build stamps
+// one with the commit of the files it is built from (observationsBuild), and requires it to report
+// that commit on /healthz; it is not an in-process handler. It uses startDispatchProcessWith and a
 // run-owned storetest.Open database; the process is stopped and reaped before that database is
 // dropped. A missing DISPATCH_TEST_DATABASE_URL fails the scenario rather than skipping it. The
 // database needs the ordinary Dispatch migration prerequisites, not pg_stat_statements or a
@@ -91,11 +92,13 @@ func TestLegionObservationsProcess(t *testing.T) {
 	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" DISPATCH_OBSERVATIONS_BASE_BINARY=\"${OBSERVATIONS_BASE_BINARY:?}\" GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")
 	t.Log("Generate contracts first: go run ./cmd/dispatch openapi; check them with: go run ./cmd/dispatch openapi --check")
 	database := storetest.Open(t)
-	commit := defectsCheckoutCommit(t)
-	binary := cmdtest.BuildStamped(t, "envoy-dispatch-observations", commit)
+	binary, commit := observationsBuild(t)
 	dsn := databaseURLOf(t, database)
 	process := startDispatchProcessWith(t, dsn, dispatchOptions{Binary: binary})
 	process.waitHealthy(t)
+	if stamped := defectsServerCommit(t, process); stamped != commit {
+		t.Fatalf("the server reports the commit %q on /healthz, want %s, the commit its build is stamped with", stamped, commit)
+	}
 	proof.request(t, process, "health", "/healthz", asUser(dispatchTestLogin), http.StatusOK, "")
 	for _, key := range []string{"HISA", "HISB", "HISE"} {
 		process.call(t, http.MethodPost, "/api/v1/projects", fmt.Sprintf(`{"key":%q,"name":"Observation history"}`, key), http.StatusCreated)
@@ -251,6 +254,34 @@ func TestLegionObservationsProcess(t *testing.T) {
 	proof.keepJSON(t, "run.json", map[string]any{"commit": commit, "database": database.Pool.Config().ConnConfig.Database, "items": len(primaryItems), "base_binary_requested": os.Getenv("DISPATCH_OBSERVATIONS_BASE_BINARY") != ""})
 	t.Logf("Observation history HTTP, expected population, rejected controls, generated schemas and SQL plans: %s", proof.dir)
 }
+
+// observationsBuild is the server TestLegionObservationsProcess boots and the commit it is stamped
+// with (-ldflags "-X main.buildCommit=<commit>"). Under Bazel they are envoy-dispatch-observations
+// and COMMIT of checkoutBuildsEnv: its action stamps the build with the commit of the files it
+// builds from made a git repository of one commit, with the fixed author, committer and date of the
+// source_tree_git tool's tree. Under go test the commit is this checkout's HEAD
+// (defectsCheckoutCommit), which cmdtest stamps its build with.
+func observationsBuild(t *testing.T) (string, string) {
+	t.Helper()
+	binary, declared := declaredCheckoutBuild(t, "envoy-dispatch-observations")
+	if !declared {
+		commit := defectsCheckoutCommit(t)
+		return cmdtest.BuildStamped(t, "envoy-dispatch-observations", commit, serverTag), commit
+	}
+	path, _ := declaredCheckoutBuild(t, "COMMIT")
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the commit the declared build is stamped with: %v", err)
+	}
+	commit := strings.TrimSuffix(string(body), "\n")
+	if !fullCommit.MatchString(commit) {
+		t.Fatalf("%s holds %q, not a whole commit id", path, commit)
+	}
+	return binary, commit
+}
+
+// fullCommit is a whole commit id as git writes it, the only stamp the image build accepts.
+var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 type observationHistoryItem struct {
 	Issue      string          `json:"issue"`
@@ -738,7 +769,10 @@ func observationHistoryPlanError(t *testing.T, statement string, plan json.RawMe
 
 func (proof *observationHistoryProof) contracts(t *testing.T) {
 	t.Helper()
-	root := filepath.Clean(filepath.Join(testcheckout.Dir(t), "..", "..", "..", ".."))
+	// The repository's root from the package's directory, the working directory of the test: the
+	// checkout's under go test, and under Bazel the runfiles' main tree, which holds the committed
+	// entries the target declares.
+	root := filepath.Join("..", "..", "..", "..")
 	for _, version := range []string{"v1", "v2"} {
 		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(proof.primary[version]))
 		if err != nil {

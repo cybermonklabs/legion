@@ -16,6 +16,7 @@ go_library(
         "cgrouptables.go",
         "cloudsqlcpu.go",
         "codepaths.go",
+        "conditionalreads.go",
         "copymeta.go",
         "curves.go",
         "curvetrend.go",
@@ -75,6 +76,7 @@ go_library(
         "restart.go",
         "restartreport.go",
         "rooms.go",
+        "routecost.go",
         "routes.go",
         "run.go",
         "sample.go",
@@ -111,6 +113,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -145,6 +148,7 @@ go_binary(
 
 go_test(
     name = "loadtest_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 96.9 s
     srcs = [
         "accept_test.go",
         "api_test.go",
@@ -152,6 +156,7 @@ go_test(
         "cgrouptables_test.go",
         "cloudsqlcpu_test.go",
         "codepaths_test.go",
+        "conditionalreads_test.go",
         "copymeta_test.go",
         "curves_test.go",
         "dashboard_test.go",
@@ -215,6 +220,7 @@ go_test(
         "replay_seed_test.go",
         "restart_test.go",
         "restartreport_test.go",
+        "routecost_test.go",
         "routes_test.go",
         "run_test.go",
         "sample_test.go",
@@ -259,6 +265,7 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -292,6 +299,7 @@ go_test(
 # keep
 go_test_part(
     name = "loadtest_alone_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "loadtest_test",
     args = [
         "-test.run",
@@ -327,6 +335,7 @@ filegroup(
 # keep
 harness_test(
     name = "run_step_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "run-step.test.sh",
     data = [
         "restart-step.sh",
@@ -348,7 +357,7 @@ harness_test(
 # keep
 tool_harness_test(
     name = "cluster_test",
-    timeout = "long",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 226.2 s
     src = "cluster/cluster.test.sh",
     data = glob(
         ["cluster/**"],
@@ -373,6 +382,7 @@ tool_harness_test(
 # keep
 harness_test(
     name = "vm_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 151.9 s
     src = "vm/vm.test.sh",
     data = glob(
         ["vm/**"],
@@ -388,6 +398,7 @@ harness_test(
 # keep
 harness_test(
     name = "sample_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "vm/sample.test.sh",
     data = ["vm/sample.sh"],
     deadline = 900,
