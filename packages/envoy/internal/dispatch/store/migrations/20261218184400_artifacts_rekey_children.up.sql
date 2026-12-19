@@ -35,7 +35,7 @@
 -- rollback; the trigger stays.
 create function public.dispatch_rekey_document_rows(document uuid, key_project text, key_owner text, key_parties text[])
 returns void
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   update public.artifact_deletions set project_key = key_project, owner = key_owner, parties = key_parties
@@ -99,7 +99,7 @@ revoke execute on function public.dispatch_rekey_document_rows(uuid, text, text,
 grant execute on function public.dispatch_rekey_document_rows(uuid, text, text, text[]) to dispatch_app;
 
 create function public.dispatch_rekey_artifact_children() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   perform public.dispatch_rekey_document_rows(new.id, new.subject_project, new.owner, new.parties);

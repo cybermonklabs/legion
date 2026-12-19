@@ -1,9 +1,6 @@
 -- 20261219002217_rls_key_artifact_version_counts.up.sql — artifact_version_counts' key:
 -- project_key, owner and parties, its document's.
 --
--- main added the table (20261203071000), one row a document, after this slice's list of the tables
--- a document owns was written, so it is keyed here as the others are, and the count is 28.
---
 -- The key trigger artifact_version_counts_keys sets them on each insert, and on an update of
 -- artifact_id, from the document artifact_id names (dispatch_keys_from_artifact, 20261218184331),
 -- so every row written from this migration on, by this release or the one before, is keyed by its

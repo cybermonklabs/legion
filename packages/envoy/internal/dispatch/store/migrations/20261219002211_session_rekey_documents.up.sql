@@ -17,12 +17,12 @@
 -- reads through the session; after a tie the target is as it was, and the re-read writes no row.
 -- Once every such file is re-keyed, it writes project_key again, as
 -- dispatch_project_of_suggestion_source answers it now, on each write suggestion whose source is
--- one of those files (an ask on it; write_suggestions' source_artifact_id), in one statement: no
--- index of write_suggestions holds source_artifact_id for every outcome, so the statement reads
--- the table once per placement. A file or row the key fill has not reached yet it writes too, for
--- the reason dispatch_rekey_document_rows gives: a fill batch open across the placement would
--- otherwise write the old key. Its argument names the column of the written row that holds the
--- session's id.
+-- one of those files (an ask on it; write_suggestions' source_artifact_id), in one statement that
+-- reads those rows through main's write_suggestions_source_artifact_id (20261125120103), not the
+-- whole table (store.TestThePlacementsSuggestionUpdateReadsTheSourceIndex). A file or row the key
+-- fill has not reached yet it writes too, for the reason
+-- dispatch_rekey_document_rows gives: a fill batch open across the placement would otherwise write
+-- the old key. Its argument names the column of the written row that holds the session's id.
 -- It fires after a session's row is inserted with a project and after an update that changes its
 -- project, by the triggers here, and after a tie's insert, by session_owners_rekey_documents
 -- (20261219002212), in a migration of its own so no migration transaction holds one of the two
@@ -49,7 +49,7 @@
 -- places sessions as this one does, and each placement now takes the lock and re-keys the files.
 -- Rollback is an image rollback; the triggers stay.
 create function public.dispatch_lock_session_key() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   perform pg_advisory_xact_lock(hashtext('dispatch-session-key'), hashtext(to_jsonb(new) ->> tg_argv[0]));
@@ -66,7 +66,7 @@ create trigger agent_sessions_lock_session_key_moved before update of project_ke
 	execute function public.dispatch_lock_session_key('id');
 
 create function public.dispatch_rekey_session_documents() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 declare
   document record;

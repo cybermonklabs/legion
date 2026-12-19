@@ -19,7 +19,7 @@
 --
 -- So the bookkeeping runs as its owner, the login that migrates the database, which is the login
 -- the server runs as: the loop's function and the four trigger functions that call it take
--- security definer with search_path pinned to pg_catalog, public, as this slice's key functions do
+-- security definer with search_path pinned to pg_catalog, public, pg_temp, as this slice's key functions do
 -- (20261217062945). EXECUTE is revoked from PUBLIC, which the read login is part of, and granted
 -- to dispatch_app (store.TestNoOwnerRunFunctionIsOpenToTheReadLogin); a trigger's function is not
 -- checked for EXECUTE when it fires, so every writer's statement still runs it. None of the five
@@ -38,22 +38,22 @@
 -- rewrites and refuses no row. The release before this one runs as the functions' owner, so
 -- running them as that owner changes nothing it does; rollback is an image rollback, and the
 -- functions stay as this leaves them.
-alter function public.search_coverage_issue_refresh(text) security definer set search_path = pg_catalog, public;
+alter function public.search_coverage_issue_refresh(text) security definer set search_path = pg_catalog, public, pg_temp;
 revoke execute on function public.search_coverage_issue_refresh(text) from public;
 grant execute on function public.search_coverage_issue_refresh(text) to dispatch_app;
 
-alter function public.search_coverage_issues_refresh() security definer set search_path = pg_catalog, public;
+alter function public.search_coverage_issues_refresh() security definer set search_path = pg_catalog, public, pg_temp;
 revoke execute on function public.search_coverage_issues_refresh() from public;
 grant execute on function public.search_coverage_issues_refresh() to dispatch_app;
 
-alter function public.search_coverage_artifacts_refresh() security definer set search_path = pg_catalog, public;
+alter function public.search_coverage_artifacts_refresh() security definer set search_path = pg_catalog, public, pg_temp;
 revoke execute on function public.search_coverage_artifacts_refresh() from public;
 grant execute on function public.search_coverage_artifacts_refresh() to dispatch_app;
 
-alter function public.search_coverage_artifact_versions_refresh() security definer set search_path = pg_catalog, public;
+alter function public.search_coverage_artifact_versions_refresh() security definer set search_path = pg_catalog, public, pg_temp;
 revoke execute on function public.search_coverage_artifact_versions_refresh() from public;
 grant execute on function public.search_coverage_artifact_versions_refresh() to dispatch_app;
 
-alter function public.search_coverage_truncated() security definer set search_path = pg_catalog, public;
+alter function public.search_coverage_truncated() security definer set search_path = pg_catalog, public, pg_temp;
 revoke execute on function public.search_coverage_truncated() from public;
 grant execute on function public.search_coverage_truncated() to dispatch_app;

@@ -42,7 +42,7 @@
 -- rewrites and refuses no row; the release before moves no issue, and an issue it makes re-reads
 -- the references that name it. Rollback is an image rollback; the triggers stay.
 create function public.dispatch_rekey_issue_block_ref_targets() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   update public.block_refs b set target_project_key = public.dispatch_project_of_item(b.to_kind, b.to_id)
@@ -58,10 +58,10 @@ create trigger issues_rekey_block_ref_targets after update of project_key on pub
 	execute function public.dispatch_rekey_issue_block_ref_targets();
 
 create function public.dispatch_reread_issue_citations() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
-  perform public.dispatch_lock_item_names(array['issue:' || new.key]);
+  perform public.dispatch_lock_item_names(array['issue'], array[new.key]);
   update public.block_refs b set target_project_key = new.project_key
   where b.to_kind = 'issue' and b.to_id = new.key and b.target_project_key is distinct from new.project_key;
   update public.write_suggestions w set target_project_key = new.project_key

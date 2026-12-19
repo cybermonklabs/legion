@@ -30,10 +30,10 @@
 -- rewrites and refuses no row; a project the release before makes re-reads the references that
 -- name it. Rollback is an image rollback; the trigger stays.
 create function public.dispatch_reread_project_citations() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
-  perform public.dispatch_lock_item_names(array['project:' || new.key]);
+  perform public.dispatch_lock_item_names(array['project'], array[new.key]);
   update public.block_refs b set target_project_key = new.key
   where b.to_kind = 'component' and split_part(b.to_id, '/', 1) = new.key
     and b.target_project_key is distinct from new.key;

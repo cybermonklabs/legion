@@ -51,11 +51,9 @@ type keyChild struct {
 const keyNull = "<null>"
 
 // keyTablesWithoutRowKey are the tables of keyFills whose rows the key tests write no seed of, each
-// with the reason: their fill places rows rather than keying rows from a parent, or the entry is a
-// one-time pass over a table another entry keys and seeds.
+// with the reason: their fill places rows rather than keying rows from a parent.
 var keyTablesWithoutRowKey = map[string]string{
-	"agent_sessions":           "a session's own row is placed from the proven project records, and a null project_key is a session of none",
-	"write_suggestions_reread": "a one-time pass over write_suggestions, whose seed and census are write_suggestions' own",
+	"agent_sessions": "a session's own row is placed from the proven project records, and a null project_key is a session of none",
 }
 
 // keySeeds are the rows the key tests write, at least one for each table of keyFills but those of
