@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# outputs_test.sh: the control of common.sh's own_outputs (README.md). Two runs whose names share
+# outputs.test.sh: the control of common.sh's own_outputs (README.md). Two runs whose names share
 # a prefix, w1b and w1b-resize, write into one OUT: each keeps its files after the other starts,
 # and a run that starts again empties only its own directory. The same check over the files a
 # run named by prefix in one flat OUT would remove (the cleanup own_outputs replaced) finds the

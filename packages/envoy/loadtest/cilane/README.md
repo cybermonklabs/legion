@@ -36,7 +36,7 @@ So `HEAD_ROOT=$RT_SECOND_ROOT bash .../surface.sh <set>` runs the same checks ag
 `LISTENER_ENV='KEY=VALUE ...'` gives load.sh's listener more settings.
 
 Each script exits with the count of failed checks (at most 255), and writes `$OUT/<name>/` (`/work/out/<name>/`, `<name>` the set's or the rates file's `name`): every log, every read, `checks.jsonl` and `summary.json` (every `CHECK` and `INFO` line of this run as JSON).
-A run empties its own directory first and no other, so no check judges an earlier run's file and two runs whose names share a prefix (`w1b`, `w1b-resize`) keep both runs' files in one `OUT`; `outputs_test.sh` is that control. Each read also removes its output file before it reads.
+A run empties its own directory first and no other, so no check judges an earlier run's file and two runs whose names share a prefix (`w1b`, `w1b-resize`) keep both runs' files in one `OUT`; `outputs.test.sh` is that control, which CI runs as `//packages/envoy/loadtest/cilane:outputs_test`. Each read also removes its output file before it reads.
 
 ## What each CHECK line means
 

@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# Job test-x86_64: common.sh's own_outputs, the output directory of each run of surface.sh and
+# load.sh, against two runs whose names share a prefix, and its control, the old cleanup by name
+# prefix (no hub, listener or network). SRC names the copy's root, which holds no git checkout.
+harness_test(
+    name = "outputs_test",
+    src = "outputs.test.sh",
+    data = ["common.sh"],
+    deadline = 300,
+    env = {"SRC": "."},
+    tags = ["x86_64"],
+)
+
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()
