@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -121,6 +122,62 @@ func TestRecordHeldRefusesUntilTheCopyHasReadTheBucket(t *testing.T) {
 	}
 	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); st.Generation != before.Generation || len(st.Checks) != len(before.Checks) {
 		t.Fatalf("the record changed to generation %d with %d checks before the copy's first read, want it as it was", st.Generation, len(st.Checks))
+	}
+}
+
+// heldWaitKey marks the context a row passes RecordHeld, so heldWaitArm tells RecordHeld's own
+// wait apart from the waits the store's loops bound with the same clock.
+type heldWaitKey struct{}
+
+// heldWaitArm is a store clock that closes armed at the first wait bounded under a context marked
+// heldWaitKey: the moment RecordHeld starts waiting for the copy's first read.
+type heldWaitArm struct {
+	clock.Clock
+	once  sync.Once
+	armed chan struct{}
+}
+
+func (c *heldWaitArm) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if ctx.Value(heldWaitKey{}) != nil {
+		c.once.Do(func() { close(c.armed) })
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
+// A CI delivery that names no pull request, arriving after the listener's start while its copy of
+// the bucket is on its first read, waits for that read (RecordWait) and goes onto the record of its
+// commit: a copy is read whole in milliseconds after a start, and a refusal there would send every
+// such delivery of the start's first moments through Dispatch's redelivery sweep.
+func TestRecordHeldWaitsForTheCopysFirstRead(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := standingFake()
+	arm := &heldWaitArm{Clock: stampsOn(t, fake), armed: make(chan struct{})}
+	s := openStore(t, conn, WithClock(arm))
+	h := head{"acme", "widgets", "7", heldCommit}
+	before := settledRecord(t, s, h, fake)
+	unread(t, s)
+	fake.Advance(time.Second)
+
+	// The copy's first read starts only once RecordHeld waits for it, so a RecordHeld that does not
+	// wait meets a copy that cannot be served yet.
+	reading := s.watcher
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-arm.armed:
+			reading.Start()
+		case <-done:
+		}
+	}()
+	heads, err := s.RecordHeld(context.WithValue(t.Context(), heldWaitKey{}, true), heldRun(h.owner, h.repo, h.sha))
+	if err != nil || len(heads) != 1 || heads[0].Number != h.number {
+		t.Fatalf("RecordHeld while the copy was on its first read answered %+v, %v, want #%s written once the read completed", heads, err, h.number)
+	}
+	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
+	if run, held := st.Checks["lint"]; !held || run.CheckRunID != 500 || st.Generation <= before.Generation {
+		t.Fatalf("the record holds lint %+v at generation %d, want the run 500 past generation %d", run, st.Generation, before.Generation)
 	}
 }
 
