@@ -63,10 +63,9 @@ var (
 	// says why). Nothing is written.
 	ErrInvalidClaim = errors.New("a claim is only for a pod a launcher enrols and must match ^[a-z][a-z0-9-]{0,127}$")
 	// ErrNotEnrollingCredential refuses a revoke of an enrollment by any launcher credential but
-	// the one that made it (Revoke). On this release legacySubjectIndex stands, so every login of
-	// one subject is that one credential. From the release that drops it, a pod enrollment a
-	// launcher made of another account's pod also ends under another token login of the same
-	// account and service while launches admits the pod (sameLauncher). It holds for the
+	// the one that made it (Revoke). Each pod's login is a credential of its own, so a pod
+	// enrollment a launcher made of another account's pod also ends under another token login of
+	// the same account and service while launches admits the pod (sameLauncher). It holds for the
 	// enrollments that carry no operator, a service's pod's or a machine's own session. It holds
 	// too for the pod enrollments that a person's pod login makes (PersonPodLogin), which carry
 	// that person as their operator.
@@ -403,17 +402,15 @@ type Service struct {
 	// (launches). The login that made the enrollment of such a pod that does not run as the
 	// login's own account ends it while its credential authenticates, whatever ServicesByAccount
 	// and ServiceEnrollers say; a credential authenticates only while BROKER_SERVICE_LOGINS names
-	// its account (tokenLoginListed). On this release legacySubjectIndex stands, so one subject
-	// holds one live credential, and each later login of the launcher's account, from a restarted
-	// or a replaced pod, is that login: its end reads neither ServicesByAccount nor
-	// ServiceEnrollers. From the release that drops that index, each pod's login has a credential
-	// of its own, and another token login of the same ServiceAccount and service ends the
-	// enrollment only while launches holds for that service and the pod's account (sameLauncher),
-	// so this setting decides that end as it decides an enrollment. A login of another account or
-	// service is refused ErrNotEnrollingCredential, and a person's login ErrOperatorMismatch
-	// (authorized). Unset, a login launches only the pods of its own service; the login that made
-	// an enrollment under the setting still ends it after the setting is removed, while its
-	// credential authenticates (Revoke).
+	// its account (tokenLoginListed). Each pod's login is a credential of its own: a later login
+	// from the same pod, a restarted process's, is that login, and a replaced pod's login, another
+	// token login of the same ServiceAccount and service, ends the enrollment only while launches
+	// holds for that service and the pod's account (sameLauncher), so this setting decides that
+	// end as it decides an enrollment. A login of another account or service is refused
+	// ErrNotEnrollingCredential, and a person's login ErrOperatorMismatch (authorized). Unset, a
+	// login launches only the pods of its own service; the login that made an enrollment under
+	// the setting still ends it after the setting is removed, while its credential authenticates
+	// (Revoke).
 	ServiceEnrollers map[string][]string
 	// Subjects reads a launcher credential's subject (a machine's, a sign-in's or any other) and
 	// spells a pod's principal, each as its identity provider writes it: the identity registry.
@@ -437,12 +434,6 @@ type Service struct {
 	// race where the conflicting row is revoked between the failed insert and that lookup; no
 	// production caller sets it.
 	testConflictHook func()
-
-	// testSchemaReadHook, when set, runs in IssueTokenLoginTx between the schema read that
-	// chooses the conflict target (perPodLogins) and the upsert that names it. It exists only
-	// so a test can deterministically reproduce the race where the next release's migration
-	// drops the index that read saw; no production caller sets it.
-	testSchemaReadHook func()
 }
 
 // execer is satisfied by both *pgxpool.Pool (via Store.Pool) and pgx.Tx, so Replay can run either
@@ -571,25 +562,14 @@ func (s *Service) IssueTokenLogin(ctx context.Context, login TokenLogin) (uuid.U
 // and the access token that names it together or not at all
 // (oauth.ExchangeConfig.MachineCredentials).
 //
-// A machine login becomes per pod rather than per account over two releases, and this reads
-// which of the two schemas it is on and names the conflict target that schema has, so both
-// generations of the broker are right on either while a roll serves them together
-// (migration 0029, and legacySubjectIndex below).
-//
-// While 0015's launcher_credentials_live_subject is still there — this release — one subject
-// holds one live credential, and every login of that subject moves it: that is what the previous
-// broker does, and what the previous broker's own upsert needs the index for. The login's pod is
-// written to the row all the same (migration 0028), which is what lets a pod's own login enrol
-// that pod and no other (podUnderTokenLogin).
-//
-// Once the release after this one has dropped that index, a login a pod's own projected token
-// made belongs to that pod, so every pod of an account may hold one at the same time, each with
-// its own key, and a login from a token bound to no pod — a launcher's, which names no pod of
-// its own, a machine's and a person's sign-in — is its subject's one such credential. A pod
-// whose credential predates that release carries no pod on its row, so the per-pod conflict
-// target cannot match it; such a pod claims that row for itself on its next login, by its
-// subject and the key the login signed with, and keeps its id, rather than being refused its own
-// key for as long as the row lives.
+// A login a pod's own projected token made belongs to that pod, so every pod of an account may
+// hold one at the same time, each with its own key, and only that pod's next login moves it. A
+// login from a token bound to no pod — a launcher's, which names no pod of its own, a machine's
+// and a person's sign-in — is its subject's one such credential, which each such login moves. A
+// credential a pod's token made before rows recorded their pod (migration 0028) carries no pod,
+// so the per-pod conflict target cannot match it; such a pod claims that row for itself on its
+// next login, by its subject and the key the login signed with, and keeps its id, rather than
+// being refused its own key for as long as the row lives.
 //
 // The credential, and the launcher_credential.token_login audit row, record the issuer whose
 // token made it (login.Issuer), so a subject that logs in from another cluster moves its
@@ -599,51 +579,26 @@ func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenL
 	if login.Operator != "" {
 		operator = new(record.CanonicalLogin(login.Operator))
 	}
-	// The schema read below and the statement that uses its answer must see one schema. `drop
-	// index` takes ACCESS EXCLUSIVE on the table, and this transaction has touched nothing yet,
-	// so without a lock of its own the next release's drop lands between the two and the upsert
-	// names a conflict target the schema no longer has: 42P10, and a refused login. ROW
-	// EXCLUSIVE is the lock the insert takes anyway and is held to commit either way. It
-	// conflicts with ACCESS EXCLUSIVE, so the drop waits for a login in flight, or the login
-	// waits for the drop and then reads the schema the drop left; and it does not conflict with
-	// itself, so two logins never wait for each other.
-	if _, err := tx.Exec(ctx, `lock table launcher_credentials in row exclusive mode`); err != nil {
-		return uuid.Nil, err
-	}
 	if err := keyBindsReadToken(ctx, tx, login.Thumbprint); err != nil {
 		return uuid.Nil, err
 	}
-	// Postgres resolves one conflict target against one index, so which index the schema has
-	// decides which target this names. perPodLogins is false while 0015's index is still there,
-	// and the statement is then the previous broker's exactly.
-	perPod, err := perPodLogins(ctx, tx)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	if s.testSchemaReadHook != nil {
-		s.testSchemaReadHook()
-	}
-	conflict := `(subject) where subject is not null and revoked_at is null`
-	switch {
-	case !perPod:
-	case login.PodUID == "":
-		conflict = `(subject) where subject is not null and pod_uid is null and revoked_at is null`
-	default:
+	conflict := `(subject) where subject is not null and pod_uid is null and revoked_at is null`
+	if login.PodUID != "" {
 		conflict = `(subject, pod_uid) where subject is not null and pod_uid is not null and revoked_at is null`
-		// Migration 0028 added pod_uid empty, so the credential a pod's token made before
-		// the per-pod schema is a live row of that subject carrying no pod, which the
-		// conflict target just named cannot match. Left alone, the insert below would
-		// collide with that row on launcher_credentials_live_key -- the key is the one the
-		// running daemon is renewing with -- and be refused 409 KEY_HOLDS_LIVE_CREDENTIAL
-		// for as long as the row exists, which expiry does not end, since that index covers
-		// expired rows too. So the pod the token just proved claims the row first, found by
-		// its subject and by the very key this login signed with: only the holder of that
-		// key can, and the holder is the pod that made it. The row keeps its id, so the
-		// upsert then finds it through (subject, pod_uid) and moves it as any later login of
-		// that pod, and every session enrolled under it stays there. Nothing is claimed when
-		// the pod already holds a live row of its own -- a pod presenting a second key --
-		// which would be a (subject, pod_uid) collision of its own; the upsert decides that
-		// login as it decides any other whose key a live credential holds.
+		// Migration 0028 added pod_uid empty, so a credential a pod's token made before it is a
+		// live row of that subject carrying no pod, which the conflict target just named cannot
+		// match. Left alone, the insert below would collide with that row on
+		// launcher_credentials_live_key -- the key is the one the running daemon is renewing
+		// with -- and be refused 409 KEY_HOLDS_LIVE_CREDENTIAL for as long as the row exists,
+		// which expiry does not end, since that index covers expired rows too. So the pod the
+		// token just proved claims the row first, found by its subject and by the very key this
+		// login signed with: only the holder of that key can, and the holder is the pod that made
+		// it. The row keeps its id, so the upsert then finds it through (subject, pod_uid) and
+		// moves it as any later login of that pod, and every session enrolled under it stays
+		// there. Nothing is claimed when the pod already holds a live row of its own -- a pod
+		// presenting a second key -- which would be a (subject, pod_uid) collision of its own;
+		// the upsert decides that login as it decides any other whose key a live credential
+		// holds.
 		if _, err := tx.Exec(ctx, `update launcher_credentials set pod_uid=$1
 			where subject=$2 and key_thumbprint=$3 and pod_uid is null and revoked_at is null
 			  and not exists (select 1 from launcher_credentials held
@@ -671,35 +626,6 @@ func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenL
 		return uuid.Nil, err
 	}
 	return id, nil
-}
-
-// legacySubjectIndex is 0015's one-live-credential-per-subject index, which migration 0029
-// deliberately leaves in place and the release after it drops. While it exists the previous
-// broker is still able to serve: its upsert names `on conflict (subject) where subject is not
-// null and revoked_at is null`, which Postgres resolves against this index and against neither
-// index 0029 adds, and a roll of the broker serves both generations at once.
-const legacySubjectIndex = "launcher_credentials_live_subject"
-
-// perPodLogins reports whether the schema tx runs on gives each pod of a subject a launcher
-// credential of its own, which it does once legacySubjectIndex is gone: that index allows one
-// live credential per subject whatever its pod, so while it is there a second pod's row cannot
-// exist at all and naming a per-pod conflict target would only turn that into a unique
-// violation. It is read per login rather than once at start because the index goes while this
-// process is running — the next release's own pod migrates the database at its boot, with this
-// one still serving — and a cached answer would name a conflict target the schema no longer has
-// and fail with 42P10, which is the failure this whole staging exists to avoid. One catalog
-// lookup on a route a service reaches a few times an hour.
-//
-// Reading it per login is not on its own enough: the drop could still land between this read
-// and the statement that uses its answer. What makes the answer hold is the caller's lock on
-// launcher_credentials, taken before this and held to commit (IssueTokenLoginTx), which `drop
-// index` waits for. This answers only what the lock already holds still.
-func perPodLogins(ctx context.Context, tx pgx.Tx) (bool, error) {
-	var legacy bool
-	if err := tx.QueryRow(ctx, `select to_regclass($1) is not null`, legacySubjectIndex).Scan(&legacy); err != nil {
-		return false, err
-	}
-	return !legacy, nil
 }
 
 // NewChainVerifier builds the record.ChainVerifier AuthenticateLauncher's issuance-chain
@@ -841,16 +767,17 @@ func (s *Service) IssuerURL(name string) (url string, ok bool) {
 // (revokeCredential, RetireCredential).
 //
 // The pair is what makes the handler's credential the proved key's. A login upserts the
-// credential row and writes the login's own key_thumbprint and pod_uid onto it
-// (IssueTokenLoginTx), so a login landing between the proof's own lookup (AuthenticateLauncher)
-// and this read moves the row out from under the proof: a read by launcher id alone would hand
-// the caller whatever identity the row then holds, and Revoke's own-account branch would judge
-// the request as the pod that row names. A login bound to no pod takes one row per subject on
-// either schema (IssueTokenLoginTx's pod-less conflict target), so another pod-less login of
-// that subject still moves this caller's row, and a pod's own re-login moves its own row's key
-// under the same id, so the pair is right on either schema. A row whose key has moved is no
-// credential of this caller's, and the route refuses it (401 LAUNCHER_INVALID) rather than
-// acting under another pod's identity.
+// credential row and writes the login's own key_thumbprint onto it (IssueTokenLoginTx), so a
+// login landing between the proof's own lookup (AuthenticateLauncher) and this read moves the
+// row's key out from under the proof: a login bound to no pod takes its subject's one such row,
+// so another pod-less login of that subject moves this caller's row, and a pod's own re-login
+// moves its own row's key under the same id. A read by launcher id alone would then hand the
+// caller a credential whose key it no longer holds. No login moves a row to another pod: a row
+// bound to a pod moves only under that pod's own login, and a row bound to no pod gains a pod
+// only by the claim, which only the holder of the row's key makes. So what the pair keeps is the
+// credential's key current, and a row whose key has moved is no credential of this caller's: the
+// route refuses it (401 LAUNCHER_INVALID) rather than acting under a key the caller no longer
+// holds.
 func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (Credential, error) {
 	var cred Credential
 	err := s.Store.Pool.QueryRow(ctx, `select id, operator, service, host, subject, coalesce(pod_uid,''), issuer from launcher_credentials where id=$1 and key_thumbprint=$2`, id, thumbprint).
@@ -2638,11 +2565,10 @@ func ownPod(cred Credential, podAccount string) bool {
 // enrollment, logging in again from another pod: the same ServiceAccount (both token logins of
 // one subject), the same service, and a pod running as an account BROKER_SERVICES binds to that
 // service, or to a service BROKER_SERVICE_ENROLLERS lists for it — the launcher relation Create
-// already reads (launches). On this release legacySubjectIndex stands, so every login of one
-// ServiceAccount is one credential: a restarted or replaced daemon pod's login is the login that
-// made the enrollment, and Revoke ends it as the enrolling credential without this. From the
-// release that drops that index, each pod's login has a credential of its own, and this is what
-// lets a replaced Legion daemon pod end the enrollments its predecessor made.
+// already reads (launches). Each pod's login is a credential of its own (IssueTokenLoginTx): a
+// restarted daemon process's login from the same pod is the login that made the enrollment, and
+// Revoke ends it as the enrolling credential without this, but a replaced daemon pod's login is
+// another credential, and this is what lets it end the enrollments its predecessor made.
 //
 // It decides launchers and nothing else. A pod enrollment of the login's own account never
 // reaches it: Revoke's own-account branch answers that case itself (ownPod), whatever
@@ -2736,40 +2662,43 @@ func (s *Service) heldCredentialEnded(kind string, cred Credential, credLive boo
 //     thumbprint together (CredentialForKey, whose doc gives the race a read by id alone would
 //     lose). The enrolling-credential test alone refuses a pod whose own enrollment another
 //     credential made — a service login a person approved, which enrols any pod — since that
-//     case brings a matching pod uid. The pod uid refuses a sibling pod's enrollment on either
-//     schema, and it is the only test that refuses one made while the two pods shared one
-//     credential row. So a session pod of an account both settings name ends its own
-//     enrollment and no other pod's of that account, on either schema.
+//     case brings a matching pod uid. The pod uid refuses a sibling pod's enrollment made under
+//     the caller's own credential. Create lets a credential enrol its own pod alone
+//     (podUnderTokenLogin), and a row bound to a pod keeps that pod, so only a row made before
+//     migration 0064 holds such an enrollment: until then each login of any pod of an account
+//     moved one row onto its own pod, and the enrollments every pod made under that row stay
+//     under it for as long as their pods renew them. So a session pod of an account both
+//     settings name ends its own enrollment and no other pod's of that account.
 //
 //   - every other enrollment these branches reach ends under the credential that made it, and a
 //     pod enrollment under the same launcher logging in again from another pod as well
 //     (sameLauncher): never another service's credential, nor a second credential of the same
 //     service, nor another machine of the same fleet (ErrNotEnrollingCredential for every other
-//     caller). On this release legacySubjectIndex stands, so every login of one ServiceAccount
-//     is one credential (IssueTokenLoginTx): a restarted or replaced daemon pod's login is the
-//     login that made the enrollment, and it ends the enrollment as the enrolling credential.
-//     From the release that drops that index, each pod's login has a credential of its own, so
-//     a replaced daemon pod holds a credential of its own rather than its predecessor's, and
-//     without sameLauncher one deploy of the daemon would leave every enrollment its previous
-//     pods made with nothing able to end it. It gives the new credential its predecessor's pods
-//     and no others, since it takes the same ServiceAccount logging in and the pod's own account
-//     being one BROKER_SERVICES binds to that login's service, or to a service
-//     BROKER_SERVICE_ENROLLERS lists for it — the launcher relation POD_NOT_LAUNCHED reads at
-//     Create (launches).
+//     caller). Each pod's login is a credential of its own (IssueTokenLoginTx): a restarted
+//     daemon process's login from the same pod is the login that made the enrollment, and it
+//     ends the enrollment as the enrolling credential, but a replaced daemon pod holds a
+//     credential of its own rather than its predecessor's, and without sameLauncher one deploy
+//     of the daemon would leave every enrollment its previous pods made with nothing able to end
+//     it. It gives the new credential its predecessor's pods and no others, since it takes the
+//     same ServiceAccount logging in and the pod's own account being one BROKER_SERVICES binds to
+//     that login's service, or to a service BROKER_SERVICE_ENROLLERS lists for it — the launcher
+//     relation POD_NOT_LAUNCHED reads at Create (launches).
 //
 // A person's pod login (PersonPodLogin) is held to the same two branches. authorized has already
 // refused it every enrollment but a pod enrollment of its own person, and refused a stale one
 // everything. So the first branch lets it end only the pod enrollment that it made of its own
-// pod, and never a sibling pod's, on either schema. The second branch gives it nothing that
-// another credential made, since sameLauncher admits no credential with an operator. So it never
-// ends a pod of another mapped account of the same person. It never ends a box session either,
-// since authorized refuses it every session.
+// pod, and never a sibling pod's. The second branch gives it nothing that another credential
+// made, since sameLauncher admits no credential with an operator. So it never ends a pod of
+// another mapped account of the same person. It never ends a box session either, since
+// authorized refuses it every session.
 //
 // An enrollment neither branch reaches — a service login a person approved before token logins,
-// or the daemon's credential before someone revoked it — ends when its pod stops renewing, one
-// lease (BROKER_LEASE_SECONDS) after its renewer stops, or at once when a person revokes that
-// credential (RevokeCredential). A box or host enrollment keeps the operator rule alone: a helper
-// that logs in again revokes the enrollments its earlier credential made for the same operator.
+// the daemon's credential before someone revoked it, or a pod's own enrollment under a row made
+// before migration 0064 that its account's later logins moved to another pod — ends when its
+// pod stops renewing, one lease (BROKER_LEASE_SECONDS) after its renewer stops, or at once when a
+// person revokes that credential (RevokeCredential). A box or host enrollment keeps the operator
+// rule alone: a helper that logs in again revokes the enrollments its earlier credential made for
+// the same operator.
 //
 // Once ownership passes, Revoke returns ErrNotLive, changing nothing, when the enrollment is
 // already revoked — the guard that keeps the audit trail honest: without it a no-op call would
@@ -2842,10 +2771,12 @@ func (s *Service) Revoke(ctx context.Context, cred Credential, id, by string) er
 // OwnLiveCredentials, and to nobody else, whatever its row's operator. Its Person names that
 // person, so a page can show the login as the person's pod and not as a service's login. Every
 // other login's Person is nil. The list reads the setting as it is now and not the row, because
-// the row can lose its person. On the schema this release ships, every pod of one account shares
-// one row (IssueTokenLoginTx). A login of the account from a token bound to no pod moves that row
-// to no operator and no pod. Read by the row, the login would then be every person's to revoke,
-// and that revoke would end the person's pod enrollments (endCredential).
+// a row can carry no person. A login of the account from a token bound to no pod writes no
+// operator, and it moves the account's one row bound to no pod (IssueTokenLoginTx). A row made
+// before migration 0064 can be that row and still hold the enrollments the person's pods made
+// under it, since until then each login of the account moved one row whatever its pod. Read by
+// the row, such a login would be every person's to revoke, and that revoke would end the
+// person's pod enrollments (endCredential).
 //
 // A token login of a person's pod of a role namespace, under podperson.LoginService, is listed to
 // the person its row records (loginPerson), the owner its pod's label named when it logged in,

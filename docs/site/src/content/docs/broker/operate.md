@@ -705,10 +705,9 @@ other account is refused `403 POD_NOT_LAUNCHED`. With `E=S` listed, a login of s
 enrols the pods of every account `BROKER_SERVICES` binds to `S`. The login that made such an
 enrolment ends it while its credential authenticates, whatever `BROKER_SERVICES` and
 `BROKER_SERVICE_ENROLLERS` say. A credential authenticates only while `BROKER_SERVICE_LOGINS` names
-its account. On this release one ServiceAccount holds one live login credential, so each later
-login of the launcher's account, from a restarted or a replaced daemon pod, is that login. From the
-release that drops that one-credential index, each pod's login holds a credential of its own, and
-another token login of the same ServiceAccount and service `E` ends the enrolment only while
+its account. Each pod's login holds a credential of its own: each later login from the same pod,
+after a restart of the daemon's process, is that login, and the login of a replaced daemon pod,
+another token login of the same ServiceAccount and service `E`, ends the enrolment only while
 `BROKER_SERVICES` binds the pod's account to `S` and the setting lists `E=S`, so the setting
 decides that end as it decides the enrolment. A login of another account or service is refused
 `403 NOT_ENROLLING_CREDENTIAL`, and a person's login `403 OPERATOR_MISMATCH`. Such a pod asks for
@@ -3812,15 +3811,14 @@ sizing was chosen for, and each pod logs the warning above once, when its count 
 four.
 
 **A roll serves two generations of the broker on one database, so a schema change that one of
-them cannot read is staged over two releases.** The per-pod machine login is the current one.
-This release's migration adds the two indexes it needs and drops none, so the pods still running
-the previous image go on serving every token login and every machine token exchange through the
-index they resolve their own statement against; nothing has to be ordered or held, and a roll of
-this release is an ordinary roll. The release after it drops that index, and the per-pod login —
-a launcher credential for each pod of a ServiceAccount rather than one for the account — begins
-there. Each broker reads which of the two schemas it is on at every token login, so an image
-from either release serves either schema: a roll forward and a roll back both work, and a pod of
-this release goes on serving while the next release's pod migrates the database beneath it.
+them cannot read is staged over two releases.** The per-pod machine login, a launcher credential
+for each pod of a ServiceAccount rather than one for the account, was staged so. Migration 0029
+added the two indexes it needs and dropped none, and migration 0064 drops the index that held one
+live credential for each account. Every broker from 0029 on reads at each token login which of
+the two schemas it is on, so the broker before 0064 serves beside it during the roll, and rolling
+the image back to it needs no change to the database. An image older than 0029 needs that index
+again, and building it fails while an account holds two live credentials: revoke all but the
+newest live credential of each account first, with the statements in migration 0064's header.
 
 **Before you roll a broker, read the lease refusal.** A broker whose `BROKER_LEASE_SECONDS` is
 too short for its `BROKER_SWEEP_SECONDS` exits at boot instead of serving, and that rule is
@@ -3899,34 +3897,39 @@ browser's time zone), then click **Revoke** and confirm. That ends every enrollm
 broker records the signed-in person as who revoked it. Never pick the row by its machine name: a
 login's host is the name its machine reported.
 
-A line whose own enrollment's `subject` is a daemon's account names an enrollment made under that
-daemon's one credential: by the daemon itself, renewed by someone holding the enrollment's key in
-that pod (the role whose namespace holds it), or by someone holding a token for the daemon's ServiceAccount. Each
-login under the account is in the audit table, with the pod the token was bound to; the daemon's
-own token is bound to the daemon's own pod, so a login whose `pod_uid` is another pod's, or none
-(a token `kubectl create token` minted), did not use the daemon's own token unless you ran the
-daemon off the cluster with such a token:
+A line whose own enrollment's `subject` is a daemon's account names an enrollment made under a
+login of that daemon's account: by the daemon itself, renewed by someone holding the enrollment's
+key in that pod (the role whose namespace holds it), or by someone holding a token for the
+daemon's ServiceAccount. Each pod's login is a credential of its own, and each login of the
+account is in the audit table, with the credential it moved and the pod the token was bound to;
+the daemon's own token is bound to the daemon's own pod, so a login whose `pod_uid` is another
+pod's, or none (a token `kubectl create token` minted), did not use the daemon's own token unless
+you ran the daemon off the cluster with such a token:
 
 ```sql
-select at, detail->>'pod_uid' as pod_uid, detail->>'key_thumbprint' as key, detail->>'expires_at' as expires_at,
+select at, detail->>'credential_id' as credential_id, detail->>'pod_uid' as pod_uid,
+       detail->>'key_thumbprint' as key, detail->>'expires_at' as expires_at,
        detail->>'token_expires_at' as token_expires_at
 from audit
-where kind = 'launcher_credential.token_login' and detail->>'credential_id' = '<the query''s credential_id>'
+where kind = 'launcher_credential.token_login' and detail->>'subject' = '<the query''s subject>'
 order by at;
 ```
 
 and compare `pod_uid` with the daemon's pod (`kubectl get pods -n <daemon namespace> -l <the
-daemon's labels> -o custom-columns=POD:.metadata.name,UID:.metadata.uid`). A login under the
-daemon's account moves the credential to its own key, so a copy's login also turns the daemon's
-next call into a refusal and a fresh login of its own, logged by the daemon as `agent-secrets: the
-token login failed; retrying` or `logged in with the daemon's ServiceAccount token`; a run of those
-while nothing restarted the daemon is a copy fighting it. Replacing the line's pod makes the daemon
-revoke its enrollment as it lets the process go. If the pod is gone and the enrollment is still
-live (the daemon logs `supervise: agent-secrets: enrollment not revoked after every attempt; the
-lease ends it`, which a copy that keeps renewing never lets happen), or a copy holds the daemon's
-token, end the daemon's login at once: revoke it on Dispatch's machine-login page by its
-**Credential** (the query's `credential_id`, **Approved by** reading `No one:` and the daemon's
-account), which ends every pod it enrolled, and, while a copy holds the daemon's token, remove its
+daemon's labels> -o custom-columns=POD:.metadata.name,UID:.metadata.uid`). A login with a copy of
+the daemon's own token moves the daemon's credential to the copy's key, so it also turns the
+daemon's next call into a refusal and a fresh login of its own, logged by the daemon as
+`agent-secrets: the token login failed; retrying` or `logged in with the daemon's ServiceAccount
+token`; a run of those while nothing restarted the daemon is a copy fighting it. A copy of a token
+bound to another pod, or to none, logs in under a credential of its own: a `credential_id` above
+whose logins name a pod that is not the daemon's. Replacing the line's pod makes the daemon revoke
+its enrollment as it lets the process go. If the pod is gone and the enrollment is still live (the
+daemon logs `supervise: agent-secrets: enrollment not revoked after every attempt; the lease ends
+it`, which a copy that keeps renewing never lets happen), or a copy holds a token for the
+daemon's account, end the login that made the enrollment at once: revoke it on Dispatch's
+machine-login page by its **Credential** (the first query's `credential_id`, **Approved by**
+reading `No one:` and the daemon's account), which ends every pod it enrolled, and revoke each
+copy's own credential the same way. While a copy holds such a token, also remove the account's
 entry from `BROKER_SERVICE_LOGINS` and redeploy the broker so neither can log in again. Find and
 remove what copied the token before you restore the entry: the broker refuses a token that lives
 longer than an hour from its issue, so the copy's token ends at most an hour after it was minted,

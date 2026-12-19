@@ -172,17 +172,17 @@ login
 ([end a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)), or its
 lease lapses. The login that made a `pod` enrollment of another account's pod ends it while its
 credential authenticates, whatever `BROKER_SERVICES` and `BROKER_SERVICE_ENROLLERS` say. A
-credential authenticates only while `BROKER_SERVICE_LOGINS` names its account. On this release one
-ServiceAccount holds one live login credential, so each later login of a Legion daemon's account,
-after a restart, after its login reached its expiry, or from a replaced daemon pod, is that login.
-From the release that drops that one-credential index, each pod's login holds a credential of its
-own, and another token login of the same ServiceAccount and service ends the enrollment only while
-`BROKER_SERVICES` binds the pod's account to that service or to one `BROKER_SERVICE_ENROLLERS`
-lists for it ([Operate](/legion/broker/operate/#what-to-run)). Every other service login is refused
-`NOT_ENROLLING_CREDENTIAL` — a login of another account or service, a service's login that a person
-approved, which carries no subject, and, from that release, another login of the same account and
-service once its service no longer launches the pod's account — and a person's login is refused
-`OPERATOR_MISMATCH`. Unless such a login ends it, that pod's enrollment ends with its lease or with
+credential authenticates only while `BROKER_SERVICE_LOGINS` names its account. Each pod's login
+holds a credential of its own: each later login from the same pod, after a restart of the
+daemon's process or after its login reached its expiry, is that login, and the login of a
+replaced daemon pod, another token login of the same ServiceAccount and service, ends the
+enrollment only while `BROKER_SERVICES` binds the pod's account to that service or to one
+`BROKER_SERVICE_ENROLLERS` lists for it ([Operate](/legion/broker/operate/#what-to-run)). Every
+other service login is refused `NOT_ENROLLING_CREDENTIAL` — a login of another account or
+service, a service's login that a person approved, which carries no subject, and another login of
+the same account and service once its service no longer launches the pod's account — and a
+person's login is refused `OPERATOR_MISMATCH`. Unless such a login ends it, that pod's enrollment
+ends with its lease or with
 the machine login that made it. From the moment the lease lapses, its next renewal is refused
 `ENROLLMENT_NOT_LIVE`; other session calls remain `PROOF_INVALID`.
 The broker's sweep, which runs every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first
@@ -508,10 +508,12 @@ token instead, and no person approves it: the broker verifies the token as it ve
 refuses one that lives longer than an hour from its issue, and issues the credential when the
 token's account is one `BROKER_SERVICE_LOGINS` names for that service and the token's issuer is
 one that entry names
-([Operate](/legion/broker/operate/#what-to-run)). Each such account holds one credential, which
-every login moves to the login's key and to the token's expiry, at most an hour away, so the
-service logs in again before then and at every restart; a running daemon proves the same key at
-each login, and a restart brings a new one. A device-code login that names a service is refused
+([Operate](/legion/broker/operate/#what-to-run)). Each pod of such an account holds a credential
+of its own, which each login from that pod moves to the login's key and to the token's expiry, at
+most an hour away, so the service logs in again before then and at every restart; a running
+daemon proves the same key at each login, and a restart brings a new one. A login from a token
+bound to no pod, such as one `kubectl create token` mints, moves the account's one credential
+bound to no pod. A device-code login that names a service is refused
 `SERVICE_LOGS_IN_WITH_TOKEN`.
 
 A person's launcher credential lapses `BROKER_LAUNCHER_CREDENTIAL_SECONDS` after its approval or

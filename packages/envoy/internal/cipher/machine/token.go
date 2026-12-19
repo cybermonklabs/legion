@@ -193,7 +193,8 @@ func (s *Service) verifyKubernetes(ctx context.Context, token string, claims ide
 // TokenLogin logs account (VerifyServiceToken's answer) in, and no person approves it.
 // compactRequest is a machine request object signed by the key the credential is bound to, with
 // exactly one launcher_credential detail naming account's service, verified and replay-checked as
-// LoginDevice's is (verifyLauncherRequest). The account's one credential (enroll.Service.IssueTokenLogin)
+// LoginDevice's is (verifyLauncherRequest). The login's credential (enroll.Service.IssueTokenLogin),
+// the pod's own for a pod-bound token and otherwise the account's one credential bound to no pod,
 // moves to that key and expires with the token, at most MaxTokenLoginLifetime after the login.
 //
 // A pod-bound token (account.PodUID) of an account that BROKER_POD_OPERATORS maps, or of a

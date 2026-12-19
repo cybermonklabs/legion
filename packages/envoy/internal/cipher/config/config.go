@@ -838,13 +838,10 @@ type Config struct {
 	// where an entry lists E=S (enroll.Service.launches). The login that made the enrollment of
 	// such a pod that does not run as the login's own account ends it while its credential
 	// authenticates, whatever BROKER_SERVICES and this setting say. A credential authenticates
-	// only while BROKER_SERVICE_LOGINS names its account (enroll.Service.tokenLoginListed). On
-	// this release one ServiceAccount holds one live login credential (migration 0015's
-	// launcher_credentials_live_subject, which migration 0029 keeps for one release), so each
-	// later login of the launcher's account, from a restarted or a replaced pod, is that login,
-	// and its end reads neither BROKER_SERVICES nor this setting. From the release that drops that
-	// index, each pod's login has a credential of its own, and another token login of the same
-	// ServiceAccount and service ends the enrollment only while BROKER_SERVICES binds the pod's
+	// only while BROKER_SERVICE_LOGINS names its account (enroll.Service.tokenLoginListed). Each
+	// pod's login is a credential of its own: a later login from the same pod, a restarted
+	// process's, is that login, and a replaced pod's login, another token login of the same
+	// ServiceAccount and service, ends the enrollment only while BROKER_SERVICES binds the pod's
 	// account to that service or to one this setting lists for it (enroll.Service.sameLauncher),
 	// so this setting decides that end as it decides an enrollment. A login of another account or
 	// service is refused NOT_ENROLLING_CREDENTIAL, and a person's login OPERATOR_MISMATCH. Such a
