@@ -216,16 +216,21 @@ func NewReplayer(registry *Registry, publish func(ctx context.Context, item cont
 }
 
 // Due reports whether a no_handler row of a kind the registry handles is parked and due at now, and
-// sets the gauge of attempts (Attempts) to the most attempts of a waiting row of each such kind: one
-// read the partial index (kind, not_before, stream_epoch, stream_seq) include (attempts) where
-// reason = 'no_handler' answers alone.
+// sets the gauge of attempts (Attempts) to the most attempts of a retried row of each such kind. It
+// is one statement of two index-only probes per kind, each reading one index entry whatever the
+// backlog: the kind's earliest not_before from ci_event_parked_due (kind, not_before, ...), and its
+// most attempts from ci_event_parked_retried (kind, attempts) where attempts > 0.
 func (r *Replayer) Due(ctx context.Context, q store.Queryer, now time.Time) (bool, error) {
 	kinds := r.registry.Kinds()
 	most := map[string]int{}
 	due := false
 	if len(kinds) > 0 {
-		rows, err := q.Query(ctx, `select kind, bool_or(not_before <= $2), max(attempts) from ci_event_parked
-			where reason = 'no_handler' and kind = any($1) group by kind`, kinds, now)
+		rows, err := q.Query(ctx, `select k.kind,
+				coalesce((select min(p.not_before) from ci_event_parked p
+					where p.reason = 'no_handler' and p.kind = k.kind) <= $2, false),
+				coalesce((select max(p.attempts) from ci_event_parked p
+					where p.reason = 'no_handler' and p.kind = k.kind and p.attempts > 0), 0)
+			from unnest($1::text[]) as k(kind)`, kinds, now)
 		if err != nil {
 			return false, err
 		}
@@ -237,7 +242,10 @@ func (r *Replayer) Due(ctx context.Context, q store.Queryer, now time.Time) (boo
 				rows.Close()
 				return false, err
 			}
-			due, most[kind] = due || kindDue, attempts
+			due = due || kindDue
+			if attempts > 0 {
+				most[kind] = attempts
+			}
 		}
 		if err := rows.Err(); err != nil {
 			return false, err
@@ -250,7 +258,7 @@ func (r *Replayer) Due(ctx context.Context, q store.Queryer, now time.Time) (boo
 }
 
 // Attempts is the gauge envoy_dispatch_ci_parked_retry_attempts{kind} as the last due check (Due)
-// read it: for each handled kind with a waiting row, the most attempts of any.
+// read it: for each handled kind with a row that waits after a RetryLater, the most attempts of any.
 func (r *Replayer) Attempts() map[string]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

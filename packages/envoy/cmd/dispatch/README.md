@@ -1304,7 +1304,7 @@ A process that starts before the listener created it logs WARN `dispatch ci inta
   A parked repair answer that names its object still records that object's read (`read_at`, `read_status` 0).
   `workflow_job` is never parked: the build applies it with a handler that writes nothing.
   Rows parked `poison` or `undecodable` are never replayed, even after a build fixes their cause; an operator reads them and runs the backfill for the heads they name.
-- **Replay.** At each bind, and after each fetch that brought a message, one index-only query asks whether a `no_handler` row of a kind this build handles is due (`not_before <= now()`); no timer replays.
+- **Replay.** At each bind, and after each fetch that brought a message, one index-only query asks whether a `no_handler` row of a kind this build handles is due: per kind it reads the earliest `not_before` (`ci_event_parked_due`) and the most attempts of a retried row (`ci_event_parked_retried`), one index entry each whatever the backlog; no timer replays.
   While rows remain, one parked batch of up to 100 rows, in stream order, runs between two fetched batches, each row under a savepoint with its claims, and each replayed row is deleted.
   A replayed row has no message to hold, so its handler finishes it inline or answers `RetryLater`, which leaves it parked with `attempts + 1` and `not_before` `2^attempts` minutes on, at most an hour; past 24 attempts it is parked `poison` with the last error.
   A handler whose work for the row needs a hold answers `NeedsMessage`: the intake publishes the row again on `notifications.ci.<owner>.<repo>.repair` as a replay message (reason `replay`, id `replay:<kind>:<stream_epoch>:<stream_seq>`), and deletes the row only once the stream acknowledged it.
@@ -1326,7 +1326,7 @@ A process that starts before the listener created it logs WARN `dispatch ci inta
   `envoy_dispatch_ci_intake_parked_total{kind,reason}`,
   `envoy_dispatch_ci_intake_held_messages`,
   `envoy_dispatch_ci_intake_replayed_total{kind}` (replay messages applied, never counted as repair answers),
-  and `envoy_dispatch_ci_parked_retry_attempts{kind}` (the most `RetryLater` attempts of a waiting parked row of each kind, set by the check after each fetch and at each bind, from the same read of the parked rows' index that asks whether a row is due).
+  and `envoy_dispatch_ci_parked_retry_attempts{kind}` (the most `RetryLater` attempts of a parked row of each kind that waits after one, set by the check after each fetch and at each bind, from the same query that asks whether a row is due).
 
 ### The CI record of check runs (`ci_check_runs`)
 

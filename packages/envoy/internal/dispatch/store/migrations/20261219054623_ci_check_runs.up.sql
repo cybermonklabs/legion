@@ -145,11 +145,14 @@ create table ci_event_parked (
     primary key (stream_epoch, stream_seq)
 );
 
--- The intake's check after each fetch reads this index alone: whether a row of a handled kind is
--- due, and the most attempts of a waiting row of each kind (its retry gauge), so attempts rides in
--- it as an included column.
+-- The intake's check after each fetch (cievents.Replayer.Due) reads two indexes alone, a probe of each
+-- per handled kind: this one gives the kind's earliest not_before (min, one entry), whether a row of
+-- it is due; ci_event_parked_retried gives the most attempts of its retried rows (max, one entry),
+-- its retry gauge. Neither reads a row per parked message, whatever the backlog.
 create index ci_event_parked_due on ci_event_parked (kind, not_before, stream_epoch, stream_seq)
-    include (attempts) where reason = 'no_handler';
+    where reason = 'no_handler';
+create index ci_event_parked_retried on ci_event_parked (kind, attempts)
+    where reason = 'no_handler' and attempts > 0;
 
 create table ci_event_gaps (
     stream_epoch bigint not null,
