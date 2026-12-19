@@ -15,10 +15,10 @@
 #       the log alone, which asks the store nothing
 #
 # <collections> is a list joined by commas, which no bucket's name holds. The first is the
-# collection the caller started the server with as its -filer.collection, and is never a bucket's
-# name; the rest are the buckets the run writes into, which prepare makes. Those are every
-# collection a write of the store goes into (steps 2 to 4 say why), so the list a caller passes is
-# the list grown and held, and the script names no collection of its own.
+# collection the caller started the server with as its -filer.collection, which the script refuses
+# as a bucket's name; the rest are the buckets the run writes into, which prepare makes. Those are
+# every collection a write of the store goes into (steps 2 to 4 say why), so the list a caller
+# passes is the list grown and held, and the script names no collection of its own.
 #
 # It drives the `weed server` whose master and filer are at the addresses given. Without positional
 # addresses, SEAWEED_MASTER_PORT and SEAWEED_FILER_PORT select their loopback HTTP ports and the
@@ -63,14 +63,26 @@ usage() {
 step=$1
 collections=$2
 log=$3
+# bad_list <what is wrong>: the refusal of the collection list, which names it.
+bad_list() {
+  echo "::error::the collection list \"$collections\" $1" >&2
+  exit 1
+}
 # Each name is in S3's bucket-name alphabet, lowercase letters, digits, dots and hyphens, so the
-# list splits into words safely; a leading, trailing or doubled comma names no collection.
-case $collections in '' | ,* | *, | *,,* | *[!a-z0-9.,-]*) usage "$@" ;; esac
+# list splits into words safely.
+case $collections in
+  '' | ,* | *, | *,,*) bad_list "names an empty collection: it is empty, or a comma begins it, ends it or follows another" ;;
+  *[!a-z0-9.,-]*) bad_list "holds a character other than a lowercase letter, a digit, a dot, a hyphen or a comma" ;;
+esac
 filer_collection=${collections%%,*}
 buckets=
 case $collections in *,*) buckets=$(printf '%s' "${collections#*,}" | tr , ' ') ;; esac
 count=1
-for bucket in $buckets; do count=$((count + 1)); done
+for bucket in $buckets; do
+  [ "$bucket" != "$filer_collection" ] ||
+    bad_list "names the server's own collection, $filer_collection, as a bucket too"
+  count=$((count + 1))
+done
 master_default=127.0.0.1:${SEAWEED_MASTER_PORT:-9333}
 filer_default=127.0.0.1:${SEAWEED_FILER_PORT:-8888}
 [ -z "${SEAWEED_MASTER_GRPC_PORT:-}" ] || master_default=$master_default.$SEAWEED_MASTER_GRPC_PORT
@@ -227,12 +239,13 @@ list() {
   shell "$work/collections.txt" collection.list
 }
 
-# alone <pattern>: collections.txt lists as many collections as the list holds, and the line of
-# each one of the list, `collection:"<name>"`, goes on to match pattern.
+# alone <pattern>: collections.txt lists as many collections as the list holds, and the line that
+# names each one of the list, by the fixed string `collection:"<name>"`, in which a dot is a dot
+# and not any character, matches pattern.
 alone() {
   [ "$(grep -c 'collection:"' "$work/collections.txt")" = "$count" ] || return 1
   for name in $filer_collection $buckets; do
-    grep -q "collection:\"$name\"$1" "$work/collections.txt" || return 1
+    grep -F "collection:\"$name\"" "$work/collections.txt" | grep -q -- "$1" || return 1
   done
 }
 
@@ -242,7 +255,7 @@ alone() {
 # the race comes.
 alone_before_writes() {
   list
-  alone "[[:space:]]*volumeCount:[1-9]" ||
+  alone "volumeCount:[1-9]" ||
     fail "before the first write the store does not hold $collections alone, each with its volume" "$work/collections.txt"
 }
 

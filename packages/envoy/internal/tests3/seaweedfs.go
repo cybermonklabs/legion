@@ -48,19 +48,22 @@ const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc4807319078
 
 // The variables an opted-in target gives this package. TESTS3_WEED is the runfiles path of
 // SeaweedFS's weed, supplied as $(rlocationpath //bazel/seaweedfs:weed) with that label in data.
-// The other four describe //bazel/seaweedfs:server for a target that opts into the seaweedfs
-// service: its S3 endpoint, its master's and filer's weed addresses, and its log.
+// The other five describe //bazel/seaweedfs:server for a target that opts into the seaweedfs
+// service: its S3 endpoint, its master's and filer's weed addresses, its -filer.collection, and
+// its log.
 const (
-	weedEnv     = "TESTS3_WEED"
-	endpointEnv = "TESTS3_ENDPOINT"
-	masterEnv   = "TESTS3_MASTER"
-	filerEnv    = "TESTS3_FILER"
-	logEnv      = "TESTS3_LOG"
+	weedEnv            = "TESTS3_WEED"
+	endpointEnv        = "TESTS3_ENDPOINT"
+	masterEnv          = "TESTS3_MASTER"
+	filerEnv           = "TESTS3_FILER"
+	filerCollectionEnv = "TESTS3_FILER_COLLECTION"
+	logEnv             = "TESTS3_LOG"
 )
 
-// collection is every server's -filer.collection, the collection the filer writes its own files
-// into, and never a bucket's name. one-collection.sh grows it and the bucket's collection before
-// anything is written, so no write grows a collection; that file says why a write must not.
+// collection is the -filer.collection of each server this package starts itself, in a container
+// or from the runfiles weed: the collection the filer writes its own files into, and never a
+// bucket's name. one-collection.sh grows it and the bucket's collection before anything is
+// written, so no write grows a collection; that file says why a write must not.
 const collection = "tests3"
 
 // oneCollection is one-collection.sh, the one implementation of that rule, which
@@ -106,13 +109,15 @@ const portDeadline = 2 * time.Minute
 // and for a step of one-collection.sh to give up its output once its deadline killed it.
 const stopDeadline = 10 * time.Second
 
-// server is a SeaweedFS server one-collection.sh runs against. A container keeps the existing
-// Docker script path and Exec route. A runfiles server has its master's and filer's addresses in
-// weed's form, <host>:<port>.<gRPC port>, its log, its weed, and a directory for its scripts.
-// A process start also records its ports in portFlags' order.
+// server is a SeaweedFS server one-collection.sh runs against, and collection its
+// -filer.collection. A container keeps the existing Docker script path and Exec route. A runfiles
+// server has its master's and filer's addresses in weed's form, <host>:<port>.<gRPC port>, its
+// log, its weed, and a directory for its scripts. A process start also records its ports in
+// portFlags' order.
 type server struct {
 	endpoint, master, filer, log string
 	weed, dir                    string
+	collection                   string
 	ports                        []int
 	container                    testcontainers.Container
 }
@@ -122,7 +127,7 @@ type server struct {
 // reaches it exactly as a deployment's reaches its bucket, and returns the endpoint for a caller
 // that hands it to another process. The default is the container; TESTS3_ENDPOINT or TESTS3_WEED
 // explicitly opts into a runfiles route (serverFor). t.Setenv makes it unusable in a parallel test.
-// The bucket is never named collection, which is the server's own.
+// A bucket named as the server's own collection fails prepare by name.
 func Start(t testing.TB, bucket string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -135,7 +140,7 @@ func Start(t testing.TB, bucket string) string {
 		path = s.script(t, "one-collection.sh", oneCollection)
 	}
 	// prepare makes the bucket and grows its collection and the server's own.
-	collections := collection + "," + bucket
+	collections := s.collection + "," + bucket
 	t.Log("tests3: the S3 port answers")
 	if code, output := runServerScript(ctx, t, s, path, "prepare", collections); code != 0 {
 		t.Fatalf("give the S3-compatible server the bucket and its collections: exit %d:\n%s", code, output)
@@ -180,7 +185,7 @@ func serverFor(t testing.TB) server {
 			return startWeedServer(t)
 		}
 		container, endpoint := startServer(context.Background(), t, oneCollection)
-		return server{endpoint: endpoint, container: container}
+		return server{endpoint: endpoint, collection: collection, container: container}
 	}
 	if endpoint == "" {
 		t.Fatalf("%s is set but names no S3-compatible server", endpointEnv)
@@ -189,9 +194,9 @@ func serverFor(t testing.TB) server {
 	for _, given := range []struct {
 		name string
 		into *string
-	}{{masterEnv, &s.master}, {filerEnv, &s.filer}, {logEnv, &s.log}} {
+	}{{masterEnv, &s.master}, {filerEnv, &s.filer}, {filerCollectionEnv, &s.collection}, {logEnv, &s.log}} {
 		if *given.into = os.Getenv(given.name); *given.into == "" {
-			t.Fatalf("%s names the target's S3-compatible server, and %s is unset, which bazel/go/defs.bzl's seaweedfs service gives with it",
+			t.Fatalf("%s names the target's S3-compatible server, and %s is unset, which bazel/go/services.bzl's seaweedfs service gives with it",
 				endpointEnv, given.name)
 		}
 	}
@@ -243,7 +248,7 @@ var portFlags = []string{
 func startWeedServer(t testing.TB) server {
 	t.Helper()
 	began := time.Now()
-	s := server{weed: weedPath(t), dir: t.TempDir(), ports: make([]int, len(portFlags))}
+	s := server{weed: weedPath(t), dir: t.TempDir(), collection: collection, ports: make([]int, len(portFlags))}
 	for i := range portFlags {
 		fd, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
 		if err != nil {
@@ -262,7 +267,7 @@ func startWeedServer(t testing.TB) server {
 	sockets := testtmp.Dir(t, "seaweedfs-filer.sock")
 	args := []string{"server", "-dir=" + data, "-ip=127.0.0.1", "-s3",
 		"-volume.max=0", "-master.volumePreallocate", "-master.volumeSizeLimitMB=1024",
-		"-master.raftHashicorp", "-master.raftBootstrap", "-filer.collection=" + collection,
+		"-master.raftHashicorp", "-master.raftBootstrap", "-filer.collection=" + s.collection,
 		"-filer.localSocket=" + filepath.Join(sockets, "seaweedfs-filer.sock"), "-s3.localSocket=" + filepath.Join(sockets, "seaweedfs-s3.sock"),
 	}
 	for i, flag := range portFlags {

@@ -62,6 +62,25 @@ var noPrepare = [2]string{"  prepare) prepare ;;", "  prepare) : ;;"}
 // the wait without waiting out the real one, and runs under a deadline the wait would meet were
 // its bound removed.
 var storeCases = []storeCase{{
+	// The caller's list with a comma before it, so its first name is empty. The argument check
+	// refuses a list before the script asks the store anything, so these three cases store and
+	// grow nothing (shared).
+	name:   "an empty name in the list: prepare refuses the list by name",
+	cuts:   [][2]string{{"\ncollections=$2\n", "\ncollections=,$2\n"}},
+	shared: true,
+	step:   "prepare", want: `::error::the collection list ",tests3,cut-bucket" names an empty collection: it is empty, or a comma begins it, ends it or follows another`,
+}, {
+	name:   "a name outside the bucket-name alphabet: prepare refuses the list by name",
+	cuts:   [][2]string{{"\ncollections=$2\n", "\ncollections=$2,cut_bucket\n"}},
+	shared: true,
+	step:   "prepare", want: `::error::the collection list "tests3,cut-bucket,cut_bucket" holds a character other than a lowercase letter, a digit, a dot, a hyphen or a comma`,
+}, {
+	// A bucket of that name would share the collection the filer writes its own files into.
+	name:   "a bucket named as the server's own collection: prepare refuses the list by name",
+	cuts:   [][2]string{{"\ncollections=$2\n", "\ncollections=$2,tests3\n"}},
+	shared: true,
+	step:   "prepare", want: `::error::the collection list "tests3,cut-bucket,tests3" names the server's own collection, tests3, as a bucket too`,
+}, {
 	// Then the first write would be the one that grows a collection, waiting on it.
 	name: "grow aimed elsewhere: prepare fails before any write",
 	cuts: [][2]string{growElsewhere},
