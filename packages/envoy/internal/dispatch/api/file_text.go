@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -48,23 +49,75 @@ const fileTextExtractorInterval = 250 * time.Millisecond
 // answer. That is the search items worker's shape (RunSearchItemsWorker): unleased in every
 // process, its batches kept apart by the database itself.
 //
+// The backlog lane starts only once no process of another build than commit serves
+// (processes.Live, read every fileTextRollCheckInterval), and then first owes the item of every
+// file in state text that the search table lacks (store.OweFileSearchItemsMissing). During a roll
+// the release before's search items worker, which reads no file, takes a file's queue row and
+// deletes its item, so a file the extractor or an upload wrote then would stay out of search; once
+// that build is gone, the owed table brings each such file back, one at a time.
+//
 // A batch that fails is logged and its claimed rows wait out their claim; ctx ending is how the
 // loop stops and is no failure.
-func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store) {
+func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store, commit string) {
 	open := fileObjectOpener(objects)
 	since, ok := fileTextLanesStart(ctx, database)
 	if !ok {
 		return
 	}
 	var lanes sync.WaitGroup
-	for _, lane := range []store.FileTextLane{{Since: since}, {Since: since, Backlog: true}} {
-		lanes.Add(1)
-		go func() {
-			defer lanes.Done()
-			runFileTextLane(ctx, database, open, lane)
-		}()
-	}
+	lanes.Add(2)
+	go func() {
+		defer lanes.Done()
+		runFileTextLane(ctx, database, open, store.FileTextLane{Since: since})
+	}()
+	go func() {
+		defer lanes.Done()
+		if !awaitOneBuild(ctx, database, commit) {
+			return
+		}
+		switch owed, err := database.OweFileSearchItemsMissing(ctx); {
+		case err != nil && ctx.Err() == nil:
+			slog.Error("dispatch: the file text extractor could not owe the search items the search table lacks; a later process start owes them", "error", err)
+		case owed > 0:
+			slog.Info("dispatch: the file text extractor owes the search items of files the search table lacks", "files", owed)
+		}
+		runFileTextLane(ctx, database, open, store.FileTextLane{Since: since, Backlog: true})
+	}()
 	lanes.Wait()
+}
+
+// fileTextRollCheckInterval is how often the backlog lane reads the live processes while a
+// process of another build serves (awaitOneBuild). A roll ends within the app Deployment's
+// progress deadline, minutes, so a read every 10 s starts the backlog soon after it and costs
+// one small read.
+const fileTextRollCheckInterval = 10 * time.Second
+
+// awaitOneBuild waits until processes.Live lists no process serving a commit other than commit,
+// reading it every fileTextRollCheckInterval, and answers false when ctx ends first. An empty
+// commit is one build with every other empty commit.
+func awaitOneBuild(ctx context.Context, database *store.Store, commit string) bool {
+	for logged := false; ; {
+		live, err := processes.Live(ctx, database.Pool)
+		other := err != nil
+		for _, process := range live {
+			if process.Commit != commit {
+				other = true
+				break
+			}
+		}
+		if !other {
+			return true
+		}
+		if err != nil && !logged && ctx.Err() == nil {
+			slog.Error("dispatch: the file text extractor's backlog lane could not read the live processes; it reads them again", "error", err)
+			logged = true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(fileTextRollCheckInterval):
+		}
+	}
 }
 
 // fileTextLanesStart reads the database's clock that splits the lanes (store.FileTextLaneStart),

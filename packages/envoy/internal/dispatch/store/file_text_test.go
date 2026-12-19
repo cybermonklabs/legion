@@ -223,6 +223,47 @@ func TestEachLaneClaimsItsOwnRowsAndNoRowTwice(t *testing.T) {
 	}
 }
 
+// TestTheTextFilesTheSearchTableLacksAreOwedTheirItems: OweFileSearchItemsMissing owes the item of
+// a text file whose item the search table lost, as the release before's worker deletes it during a
+// roll, and of no file whose item is there or that is not text, and owes each file once however
+// many times it runs.
+func TestTheTextFilesTheSearchTableLacksAreOwedTheirItems(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	kept := seedFileTextArtifact(t, store, "file", "kept.log")
+	insertFileVersion(t, store, nil, kept, 1, []byte("a file whose item stays\n"), true)
+	lost := seedFileTextArtifact(t, store, "file", "lost.log")
+	insertFileVersion(t, store, nil, lost, 1, []byte("a file whose item the release before deleted\n"), true)
+	binary := seedFileTextArtifact(t, store, "file", "dump.bin")
+	insertFileVersion(t, store, nil, binary, 1, []byte("PK\x03\x04\x00\x00 an archive"), true)
+	extractFileTexts(t, store, nil)
+	drainSearchItems(t, store)
+	seedSearchItemsExec(t, store, "the release before's delete of an item", `delete from search_items where kind = 'document' and id = $1`, lost)
+
+	for run, want := range []int64{1, 0} {
+		owed, err := store.OweFileSearchItemsMissing(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if owed != want {
+			t.Errorf("run %d owed %d files, want %d", run+1, owed, want)
+		}
+	}
+	rows, err := store.Pool.Query(ctx, `select artifact_id::text from file_text_search_owed`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(owed, []string{lost}) {
+		t.Errorf("file_text_search_owed holds %v, want only the text file whose item is gone, %s", owed, lost)
+	}
+}
+
 // openerOf opens objects' objects for the extractor, as api's fileObjectOpener does; nil where
 // objects is.
 func openerOf(objects files.Store) FileObjectOpener {

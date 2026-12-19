@@ -244,6 +244,29 @@ func (s *Store) QueueOwedFileSearchItem(ctx context.Context) (FileTextBatchResul
 	return FileTextBatchResult{Wrote: []string{id}, TextBytes: size}, nil
 }
 
+// oweFileSearchItemsMissingQuery owes the item of each file in state text whose item the search
+// table does not hold (file_text_search_owed), once: a file owed already is left as it is.
+const oweFileSearchItemsMissingQuery = `
+	insert into file_text_search_owed (artifact_id)
+	select f.artifact_id from file_text f
+	 where f.state = 'text'
+	   and not exists (select from search_items s where s.kind = 'document' and s.id = f.artifact_id::text)
+	on conflict (artifact_id) do nothing`
+
+// OweFileSearchItemsMissing owes the backlog lane the item of every file in state text that the
+// search table lacks, and answers how many it owed. api's RunFileTextExtractor runs it once no
+// process of another build serves: a release before this one reads no file in its search items
+// worker, so during a roll it deletes the item of a file whose queue row it takes, which the
+// trigger of migration 20261218181249 does not queue again. A file whose queue row is still to be
+// written is owed too, which costs one more write of its item and nothing wrong.
+func (s *Store) OweFileSearchItemsMissing(ctx context.Context) (int64, error) {
+	tag, err := s.Pool.Exec(ctx, oweFileSearchItemsMissingQuery)
+	if err != nil {
+		return 0, fmt.Errorf("owe the search items of the text files the search table lacks: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // claimFileTexts claims a batch of lane's owed rows (claimFreshFileTextsQuery,
 // claimBacklogFileTextsQuery): FileTextBatch of them, and FileTextBacklogBatch for the backlog
 // lane.

@@ -559,7 +559,7 @@ func startFileTextExtractor(t *testing.T, database *store.Store, objects files.S
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		RunFileTextExtractor(ctx, database, objects)
+		RunFileTextExtractor(ctx, database, objects, "")
 	}()
 	testcleanup.Add(t, func() {
 		stop()

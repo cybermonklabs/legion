@@ -32,7 +32,9 @@
 --
 -- The way back is an image rollback alone: the release before reads no file item, and the worker
 -- of the release before deletes a file's item as it reads the artifact through a source that does
--- not name it; it reads no file_text_search_owed. To drop it by hand:
+-- not name it; it reads no file_text_search_owed. The same deletion happens during the roll
+-- forward, while both builds serve: api's RunFileTextExtractor owes such files again once the
+-- release before is gone (store.OweFileSearchItemsMissing). To drop it by hand:
 --   drop trigger file_text_search_items_queue on file_text;
 --   drop function file_text_search_items_queue();
 --   drop table file_text_search_owed;

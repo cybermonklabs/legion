@@ -303,6 +303,78 @@ func TestTheBacklogLaneWaitsForItsOwnItemAndPausesByItsText(t *testing.T) {
 	requireFileTextState(t, database, "the version owed since the lanes started", fresh, 2, "text", "a version owed since the lanes started\n")
 }
 
+// TestTheBacklogLaneStartsOnceTheRollEnds: while a process of another build serves, the extractor
+// (RunFileTextExtractor) reads no backlog row and owes no search item, though its fresh lane reads
+// a version owed since it started; once that process is gone it reads the backlog and first owes
+// the item of each text file the search table lacks, such as an upload whose queue row the release
+// before's worker took without writing its item.
+func TestTheBacklogLaneStartsOnceTheRollEnds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := fileIssue(t, handler)
+	var other string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into server_processes (instance, commit, heartbeat_at)
+		values (gen_random_uuid(), 'the-release-before', now() + interval '1 hour') returning instance::text`).Scan(&other); err != nil {
+		t.Fatalf("register a process of the release before: %v", err)
+	}
+	backlog, _ := uploadFileVersion(t, handler, issue, "backlog.log", "text/plain", []byte("version one\n"))
+	insertFileVersionAsThePreviousBuild(t, database, nil, backlog, 2, []byte("a version owed before the extractor starts\n"))
+	lost, _ := uploadFileVersion(t, handler, issue, "lost.log", "text/plain", []byte("an upload whose item the release before deleted\n"))
+	if _, err := database.Pool.Exec(ctx, `delete from search_items_queue`); err != nil {
+		t.Fatal(err)
+	}
+	owedRows := func() []string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `select artifact_id::text from file_text_search_owed order by 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		RunFileTextExtractor(ctx, database, nil, "this-release")
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		<-stopped
+	})
+	fresh, _ := uploadFileVersion(t, handler, issue, "fresh.log", "text/plain", []byte("version one\n"))
+	insertFileVersionAsThePreviousBuild(t, database, nil, fresh, 2, []byte("a version owed since the extractor started\n"))
+	// Owed a minute ahead, so it is on the fresh side of the lanes' start whenever they read it.
+	if _, err := database.Pool.Exec(ctx, `update file_text set owed_at = now() + interval '1 minute' where artifact_id = $1`, fresh); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the fresh lane's write during the roll", func() (fileTextState, bool) {
+		row, _ := readFileTextState(t, database, fresh)
+		return row, row.number == 2 && row.state == "text"
+	})
+	requireFileTextState(t, database, "the backlog row during the roll", backlog, 2, "pending", "")
+	if owed := owedRows(); len(owed) != 0 {
+		t.Fatalf("during the roll the extractor owed %v, want nothing", owed)
+	}
+
+	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, other); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the backlog lane's write once the roll ended", func() (fileTextState, bool) {
+		row, _ := readFileTextState(t, database, backlog)
+		return row, row.number == 2 && row.state == "text"
+	})
+	if owed := owedRows(); !slices.Contains(owed, lost) {
+		t.Errorf("once the roll ended the extractor owed %v, want the upload the search table lacks, %s", owed, lost)
+	}
+}
+
 // TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted (INFRA-9261's check
 // c-existing, through the server): the worker the server runs (RunFileTextExtractor) writes the
 // text of a version the release before this one inserted, which writes none, from its row and from
@@ -329,7 +401,7 @@ func TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted(t *
 			stopped := make(chan struct{})
 			go func() {
 				defer close(stopped)
-				RunFileTextExtractor(ctx, database, deps.Files)
+				RunFileTextExtractor(ctx, database, deps.Files, "")
 			}()
 			testcleanup.Add(t, func() {
 				cancel()
