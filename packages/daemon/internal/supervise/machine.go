@@ -1571,12 +1571,6 @@ type Deps struct {
 	// no hello's key (helloKey). It reads the pod token the shim's hello carried, so it does
 	// nothing without Secrets.
 	Registrar Registrar
-	// ControllerOnlyExchange is the daemon's `controller_only_exchange` in effect: only the
-	// project controller's pod carries the exchange identity, so only the controller's claim
-	// registers its processes and pins a hello's key (Machine.registers). Every claim still
-	// releases its names (releaseSessions), since a registration an earlier daemon made without
-	// the setting may stand.
-	ControllerOnlyExchange bool
 	// Identity is the git identity a role's commits carry on issue: its App's bot, minted for the
 	// owner of the repository the issue works. A phase task hands it to the agent's working copy
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
