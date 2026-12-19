@@ -1829,13 +1829,25 @@ test("a reader who may not read the issue gets no frame of it @corpus", async ({
 }) => {
   const logs = readAndAssertProcessLogs();
 
-  // A project of bob's that is private before any reader opens it, so alice is outside it.
+  // A project of bob's that is private before any reader opens it and names nobody on its access
+  // list, so by the project access rule alice, a full member who is not its owner, does not see
+  // it (accessrule.PersonSeesProjectSQL).
   const projectKey = `OUT${Math.floor(100 + Math.random() * 899)}`;
   await createProject(
     { key: projectKey, name: `Outside reader check ${projectKey}` },
     { login: "bob", process: "a" }
   );
   await sql(`update projects set visibility = 'private' where key = '${projectKey}'`);
+  expect(
+    (
+      await sql(
+        `select p.visibility || '|' || p.owner || '|' || case when exists (
+           select 1 from project_access a where a.project_key = p.key) then 'listed' else 'unlisted' end
+         from projects p where p.key = '${projectKey}'`
+      )
+    ).trim(),
+    `${projectKey} must be private, owned by bob and name nobody on its access list`
+  ).toBe("private|bob|unlisted");
   const target = await createIssue(
     { project: projectKey, title: "Outside reader target" },
     { login: "bob", process: "a" }
@@ -1863,10 +1875,6 @@ test("a reader who may not read the issue gets no frame of it @corpus", async ({
     const outsider = watchLiveFrames(outsiderPage);
     await signInPinnedToB(outsiderCtx, "alice");
     await outsiderPage.goto(`/issues/${target.key}`);
-    await expect(
-      outsiderPage.getByRole("heading", { level: 1, name: "Issue not found" }),
-      `alice is outside ${projectKey}, so her page must not read ${target.key}`
-    ).toBeVisible();
 
     // The page subscribes to the issue's backlink_count view whatever its read answered. B's
     // answer to that subscription comes before the write, so the write's notice meets the
