@@ -53,7 +53,9 @@ type discovery[T any] struct {
 	read   func(ctx context.Context) (T, error)
 	lazyOptions
 	// now is the clock the spacing between failed attempts and the log's rate are measured by.
-	now    func() time.Time
+	now func() time.Time
+	// after is the timer of run's wait between two attempts (time.After), which a test fires itself.
+	after  func(time.Duration) <-chan time.Time
 	flight singleflight.Group
 
 	mu         sync.Mutex
@@ -83,7 +85,7 @@ func lazyOptionsOf(options []LazyOption) lazyOptions {
 
 // newDiscovery sets the options before any caller can use the discovery.
 func newDiscovery[T any](issuer string, read func(ctx context.Context) (T, error), settings lazyOptions) *discovery[T] {
-	return &discovery[T]{issuer: issuer, read: read, lazyOptions: settings, now: time.Now}
+	return &discovery[T]{issuer: issuer, read: read, lazyOptions: settings, now: time.Now, after: time.After}
 }
 
 // attemptContext bounds one discovery read by discoveryAttemptTimeout, or by the test's arm.
@@ -181,7 +183,7 @@ func (d *discovery[T]) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-d.after(wait):
 		}
 		wait = min(2*wait, discoveryRetryMax)
 	}
