@@ -4,18 +4,18 @@
 --
 -- An event of a conversation file takes its file's key (dispatch_document_owner, 20261218184331):
 -- the session's project, else owner session:<id> with that session and each person session_owners
--- ties it to. 4k re-keys the file and every row it owns when the session is placed or tied
--- (dispatch_rekey_session_documents, 20261219002211), and an event of the file keyed by the key the
--- session had before would be one the file's readers now cannot see and the session's old readers
--- can; the key census counts it. So dispatch_rekey_session_events writes, to each event of each of
--- the session's files whose key is not the one dispatch_document_owner answers now, that key, and
--- the same to the copy expiries of those events. Its argument names the column of the written row
--- that holds the session's id. The triggers here fire after a session's row is inserted with a
--- project and after an update that changes its project, on 4k's WHENs, and after the file's
--- re-key, since their names sort after 4k's; session_owners_rekey_events (20261219003943) fires it
--- after a tie's insert, in a migration of its own so no migration transaction holds one of the two
--- tables' locks while it waits for the other's. Each update writes key columns alone, which no
--- trigger on those tables acts on.
+-- ties it to. dispatch_rekey_session_documents (20261219002211) re-keys the file and every row it
+-- owns when the session is placed or tied, and an event of the file keyed by the key the session had
+-- before would be one the file's readers now cannot see and the session's old readers can; the key
+-- census counts it. So dispatch_rekey_session_events computes, for each of the session's files, the
+-- key dispatch_document_owner answers now, and writes it to the file's events and their copy
+-- expiries that hold another (dispatch_rekey_document_events, 20261219003940). It reads no key
+-- column of the file, so it holds whichever of the session's triggers fires first. Its argument
+-- names the column of the written row that holds the session's id. The triggers here fire after a
+-- session's row is inserted with a project and after an update that changes its project, on the
+-- WHENs of dispatch_rekey_session_documents' triggers; session_owners_rekey_events (20261219003943)
+-- fires it after a tie's insert, in a migration of its own so no migration transaction holds one of
+-- the two tables' locks while it waits for the other's.
 --
 -- The function runs as its owner (security definer, search_path pinned), so it re-keys rows the
 -- writer's policy would not show, and EXECUTE is revoked from PUBLIC and granted to dispatch_app
@@ -28,20 +28,17 @@
 create function public.dispatch_rekey_session_events() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
+declare
+  document record;
 begin
-  update public.events e set subject_project = k.project_key, subject_owner = k.owner, subject_parties = k.parties
-  from public.artifacts a
-  cross join lateral public.dispatch_document_owner(a.project_key, a.session_id) k
-  where a.session_id = to_jsonb(new) ->> tg_argv[0]
-    and e.artifact_id = a.id
-    and (e.subject_project, e.subject_owner, e.subject_parties) is distinct from (k.project_key, k.owner, k.parties);
-  update public.outbox_role_copy_expiries x set project_key = k.project_key, owner = k.owner, parties = k.parties
-  from public.events e
-  join public.artifacts a on a.id = e.artifact_id
-  cross join lateral public.dispatch_document_owner(a.project_key, a.session_id) k
-  where a.session_id = to_jsonb(new) ->> tg_argv[0]
-    and x.event_id = e.id
-    and (x.project_key, x.owner, x.parties) is distinct from (k.project_key, k.owner, k.parties);
+  for document in
+    select a.id, k.project_key, k.owner, k.parties
+    from public.artifacts a
+    cross join lateral public.dispatch_document_owner(a.project_key, a.session_id) k
+    where a.session_id = to_jsonb(new) ->> tg_argv[0]
+  loop
+    perform public.dispatch_rekey_document_events(document.id, document.project_key, document.owner, document.parties);
+  end loop;
   return null;
 end $$;
 revoke execute on function public.dispatch_rekey_session_events() from public;
