@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Tests apt_set, deb_layer and dpkg_db (bazel/image/dpkg.bzl) over the fixture set of
 # bazel/image/BUILD.bazel, built for linux/amd64 and for linux/arm64: curl's closure of
-# @closure_fixture and the row of testdata/row, over testdata/base-status, which holds libc6 at the
-# closure's version, zlib1g at an older one, curl removed with its configuration kept, and
-# base-files.
+# @closure_fixture and the row of testdata/row, over the fixture base status (:fixture_base_status,
+# testdata/base-status.in with libc6 at the closure's version), which holds zlib1g at an older one,
+# curl removed with its configuration kept, and base-files.
 #
 # For each CPU: the index is the closure of that CPU and the row, sorted by name. The layer holds
 # each path once, though the packages share directories, leaves libc6 to the base, holds the
@@ -13,11 +13,15 @@
 # row's Status and Conffiles fields; the info files are the row's control members, its list, and a
 # Multi-Arch: same package's files under <name>:<cpu>.
 #
-# Usage: apt-layers.test.sh <bsdtar> <base status>, bsdtar as an rlocation path; the fixture
+# The fixture set of one CPU, whose caller passes apt_set a CPU constraint, as a set that holds one
+# architecture alone must: the target holds that constraint and apt_set's own Linux, and no other.
+#
+# Usage: apt-layers.test.sh <bsdtar> <base status> <compatibility>, bsdtar as an rlocation path and
+# compatibility the target_compatible_with of that set's target, one label a line; the fixture
 # outputs are bazel/image/fixture_<kind>_<cpu>.<extension> under the harness's root.
 set -uo pipefail
 
-bsdtar=$TEST_SRCDIR/$1 base_status=$2
+bsdtar=$TEST_SRCDIR/$1 base_status=$2 compatibility=$3
 work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/apt-layers.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 failures=0
@@ -26,9 +30,9 @@ check() {
   local what=$1
   shift
   if "$@"; then
-    echo "ok: $cpu: $what"
+    echo "ok: ${cpu:+$cpu: }$what"
   else
-    echo "FAIL: $cpu: $what"
+    echo "FAIL: ${cpu:+$cpu: }$what"
     failures=$((failures + 1))
   fi
 }
@@ -115,6 +119,13 @@ for cpu in amd64 arm64; do
   check "a Multi-Arch: same package's info files are named for $cpu" grep -q " \./var/lib/dpkg/info/zlib1g:$cpu\.list$" "$work/listing"
   check "the base's libc6 has no info file here" negate grep -q 'info/libc6' "$work/listing"
 done
+
+cpu=
+compatible_with() {
+  [ "$(wc -l < "$compatibility")" = 2 ] && grep -q '^@*platforms//cpu:x86_64$' "$compatibility" &&
+    grep -q '^@*platforms//os:linux$' "$compatibility"
+}
+check "a caller's target_compatible_with holds beside apt_set's own Linux" compatible_with
 
 [ "$failures" = 0 ] || { echo "apt-layers.test.sh: $failures case(s) failed"; exit 1; }
 echo "apt-layers.test.sh: every case passed"

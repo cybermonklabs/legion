@@ -2,8 +2,9 @@
 # layers (dpkg.bzl), the Go notices (go_notices.bzl) and the release's workspace status
 # (status-release.sh), with their tests. The tests read fixtures of their own: the set
 # @closure_fixture resolves (MODULE.bazel), curl's closure for amd64 and arm64, with a deb row of
-# testdata/row, over a base whose status and path filters are testdata's; an image of three layers
-# built here; a data tar the deb_layer test writes; and Go modules the notices test writes.
+# testdata/row, over a base whose path filters are testdata's and whose status is
+# testdata/base-status.in with the closure's libc6; an image of three layers built here; a data
+# tar the deb_layer test writes; and Go modules the notices test writes.
 load("@aspect_bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@closure_fixture//:packages.bzl", CLOSURE_PACKAGES = "PACKAGES")
 load("@rules_distroless//distroless:defs.bzl", "cacerts")
@@ -153,6 +154,41 @@ harness_test(
     ],
 )
 
+# The fixture base's status: testdata/base-status.in, with libc6 at the version the closure holds
+# for both CPUs, read from @closure_fixture's packages.bzl. The relock moves that version with the
+# release's sources, so no committed file holds it.
+_CLOSURE_LIBC6 = {
+    cpu: [entry["version"] for entry in entries if entry["name"] == "libc6"]
+    for cpu, entries in CLOSURE_PACKAGES.items()
+}
+
+[
+    fail("@closure_fixture//:packages.bzl lists %d libc6 entries for %s, and the fixture base holds one libc6: %s" % (len(versions), cpu, versions))
+    for cpu, versions in _CLOSURE_LIBC6.items()
+    if len(versions) != 1
+]
+
+_CLOSURE_LIBC6_VERSIONS = sorted({versions[0]: None for versions in _CLOSURE_LIBC6.values()})
+
+[
+    fail("@closure_fixture//:packages.bzl lists libc6 at %s across its CPUs, and the fixture base, which serves both, holds one libc6: %s" % (_CLOSURE_LIBC6_VERSIONS, _CLOSURE_LIBC6))
+    for _ in [None]
+    if len(_CLOSURE_LIBC6_VERSIONS) != 1
+]
+
+genrule(
+    name = "fixture_base_status",
+    srcs = ["testdata/base-status.in"],
+    outs = ["fixture_base_status"],
+    cmd = """awk -v version='%s' '
+  $$0 == "Package: libc6" { libc6 = 1 }
+  $$0 == "" { libc6 = 0 }
+  libc6 && /^Description:/ { print "Version: " version; written++ }
+  { print }
+  END { if (written != 1) { print "$<: the libc6 stanza has no one Description line to write its Version before" > "/dev/stderr"; exit 1 } }
+' $< > $@""" % _CLOSURE_LIBC6_VERSIONS[0],
+)
+
 # curl's closure and the row, for the target platform's CPU, over the fixture base: its status
 # holds libc6 at the closure's version, zlib1g at an older one, curl removed with its configuration
 # kept, and base-files; its path filters are a slim image's.
@@ -174,7 +210,7 @@ filegroup(
 deb_layer(
     name = "fixture_debs",
     apt_set = ":fixture_apt_set",
-    base_status = "testdata/base-status",
+    base_status = ":fixture_base_status",
     modes = {"/usr/bin/fixture-row": "0755"},
     path_filters = "testdata/dpkg-filters",
 )
@@ -182,7 +218,22 @@ deb_layer(
 dpkg_db(
     name = "fixture_dpkg_db",
     apt_set = ":fixture_apt_set",
-    base_status = "testdata/base-status",
+    base_status = ":fixture_base_status",
+)
+
+# The fixture set of amd64 alone, as a caller whose packages hold one architecture gives it, with
+# that CPU as its constraint: its select has no arm64 branch, so an arm64 build skips it. The
+# target_compatible_with of the target apt_set makes, which apt_layers_test reads.
+apt_set(
+    name = "fixture_apt_set_x86_64",
+    packages = {"amd64": CLOSURE_PACKAGES["amd64"]},
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+)
+
+genquery(
+    name = "fixture_apt_set_x86_64_compatibility",
+    expression = "labels(target_compatible_with, //bazel/image:fixture_apt_set_x86_64)",
+    scope = [":fixture_apt_set_x86_64"],
 )
 
 # Each fixture output built for each platform, copied to a name of its own: the two platforms'
@@ -216,17 +267,19 @@ _FIXTURE_OUTPUTS = {
 
 # The apt layers of the fixture set built for each platform: the index, the packages the layer
 # holds and leaves to the base, its merged-/usr paths, path filters and mode, and the status and
-# info files the database records.
+# info files the database records; and the constraints of the one-CPU set's target.
 harness_test(
     name = "apt_layers_test",
     src = "apt-layers.test.sh",
     args = [
         "$(rlocationpath :bsdtar)",
-        "$(rootpath testdata/base-status)",
+        "$(rootpath :fixture_base_status)",
+        "$(rootpath :fixture_apt_set_x86_64_compatibility)",
     ],
     data = [
-        "testdata/base-status",
         ":bsdtar",
+        ":fixture_apt_set_x86_64_compatibility",
+        ":fixture_base_status",
     ] + [
         ":fixture_%s_%s" % (kind, cpu)
         for kind in _FIXTURE_OUTPUTS

@@ -29,7 +29,6 @@ Maintainer: Fixture <fixture@example.invalid>
 Architecture: amd64
 Multi-Arch: same
 Source: glibc
-Version: 2.41-12+deb13u5
 Description: GNU C Library: Shared libraries
 
 Package: zlib1g

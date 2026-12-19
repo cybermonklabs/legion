@@ -7,12 +7,14 @@ These rules read the set the closure patch's packages.bzl lists instead
 (bazel/patches/rules_distroless-closure-packages.patch), with any rows of debs fetched outside the
 resolver, and compute what the base already holds from the base's own status:
 
-- apt_set(name, packages, pgdg_rows) makes the one target each apt consumer reads, a deb_index.
-  `packages` is a packages.bzl's PACKAGES, keyed by Debian architecture; `pgdg_rows`, keyed the
-  same way, lists repositories of plain deb rows, each with a `:data` and a `:control` target, by
-  label alone: a row's name and version are its control's, so a row's version has one home, its
-  fetch, and moving it needs no edit here. The target picks the target platform's packages, amd64
-  for x86_64 and arm64 for arm64.
+- apt_set(name, packages, pgdg_rows, target_compatible_with) makes the one target each apt
+  consumer reads, a deb_index. `packages` is a packages.bzl's PACKAGES, keyed by Debian
+  architecture; `pgdg_rows`, keyed the same way, lists repositories of plain deb rows, each with a
+  `:data` and a `:control` target, by label alone: a row's name and version are its control's, so
+  a row's version has one home, its fetch, and moving it needs no edit here. The target picks the
+  target platform's packages, amd64 for x86_64 and arm64 for arm64, and is Linux's alone; a set
+  of one architecture names that CPU in `target_compatible_with`, so another CPU skips the target
+  rather than finding no packages for it.
 - deb_index writes index.tsv (name, version, data tar, control tar; sorted by name) and returns it
   with every tar. Its two dicts key each data tar and each control tar by the same value, so no
   position pairs them, and its action fails, naming the labels, on a control whose package is not
@@ -93,7 +95,7 @@ deb_index = rule(
     doc = "index.tsv of a set of Debian packages, each control checked against its data tar's value.",
 )
 
-def apt_set(name, packages, pgdg_rows = {}, **kwargs):
+def apt_set(name, packages, pgdg_rows = {}, target_compatible_with = [], **kwargs):
     """The deb_index of a packages.bzl's PACKAGES and of rows, for the target platform's CPU.
 
     Args:
@@ -101,6 +103,8 @@ def apt_set(name, packages, pgdg_rows = {}, **kwargs):
       packages: PACKAGES of a dependency set's packages.bzl, keyed by Debian architecture.
       pgdg_rows: the label of each row's repository, keyed by Debian architecture; each holds a
         `:data` and a `:control` target.
+      target_compatible_with: the constraints the target holds beside Linux, such as the one CPU
+        whose architecture packages holds.
       **kwargs: passed to deb_index.
     """
     unknown = [architecture for architecture in pgdg_rows if architecture not in packages]
@@ -120,7 +124,7 @@ def apt_set(name, packages, pgdg_rows = {}, **kwargs):
         architecture = _cpu_select({architecture: architecture for architecture in packages}),
         controls = _cpu_select(controls),
         datas = _cpu_select(datas),
-        target_compatible_with = ["@platforms//os:linux"],
+        target_compatible_with = ["@platforms//os:linux"] + target_compatible_with,
         **kwargs
     )
 
