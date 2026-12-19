@@ -7,7 +7,7 @@
  * The module holds one link per load, as a mod loaded into a session does, so the whole file
  * shares one session: it is started once and every test drives steps through it.
  */
-import { afterAll, beforeAll, expect, jest, onTestFinished, test } from "bun:test"
+import { afterAll, beforeAll, expect, jest, test } from "bun:test"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
@@ -2041,13 +2041,6 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
     taken: async () => undefined,
     warn: (text) => void warned.push(text),
   })
-  // The router records each row it recognises in a write this row does not await, and that write
-  // makes commandStateRoot again where it is gone (`writeAtomicStateFile`). The row ends once those
-  // writes have settled, pass or fail, so none makes the directory again after the file's
-  // after-hooks have removed it, which leaves it in the run's TMPDIR (`bazel/bun/runner.sh`,
-  // `--tmpdir-left-empty`). `onTestFinished` runs after the row's `afterEach` hooks, too late for a
-  // directory each row makes and removes (`temporaryDirectories`), but this one lasts the file.
-  onTestFinished(() => router.idle())
   const delivery = createChannelDelivery({
     identity: new SessionIdentity(SESSION_ID, "/tmp"),
     notifier: terminalNotifier(claude),
