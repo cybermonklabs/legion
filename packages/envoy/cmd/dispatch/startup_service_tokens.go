@@ -4,7 +4,7 @@ import "github.com/sjawhar/envoy/internal/oidc"
 
 func (state *startupState) startServiceTokens() {
 	runner := &state.runner
-	var serviceTokens *oidc.LazyVerifier
+	var serviceTokens *oidc.VerifierSet
 	if runner.allows(jobServiceTokens) {
 		serviceTokens = serviceTokenVerifier(state.boot)
 		if serviceTokens != nil {

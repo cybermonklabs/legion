@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -381,7 +380,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		issuer := newServiceTokenIssuer(t)
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{
 			clock: fake, metrics: registry, shares: shares,
-			oidc: oidc.DiscoveredVerifier(issuer.verifier(t)),
+			oidc: issuer.discoveredVerifier(t),
 		})
 		startShareLedger(t, shares, fake)
 		seedShareProject(t, handler)

@@ -74,50 +74,6 @@ func TestARefusedWritersOnlyReadLeavesTheReviewsUnread(t *testing.T) {
 	}
 }
 
-func TestWindowRefreshUnreadMarksRespectStartTime(t *testing.T) {
-	t.Parallel()
-	for _, lane := range []string{"approvals", "reviews"} {
-		t.Run(lane, func(t *testing.T) {
-			pool, ctx := deliveryTestPool(t)
-			r := NewWindowReconcile(pool, nil, nil, nil, nil)
-			repo, err := settingRepo("acme/widgets")
-			if err != nil {
-				t.Fatal(err)
-			}
-			started := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-			for i, offset := range []time.Duration{-time.Second, 0, time.Second} {
-				number := 7 + i
-				recordWindowApproval(t, r, "alice", number, number)
-				if _, err := pool.Exec(ctx, `
-					update pull_request_window_facts set updated_at = $3, unread = '{}'
-					where repo = $1 and number = $2
-				`, repo.full, number, started.Add(offset)); err != nil {
-					t.Fatalf("stamp #%d's clean facts: %v", number, err)
-				}
-			}
-			if lane == "approvals" {
-				err = r.markApprovalsUnread(ctx, started, repo.full)
-			} else {
-				err = r.markReviewsUnread(ctx, repo, started, 7, 8, 9)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			for number, want := range map[int]bool{7: true, 8: false, 9: false} {
-				var unread bool
-				if err := pool.QueryRow(ctx, `
-					select $3 = any(unread) from pull_request_window_facts where repo = $1 and number = $2
-				`, repo.full, number, mergewindow.UnreadReviews).Scan(&unread); err != nil {
-					t.Fatalf("read #%d's facts: %v", number, err)
-				}
-				if unread != want {
-					t.Errorf("#%d's reviews unread = %t, want %t", number, unread, want)
-				}
-			}
-		})
-	}
-}
-
 // A refused writers-only read leaves #7's reviews unread only until a read answers them, also once
 // the approval it was to confirm is gone: alice's approval is dismissed, so the list does not
 // record #7 and Dispatch holds no approval of it, and the complete pass still reads #7 directly.
@@ -326,20 +282,22 @@ func TestARateLimitedQueueReadLeavesUnreachedApprovalsUnread(t *testing.T) {
 	}
 }
 
-// A direct read that stops leaves unknown every approval it has not written: a refused first batch
-// marks its batch and the batch after it, and a rate limit met after #20 was written marks the
-// rest of #20's batch and the next batch, while #20 keeps the writer's approval GitHub returned.
-// Negative control: marking only the failed batch leaves #40 absent, and returning at the first
-// pull request's error leaves #21 to #40 absent.
+// A direct read leaves unknown every approval it has not written: GitHub's refusal of each batch
+// marks that batch's own approvals and the read goes on to the next batch, which GitHub refuses
+// too, and a rate limit met after #20 was written marks the rest of #20's batch and the next
+// batch, which the read does not ask for, while #20 keeps the writer's approval GitHub returned.
+// Negative control: marking only the batch a rate limit stops in leaves #40 absent, and returning
+// at the first pull request's error leaves #21 to #40 absent.
 func TestAStoppedDirectReadLeavesEveryApprovalItDidNotWriteUnread(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		stop    func(*windowTestGitHub)
 		written int
+		reads   int
 	}{
-		{"a refused first batch", func(fake *windowTestGitHub) { fake.directRefused = true }, 0},
-		{"a rate limit after #20 is written", func(fake *windowTestGitHub) { fake.restRateLimited = true }, 20},
+		{"a refused batch", func(fake *windowTestGitHub) { fake.directRefused = true }, 0, 2},
+		{"a rate limit after #20 is written", func(fake *windowTestGitHub) { fake.restRateLimited = true }, 20, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -378,8 +336,8 @@ func TestAStoppedDirectReadLeavesEveryApprovalItDidNotWriteUnread(t *testing.T) 
 			fake.mu.Lock()
 			reads := fake.directReads
 			fake.mu.Unlock()
-			if reads != 1 {
-				t.Fatalf("the stopped refresh made %d direct reads, want 1", reads)
+			if reads != row.reads {
+				t.Fatalf("the refresh made %d direct reads, want %d", reads, row.reads)
 			}
 		})
 	}
@@ -796,11 +754,7 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			started, err := r.windowClock(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := r.markReviewsUnread(t.Context(), repo, started, 7); err != nil {
+			if err := r.markReviewsUnread(t.Context(), repo, &windowPassCost{}, "the read of page 2 of its reviews failed", 7); err != nil {
 				t.Fatal(err)
 			}
 		}, true, true, 0, true, true},
@@ -838,7 +792,8 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 			r.pool = storetest.Traced(t, events, backend, nil)
 			marked := make(chan error, 1)
 			mark := func() {
-				marked <- r.markUnread(t.Context(), repo, 7, started, mergewindow.UnreadState, mergewindow.UnreadReviews)
+				_, err := r.markUnread(t.Context(), repo, 7, started, "GitHub answered NOT_FOUND: Could not resolve to a PullRequest with the number of 7.", mergewindow.UnreadState, mergewindow.UnreadReviews)
+				marked <- err
 			}
 			if !row.held {
 				mark()

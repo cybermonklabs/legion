@@ -11,14 +11,19 @@ import (
 
 // Each lock a delivery request writer takes waits for its holder past the role's default
 // statement_timeout and gives its transaction back the bound in force before (store.ExecLockWait,
-// store.QueueLockWait): the deploy, the group write, the drain, the intake line, the head write
-// or the write of a merged head's kept CI runs ahead holds it to its commit
-// (storetest.RequireLockWaitsPastTheRolesDefault). The park takes the link read's lock of each
-// pull request it parks, the same lock a head write of that pull request takes, so a park waits
-// behind a head write.
+// store.QueueLockWait): the deploy, the group write, the drain, the intake line, the head write,
+// the write of a merged head's kept CI runs, or a settlement holding a pull request's facts row
+// ahead holds it to its commit (storetest.RequireLockWaitsPastTheRolesDefault). The park takes the
+// link read's lock of each pull request it parks, the same lock a head write of that pull request
+// takes, so a park waits behind a head write.
 func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	database := storetest.Open(t)
+	// The facts lock is a row lock: the row it locks must be there.
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into pull_request_window_facts (repo, number, head_sha) values ('example/wait', 7, 'head-7')`); err != nil {
+		t.Fatalf("seed the facts row the facts lock holds: %v", err)
+	}
 	deploys := func(ctx context.Context, tx pgx.Tx) error {
 		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
 	}
@@ -37,6 +42,9 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	storedHeads := func(ctx context.Context, tx pgx.Tx) error {
 		return lockStoredPullRequestHeads(ctx, tx, []string{"example/wait"}, []int{7})
 	}
+	facts := func(ctx context.Context, tx pgx.Tx) error {
+		return lockWindowFacts(ctx, tx, "example/wait", 7)
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a program's deploys (lockDeployProgram)", Hold: deploys, Wait: deploys},
 		{Name: "the session groups (lockSessionGroups)", Hold: lockSessionGroups, Wait: lockSessionGroups},
@@ -45,5 +53,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "the park's link reads behind a head write (lockParkableLinkReadsOf)", Hold: headLinkRead, Wait: parks},
 		{Name: "a merged head's kept CI runs (lockMergedHeadCI)", Hold: mergedHeadCI, Wait: mergedHeadCI},
 		{Name: "the stored pull requests' heads (lockStoredPullRequestHeads)", Hold: storedHeads, Wait: storedHeads},
+		{Name: "a pull request's facts row behind a settlement (lockWindowFacts)", Hold: facts, Wait: facts},
 	})
 }

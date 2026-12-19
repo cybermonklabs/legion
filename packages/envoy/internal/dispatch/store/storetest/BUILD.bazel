@@ -112,6 +112,7 @@ go_test(
         "built_test.go",
         "clones_test.go",
         "filled_test.go",
+        "fixture_timeout_test.go",
         "jit_test.go",
         "past_end_test.go",
         "pool_hold_test.go",

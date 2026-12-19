@@ -122,7 +122,7 @@ func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
 			// A pass can commit its queue before a successor takes over but reach its repository
 			// upsert after the successor. The older complete read must also be refused.
 			old := windowQueue{branch: "old-main", base: "old-base", started: latest.Repository.ReadAt.Add(-time.Second)}
-			if err := r.writeRepository(ctx, repo, old, []string{"old-check"}, latest.Repository.BaseSHA); err != nil {
+			if err := r.writeRepository(ctx, repo, old, windowRulesRead{required: []string{"old-check"}}, latest.Repository.BaseSHA); err != nil {
 				t.Fatal(err)
 			}
 			if got, want := windowQueueBasis(t, r, 7), `queued=false unread=false basis=""`; got != want {

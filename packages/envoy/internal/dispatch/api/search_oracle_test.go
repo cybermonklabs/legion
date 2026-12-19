@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -2633,8 +2634,14 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 			 where e.kind = 'issue' and e.id = i.key
 		`, []any{embedder.Identity()}, searchResultsItems},
 	} {
-		written, err := database.Pool.Exec(ctx, step.statement, step.arguments...)
-		if err != nil {
+		// Each step writes thousands of rows at once, in a transaction of its own with the
+		// statement_timeout off; every measured statement keeps its own bound.
+		var written pgconn.CommandTag
+		if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+			var err error
+			written, err = tx.Exec(ctx, step.statement, step.arguments...)
+			return err
+		}); err != nil {
 			t.Fatalf("write %s: %v", step.what, err)
 		}
 		if written.RowsAffected() != step.rows {

@@ -80,7 +80,7 @@ type startupState struct {
 	documentService *docs.Service
 	specForm        api.SpecForm
 	decisionStep    *docs.DecisionStep
-	serviceTokens   *oidc.LazyVerifier
+	serviceTokens   *oidc.VerifierSet
 	issuerHealth    issuers
 	embedder        embed.Embedder
 	gitHubCalls     *githubrate.Counter
