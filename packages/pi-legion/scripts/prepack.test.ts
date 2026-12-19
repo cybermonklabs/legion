@@ -134,7 +134,7 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
           stdout: "",
           stderr: [
             `pack-plugin: ${path.join(checkout, missing)} is missing: run \`bun install --frozen-lockfile\` at the checkout's root ${checkout}, then pack again`,
-            `usage: ${script} <pi-envoy|pi-legion> <out dir>`,
+            `usage: ${script} <pi-envoy|pi-legion> [<version>] <out dir>`,
             "",
           ].join("\n"),
         },

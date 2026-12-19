@@ -31,7 +31,8 @@ _BUILD_DATA = _PLUGIN_DATA + [
 
 # The plugin a Claude Code pane loads, built from this tree (`bun scripts/build.ts --out <dir>`) as
 # a build output. //packages/daemon/internal/daemon's live chain hands it to its Claude Code panes
-# (LEGION_TEST_BUILD_CLAUDE_ENVOY) rather than build it at run time.
+# (LEGION_TEST_BUILD_CLAUDE_ENVOY) rather than build it at run time, and the worker image's plugin
+# layer (//packages/daemon/image/bun) ships it.
 bun_output(
     name = "plugin",
     srcs = _PLUGIN_DATA,
@@ -40,7 +41,10 @@ bun_output(
         "packages/claude-envoy/scripts/build.ts",
         "--out",
     ],
-    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+    visibility = [
+        "//packages/daemon/image/bun:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
 )
 
 # What the tests read beside the build's inputs: the release scripts they copy into roots of their

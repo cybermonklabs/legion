@@ -601,6 +601,7 @@ filegroup(
         "//.github/scripts:all_files",
         "//bazel:all_files",
         "//bazel/bun:all_files",
+        "//bazel/bun/testdata:all_files",
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
         "//bazel/go/testdata/narrow:all_files",

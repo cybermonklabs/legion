@@ -18,7 +18,10 @@ bun_build: a package script that writes a directory (a web app's bundle), as a b
 bun_output: the same build action for a command that writes a directory outside the checkout it
   runs in (a plugin's release pack, claude-envoy's built plugin), given that directory as its last
   argument; its `tools` are programs of this repository's pins (//bazel/tools:jq) the command finds
-  first on its PATH, in place of the host's.
+  first on its PATH, in place of the host's. With `stamp_version_key`, a build with --stamp gives
+  the command that key's value from Bazel's stable status file just before the directory
+  (bazel/bun/stamp-version.sh); without --stamp, or without the attribute, its action is the one of
+  a target without the attribute.
 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
@@ -46,6 +49,7 @@ among the target's data, is a declared input of the test, so a change to which f
 declares changes its key, and the run reads no checkout's own index.
 """
 
+load("@aspect_bazel_lib//lib:stamping.bzl", "STAMP_ATTRS", "maybe_stamp")
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/go:services.bzl", "SERVICES", "service_data")
 load("//bazel/sh:defs.bzl", "CLOSED_EGRESS", "REQUIRES_DOCKER", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
@@ -483,17 +487,36 @@ def _bun_output_impl(ctx):
     listing = ctx.actions.declare_file(ctx.label.name + ".files")
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
     output = ctx.actions.declare_directory(ctx.label.name)
+    executable = ctx.executable._output
+    arguments = [
+        ctx.file._bun.path,
+        ctx.file._publisher.path,
+        ctx.file._install_archive.path,
+        listing.path,
+        output.path,
+    ] + ctx.attr.command
+    inputs = [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + ctx.files.tools
+    stamp = maybe_stamp(ctx) if ctx.attr.stamp_version_key else None
+    if stamp:
+        # The key's value goes to a file of its own, which the command's action holds in place of
+        # the status file, so that action's key moves with the value alone.
+        version = ctx.actions.declare_file(ctx.label.name + ".version")
+        ctx.actions.run(
+            executable = ctx.executable._stamp_version,
+            arguments = ["read", stamp.stable_status_file.path, ctx.attr.stamp_version_key, version.path],
+            inputs = [stamp.stable_status_file],
+            outputs = [version],
+            mnemonic = "BunOutputStampVersion",
+            progress_message = "Reading %s for %%{label}" % ctx.attr.stamp_version_key,
+        )
+        arguments = ["run", version.path, executable.path] + arguments
+        inputs = inputs + [version, executable]
+        executable = ctx.executable._stamp_version
     ctx.actions.run(
-        executable = ctx.executable._output,
-        arguments = [
-            ctx.file._bun.path,
-            ctx.file._publisher.path,
-            ctx.file._install_archive.path,
-            listing.path,
-            output.path,
-        ] + ctx.attr.command,
+        executable = executable,
+        arguments = arguments,
         inputs = depset(
-            [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + ctx.files.tools,
+            inputs,
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
         ),
         outputs = [output],
@@ -525,11 +548,16 @@ bun_output = rule(
             cfg = "exec",
             doc = "Programs the command runs, each one executable file, put first on its PATH under its own name: a tool of this repository's pins (//bazel/tools:jq) in place of the host's.",
         ),
+        "stamp_version_key": attr.string(
+            doc = "A key of Bazel's stable status file (a STABLE_ key a --workspace_status_command writes) whose value a build with --stamp gives the command just before the output directory, empty where the status file holds none.",
+        ),
         "_output": attr.label(default = "//bazel/bun:output.sh", executable = True, cfg = "exec", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
         "_install_archive": attr.label(default = "@bun_checkout//:install", allow_single_file = True),
         "_install_inputs": attr.label(default = "//:bun_install_inputs"),
         "_publisher": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
+        "_stamp_flag": STAMP_ATTRS["_stamp_flag"],
+        "_stamp_version": attr.label(default = "//bazel/bun:stamp-version.sh", executable = True, cfg = "exec", allow_single_file = True),
     },
     doc = "A directory a command writes outside its copy of the declared files, run with the pinned Bun and the workspace's install.",
 )

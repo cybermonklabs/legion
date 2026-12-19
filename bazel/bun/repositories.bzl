@@ -97,6 +97,12 @@ def _copy(rctx, base, path):
     rctx.file(path, rctx.read(base.get_child(path)), executable = False, legacy_utf8 = False)
 
 def _bun_install_impl(rctx):
+    # Bun installs the optional dependencies of its own OS and CPU, so the host's Bun binary, a
+    # different file on each platform, is an input of the install: watched, an entry of the repo
+    # contents cache made on one platform is never served on another.
+    rctx.watch(rctx.attr.bun)
+    # The finalizer it runs is an input too, and Bazel watches no file rctx.path only resolves.
+    rctx.watch(rctx.attr._cyclic_bin_finalizer)
     # The manifest's own directory: the workspace's root, or a project of its own below it.
     base = rctx.path(rctx.attr.package_json).dirname
     manifest = json.decode(rctx.read(rctx.attr.package_json))
@@ -194,6 +200,12 @@ def _bun_install_impl(rctx):
         files = "".join(["        %s,\n" % repr(path) for path in files]),
         links = "".join(["        %s: %s,\n" % (repr(path), repr(target)) for path, target in sorted(links.items())]),
     ))
+
+    # --frozen-lockfile checks every package against bun.lock's integrity and --ignore-scripts runs
+    # no lifecycle script, so the install is a function of its watched inputs: the repo contents
+    # cache may keep it, and a fresh output base, such as a CI leg's or the outage run's, reads it
+    # from there instead of the npm registry.
+    return rctx.repo_metadata(reproducible = True)
 
 _INSTALL_BUILD = """load({install_bzl}, "bun_install_files")
 

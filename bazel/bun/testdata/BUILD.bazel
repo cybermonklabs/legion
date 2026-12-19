@@ -1,0 +1,50 @@
+load("//bazel/bun:defs.bzl", "bun_output")
+load("//bazel/go:defs.bzl", "all_files")
+load(":stamp_version_key_test.bzl", "stamped_test", "stamped_unset_test", "unstamped_test")
+
+# Two bun_output targets alike but for stamp_version_key, whose command writes the arguments it got
+# before its output directory to <output>/args. The tests below read their actions and build
+# neither: `bazel build --stamp --workspace_status_command=<a status command>
+# //bazel/bun/testdata:stamped` shows the value the command gets, and an unstamped build that it
+# gets none.
+bun_output(
+    name = "stamped",
+    srcs = ["record-args.sh"],
+    command = [
+        "bash",
+        "bazel/bun/testdata/record-args.sh",
+    ],
+    stamp_version_key = "STABLE_BUN_OUTPUT_FIXTURE_VERSION",
+    tags = ["manual"],
+)
+
+bun_output(
+    name = "unset",
+    srcs = ["record-args.sh"],
+    command = [
+        "bash",
+        "bazel/bun/testdata/record-args.sh",
+    ],
+    tags = ["manual"],
+)
+
+# Stamped with the key set: the key's value is read out of the stable status file by an action of
+# its own, and the pack holds that value's file, not the status file.
+stamped_test(
+    name = "stamped_test",
+    target_under_test = ":stamped",
+)
+
+# Unstamped with the key set, and stamped with it unset: one action of output.sh, as before the
+# attribute existed.
+unstamped_test(
+    name = "unstamped_test",
+    target_under_test = ":stamped",
+)
+
+stamped_unset_test(
+    name = "stamped_unset_test",
+    target_under_test = ":unset",
+)
+
+all_files()

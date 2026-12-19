@@ -153,8 +153,11 @@ bun_script_test(
 
 # The plugin's release tarball, packed as the release packs it (scripts/e2e/lib/pack-plugin.sh), as
 # a build output: a directory holding the one .tgz. //packages/daemon/internal/daemon's real Oh My
-# Pi tests install it (LEGION_TEST_BUILD_PI_ENVOY) rather than pack at run time. The pack rewrites
-# the manifest with the declared jq (tools), not the host's.
+# Pi tests install it (LEGION_TEST_BUILD_PI_ENVOY) rather than pack at run time, and the worker
+# image's plugin layer (//packages/daemon/image/bun) unpacks it. The pack rewrites the manifest with
+# the declared jq (tools), not the host's. A stamped build packs it at the version
+# STABLE_PI_ENVOY_VERSION holds, the one the image's legion links (main.piEnvoyVersion); an empty or
+# absent value keeps the checkout's.
 bun_output(
     name = "release",
     srcs = _PACK_DATA + ["//scripts/e2e/lib:pack-plugin.sh"],
@@ -163,8 +166,12 @@ bun_output(
         "scripts/e2e/lib/pack-plugin.sh",
         "pi-envoy",
     ],
+    stamp_version_key = "STABLE_PI_ENVOY_VERSION",
     tools = ["//bazel/tools:jq"],
-    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+    visibility = [
+        "//packages/daemon/image/bun:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
 )
 
 # The session-stall suites of this package, and the role takeover smoke below, start the natsd,
@@ -260,6 +267,14 @@ filegroup(
 filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["scripts/role-takeover/clients.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# What scripts/e2e/lib/pack-plugin.test.sh packs: the plugin's pack inputs, for
+# //scripts/e2e/lib:pack_plugin_test.
+filegroup(
+    name = "reads_scripts_e2e_lib_pack",
+    srcs = _PACK_DATA,
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 

@@ -5,14 +5,18 @@
 # dist/skills, the Legion plugin's agents/, the packed manifest). Every script that installs a
 # branch-built plugin packs through here (lib/install-plugin-profile.sh, which the stage proofs and
 # the skill-scenario rig call), so the plugins they run are the ones the release publishes. The
-# worker image packs on its own, as release.yaml does, with the same jq rewrite and `bun pm pack`;
-# the prepack (scripts/pi-plugin-prepack.sh) refuses any other omp.extensions.
+# worker image takes this pack too: its plugin layer (packages/daemon/image/bun) unpacks the
+# tarballs of //packages/pi-envoy:release and //packages/pi-legion:release, which run this script
+# with the version a stamped build gives them (bazel/bun/defs.bzl's stamp_version_key). The prepack
+# (scripts/pi-plugin-prepack.sh) refuses any other omp.extensions.
 #
-#   scripts/e2e/lib/pack-plugin.sh <pi-envoy|pi-legion> <out dir>
+#   scripts/e2e/lib/pack-plugin.sh <pi-envoy|pi-legion> [<version>] <out dir>
 #
 # The first argument is the package's directory under packages/, and nothing else is taken: the
-# other workspace packages are not plugins. Stdout is one line, the tarball's path; every step's own
-# output goes to stderr. <out dir> is created if missing and must hold no tarball already.
+# other workspace packages are not plugins. <version>, when given and not empty, is the version the
+# packed manifest declares; absent or empty, the packed manifest keeps the checkout's version.
+# Stdout is one line, the tarball's path; every step's own output goes to stderr. <out dir> is
+# created if missing and must hold no tarball already.
 #
 # The pack runs in a staged copy of the checkout under this run's temp directory, never in the
 # checkout itself: a test of this checkout that reads the committed manifest while a pack runs
@@ -30,34 +34,37 @@
 # A checkout without either node_modules, the root's or the package's own, is refused before
 # anything is staged.
 #   1. stage the package                       this script's own need: the checkout is read, never written
-#   2. omp.extensions -> the packed bundle     release.yaml pi_envoy_build/pi_legion_build "Point extensions at the packed bundle"; worker.Dockerfile's `jq '.omp.extensions = …'`
-#      pi-legion: legion.daemonApiVersion ->   pi_legion_build's "Set release version"; worker.Dockerfile's same jq
+#   2. omp.extensions -> the packed bundle     release.yaml pi_envoy_build/pi_legion_build "Point extensions at the packed bundle"
+#      pi-legion: legion.daemonApiVersion ->   pi_legion_build's "Set release version"
 #      the tree's contract (scripts/daemon-contract.sh)
+#      <version>, when given -> version        pi_envoy_build/pi_legion_build "Set release version"
 #   3. bun pm pack; its prepack builds dist/   release.yaml "Pack extension"; the prepack's `bun build`
 # Each source is cited by what it runs, never by line number: the lines move with every edit
-# above them. Of release.yaml's "Set release version", only pi-legion's contract is written here:
-# the tarball carries the checkout's own version. No committed manifest names the contract; the
-# packed one declares the tree's, the number the daemon built from this tree requires of the
-# installed manifest. The bundle is the committed manifest's one extension entry,
-# extensions/<entry>.ts, as dist/<entry>.js: the list the prepack requires. The bundle inlines
-# package.json, so it is built while the staged manifest names the packed bundle and the
-# contract, as the release builds it.
+# above them. No committed manifest names the contract; the packed one declares the tree's, the
+# number the daemon built from this tree requires of the installed manifest. The bundle is the
+# committed manifest's one extension entry, extensions/<entry>.ts, as dist/<entry>.js: the list the
+# prepack requires. The bundle inlines package.json, so it is built while the staged manifest names
+# the packed bundle, the contract and the version, as the release builds it.
 set -euo pipefail
 
 me=pack-plugin
 refuse() {
   echo "$me: $*" >&2
-  echo "usage: $0 <pi-envoy|pi-legion> <out dir>" >&2
+  echo "usage: $0 <pi-envoy|pi-legion> [<version>] <out dir>" >&2
   exit 2
 }
 
-[ $# -eq 2 ] || refuse "expected two arguments, the package to pack (pi-envoy or pi-legion) and the directory the tarball is written to"
+case $# in
+2) version= out=$2 ;;
+3) version=$2 out=$3 ;;
+*) refuse "expected the package to pack (pi-envoy or pi-legion), an optional version and the directory the tarball is written to" ;;
+esac
 package=$1
 case "$package" in
 pi-envoy | pi-legion) ;;
 *) refuse "'$package' is not a plugin this checkout packs; the first argument is pi-envoy or pi-legion" ;;
 esac
-out=$(realpath -m -- "$2")
+out=$(realpath -m -- "$out")
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 case "$out/" in
 "$root"/*) refuse "<out dir> $out is inside the checkout $root, where jj would snapshot the tarball" ;;
@@ -151,8 +158,11 @@ if [ "$package" = pi-legion ]; then
   contract=$(bash "$root/scripts/daemon-contract.sh")
   filter="$filter | .legion.daemonApiVersion = \$contract"
 fi
+if [ -n "$version" ]; then
+  filter="$filter | .version = \$version"
+fi
 # Written through the copy's own file, so it keeps the mode the copy took from the checkout's.
-jq --arg bundle "dist/$entry.js" --argjson contract "$contract" "$filter" "$manifest" >"$staged/package.json"
+jq --arg bundle "dist/$entry.js" --argjson contract "$contract" --arg version "$version" "$filter" "$manifest" >"$staged/package.json"
 
 # `bun pm pack` reads a `\` in its --destination as a separator too, so it packs into the run's
 # directory, and the tarball moves to <out dir> from there.

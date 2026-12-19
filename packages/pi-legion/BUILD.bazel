@@ -520,8 +520,11 @@ bun_script_test(
 # The plugin's release tarball, packed as the release packs it (scripts/e2e/lib/pack-plugin.sh,
 # with the tree's daemon API contract in its manifest), as a build output: a directory holding the
 # one .tgz. //packages/daemon/internal/daemon's real Oh My Pi tests install it
-# (LEGION_TEST_BUILD_PI_LEGION) rather than pack at run time. The pack rewrites the manifest with
-# the declared jq (tools), not the host's.
+# (LEGION_TEST_BUILD_PI_LEGION) rather than pack at run time, and the worker image's plugin layer
+# (//packages/daemon/image/bun) unpacks it. The pack rewrites the manifest with the declared jq
+# (tools), not the host's. A stamped build packs it at the version STABLE_PI_LEGION_VERSION holds,
+# the one the image's legion links (main.piLegionVersion); an empty or absent value keeps the
+# checkout's.
 bun_output(
     name = "release",
     srcs = _PACK_DATA + ["//scripts/e2e/lib:pack-plugin.sh"],
@@ -530,8 +533,12 @@ bun_output(
         "scripts/e2e/lib/pack-plugin.sh",
         "pi-legion",
     ],
+    stamp_version_key = "STABLE_PI_LEGION_VERSION",
     tools = ["//bazel/tools:jq"],
-    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+    visibility = [
+        "//packages/daemon/image/bun:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the

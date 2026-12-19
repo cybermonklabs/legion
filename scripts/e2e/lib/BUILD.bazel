@@ -117,6 +117,28 @@ bun_test(
     tools = ["tar"],
 )
 
+# Job test-arm64: pack-plugin.sh's version argument (`bash scripts/e2e/lib/pack-plugin.test.sh` from
+# the root): three packs of pi-envoy from its pack inputs and the install, without a version, with
+# an empty one and with 9.9.9, each tarball read with the declared tar and its manifest with the
+# declared jq, which the pack's own rewrite runs too.
+bun_script_test(
+    name = "pack_plugin_test",
+    command = [
+        "bash",
+        "scripts/e2e/lib/pack-plugin.test.sh",
+    ],
+    data = [
+        "pack-plugin.sh",
+        "pack-plugin.test.sh",
+        "//packages/pi-envoy:reads_scripts_e2e_lib_pack",
+    ],
+    directory = "",
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
 # Job test-arm64: the typecheck of the e2e scripts and their tests (`bunx tsc --noEmit -p
 # scripts/e2e/lib` from the root), whose tsconfig.json includes the drivers of scripts/e2e.
 bun_script_test(

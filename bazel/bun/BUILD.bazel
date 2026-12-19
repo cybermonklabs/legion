@@ -1,3 +1,4 @@
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 load(":defs.bzl", "bun_script_test", "bun_test")
 
 exports_files(
@@ -6,8 +7,21 @@ exports_files(
         "finalize-cyclic-bins.mjs",
         "output.sh",
         "runner.sh",
+        "stamp-version.sh",
     ],
     visibility = ["//visibility:public"],
+)
+
+# stamp-version.sh, the stamped half of bun_output, over status files of its own, with the real
+# output.sh it runs, which copies the command's files with the declared tar.
+tool_harness_test(
+    name = "stamp_version_test",
+    src = "stamp-version.test.sh",
+    data = [
+        "output.sh",
+        "stamp-version.sh",
+    ],
+    tools = ["tar"],
 )
 
 # The TypeScript compiler's module, lib/typescript.js, of the declared install (@bun_checkout): one
