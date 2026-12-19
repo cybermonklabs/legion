@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -718,4 +721,106 @@ func TestAFailedReadOfAWritersReachIsNoInvalidRoute(t *testing.T) {
 	if sent := listener.sentTo("priv-held-session"); len(sent) != 0 {
 		t.Errorf("the listener took sends %v, want none while the read fails", sent)
 	}
+}
+
+// postProjectRead is the statement postProject reads a document's project by.
+const postProjectRead = "select project_key from artifacts where id = $1"
+
+// failingCarolViewerRead is a pgx tracer (storetest.Traced) that, while armed, runs each read of
+// what restrictedCarol sees (access.VisibleProjectsSQL naming her, as access.RecordedViewer reads a
+// stored post's author) on a context already cancelled, so the read fails, and counts them. A read
+// naming another person, such as the caller's own that authenticates a request, runs.
+type failingCarolViewerRead struct {
+	armed  atomic.Bool
+	failed atomic.Int32
+}
+
+func (f *failingCarolViewerRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !f.armed.Load() || data.SQL != access.VisibleProjectsSQL || len(data.Args) == 0 {
+		return ctx
+	}
+	switch person := data.Args[0].(type) {
+	case *string:
+		if person == nil || *person != restrictedCarol {
+			return ctx
+		}
+	case string:
+		if person != restrictedCarol {
+			return ctx
+		}
+	default:
+		return ctx
+	}
+	f.failed.Add(1)
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	return cancelled
+}
+
+func (*failingCarolViewerRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// Where a post's author does not see a Legion role's project, its reach of the role reads what the
+// author sees and then the project the post is in (writerSeesProject), and a failure of either read
+// is that failure, never a role the writer does not reach. Carol, restricted and listed on TEST
+// alone, writes to the reviewer of PRIV-1, a private project she does not see:
+//   - her message on TEST-1 fails no-holder, as a role she may not reach does (the control); bob
+//     then retries it while every read of what carol sees fails, and the retry, which resolves her
+//     message again as hers, fails with the text that says the read failed;
+//   - her comment on a TEST document mentions the role while every read of a document's project
+//     fails, and the mention fails with that text too.
+//
+// Each read failed at least once, so the fault the test injects is the one each attempt reports.
+func TestAFailedReadOfWhatAWriterSeesOrOfItsPostsProjectIsNoUnreachedRole(t *testing.T) {
+	t.Parallel()
+	const role = "legion-priv-priv-1-reviewer"
+	unread := "dispatch: could not read whether this post may reach role:" + role
+	t.Run("what the author sees", func(t *testing.T) {
+		t.Parallel()
+		failing := &failingCarolViewerRead{}
+		listener := newQueueingListener(t, privateAndPublicHolders())
+		handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url, tracer: failing})
+		seedRestrictedCarol(t, handler, database, deps)
+		messageID, first := messageRole(t, handler, "TEST-1", role, restrictedCarol)
+		if refused := listenerwire.NoRoleHolderError(role); first.State != model.DeliveryStateFailed || deref(first.Error) != refused {
+			t.Fatalf("carol's message to role:%s is %s (error %q), want it failed %q, a role she may not reach",
+				role, first.State, deref(first.Error), refused)
+		}
+		failing.armed.Store(true)
+		retried := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/deliveries", map[string]any{"delivery": "aside"}, "bob")
+		failing.armed.Store(false)
+		if retried.Code != http.StatusCreated {
+			t.Fatalf("bob's retry of carol's message while the read of what she sees fails: status=%d body=%s, want 201", retried.Code, retried.Body.String())
+		}
+		if attempt := decodeBody[model.MessageDelivery](t, retried); attempt.State != model.DeliveryStateFailed || attempt.SessionID != "" ||
+			deref(attempt.Error) != unread || attempt.EnvelopeID != nil {
+			t.Errorf("bob's retry of carol's message to role:%s is %s (session %q, error %q, envelope %q), want it failed %q with no session and nothing kept",
+				role, attempt.State, attempt.SessionID, deref(attempt.Error), deref(attempt.EnvelopeID), unread)
+		}
+		if failing.failed.Load() == 0 {
+			t.Fatal("setup: bob's retry read what carol sees with no failure")
+		}
+	})
+	t.Run("the post's project", func(t *testing.T) {
+		t.Parallel()
+		failing := &failingStatement{marker: postProjectRead}
+		listener := newQueueingListener(t, privateAndPublicHolders())
+		handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url, tracer: failing})
+		seedRestrictedCarol(t, handler, database, deps)
+		document := createProjectDocument(t, handler, "TEST", "A TEST document", "Its words.")
+		comment := decodeMentionedComment(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
+			"body": "Can the role explain this?", "delivery": "btw", "mentions": []map[string]any{{"target": "role:" + role}},
+		}, restrictedCarol))
+		settled := settledCommentDeliveries(t, database, comment.ID)
+		if len(settled) != 1 {
+			t.Fatalf("carol's mention of role:%s has attempts %#v, want one", role, settled)
+		}
+		if mention := settled[0]; mention.State != model.DeliveryStateFailed || mention.SessionID != nil ||
+			deref(mention.Error) != unread || mention.EnvelopeID != nil {
+			t.Errorf("carol's mention of role:%s on a TEST document is %s (session %q, error %q, envelope %q), want it failed %q with no session and nothing kept",
+				role, mention.State, deref(mention.SessionID), deref(mention.Error), deref(mention.EnvelopeID), unread)
+		}
+		if failing.failed.Load() == 0 {
+			t.Fatal("setup: carol's mention read the document's project with no failure")
+		}
+	})
 }
