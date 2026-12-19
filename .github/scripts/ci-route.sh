@@ -46,10 +46,11 @@
 #   * any other dispatch off main that names neither a job nor two-builds-previous.
 #
 # The ref and the actors are compared exactly, where GitHub's expressions ignore case: a dispatch of
-# refs/heads/Main, or of refs/heads/Force-March/x, that names no job is refused here although a
-# job's `if:` reads it as main or as the train. Such a run starts nothing, since every work job
-# needs `targets`. A named dispatch of such a ref takes the named route; the main and train terms of
-# ci.yaml's jobs need an empty `job`, so it starts its one job.
+# refs/heads/Main, or of refs/heads/Force-March/x, that names neither a job nor two-builds-previous
+# is refused here although a job's `if:` reads it as main or as the train. Such a run starts nothing,
+# since every work job needs `targets`. A named dispatch or a release comparison of such a ref takes
+# the named or the release route; the main and train terms of ci.yaml's jobs need an empty `job` and
+# an empty `two-builds-previous`, so it starts only that route's jobs.
 #
 # Inputs, from the runner and from the step's env:
 #   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_ACTOR, GITHUB_TRIGGERING_ACTOR   as Actions sets them;

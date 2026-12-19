@@ -83,10 +83,10 @@ GRAPH_COMMAND = '.github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-ta
 # train is the dispatch's actor's (github.actor, which a re-run keeps); a test job's needs the
 # attempt's own actor to drive the train too.
 TRAIN_ACTORS = ("sjawhar", "sjawhar-agent[bot]")
-TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && (github.actor == 'sjawhar' "
-                "|| github.actor == 'sjawhar-agent[bot]'))")
-TEST_TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && (github.actor == 'sjawhar' "
-                     "|| github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' "
+TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && inputs.two-builds-previous == '' "
+                "&& (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]'))")
+TEST_TRAIN_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && inputs.two-builds-previous == '' "
+                     "&& (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]') && (github.triggering_actor == 'sjawhar' "
                      "|| github.triggering_actor == 'sjawhar-agent[bot]'))")
 # The train as the attempt's actor's alone, which the broken copies put back.
 TRIGGERING_CLAUSE = ("(startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' "
@@ -296,10 +296,13 @@ CASES = [
     Case("named job on a force-march ref by another actor, re-run by sjawhar", "workflow_dispatch",
          "refs/heads/force-march/x", actor="someone", triggering="sjawhar", attempt="2",
          inputs={"job": "test-x86_64"}, route="named", job="test-x86_64"),
-    # GitHub's startsWith ignores case and ci-route.sh's prefix does not: the train names no job, so
-    # an owner's named dispatch of this ref still runs its one job.
+    # GitHub's startsWith ignores case and ci-route.sh's prefix does not: the train names no job and
+    # no release, so an owner's named dispatch or release comparison of this ref still runs its own
+    # route's jobs.
     Case("named job on the train prefix in another case", "workflow_dispatch", "refs/heads/Force-March/x",
          actor="sjawhar", inputs={"job": "test-x86_64"}, route="named", job="test-x86_64"),
+    Case("release on the train prefix in another case", "workflow_dispatch", "refs/heads/Force-March/x",
+         actor="sjawhar", inputs={"two-builds-previous": "legion-envoy-v1.2.2"}, route="release"),
     Case("dispatch off main naming nothing", "workflow_dispatch", "refs/heads/feature",
          refusal="must name a job (one of"),
     Case("dispatch off main naming nothing but the daily comparison", "workflow_dispatch", "refs/heads/feature",
@@ -1114,7 +1117,7 @@ class Shape(unittest.TestCase):
         "named test-x86_64 on a branch": 16, "named job on main": 8,
         "named job on a force-march ref by another actor": 16,
         "named job on a force-march ref by another actor, re-run by sjawhar": 16,
-        "named job on the train prefix in another case": 16,
+        "named job on the train prefix in another case": 16, "release on the train prefix in another case": 16,
         "merge bot staging on its staging ref": 37, "merge bot staging on a merge group's ref": 37,
         "merge bot staging re-run": 36,
     }

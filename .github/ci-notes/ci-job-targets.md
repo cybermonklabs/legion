@@ -2,7 +2,7 @@
 
 The `targets` job of `.github/workflows/ci.yaml` validates the route, selects tests from the Bazel graph and uploads `ci-targets` for the test legs and the verdict.
 It does not choose jobs through outputs: each job reads the event and dispatch inputs directly in its `if:`.
-A refusal fails `targets`, so jobs that need it cannot start and `ci-ok` fails.
+A refusal fails `targets`, so jobs that need it cannot start and the run fails.
 The validator exposes its already-written route as a step output for `targets`' own graph-check condition; no job admission condition reads it.
 
 ## What a run tests, and where
@@ -15,7 +15,7 @@ ALL stands for the condition below, which each job writes out in full: every run
 ```
 github.event_name != 'workflow_dispatch'
 || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
-|| (startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == ''
+|| (startsWith(github.ref, 'refs/heads/force-march/') && inputs.job == '' && inputs.two-builds-previous == ''
     && (github.actor == 'sjawhar' || github.actor == 'sjawhar-agent[bot]'))
 || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == ''
     && inputs.two-builds-previous == ''
@@ -24,7 +24,7 @@ github.event_name != 'workflow_dispatch'
 ```
 
 Each test job's train term also needs `github.triggering_actor`, who started the attempt, to be one of the two ([routes and events](#routes-and-events)).
-The train names no job, so `inputs.job == ''` keeps an owner's named dispatch of a ref that spells `force-march/` in another case, which `ci-route.sh` routes as named, from taking the train term that GitHub's `startsWith` grants it without regard to case.
+The train names no job and no release, so `inputs.job == ''` and `inputs.two-builds-previous == ''` keep an owner's named dispatch or release comparison of a ref that spells `force-march/` in another case, which `ci-route.sh` routes as named or release, from taking the train term that GitHub's `startsWith` grants it without regard to case.
 
 The graph checks run exactly once per admitted route: last in `test-arm64` leg 1 wherever that job runs; otherwise in `targets`, on release and named non-arm64 routes ([the graph checks](#the-graph-checks)).
 The latter placement reads the validator's route step output, not another event selector, and changes no population.
