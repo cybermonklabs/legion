@@ -48,9 +48,9 @@ tar_pin_inputs() {
     ubuntu-imports.txt ubuntu-kernel.txt ubuntu-enosys.txt debian-kernel.txt debian-enosys.txt
 }
 
-# tar_pin_version_ok VERSION answers 0 for a version the worker image's GNU tar build takes, by
-# the stage's own test: <upstream>-<revision>, starting with a digit, of [A-Za-z0-9.+~-] alone,
-# so with no epoch.
+# tar_pin_version_ok VERSION answers 0 for a version the tar rows take as the folder of their
+# downloaded_file_path: <upstream>-<revision>, starting with a digit, of [A-Za-z0-9.+~-] alone, so
+# with no epoch.
 tar_pin_version_ok() {
   case $1 in [0-9]*-*) ;; *) return 1 ;; esac
   case $1 in *[!A-Za-z0-9.+~-]* | *-) return 1 ;; esac
@@ -238,7 +238,7 @@ tar_pin_cases() {
 }
 
 # tar_pin_expected SHAPE prints the tar_pin_cases line of a run of that shape:
-#   pass         every case passes, as the tar stage's tar does on both paths;
+#   pass         every case passes, as the worker image's tar does on both paths;
 #   escapes      every case passes but the two jail cases, in which the second extraction writes
 #                outside/f: Debian 13's stock tar on both paths;
 #   no-fallback  the two archives are made, and every other case fails: a tar that calls a C
@@ -363,7 +363,7 @@ tar_pin_updates() {
 # tar_pin_pocket VERSION ORIG DEBIAN DIR judges the pin VERSION, ORIG and DEBIAN against the
 # resolute-security main stanzas of DIR. It answers 0 when the pin is the newest tar there and
 # the stanza gives its two SHA-256s; otherwise it prints the failure and answers 1. For a newer
-# version, the failure holds the three ARG lines to paste.
+# version, the failure holds the two rows to paste.
 tar_pin_pocket() {
   local version=$1 orig=$2 debian=$3 dir=$4 index versions newest against
   local orig_file debian_file orig_index debian_index missing='' differ=''
@@ -399,7 +399,7 @@ tar_pin_pocket() {
   fi
   if [ "$against" = newer ]; then
     if ! tar_pin_version_ok "$newest"; then
-      tar_pin_error "resolute-security main holds tar $newest, newer than the pin $version, and the tar stage takes no version of that form (<upstream>-<revision> of [A-Za-z0-9.+~-] without an epoch): read its stanza (sources-tar.txt)"
+      tar_pin_error "resolute-security main holds tar $newest, newer than the pin $version, and the tar rows take no version of that form (<upstream>-<revision> of [A-Za-z0-9.+~-] without an epoch): read its stanza (sources-tar.txt)"
       return 1
     fi
     tar_pin_error "resolute-security main holds tar $newest, newer than the pin $version. Move the pin to it: paste these two rows over the tar_source_orig and tar_source_debian rows of packages/daemon/image/image.MODULE.bazel, with YYYYMMDDTHHMMSSZ in their snapshot.ubuntu.com addresses replaced by the UTC time of that commit, in one commit:

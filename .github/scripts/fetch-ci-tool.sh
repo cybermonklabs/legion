@@ -18,7 +18,8 @@
 #
 # The tools and their readers:
 #   bazelisk, bazel-remote  tools/bazelci/cmd/bazel-capture, where --bazel or --bazel-remote names
-#                           no binary
+#                           no binary; bazelisk also scripts/e2e/tar-pin.sh, which builds the
+#                           worker image's openat2-enosys with it
 #   changie                 README.md's changelog command
 #   helm                    packages/envoy/loadtest/cluster/render-nats.sh, where no helm on PATH
 #                           answers its HELM version, outside Bazel: under Bazel the declared helm

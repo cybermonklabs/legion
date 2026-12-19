@@ -28,20 +28,20 @@
 #   bash scripts/e2e/tar-pin.sh
 # or on a GitHub-hosted runner as
 #   gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=tar-pin
-# and e2e.yaml's nightly runs it on main. Its three containers are images .github/ci-images.yaml
-# pins by digest: the tar-build image, which the worker's tar stage starts from, compiles
-# packages/daemon/docker/tar/openat2-enosys.c statically into the run's work directory with the
-# stage's own gcc, with no network, so it downloads nothing and compiles what the stage compiles;
-# ubuntu 26.04 turns deb-src on, runs apt-get update, which checks each InRelease against the
-# image's archive keyring, reads the Sources stanzas of tar that apt-get indextargets names,
-# upgrades the stock tar and installs binutils (readelf and nm, for --imports), and runs the
-# checks; debian trixie-slim upgrades the stock tar from trixie, trixie-updates and
-# trixie-security, and runs the checks. dpkg --compare-versions in the Ubuntu container decides
-# the newest version of a pocket, and the verdict reads its answer. Each container mounts the
-# checkout read-only; the tar-build one mounts the work directory read-write for the wrapper it
-# compiles, and the two others mount it read-only. Each run of tar-check.sh but --imports runs as
-# uid 1000 through setpriv. The run reaches ghcr.io and the Ubuntu and Debian archives, and needs
-# no secret.
+# and e2e.yaml's nightly runs it on main. It first builds the worker image's openat2-enosys
+# (//packages/daemon/image/tar:openat2_enosys, the wrapper every ENOSYS check of the image's tar
+# runs under) with the Bazel .bazelversion pins, which the bazelisk .github/ci-tools.yaml pins
+# runs (.github/scripts/fetch-ci-tool.sh), and copies it into the run's work directory. Its two
+# containers are images .github/ci-images.yaml pins by digest: ubuntu 26.04 turns deb-src on, runs
+# apt-get update, which checks each InRelease against the image's archive keyring, reads the
+# Sources stanzas of tar that apt-get indextargets names, upgrades the stock tar and installs
+# binutils (readelf and nm, for --imports), and runs the checks; debian trixie-slim upgrades the
+# stock tar from trixie, trixie-updates and trixie-security, and runs the checks. dpkg
+# --compare-versions in the Ubuntu container decides the newest version of a pocket, and the
+# verdict reads its answer. Each container mounts the checkout and the work directory read-only.
+# Each run of tar-check.sh but --imports runs as uid 1000 through setpriv. The run reaches the
+# addresses Bazel and the build fetch from (each download held to its pinned SHA-256), ghcr.io and
+# the Ubuntu and Debian archives, and needs no secret.
 #
 # TAR_PIN_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp, kept and printed) keeps
 # the transcript, the compile and apt logs, and every file the verdict reads, as the header of
@@ -62,10 +62,8 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/tar-pin-verdict.sh
 . "$root/scripts/e2e/lib/tar-pin-verdict.sh"
 
-# The three images of .github/ci-images.yaml: the tar-build image the worker's tar stage starts
-# from, which compiles the wrapper; ubuntu 26.04; debian trixie-slim, the worker image's
-# runtime-base.
-tar_build_image=ghcr.io/cybermonklabs/legion/ci@sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700
+# The two images of .github/ci-images.yaml: ubuntu 26.04; debian trixie-slim, the worker image's
+# base.
 ubuntu_image=ghcr.io/cybermonklabs/legion/ci@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 debian_image=ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 
@@ -165,15 +163,26 @@ note "the pin of packages/daemon/image/image.MODULE.bazel: tar $pin_version, ori
 pass
 
 begin wrapper
-# The tar stage's own compile (worker.Dockerfile's RUN that writes /out/openat2-enosys), in the
-# image the stage starts from, with no network.
-docker run --rm --network none --cpus 1 --memory 1g -v "$root:/repo:ro" -v "$work:/work" "$tar_build_image" \
-  sh -c 'gcc --version | sed -n 1p && gcc -static -O2 -Wall -Wextra -Werror -o /work/openat2-enosys /repo/packages/daemon/docker/tar/openat2-enosys.c && chown "$1:$2" /work/openat2-enosys' \
-  sh "$(id -u)" "$(id -g)" > "$evidence/wrapper.log" 2>&1 || {
+# The checkout's Bazel options put no output symlink in it (bazel/rc/common.bazelrc), so the built
+# file is read under the execution root.
+wrapper_target=//packages/daemon/image/tar:openat2_enosys
+bash "$root/.github/scripts/fetch-ci-tool.sh" bazelisk "$work/bin/bazel" > "$evidence/wrapper.log" 2>&1 || {
   indent "$evidence/wrapper.log"
-  fail "the tar-build image did not compile packages/daemon/docker/tar/openat2-enosys.c; its log is above"
+  fail "fetch-ci-tool.sh did not fetch the bazelisk .github/ci-tools.yaml pins; its log is above"
 }
-indent "$evidence/wrapper.log"
+(cd "$root" && "$work/bin/bazel" build "$wrapper_target") >> "$evidence/wrapper.log" 2>&1 || {
+  indent "$evidence/wrapper.log"
+  fail "bazel build $wrapper_target failed; its log is above"
+}
+execution_root=$(cd "$root" && "$work/bin/bazel" info execution_root 2>>"$evidence/wrapper.log") ||
+  fail "bazel info execution_root failed; read wrapper.log"
+built=$(cd "$root" && "$work/bin/bazel" cquery --output=files "$wrapper_target" 2>>"$evidence/wrapper.log") ||
+  fail "bazel cquery --output=files $wrapper_target failed; read wrapper.log"
+[ -n "$built" ] && [ "$(wc -l <<<"$built")" -eq 1 ] && [ -f "$execution_root/$built" ] ||
+  fail "bazel cquery --output=files $wrapper_target named \"$built\", not one file under $execution_root"
+cp "$execution_root/$built" "$work/openat2-enosys"
+chmod 0755 "$work/openat2-enosys"
+note "built $wrapper_target: $built"
 pass
 
 begin ubuntu-apt

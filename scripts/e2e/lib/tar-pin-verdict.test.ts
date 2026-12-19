@@ -111,7 +111,7 @@ const expectedRuns: Inputs["runs"] = {
   "debian-kernel": ["debian-kernel.txt", 1],
   "debian-enosys": ["debian-enosys.txt", 1],
 };
-// Debian 13's or Ubuntu 26.04's stock tar passing as the tar stage's tar does.
+// Debian 13's or Ubuntu 26.04's stock tar passing as the worker image's tar does.
 const passingDebian = {
   "debian-kernel": ["tar-stage-kernel.txt", 0],
   "debian-enosys": ["tar-stage-enosys.txt", 0],
@@ -290,7 +290,7 @@ describe("the report's verdict, one test for each row of its state table", () =>
     ]);
   });
 
-  test("row 2: a newer version prints its three ARG lines, which read back as a pin", () => {
+  test("row 2: a newer version prints its two rows, which read back as a pin", () => {
     const got = verdict(behind);
     expect(got.code).toBe(1);
     expect(failures(got)).toEqual([newerPin(pinned, older)]);

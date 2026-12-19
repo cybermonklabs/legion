@@ -630,7 +630,7 @@
       "omp": false,
       "evidence_variable": "TAR_PIN_EVIDENCE_DIR",
       "timeout_minutes": 10,
-      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, as bash scripts/e2e/tar-pin.sh; its three containers are the tar-build image, ubuntu 26.04 and debian trixie-slim, which .github/ci-images.yaml pins by digest, the tar-build image compiles the wrapper with no network, apt reads Ubuntu's and Debian's archives through each image's own keyring, and it needs no Go, no PostgreSQL, no secret and no image of the checkout's own commit, so the nightly runs it on main, and is what reports a newer tar in resolute-security. A run pulls three images, compiles one small C file and runs two apt updates and five tar checks",
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, as bash scripts/e2e/tar-pin.sh; it builds the worker image's openat2-enosys (//packages/daemon/image/tar:openat2_enosys) with the Bazel .bazelversion pins, run by the bazelisk .github/ci-tools.yaml pins, and its two containers are ubuntu 26.04 and debian trixie-slim, which .github/ci-images.yaml pins by digest, apt reads Ubuntu's and Debian's archives through each image's own keyring, and it needs no Go, no PostgreSQL, no secret and no image of the checkout's own commit, so the nightly runs it on main, and is what reports a newer tar in resolute-security. A run builds one small C program with its musl toolchain, pulls two images and runs two apt updates and five tar checks",
       "jj": false
     },
     {
