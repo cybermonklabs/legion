@@ -1,6 +1,6 @@
 {
   "id": "step-workflow",
-  "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, a stop with its notice, or nothing for an applied retry (internal/core/workflow)",
+  "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, or nothing for an applied retry (internal/core/workflow)",
   "owner": "INFRA-6532",
   "limit": "5m",
   "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
@@ -47,6 +47,10 @@
       "Cores.Acceptance.Workflow.AttestingStillDropsMergerOwed",
       "Cores.Acceptance.Workflow.StartOutputCorrupted",
       "Cores.Acceptance.Workflow.OtherEventOfKind",
+      "Cores.Acceptance.Workflow.AwaitForgedStart",
+      "Cores.Acceptance.Workflow.B1Closed",
+      "Cores.Acceptance.Workflow.B3Closed",
+      "Cores.Acceptance.Workflow.SettleForgedCauses",
       "Cores.Workflow.Witnesses.WorkStandsGap",
       "Cores.Workflow.StartHandedOff",
       "Cores.Workflow.StartOneDecider",
