@@ -616,12 +616,6 @@ oci_image(
     ],
 )
 
-built_image_loader(
-    name = "runtime_base",
-    image = ":runtime_base",
-    target_compatible_with = _LINUX_AMD64,
-)
-
 # The variables the image sets, LEGION_LEAK_CHECK_TAG's value being constants.bzl's LEAK_CHECK_TAG.
 genrule(
     name = "env",
@@ -687,11 +681,20 @@ oci_image(
     workdir = "/home/legion",
 )
 
-built_image_loader(
-    name = "image",
-    image = ":image",
-    target_compatible_with = _LINUX_AMD64,
-)
+# The loader of each image, :runtime_base_built_load and :image_built_load. One comprehension, not
+# a call per image: Gazelle refuses a file where two calls share a name, as each loader shares its
+# image's.
+[
+    built_image_loader(
+        name = name,
+        image = ":" + name,
+        target_compatible_with = _LINUX_AMD64,
+    )
+    for name in [
+        "image",
+        "runtime_base",
+    ]
+]
 
 tool_binary(
     name = "bsdtar",
