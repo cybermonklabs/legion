@@ -515,11 +515,36 @@ theorem containsAttestationHeads_of_noInputs {s : State} {t : Task} (h : impleme
   unfold containsAttestationHeads
   simp [h, hfold]
 
-/-- The return pass takes a task whose own current head is read, whose join is current and that reads no
-implementation input neither back nor to a rejoin: its read lacks nothing, and it can be read. Restated at LEGION's
-decisions of 2026-12-17 06:33Z and 08:05Z, which return or rejoin a task no read of whose head stands where its read
-is due and cannot be asked. -/
-theorem returnsLacking_read {s : State} {t : Task} (hc : ownHeadCovered t = true)
+/-- A task that reads no implementation input needs no attestation head. -/
+theorem neededAttestationHeads_of_noInputs {s : State} {t : Task} (h : implementationInputs s.tasks t = []) :
+    neededAttestationHeads s t = [] := by
+  have hfold : ∀ l : List Attestation, List.foldl (fun (b : List Input) (_ : Attestation) => b) [] l = [] := by
+    intro l
+    induction l with
+    | nil => rfl
+    | cons _ _ ih => simpa using ih
+  unfold neededAttestationHeads
+  simp [h, hfold]
+
+/-- For a task that reads no implementation input, a read of its own head stands for the inputs it needs now where it
+covered the joined head and compared the inputs its join takes now, which are ready. -/
+theorem readStands_of_noInputs {s : State} {t : Task} (h : implementationInputs s.tasks t = [])
+    (hc : ownHeadCovered t = true) (hk : t.readComparedKnown = true) (hj : (joinInputs s.tasks t).2 = true)
+    (he : t.readCompared = (joinInputs s.tasks t).1) : readStands s t = true := by
+  unfold readStands readInputs
+  rw [neededAttestationHeads_of_noInputs h]
+  generalize joinInputs s.tasks t = p at hj he ⊢
+  obtain ⟨i, r⟩ := p
+  dsimp only at hj he
+  subst hj
+  simp [hc, hk, he]
+
+/-- The return pass takes a task whose own current head's read stands for the inputs it needs now (`readStands`,
+main's `ReadStands` at cybermonklabs/legion#9982's 22fa0ba1), whose join is current and that reads no implementation
+input neither back nor to a rejoin: its read lacks nothing, and it can be read. Restated at LEGION's decisions of
+2026-12-17 06:33Z and 08:05Z, which return or rejoin a task no read of whose head stands where its read is due and
+cannot be asked. -/
+theorem returnsLacking_read {s : State} {t : Task} (hc : readStands s t = true)
     (hj : joinedCurrent s.tasks t = true) (hi : implementationInputs s.tasks t = []) :
     returnsLacking s t = false ∧ rejoinsUnread s t = false := by
   have hl : readLacksInput s t = false := by
@@ -544,16 +569,26 @@ theorem returnLacking_none {st : Stepping}
     simp only [lackingStep, (h t ht).1, (h t ht).2, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     rfl
 
-/-- The return pass changes nothing where each task's own current head is read, its join current and it reads no
-implementation input, or it neither passed nor waits for attestation. -/
+/-- The return pass changes nothing where each task's own current head's read stands for the inputs it needs now (it
+covered the joined head and compared the inputs the task's join takes now, main's `ReadStands` at 22fa0ba1), its join
+is current and it reads no implementation input, or it neither passed nor waits for attestation. -/
 theorem returnLacking_read {st : Stepping}
-    (h : ∀ t ∈ st.s.tasks, (ownHeadCovered t = true ∧ joinedCurrent st.s.tasks t = true ∧
+    (h : ∀ t ∈ st.s.tasks, (ownHeadCovered t = true ∧ t.readComparedKnown = true ∧
+      t.readCompared = (joinInputs st.s.tasks t).1 ∧ joinedCurrent st.s.tasks t = true ∧
       implementationInputs st.s.tasks t = []) ∨
       t.state ≠ TaskPassed ∧ (t.state ≠ TaskRunning ∨ t.wait ≠ WaitAttestation)) :
     returnLacking st = st := by
   refine returnLacking_none fun t ht => ?_
-  rcases h t ht with ⟨hc, hj, hi⟩ | ⟨hp, hw⟩
-  · exact returnsLacking_read hc hj hi
+  rcases h t ht with ⟨hc, hk, he, hj, hi⟩ | ⟨hp, hw⟩
+  · have hready : (joinInputs st.s.tasks t).2 = true := by
+      have hj' := hj
+      unfold joinedCurrent at hj'
+      generalize joinInputs st.s.tasks t = p at hj' ⊢
+      obtain ⟨i, r⟩ := p
+      cases r
+      · simp at hj'
+      · rfl
+    exact returnsLacking_read (readStands_of_noInputs hi hc hk hready he) hj hi
   · have h1 : (t.state == TaskPassed) = false := by simpa using hp
     have h2 : (t.state == TaskRunning && t.wait == WaitAttestation) = false := by
       rcases hw with hw | hw
@@ -565,7 +600,7 @@ theorem returnLacking_read {st : Stepping}
     · unfold returnsLacking
       simp [h1, h3]
     · unfold rejoinsUnread
-      simp [h1]
+      simp [h1, h3]
 
 /-- A `Settle` of `settleState`: no attestation settle, as the plan does not attest; the run of `a`'s retro place is
 over, as `a` is held for its children and stands in no step, and ends first; then `a` is released and its retro

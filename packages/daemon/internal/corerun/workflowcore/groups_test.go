@@ -37,7 +37,7 @@ func TestTheOpenChildrenAndTheWorkBeneathAreTheTrees(t *testing.T) {
 	recordtest.Seed(t, r.pool, record.Issue{Key: "LEGION-210", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: issueKey, Parent: &parent, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 3, Status: "in_progress",
 		Rank: "V1", LastDispatchSeq: 1}, phase.Implementing)
-	s := r.load(workflow.NewRestart(0))
+	s := r.load(workflow.Event{})
 	if want := []workflow.OpenChild{{Key: "LEGION-209", Status: "todo"}}; !reflect.DeepEqual(s.OpenChildren, want) {
 		t.Errorf("the open children = %+v, want %+v", s.OpenChildren, want)
 	}
@@ -78,7 +78,7 @@ func TestAMoveAnOpenChildHoldsWaitsOnTheChildren(t *testing.T) {
 	if told != 1 {
 		t.Errorf("awaiting-children notices = %d, want the core's one", told)
 	}
-	s := r.load(workflow.NewRestart(0))
+	s := r.load(workflow.Event{})
 	if s.Tasks[0].State != workflow.TaskAwaitingChildren || s.ChildrenWait.Owner != "default" || s.ChildrenWait.Start != workflow.Implementing ||
 		!reflect.DeepEqual(s.ChildrenWait.Children, []string{"LEGION-209"}) || s.ChildrenWait.Since == 0 || s.ChildrenWaitedAt != s.ChildrenWait.Since {
 		t.Errorf("the issue loads its task %+v and its wait %+v at %d, want the task awaiting its children and the wait on LEGION-209 holding implementing",
@@ -94,7 +94,7 @@ func TestARetroHeldForItsChildrenLoadsBackHeldWithItsHoldsTold(t *testing.T) {
 	r.carry("hold", func(s *workflow.State) {
 		s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].RetroHeldTold = 6, workflow.TaskHeldForChildren, []string{"SIGNOFF_CHILD_OPEN"}
 	})
-	task := r.load(workflow.NewRestart(0)).Tasks[0]
+	task := r.load(workflow.Event{}).Tasks[0]
 	if task.At != 6 || task.State != workflow.TaskHeldForChildren || !reflect.DeepEqual(task.RetroHeldTold, []string{"SIGNOFF_CHILD_OPEN"}) {
 		t.Fatalf("the task loads back as %+v, want held for its children at its retro, place 6, its open-child hold told", task)
 	}
@@ -104,9 +104,10 @@ func TestARetroHeldForItsChildrenLoadsBackHeldWithItsHoldsTold(t *testing.T) {
 }
 
 // The merger's completion in verifying keeps its receipt, ends the owed completion and has the
-// issue's close judged; sent again from a claim that serves no run, the receipt answers it already
-// recorded, with no effect.
-func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRecorded(t *testing.T) {
+// issue's close judged; sent again from a claim that serves no run, the receipt has the step refuse
+// it 409 HANDOFF_ALREADY_RECORDED, unspent: the same repeat once more is refused again, not answered
+// as a spent key's repeat.
+func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Verifying, nil)
 	r.seedEntry(claim.RoleMerger, record.RunEntry{Entry: 1, Task: "merge", Given: "merge"})
@@ -114,7 +115,7 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRecorded(t *testing.T)
 		_, err := tx.Exec(ctx, `update issues set merger_completion_owed = true where key = $1`, issueKey)
 		return err
 	})
-	merger := runOf(t, r.load(workflow.NewRestart(0)), string(claim.RoleMerger))
+	merger := runOf(t, r.load(workflow.Event{}), string(claim.RoleMerger))
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:merger:merging:default:0:1:m1:", Claim: merger.Claim, Role: "merger", Task: "default",
 		Generation: 7, Serving: 7, Entry: 1, Commit: "m1"}
 	got := r.apply(report.Key, workflow.NewReport(0, report))
@@ -132,9 +133,15 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRecorded(t *testing.T)
 	}
 	repeat := report
 	repeat.Key, repeat.Serving = "handoff:LEGION-208:7:0:7:merger:merging:default:0:1:m1:", 0
-	again := r.apply(repeat.Key, workflow.NewReport(0, repeat))
-	if answer := workflowcore.AnswerOf(again); answer != (workflowcore.Answer{Recorded: true}) || len(again.Effects) != 0 {
-		t.Fatalf("the merger's completion sent again was answered %+v with %+v, want already recorded and no effect", answer, again.Effects)
+	words := "this completion of LEGION-208 was already received: the daemon recorded it as the merger's completion of generation 7; this call changed nothing"
+	for _, at := range []string{"sent again", "sent once more"} {
+		again := r.apply(repeat.Key, workflow.NewReport(0, repeat))
+		answer := workflowcore.AnswerOf(again)
+		if answer.Recorded || answer.Refusal == nil || *answer.Refusal != (workflow.Refusal{Status: 409, Code: workflowcore.AlreadyRecordedCode, Words: words}) ||
+			len(workflowEffects(again.Effects)) != 1 || again.Spent || again.Repeat {
+			t.Fatalf("the merger's completion %s was answered %+v (refusal %+v) with %+v, spent %v, repeat %v; want the one refusal 409 %s %q, unspent",
+				at, answer, answer.Refusal, again.Effects, again.Spent, again.Repeat, workflowcore.AlreadyRecordedCode, words)
+		}
 	}
 }
 
@@ -146,9 +153,9 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 	r := newRig(t, phase.Implementing, nil)
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"})
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h-old"})
-	implementer := runOf(t, r.load(workflow.NewRestart(0)), string(claim.RoleImplementer))
+	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: implementer.Claim, Role: "implementer",
-		Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2", Body: `{"head":"c2"}`, Write: workflow.WriteWritten, Record: "rec-implement",
+		Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2", Body: `{"head":"c2"}`, Record: "rec-implement",
 		Version: 1, Session: "ses-implementer", GitHubUnread: true}
 	held := r.apply(report.Key, workflow.NewReport(0, report))
 	heldEffects := workflowEffects(held.Effects)

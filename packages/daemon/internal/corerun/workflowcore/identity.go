@@ -97,7 +97,7 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 				ref = point.Ref
 				points[point.Point] = true
 			}
-			if ref.Kind == "" || !points[composed.PointWork] || !points[composed.PointController] || !points[composed.PointOutage] {
+			if ref.Kind == "" || !points[composed.PointWork] || !points[composed.PointAlert] || !points[composed.PointOutage] {
 				return fmt.Errorf("owed effect %d did not open its original obligation", effect.ID)
 			}
 			found := false

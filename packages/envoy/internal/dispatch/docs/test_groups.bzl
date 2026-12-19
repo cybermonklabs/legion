@@ -558,7 +558,7 @@ GROUPS = [
         "TestARoomChangeAfterAWritesReadCostsItsVersionNoRender",
         "TestARoomCloseCompactionFoldsOnlyTheRowsOlderThanTheTail",
         "TestARoomFailingDuringAJoinedWriteFailsTheWrite",
-        "TestARoomFailureIsLoggedWithItsCause",
+        "TestARoomFailureIsLoggedWithItsCauseClassAlone",
         "TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded",
         "TestARoomLoadedOntoAKeptRecordTakesTheStoredEditSource",
         "TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout",

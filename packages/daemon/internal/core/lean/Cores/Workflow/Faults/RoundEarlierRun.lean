@@ -48,13 +48,13 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
     if own then { st with s.pullRequest := seenBy st.s.pullRequest rv }
     else { st with s.linked := st.s.linked.set li (seenBy pr rv) }
   if rv.byApp && t.wait == WaitAgent then return consume st
-  if !rv.byApp && entry.raisedAt != 0 && rv.submitted + answerSkew < entry.raisedAt then return st
+  if !rv.byApp && rv.submitted != 0 && entry.raisedAt != 0 && rv.submitted + answerSkew < entry.raisedAt then return st
   if !reviewFresh pr rv then return st
-  let st := consume st
   if rv.byApp then
     let reviewer := Workflow.reviewerClaim st.s t
     if reviewer == "" || rv.claim != reviewer then return st
     if rv.head != pr.head then
+      let st := consume st
       let why := s!"it was submitted at {rv.head}, not the head {pr.head}"
       if own then
         let row := rowAt st.s.rows t.id place Reviewer
@@ -65,7 +65,8 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
         return { st with s.linked := st.s.linked.set li { cur with decision.refused := why } }
       return st
   else if !rv.canWrite then return st
-  if !roundStands t then
+  let st := consume st
+  if !roundStands t && !roundHeld t then
     if own && rv.state == DecisionChangesRequested && st.s.pullRequest.approval.yes then
       if standing t != Merging then
         return resetOn st ti (.review rv)
@@ -82,7 +83,8 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
     state := rv.state, head := rv.head, body := rv.body, person := !rv.byApp, review := rv.id, entry := entry.entry,
     base := rv.base }
   let st := decideEach st t rv d own li linked entry
-  let own' := own || d.head != "" && st.s.pullRequest.state == PullRequestOpen && st.s.pullRequest.head == d.head
+  let own' := own || mergesInRound pr own && d.head != "" && st.s.pullRequest.state == PullRequestOpen &&
+    st.s.pullRequest.head == d.head
   if own' then return startApproval st d rv
   return st
 

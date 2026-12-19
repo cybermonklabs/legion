@@ -35,7 +35,7 @@ func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (
 		if err != nil {
 			return err
 		}
-		result, err = r.apply(ctx, tx, subject, key, e, held)
+		result, err = r.apply(ctx, tx, subject, key, e, held, max(held.now, r.now()))
 		return err
 	})
 	if err != nil {
@@ -68,7 +68,7 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("apply %s event %s of %s: %w", r.core.Name(), key, subject, err)
 	}
-	result, err := r.apply(ctx, tx, subject, key, e, held)
+	result, err := r.apply(ctx, tx, subject, key, e, held, max(held.now, r.now()))
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("apply %s event %s of %s: %w", r.core.Name(), key, subject, err)
 	}
@@ -119,23 +119,6 @@ func (r *Runner[S, E, F]) factTurn(ctx context.Context) (func(), error) {
 	return sync.OnceFunc(release), nil
 }
 
-// Subjects is every subject the runner holds state of for its core, by subject. Every project's
-// daemon on a database shares the runner's tables, so the daemon applies its boot's restart to
-// those of its own project alone (internal/daemon's workflowRuntime.restartCore).
-func (r *Runner[S, E, F]) Subjects(ctx context.Context) ([]string, error) {
-	subjects, err := store.ReadOnly(ctx, r.pool, "read the subjects", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		rows, err := tx.Query(ctx, `select subject from core_subjects where core = $1 order by subject`, r.core.Name())
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowTo[string])
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read the %s subjects: %w", r.core.Name(), err)
-	}
-	return subjects, nil
-}
-
 // DeliverPoint applies the event of point p, which the outbox's core-point lane hands it once p is
 // due (internal/daemon's outbox, record.CorePoint), under the key point:<project>:<id>, in a
 // transaction of its own, and answers whether it applied it. It answers false, and applies nothing,
@@ -160,14 +143,15 @@ func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, erro
 		if err != nil {
 			return err
 		}
-		if now := max(h.now, r.now()); p.Due > now {
+		now := max(h.now, r.now())
+		if p.Due > now {
 			return fmt.Errorf("%w: it is due at %d and the runner's time is %d", ErrPointNotYetDue, p.Due, now)
 		}
 		event, due, err := source.PointEvent(ctx, tx, p)
 		if err != nil || !due {
 			return err
 		}
-		result, err := r.apply(ctx, tx, p.Issue, "point:"+p.Project+":"+strconv.FormatInt(int64(p.ID), 10), event, h)
+		result, err := r.apply(ctx, tx, p.Issue, "point:"+p.Project+":"+strconv.FormatInt(int64(p.ID), 10), event, h, now)
 		if err != nil {
 			return err
 		}
@@ -208,10 +192,12 @@ func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (
 	return h, nil
 }
 
-// apply applies e under key to subject in tx, holding h. The subject's time and minted id are
-// recorded before the effects are carried, so a carrier's apply to the same subject in tx mints
-// after this apply's ids rather than over them.
-func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held) (Result[F], error) {
+// apply applies e under key to subject in tx at now, holding h. now is the time the caller read
+// once, at or above the subject's: a point's delivery applies at the time its due check read, so
+// a clock that steps back between the two applies no point below its due time. The subject's time
+// and minted id are recorded before the effects are carried, so a carrier's apply to the same
+// subject in tx mints after this apply's ids rather than over them.
+func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held, now core.Time) (Result[F], error) {
 	name := r.core.Name()
 	var at core.Time
 	var stored []byte
@@ -232,7 +218,7 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	if err != nil {
 		return Result[F]{}, err
 	}
-	at = max(h.now, r.now())
+	at = now
 	event, source := r.core.At(e, at)
 	settler, settles := r.core.(Settler)
 	if settles {
@@ -275,15 +261,14 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	if err := r.end(ctx, tx, subject, r.core.Names(e)); err != nil {
 		return Result[F]{}, err
 	}
+	// Every settled row goes and every kept effect is stored before the first carrier runs. Save
+	// has already written each obligation the step opened, and a carrier may apply to subject again
+	// in tx (ApplyIn): that apply's load must find each such obligation with its kept detail,
+	// though an effect later in this step keeps it, and a row that apply settles must stay gone.
 	for i, f := range effects {
 		view := views[i]
 		if err := r.end(ctx, tx, subject, view.Ends); err != nil {
 			return Result[F]{}, err
-		}
-		if view.Carry {
-			if err := r.core.Carry(ctx, tx, subject, at, f); err != nil {
-				return Result[F]{}, fmt.Errorf("carry effect %d (%s): %w", view.ID, view.Kind, err)
-			}
 		}
 		if view.Keep {
 			body, err := json.Marshal(f)
@@ -293,6 +278,13 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 			if _, err := tx.Exec(ctx, `insert into core_effects (core, subject, id, kind, effect) values ($1, $2, $3, $4, $5)`,
 				name, subject, view.ID, view.Kind, body); err != nil {
 				return Result[F]{}, fmt.Errorf("keep effect %d (%s): %w", view.ID, view.Kind, err)
+			}
+		}
+	}
+	for i, f := range effects {
+		if view := views[i]; view.Carry {
+			if err := r.core.Carry(ctx, tx, subject, at, f); err != nil {
+				return Result[F]{}, fmt.Errorf("carry effect %d (%s): %w", view.ID, view.Kind, err)
 			}
 		}
 	}

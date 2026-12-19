@@ -95,6 +95,10 @@ const (
 
 	MergeabilityUnknown   = "UNKNOWN"
 	MergeabilityMergeable = "MERGEABLE"
+	// MergeabilityConflicting is GitHub's answer that the head conflicts with its base
+	// (record.MergeabilityConflicting); a read of the merge state carries it in the pull request's
+	// Mergeability.
+	MergeabilityConflicting = "CONFLICTING"
 
 	HeadChecksRunning = "running"
 )
@@ -309,6 +313,17 @@ func reviewRerun(t Task) bool {
 // step's rerun at its merge.
 func roundStands(t Task) bool {
 	return standing(t) == Reviewing || reviewRerun(t)
+}
+
+// roundHeld says whether t is held from its round's place: TaskHeld where, running there, its round
+// would stand (roundStands). The engine counted a hold from reviewing as standing there
+// (TaskScope.reviewRoundStands read standsAt, workflow/scope.go:158-161 at 3e5132c7), so a review
+// given during the hold decides the held round, and the release's retry settles it (roundAfter;
+// INFRA-6532 S3, commit B).
+func roundHeld(t Task) bool {
+	running := t
+	running.State = TaskRunning
+	return t.State == TaskHeld && roundStands(running)
 }
 
 // codeOnItsWay says whether a push the record holds leaves the head pr stands at, or names no head
@@ -584,7 +599,7 @@ func roundWaits(s State, t Task) bool {
 		(s.PullRequest.State != "" && deferredFor(row, s.PullRequest) ||
 			s.PullRequest.State != "" && roundWaitsOnMergeState(row.Decision, s.PullRequest, true) ||
 			worksLinks(t) && slices.ContainsFunc(s.Linked, func(pr PullRequest) bool {
-				return pr.State == PullRequestOpen && roundWaitsOnMergeState(pr.Decision, pr, false)
+				return pr.State == PullRequestOpen && mergesInRound(pr, false) && roundWaitsOnMergeState(pr.Decision, pr, false)
 			}))
 }
 
@@ -679,11 +694,14 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 }
 
 // rejectionTell is what a rejection of t's round that returns nothing tells t's reviewer, other the
-// round's linked pull request (round.other, 0 for t's own): the kind of its told record, the tasks
-// the failure is main's for, and whether it tells at all. LEGION's decisions of 2026-12-17 22:48Z
-// ((i)(b), (iii), (iv)) and 22:52Z: t's own pull request merged to main, or every task the rejection
-// fails is on main by its own pull request, tells that the failure is main's; a linked pull request's
-// rejection where t's own row holds no decision tells that it names no task; anything else tells
+// round's linked pull request (round.other, 0 for t's own): the kind of its told record, the tasks it
+// names, and whether it tells at all. LEGION's decisions of 2026-12-17 22:48Z ((i)(b), (iii), (iv))
+// and 22:52Z: t's own pull request merged to main, or every task the rejection fails is on main by its
+// own pull request, tells that the failure is main's, naming those tasks; a linked pull request's
+// rejection where t's own row holds no decision tells that it names no task. The engine at 3e5132c7
+// (rejectedAttestation, workflow/attestation.go:449-455): where the reviewer's row holds a decision,
+// no input failed and the round reads other than exactly one input, it asks the reviewer to name the
+// failed inputs (ToldFailureClarification, naming the inputs the round reads). Anything else tells
 // nothing.
 func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool) {
 	if onMain(t) {
@@ -707,6 +725,8 @@ func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool)
 		return "", nil, false
 	case !decided && other > 0:
 		return ToldLinkedUndecided, nil, true
+	case decided && len(inputs) != 1:
+		return ToldFailureClarification, inputs, true
 	case len(inputs) == 1 && decided && onMainFailure(s, inputs):
 		return ToldFailureOnMain, inputs, true
 	}
@@ -714,10 +734,16 @@ func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool)
 }
 
 // tellRejection tells t's reviewer once what rejectionTell says of a rejection of t's round that
-// returns nothing (tellReviewerOnce).
+// returns nothing: the clarification by tellClarification (the engine's clarifyAttestationFailure at
+// 3e5132c7, which its rejectedAttestation called where it returned no work,
+// workflow/attestation.go:449-455), the other kinds by tellReviewerOnce.
 func (st *stepping) tellRejection(t Task, row Row, other int) {
 	kind, failed, tells := rejectionTell(st.s, t, row, other)
 	if !tells {
+		return
+	}
+	if kind == ToldFailureClarification {
+		st.tellClarification(t, row, failed)
 		return
 	}
 	st.tellReviewerOnce(t, row, other, kind, func(pull, head string) string {
@@ -726,6 +752,34 @@ func (st *stepping) tellRejection(t Task, row Row, other int) {
 		}
 		return failureOnMainWords(pull, head, t.ID, failed)
 	})
+}
+
+// clarificationWords is the engine's words of the clarification it asked a reviewer for
+// (clarifyAttestationFailure at 3e5132c7, workflow/attestation.go:663-665): the review of task at head
+// requested changes, the round reads inputs, and no input returned.
+func clarificationWords(task, head string, inputs []string) string {
+	return fmt.Sprintf("Your review of task %s at head %s requested changes. It reads implementation tasks %v. ", task, head, inputs) +
+		"Complete the review with failed_tasks listing every failed input. Reuse the handoff record if its report is unchanged. " +
+		"No input returned because the failure identifies no tasks."
+}
+
+// tellClarification is the engine's clarifyAttestationFailure (3e5132c7,
+// workflow/attestation.go:649-667): it asks t's reviewer once to complete the review naming every
+// failed input of the round, which reads inputs (clarificationWords). Its told record is of kind
+// ToldFailureClarification, keyed on the issue, its generation, t, the entry of t's reviewer run, t's
+// join attempt and the head of the reviewer row's decision, and a second rejection with the same key
+// tells nothing. The role message goes where tellReviewerOnce's does.
+func (st *stepping) tellClarification(t Task, row Row, inputs []string) {
+	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
+	told := Told{Kind: ToldFailureClarification, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s", st.s.Issue, st.s.Generation, t.ID, entry.Entry,
+		t.JoinAttempt, row.Decision.Head)}
+	if slices.Contains(st.s.Told, told) {
+		return
+	}
+	st.s.Told = putTold(st.s.Told, told)
+	if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
+		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: Reviewer, Body: clarificationWords(t.ID, row.Decision.Head, inputs)}})
+	}
 }
 
 // tellReviewerOnce tells t's reviewer once what words says of the rejected pull request and head

@@ -419,6 +419,11 @@ theorem Rf.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat}
   ok_unfold [Workflow.tellReviewerOnce]
   repeat' rf_step
 
+theorem Rf.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Rf X G st) :
+    Rf X G (tellClarification st t row inputs) := by
+  ok_unfold [Workflow.tellClarification]
+  repeat' rf_step
+
 theorem Rf.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Rf X G st) : Rf X G (openRound st ti w) := by
   ok_unfold [Workflow.openRound]
   repeat' rf_step
@@ -432,7 +437,9 @@ theorem Rf.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h
     Rf X G (tellRejection st t row other) := by
   unfold Workflow.tellRejection
   split
-  · exact Rf.tellReviewerOnce h
+  · split
+    · exact Rf.tellClarification h
+    · exact Rf.tellReviewerOnce h
   · exact h
 
 theorem Rf.approveAttestation {st : Stepping} {t : Task} {row : Row} (h : Rf X G st) :
@@ -566,6 +573,16 @@ theorem Rf.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord}
   · exact Rf.openRound h
   · exact h
 
+theorem Rf.endHold {st : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : Rf X G st) :
+    Rf X G (endHold st ti reason w) := by
+  ok_unfold [Workflow.endHold]
+  repeat' rf_step
+
+theorem Rf.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} (h : Rf X G st) : Rf X G (applyOnMain st at' ti c n w head) := by
+  ok_unfold [Workflow.applyOnMain]
+  repeat' rf_step
+
 theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : Rf X G st) : Rf X G (settleRound st ti row by_ at' c n w) := by
   ok_unfold [Workflow.settleRound]
@@ -684,20 +701,17 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | pullRequest _ _ _ _ ih => exact Rf.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact rf_ite iha ihb
 
-/-- Every path of a report keeps only the input's open runs: a refusal and a repeat write none, a late report behind
-its role's entry owes again, and a taken report moves and settles its attestations. -/
+/-- Every path of a report keeps only the input's open runs: a refusal writes none, a late report behind its role's
+entry owes again, and a taken report moves and settles its attestations. -/
 theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (report s t r) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact runsKept_refuse h0
-  · rw [report_appliedSame h]; exact runsKept_same s
-  · rw [report_changedRetry h]; exact runsKept_refuse h0
-  · rw [report_writeFailed h]; exact runsKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
     split
-    · exact runsKept_same s
+    · exact runsKept_refuse h0
     · split
       · exact runsKept_refuse h0
       · exact runsKept_refuse h0
@@ -724,12 +738,19 @@ theorem rf_of_fields {s : State} {st : Stepping} (hr : st.s.openRuns = s.openRun
     Rf s.openRuns s.generation st :=
   ⟨hr ▸ List.Sublist.refl _, hg⟩
 
-/-- The implementing gate's pull request event writes the pull request and the move time, and moves or tells. -/
+set_option maxHeartbeats 2000000 in
+/-- The implementing gate's pull request event writes the pull request and the move time, and moves, tells the merger,
+ends a hold or applies the task's step as work on main. The stepping it starts from is generalized before the split, as
+`good_pullRequestEvent` (`C5.lean`) does, so that `split` stays within `simp`'s step limit. -/
 theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
     RunsKept s (pullRequestEvent s t p) := by
   unfold pullRequestEvent
-  simp only [id_pure, id_run]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
+    Id.run_bind, id_pure, id_run]
+  generalize hst : ({ s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :
+    Stepping) = st0
   repeat' split
+  all_goals subst hst
   all_goals first
     | exact runsKept_same s
     | exact ⟨List.Sublist.refl _, rfl⟩
@@ -777,6 +798,19 @@ macro "rf_pass" : tactic => `(tactic| (
   all_goals dsimp only [Id.run, ForInStep.value]
   all_goals repeat' rf_step))
 
+/-- One start pass keeps the frame: the old start loop of `agentAvailable`, pass by pass. -/
+theorem Rf.startPass {st : Stepping} {g : Int64} {p : Option WorkPoint} (h : Rf X G st) :
+    Rf X G (startPass st g p) := by
+  unfold Workflow.startPass
+  simp only [id_bind, id_pure, id_run]
+  refine forIn_inv (fun b : Stepping × Nat => Rf X G b.1) h ?_
+  rf_pass
+
+/-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep what each pass keeps. -/
+theorem Rf.startPasses {st : Stepping} {g : Int64} {p : Option WorkPoint} {n : Nat} (h : Rf X G st) :
+    Rf X G (startPasses g p n st) :=
+  StartPasses.startPasses_induct (P := Rf X G) g p (fun _ hy => Rf.startPass hy) n st h
+
 theorem agentAvailable_runsKept (s : State) (t : Core.Time) (generation : Int64) (point : Option WorkPoint) :
     RunsKept s (agentAvailable s t generation point) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
@@ -788,14 +822,12 @@ theorem agentAvailable_runsKept (s : State) (t : Core.Time) (generation : Int64)
     · split
       · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_)
         rf_pass
-      · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1)
-          (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_) ?_)
-        · rf_pass
-        · rf_pass
+      · refine runsKept_fst rfl
+          (Rf.startPasses (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_))
+        rf_pass
     · split
       · exact runsKept_fst rfl h0
-      · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_)
-        rf_pass
+      · exact runsKept_fst rfl (Rf.startPasses h0)
 
 theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept s (awaitAgent s t start) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t

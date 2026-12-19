@@ -266,6 +266,22 @@ structure Task where
   where none is open (INFRA-6532 spec R7, revised 2026-12-19: the round's obligation is open only while the round runs
   unanswered). -/
   round : Int64 := 0
+  /-- The inputs the read of the task's own head compared, in key order, where the loader can name them
+  (`readComparedKnown`). Main's engine (cybermonklabs/legion#9982, 22fa0ba1) writes beside a read's answer the key
+  `read:<task>`, the digest of the inputs that read compared (`record.StoredPlan.ReadInputs`: the join's inputs and the
+  heads at which its inputs were attested, `record/attestations.go:152-188`), and a read stands only while that digest
+  names the inputs the task needs now (`record.StoredPlan.ReadStands`). The record keeps only the digest, so the loader
+  reads it back: where the record's `read:<task>` is the digest of the task's `ReadInputs` at load, it sets these to
+  those inputs and `readComparedKnown`; otherwise to none and not known. The copy compares them with the inputs the
+  task needs at each point of the step (`readStands`, `Attest.lean`). -/
+  readCompared : List Input := []
+  /-- Whether `readCompared` names the inputs the read of the task's own head compared (see `readCompared`). -/
+  readComparedKnown : Bool := false
+  /-- The repository and number of the task's own pull request (the record's row of it, `PullRequestRowOfTask`): the
+  pull request a merge of this task takes, and whose close holds are told (LEGION's decision of 2026-12-18 01:51Z: the
+  move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
+  pullRepo : String := ""
+  pullNumber : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -346,6 +362,13 @@ structure FailedInput where
   head : String
   reviewHead : String
   reviewBody : String
+  /-- Where the settle returns a task whose own head's read lacks inputs: each input the read compared that the head
+  does not contain, in key order (main's `lackingInputs`, `workflow/attestation.go:830-840`). The runner names them in
+  the start, as main does ("inputs not contained: key=head", `:789-791`). -/
+  lacking : List Input := []
+  /-- Where the settle returns a task no read can serve: its step has no run in this generation (main's start words,
+  `workflow/attestation.go:806-808`). -/
+  unread : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Owe where
@@ -454,13 +477,14 @@ structure State where
   mergeCannotLand : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.EventKind`. -/
+/-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core had no case for it, and #10082
+deletes the boot's replay of it into every subject the runner holds (`restartCore`,
+`internal/daemon/workflow_boot.go:292-311` at 0d2156a2; LEGION, 2026-12-18 23:32Z). -/
 abbrev EventKind := String
 
 def EventReport : EventKind := "report"
 def EventDelivered : EventKind := "delivered"
 def EventWorkPoint : EventKind := "work_point"
-def EventRestart : EventKind := "restart"
 def EventAgentAvailable : EventKind := "agent_available"
 def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
@@ -477,14 +501,6 @@ structure StartPlace where
   role : String := ""
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.Write`. -/
-abbrev Write := String
-
-def WriteNone : Write := ""
-def WriteWritten : Write := "written"
-def WriteKeyReused : Write := "key_reused"
-def WriteFailed : Write := "failed"
-
 /-- `workflow.AttestationRead` (`attest.go`). -/
 structure AttestationRead where
   task : String
@@ -495,6 +511,11 @@ structure AttestationRead where
   inputs : List Input
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Report` (`core/workflow/types.go:361-388` at 1b239bf6) but its `Write`: no rule of the core reads it. Go
+sets it in the runner alone (`corerun/workflowcore/report.go:23`: `WriteWritten` where the fact carries a handoff record,
+else `WriteNone`, `types.go:354-358`), and the core's step reads none of it since the refusals of `key_reused` and
+`failed` went (LEGION, 2026-12-18 23:12Z, INFRA-6532 (b)), so the copy holds no field for it (Review10082Quality's N2,
+LEGION 2026-12-19 06:22Z). -/
 structure Report where
   key : String
   claim : String
@@ -510,7 +531,6 @@ structure Report where
   returnTo : Int64
   failedTasks : List String
   body : String
-  write : Write
   record : String
   version : Int64
   session : String
@@ -593,11 +613,6 @@ def NewDelivered (at_ : Core.Time) (effect : Core.EffectID) : Event :=
 def NewWorkPoint (at_ : Core.Time) (kind subject : String) (episode : Int64) : Event :=
   { kind := EventWorkPoint, «at» := at_, report := default, effect := 0,
     point := { kind := kind, subject := subject, episode := episode }, pullRequest := default }
-
-/-- `workflow.NewRestart`. -/
-def NewRestart (at_ : Core.Time) : Event :=
-  { kind := EventRestart, «at» := at_, report := default, effect := 0, point := default,
-    pullRequest := default }
 
 def EventPullRequest : EventKind := "pull_request"
 

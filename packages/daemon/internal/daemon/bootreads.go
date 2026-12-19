@@ -28,11 +28,9 @@ import (
 // name before it writes anything (readBoot).
 type bootReads struct {
 	project, operatorToken string
-	// dispatchToken is the bearer the daemon's own Dispatch calls present, dispatch_token_file's
-	// without dispatch_token_broker and "" under it (dispatchCredential). paneDispatchToken is the
-	// bearer every tmux pane presents, dispatch_token_file's on either side of the setting: never
-	// the token the daemon trades for its own session.
-	dispatchToken, paneDispatchToken string
+	// paneDispatchToken is the bearer every tmux pane presents to Dispatch, dispatch_token_file's:
+	// never the token the daemon trades for its own session, which is its only Dispatch credential.
+	paneDispatchToken string
 	// stateToken is the read-only bearer state_token_file holds, "" when the file names none.
 	stateToken          string
 	secrets             map[string]string
@@ -52,6 +50,10 @@ type bootReads struct {
 	// (launchProbe.warning).
 	warnings []string
 }
+
+// sharedBearerRefusal is readBoot's refusal of a daemon that configures dispatch_url on the shared
+// dispatch_token_file bearer, naming the setting that fixes it.
+const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
 
 // variantInstructions is one declared variant's instructions file as boot read it: the experiment
 // and the arm that name it, and the operator's file verbatim. Boot writes one copy per entry
@@ -226,28 +228,27 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			r.variantInstructions = append(r.variantInstructions, variantInstructions{experiment: experiment.Name, variant: variant, contents: contents})
 		}
 	}
-	// The loader takes dispatch_token_broker only beside dispatch_url, and the transition file only
-	// beside the broker under kubernetes. A launch's Dispatch credential is the bearer, or under the
-	// broker the role's own trade and the shared token dispatch_token_transition_file holds ("" with
-	// no such file), which a launch into a pod built before the setting carries and the daemon's own
-	// calls never present. Under tmux the broker is the daemon's own credential alone: a pane has no
-	// identity to trade, so dispatch_token_file stays the panes' bearer, which the loader requires
-	// there, and the daemon's own calls never present it.
+	// Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the
+	// token it trades at the secrets broker, so a daemon that writes Dispatch is on
+	// dispatch_token_broker; this refusal is where a loaded configuration and a test's own struct
+	// meet it (run, `legion config check` and probe-image all read here). The loader takes the
+	// transition file only beside the broker under kubernetes: a launch into a pod built before the
+	// setting carries that shared token, and the daemon's own calls never present it. Under tmux a
+	// pane has no identity to trade, so dispatch_token_file stays the panes' bearer, which the loader
+	// requires there, and the daemon's own calls never present it.
+	if cfg.DispatchURL != "" && !cfg.DispatchTokenBroker {
+		return bootReads{}, errors.New(sharedBearerRefusal)
+	}
 	credential := sandbox.DispatchCredential{Broker: cfg.DispatchTokenBroker}
 	switch {
 	case cfg.DispatchTokenBroker && cfg.DispatchTokenTransitionFile != "":
 		if credential.Transition, err = config.ReadSecretPointer("dispatch_token_transition_file", cfg.DispatchTokenTransitionFile); err != nil {
 			return bootReads{}, err
 		}
-	case cfg.DispatchURL != "" && cfg.DispatchTokenBroker && cfg.Runtime.Name == "tmux":
+	case cfg.DispatchURL != "" && cfg.Runtime.Name == "tmux":
 		if r.paneDispatchToken, err = config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile); err != nil {
 			return bootReads{}, err
 		}
-	case cfg.DispatchURL != "" && !cfg.DispatchTokenBroker:
-		if r.dispatchToken, err = config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile); err != nil {
-			return bootReads{}, err
-		}
-		credential.Bearer, r.paneDispatchToken = r.dispatchToken, r.dispatchToken
 	}
 	switch cfg.Runtime.Name {
 	case "tmux":

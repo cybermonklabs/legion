@@ -218,9 +218,10 @@ func (st *stepping) mootAgentTask(task string, by core.Withdrawal) {
 
 // agentAvailable checks a fresh record snapshot. At a work point it only attempts the named wait;
 // on a run-end or task-change event it also withdraws obsolete owned waits and checks every waiter.
-// Each pass visits as many waiters as the list held when the pass began, as the copy's agentAvailable
-// does: a waiter that an entry parks again during the pass is not visited again in that pass, so the
-// pass ends whatever an entry does (the copy's CHECK of 2026-12-16).
+// The held starts then start in passes (startPasses): each pass visits as many waiters as the list
+// held when the pass began, as the copy's startPass does, so a waiter that an entry parks again
+// during the pass is not visited again in that pass (the copy's CHECK of 2026-12-16), and a pass runs
+// again while the one before freed an agent (LEGION 2026-12-19 11:23:24Z).
 func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (State, []Effect) {
 	if generation != s.Generation {
 		return s, nil
@@ -242,6 +243,42 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 	if st.s.Lingers {
 		return st.s, st.effects
 	}
+	st.startPasses(generation, point, len(st.s.AgentWaiters)+1)
+	return st.s, st.effects
+}
+
+// startPasses runs the start pass (startPass) again while a pass freed a running agent and shortened
+// the queue (LEGION's ruling of 2026-12-19 11:23:24Z, INFRA-6532, on the merge of S3 with #10082's
+// head 878283a5; the copy's startPasses): a held start the pass went past while its agent was busy
+// starts once a later start in the same pass freed that agent. A pass that frees no agent, or starts
+// nothing, is the last. Each pass that runs again started at least one held start, so fuel past the
+// queue's length is never spent.
+func (st *stepping) startPasses(generation int64, point *WorkPoint, fuel int) {
+	for ; fuel > 0; fuel-- {
+		occupants, waiting := slices.Clone(st.s.RunningAgents), len(st.s.AgentWaiters)
+		st.startPass(generation, point)
+		if !freesAgent(occupants, st.s.RunningAgents) || len(st.s.AgentWaiters) >= waiting {
+			return
+		}
+	}
+}
+
+// freesAgent says whether a pass freed a running agent: an occupant before holds is not among after's.
+// A start puts its task's occupant in place of the one the task held (rememberRunningAgent, by task),
+// so S3's start of a stale step at its own place, whose task waits for nothing and may hold an agent,
+// frees that agent (the copy's freesAgent).
+func freesAgent(before, after []AgentOccupant) bool {
+	for _, o := range before {
+		if !slices.Contains(after, o) {
+			return true
+		}
+	}
+	return false
+}
+
+// startPass is one pass of the held starts (the copy's startPass): each held start of the generation
+// that may start (agentWaitReady), in queue order, starts, at a work point only the named one.
+func (st *stepping) startPass(generation int64, point *WorkPoint) {
 	i := 0
 	for range len(st.s.AgentWaiters) {
 		w := waiterAt(st.s.AgentWaiters, i)
@@ -282,7 +319,6 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		t = st.s.Tasks[ti]
 		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed)
 	}
-	return st.s, st.effects
 }
 
 // waiterAt is waiters' waiter at i, the empty waiter (Episode 0, which no pass takes) past its end,

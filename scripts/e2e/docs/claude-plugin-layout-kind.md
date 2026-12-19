@@ -244,8 +244,9 @@ Both runs keep every reached observation and every launch verdict on failure.
 
 ## Host and time bounds
 
-The host needs amd64 Linux, `docker`, `go`, `git`, `jq`, `kubectl`, `curl`, `zstd`, GNU `tar` with `--zstd`, `sha256sum`, `sha512sum` and `timeout`.
-No Bun install, host Oh My Pi, host jj or extra apt package is required.
+The host needs amd64 Linux, `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, GNU `tar` with `--zstd`, `sha256sum`, `sha512sum` and `timeout`.
+`bun` bundles [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, the daemon's `runtime.kubernetes.agent_secrets` under `dispatch_token_broker`, which the cluster serves over https under a CA `openssl` makes; the `broker-registrations` check fails a run in which the daemon registered no role's session there.
+No host Oh My Pi, host jj or extra apt package is required.
 The driver deadline is 90 minutes.
 The outer guard sends TERM at 135 minutes and allows five more minutes for termination, so the whole script, including teardown, has a 140-minute bound.
 If the driver spends its full 90-minute budget, 45 minutes remain for other work and five for termination.

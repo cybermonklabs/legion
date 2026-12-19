@@ -210,20 +210,22 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	if ended {
-		s.writeHandlerError(w, r, errorf(apicode.KeyInFlight, "outage item %d has ended", input.Item))
-		return
-	}
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	_, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	event, _, err := s.queueIssueComment(ctx, tx, ledger, issue, writer.actor, outageJoinComment(input))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	// A join can come after its item ended: the daemon queues joins under other issues than the
+	// end's, and its rows of different issues run as they come due. The join is applied with no
+	// comment, since the issue it would go on is closed, and its effect is recorded, so it answers
+	// ended as a repeat of an earlier join does. A refusal here would be sent again for ever.
+	var event *model.Event
+	if !ended {
+		if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if event, _, err = s.queueIssueComment(ctx, tx, ledger, issue, writer.actor, outageJoinComment(input)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 		queueOutageEffect(b, project, input)
@@ -236,6 +238,8 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, *event)
+	if event != nil {
+		s.publish(ctx, *event)
+	}
 	WriteJSON(w, http.StatusOK, answer)
 }

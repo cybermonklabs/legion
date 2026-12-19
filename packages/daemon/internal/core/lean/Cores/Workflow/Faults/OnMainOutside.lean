@@ -81,7 +81,7 @@ def failsA : Report :=
   { (default : Report) with
     key := "t-fail", claim := cTester, role := Tester, task := "t", generation := 3, serving := 3, entry := 1,
     commit := "t1", verdict := VerdictFail, summary := "tests fail", body := "{\"head\":\"t1\",\"verdict\":\"fail\"}",
-    write := WriteWritten, record := "rec-t", version := 1, session := "s-tester", failedTasks := ["a"],
+    record := "rec-t", version := 1, session := "s-tester", failedTasks := ["a"],
     read := { task := "t", position := 1, entry := 1, attempt := 1, head := "t1",
               inputs := [{ key := "a", head := "a1" }, { key := "c", head := "c1" }] } }
 

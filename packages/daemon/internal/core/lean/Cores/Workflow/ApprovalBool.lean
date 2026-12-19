@@ -331,14 +331,15 @@ theorem reviewOn_frame (st : Stepping) (ti : Nat) (rv : Review) {m0 : String}
 
 /-- R27, "Who decides" and "A review of an earlier run" (INFRA-3570 spec v109), of the review `rv` for the task at
 `ti` in `s`: it is not consumed while the review step waits for its agent, it is no review of an earlier run of the
-review step, it is newer than the reviews the task's pull request consumed, and it is the review App's for the
-reviewer's claim at the pull request's head, or a person's with write access. -/
+review step (a person's review with no submission time is of this run), it is newer than the reviews the task's pull
+request consumed, and it is the review App's for the reviewer's claim at the pull request's head, or a person's with
+write access. -/
 def Decides (s : State) (ti : Nat) (rv : Review) : Prop :=
   let t := s.tasks.getD ti default
   let run := entryRun s.runs t.id (rolePlace t Reviewer) Reviewer
   ¬ (rv.byApp = true ∧ t.wait = WaitAgent) ∧
   ¬ (rv.byApp = true ∧ rv.entry ≠ 0 ∧ run.2 = true ∧ rv.entry ≠ run.1.entry) ∧
-  ¬ (rv.byApp = false ∧ run.1.raisedAt ≠ 0 ∧ rv.submitted + answerSkew < run.1.raisedAt) ∧
+  ¬ (rv.byApp = false ∧ rv.submitted ≠ 0 ∧ run.1.raisedAt ≠ 0 ∧ rv.submitted + answerSkew < run.1.raisedAt) ∧
   reviewFresh s.pullRequest rv = true ∧
   (rv.byApp = true → reviewerClaim s t ≠ "" ∧ rv.claim = reviewerClaim s t ∧ rv.head = s.pullRequest.head) ∧
   (rv.byApp = false → rv.canWrite = true)
@@ -430,8 +431,8 @@ theorem reviewOn_reset (s : State) (t : Core.Time) (ti : Nat) (rv : Review) (ho 
       | (exfalso
          revert h
          simp only [Bool.and_eq_true, decide_eq_true_eq]
-         intro ⟨⟨h1, h2⟩, h3⟩
-         exact hD3 ⟨by simpa using h1, by simpa using h2, h3⟩)
+         intro ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
+         exact hD3 ⟨by simpa using h1, by simpa using h2, by simpa using h3, h4⟩)
       | (unfold NoOk
          simp only [seenBy_approval]
          simp_all [and_assoc]

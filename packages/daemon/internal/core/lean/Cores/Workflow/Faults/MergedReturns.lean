@@ -1,11 +1,11 @@
 import Cores.Workflow.Proofs
 
 /-!
-# MergedReturns: today's answers to failures of merged work and to a completion no pull request lets move
+# MergedReturns: today's answers to failures of merged work and to a completion on a closed pull request
 
 Each plant is `Workflow.step` except at one state and report, where it answers as the copy at
 `origin/infra-6532/s2-on-cutover` 324e7d84 did (rows 7 and 8 of the model-coverage report of 2026-12-17, the sites
-of LEGION's rule of 22:52Z, and the progress site (i) of 23:07Z, INFRA-3570):
+of LEGION's rule of 22:52Z, and the progress site (i) of 23:07Z as LEGION ruled it at 2026-12-18 09:36Z, INFRA-3570):
 
 - `ownTester`, `ownReviewer`: a task that implements, whose own pull request merged to main, failed by its own tester
   or its own reviewer's request for changes, on an attesting plan (row 7). Today it went back to its implementer.
@@ -14,8 +14,10 @@ of LEGION's rule of 22:52Z, and the progress site (i) of 23:07Z, INFRA-3570):
   passed again since (site 2a). Today it went back to its implementation step.
 - `inputsMerged`: the same failure where both inputs it names merged and its own pull request is open (site 2b).
   Today `onMainFailure` asked for a failed input of the evidence kept, found none, and the task went back.
-- `noPull`, `closedPull`: an implementer's completion while the issue's pull request is missing or closed (progress
-  site (i)). Today the core took it, moved nothing and emitted nothing (ProgressProof's `Silent.lean`).
+- `closedPull`: an implementer's completion while the issue's pull request is closed without merging (progress site
+  (i)). Today the core took it, moved nothing and emitted nothing (ProgressProof's `Silent.lean`). A completion with
+  no pull request known yet is held, not refused (LEGION 2026-12-18 09:36Z); `Faults/NoPullRefused.lean` plants its
+  refusal.
 
 Today's answer to each failure is the copy's answer at the same state with the merged pull requests not merged, the
 tasks then marked merged again: the copy reads a task's own pull request only where it asks whether the task is on
@@ -120,7 +122,7 @@ def passedAgain (tPull inPull : String) : State :=
 def tFails : Report :=
   { (default : Report) with
     key := "test-1", claim := "t", role := Tester, task := "t", generation := 3, serving := 3, entry := 1,
-    commit := "t1", verdict := VerdictFail, summary := "tests fail", body := "{\"test\":1}", write := WriteWritten,
+    commit := "t1", verdict := VerdictFail, summary := "tests fail", body := "{\"test\":1}",
     record := "rec-test", version := 1, session := "s-test", failedTasks := ["a", "c"],
     read := { task := "t", position := 1, entry := 1, attempt := 1, head := "t1",
               inputs := [{ key := "a", head := "a1" }, { key := "c", head := "c1" }] } }
@@ -134,10 +136,8 @@ def inputsMerged := plantAt inputsMergedCase tFails (todayOut ["a", "c"] againOp
 
 /-! ## Progress site (i) -/
 
-def noPullCase : State := { at_ 2 with pullRequest := default }
 def closedPullCase : State := { at_ 2 with pullRequest := { (at_ 2).pullRequest with state := PullRequestClosed } }
 
-def noPull := plantAt noPullCase implementer (takenSilently noPullCase implementer)
 def closedPull := plantAt closedPullCase implementer (takenSilently closedPullCase implementer)
 
 /-! ## The facts, the controls and the refutations -/
@@ -145,27 +145,24 @@ def closedPull := plantAt closedPullCase implementer (takenSilently closedPullCa
 theorem facts :
     AttestRefused testerMerged (tester VerdictFail) ∧ AttestRefused reviewerMerged reviewer ∧
     AttestRefused plainMerged (tester VerdictFail) ∧ AttestRefused attesterMergedCase tFails ∧
-    AttestRefused inputsMergedCase tFails ∧ AttestRefused noPullCase implementer ∧
-    AttestRefused closedPullCase implementer := by
+    AttestRefused inputsMergedCase tFails ∧ AttestRefused closedPullCase implementer := by
   decide +kernel
 
 theorem lengths :
     (todayOut ["a"] testerOpen (tester VerdictFail)).2.length ≠ 1 ∧ (todayOut ["a"] reviewerOpen reviewer).2.length ≠ 1 ∧
     (todayOut ["a"] plainOpen (tester VerdictFail)).2.length ≠ 1 ∧ (todayOut ["t"] againOpen tFails).2.length ≠ 1 ∧
-    (todayOut ["a", "c"] againOpen tFails).2.length ≠ 1 ∧ (takenSilently noPullCase implementer).2.length ≠ 1 ∧
-    (takenSilently closedPullCase implementer).2.length ≠ 1 := by
+    (todayOut ["a", "c"] againOpen tFails).2.length ≠ 1 ∧ (takenSilently closedPullCase implementer).2.length ≠ 1 := by
   decide +kernel
 
-/-- The controls: the copy refuses at each merged state and at each completion with no pull request that lets it move;
-with the pull requests open it sends the failed task back (an owed start at its implementation place) or moves the
-implementation on. -/
+/-- The controls: the copy refuses at each merged state and at the completion on a closed pull request; with the pull
+requests open it sends the failed task back (an owed start at its implementation place) or moves the implementation
+on. -/
 theorem controls :
     ((step testerMerged (NewReport 200 (tester VerdictFail))).2.map (·.refuse.code)) = ["FAILED_INPUTS_ON_MAIN"] ∧
     ((step reviewerMerged (NewReport 200 reviewer)).2.map (·.refuse.code)) = ["FAILED_INPUTS_ON_MAIN"] ∧
     ((step plainMerged (NewReport 200 (tester VerdictFail))).2.map (·.refuse.code)) = ["FAILED_INPUTS_ON_MAIN"] ∧
     ((step attesterMergedCase (NewReport 200 tFails)).2.map (·.refuse.code)) = ["FAILED_INPUTS_ON_MAIN"] ∧
     ((step inputsMergedCase (NewReport 200 tFails)).2.map (·.refuse.code)) = ["FAILED_INPUTS_ON_MAIN"] ∧
-    ((step noPullCase (NewReport 200 implementer)).2.map (·.refuse.code)) = ["HANDOFF_NO_PULL_REQUEST"] ∧
     ((step closedPullCase (NewReport 200 implementer)).2.map (·.refuse.code)) = ["HANDOFF_NO_PULL_REQUEST"] ∧
     owesAt (step testerOpen (NewReport 200 (tester VerdictFail))).2 "a" 2 = true ∧
     owesAt (step reviewerOpen (NewReport 200 reviewer)).2 "a" 2 = true ∧
@@ -180,19 +177,16 @@ theorem refutes_plainTester : ¬ ValidReportAdvances plainTester := refutes_of f
 theorem refutes_attesterMerged : ¬ ValidReportAdvances attesterMerged := refutes_of facts.2.2.2.1 lengths.2.2.2.1
 theorem refutes_inputsMerged : ¬ ValidReportAdvances inputsMerged :=
   refutes_of facts.2.2.2.2.1 lengths.2.2.2.2.1
-theorem refutes_noPull : ¬ ValidReportAdvances noPull := refutes_of facts.2.2.2.2.2.1 lengths.2.2.2.2.2.1
-theorem refutes_closedPull : ¬ ValidReportAdvances closedPull := refutes_of facts.2.2.2.2.2.2 lengths.2.2.2.2.2.2
+theorem refutes_closedPull : ¬ ValidReportAdvances closedPull := refutes_of facts.2.2.2.2.2 lengths.2.2.2.2.2
 
 /-- The statement with its cases read from doc.go refuses each too. -/
 theorem refutes_rule :
     ¬ ValidReportAdvancesRule ownTester ∧ ¬ ValidReportAdvancesRule ownReviewer ∧
     ¬ ValidReportAdvancesRule plainTester ∧ ¬ ValidReportAdvancesRule attesterMerged ∧
-    ¬ ValidReportAdvancesRule inputsMerged ∧ ¬ ValidReportAdvancesRule noPull ∧
-    ¬ ValidReportAdvancesRule closedPull :=
+    ¬ ValidReportAdvancesRule inputsMerged ∧ ¬ ValidReportAdvancesRule closedPull :=
   ⟨refutes_rule_of facts.1 lengths.1, refutes_rule_of facts.2.1 lengths.2.1,
    refutes_rule_of facts.2.2.1 lengths.2.2.1, refutes_rule_of facts.2.2.2.1 lengths.2.2.2.1,
-   refutes_rule_of facts.2.2.2.2.1 lengths.2.2.2.2.1, refutes_rule_of facts.2.2.2.2.2.1 lengths.2.2.2.2.2.1,
-   refutes_rule_of facts.2.2.2.2.2.2 lengths.2.2.2.2.2.2⟩
+   refutes_rule_of facts.2.2.2.2.1 lengths.2.2.2.2.1, refutes_rule_of facts.2.2.2.2.2 lengths.2.2.2.2.2⟩
 
 /-- info: 'Workflow.Faults.MergedReturns.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls

@@ -36,14 +36,6 @@ func Step(s State, e Event) (State, []Effect) {
 	return s, nil
 }
 
-// Recorded says whether r is a report already applied with the same body, or a merger's repeat its
-// receipt says was taken (rule 3), which Step answers with no effect and the runner answers
-// HANDOFF_ALREADY_RECORDED.
-func Recorded(s State, r Report) bool {
-	a, ok := appliedOf(s.Applied, r.Key)
-	return ok && a.Report == r.Body || !ok && r.Write != WriteKeyReused && r.Write != WriteFailed && recoversByReceipt(s, r)
-}
-
 // stepping is one step under way: the state it writes, the effects it has emitted, each with the id
 // it minted from the state, and the time of its event.
 type stepping struct {
@@ -77,18 +69,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	if r.ReturnTo < 0 {
 		return st.refuse(400, "INVALID_RETURN_TO", invalidReturnToWords(r.ReturnTo))
-	}
-	if a, ok := appliedOf(s.Applied, r.Key); ok {
-		if a.Report == r.Body {
-			return s, nil
-		}
-		return st.refuse(409, "HANDOFF_RETRY_CHANGED", retryChangedWords(s.Issue))
-	}
-	switch r.Write {
-	case WriteKeyReused:
-		return st.refuse(409, "HANDOFF_RETRY_CHANGED", retryChangedWords(s.Issue))
-	case WriteFailed:
-		return st.refuse(502, "DISPATCH_WRITE_FAILED", writeFailedWords(s.Issue))
 	}
 	if r.Serving == 0 {
 		if ti, found := taskIndex(s.Tasks, r.Task); found {
@@ -266,7 +246,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
 		case rerun:
 			st.rerunPassed(ti, place, worked)
-		case letsImplementationMove(pr):
+		case appliesImplementation(pr):
 			st.moveOn(ti, carried, ended, worked)
 		}
 	case Testing, StepPhase:
@@ -463,7 +443,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		st.takeMerge(t, step, claim, ended)
 		return
 	}
-	if step.Phase == Merging && st.s.PullRequest.State == PullRequestMerged && st.s.PullRequest.MergedIntoIssueBase {
+	if step.Phase == Merging && t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase {
 		st.tellEnded(ended)
 		return
 	}
@@ -476,8 +456,8 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent})
 	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
-	if pr := st.s.PullRequest; step.Phase == Merging && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase {
-		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
+	if step.Phase == Merging && onMainByOwnPullRequest(t) {
+		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
 	}
 }
 
@@ -535,14 +515,14 @@ func startBusy(s State, t Task, step LineStep, claim string) bool {
 	return agentBusyUnder(s, t, step, claim, startIdentity(s, t, step, claim))
 }
 
-// takesMergeAtMove says whether a move into merging takes a merge already made (the engine's
-// mergeClosesAtMove): the pull request merged as the issue's own, and no link of the issue's set
-// holds its close (CloseHeld), where the engine starts the merger and the issue waits in merging.
-// A merge into another issue's branch starts no merger and takes nothing (the engine's
-// startStandingStep): the task stands at its merge, as enter leaves it.
-func takesMergeAtMove(s State) bool {
-	pr := s.PullRequest
-	return pr.State == PullRequestMerged && !pr.MergedIntoIssueBase && !s.CloseHeld
+// takesMergeAtMove says whether t's move into merging takes a merge already made (the engine's
+// mergeClosesAtMove): t's own pull request merged to main (onMainByOwnPullRequest), so the merge
+// taken is t's own, never that of the pull request the loader gives the state for the event's task,
+// and no link of the issue's set holds its close (CloseHeld), where the engine starts the merger and
+// the issue waits in merging. A merge into another issue's branch starts no merger and takes nothing
+// (the engine's startStandingStep): the task stands at its merge, as enter leaves it.
+func takesMergeAtMove(s State, t Task) bool {
+	return onMainByOwnPullRequest(t) && !s.CloseHeld
 }
 
 // takesMergeNow says whether the move into t's merge takes a merge already made (takeMerge): the
@@ -551,13 +531,13 @@ func takesMergeAtMove(s State) bool {
 // passed (A8; R24's "in order, so that no step starts before the steps before it passed again";
 // LEGION 2026-12-18 16:27Z).
 func takesMergeNow(s State, t Task) bool {
-	return takesMergeAtMove(s) && len(t.Reruns) == 0
+	return takesMergeAtMove(s, t) && len(t.Reruns) == 0
 }
 
-// takeMerge takes, at t's move into its merge, the merge GitHub already made: no merger is owed, t
-// stands in verifying at its merge, the merger's completion is owed only where a run of the merger
-// given its task stands there (the engine's mergedEntry), and the runner takes the merge after the
-// owner is told of the step the move ended.
+// takeMerge takes, at t's move into its merge, the merge GitHub already made of t's own pull request:
+// no merger is owed, t stands in verifying at its merge, the merger's completion is owed only where a
+// run of the merger given its task stands there (the engine's mergedEntry), and the runner takes the
+// merge after the owner is told of the step the move ended.
 func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
 	entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 	st.s.MergerOwed = ran && entry.Given
@@ -566,7 +546,7 @@ func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice)
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.tellEnded(ended)
 	st.emit(Effect{Kind: EffectTakeMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim},
-		Merge: PullRequestKey{Repo: st.s.PullRequest.Repo, Number: st.s.PullRequest.Number}})
+		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
 }
 
 // tellEnded tells the owner of the step a move ended, where the move ended one: a task an
@@ -947,15 +927,6 @@ func taskIndex(tasks []Task, id string) (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-func appliedOf(applied []Applied, key string) (Applied, bool) {
-	for _, a := range applied {
-		if a.Key == key {
-			return a, true
-		}
-	}
-	return Applied{}, false
 }
 
 func rowOf(rows []Row, task string, place int64, role string) (Row, bool) {

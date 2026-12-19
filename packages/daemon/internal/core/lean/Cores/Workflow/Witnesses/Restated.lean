@@ -55,7 +55,7 @@ def gatedState : State := { (default : State) with
 
 def gatedReport : Report := { (default : Report) with
   key := Tester ++ "-1", claim := "t", role := Tester, task := "a", generation := 3, serving := 3, entry := 1,
-  commit := "h2", verdict := VerdictPass, body := "{}", write := WriteWritten, record := "rec", version := 1,
+  commit := "h2", verdict := VerdictPass, body := "{}", record := "rec", version := 1,
   session := "s" }
 
 def gatedStepping : Stepping := { s := gatedState, effects := [], «at» := 200 }
@@ -99,7 +99,7 @@ def lateState : State := { (default : State) with
 
 def lateReport : Report := { (default : Report) with
   key := "reviewer-1", claim := "v", role := Reviewer, task := "d", generation := 3, serving := 3, entry := 1,
-  commit := "h2", body := "{}", write := WriteWritten, record := "rec", version := 1, session := "s" }
+  commit := "h2", body := "{}", record := "rec", version := 1, session := "s" }
 
 /-- A taken late review tells its inputs and, its row naming a record, reports its run's step; with
 no record it reports nothing. -/

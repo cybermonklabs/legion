@@ -23,8 +23,8 @@ theorem kept : WorkflowKept forgetIssues := by
 theorem owner : WorkflowOwnerTold forgetIssues := by
   simpa only [WorkflowOwnerTold, forgetIssues] using workflow_owner_told_at_check
 
-theorem controller : WorkflowControllerTold forgetIssues := by
-  simpa only [WorkflowControllerTold, forgetIssues] using workflow_controller_told
+theorem alerted : WorkflowAlerted forgetIssues := by
+  simpa only [WorkflowAlerted, forgetIssues] using workflow_alerted
 
 theorem outage : WorkflowOutageHolds forgetIssues := by
   simpa only [WorkflowOutageHolds, forgetIssues] using workflow_outage_item_holds
@@ -156,8 +156,8 @@ theorem forgetIssues_rejected : ¬ WorkflowStateFrame forgetIssues := by
 #guard_msgs in #print axioms kept
 /-- info: 'AcceptDaemon.RouteStateForgotten.owner' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms owner
-/-- info: 'AcceptDaemon.RouteStateForgotten.controller' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controller
+/-- info: 'AcceptDaemon.RouteStateForgotten.alerted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms alerted
 /-- info: 'AcceptDaemon.RouteStateForgotten.outage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms outage
 /-- info: 'AcceptDaemon.RouteStateForgotten.noNotice' depends on axioms: [propext, Classical.choice, Quot.sound] -/

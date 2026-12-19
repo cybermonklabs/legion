@@ -3,11 +3,12 @@ import Cores.Workflow.Proofs
 /-!
 # An attesting plan's report that moves nothing, made to move its task
 
-Three faulted steps, each `Workflow.step` except on one valid report of an attesting plan, which they take (the key
+Four faulted steps, each `Workflow.step` except on one valid report of an attesting plan, which they take (the key
 spent, `movedAt` the time) and then answer by moving every task one place on, emitting nothing:
 
-- `stillMoves`: a tester's report with no verdict (clause 19; an implementer's completion that no pull request lets
-  move is refused HANDOFF_NO_PULL_REQUEST since LEGION's decision of 2026-12-17 23:07Z, so it is no longer still);
+- `heldMoves`: an implementer's completion with no pull request known yet, which is held (clause 19; LEGION's ruling
+  of 2026-12-18 09:36Z: it is not refused, and it waits for a pull request at its own head);
+- `stillMoves`: a tester's report with no verdict (clause 19);
 - `stuckMoves`: a reviewer's approval of other code, a stuck round (clause 20);
 - `deferMoves`: a reviewer's completion at the head GitHub reports conflicting, a deferred technical read
   (clause 21).
@@ -27,10 +28,13 @@ def moved (s : State) (r : Report) : State × List Effect :=
       applied := putApplied s.applied { key := r.key, report := r.body }, movedAt := 200,
       tasks := s.tasks.map fun u => { u with «at» := u.«at» + 1 } }, [])
 
+def heldPlan : State := { at_ 2 with attests := true, pullRequest := default }
 def stillPlan : State := { at_ 3 with attests := true }
 def stuckPlan : State := { reviewing { approved with head := "h1" } with attests := true }
 def deferPlan : State := { conflicting with attests := true }
 
+def heldMoves (s : State) (e : Event) : State × List Effect :=
+  if s = heldPlan ∧ e = NewReport 200 implementer then moved s implementer else step s e
 def stillMoves (s : State) (e : Event) : State × List Effect :=
   if s = stillPlan ∧ e = NewReport 200 (tester "") then moved s (tester "") else step s e
 def stuckMoves (s : State) (e : Event) : State × List Effect :=
@@ -70,6 +74,17 @@ theorem cases :
       ((moved deferPlan reviewer).1.tasks.getD 0 default).wait ≠ WaitAttestation) := by
   decide +kernel
 
+/-- The held case: an implementer's completion with no pull request known yet on an attesting plan is valid and moves
+nothing (clause 19); `moved` moves its task on, leaves it running and not waiting, and emits nothing. -/
+theorem held_case :
+    Valid heldPlan implementer ∧ ¬ LateReviewed heldPlan implementer ∧ StillAttest heldPlan 200 implementer ∧
+      (heldPlan.tasks.map (·.id)).Nodup ∧
+      ((moved heldPlan implementer).1.tasks.getD 0 default).«at» = (heldPlan.tasks.getD 0 default).«at» + 1 ∧
+      (heldPlan.tasks.getD 0 default).«at» + 1 ≠ (heldPlan.tasks.getD 0 default).«at» ∧
+      ((moved heldPlan implementer).1.tasks.getD 0 default).state ≠ TaskDone ∧
+      ((moved heldPlan implementer).1.tasks.getD 0 default).wait ≠ WaitAttestation := by
+  decide +kernel
+
 /-- What `SettleFacts` forbids: a task moved, not made done, not waiting, with no effect emitted. -/
 theorem moved_breaks {s : State} {r : Report} {pre : Stepping} (hNT : NoTaskMoves s.tasks pre.s.tasks)
     (hF : SettleFacts pre (moved s r))
@@ -88,6 +103,17 @@ theorem moved_breaks {s : State} {r : Report} {pre : Stepping} (hNT : NoTaskMove
   · exact hw h
   · rw [hm0] at hf
     exact absurd hf (by simp)
+
+theorem refutes_held : ¬ ValidReportAdvances heldMoves := by
+  intro h
+  obtain ⟨hv, hnl, hs, hN, hat, hne, hst, hw⟩ := held_case
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h19, -⟩ :=
+    h.at heldPlan 200 implementer
+  obtain ⟨pre, -, -, -, -, -, hNT, -, hSF⟩ := h19 hv rfl hnl hs
+  have hout : heldMoves heldPlan (NewReport 200 implementer) = moved heldPlan implementer := by
+    simp only [heldMoves, and_self, ↓reduceIte]
+  rw [hout] at hSF
+  exact moved_breaks hNT (hSF hN) hat hne hst hw
 
 theorem refutes_still : ¬ ValidReportAdvances stillMoves := by
   intro h
@@ -122,6 +148,10 @@ theorem refutes_defer : ¬ ValidReportAdvances deferMoves := by
   rw [hout] at hSF
   exact moved_breaks hNT (hSF hN) hat hne hst hw
 
+/-- info: 'Workflow.Faults.AttestingMoves.refutes_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes_held
+/-- info: 'Workflow.Faults.AttestingMoves.held_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms held_case
 /-- info: 'Workflow.Faults.AttestingMoves.refutes_still' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes_still
 /-- info: 'Workflow.Faults.AttestingMoves.refutes_stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/

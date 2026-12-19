@@ -13,10 +13,11 @@ the task keeps as its `round`, owed by the issue's owner, its architect, with th
 the next report of that task by that role (`answerRound`: the report whose step cleared the episode, `clearRound`),
 and ends it at the core's round Moot (`endRound` at the wait on GitHub or a decision at the head, `rejoinAttester`).
 
-This line's table has the controller point, not the alert point: the entry's owner, the architect, is told at its work
-point, the project's controller at its controller point, and the entry joins the outage item at its outage point
-(`Table.lean`, `newEntry`; P = s + 2n + 5r). Under the default limits the round's work point is 15 minutes after the
-completion (`Limits.workStart`; R7 proposes s + 1 minute) and its deadline 1 h 17 min 50 s after it.
+This line's table has the alert point (R7, version of 2026-12-19; #10082's head 878283a5, "the alert point replaces the
+controller point"): the entry's owner, the architect, is told at its work point, its issue is alerted, to no recipient,
+at its alert point, and the entry joins the outage item at its outage point (`Table.lean`, `newEntry`;
+P = s/2 + n + 4r). Under the default limits the round's work point is 15 minutes after the completion
+(`Limits.workStart`; R7 proposes s + 1 minute) and its deadline 46 min 40 s after it.
 
 - `workflow_round_opens`: a round effect, its key above its Highest and the only Open of it the route takes, opens
   exactly one entry keyed `roundID`, made by that step (`MadeBy`), unless the same step ends it.
@@ -24,8 +25,8 @@ completion (`Limits.workStart`; R7 proposes s + 1 minute) and its deadline 1 h 1
   core mooted it (`RoundEnded`). With the core's (c) of `RoundObligation.lean`: `workflow_round_report` (the reviewer's
   next report), `workflow_round_github` (the wait on GitHub, a decision at the head) and `workflow_round_settle` (a
   rejoin): where the core's round ends, the entry is gone.
-- Its points: `workflow_deadline_met`, `workflow_acts_once`, `workflow_owner_told_at_check`, `workflow_controller_told`
-  and `workflow_outage_item_holds` read no kind, so they cover kind `round`; `reviewer_gone_told` is a run of it.
+- Its points: `workflow_deadline_met`, `workflow_acts_once`, `workflow_owner_told_at_check`, `workflow_alerted` and
+  `workflow_outage_item_holds` read no kind, so they cover kind `round`; `reviewer_gone_told` is a run of it.
 -/
 
 namespace Daemon
@@ -222,13 +223,13 @@ def answeredAgain : WorkflowEvent :=
 /-- A review of the head approving it, at 300. -/
 def approved : WorkflowEvent := workflowCoreEvent "LEG-7" (reviewEvent (review DecisionApproved))
 
-/-- The round's point events at their points: work 900200, controller 2780200, outage 4660200. -/
+/-- The round's point events at their points: work 900200, alert 2780200, outage 2790200. -/
 def workDue : WorkflowEvent := workflowTableEvent (pointEvent 900200 roundRef pointWork)
-def controllerDue : WorkflowEvent := workflowTableEvent (pointEvent 2780200 roundRef pointController)
-def outageDue : WorkflowEvent := workflowTableEvent (pointEvent 4660200 roundRef pointOutage)
+def alertDue : WorkflowEvent := workflowTableEvent (pointEvent 2780200 roundRef pointAlert)
+def outageDue : WorkflowEvent := workflowTableEvent (pointEvent 2790200 roundRef pointOutage)
 
 /-- The reviewer gone: the completion, then nothing but the round's three point events. -/
-def goneRun : List WorkflowEvent := [completed, workDue, controllerDue, outageDue]
+def goneRun : List WorkflowEvent := [completed, workDue, alertDue, outageDue]
 
 /-- The reviewer answering in time: the completion, its next report at 300, then the first round's work point. -/
 def answeredRun : List WorkflowEvent := [completed, answeredAgain, workDue]
@@ -245,13 +246,13 @@ end RoundWitness
 open RoundWitness Workflow in
 /-- The completion opens one round entry: kind `round`, subject `LEG-7/a/reviewer/round`, episode the task's `round`
 (the round effect's id), owed by `LEG-7/architect`, created at 200, its work point 15 minutes later (the start limit),
-its deadline 1 h 17 min 50 s after the completion (P = 1 h 2 min 50 s); the step asks for its three points, and passes
-on no round effect. -/
+its alert point 2r before its deadline, its outage point r before it, and its deadline 46 min 40 s after the completion
+(P = s/2 + n + 4r = 31 min 40 s); the step asks for its three points, and passes on no round effect. -/
 theorem round_opens_entry :
     roundRef.kind = "round" ∧ roundRef.subject = "LEG-7/a/reviewer/round" ∧
       roundRef.episode = ((opened.issues.headD default).tasks.headD default).round ∧ roundRef.episode ≠ 0 ∧
-      opened.table.entries.map (fun x => (x.owner, x.created, x.workPoint, x.controllerPoint, x.outagePoint,
-        x.deadline)) = [("LEG-7/architect", 200, 900200, 2780200, 4660200, 4670200)] ∧
+      opened.table.entries.map (fun x => (x.owner, x.created, x.workPoint, x.alertPoint, x.outagePoint,
+        x.deadline)) = [("LEG-7/architect", 200, 900200, 2780200, 2790200, 2800200)] ∧
       tableActs stepWorkflow goneRun 0 = [("ask_point", ""), ("ask_point", ""), ("ask_point", "")] ∧
       ((stepWorkflow defaultLimits start completed).2.filter
         (fun f => f.part == partWorkflow && f.workflow.kind == EffectRound)) = [] := by
@@ -259,10 +260,11 @@ theorem round_opens_entry :
 
 open RoundWitness in
 /-- The reviewer gone: no report comes, and the round's points act. At its work point the architect is told, at its
-controller point the controller, and at its outage point the entry joins outage item 1, by its deadline. -/
+alert point its issue is alerted, to no recipient, and at its outage point the entry joins outage item 1, by its
+deadline. -/
 theorem reviewer_gone_told :
     tableActs stepWorkflow goneRun 1 = [("owner_notice", "LEG-7/architect")] ∧
-      tableActs stepWorkflow goneRun 2 = [("controller_notice", "")] ∧
+      tableActs stepWorkflow goneRun 2 = [("issue_alert", "")] ∧
       tableActs stepWorkflow goneRun 3 = [("outage_join", "")] := by
   decide +kernel
 

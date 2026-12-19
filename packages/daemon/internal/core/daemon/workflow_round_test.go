@@ -44,7 +44,7 @@ func wfRoundIssue() workflow.State {
 func wfReviewed(at core.Time, key string) daemon.WorkflowEvent {
 	return daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(at, workflow.Report{Key: key, Claim: wfClaim(workflow.Reviewer),
 		Role: workflow.Reviewer, Task: "a", Generation: 3, Serving: 3, Entry: 1, Commit: "h2", Body: "{}",
-		Write: workflow.WriteWritten, Record: "rec-" + key, Version: 1, Session: "s"}))
+		Record: "rec-" + key, Version: 1, Session: "s"}))
 }
 
 // wfApproved is the review App's approval of h2 for the reviewer's entry 1, at at.

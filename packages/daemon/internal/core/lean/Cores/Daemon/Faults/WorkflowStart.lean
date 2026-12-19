@@ -55,7 +55,7 @@ def initial : WorkflowState :=
 
 def report (key role task claim verdict body : String) : Report := { (default : Report) with
   key, claim, role, task, generation := 3, serving := 3, entry := 1, commit := "h2", verdict, body,
-  write := WriteWritten, record := "rec-" ++ key, version := 1, session := "s-" ++ role }
+  record := "rec-" ++ key, version := 1, session := "s-" ++ role }
 
 def implemented : WorkflowEvent := workflowCoreEvent issueKey
   (NewReport 5000 (report "implementer-" Implementer "a" "LEG-7/implementer" "" "{\"head\":\"h2\"}"))

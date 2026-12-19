@@ -33,6 +33,10 @@ def ToldInputHead : String := "attestation-input-told"
 def ToldFailureOnMain : String := "attestation-failure-on-main"
 /-- The kind of the told record of a linked pull request's rejection that no own decision names a task for. -/
 def ToldLinkedUndecided : String := "linked-rejection-undecided"
+/-- The kind of the told record of a request for changes that names no failed input of a round that reads other than
+one input (`Review.lean`, `tellClarification`; the engine's processed kind of `clarifyAttestationFailure` at 3e5132c7,
+`workflow/attestation.go:649-667`). -/
+def ToldFailureClarification : String := "attestation-failure-clarification"
 
 def MergeForward.asked (m : MergeForward) : String :=
   if m.role == "" then Implementer else m.role
@@ -138,11 +142,17 @@ def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
       inputs := putInput inputs { key := "work:" ++ id, head := need.joinedHead }
   return (inputs, true)
 
+/-- Go's `completionInputs`: the inputs a completion of `t`'s step at `place` reads. A task that implements reads its
+joined inputs but the keys of what was read of them: an attestation head (`attestation:`), the head its own read covered
+(`head:`) and the digest of the inputs that read compared (`read:`), as main's `record.StoredPlan.CompletionInputs`
+leaves them out (cybermonklabs/legion#9982, 22fa0ba1, `record/attestations.go:121`), and as the completion route's proof
+does (`api/attestation.go`). A task that implements nothing reads the inputs its join takes now. -/
 def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
   if implements t then
     for «in» in t.joinedInputs do
-      if !("attestation:".toList.isPrefixOf «in».key.toList) && !("head:".toList.isPrefixOf «in».key.toList) then
+      if !("attestation:".toList.isPrefixOf «in».key.toList) && !("head:".toList.isPrefixOf «in».key.toList) &&
+          !("read:".toList.isPrefixOf «in».key.toList) then
         inputs := inputs ++ [«in»]
   else
     let (joined, ready) := joinInputs s.tasks t
@@ -420,8 +430,14 @@ def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
 tasks the report names, or the one input of a failure that names none) and every task it names is on main by its own
 pull request (`onMain`), an implementing task failed by its own tester or reviewer included. Such a
 failure is main's: no return can take that work back, so the report is refused (FAILED_INPUTS_ON_MAIN), recording
-nothing. LEGION's decision of 2026-12-17 22:48Z (INFRA-3570, (i)(a)): any failure that names only merged work is
-refused, whatever the evidence the report would keep (rows 7 and 8 of the model-coverage report). -/
+nothing. LEGION's decision of 2026-12-17 22:48Z (INFRA-3570, (i)(a)): a current failure that names only merged work is
+refused, whatever the evidence the report would keep (rows 7 and 8 of the model-coverage report). A LATE report is
+outside it, by LEGION's decision of 2026-12-18 17:14Z: the cutover changes nothing main does, and main takes a late
+report, because a late attestation report keeps no evidence (`workflow/attestation.go:43-45` at main 689380f4,
+`completionAttestations` returning `nil, nil` for `intake.LateAttestationReport`) and `onMainFailure` reads the
+evidence (`:510-529`, with `failureOnMain` answering false for an empty list, `:182-188`). `attestationOf` reads
+`late` for both refusals, so the copy takes it too. The refusal of a late report of merged work is a separate,
+shared rule, kept on `infra-6532/row7-late-refusal` for a decision against R7. -/
 def onMainFailure (s : State) (failed : List String) : Bool :=
   !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
 
@@ -435,34 +451,48 @@ def returnsTask (t : Task) (row : Row) (r : Report) : Bool :=
 of 2026-12-17 22:52Z (INFRA-3570): no step changes a task whose own pull request merged to main, except to close it;
 a failure that would send it back is refused, whether or not the plan attests and whatever inputs the failure names.
 LEGION confirmed on 2026-12-18 00:00Z that this holds for an integration task whose failure names inputs not merged:
-their work is on main through the merged task's head, so R7's refusal applies as written. -/
+their work is on main through the merged task's head, so R7's refusal applies as written. It holds for a late report
+too: LEGION's narrowing of 2026-12-18 17:14Z is the refusal of a failure that names merged INPUTS (`onMainFailure`),
+and a report that would send the task itself back is refused whenever it would move it, which is what keeps merged
+work off every way back (`MergedNeverBackReport`). -/
 def ownOnMainFailure (t : Task) (row : Row) (r : Report) : Bool :=
   onMain t && returnsTask t row r
 
-/-- The current report `r` is the completion of `t`'s implementation while `t`'s pull request, as the state holds it,
-lets no implementation move (`letsImplementationMove`: open, or merged other than into another issue's branch): it is
-missing, closed, or merged into another issue's branch. Taken, it would move nothing and tell no one, so it is refused,
-and the refusal is the implementer's next move (LEGION's progress decision of 2026-12-17 23:07Z, on its 22:48Z ruling
-that a refusal is the agent's next move, INFRA-3570; the completion route already refuses it as
-HANDOFF_NO_PULL_REQUEST, `api/handoff.go:1000-1005`). -/
-def implementsWithNoPullRequest (s : State) (t : Task) : Bool :=
-  standing t == Implementing && !letsImplementationMove s.pullRequest
+/-- The current report `r` is the completion of `t`'s implementation while `t`'s own pull request, as the state holds
+it, can change no more and does not hold the commit `r` reports: it is closed without merging (`PullRequestClosed`),
+or merged, into any branch, at another head than `r`'s commit. Such a completion is refused, with its reason, and the
+issue stays in implementing (LEGION's rulings of 2026-12-18 09:36Z and 15:40Z on its progress decision of 2026-12-17
+23:07Z, INFRA-3570). A completion is held only while its pull request can still change: with no pull request known
+yet, the implementer's row records it, `t` stays in implementing, and the pull request event that brings a pull
+request to the commit it reports moves `t` on (`report`, `pullRequestEvent`). A completion at a merged pull request's
+head applies (`appliesImplementation`). -/
+def implementsOnSettledPullRequest (s : State) (t : Task) (r : Report) : Bool :=
+  standing t == Implementing &&
+    (s.pullRequest.state == PullRequestClosed ||
+      s.pullRequest.state == PullRequestMerged && s.pullRequest.head != r.commit)
 
-/-- The words of `implementsWithNoPullRequest`'s refusal of `task`'s completion, the pull request `pr` as the state
-holds it. -/
-def noPullRequestWords (task : String) (pr : PullRequest) : String :=
-  if pr.state == "" then
-    s!"no pull request of task {task}'s branch is recorded, so this completion cannot move the task; nothing was recorded. Open the pull request and complete again."
-  else
-    s!"pull request {pr.repo}#{pr.number} of task {task} is {pr.state}{if pr.mergedIntoIssueBase then " into another issue's branch" else ""}, so this completion cannot move the task; nothing was recorded. " ++
-      "Open a pull request of the task's branch to its base and complete again."
+/-- The words of the refusal of `task`'s completion on a pull request closed without merging, `pr` the closed pull
+request as the state holds it: the route's words, with the reason. -/
+def closedPullRequestWords (task : String) (pr : PullRequest) : String :=
+  s!"pull request {pr.repo}#{pr.number} of task {task} is closed without merging, so this completion cannot move the task; nothing was recorded. " ++
+    "Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again."
+
+/-- The words of the refusal of `task`'s completion at `commit` on a pull request merged at another head, `pr` the
+merged pull request as the state holds it: they name the merged head. -/
+def mergedAtAnotherHeadWords (task commit : String) (pr : PullRequest) : String :=
+  s!"pull request {pr.repo}#{pr.number} of task {task} is merged at head {pr.head}, not at this completion's commit {commit}, so this completion cannot move the task; nothing was recorded. " ++
+    s!"If {pr.head} holds your work, complete again with a report whose head is {pr.head}; otherwise your architect decides this issue's phase."
+
+/-- The words of `implementsOnSettledPullRequest`'s refusal of `task`'s completion at `commit`. -/
+def settledPullRequestWords (task commit : String) (pr : PullRequest) : String :=
+  if pr.state == PullRequestClosed then closedPullRequestWords task pr else mergedAtAnotherHeadWords task commit pr
 
 def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     List Attestation × String × String := Id.run do
   if current && ownOnMainFailure t row r then
     return ([], "FAILED_INPUTS_ON_MAIN", ownOnMainWords t.id)
-  if current && implementsWithNoPullRequest s t then
-    return ([], "HANDOFF_NO_PULL_REQUEST", noPullRequestWords t.id s.pullRequest)
+  if current && implementsOnSettledPullRequest s t r then
+    return ([], "HANDOFF_NO_PULL_REQUEST", settledPullRequestWords t.id r.commit s.pullRequest)
   if !current || !s.attests || !isStepPlace t t.«at» then
     if r.failedTasks.length > 0 then
       return ([], "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords)
@@ -475,7 +505,7 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], code, words)
   else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved then
     return ([], "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
-  else if onMainFailure s failed then
+  else if !late && onMainFailure s failed then
     return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id failed)
   else if inputs.length == 0 && !(stepAt t t.«at»).1.implements || late then
     return ([], "", "")
@@ -644,9 +674,6 @@ pull request merged at that head proves where the branch stood, not what it hold
 def ownHeadCovered (t : Task) : Bool :=
   t.joinedHead != "" && headOf t.joinedInputs ("head:" ++ t.id) == t.joinedHead
 
-def passedHeadCurrent (t : Task) : Bool :=
-  t.joinedHead != "" && (t.pullState == "" || t.pullHead == t.joinedHead) && ownHeadCovered t
-
 def attesterCovered (s : State) (t : Task) : Bool := Id.run do
   let mut p : Int64 := 1
   for _ in t.line do
@@ -720,32 +747,86 @@ def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
       return false
   return true
 
-/-- Go's `readLacksInput`: `t` implements, its needs are done and its join is ready, a read of its own current head
-stands (`ownHeadCovered`), and that read lacks an input `t`'s attesters need: one its join takes now (`joinedCurrent`),
-or the head at which an input was attested by an attester that does not read `t` (`containsAttestationHeads`). The
-head cannot change, so no read of it says otherwise: the settle returns `t` to its last implementation step
-(`returnLacking`, `Step.lean`), unless it stands as on main (LEGION's decision of 2026-12-16 22:36Z, INFRA-3570). -/
+/-- Go's `neededAttestationHeads`, main's `record.StoredPlan.NeededAttestationHeads` (`record/attestations.go:207-224`
+at 22fa0ba1): the heads at which `t`'s implementation inputs passed their attestation by an attester that does not
+read `t`, each under its key `attestation:<input>:<attester>:<position>`, in key order: the inputs whose heads
+`containsAttestationHeads` asks `t`'s join to hold. -/
+def neededAttestationHeads (s : State) (t : Task) : List Input := Id.run do
+  let inputs := implementationInputs s.tasks t
+  let mut heads : List Input := []
+  for a in s.evidence do
+    if !inputs.contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id then
+      continue
+    let (input, ok) := taskOf s.tasks a.task
+    if !ok || input.passedHead != a.sourceHead then
+      continue
+    heads := putInput heads { key := s!"attestation:{a.task}:{a.attester}:{a.position}", head := a.readHead }
+  return heads
+
+/-- Go's `readInputs`, main's `record.StoredPlan.ReadInputs` (`record/attestations.go:166-176` at 22fa0ba1): what an
+ancestry read of `t`'s own head compares with it, the inputs its join takes now and the heads at which its inputs were
+attested (`neededAttestationHeads`), in key order; not ready while an input is running. -/
+def readInputs (s : State) (t : Task) : List Input × Bool := Id.run do
+  let (inputs, ready) := joinInputs s.tasks t
+  if !ready then
+    return ([], false)
+  let mut inputs := inputs
+  for «in» in neededAttestationHeads s t do
+    inputs := putInput inputs «in»
+  return (inputs, true)
+
+/-- Go's `readStands`, main's `record.StoredPlan.ReadStands` (`record/attestations.go:178-188` at 22fa0ba1): a read of
+`t`'s own current head stands for the inputs `t` needs now. The read covered the joined head (`ownHeadCovered`), and
+the inputs it compared (`readCompared`, main's `read:<task>`) are the inputs `t` needs now (`readInputs`), which are
+ready. A read answers only for the inputs it compared: where they change, an input passed again or an attestation
+added, the read no longer stands, and the head is read again (`queueAttestationRead`); no task is finished
+(`passedHeadCurrent`) or returned (`readLacksInput`) on the old answer (cybermonklabs/legion#9982 at 22fa0ba1,
+`workflow/attestation.go:220-229`, `:246-253`, `:1009-1012`). -/
+def readStands (s : State) (t : Task) : Bool :=
+  (readInputs s t).2 && ownHeadCovered t && t.readComparedKnown && t.readCompared == (readInputs s t).1
+
+/-- Go's `passedHeadCurrent`: `t`'s final head, the head of its last own-step pass, is current: a read of it stands for
+the inputs `t` needs now (`readStands`), and its pull request, where it has one, stands at that head (main's
+`workflow/attestation.go:246-253` at 22fa0ba1). -/
+def passedHeadCurrent (s : State) (t : Task) : Bool :=
+  t.joinedHead != "" && (t.pullState == "" || t.pullHead == t.joinedHead) && readStands s t
+
+/-- Go's `lackingInputs`, main's `lackingInputs` (`workflow/attestation.go:830-840` at 22fa0ba1): each input `t`'s read
+compares (`readInputs`) that its head does not contain, neither its joined head nor held under its key, in key order;
+what the start of a returned task names for its implementer to merge. -/
+def lackingInputs (s : State) (t : Task) : List Input :=
+  (readInputs s t).1.filter fun «in» => headOf t.joinedInputs «in».key != «in».head && t.joinedHead != «in».head
+
+/-- Go's `readLacksInput`: `t` implements, its needs are done, a read of its own current head stands for the inputs it
+needs now (`readStands`), and that read lacks one of them: one its join takes now (`joinedCurrent`), or the head at
+which an input was attested by an attester that does not read `t` (`containsAttestationHeads`). The head cannot
+change, so no read of it says otherwise: the settle returns `t` to its last implementation step (`returnLacking`,
+`Step.lean`), unless it stands as on main (LEGION's decision of 2026-12-16 22:36Z, INFRA-3570; main's
+`workflow/attestation.go:216-229` at 22fa0ba1). -/
 def readLacksInput (s : State) (t : Task) : Bool :=
-  implements t && inputsDone s.tasks t && (joinInputs s.tasks t).2 && ownHeadCovered t &&
+  implements t && inputsDone s.tasks t && readStands s t &&
     (!joinedCurrent s.tasks t || !containsAttestationHeads s t)
 
-/-- Go's `unreadable`: the read of `t`'s head is due but can never be asked: its needs are done, no read of its own
-current head stands (`ownHeadCovered`), and no run of `t` at its place stands (`latestRunAt`). `State.runs` holds the
+/-- Go's `unreadable`, main's (`workflow/attestation.go:1037-1054` at 22fa0ba1): the read of `t`'s head is due but can
+never be asked: its needs are done and its join is ready (`readInputs`), no read of its own current head stands for
+the inputs it needs now (`readStands`), and no run of `t` at its place stands (`latestRunAt`). `State.runs` holds the
 runs of the issue's current generation alone, so a task a re-admission carried into a new generation, its place and
-joined head with it, has none, and the read of its head names that run's entry (`queueAttestationRead`). The settle's
-last pass returns such a task that implements, passed or waiting for attestation at the merge's gate, to its last
-implementation step through the ordinary start (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), and rejoins such
-a passed task that implements nothing (`rejoinAttester`, 08:05Z), unless it stands as on main (`returnLacking`,
-`Step.lean`). INFRA-3570. -/
+joined head with it, has none, and the read of its head names that run's entry (`queueAttestationRead`). While an
+input `t` reads through an attester still runs, its join is not ready and `t` waits. The settle's last pass returns
+such a task that implements, passed or waiting for attestation at the merge's gate, to its last implementation step
+through the ordinary start (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), and rejoins such a task that
+implements nothing, passed or waiting at the gate (`rejoinAttester`, 08:05Z; main's `:800-804`), unless it stands as on
+main (`returnLacking`, `Step.lean`). INFRA-3570. -/
 def unreadable (s : State) (t : Task) : Bool :=
-  inputsDone s.tasks t && !ownHeadCovered t && !(latestRunAt s.runs t.id t.«at»).2
+  inputsDone s.tasks t && (readInputs s t).2 && !readStands s t && !(latestRunAt s.runs t.id t.«at»).2
 
-/-- Go's `queueAttestationRead`: the ancestry read of `t`'s head, asked where its needs are done and no read of its own
-current head stands (`ownHeadCovered`), once in a step. A head is read once: a read that stands answers for it, whether
-it found every input or lacks one (`readLacksInput`). The read names the entry of `t`'s run at its place; where the
-current generation holds none, no read is asked (`unreadable`). -/
+/-- Go's `queueAttestationRead`, main's (`workflow/attestation.go:1003-1027` at 22fa0ba1): the ancestry read of `t`'s
+head, asked where its needs are done and no read of its own current head stands for the inputs it needs now
+(`readStands`), once in a step. A head is read once for those inputs: a read that stands answers for them, whether it
+found every one or lacks one (`readLacksInput`). The read names the entry of `t`'s run at its place; where the current
+generation holds none, no read is asked (`unreadable`). -/
 def queueAttestationRead (st : Stepping) (s : State) (t : Task) : Stepping :=
-  if !inputsDone s.tasks t || ownHeadCovered t then st
+  if !inputsDone s.tasks t || readStands s t then st
   else
     let (run, ok) := latestRunAt s.runs t.id t.«at»
     if !ok then st
@@ -778,7 +859,7 @@ def finishPass (st : Stepping) : Stepping := Id.run do
       continue
     st := queueAttestationRead st round t
     if !inputsDone round.tasks t || !joinedCurrent round.tasks t || !taskAttested round t.id ||
-        !attesterCovered round t || !containsAttestationHeads round t || !passedHeadCurrent t then
+        !attesterCovered round t || !containsAttestationHeads round t || !passedHeadCurrent round t then
       i := i + 1
       continue
     let done := st.s.tasks.getD i default
@@ -804,20 +885,22 @@ def doneState (s : State) (t : Task) : TaskState :=
 
 /-- doc.go:569-574, the merge's gate of the task at index `ti`: "before it is read, each task whose attestation is
 complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step",
-so the read is asked wherever the gate is read, also where another task is not done and keeps the gate shut. Model
-first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go` `mergeAttested`)
-follows this copy. Where each other task is done or stands as on main, the gate opens on the task's own coverage, or
-where its own pull request merged to main (`onMain`): such a task stands as merged at its gate, also
-where the read of its own head lacks an input or no read of it stands, so its merge, the merge already made, moves the
-issue to verifying (LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). -/
+so the read is asked wherever the gate of a task not on main is read, also where another task is not done and keeps
+the gate shut. Model first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go`
+`mergeAttested`) follows this copy. Where each other task is done or stands as on main, the gate opens on the task's own
+coverage, or where its work is on main (`onMain`): such a task stands as merged at its gate, also where the read of its
+own head lacks an input or no read of it stands, so its merge, the merge already made, moves the issue to verifying
+(LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). No read of such a task is
+asked at its gate: no read of its head can send merged work back (main's `mergeAttested`,
+`workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1, read through `onMain`). -/
 def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := finishAttested st
   let t := st.s.tasks.getD ti default
-  st := queueAttestationRead st st.s t
+  st := if onMain t then st else queueAttestationRead st st.s t
   for u in st.s.tasks do
     if u.id != t.id && !inputDone u then
       return (false, st)
-  return ((onMain t || (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
+  return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
     taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
 
 /-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and
@@ -851,8 +934,10 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
       head := row.decision.head
     if head == "" && t.pullState != "" then
       head := t.pullHead
+    -- The loader's ancestry fact is about the passed head it read (WF-OM1): a new passed head drops it (INFRA-6532,
+    -- ProgressProof's control_flag_outlives_head).
     if implemented || !implements t then
-      t := { t with passedHead := head }
+      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
     changed := true
   if st.s.attests && merges t && lastStep && t.«at» < Int64.ofNat t.line.length then

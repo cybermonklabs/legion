@@ -47,7 +47,7 @@ func startRetro(t *testing.T, busy bool) (workflow.State, []workflow.Effect) {
 	t.Helper()
 	s := toldRecordState(busy)
 	pass := workflow.Report{Key: "tester-pass", Claim: "LEG-7/tester", Role: workflow.Tester, Task: "a", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "h2", Verdict: workflow.VerdictPass, Summary: "tests pass", Body: `{"head":"h2","verdict":"pass"}`, Write: workflow.WriteWritten,
+		Commit: "h2", Verdict: workflow.VerdictPass, Summary: "tests pass", Body: `{"head":"h2","verdict":"pass"}`,
 		Record: "rec-test", Version: 1, Session: "s-tester"}
 	s, effects := workflow.Step(s, workflow.NewReport(200, pass))
 	if busy {

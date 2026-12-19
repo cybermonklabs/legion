@@ -17,6 +17,7 @@ go_library(
 go_test(
     name = "daemon_test",
     srcs = [
+        "alert_test.go",
         "generate_test.go",
         "lean_test.go",
         "r9_inputs_test.go",

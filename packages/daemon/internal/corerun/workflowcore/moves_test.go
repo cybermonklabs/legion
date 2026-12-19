@@ -17,10 +17,10 @@ import (
 func testerFail(t *testing.T, r *rig) workflow.Report {
 	t.Helper()
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
-	tester := runOf(t, r.load(workflow.NewRestart(0)), string(claim.RoleTester))
+	tester := runOf(t, r.load(workflow.Event{}), string(claim.RoleTester))
 	return workflow.Report{Key: "handoff:LEGION-208:7:7:7:tester:testing:default:0:1:c3:fail", Claim: tester.Claim, Role: "tester", Task: "default",
 		Generation: 7, Serving: 7, Entry: 1, Commit: "c3", Verdict: workflow.VerdictFail, Summary: "two tests fail", Body: `{"head":"c3"}`,
-		Write: workflow.WriteWritten, Record: "rec-test", Version: 1, Session: "ses-tester"}
+		Record: "rec-test", Version: 1, Session: "ses-tester"}
 }
 
 // A tester's fail that returns the work counts the move back under its pair, as the engine counts

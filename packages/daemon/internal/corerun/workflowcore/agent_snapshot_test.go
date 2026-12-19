@@ -19,7 +19,7 @@ func TestLoadReadsBothRunningAgentIdentities(t *testing.T) {
 		_, err := tx.Exec(ctx, `update plan_steps set agent = 'reviewer' where issue = $1 and generation = 7 and task = 'default' and position = 2`, issueKey)
 		return err
 	})
-	s := r.load(workflow.NewRestart(0))
+	s := r.load(workflow.Event{})
 	step := s.Tasks[0].Line[1]
 	if step.Agent != "reviewer" || step.ClaimAgent != "implementer" {
 		t.Errorf("the implementation step names agents %q and %q, want reviewer and implementer", step.Agent, step.ClaimAgent)

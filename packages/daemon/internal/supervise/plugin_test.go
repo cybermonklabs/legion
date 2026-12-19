@@ -1,14 +1,13 @@
 package supervise
 
-// A claim whose recorded plugin contract differs from the daemon's — a post of the daemon's pass
-// reaching it out of a turn, or registering again still stale after its first relaunch — is
-// relaunched onto the current plugin the way one holding a moved address is (repoint): these
-// tests pin that it is relaunched at once through the launch path a death uses, charged nothing
-// the first time, charged as any launch failure the next time the relaunch was already made for
-// this daemon's contract and still did not land on it, ignored while a claim is still launching
-// (its own registration decides it), and that a current registration clears the mark the relaunch
-// left. Which claims the pass posts, and the relaunch a task raises, are the state table's
-// (TestAStaleClaimInEveryStateAndEvent).
+// A claim whose recorded plugin contract differs from the daemon's — re-adopted at boot with an
+// earlier daemon's contract (or none at all), or registering again still stale after its first
+// relaunch — is relaunched onto the current plugin the way one holding a moved address is
+// (repoint): these tests pin that it is relaunched at once through the launch path a death uses,
+// charged nothing the first time, charged as any launch failure the next time the relaunch was
+// already made for this daemon's contract and still did not land on it, ignored while a claim is
+// still launching (its own registration decides it), and that a current registration clears the
+// mark the relaunch left.
 
 import (
 	"context"
@@ -23,9 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A post that reaches a claim registered or later and out of a turn, on a plugin contract the
-// daemon does not speak — the controller's, or a claim whose turn ended after the pass posted it —
-// relaunches it at once, charged nothing: the process did nothing wrong, it simply predates this
+// A claim found re-adopted, registered or later, on a plugin contract the daemon does not speak is
+// relaunched at once, charged nothing: the process did nothing wrong, it simply predates this
 // daemon's plugin. The relaunch resumes the recorded session, since every one of these states has
 // already registered one, at the next generation. A claim in a turn is the one state this is not
 // true of — its relaunch waits for that turn
@@ -114,8 +112,8 @@ func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testin
 
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
-	if p := h.pending(); !p.Interrupted || p.ID == sent || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the stale-plugin relaunch = %+v, want the task taken back, unconfirmed and interrupted", p)
+	if p := h.pending(); !p.Interrupted || p.ID != sent || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after the stale-plugin relaunch = %+v, want the task %s taken back, unconfirmed and interrupted", p, sent)
 	}
 }
 
@@ -180,20 +178,20 @@ func (s *refusableCheckLaunchStore) CheckLaunch(ctx context.Context, c Claim) er
 // A relaunch the launch path refuses (a reserved tree cleanup, the same refusal
 // relaunchAfterFailure already pays for before its charge) leaves a stale claim exactly as it
 // found it: refreshPlugin's own checkLaunch runs before the Warn, the PluginRelaunchFor mark, and
-// the turn's interruption, so the refused attempt changes nothing. The claim here is in a task's
-// turn, so the refusal is met where the relaunch now runs — at the turn's end, the refused attempt
+// the turn's interruption, so the refused attempt changes nothing. The claim here is in a turn,
+// so the refusal is met where the relaunch now runs — at the turn's end, the refused attempt
 // leaving the claim idle on the stale contract — and the post that found it mid-turn refuses
-// nothing, because it only records that the relaunch waits. Once the refusal clears, the claim's
-// next task relaunches it for real (sendPending, StaleTask). The claim is restored with its turn's
-// result recorded (Delivery.Ran), so that end retires the task and runs the held relaunch: a
-// restored confirmation with no recorded result would hold both for that result first.
+// nothing, because it only records that the relaunch waits. Once the refusal clears, the sweep's
+// re-post (refreshStalePlugins in internal/daemon) relaunches it for real. The claim is restored
+// with its turn's result recorded (Delivery.Ran), so that end retires the task and runs the held
+// relaunch: a restored confirmation with no recorded result would hold both for that result
+// first.
 func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
 	c := fixture(StateWorking)
 	c.PluginContract = 1
 	c.Pending.Ran = true
-	c.LastTurnStart = epoch
 	if err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +202,6 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	store := &refusableCheckLaunchStore{memStore: h.store, refuse: true}
 	h.m.deps.Store = store
 	h.m.deps.PluginContract = 24
-	h.m.deps.PluginRelaunchable = true
 
 	if err := h.handle(StalePlugin{Claim: h.token, Trigger: "boot"}); err != nil {
 		t.Fatalf("StalePlugin while the turn runs = %v, want nil: the relaunch waits for the turn", err)
@@ -228,17 +225,16 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	}
 
 	store.refuse = false
-	h.conns.Register(h.token, h.conn)
-	if err := h.handle(RequestDeliver{Claim: h.token, Task: "review the pull request", ID: "outbox:42", Row: 42, Generation: 7}); err != nil {
-		t.Fatalf("a task once the refusal clears = %v, want nil", err)
+	if err := h.handle(StalePlugin{Claim: h.token, Trigger: "sweep"}); err != nil {
+		t.Fatalf("StalePlugin once the refusal clears = %v, want nil", err)
 	}
 	h.wantState(StateLaunching)
 	if claim := h.claim(); claim.PluginRelaunchFor != 24 || claim.Generation != 4 {
-		t.Fatalf("claim after the task's relaunch = %+v, want PluginRelaunchFor 24 at generation 4", claim)
+		t.Fatalf("claim after the sweep relaunch = %+v, want PluginRelaunchFor 24 at generation 4", claim)
 	}
 	h.wantCalls("Resume", 1)
-	if lines := h.logs.lines("relaunching it onto the current plugin", "trigger=task"); len(lines) != 1 {
-		t.Fatalf("logged %v, want exactly one relaunching line, the task's, once the refusal clears", lines)
+	if lines := h.logs.lines("relaunching it onto the current plugin"); len(lines) != 1 {
+		t.Fatalf("logged %v, want exactly one relaunching line once the refusal clears", lines)
 	}
 }
 
@@ -298,7 +294,7 @@ func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *test
 	wantStale := func(err error) {
 		t.Helper()
 		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(1, 24) {
+		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(1, 24) {
 			t.Fatalf("register = %v, want the stale-plugin refusal naming 1 and 24", err)
 		}
 	}
@@ -341,7 +337,7 @@ func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t
 		CapabilityHash: []byte("capability"), PluginContract: 1,
 	})
 
-	if refusal := testwait.Receive(t, "the early answer", answered); !errors.Is(refusal, claim.StalePluginRegistration(1, 24)) {
+	if refusal := testwait.Receive(t, "the early answer", answered); !errors.Is(refusal, claim.StalePluginContract(1, 24)) {
 		t.Fatalf("the early answer = %v, want the stale-plugin refusal naming 1 and 24", refusal)
 	}
 	if testwait.Holds(testwait.Bounded(t, 300*time.Millisecond, time.Second), testwait.Poll, func() bool { return len(stops) > 0 }) {
@@ -351,7 +347,7 @@ func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t
 	if loc := testwait.Receive(t, "the stop once the refusal is written", stops); loc != registered {
 		t.Fatalf("the relaunch stopped %+v, want the process that registered, %+v", loc, registered)
 	}
-	if err := testwait.Receive(t, "the decision's end", done); !errors.Is(err, claim.StalePluginRegistration(1, 24)) {
+	if err := testwait.Receive(t, "the decision's end", done); !errors.Is(err, claim.StalePluginContract(1, 24)) {
 		t.Fatalf("the decision answered %v, want the stale-plugin refusal", err)
 	}
 	h.wantState(StateLaunching)
@@ -371,7 +367,7 @@ func TestAStaleRegistrationWithNoDeclaredContractNamesIt(t *testing.T) {
 		CapabilityHash: []byte("capability"), PluginContract: 0,
 	})
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(0, 24) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(0, 24) {
 		t.Fatalf("register with no declared contract = %v, want the refusal naming 0 and 24", err)
 	}
 }

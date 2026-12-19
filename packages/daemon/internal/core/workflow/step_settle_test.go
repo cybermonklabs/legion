@@ -488,7 +488,7 @@ func settleSequences() []sequence {
 				"the issue's other runs",
 			control: "the place starting again is never read, so the run its task stands in stays; or every run of the task ends",
 			start:   twoStanding,
-			steps: []step{{NewSettleStart(300, "a", 4), with(twoStanding, func(s *State) {
+			steps: []step{{NewSettleStartAgain(300, "a", 4, 0, ""), with(twoStanding, func(s *State) {
 				s.OpenRuns = []OpenRun{bRun}
 				s.LastEffect = 1
 			}), []Effect{stoppedEnd(1, reviewerStands)}}},
@@ -497,7 +497,7 @@ func settleSequences() []sequence {
 			name:    "with no place starting again, or one no open run stands at, a settle ends no run its task stands in",
 			control: "a settle with no place starting again ends a standing run; or a place starting again ends a run at another place",
 			start:   twoStanding,
-			steps:   []step{unchanged(300, twoStanding), unchangedBy(NewSettleStart(310, "a", 3), twoStanding)},
+			steps:   []step{unchanged(300, twoStanding), unchangedBy(NewSettleStartAgain(310, "a", 3, 0, ""), twoStanding)},
 		},
 		{
 			name: "a place starting again ends its runs whatever their generation, and though their retro of no phase is open; " +
@@ -506,11 +506,11 @@ func settleSequences() []sequence {
 				"again is read on the issue's generation alone",
 			start: retroRestarts,
 			steps: []step{
-				{NewSettleStart(300, "a", 5), with(retroRestarts, func(s *State) {
+				{NewSettleStartAgain(300, "a", 5, 0, ""), with(retroRestarts, func(s *State) {
 					s.OpenRuns = []OpenRun{ownRetro}
 					s.LastEffect = 1
 				}), []Effect{stoppedEnd(1, earlierRetroAt5)}},
-				{NewSettleStart(310, "a", 0), with(retroRestarts, func(s *State) {
+				{NewSettleStartAgain(310, "a", 0, 0, ""), with(retroRestarts, func(s *State) {
 					s.OpenRuns = nil
 					s.LastEffect = 2
 				}), []Effect{stoppedEnd(2, ownRetro)}},
@@ -520,7 +520,7 @@ func settleSequences() []sequence {
 			name:    "a settle before a start runs the run end alone: it releases no held retro and makes no carried join",
 			control: "the settle before a start runs a settle's other passes",
 			start:   heldAndCarried,
-			steps:   []step{unchangedBy(NewSettleStart(300, "a", 5), heldAndCarried)},
+			steps:   []step{unchangedBy(NewSettleStartAgain(300, "a", 5, 0, ""), heldAndCarried)},
 		},
 		{
 			name:    "while the issue's tree lingers, the issue's own run its task stands in ends, and an open retro of no phase stays",
@@ -556,7 +556,7 @@ func settleSequences() []sequence {
 			name:    "the place starting again ends its run whose task is still owed, withdrawing that task as run end first",
 			control: "a run the place starting again ends keeps its owed task's obligation open",
 			start:   owedStands,
-			steps:   []step{{NewSettleStart(300, "a", 4), owedEnded(owedStands), owedEndEffects}},
+			steps:   []step{{NewSettleStartAgain(300, "a", 4, 0, ""), owedEnded(owedStands), owedEndEffects}},
 		},
 		{
 			name: "a relaunch's settle (the engine's startAgainAt) ends the run it starts again at that run's own entry and role, " +

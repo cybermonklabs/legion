@@ -19,8 +19,8 @@
 # - seeded: the deep comparison: the binaries but their TestLean_ tests run over seeds from this
 #   run's clock (LEANCOPY_SEED) for 20 minutes (LEANCOPY_DURATION); the seeds that fail are kept in
 #   the test's undeclared outputs (LEANCOPY_FAILURES).
-# - fuzz: the deep fuzz: the entry's fuzz target for 30 minutes; a failing input is kept in the
-#   test's undeclared outputs.
+# - fuzz: the deep fuzz: the entry's fuzz target for 30 minutes with four workers; a failing input
+#   is kept in the test's undeclared outputs.
 # - models: the model entries' modules are built (their lean_module targets are this test's data);
 #   no model entry at all fails, as UNKNOWN: no model was built.
 #
@@ -136,8 +136,10 @@ case $mode in
     echo "LEANCOPY_SEED=$LEANCOPY_SEED LEANCOPY_DURATION=$LEANCOPY_DURATION"
     for index in "${!binaries[@]}"; do run "$index" "$index" -test.v=test2json -test.skip '^TestLean_' & done
     ;;
-  # The CPUs this test is granted: nproc reads the affinity and the cgroup's cpu.max.
-  fuzz) [ -z "$fuzz_index" ] || fuzz 30m "$(nproc)" & ;;
+  # Four workers on any box, the CPUs of the hosted runner the scheduled run takes: each worker is
+  # a process with the Lean runtime, and one for each CPU a large box reports (nproc reads 288 on a
+  # dev box with no CPU limit) fills its memory and stalls the run.
+  fuzz) [ -z "$fuzz_index" ] || fuzz 30m 4 & ;;
 esac
 wait
 

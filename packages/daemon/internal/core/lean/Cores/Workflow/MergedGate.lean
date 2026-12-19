@@ -26,8 +26,10 @@ made (`takeMerge`) where the issue's pull request merged to main.
 - `merged_gate_takes_merge`: under the loader's contract on a `Settle`'s state (`GatePullLoaded`, LEGION's decision of
   2026-12-17 05:01Z: a task at its merge's gate has its own pull request loaded), the move of such a task (`MergedAtGate`:
   its merge next, no link holding the close, no hold of the owner's retro) takes the merge already made: the task is
-  verifying, `take_merge` is emitted, and no start is owed. `Faults/MergedGateUnloaded.lean` breaks the contract: the
-  merger's start is owed (`unloaded_owes_merger`), and the statement without the contract is refuted.
+  verifying, `take_merge` is emitted, and no start is owed. Since LEGION's decision of 2026-12-18 01:51Z the move reads
+  the moving task's own pull request (`takesMergeAtMove s t`), so the take holds with the contract broken too:
+  `Witnesses/MergedGateUnloaded.lean` (`unloaded_takes_merge`), which before that rule was the planted fault showing
+  the contract was needed.
 - `revoke_skips_merged`: the second question of the review (its B5): a task that stands as on main, which holds no task
   that needs it (`inputDone`), is never returned by the revoke (`returnInputs`): `revocable` is false for it
   (`revocable_false_of_standsOnMain`), and the return of a failure's inputs leaves it as it was, over every stepping
@@ -71,7 +73,7 @@ theorem gate_frame (st : Stepping) (ti : Nat)
       AttestationComplete (finishAttested st).s ((finishAttested st).s.tasks.getD ti default)) ∧
     (mergeAttested st ti).2 =
       (let F := finishAttested st; queueAttestationRead F F.s (F.s.tasks.getD ti default)) := by
-  refine ⟨?_, mergeAttested_reads st ti⟩
+  refine ⟨?_, by rw [mergeAttested_reads]; simp only [hm, Bool.false_eq_true, ↓reduceIte]⟩
   rw [gate_iff]
   unfold GateOpensAt GateOpen
   rw [hm]
@@ -175,7 +177,8 @@ instance (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) : 
 /-- Under the loader's contract, the gate that lets such a task through takes the merge: from every stepping (the
 settle's own at the task's move among them, `settleAt`, whose state's pull request is the `Settle`'s), the move on
 (`moveOn`) leaves the task verifying, emits `take_merge`, and owes no start: the merger is not started for a merge
-already made (LEGION's decision of 2026-12-17 05:01Z). `Faults/MergedGateUnloaded.lean` shows the contract is needed. -/
+already made (LEGION's decision of 2026-12-17 05:01Z). Since the take reads the moving task's own pull request (LEGION
+2026-12-18 01:51Z) the contract is no longer needed: `Witnesses/MergedGateUnloaded.lean`. -/
 theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (h : MergedAtGate x j) (hL : GatePullLoaded x.s) : TakesMerge x j c n w := by
   obtain ⟨hj, hN, ha, hr, hw, hs, hm, ho, hc, hmerge, hhold, hrr⟩ := h
@@ -233,8 +236,8 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
     (fun hb => hb.2.2.1 hph)
     (by
       rw [hph]
-      unfold takesMergeNow takesMergeAtMove
-      simp [hpr, hcl, hpst, hpib, hm'.1, hm'.2, hc, hrr])
+      unfold takesMergeNow takesMergeAtMove onMainByOwnPullRequest
+      split <;> simp [hpr, hcl, hpst, hpib, hm'.1, hm'.2, hc, hrr])
   obtain ⟨hs', he'⟩ := hout
   refine ⟨?_, ?_, ?_⟩
   · rw [hs']

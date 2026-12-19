@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -8,10 +9,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// LEGION's decision of 2026-12-17 23:07Z (INFRA-3570), site (ii): a reviewer's completion whose round
-// moves nothing asks for the round's obligation (round), which the composed route opens; a move on or
-// a return asks for none, and neither does a task still owed. The states are the Lean copy's site (ii)
-// cases (infra-6532/row7-row8-fix 0c7a203b); the dump is mergedStandsDump's.
+// Site (ii): a reviewer's completion whose round moves nothing asks for the round's obligation
+// (round), which no route opens; a move on or a return asks for none, and neither does a task still
+// owed. The states are the Lean copy's site (ii) cases; the dump is mergedStandsDump's.
 
 const msRoundWordsC = "task c's review round at place 1 has answered nothing: no task moved and none returned. " +
 	"Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. " +
@@ -161,7 +161,7 @@ func TestRoundHeadGap(t *testing.T) {
 			Rows: []Row{{Task: "d", Place: 1, Role: Reviewer, Decision: d}}}
 	}
 	report := Report{Key: "reviewer-1", Claim: "v", Role: Reviewer, Task: "d", Generation: 3, Serving: 3, Entry: 1, Commit: "h1",
-		Body: "{}", Write: WriteWritten, Record: "rec", Version: 1, Session: "s"}
+		Body: "{}", Record: "rec", Version: 1, Session: "s"}
 	for _, c := range []struct {
 		name string
 		d    ReviewDecision
@@ -180,7 +180,7 @@ func TestRoundHeadGap(t *testing.T) {
 			if m := effects[2].Moot; m != (core.Moot{Kind: string(EffectRound), Subject: "L-7/d/reviewer/round", Episode: int64(effects[0].ID), By: core.NoLongerWanted}) {
 				t.Errorf("the rejoin moots %+v; want d's round episode %d", m, effects[0].ID)
 			}
-			if o := effects[0].Owe; o != (Owe{Claim: "v", Role: Reviewer, Task: "d", Place: 1, Phase: Reviewing, Entry: 1}) {
+			if o := effects[0].Owe; !reflect.DeepEqual(o, Owe{Claim: "v", Role: Reviewer, Task: "d", Place: 1, Phase: Reviewing, Entry: 1}) {
 				t.Errorf("the round owes %+v; want the reviewer v's run d/1 entry 1", o)
 			}
 		})

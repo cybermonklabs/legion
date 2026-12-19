@@ -75,9 +75,9 @@ func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 const phaseStepKeyVersion = 20261203085337
 
 // noRoundCountVersion is the migration that drops the round counts of phases and plan_tasks
-// (internal/store/migrations/20261217002208_no_round_count.up.sql), columns the architect
+// (internal/store/migrations/20261217084908_no_round_count.up.sql), columns the architect
 // upgrade's fill names, so a rollback past that fill runs its way back first.
-const noRoundCountVersion = 20261217002208
+const noRoundCountVersion = 20261217084908
 
 // phaseStepKeyWayBack is the way back the header of phaseStepKeyVersion carries
 // (migrations.WayBack): it keeps the row of each role with the highest entry, writes the key

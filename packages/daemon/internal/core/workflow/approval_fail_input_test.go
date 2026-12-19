@@ -36,7 +36,7 @@ func reviewerReportAt(head string) workflow.Report {
 	return workflow.Report{
 		Key: workflow.Reviewer + "-1", Claim: "v", Role: workflow.Reviewer, Task: "d",
 		Generation: 3, Serving: 3, Entry: 1, Commit: head, Body: "{}",
-		Write: workflow.WriteWritten, Record: "rec", Version: 1, Session: "s",
+		Record: "rec", Version: 1, Session: "s",
 	}
 }
 

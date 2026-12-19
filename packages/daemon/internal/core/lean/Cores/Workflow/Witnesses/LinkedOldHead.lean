@@ -3,12 +3,14 @@ import Cores.Workflow.Rows.Fixtures
 /-!
 # A linked review at an old head keeps the review marks it consumed (LEGION, 2026-12-18 22:53Z)
 
-`reviewOn` consumes a review before it decides who decides: it marks the pull request's newest deciding review
-(`seenAt`, `seenId`; INFRA-3570 spec v109, R27: "Of two reviews that decide one run, the later one decides, in GitHub's
-order"). A review the review App posted for the reviewer at a head the pull request has left is then set aside at that
-head (`decision.refused`). For a linked pull request the copy wrote that refusal on the pull request as it stood before
-the consumption, so the marks it had just written were lost, and an older review could decide after it. The copy now
-writes the refusal on the pull request as the consumption left it, as it does for the task's own pull request.
+`reviewOn` consumes a review that decides, and Legion's own review at a head the pull request has left: it marks the
+pull request's newest deciding review (`seenAt`, `seenId`; INFRA-3570 spec v109, R27: "Of two reviews that decide one
+run, the later one decides, in GitHub's order"). A review the review App posted for the reviewer at a head the pull
+request has left is consumed and then set aside at that head (`decision.refused`). For a linked pull request the copy
+wrote that refusal on the pull request as it stood before the consumption, so the marks it had just written were lost,
+and an older review could decide after it. The copy now writes the refusal on the pull request as the consumption left
+it, as it does for the task's own pull request. A review that decides nothing is not consumed
+(`Witnesses/ConsumeDeciding.lean`).
 
 The case: task `a` at its review (place 2), the reviewer's run of entry 1, its own pull request `acme/app#7` open at
 `h2`, and `acme/lib#3` linked, open at `l2`. The review App's approval of `acme/lib#3` for the reviewer's claim and

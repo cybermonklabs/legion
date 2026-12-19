@@ -46,27 +46,27 @@ func (c completion) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (inta
 }
 
 // AlreadyRecordedCode is the code of a completion the workflow core holds as recorded already: its
-// key spent by an earlier apply, or a merger's completion sent again that the merger's receipt
-// says the core took (workflow.Recorded). The completion route answers it in its own words.
+// key spent by an earlier apply (Answer.Recorded), or a merger's completion sent again that the
+// merger's receipt says the core took, which the step refuses with this code itself, unspent. The
+// completion route answers either in its own words.
 const AlreadyRecordedCode = "HANDOFF_ALREADY_RECORDED"
 
 // CompletionResult is the intake result of result, the runner's apply of f. A completion already
-// recorded is a 409 AlreadyRecordedCode refusal, since intake.ApplyHandlers carries a handler's
-// refusal and no handler's Duplicate. A refusal is answered with its status, code and words. Each
-// leaves the fact's key unmarked where the runner left its own unspent, so the same completion is
-// judged again. A taken completion names each role whose task on f's task it owes, in the order the
-// core owes them (intake.Result.Started): the next workers the completion started, one where the
-// core owes one.
+// recorded, its key spent before, is a 409 AlreadyRecordedCode refusal, since intake.ApplyHandlers
+// carries a handler's refusal and no handler's Duplicate. A refusal of the step is answered with its
+// status, code and words, and leaves the fact's key unmarked where the runner left its own unspent,
+// so the same completion is judged again. A taken completion names each role whose task on f's task
+// it owes, in the order the core owes them (intake.Result.Started): the next workers the completion
+// started, one where the core owes one.
 func CompletionResult(result corerun.Result[composed.WorkflowEffect], f intake.HandoffComplete) intake.Result {
 	answer := AnswerOf(result)
-	unspent := !result.Spent && !result.Repeat
 	if answer.Recorded {
 		return intake.Result{Refusal: &intake.Refusal{Status: 409, Code: AlreadyRecordedCode,
-			Message: "this completion was already received; this call changed nothing"}, Unspent: unspent}
+			Message: "this completion was already received; this call changed nothing"}}
 	}
 	if answer.Refusal != nil {
 		return intake.Result{Refusal: &intake.Refusal{Status: int(answer.Refusal.Status), Code: answer.Refusal.Code,
-			Message: answer.Refusal.Words}, Unspent: unspent}
+			Message: answer.Refusal.Words}, Unspent: !result.Spent}
 	}
 	var started []claim.Role
 	for _, effect := range result.Effects {

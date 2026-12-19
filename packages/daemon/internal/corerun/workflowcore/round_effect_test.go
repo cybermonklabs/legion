@@ -1,6 +1,7 @@
 package workflowcore_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -31,10 +32,10 @@ func roundRig(t *testing.T) (*rig, func(key string) workflow.Report) {
 	r := newRig(t, phase.Reviewing, nil)
 	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c3"})
-	reviewer := runOf(t, r.load(workflow.NewRestart(0)), string(claim.RoleReviewer))
+	reviewer := runOf(t, r.load(workflow.Event{}), string(claim.RoleReviewer))
 	return r, func(key string) workflow.Report {
 		return workflow.Report{Key: key, Claim: reviewer.Claim, Role: string(claim.RoleReviewer), Task: "default", Generation: 7,
-			Serving: 7, Entry: 1, Commit: "c3", Body: `{"head":"c3"}`, Write: workflow.WriteWritten, Record: "rec-" + key,
+			Serving: 7, Entry: 1, Commit: "c3", Body: `{"head":"c3"}`, Record: "rec-" + key,
 			Version: 1, Session: "ses-reviewer"}
 	}
 }
@@ -135,5 +136,20 @@ func TestARoundTheReviewerAnswersInTimeClosesAndTellsNoOne(t *testing.T) {
 	}
 	if told := ownerNotices(r, entry.ID); told != 0 {
 		t.Fatalf("the answered round's work point told the architect %d times; want none", told)
+	}
+}
+
+// An effect kind the runner has no rule for is not lost: the runner's view carries it, and its
+// carry refuses it with an error that names the kind, so the apply fails. The round above is the
+// control: a kind the runner drops by name stays uncarried.
+func TestAnEffectKindWithNoRuleFailsItsCarry(t *testing.T) {
+	t.Parallel()
+	unlisted := workflow.Effect{ID: 9, Kind: "unlisted"}
+	if view := (workflowcore.Core{}).Effect(unlisted); !view.Carry || view.Keep {
+		t.Fatalf("the runner's view of an unlisted kind is %+v; want it carried and not kept, so its carry refuses it", view)
+	}
+	err := (workflowcore.Core{}).Carry(t.Context(), nil, "LEG-7", 0, unlisted)
+	if err == nil || !strings.Contains(err.Error(), `"unlisted"`) {
+		t.Fatalf("carrying an unlisted kind answered %v; want a refusal that names the kind", err)
 	}
 }

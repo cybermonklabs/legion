@@ -24,7 +24,7 @@ theorem move_deadline_breaks_obligation_kept : ¬ Kept stepMoveDeadline := by
   have hmoved : find? task (stepMoveDeadline defaultLimits (stateAt stepMoveDeadline defaultLimits
       moveDeadlineRun 1) (pointEvent 121000 task pointWork)).1.entries =
       some { newEntry defaultLimits 1000 121000 (deliver task) with
-        deadline := 3891001, workDue := true } := by decide
+        deadline := 2021001, workDue := true } := by decide
   rcases (hkept defaultLimits _ (pointEvent 121000 task pointWork) task _ hx).1 with
       ⟨x', hx', hfix⟩ | ⟨hnone, -⟩
   · rw [hmoved] at hx'

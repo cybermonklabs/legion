@@ -337,103 +337,112 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 const built = "built"
 
 var rebuildFields = map[string]string{
-	"mu":                    "kept: the lock the decision holds",
-	"idle":                  "kept: the waiters of that lock",
-	"decidingMu":            "kept: the lock of the decision's event",
-	"deciding":              "kept: the event of the decision that holds the lock",
-	"section":               "kept: the name of the section outside Handle that holds the lock",
-	"ctx":                   "kept: the value NewMachine was given",
-	"deps":                  "kept: the value NewMachine was given",
-	"log":                   "kept: the value NewMachine was given",
-	"onDurableState":        "kept: the daemon installs it after NewMachine",
-	"keptPlace":             "kept: the waiting launch position, independent of a claim write",
-	"view":                  "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
-	"stopping":              "kept: true only inside a runtime call of the decision",
-	"seq":                   "kept: a timer armed before the rebuild stays fenced out by its sequence",
-	"goroutines":            "kept: sends and revocations still running report to it",
-	"registrationEvents":    "kept: Taken callbacks of the registration still running report to it",
-	"startMu":               "kept: a start's cancel belongs to the decision that holds mu",
-	"cancelStart":           "kept: a start's cancel belongs to the decision that holds mu",
-	"startStopped":          "kept: a start's cancel belongs to the decision that holds mu",
-	"turnOutcomeDecided":    "kept: a test's hook",
-	"launchWritten":         "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
-	"answering":             "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",
-	"turnOutcomeFailed":     "kept: HandleTurnOutcome reads it and clears it after the rebuild",
-	"storeFaultTold":        "kept: the hour bound of a session store's notice",
-	"sentThrough":           "kept: the stream's registration sequence goes on rising in this daemon's run",
-	"answer":                "kept: what this daemon observed of the agent",
-	"steppedAt":             "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
-	"openCalls":             "kept: what this daemon observed of the agent",
-	"podPark":               "kept: settled by unlock against the rebuilt claim",
-	"queueTold":             "kept: settled by unlock against the rebuilt claim",
-	"parkedWake":            "kept: settled by unlock against the rebuilt claim, which writes the drop line of a logged join the rebuild dropped",
-	"previous":              "kept: a process this daemon let go still runs in this runtime, but for the row's own",
-	"stopUnconfirmed":       "kept: goes with previous",
-	"registration":          "kept: where the row records its process, whose shim sends no second hello",
-	"registrationRefused":   "kept: where the row records its process",
-	"identity":              "kept: where the row records its process",
-	"enrollmentSent":        "kept: where the row records its process",
-	"helloKey":              "kept: where the row records its process",
-	"podLoad":               "kept: where the row records its process, since a load has a bound once started",
-	"askDelivered":          "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
-	"bootRelaunchOwed":      "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
-	"refusal":               "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
-	"rereadOwed":            "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
-	"rereadDropped":         "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
-	"writesWaitUntil":       "set by the rebuild: the state of the rule itself, the end of the window after a read that lands (D5)",
-	"registeredPods":        built + ": the row's joined with memory's, and no fake process registers in a pod",
-	"claim":                 built,
-	"timers":                built + ": the rebuild disarms every timer, the window's end (TimerWindowEnd) among them, and the build arms none of that kind",
-	"send":                  built,
-	"helloDuringSend":       built,
-	"heldSend":              built,
-	"unsaved":               built,
-	"owedWrite":             built,
-	"rowState":              built,
-	"awaitingRecord":        built + ": the acts a refused decision would have made once its record was written are dropped (D6)",
-	"sessionFrom":           built,
-	"lostCause":             built,
-	"launchProfiles":        "kept: a launch this machine started may still send its final totals, whose row names the profile it ran",
-	"reviewRaising":         built,
-	"reviewRaisedFor":       built,
-	"reviewRefused":         built,
-	"committing":            "kept: the answer of the launch of the generation it names and of the phase entry it was read for, which the row records the process of where it names that generation; at another generation or entry it is read again (roleCommits)",
-	"staleTaskRaising":      built,
-	"refusedEarlierRelease": built,
-	"outstanding":           built,
-	"answeredBusy":          built,
-	"resulted":              built,
-	"ranTask":               built,
-	"completedTask":         built + ": a rebuild has no proven result of an outstanding prompt",
-	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",
-	"restoredDoubt":         built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
-	"carryPending":          built,
-	"askFirst":              built,
-	"unansweredAsks":        built,
-	"held":                  built,
-	"heldLaunch":            built,
-	"staleRelaunch":         built,
-	"turnRepoint":           built,
-	"busyTurn":              built,
-	"turnsDelivery":         built,
-	"cutTurnOf":             built,
-	"carried":               built,
-	"compacting":            built,
-	"lostCompaction":        built,
-	"heldStopBack":          built,
-	"processGone":           built,
-	"goneDeath":             built,
-	"relaunch":              built + ", and set for a row that names a launch no process carries (D4)",
-	"podRoundWaiting":       built,
-	"awaitsPod":             built,
-	"wake":                  built,
-	"pluginRelaunch":        built,
-	"heldNames":             built,
-	"unheldDelivery":        built,
-	"refusalLogged":         built,
-	"unagedSession":         built,
-	"admitted":              built,
-	"stale":                 built,
+	"mu":                     "kept: the lock the decision holds",
+	"idle":                   "kept: the waiters of that lock",
+	"decidingMu":             "kept: the lock of the decision's event",
+	"deciding":               "kept: the event of the decision that holds the lock",
+	"section":                "kept: the name of the section outside Handle that holds the lock",
+	"ctx":                    "kept: the value NewMachine was given",
+	"deps":                   "kept: the value NewMachine was given",
+	"log":                    "kept: the value NewMachine was given",
+	"onDurableState":         "kept: the daemon installs it after NewMachine",
+	"keptPlace":              "kept: the waiting launch position, independent of a claim write",
+	"view":                   "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
+	"stopping":               "kept: true only inside a runtime call of the decision",
+	"turnsEnded":             "kept: a count the daemon reads across decisions",
+	"seq":                    "kept: a timer armed before the rebuild stays fenced out by its sequence",
+	"goroutines":             "kept: sends and revocations still running report to it",
+	"registrationEvents":     "kept: Taken callbacks of the registration still running report to it",
+	"startMu":                "kept: a start's cancel belongs to the decision that holds mu",
+	"cancelStart":            "kept: a start's cancel belongs to the decision that holds mu",
+	"startStopped":           "kept: a start's cancel belongs to the decision that holds mu",
+	"turnOutcomeDecided":     "kept: a test's hook",
+	"launchWritten":          "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
+	"answering":              "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",
+	"turnOutcomeFailed":      "kept: HandleTurnOutcome reads it and clears it after the rebuild",
+	"storeFaultTold":         "kept: the hour bound of a session store's notice",
+	"sentThrough":            "kept: the stream's registration sequence goes on rising in this daemon's run",
+	"answer":                 "kept: what this daemon observed of the agent",
+	"steppedAt":              "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
+	"openCalls":              "kept: what this daemon observed of the agent",
+	"podPark":                "kept: settled by unlock against the rebuilt claim",
+	"refreshCredit":          "kept: settled by unlock against the rebuilt claim",
+	"queueTold":              "kept: settled by unlock against the rebuilt claim",
+	"parkedWake":             "kept: settled by unlock against the rebuilt claim, which writes the drop line of a logged join the rebuild dropped",
+	"previous":               "kept: a process this daemon let go still runs in this runtime, but for the row's own",
+	"stopUnconfirmed":        "kept: goes with previous",
+	"registration":           "kept: where the row records its process, whose shim sends no second hello",
+	"registrationRefused":    "kept: where the row records its process",
+	"identity":               "kept: where the row records its process",
+	"enrollmentSent":         "kept: where the row records its process",
+	"helloKey":               "kept: where the row records its process",
+	"podLoad":                "kept: where the row records its process, since a load has a bound once started",
+	"askDelivered":           "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
+	"adoptionBackgroundHold": "kept: a refused claim write must not repeat an adoption hold log or notice",
+	"adoptionTurnHold":       "kept: a refused claim write must neither restart the delivery's turn wait nor repeat its notice",
+	"bootRelaunchOwed":       "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
+	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
+	"rereadOwed":             "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
+	"rereadDropped":          "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
+	"writesWaitUntil":        "set by the rebuild: the state of the rule itself, the end of the window after a read that lands (D5)",
+	"registeredPods":         built + ": the row's joined with memory's, and no fake process registers in a pod",
+	"claim":                  built,
+	"timers":                 built + ": the rebuild disarms every timer, the window's end (TimerWindowEnd) among them, and the build arms none of that kind",
+	"send":                   built,
+	"helloDuringSend":        built,
+	"heldSend":               built,
+	"unsaved":                built,
+	"owedWrite":              built,
+	"rowState":               built,
+	"awaitingRecord":         built + ": the acts a refused decision would have made once its record was written are dropped (D6)",
+	"sessionFrom":            built,
+	"lostCause":              built,
+	"launchProfiles":         "kept: a launch this machine started may still send its final totals, whose row names the profile it ran",
+	"reviewRaising":          built,
+	"reviewRaisedFor":        built,
+	"reviewRefused":          built,
+	"committing":             "kept: the answer of the launch of the generation it names and of the phase entry it was read for, which the row records the process of where it names that generation; at another generation or entry it is read again (roleCommits)",
+	"refusedEarlierRelease":  built,
+	"outstanding":            built,
+	"answeredBusy":           built,
+	"ranTask":                built,
+	"completedTask":          built + ": a rebuild has no proven result of an outstanding prompt",
+	"workAdvance":            built + ": reread reapplies any later invalidation after rebuilding",
+	"restoredDoubt":          built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
+	"carryPending":           built,
+	"askFirst":               built,
+	"unansweredAsks":         built,
+	"held":                   built,
+	"heldLaunch":             built,
+	"staleRelaunch":          built,
+	"turnRepoint":            built,
+	"busyTurn":               built,
+	"turnsDelivery":          built,
+	"cutTurnOf":              built,
+	"carried":                built,
+	"compacting":             built,
+	"lostCompaction":         built,
+	"heldStopBack":           built,
+	"processGone":            built,
+	"goneDeath":              built,
+	"relaunch":               built + ", and set for a row that names a launch no process carries (D4)",
+	"podRoundWaiting":        built,
+	"awaitsPod":              built,
+	"wake":                   built,
+	"pluginRelaunch":         built,
+	"heldNames":              built,
+	"unheldDelivery":         built,
+	"refusalLogged":          built,
+	"agentCopy":              built + ": read off the row's pending task, as a daemon start reads it",
+	"unagedSession":          built,
+	"admitted":               built,
+	"stale":                  built,
+	"lastSend":               "kept: a later send fences an older attempt after its outcome",
+	"markedThrough":          built,
+	"prompts":                built,
+	"waitedOut":              built,
+	"shimCopy":               built + ": read off the row's pending task, a record that may stand for a task a prompt was put to",
+	"replaced":               built,
 }
 
 // fieldValue is the value of the field numbered i of v, a Machine, unexported as it is.
@@ -526,7 +535,7 @@ func (c *orderedConn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	return c.Conn.GetState(ctx)
 }
 
-func (c *orderedConn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (c *orderedConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	c.note("prompt " + deliveryID)
 	return c.Conn.Prompt(ctx, deliveryID, message)
 }
@@ -814,12 +823,12 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 	if !owed {
 		t.Fatalf("control: the failed retirement of %s left no retirement owed", held)
 	}
-	// A write that moved the delivery to a new id committed, and its answer was lost: the row
-	// holds another delivery than the one the repair retires.
+	// A write of another delivery committed, and its answer was lost: the row holds another
+	// delivery than the one the repair retires.
 	h.store.mu.Lock()
-	rotated := h.store.deliveries[h.token]
-	rotated.ID = "delivery-rotated"
-	h.store.deliveries[h.token] = rotated
+	other := h.store.deliveries[h.token]
+	other.ID = "delivery-other"
+	h.store.deliveries[h.token] = other
 	h.store.mu.Unlock()
 
 	_ = h.staleTimer()
@@ -843,12 +852,13 @@ func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.
 }
 
 // The rebuild gives back what the refused decision held of the gates the daemon's machines share:
-// a start parked at the issue pod's gate leaves the gate, and the wake wait the daemon was told of
-// and the paced wake's place in the pacing both go back, so the refusal leaks none of them.
+// a start parked at the issue pod's gate leaves the gate, and a refresh credit, the wake wait the
+// daemon was told of and the paced wake's place in the pacing all go back, so the refusal leaks
+// none of them.
 func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 	t.Parallel()
-	t.Run("a told wake wait and a paced wake", func(t *testing.T) {
-		h := pacedHarness(t, wakeRate)
+	t.Run("a refresh credit, a told wake wait and a paced wake", func(t *testing.T) {
+		h, gate := gatedHarness(t, wakeRate)
 		s := &refusingStore{memStore: h.store, err: checkRefusal()}
 		var mu sync.Mutex
 		queued, letOut := 0, 0
@@ -870,7 +880,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		h.start(h.store.load(h.token))
 		h.reach(StateIdle)
 		h.m.deps.PluginContract = refreshContract
-		h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+		h.mustRefreshPass(gate, "sweep")
 		waiting := h.wantWaitingWake(WakePluginRefresh)
 		mu.Lock()
 		told, endedBefore := queued, letOut
@@ -885,6 +895,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 			t.Fatalf("the turn's outcome returned %v, want the store's refusal", err)
 		}
 
+		gate.wantAsks(t, "the refused decision", refreshAsks{asked: 1, granted: 1, released: 1})
 		mu.Lock()
 		ended := letOut - endedBefore
 		mu.Unlock()
@@ -894,7 +905,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 		if held := h.m.View().WakeWaiting; held != nil {
 			t.Fatalf("the claim still names wake %+v, want none", *held)
 		}
-		probe := h.deps.WakePace.Pacer.Join(wakepace.Second, wakepace.Rank{})
+		probe := h.deps.WakePace.Pacer.Join(wakepace.Second)
 		defer probe.Leave()
 		if next := probe.Estimate(); !next.Equal(waiting.At) {
 			t.Fatalf("the next place in the pacing is due at %s, want the refresh wake's, %s: its place was not given up", next, waiting.At)
@@ -1087,11 +1098,11 @@ func TestARebuiltClaimAsksBeforeItSends(t *testing.T) {
 
 // A decision whose settle meets a refusal ends there, as one whose repair does (handle): the
 // settle's write of a delivery a failed write left unsaved is the decision's first claim write, and
-// once the store refuses it nothing more of the decision is made. Here the turn a prompt asked for
-// does not start in time, and the store does not take the take-back's write, so the task is left
-// unsaved under its id (takeBackPending); an observation of the live process, whose row would send
-// that task again, then meets the refusal of the settle's write. No prompt goes to the agent, no
-// other claim write is asked for, and memory is the row.
+// once the store refuses it nothing more of the decision is made. Here the agent refuses the
+// prompt after its acknowledgement, and the store does not take the take-back's write, so the task
+// is left unsaved under its id (takeBackPending); an observation of the live process, whose row
+// would send that task again, then meets the refusal of the settle's write. No prompt goes to the
+// agent, no other claim write is asked for, and memory is the row.
 func TestARefusedSettleEndsItsDecision(t *testing.T) {
 	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
@@ -1099,7 +1110,7 @@ func TestARefusedSettleEndsItsDecision(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.store.fail("PutDelivery", brokenConnection())
-	h.advance(2 * testRPC)
+	_ = h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: h.pending().ID, Error: "the model provider refused the request"})
 	h.store.fail("PutDelivery", nil)
 	h.m.mu.Lock()
 	unsaved := h.m.unsaved

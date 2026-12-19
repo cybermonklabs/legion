@@ -5,9 +5,10 @@ An entry's number is 275 plus its place in the order in which `main` merged the 
 `legion version --contracts` prints the numbers of the build it runs from: `contract <n>` first, then `order stamped` for a release's or a worker image's build or `order id` for any other build, whose entries are numbered in the order of their ids, then one line `<id> <number> <slug>` for each entry.
 A section of this guide about a release that adds a contract entry names the entry by its id, never by a number, and the operator reads that entry's number in the build they run with `legion version --contracts`.
 Each claim records the contract its process registered with as `pluginContract`.
-A role's `pi-legion` declares the contract it was built against in the manifest its pack step writes (`packages/pi-legion/AGENTS.md`).
-A claim whose recorded contract differs from the daemon's own, or is unrecorded, moves to this daemon's plugin by being relaunched onto it.
-The daemon serves a ready, idle or working stale claim's calls until that relaunch, except its registration, which raises the relaunch at once and is refused (below).
+A role's `pi-legion` declares the contract it was built against in the manifest its pack step writes (`packages/pi-legion/AGENTS.md`), and the daemon's boot pass (`refreshStalePlugins` in `packages/daemon/internal/daemon/daemon.go`) and its registration path (`internal/supervise/plugin.go`) agree on one rule:
+a registered claim whose recorded contract differs from the daemon's own, or is unrecorded
+— every claim is unrecorded the first time a daemon boots on a release that records contracts at all
+— runs on this daemon's plugin before it does anything else, and it gets there by being relaunched onto it, asked nothing first.
 
 The lane asks its worker nothing and opens no round (`refreshPlugin` in `packages/daemon/internal/supervise/plugin.go`).
 At a new contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with the next task the daemon hands it.
@@ -20,32 +21,32 @@ A worker in a turn keeps that turn, since its relaunch waits for the turn's end 
 A boot takes every claim an earlier daemon left in a plugin update round out of it (`endPluginRounds` in `packages/daemon/internal/daemon/daemon_reconciliation.go`), which releases the task that round was holding back.
 The pod update round is untouched by all this: it replaces a pod and its disk, so it still asks each role it waits for, before the pod goes, to push its work, let its subagents and background jobs finish or stop them and push what they made, and it ends at its bound whatever the roles answer ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
 
-Where `worker_wakes_per_minute` sets a rate, these relaunches share the daemon's wake pacing with every launch and catch-up.
-With no rate set, a relaunch runs when it is raised.
-No separate gate or credit bounds the stale-plugin lane.
-The lane's turn-end relaunch waits under `plugin-refresh`, while a relaunch a task or registration raises uses `launch`.
-The state's `wakesWaiting` lists only wakes that wait in the pacing.
-Its `claimsToRefresh` counts what the lane still has to relaunch without a task: the managed controller and stale claims in a turn that began before this daemon process started or carries a confirmed task.
-An idle or ready stale claim is not counted, since its next task relaunches it.
-A relaunch held for a turn's end holds no wake in `wakesWaiting`, so the count can be nonzero while that list is empty.
+How many of those relaunches are in the pacing at once is bounded, because the lane shares one queue with every wake that starts or continues a tree's work.
+A gate grants the lane `worker_wakes_per_minute` credits (`RefreshGate` in `internal/supervise/gate.go`), one held by each relaunch from the moment the pass posts it until no launch of that relaunch is owed, so the lane holds about a minute of the pacing and a newly admitted tree's first launch waits that long rather than the whole fleet's refresh.
+A relaunch keeps its credit through a retry, a hold of the project pause's gate and a wait at its issue pod's start gate.
+So each `plugin-refresh` wake in the pacing holds a credit, and the lane never has more than `worker_wakes_per_minute` wakes in the pacing.
+A start that waits for the session store or for the pod's update round gives its credit back, because that wait can take hours.
+The retry of that start waits as a plain `launch` wake.
+The pass re-reads the machines' own waiting wakes at every orphan sweep and corrects the count, and the sweep posts the next credits' worth, so a fleet of N stale sessions drains in about N ÷ rate minutes.
+A deployment with `worker_wakes_per_minute: 0` has no pacing and no gate, and the pass admits every stale claim in one tick.
+Each of those relaunches waits under a wake kind of its own, `plugin-refresh`, which no other launch carries, so `wakesWaiting` on `GET /legion/v1/state` tells a fleet's refresh from the launches that start work; `claimsToRefresh` on the same body is what the lane still has to do, which the wakes cannot say while the gate holds only a minute of them.
 
-The project controller's own claim is relaunched at once, mid-turn, whatever contract it records: its pod holds no issue workspace, so it has nothing to push.
-Its wake is exempt from the pacing altogether.
-A registration that still differs from the daemon's raises a relaunch at once too, under the plain `launch` kind, because it is that one claim's own launch.
-Its agent is refused in words and its process exits on the refusal, so no running turn could lose anything.
-That launch is paced where a rate is set, like any other nonexempt launch.
+Two relaunches stand outside the gate.
+The project controller's own claim is relaunched at once, mid-turn, whatever contract it records: its pod holds no issue workspace, so it has nothing to push, and its wake is exempt from the pacing altogether, so an operator reads a running wave through the one session that comes back ahead of it.
+A registration that still differs from the daemon's is relaunched at once too, under the plain `launch` kind, because it is that one claim's own launch rather than a wave: its agent is refused in words and its process exits on the refusal, so no running turn could lose anything.
 
 A worker's turn is waited out:
-a stale claim in a turn the pass posts is left running, its relaunch held until the turn ends (`holdStaleRelaunch` records it, `turnEnded` runs it back through `refreshPlugin`, both in `packages/daemon/internal/supervise/`), because a worker the lane asks nothing is exactly the worker whose unpushed turn the relaunch would throw away.
+a stale claim in a turn is left running, its relaunch held until the turn ends (`holdStaleRelaunch` records it, `turnEnded` runs it back through `refreshPlugin`, both in `packages/daemon/internal/supervise/`), because a worker the lane asks nothing is exactly the worker whose unpushed turn the relaunch would throw away.
+That end asks the gate for a credit of its own, and takes the next sweep's where the gate is full.
 The hold logs `supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end` once, and goes with the process it was made for if that process dies, is suspended or is retired first.
-A waiting stale-plugin relaunch re-reads its claim before it launches: a claim no longer stale, or in a turn since the relaunch was raised, is relaunched not at all and keeps its turn and whatever task it holds (`refreshOverturned`).
-A claim still stale moves with its next task, or when its turn ends with a task pending.
+The admitted wake re-reads its claim before it launches: a claim no longer stale, or in a turn since it was admitted, is relaunched not at all, keeps its turn and whatever task it holds, gives its credit back, and is admitted again once it is idle.
 Each relaunch is made once, uncharged, through the moved-address relaunch path (`interrupted` → `launch`;
 the task of a turn in flight goes back to waiting and is delivered again, while a turn that was waited out has already retired its own finished task;
 a claim whose suspension is held for its turn is suspended instead of relaunched, and its next resume launches on the current plugin;
 a claim still launching is left to its registration, which decides it the moment it arrives).
-Each relaunch logs one line, exactly `supervise: the process speaks another plugin contract; relaunching it onto the current plugin`, naming `claim`, `incarnation`, `pluginContract` (0 when the claim recorded none), `daemonApiVersion` (the daemon's own number, the first line of its `legion version --contracts`) and `trigger` (`boot`, `registration`, `sweep` or `task`).
-A relaunch the tree lifecycle or the store refuses leaves the claim live and stale; its next task, turn's end or eligible sweep post raises it again.
+Each relaunch logs one line, exactly `supervise: the process speaks another plugin contract; relaunching it onto the current plugin`, naming `claim`, `incarnation`, `pluginContract` (0 when the claim recorded none), `daemonApiVersion` (the daemon's own number, the first line of its `legion version --contracts`) and `trigger` (`boot`, `registration`, or `sweep`:
+a relaunch the tree lifecycle or the store refuses leaves the claim live and stale, so the orphan sweep
+— the one periodic pass that already reads every claim — posts it again until one attempt starts).
 
 Under Kubernetes that relaunch keeps an issue pod
 — even one built from another image — rather than replacing it, and it keeps the controller's pod unless that pod was built on another image or runs as another ServiceAccount (below):
@@ -97,14 +98,12 @@ Under `runtime: tmux` a relaunch is always possible regardless:
 the pane resumes on the host's own `pi-legion`, which the boot gate already holds to the daemon's contract, so there is no install to source a pair for.
 A Claude Code pane is exempt from nothing there:
 its plugin is the built `packages/claude-envoy` that `LEGION_CLAUDE_PLUGIN_DIR` names, whose MCP configuration and plugin argument every launch writes afresh, so a relaunch rereads that directory and brings the worker up on whatever it holds now, exactly as an Oh My Pi pane comes back on the plugin installed on the daemon's host.
-Such a pane follows the same rule as any other pane: the daemon-managed controller at once, a session in a turn when that turn ends, and an idle session with its next task.
+Such a pane is decided by the same lane as any other pane: a relaunch onto the current plugin, at once where it is idle and once its turn ends where it is in one, which keeps the turn it is in.
 
-A stale caller's registration is refused 409 with `pi-legion speaks daemon API contract <got>; this daemon requires <want>: the daemon relaunches this process onto the current plugin now; a session on another plugin contract that does not register again is served until the daemon's next task to it, which relaunches it` (or, when it registered no contract at all, `pi-legion registered no daemon API contract; this daemon requires <want>: …`).
-A ready, idle or working stale claim's other calls are served as a current claim's are, including while its task's relaunch waits in the pacing.
-A stale claim registered and not yet ready is refused with `…: the daemon is relaunching this process onto the current plugin`.
-A claim route answers `{"error": …}`, a credential or workflow route `{"code":"STALE_PLUGIN_CONTRACT","error": …}`, logged `api: refused a call from a process on another plugin contract`.
-The daemon-managed controller keeps that refusal while it is in no turn, since its relaunch is already under way.
-The operator's own controller instead gets `…: run legion controller start from the release built with this daemon`, since there is no pod for the daemon to relaunch it in.
+A stale caller's registration is refused 409 with `pi-legion speaks daemon API contract <got>; this daemon requires <want>: the daemon is relaunching
+this process onto the current plugin` (or, when it registered no contract at all, `pi-legion registered no daemon API contract; this daemon requires <want>: …`).
+Its other calls get the same sentence — a claim route answers `{"error": …}`, a credential or workflow route `{"code":"STALE_PLUGIN_CONTRACT","error": …}` — logged `api: refused a call from a process on another plugin contract`;
+the operator's own controller instead gets `…: run legion controller start from the release built with this daemon`, since there is no pod for the daemon to relaunch it in.
 A claim whose launch installs no plugin (a Claude Code role in a pod) is never refused on its contract: nothing relaunches it, so it is served on its old contract until its pod's idle release, or until the update round of a floor raised above its pod, and the next pod brings the configured image.
 Every other undecodable request body is logged `api: refused an undecodable request body` naming the route and the decoder's error.
 A string anywhere in a request body, a member's name or its value, that holds a NUL character (U+0000), which PostgreSQL's text and jsonb cannot hold and the daemon's store would keep as U+FFFD, makes the body undecodable too:
@@ -144,7 +143,11 @@ A release that breaks a pod with no record raises the floor above the first floo
 A release that raises no floor reaches each running issue pod at its idle release, when the issue's next pod is made on the configured image ([Idle release](idle-release.md#idle-release)).
 The controller's pod is outside the floor: no round covers it, and its next launch that installs no plugin replaces it on another image ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
 
-The contract floor is the `state-read-credential` entry (id 20261130025255), above the `reviewer-own-clone` entry (id 20261130013039) that held it before ([Rolling out the release that requires a credential of each state read](rolling-out-the-release-that-requires-a-credential-of-each-state-read.md#rolling-out-the-release-that-requires-a-credential-of-each-state-read)).
+The contract floor is the `one-call-completion` entry (id 20261218082828):
+a pod an earlier release made runs a plugin that sends no handoff report and names a record its worker wrote, whose every phase completion this daemon refuses.
+It stands above the `stable-delivery-id` entry (id 20261215201949) that held it before, whose reason still holds:
+a pod a release before that one made runs a worker shim that forgets a delivery only at a refusal and keeps no result, so it would answer a provider error's retry, or a send after a turn that ran none, from its record under the task's one delivery id.
+Below both stands the `state-read-credential` entry (id 20261130025255) ([Rolling out the release that requires a credential of each state read](rolling-out-the-release-that-requires-a-credential-of-each-state-read.md#rolling-out-the-release-that-requires-a-credential-of-each-state-read)).
 The reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) start in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
 Fresh and resumed review roles use the ordinary workspace launch and backend session-resume paths.
 A review role can use normal Git, jj, shell and file tools, edit tracked and untracked files, build, test and debug.

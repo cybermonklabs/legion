@@ -852,6 +852,12 @@ abbrev failedFor (st : Stepping) (ti : Nat) : List String :=
   let t := st.s.tasks.getD ti default
   failedInputs st.s t t.«at» (entryRun st.s.runs t.id t.«at» (stepAt t t.«at»).1.role).1.entry
 
+/-- The failed inputs of the task at `ti` whose failed head the tasks that need them are told: each failed input whose
+work is not on main (`onMain`), as `returnAttested` reads it after the task waits for attestation (main's
+`returnable`, `workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1). -/
+abbrev toldFor (st : Stepping) (ti : Nat) : List String :=
+  (failedFor st ti).filter fun id => !onMain (taskOf (waitAttestation st ti).s.tasks id).1
+
 def failedTells (st : Stepping) (t : Task) (l : List String) : Stepping :=
   Id.run (forIn l st fun id p => pure (ForInStep.yield (tellInputHead p id
     (evidenceOf p.s.evidence id t.id t.«at»).1.sourceHead "failed"
@@ -970,7 +976,7 @@ implementing place; else rejoined by `rejoinAttester` where the pass rejoins it 
 08:05Z). -/
 def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
-    returnMoved p t.id (lackingWhy t (lackingTask p t))
+    returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
   else if rejoinsUnread s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
   else p
 
@@ -987,7 +993,8 @@ theorem returnLacking_eq (st : Stepping) :
     · rw [← returnInput_moved]
     · split <;> rfl
 
-/-- The return of the failed inputs, where some input failed, is their returns in turn after the tells. -/
+/-- The return of the failed inputs, where some input failed, is their returns in turn after the tells of the inputs
+not on main (`toldFor`). -/
 theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff)
     (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
@@ -995,7 +1002,7 @@ theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff
     (hf : failedFor st ti ≠ []) :
     let t := st.s.tasks.getD ti default
     let row := rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role
-    let first := failedTells (waitAttestation st ti) t (failedFor st ti)
+    let first := failedTells (waitAttestation st ti) t (toldFor st ti)
     (returnAttested st ti carried).2 =
       (returnInputTrace first t row carried (failedFor st ti)).2 := by
   obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
@@ -1085,9 +1092,9 @@ theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
   obtain ⟨-, -, -, wids, -, -, -⟩ := waitAttestation_shape st ti hi
   have hwline := waitAttestation_line st ti hi
-  have htells : (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)).s.tasks =
+  have htells : (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s.tasks =
       (waitAttestation st ti).s.tasks :=
-    (returnAttested_tells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)).1
+    (returnAttested_tells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).1
   have key : ∀ q, ReturnShape st (waitAttestation st ti).s.tasks
       (failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
         (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
@@ -1331,7 +1338,8 @@ theorem waitAttestation_fields (st : Stepping) (ti : Nat) :
   · exact ⟨rfl, rfl, [], by simp, by simp⟩
 
 /-- The effects a failed attestation's return adds, in order: the moots of the attester's starts its wait withdraws,
-the tells of the failed inputs' heads, then the rest. -/
+the tells of the failed heads of the inputs not on main (`toldFor`), then the rest: no tell names an input whose work
+is on main (main's `returnable`, `workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1). -/
 theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
@@ -1341,19 +1349,19 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
       (returnAttested st ti c).2.effects = st.effects ++ moots ++ inputTells ++ rest ∧
       (∀ f ∈ moots, f.kind = EffectMoot) ∧
       inputTells = (failedTellSegments (waitAttestation st ti) (st.s.tasks.getD ti default)
-        (failedFor st ti)).flatMap Prod.snd ∧
-      ∀ f ∈ inputTells, f.kind = EffectTell ∧ ∃ id ∈ failedFor st ti,
+        (toldFor st ti)).flatMap Prod.snd ∧
+      ∀ f ∈ inputTells, f.kind = EffectTell ∧ ∃ id ∈ toldFor st ti,
         f.tell.why = inputHeadWords id st.s.issue "failed"
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.readHead
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.sourceHead
           f.tell.task := by
   obtain ⟨hiw, hew, moots, heff, hmoots⟩ := waitAttestation_fields st ti
   obtain ⟨_, _, _, _, _, _, tells, htells, htells_kind⟩ :=
-    returnAttested_tells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)
+    returnAttested_tells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)
   have hseg : tells = (failedTellSegments (waitAttestation st ti) (st.s.tasks.getD ti default)
-      (failedFor st ti)).flatMap Prod.snd := by
+      (toldFor st ti)).flatMap Prod.snd := by
     exact List.append_cancel_left (htells.symm.trans (failedTellSegments_effects _ _ _))
-  have hfirst : ∀ f ∈ tells, f.kind = EffectTell ∧ ∃ id ∈ failedFor st ti,
+  have hfirst : ∀ f ∈ tells, f.kind = EffectTell ∧ ∃ id ∈ toldFor st ti,
         f.tell.why = inputHeadWords id st.s.issue "failed"
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.readHead
           (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.sourceHead
@@ -1364,17 +1372,17 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
   obtain ⟨_, _, _, wids, _, _, _⟩ := waitAttestation_shape st ti hi
-  have htids := (returnAttested_tells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)).1
+  have htids := (returnAttested_tells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).1
   have hstartids : (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default)
-      (failedFor st ti)).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+      (toldFor st ti)).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
     rw [failedTells, htids, wids]
-  have key : ∀ q, ReturnShape (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti))
-        (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (failedFor st ti)).s.tasks (failedFor st ti) q →
+  have key : ∀ q, ReturnShape (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti))
+        (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s.tasks (failedFor st ti) q →
       ∃ moots' inputTells rest, q.effects = st.effects ++ moots' ++ inputTells ++ rest ∧
         (∀ f ∈ moots', f.kind = EffectMoot) ∧
         inputTells = (failedTellSegments (waitAttestation st ti) (st.s.tasks.getD ti default)
-          (failedFor st ti)).flatMap Prod.snd ∧
-        ∀ f ∈ inputTells, f.kind = EffectTell ∧ ∃ id ∈ failedFor st ti,
+          (toldFor st ti)).flatMap Prod.snd ∧
+        ∀ f ∈ inputTells, f.kind = EffectTell ∧ ∃ id ∈ toldFor st ti,
           f.tell.why = inputHeadWords id st.s.issue "failed"
             (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.readHead
             (evidenceOf st.s.evidence id (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»).1.sourceHead
@@ -1389,7 +1397,7 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
   refine key _ (forIn_yield_invariant _ _ _ _ ⟨rfl, rfl, rfl, fun _ _ => rfl, [], (List.append_nil _).symm⟩ ?_)
   intro id hid q hq
   have hfstart : id ∈ (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default)
-      (failedFor st ti)).s.tasks.map (·.id) := hstartids ▸ hfound id hid
+      (toldFor st ti)).s.tasks.map (·.id) := hstartids ▸ hfound id hid
   have hfq : id ∈ q.s.tasks.map (·.id) := hq.2.2.1 ▸ hfstart
   by_cases hc : ((!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default)) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true

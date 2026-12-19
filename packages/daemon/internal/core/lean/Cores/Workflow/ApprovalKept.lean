@@ -426,6 +426,11 @@ theorem Ak.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat}
   ok_unfold [Workflow.tellReviewerOnce]
   repeat' ak_step
 
+theorem Ak.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Ak A st) :
+    Ak A (tellClarification st t row inputs) := by
+  ok_unfold [Workflow.tellClarification]
+  repeat' ak_step
+
 theorem Ak.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Ak A st) : Ak A (openRound st ti w) := by
   ok_unfold [Workflow.openRound]
   repeat' ak_step
@@ -439,7 +444,9 @@ theorem Ak.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h
     Ak A (tellRejection st t row other) := by
   unfold Workflow.tellRejection
   split
-  · exact Ak.tellReviewerOnce h
+  · split
+    · exact Ak.tellClarification h
+    · exact Ak.tellReviewerOnce h
   · exact h
 
 theorem Ak.approveAttestation {st : Stepping} {t : Task} {row : Row} (h : Ak A st) :
@@ -469,9 +476,19 @@ theorem Ak.finishRounds {st : Stepping} : ∀ {n : Nat}, Ak A st → Ak A (finis
 
 theorem Ak.finishAttested {st : Stepping} (h : Ak A st) : Ak A (finishAttested st) := Ak.finishRounds h
 
+/-- The stepping `mergeAttested` hands on (the attested finish, then the attestation read unless the task is on main) is
+generalized first: the walk then never evaluates its `onMain` test. -/
 theorem Ak.mergeAttested {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (mergeAttested st ti).2 := by
   show AkP A _
+  have h1 : Ak A (Workflow.finishAttested st) := Ak.finishAttested h
   ok_unfold [Workflow.mergeAttested]
+  generalize hq : (if onMain ((Workflow.finishAttested st).s.tasks.getD ti default) = true then
+      Workflow.finishAttested st
+    else Workflow.queueAttestationRead (Workflow.finishAttested st) (Workflow.finishAttested st).s
+      ((Workflow.finishAttested st).s.tasks.getD ti default)) = q
+  have h2 : Ak A q := by
+    subst hq
+    exact ak_ite h1 (Ak.queueAttestationRead h1)
   repeat' ak_step
 
 theorem Ak.passAttested {st : Stepping} {ti : Nat} (h : Ak A st) : Ak A (passAttested st ti).2 := by
@@ -591,6 +608,20 @@ theorem Ak.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at
   ok_unfold [Workflow.settleRound]
   repeat' ak_step
 
+/-- A merge's end of the hold (`endHold`) writes the task, enters its place again and ends the held run: no pull
+request. -/
+theorem Ak.endHold {st : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : Ak A st) :
+    Ak A (endHold st ti reason w) := by
+  ok_unfold [Workflow.endHold]
+  repeat' ak_step
+
+/-- The end of a hold as work on main (`applyOnMain`) writes the move time, moves the task on and writes its passed
+head: no pull request. -/
+theorem Ak.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} (h : Ak A st) : Ak A (applyOnMain st at' ti c n w head) := by
+  ok_unfold [Workflow.applyOnMain]
+  repeat' ak_step
+
 /-! ### S3's pull request event: the frame lemmas beside the approval's writers -/
 
 /-- The end of the round obligation (`endRound`: a Moot of kind round, the task's `round` cleared) writes no pull
@@ -704,20 +735,17 @@ theorem Reach.ak {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | pullRequest _ _ _ _ ih => exact Ak.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact ak_ite iha ihb
 
-/-- Every path of a report keeps the approval: a refusal and a repeat write none, a late report behind its role's entry
-owes again, and a taken report moves and settles its attestations. -/
+/-- Every path of a report keeps the approval: a refusal writes none, a late report behind its role's entry owes again,
+and a taken report moves and settles its attestations. -/
 theorem report_approvalKept (s : State) (t : Core.Time) (r : Report) : ApprovalKept s (report s t r) := by
   have h0 : Ak (Frame.of s) { s, effects := [], «at» := t } := ak_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact approvalKept_refuse h0
-  · rw [report_appliedSame h]; exact approvalKept_same s
-  · rw [report_changedRetry h]; exact approvalKept_refuse h0
-  · rw [report_writeFailed h]; exact approvalKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
     split
-    · exact approvalKept_same s
+    · exact approvalKept_refuse h0
     · split
       · exact approvalKept_refuse h0
       · exact approvalKept_refuse h0
@@ -753,6 +781,18 @@ macro "ak_pass" : tactic => `(tactic| (
   all_goals dsimp only [Id.run, ForInStep.value]
   all_goals repeat' ak_step))
 
+/-- One start pass keeps the frame: the old start loop of `agentAvailable`, pass by pass. -/
+theorem Ak.startPass {st : Stepping} {g : Int64} {p : Option WorkPoint} (h : Ak A st) : Ak A (startPass st g p) := by
+  unfold Workflow.startPass
+  simp only [id_bind, id_pure, id_run]
+  refine forIn_inv (fun b : Stepping × Nat => Ak A b.1) h ?_
+  ak_pass
+
+/-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep what each pass keeps. -/
+theorem Ak.startPasses {st : Stepping} {g : Int64} {p : Option WorkPoint} {n : Nat} (h : Ak A st) :
+    Ak A (startPasses g p n st) :=
+  StartPasses.startPasses_induct (P := Ak A) g p (fun _ hy => Ak.startPass hy) n st h
+
 theorem agentAvailable_approvalKept (s : State) (t : Core.Time) (g : Int64) (point : Option WorkPoint) :
     ApprovalKept s (agentAvailable s t g point) := by
   have h0 : Ak (Frame.of s) { s, effects := [], «at» := t } := ak_init s t
@@ -764,14 +804,12 @@ theorem agentAvailable_approvalKept (s : State) (t : Core.Time) (g : Int64) (poi
     · split
       · refine approvalKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Ak (Frame.of s) b.1) h0 ?_)
         ak_pass
-      · refine approvalKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Ak (Frame.of s) b.1)
-          (forIn_inv (fun b : Stepping × Nat => Ak (Frame.of s) b.1) h0 ?_) ?_)
-        · ak_pass
-        · ak_pass
+      · refine approvalKept_fst rfl
+          (Ak.startPasses (forIn_inv (fun b : Stepping × Nat => Ak (Frame.of s) b.1) h0 ?_))
+        ak_pass
     · split
       · exact approvalKept_fst rfl h0
-      · refine approvalKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Ak (Frame.of s) b.1) h0 ?_)
-        ak_pass
+      · exact approvalKept_fst rfl (Ak.startPasses h0)
 
 theorem awaitAgent_approvalKept (s : State) (t : Core.Time) (start : Owe) : ApprovalKept s (awaitAgent s t start) := by
   have h0 : Ak (Frame.of s) { s, effects := [], «at» := t } := ak_init s t
@@ -803,8 +841,12 @@ theorem pullRequestEvent_frame (s : State) (t : Core.Time) (p : PullRequestEvent
     · split <;> rfl
     · rfl
   unfold pullRequestEvent
-  simp only [ho, Bool.not_true, Bool.false_eq_true, ↓reduceIte, id_pure, id_run]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
+    Id.run_bind, ho, Bool.not_true, Bool.false_eq_true, ↓reduceIte, id_pure, id_run]
+  generalize hst : ({ s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :
+    Stepping) = st0
   repeat' split
+  all_goals subst hst
   all_goals first
     | exact h0
     | (apply keptAs_of

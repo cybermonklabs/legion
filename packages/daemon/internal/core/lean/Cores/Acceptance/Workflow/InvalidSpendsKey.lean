@@ -6,8 +6,8 @@ import Cores.Acceptance.Workflow.Transport
 
 doc.go rule 15 (lines 514-515): "reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
 HANDOFF_REPORT_REQUIRED ... Unspent." doc.go:402-404: "an unspent one does not [add (r.Key, r.Body) to Applied], so the
-same report is judged again"; rule 1 (lines 429-430): a key Applied holds "with another body, refuse 409
-HANDOFF_RETRY_CHANGED". R9: "an invalid report change[s] nothing".
+same report is judged again"; a key a report spent is answered by the runner, `Repeat`, before any step
+(`corerun/apply.go:198-206`). R9: "an invalid report change[s] nothing".
 
 Clause 10 of `ValidReportAdvances` answers every `Invalid` report with `InvalidOutcome`: the refusal the first rule
 that answers it names, its status, its code, and whether its key is spent. At 4426a10b6bae it answered with
@@ -16,9 +16,9 @@ that answers it names, its status, its code, and whether its key is spent. At 44
 `broken` is `Workflow.step` with one change: the planner's report on `Witness.at_ 1` with no body (rule 15) is refused
 with the copy's code but status 409, and its key is spent. `refutes` shows the registered `ValidReportAdvances` rejects
 it, by clause 10's rule 15 arm (400, unspent); it still satisfies every other step-function statement of the entry
-(`satisfies_c5`). `correction_refused`: after the copy's refusal the same report with its body is taken (the planner's
-task moves on, `owe_task`); after `broken`'s it is refused HANDOFF_RETRY_CHANGED, so the planner can never complete
-under that key.
+(`satisfies_c5`). `correction_refused`: after the copy's refusal the key stays unspent and the same report with its body
+is taken (the planner's task moves on, `owe_task`); after `broken`'s the key is spent, so the runner answers that
+correction `Repeat` with no step, and the planner can never complete under that key.
 -/
 
 namespace AccWf.InvalidSpendsKey
@@ -70,19 +70,13 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   rw [show NewReport 200 r0 = e0 from rfl, planted] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, c10, -⟩ := hc
   obtain ⟨hJ, hcl, hl, hRet, hF, hAt, hB⟩ := rule15_case
-  obtain ⟨-, -, -, -, -, -, -, -, -, h15, -⟩ := c10 case_facts.1
+  obtain ⟨-, -, -, -, -, -, -, -, h15, -⟩ := c10 case_facts.1
   have hr := (h15 hJ hcl hl hRet hF hAt hB).1
   have ha : (spentOut (at_ 1) e0).1.applied = (at_ 1).applied := by rw [hr]
   exact case_facts.2.2.2.2.2 ha
 
 theorem broken_kind {s : State} {e : Event} (h : ¬ e.kind = EventReport) : broken s e = step s e :=
   broken_other fun h' => h (by rw [h'.2]; rfl)
-
-theorem kinds_ne (k : EventKind) :
-    k = EventWorkPoint ∨ k = EventRestart ∨ k = EventSettleStart ∨ k = EventSettle ∨
-      k = EventAwaitAgent ∨ k = EventDelivered → ¬ k = EventReport := by
-  intro hk
-  rcases hk with h | h | h | h | h | h <;> rw [h] <;> decide
 
 /-- The one effect of the planted answer: the refusal, 409. -/
 def f0 : Effect := (spentOut (at_ 1) e0).2.getD 0 default
@@ -101,14 +95,13 @@ theorem f0_only {f : Effect} (hf : f ∈ (broken (at_ 1) e0).2) : f.kind = Effec
   rw [hf]; exact f0_facts.1
 
 theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro s e
     by_cases h : s = at_ 1 ∧ e = e0
     · obtain ⟨rfl, rfl⟩ := h
       dsimp only
       rw [planted, out_one]
-      exact ⟨paired_next _ _ paired, paired_prev _ _ paired, fun _ ha => absurd ha (by decide +kernel),
-        fun _ ht => absurd ht (by decide +kernel)⟩
+      exact ⟨paired_next _ _ paired, paired_prev _ _ paired, fun _ ht => absurd ht (by decide +kernel)⟩
     · dsimp only; rw [broken_other h]; exact open_once s e
   · intro s e
     by_cases h : s = at_ 1 ∧ e = e0
@@ -133,10 +126,8 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
       rw [f0_only hf] at hk; exact absurd hk (by decide)
     · rw [broken_other h] at hf ⊢; exact moot_only_at_withdrawal s e f hf hk
   · intro s e hk
-    rw [broken_kind (kinds_ne _ (Or.inl hk))]; exact work_point_closes_nothing s e hk
-  · intro s e hk
-    rw [broken_kind (kinds_ne _ (Or.inr (Or.inl hk)))]; exact restart_changes_nothing s e hk
-  · intro s e hk ha f hf
+    rw [broken_kind (by rw [hk]; decide)]; exact work_point_closes_nothing s e hk
+  · intro s e hk hA ha f hf
     by_cases h : s = at_ 1 ∧ e = e0
     · obtain ⟨rfl, rfl⟩ := h
       rw [planted] at ha
@@ -146,31 +137,30 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
       · rw [h2.1, h2.2] at hf
         rw [f0_only hf]; decide
       · rw [broken_other h2] at hf
-        exact refused_again_opens_nothing s e hk ha f hf
+        exact refused_again_opens_nothing s e hk hA ha f hf
   · intro s e hk f hf
-    rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inl hk))))] at hf
+    rw [broken_kind (by rw [hk]; decide)] at hf
     exact settle_start_only_ends s e hk f hf
   · intro s e hk g hg hend hpos hnr o ho
-    rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inl hk))))] at hg ho
+    rw [broken_kind (by rw [hk]; decide)] at hg ho
     exact settle_start_leaves_nothing_owed s e hk g hg hend hpos hnr o ho
   · intro s e hk
-    rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hk))))))]
+    rw [broken_kind (by rw [hk]; decide)]
     exact await_agent_opens_one_start s e hk
   · intro s e hk hw
-    rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hk))))))]
+    rw [broken_kind (by rw [hk]; decide)]
     exact await_agent_held_changes_nothing s e hk hw
   · intro s e hk hid
-    rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hk)))))),
-      broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hk))))))]
+    rw [broken_kind (by rw [hk]; decide), broken_kind (by rw [hk]; decide)]
     exact await_agent_again_changes_nothing s e hk hid
   · intro s e hk
-    rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inr (Or.inl hk)))))]
+    rw [broken_kind (by rw [hk]; decide)]
     exact settle_run_end_owes s e hk
   · intro s e hk
-    rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hk))))))]
+    rw [broken_kind (by rw [hk]; decide)]
     exact await_agent_holds_start s e hk
   · intro s e hk
-    rw [broken_kind (kinds_ne _ (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr hk))))))]
+    rw [broken_kind (by rw [hk]; decide)]
     exact delivered_closes s e hk
   · intro s e hk hg
     rw [broken_kind (by rw [hk]; decide)]
@@ -199,11 +189,12 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
     rw [broken_kind (by rw [he]; decide)]
     exact settle_passes_step s e he hN
 
-/-- After the copy's refusal the same report with its body is taken and the planner's task moves on; after `broken`'s,
-it is refused HANDOFF_RETRY_CHANGED. -/
+/-- After the copy's refusal the key stays unspent and the same report with its body is taken, the planner's task moving
+on; after `broken`'s the key is spent, which the runner reads to answer that correction `Repeat` with no step. -/
 theorem correction_refused :
     ((step (step (at_ 1) e0).1 (NewReport 300 planner)).2.any (·.kind == EffectOweTask)) = true ∧
-    (step (broken (at_ 1) e0).1 (NewReport 300 planner)).2.map (·.refuse.code) = ["HANDOFF_RETRY_CHANGED"] := by
+    (appliedOf (step (at_ 1) e0).1.applied planner.key).2 = false ∧
+    (appliedOf (broken (at_ 1) e0).1.applied planner.key).2 = true := by
   decide +kernel
 
 /-- The statement with its cases read from doc.go rejects it too. -/

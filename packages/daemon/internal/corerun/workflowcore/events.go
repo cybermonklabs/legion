@@ -121,14 +121,14 @@ func (e Events) StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) 
 }
 
 // Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's
-// transaction: the core's settle (workflow.NewSettle: the attestation settle,
-// the end of the issue's own runs that are over, the release of its own retro held for its
-// children, the join of its own carried join waits); then the hand-on of each agent the fact freed
-// (workflow.NewAgentAvailable at the issue's generation). An issue the record does not hold has
-// nothing to settle, and neither has a record key that is no issue key: it records no step (the
-// engine's recordsSteps), and the core loads no state of it, whose claims it names by the key. key
-// names the fact's settle of issue; the events spend no key (Core.Spent). Each event's source time
-// is the engine's clock as it raises them (Engine.Now).
+// transaction: the core's settle (workflow.NewSettle: the attestation settle, the end of the
+// issue's own runs that are over, the release of its own retro held for its children, the join of
+// its own carried join waits). The hand-on of each agent the fact freed is AgentAvailable, which
+// the engine raises once the starts this settle made are given (the engine's SettleFact). An issue
+// the record does not hold has nothing to settle, and neither has a record key that is no issue
+// key: it records no step (the engine's recordsSteps), and the core loads no state of it, whose
+// claims it names by the key. key names the fact's settle of issue; the event spends no key
+// (Core.Spent). Its source time is the engine's clock as it raises it (Engine.Now).
 func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error {
 	if !claim.IsIssueKey(issue) {
 		return nil
@@ -137,11 +137,31 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 	if err != nil || stood == nil {
 		return err
 	}
-	now := TimeOf(e.core.flow.Now())
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":settle", Event(issue, workflow.NewSettle(now))); err != nil {
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":settle", Event(issue, workflow.NewSettle(TimeOf(e.core.flow.Now())))); err != nil {
 		return fmt.Errorf("settle %s: %w", issue, err)
 	}
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":agent_available", Event(issue, workflow.NewAgentAvailable(now, int64(stood.Generation)))); err != nil {
+	return nil
+}
+
+// AgentAvailable has the core hand on each agent the fact freed of issue, in the fact's
+// transaction (workflow.NewAgentAvailable at the issue's generation as the record holds it): the
+// earliest start held for an agent no running step holds starts. The engine raises it after the
+// starts the fact's settle made are given (SettleFact), so a start the settle made has waited
+// behind each start held for its agent already, and holds that agent no more, before the hand-on
+// reads it (the held release, Cores/Workflow/HeldRelease.lean). An issue the record does not hold
+// hands nothing on, and neither does a record key that is no issue key. key names the fact's settle
+// of issue; the event spends no key (Core.Spent). Its source time is the engine's clock as it
+// raises it (Engine.Now).
+func (e Events) AgentAvailable(ctx context.Context, tx pgx.Tx, issue, key string) error {
+	if !claim.IsIssueKey(issue) {
+		return nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return err
+	}
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":agent_available",
+		Event(issue, workflow.NewAgentAvailable(TimeOf(e.core.flow.Now()), int64(stood.Generation)))); err != nil {
 		return fmt.Errorf("hand on the agents %s's fact freed: %w", issue, err)
 	}
 	return nil
@@ -149,11 +169,11 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 
 // SettleStart has the core end the issue's own runs that are over before a start of task's step at
 // place (place a record.TaskPlace, the step the start begins at), in the fact's transaction
-// (workflow.NewSettleStart): the run of that place among them, whatever its generation and its open
-// retro, so the end of the run the issue leaves, or that its place held, reaches Dispatch before the
-// start. place is mapped to the core's place on the task's line of the issue's plan in force (0 for a
-// place that line does not hold), as the loader maps a run's place. An issue the record does not
-// hold ends nothing, nor does a record key that is no issue key, which records no step. key names
+// (workflow.NewSettleStartAgain): the run of that place among them, whatever its generation and its
+// open retro, so the end of the run the issue leaves, or that its place held, reaches Dispatch before
+// the start. place is mapped to the core's place on the task's line of the issue's plan in force (0
+// for a place that line does not hold), as the loader maps a run's place. An issue the record does
+// not hold ends nothing, nor does a record key that is no issue key, which records no step. key names
 // the start; the event spends no key (Core.Spent). Its source time is the engine's clock (Engine.Now).
 func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, entry int64, role string) error {
 	if !claim.IsIssueKey(issue) {

@@ -538,6 +538,11 @@ round effect. -/
 def NR (K : List KM) (I : String) (x : Stepping) : Prop :=
   x.s.issue = I ∧ ∃ ks, x.effects.map km = K ++ ks ∧ ∀ k ∈ ks, k.1 ≠ EffectRound
 
+/-- `x`'s issue is `I`, and its effects are, by kind, moot and id, those `K` reads, then effects none of which is a
+read of GitHub's merge state (`read_merge_state`, which only `waitOnGitHub` asks). -/
+def NoRead (K : List KM) (I : String) (x : Stepping) : Prop :=
+  x.s.issue = I ∧ ∃ ks, x.effects.map km = K ++ ks ∧ ∀ k ∈ ks, k.1 ≠ EffectReadMergeState
+
 /-- `x`'s tasks are `T`. -/
 def TK (T : List Task) (x : Stepping) : Prop := x.s.tasks = T
 
@@ -750,6 +755,30 @@ theorem NR.mkF {K : List KM} {I : String} {x : Stepping} {S : State} {E : List E
   obtain ⟨hi, ks, hk, hn⟩ := h
   exact ⟨hs.trans hi, ks, by rw [he, oweFailedFrom_km]; exact hk, hn⟩
 
+theorem NoRead.emit {K : List KM} {I : String} {x : Stepping} {f : Effect} (h : NoRead K I x)
+    (hf : f.kind ≠ EffectReadMergeState) : NoRead K I (emit x f).2 := by
+  obtain ⟨hi, ks, he, hk⟩ := h
+  refine ⟨hi, ks ++ [km { f with id := x.s.lastEffect + 1 }], ?_, ?_⟩
+  · show (x.effects ++ [({ f with id := x.s.lastEffect + 1 } : Effect)]).map km = _
+    rw [List.map_append, he, List.append_assoc]
+    rfl
+  · intro k hk'
+    rcases List.mem_append.mp hk' with hk' | hk'
+    · exact hk k hk'
+    · rw [List.mem_singleton.mp hk']; exact hf
+
+theorem NoRead.mk {K : List KM} {I : String} {x : Stepping} {S : State} {E : List Effect} {t : Core.Time}
+    (h : NoRead K I x) (he : E = x.effects) (hs : S.issue = x.s.issue) :
+    NoRead K I { s := S, effects := E, «at» := t } := by
+  obtain ⟨hi, ks, hk, hn⟩ := h
+  exact ⟨hs.trans hi, ks, by rw [he]; exact hk, hn⟩
+
+theorem NoRead.mkF {K : List KM} {I : String} {x : Stepping} {S : State} {E : List Effect} {t : Core.Time}
+    {n : Nat} {id : String} {why : FailedInput} (h : NoRead K I x) (he : E = oweFailedFrom x.effects n id why)
+    (hs : S.issue = x.s.issue) : NoRead K I { s := S, effects := E, «at» := t } := by
+  obtain ⟨hi, ks, hk, hn⟩ := h
+  exact ⟨hs.trans hi, ks, by rw [he, oweFailedFrom_km]; exact hk, hn⟩
+
 theorem TK.emit {T : List Task} {x : Stepping} {f : Effect} (h : TK T x) (_ : True) : TK T (emit x f).2 := h
 
 theorem TK.mk {T : List Task} {x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : TK T x)
@@ -911,11 +940,13 @@ theorem RWI.putRow' {T : Task} {s s' : State} {r : Row} (hr : s'.rows = putRow s
     (hp : s'.pullRequest = s.pullRequest) (hl : s'.linked = s.linked) (h : r.task ≠ T.id) : RWI T s s' := fun hw => by
   rwa [roundWaits_of (by rw [hr, rowAt_putRow_ne h]) hp hl] at hw
 
-/-- A linked pull request whose decision `withoutLinkedDecisions` cleared waits on no merge state. -/
+/-- A linked pull request of the round (`mergesInRound`, as `roundWaits` reads them) whose decision
+`withoutLinkedDecisions` cleared waits on no merge state. -/
 theorem withoutLinked_any (linked : List PullRequest) :
     ((withoutLinkedDecisions linked).any fun pr =>
-        pr.state == PullRequestOpen && roundWaitsOnMergeState pr.decision pr false) = true →
-      (linked.any fun pr => pr.state == PullRequestOpen && roundWaitsOnMergeState pr.decision pr false) = true := by
+        pr.state == PullRequestOpen && mergesInRound pr false && roundWaitsOnMergeState pr.decision pr false) = true →
+      (linked.any fun pr =>
+        pr.state == PullRequestOpen && mergesInRound pr false && roundWaitsOnMergeState pr.decision pr false) = true := by
   unfold withoutLinkedDecisions
   split
   · exact id
@@ -1038,9 +1069,10 @@ theorem ne_rowOf {rows : List Row} {id : String} {p : Int64} {r : String} {b1 b2
 
 set_option hygiene false in
 open Lean Elab Tactic Meta in
-/-- One step of a family (`KK`, `NR`, `TK`), or of `OnP`, `OnStep`, `OnStepM`, `OptOn` or `OptOnStep` of one, by the
-head of the term the goal names, with the lemma `KK.f`, `NR.f` or `TK.f` for each function `f` of the copy; or one
-side goal the walk leaves: a view (`VA`), the key of a task written back, a bound or the distinct ids. -/
+/-- One step of a family (`KK`, `NR`, `NoRead`, `TK`, `UW`, `FK`), or of `OnP`, `OnStep`, `OnStepM`, `OptOn` or
+`OptOnStep` of one, by the head of the term the goal names, with the lemma `KK.f`, `NR.f`, `NoRead.f` or `TK.f` for
+each function `f` of the copy; or one side goal the walk leaves: a view (`VA`), the key of a task written back, a bound
+or the distinct ids. -/
 elab "ro_step" : tactic => withMainContext do
   let tgt := (← instantiateMVars (← getMainTarget)).consumeMData
   if tgt.isForall then
@@ -1153,7 +1185,7 @@ elab "ro_step" : tactic => withMainContext do
   let some fam := Q.getAppFn.constName? | throwError "ro_step: no family for {Q}"
   unless fam == ``Workflow.RoundObligation.KK || fam == ``Workflow.RoundObligation.NR ||
       fam == ``Workflow.RoundObligation.TK || fam == ``Workflow.RoundObligation.UW ||
-      fam == ``Workflow.RoundObligation.FK do
+      fam == ``Workflow.RoundObligation.FK || fam == ``Workflow.RoundObligation.NoRead do
     throwError "ro_step: no family {fam}"
   let qs ← Term.exprToSyntax Q
   let lemmaOf (c : Name) : Ident := mkIdent (Name.str fam c.componentsRev.head!.toString)
@@ -1243,6 +1275,8 @@ elab "ro_step" : tactic => withMainContext do
           let l := lemmaOf ``Workflow.emit
           if fam == ``Workflow.RoundObligation.NR then
             `(tactic| (refine $l ?_ ?_; rotate_left; ((try dsimp only); decide)))
+          else if fam == ``Workflow.RoundObligation.NoRead then
+            `(tactic| (refine $l ?_ ?_; rotate_left; ((try dsimp only [Workflow.roundEffect]); decide)))
           else `(tactic| (refine $l ?_ True.intro))
         | some c' =>
           let l := lemmaOf c'
@@ -1258,7 +1292,8 @@ elab "ro_step" : tactic => withMainContext do
         else `(tactic| refine $l ?_ rfl rfl)
       else if c == ``Workflow.owe then
         let l := lemmaOf ``Workflow.owe
-        if fam == ``Workflow.RoundObligation.NR then `(tactic| refine $l (by decide) ?_)
+        if fam == ``Workflow.RoundObligation.NR || fam == ``Workflow.RoundObligation.NoRead then
+          `(tactic| refine $l (by decide) ?_)
         else `(tactic| apply $l)
       else do
         let l := lemmaOf c
@@ -1510,6 +1545,11 @@ theorem NR.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} 
   ro_unfold [Workflow.tellReviewerOnce]
   repeat' ro_step
 
+theorem NR.tellClarification {x : Stepping} {t : Task} {row : Row} {inputs : List String} (h : NR K I x) :
+    NR K I (tellClarification x t row inputs) := by
+  ro_unfold [Workflow.tellClarification]
+  repeat' ro_step
+
 theorem NR.tellRejection {x : Stepping} {t : Task} {row : Row} {other : Nat} (h : NR K I x) :
     NR K I (tellRejection x t row other) := by
   ro_unfold [Workflow.tellRejection]
@@ -1575,6 +1615,263 @@ theorem NR.waitOnGitHub {x : Stepping} {ti : Nat} (h : NR K I x) : NR K I (waitO
   repeat' ro_step
 
 end NRWalk
+
+/-! ### `NoRead`: no function a round's settle calls asks a read of GitHub's merge state
+
+Only `waitOnGitHub` asks `read_merge_state`. These are the functions `settleRound` calls, and `endRound`: none of them
+asks one (CoreDeletions gap 9: GitHub's own answer asks no read, `roundAfter_answer_no_read`). -/
+
+section NoReadWalk
+
+variable {K : List KM} {I : String}
+
+theorem NoRead.tellEnded {x : Stepping} {n : Notice} (h : NoRead K I x) : NoRead K I (tellEnded x n) := by
+  ro_unfold [Workflow.tellEnded]
+  repeat' ro_step
+
+theorem NoRead.owe {x : Stepping} {kind : EffectKind} {o : Owe} (hk : kind ≠ EffectReadMergeState)
+    (h : NoRead K I x) : NoRead K I (owe x kind o) := by
+  ro_unfold [Workflow.owe]
+  refine NoRead.mk (NoRead.emit (NoRead.emit h hk) (by dsimp only; decide)) rfl rfl
+
+theorem NoRead.mootOwed {x : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal} (h : NoRead K I x) :
+    NoRead K I (mootOwed x m by_) := by
+  ro_unfold [Workflow.mootOwed]
+  repeat' ro_step
+
+theorem NoRead.forgetRunningAgent {x : Stepping} {task : String} (h : NoRead K I x) :
+    NoRead K I (forgetRunningAgent x task) := by
+  ro_unfold [Workflow.forgetRunningAgent]
+  repeat' ro_step
+
+theorem NoRead.rememberRunningAgent {x : Stepping} {t : Task} {step : LineStep} {claim : String}
+    (h : NoRead K I x) : NoRead K I (rememberRunningAgent x t step claim) := by
+  ro_unfold [Workflow.rememberRunningAgent]
+  repeat' ro_step
+
+theorem NoRead.rememberHeldRetroAgent {x : Stepping} {task : String} (h : NoRead K I x) :
+    NoRead K I (rememberHeldRetroAgent x task) := by
+  ro_unfold [Workflow.rememberHeldRetroAgent]
+  repeat' ro_step
+
+theorem NoRead.setAgentWaitFailure {x : Stepping} {episode : Core.EffectID} {failed : FailedInput}
+    (h : NoRead K I x) : NoRead K I (setAgentWaitFailure x episode failed) := by
+  obtain ⟨ws, e⟩ := setAgentWaitFailure_eq x episode failed
+  rw [e]
+  exact NoRead.mk h rfl rfl
+
+theorem NoRead.removeAgentWait {x : Stepping} {i : Nat} (h : NoRead K I x) : NoRead K I (removeAgentWait x i) := by
+  ro_unfold [Workflow.removeAgentWait]
+  repeat' ro_step
+
+theorem NoRead.mootAgentWait {x : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : NoRead K I x) :
+    NoRead K I (mootAgentWait x i by_) := by
+  ro_unfold [Workflow.mootAgentWait]
+  repeat' ro_step
+
+theorem NoRead.mootAgentTask {x : Stepping} {task : String} {by_ : Core.Withdrawal} (h : NoRead K I x) :
+    NoRead K I (mootAgentTask x task by_) := by
+  ro_unfold [Workflow.mootAgentTask]
+  repeat' ro_step
+
+theorem NoRead.waitAgent {x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
+    (h : NoRead K I x) : NoRead K I (waitAgent x t step start since) := by
+  ro_unfold [Workflow.waitAgent]
+  repeat' ro_step
+
+theorem NoRead.tellInputHead {x : Stepping} {input source verdict head : String} (h : NoRead K I x) :
+    NoRead K I (tellInputHead x input source verdict head) := by
+  ro_unfold [Workflow.tellInputHead]
+  repeat' ro_step
+
+theorem NoRead.queueAttestationRead {x : Stepping} {s' : State} {t : Task} (h : NoRead K I x) :
+    NoRead K I (queueAttestationRead x s' t) := by
+  ro_unfold [Workflow.queueAttestationRead]
+  repeat' ro_step
+
+theorem NoRead.waitAttestation {x : Stepping} {ti : Nat} (h : NoRead K I x) : NoRead K I (waitAttestation x ti) := by
+  ro_unfold [Workflow.waitAttestation]
+  repeat' ro_step
+
+theorem NoRead.holdRetro {x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : NoRead K I x) :
+    NoRead K I (holdRetro x ti t hold n) := by
+  ro_unfold [Workflow.holdRetro]
+  repeat' ro_step
+
+theorem NoRead.awaitChildren {x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
+    (h : NoRead K I x) : NoRead K I (awaitChildren x ti t mb c n) := by
+  ro_unfold [Workflow.awaitChildren]
+  repeat' ro_step
+
+theorem NoRead.holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : NoRead K I x) :
+    OnP (NoRead K I) (holdsStart x t mb c n) := by
+  ro_unfold [Workflow.holdsStart]
+  repeat' ro_step
+
+theorem NoRead.takeMerge {x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
+    (h : NoRead K I x) : NoRead K I (takeMerge x t step claim n) := by
+  ro_unfold [Workflow.takeMerge]
+  repeat' ro_step
+
+theorem NoRead.enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : NoRead K I x) :
+    NoRead K I (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+  ro_unfold [Workflow.enterReady]
+  repeat' ro_step
+
+theorem NoRead.holdRerun {x : Stepping} {view : Task} {step : LineStep} {claim reason : String}
+    (h : NoRead K I x) : NoRead K I (holdRerun x view step claim reason) := by
+  ro_unfold [Workflow.holdRerun]
+  repeat' ro_step
+
+theorem NoRead.rerunStart {x : Stepping} {view : Task} {step : LineStep} {claim reason : String}
+    (h : NoRead K I x) : NoRead K I (rerunStart x view step claim reason) := by
+  ro_unfold [Workflow.rerunStart]
+  repeat' ro_step
+
+theorem NoRead.oweRerun {x : Stepping} {ti : Nat} {why : String} (h : NoRead K I x) :
+    NoRead K I (oweRerun x ti why) := by
+  ro_unfold [Workflow.oweRerun]
+  repeat' ro_step
+
+theorem NoRead.tellMerger {x : Stepping} {ti : Nat} (h : NoRead K I x) : NoRead K I (tellMerger x ti) := by
+  ro_unfold [Workflow.tellMerger]
+  repeat' ro_step
+
+theorem NoRead.afterEntry {x : Stepping} {t : Task} {step : LineStep} (h : NoRead K I x) :
+    NoRead K I (afterEntry x t step) := by
+  ro_unfold [Workflow.afterEntry]
+  repeat' ro_step
+
+theorem NoRead.enter {x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
+    {ended : Notice} (h : NoRead K I x) : NoRead K I (enter x t movedBack carried reason ended) := by
+  ro_unfold [Workflow.enter]
+  repeat' ro_step
+
+theorem NoRead.finishPass {x : Stepping} (h : NoRead K I x) : NoRead K I (finishPass x) := by
+  ro_unfold [Workflow.finishPass]
+  repeat' ro_step
+
+theorem NoRead.finishRounds : ∀ {n : Nat} {x : Stepping}, NoRead K I x → NoRead K I (finishRounds n x)
+  | 0, _, h => h
+  | n + 1, x, h => by
+    unfold Workflow.finishRounds
+    dsimp only
+    split
+    · exact NoRead.finishPass h
+    · exact NoRead.finishRounds (NoRead.finishPass h)
+
+theorem NoRead.finishAttested {x : Stepping} (h : NoRead K I x) : NoRead K I (finishAttested x) :=
+  NoRead.finishRounds h
+
+theorem NoRead.mergeAttested {x : Stepping} {ti : Nat} (h : NoRead K I x) :
+    OnP (NoRead K I) (mergeAttested x ti) := by
+  ro_unfold [Workflow.mergeAttested]
+  repeat' ro_step
+
+theorem NoRead.passAttested {x : Stepping} {ti : Nat} (h : NoRead K I x) :
+    OnP (NoRead K I) (passAttested x ti) := by
+  ro_unfold [Workflow.passAttested]
+  repeat' ro_step
+
+theorem NoRead.moveOn {x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : NoRead K I x) :
+    NoRead K I (moveOn x ti c n w) := by
+  ro_unfold [Workflow.moveOn]
+  repeat' ro_step
+
+theorem NoRead.returnInput {x : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
+    (h : NoRead K I x) : NoRead K I (returnInput x id place why c) := by
+  ro_unfold [Workflow.returnInput]
+  repeat' ro_step
+
+theorem NoRead.returnInputs {x : Stepping} {ids : List String} {base : FailedInput} {c : Handoff}
+    (h : NoRead K I x) : NoRead K I (returnInputs x ids base c) := by
+  ro_unfold [Workflow.returnInputs]
+  repeat' ro_step
+
+theorem NoRead.returnAttested {x : Stepping} {ti : Nat} {c : Handoff} (h : NoRead K I x) :
+    OnP (NoRead K I) (returnAttested x ti c) := by
+  ro_unfold [Workflow.returnAttested]
+  repeat' ro_step
+
+theorem NoRead.returnWork {x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String} {n : Notice}
+    {w : StepRecord} (h : NoRead K I x) : NoRead K I (returnWork x ti rt c reason n w) := by
+  ro_unfold [Workflow.returnWork]
+  repeat' ro_step
+
+theorem NoRead.clearReruns {x : Stepping} {ti : Nat} (h : NoRead K I x) : NoRead K I (clearReruns x ti) := by
+  ro_unfold [Workflow.clearReruns]
+  repeat' ro_step
+
+theorem NoRead.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : NoRead K I x) :
+    NoRead K I (rerunPassed x ti place w) := by
+  ro_unfold [Workflow.rerunPassed]
+  repeat' ro_step
+
+theorem NoRead.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
+    {words : String → String → String} (h : NoRead K I x) :
+    NoRead K I (tellReviewerOnce x t row other kind words) := by
+  ro_unfold [Workflow.tellReviewerOnce]
+  repeat' ro_step
+
+theorem NoRead.tellClarification {x : Stepping} {t : Task} {row : Row} {inputs : List String} (h : NoRead K I x) :
+    NoRead K I (tellClarification x t row inputs) := by
+  ro_unfold [Workflow.tellClarification]
+  repeat' ro_step
+
+theorem NoRead.tellRejection {x : Stepping} {t : Task} {row : Row} {other : Nat} (h : NoRead K I x) :
+    NoRead K I (tellRejection x t row other) := by
+  ro_unfold [Workflow.tellRejection]
+  repeat' ro_step
+
+theorem NoRead.rejectedAttestation {x : Stepping} {t : Task} {row : Row} (h : NoRead K I x) :
+    OnP (NoRead K I) (rejectedAttestation x t row) := by
+  ro_unfold [Workflow.rejectedAttestation]
+  repeat' ro_step
+
+theorem NoRead.approveAttestation {x : Stepping} {t : Task} {row : Row} (h : NoRead K I x) :
+    OnP (NoRead K I) (approveAttestation x t row) := by
+  ro_unfold [Workflow.approveAttestation]
+  repeat' ro_step
+
+theorem NoRead.tellStuckMergeState {x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String}
+    (h : NoRead K I x) : NoRead K I (tellStuckMergeState x t row r by_) := by
+  ro_unfold [Workflow.tellStuckMergeState]
+  repeat' ro_step
+
+theorem NoRead.stuckRound {x : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : NoRead K I x) :
+    NoRead K I (stuckRound x t row r by_) := by
+  ro_unfold [Workflow.stuckRound]
+  repeat' ro_step
+
+/-- The round effect `openRound` asks is no read. -/
+theorem NoRead.openRound {x : Stepping} {ti : Nat} {w : StepRecord} (h : NoRead K I x) :
+    NoRead K I (openRound x ti w) := by
+  ro_unfold [Workflow.openRound]
+  repeat' ro_step
+
+theorem NoRead.roundOpens {x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : NoRead K I x) :
+    NoRead K I (roundOpens x ti by_ w) := by
+  ro_unfold [Workflow.roundOpens]
+  repeat' ro_step
+
+theorem NoRead.settleRound {x : Stepping} {ti : Nat} {row : Row} {by_ : String} {«at» : Core.Time} {c : Handoff}
+    {n : Notice} {w : StepRecord} (h : NoRead K I x) : NoRead K I (settleRound x ti row by_ «at» c n w) := by
+  ro_unfold [Workflow.settleRound]
+  repeat' ro_step
+
+theorem NoRead.endRound {x : Stepping} {ti : Nat} (h : NoRead K I x) : NoRead K I (endRound x ti) := by
+  ro_unfold [Workflow.endRound]
+  repeat' ro_step
+
+end NoReadWalk
+
+theorem NoRead.not_read {K : List KM} {I : String} {x : Stepping} (h : NoRead K I x) {n : Nat} (hn : K.length = n)
+    {f : Effect} (hf : f ∈ x.effects.drop n) : f.kind ≠ EffectReadMergeState := by
+  obtain ⟨-, ks, he, hk⟩ := h
+  have h1 : km f ∈ (x.effects.drop n).map km := List.mem_map_of_mem hf
+  rw [List.map_drop, he, ← hn, List.drop_left] at h1
+  exact hk _ h1
 
 /-! ### `KK`: no function of the step but `openRound`, `endRound` and `clearRound` writes a task's id or episode -/
 
@@ -1766,6 +2063,11 @@ theorem KK.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord
 theorem KK.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
     {words : String → String → String} (h : KK A x) : KK A (tellReviewerOnce x t row other kind words) := by
   ro_unfold [Workflow.tellReviewerOnce]
+  repeat' ro_step
+
+theorem KK.tellClarification {x : Stepping} {t : Task} {row : Row} {inputs : List String} (h : KK A x) :
+    KK A (tellClarification x t row inputs) := by
+  ro_unfold [Workflow.tellClarification]
   repeat' ro_step
 
 theorem KK.tellRejection {x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KK A x) :
@@ -2245,10 +2547,16 @@ theorem settleRound_cases (a X : Stepping) (ti : Nat) (row : Row) (by_ : String)
     | (refine Or.inr ⟨_, _, _, ⟨?_, ?_⟩, rfl⟩ <;> (repeat' ro_step) <;> (repeat' ro_step))
     | (refine Or.inl ⟨?_, ?_⟩ <;> (repeat' ro_step) <;> (repeat' ro_step))
 
-/-- `roundAfter` is the round's wait on GitHub after its input, or after a round settled from its input, a deferred
+/-- `roundAfter`'s last line: at a read of GitHub's merge state (`CauseMergeState`) the end of the round obligation
+alone (`endRound`), since GitHub's own answer asks no read (CoreDeletions gap 9); at any other fact the round's wait on
+GitHub (`waitOnGitHub`). -/
+def waitAfter (Z : Stepping) (ti : Nat) (by_ : String) : Stepping :=
+  if by_ == CauseMergeState then endRound Z ti else waitOnGitHub Z ti
+
+/-- `roundAfter` is its last line (`waitAfter`) after its input, or after a round settled from its input, a deferred
 technical read ended first in the reviewer's row. -/
 theorem roundAfter_eq (st : Stepping) (ti : Nat) (by_ : String) :
-    ∃ Z, roundAfter st ti by_ = waitOnGitHub Z ti ∧
+    ∃ Z, roundAfter st ti by_ = waitAfter Z ti by_ ∧
       (Z = st ∨ ∃ X row b «at» c n w, (X = st ∨ ∃ r, X = { st with s.rows := putRow st.s.rows r }) ∧
         Z = settleRound X ti row b «at» c n w) := by
   unfold roundAfter
@@ -2259,10 +2567,10 @@ theorem roundAfter_eq (st : Stepping) (ti : Nat) (by_ : String) :
     · exact ⟨_, rfl, Or.inr ⟨_, _, _, _, _, _, _, Or.inl rfl, rfl⟩⟩
   · exact ⟨_, rfl, Or.inl rfl⟩
 
-/-- `roundAfter` is the round's wait on GitHub after a round settled from its input, or after its input. -/
+/-- `roundAfter` is its last line (`waitAfter`) after a round settled from its input, or after its input. -/
 theorem roundAfter_cases (a X : Stepping) (ti : Nat) (by_ : String) (hX : KN a X)
     (hN : (a.s.tasks.map (·.id)).Nodup) (hti : ti < a.s.tasks.length) :
-    ∃ Z, roundAfter X ti by_ = waitOnGitHub Z ti ∧ OpensLast a ti Z := by
+    ∃ Z, roundAfter X ti by_ = waitAfter Z ti by_ ∧ OpensLast a ti Z := by
   obtain ⟨Z, e, hZ⟩ := roundAfter_eq X ti by_
   refine ⟨Z, e, ?_⟩
   rcases hZ with rfl | ⟨X', row, b, at', c, n, w, hX', rfl⟩
@@ -2388,6 +2696,75 @@ theorem waitOnGitHub_opensLast (a Z : Stepping) (ti : Nat) (hti : ti < a.s.tasks
     exact waitOnGitHub_fired a Y _ ti { roundEffect (Y.s.tasks.getD ti default) w with id := Y.s.lastEffect + 1 } hY
       (getD_set_self htY) (by simpa [putTask] using htY) hu rfl rfl rfl rfl rfl rfl
 
+/-- An effect emitted last that is no round effect and no moot changes nothing `AfterWait` reads: what holds after it
+held before it. -/
+theorem afterWait_of_emit {a x : Stepping} {ti : Nat} {f : Effect} (h : AfterWait a ti (emit x f).2)
+    (hr : f.kind ≠ EffectRound) (hm : f.kind ≠ EffectMoot) : AfterWait a ti x := by
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  have he : (emit x f).2.effects = x.effects ++ [{ f with id := x.s.lastEffect + 1 }] := rfl
+  have hsub : ∀ g, g ∈ x.effects.drop a.effects.length → g ∈ (emit x f).2.effects.drop a.effects.length := by
+    intro g hg
+    rw [he, List.drop_append]
+    exact List.mem_append_left _ hg
+  have hback : ∀ g, g ∈ (emit x f).2.effects.drop a.effects.length → g.kind ≠ f.kind →
+      g ∈ x.effects.drop a.effects.length := by
+    intro g hg hk
+    rw [he, List.drop_append] at hg
+    rcases List.mem_append.mp hg with hg | hg
+    · exact hg
+    · have hgf := List.mem_singleton.mp (List.mem_of_mem_drop hg)
+      subst hgf
+      exact absurd rfl hk
+  refine ⟨fun hp => h1 hp, fun hr0 hp => ?_, ?_, fun g hg hk => h4 g (hsub g hg) hk⟩
+  · obtain ⟨g, hg, hk, hmo⟩ := h2 hr0 hp
+    exact ⟨g, hback g hg (fun e => hm (e.symm.trans hk)), hk, hmo⟩
+  · rcases h3 with h | h | ⟨g, hg, hk, hid⟩
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inr ⟨g, hback g hg (fun e => hr (e.symm.trans hk)), hk, hid⟩)
+
+/-- The end of the round obligation alone (`endRound`: a read of GitHub's merge state asks no read) after a round
+settled from `a` (`OpensLast`): what (c) reads holds of it as it holds of the wait on GitHub. -/
+theorem endRound_opensLast (a Z : Stepping) (ti : Nat) (hti : ti < a.s.tasks.length) (hc : OpensLast a ti Z) :
+    AfterWait a ti (endRound Z ti) := by
+  have h := waitOnGitHub_opensLast a Z ti hti hc
+  rw [waitOnGitHub_eq] at h
+  split at h
+  · exact afterWait_of_emit h (show EffectReadMergeState ≠ EffectRound by decide)
+      (show EffectReadMergeState ≠ EffectMoot by decide)
+  · exact h
+
+/-- `roundAfter`'s last line (`waitAfter`) after a round settled from `a` (`OpensLast`). -/
+theorem waitAfter_opensLast (a Z : Stepping) (ti : Nat) (by_ : String) (hti : ti < a.s.tasks.length)
+    (hc : OpensLast a ti Z) : AfterWait a ti (waitAfter Z ti by_) := by
+  unfold waitAfter
+  split
+  · exact endRound_opensLast a Z ti hti hc
+  · exact waitOnGitHub_opensLast a Z ti hti hc
+
+/-- GitHub's own answer asks no read (CoreDeletions gap 9; the deleted engine's `askMergeState`, 3e5132c7
+`workflow/review.go:1926-1929`): at a read of GitHub's merge state (`CauseMergeState`) `roundAfter` asks no
+`read_merge_state`, whatever the round's settle does; the round's wait on GitHub ends its obligation alone (`endRound`).
+The daemon's ladder follows GitHub's answer on its own pacing (`daemon/merge_state_reads.go:287-331`). -/
+theorem roundAfter_answer_no_read (st : Stepping) (ti : Nat) :
+    NoRead (st.effects.map km) st.s.issue (roundAfter st ti CauseMergeState) := by
+  have h : NoRead (st.effects.map km) st.s.issue st := ⟨rfl, [], by simp, by simp⟩
+  obtain ⟨Z, e, hZ⟩ := roundAfter_eq st ti CauseMergeState
+  have hw : waitAfter Z ti CauseMergeState = endRound Z ti := by
+    simp only [waitAfter, show (CauseMergeState == CauseMergeState) = true by decide, ↓reduceIte]
+  rw [e, hw]
+  refine NoRead.endRound ?_
+  rcases hZ with hZ | ⟨X, row, b, at', c, n, w, hX, hZ⟩
+  · rw [hZ]
+    exact h
+  · rw [hZ]
+    refine NoRead.settleRound ?_
+    rcases hX with hX | ⟨r, hX⟩
+    · rw [hX]
+      exact h
+    · rw [hX]
+      exact NoRead.mk h rfl rfl
+
 /-- The pull request event settles the round of its task (S3's widened event, `roundEvent`'s `roundAfter`): the event
 names a task of the state and a cause; the task is not at implementing with a change of its pull request (the
 implementing gate's own event, `pullRequestEvent`, which settles no round, as does the event of cause ""); and it is
@@ -2468,7 +2845,7 @@ theorem pullRequestStep_round (s : State) (at_ : Core.Time) (p : PullRequestEven
   obtain ⟨Y, b, hY, he⟩ := pullRequestStep_settles s at_ p h hN
   obtain ⟨Z, hZ, hc⟩ := roundAfter_cases { s, effects := [], «at» := at_ } Y _ b hY hN hti
   rw [he, hZ]
-  obtain ⟨h1, h2, -, h4⟩ := waitOnGitHub_opensLast { s, effects := [], «at» := at_ } Z _ hti hc
+  obtain ⟨h1, h2, -, h4⟩ := waitAfter_opensLast { s, effects := [], «at» := at_ } Z _ b hti hc
   exact ⟨h1, h2, h4⟩
 
 theorem map_set_getD {α β : Type} [Inhabited α] (l : List α) (f : α → β) (i : Nat) :
@@ -2555,7 +2932,7 @@ def conflictPull : PullRequest := { pull "clean" with conflictingHead := "h2" }
 def reviewerReport : Report :=
   { (default : Report) with
     key := "reviewer-1", claim := reviewerClaim, role := Reviewer, task := "a", generation := 3,
-    serving := 3, entry := 1, commit := "h2", body := "{}", write := WriteWritten, record := "rec", version := 1,
+    serving := 3, entry := 1, commit := "h2", body := "{}", record := "rec", version := 1,
     session := "s" }
 
 /-- A review of `acme/app#7` at `h2` of `state`, by the review App for the reviewer's claim and entry 1. -/
@@ -3335,6 +3712,12 @@ theorem witness_asked_then_rejoined :
 #guard_msgs in #print axioms roundAfter_cases
 /-- info: 'Workflow.RoundObligation.waitOnGitHub_opensLast' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms waitOnGitHub_opensLast
+/-- info: 'Workflow.RoundObligation.endRound_opensLast' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms endRound_opensLast
+/-- info: 'Workflow.RoundObligation.waitAfter_opensLast' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms waitAfter_opensLast
+/-- info: 'Workflow.RoundObligation.roundAfter_answer_no_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms roundAfter_answer_no_read
 /-- info: 'Workflow.RoundObligation.pullRequestStep_round' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pullRequestStep_round
 /-- info: 'Workflow.RoundObligation.completion_round' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -157,7 +157,7 @@ func rGap(round int64, d ReviewDecision) State {
 // rGapReport is d's reviewer's completion at h1, a head its decision at h2 does not stand at.
 func rGapReport() Report {
 	return Report{Key: "reviewer-1", Claim: cReviewer, Role: Reviewer, Task: "d", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "h1", Body: "{}", Write: WriteWritten, Record: "rec", Version: 1, Session: "s"}
+		Commit: "h1", Body: "{}", Record: "rec", Version: 1, Session: "s"}
 }
 
 func rMootOf(id core.EffectID, task string, episode int64) Effect {

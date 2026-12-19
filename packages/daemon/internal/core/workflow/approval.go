@@ -361,18 +361,20 @@ func (st *stepping) startApproval(d ReviewDecision, rv Review) {
 
 // decideEach writes the decision d of a review rv on each pull request of the round it decides
 // (INFRA-3570 spec v109, R27, "A review round"; the engine's decideEach): on the reviewed pull
-// request itself, and on each other pull request of the round at the head it was given at. The
-// task's own is the review step's row's, where Legion's own review of the entry that stands also
-// moves the commit the step read (R11; R27, "The commit that a review read"). Told marks stay with
-// the run.
+// request itself, and, where that pull request is in the round, on each other member of the round
+// at the head it was given at (rule sheet W2: "it also decides each other member of the round at the
+// same head"; a draft link is no member, mergesInRound). The task's own is the review step's row's,
+// where Legion's own review of the entry that stands, its task given, also moves the commit the step
+// read (R11; R27, "The commit that a review read"). Told marks stay with the run.
 func (st *stepping) decideEach(t Task, rv Review, d ReviewDecision, own bool, li int, linked bool, entry Run) {
-	shares := func(other PullRequest) bool {
-		return d.Head != "" && other.State == PullRequestOpen && other.Head == d.Head
+	inRound := own || linked && mergesInRound(st.s.Linked[li], false)
+	shares := func(other PullRequest, member bool) bool {
+		return inRound && member && d.Head != "" && other.State == PullRequestOpen && other.Head == d.Head
 	}
-	if own || shares(st.s.PullRequest) {
+	if own || shares(st.s.PullRequest, true) {
 		row := rowAt(st.s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
 		row.Decision = withToldOf(d, row.Decision)
-		if own && rv.ByApp && rv.Entry != 0 && rv.Entry == entry.Entry {
+		if own && rv.ByApp && rv.Entry != 0 && rv.Entry == entry.Entry && entry.Given {
 			row.ReviewedHead = rv.Head
 			row.Reviews = putReviewRead(row.Reviews, ReviewRead{Claim: rv.Claim, Head: rv.Head, Entry: rv.Entry})
 		}
@@ -380,7 +382,7 @@ func (st *stepping) decideEach(t Task, rv Review, d ReviewDecision, own bool, li
 	}
 	var decided []PullRequest
 	for i, other := range st.s.Linked {
-		if linked && i == li || shares(other) {
+		if linked && i == li || shares(other, mergesInRound(other, false)) {
 			if decided == nil {
 				decided = slices.Clone(st.s.Linked)
 			}
@@ -456,13 +458,14 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 	if rv.ByApp && rv.Entry != 0 && ran && rv.Entry != entry.Entry {
 		return
 	}
-	if !rv.ByApp && entry.RaisedAt != 0 && rv.Submitted+answerSkew < entry.RaisedAt {
+	if !rv.ByApp && rv.Submitted != 0 && entry.RaisedAt != 0 && rv.Submitted+answerSkew < entry.RaisedAt {
 		return
 	}
 	if !reviewFresh(pr, rv) {
 		return
 	}
-	consume()
+	// Only a review that decides is consumed (rule sheet W1(c); spec R27, "Of two reviews that decide
+	// one run, the later one decides"), and Legion's own refused for its head (LEGION 22:53Z).
 	// Who decides: the review Legion posted for the step's agent at the head its record holds, or a
 	// person with write access (R27, "Who decides"). Legion's own posted at a head the pull request
 	// has left is set aside at that head, and the round's undecided notice names it.
@@ -471,6 +474,7 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 			return
 		}
 		if rv.Head != pr.Head {
+			consume()
 			why := fmt.Sprintf("it was submitted at %s, not the head %s", rv.Head, pr.Head)
 			if own {
 				if row := rowAt(st.s.Rows, t.ID, place, Reviewer); row.Decision.State == "" {
@@ -490,12 +494,15 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 	} else if !rv.CanWrite {
 		return
 	}
+	consume()
 	// After the round, a request for changes resets the approval (R13 v117). At the merge it returns
 	// the task as R24 says (A5(d); Q2: "that return leaves the merge, and the open retro keeps
 	// running"); before the merge its review step runs again at the merge (resetApproval); any other
 	// review decides nothing (N8). On work already on main it sends nothing back: the reviewer is told
-	// the failure is main's (S1's merged-never-back over S3; LEGION 22:52Z).
-	if !roundStands(t) {
+	// the failure is main's (S1's merged-never-back over S3; LEGION 22:52Z). A review given while the
+	// task is held from its round's place decides that round as at a standing round (roundHeld), and
+	// the release's retry settles it (roundAfter).
+	if !roundStands(t) && !roundHeld(t) {
 		if own && rv.State == DecisionChangesRequested && st.s.PullRequest.Approval.Yes {
 			if standing(t) != Merging {
 				st.resetOn(ti, ownEvent{review: &rv})
@@ -516,7 +523,7 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 	d := ReviewDecision{State: rv.State, Head: rv.Head, Body: rv.Body, Person: !rv.ByApp, Review: rv.ID, Entry: entry.Entry,
 		Base: rv.Base}
 	st.decideEach(t, rv, d, own, li, linked, entry)
-	if own || d.Head != "" && st.s.PullRequest.State == PullRequestOpen && st.s.PullRequest.Head == d.Head {
+	if own || mergesInRound(pr, own) && d.Head != "" && st.s.PullRequest.State == PullRequestOpen && st.s.PullRequest.Head == d.Head {
 		st.startApproval(d, rv)
 	}
 }
@@ -575,17 +582,22 @@ func summaryOf(by string) string {
 
 // roundAfter settles, after a pull-request event, the round of the task at ti where it stands
 // (INFRA-3570 spec v109, R27; the engine's re-ask of the round at each fact), with by the fact's
-// summary (summaryOf), and its wait on GitHub follows (N1). A read of GitHub's merge state that GitHub
-// would merge from, or that confirms the conflict with the head's checks concluded, ends a deferred
-// technical read first (R27, "A report at a conflicting head"), so the round tells its undecided
-// notice once.
+// summary (summaryOf), and its wait on GitHub follows (N1). A read of GitHub's merge state ends a
+// deferred technical read first where the read itself answers it: it answers MERGEABLE, or CONFLICTING
+// at the head the record holds conflicting with the head's checks concluded (R27, "A report at a
+// conflicting head"), so the round tells its undecided notice once. GitHub's own answer asks no read:
+// at a read of the merge state the round ends its obligation (endRound) and asks no read_merge_state,
+// since the daemon's ladder follows an incomplete answer on its own pacing and an ask at each answer
+// would restart it at once (CoreDeletions gap 9; the deleted engine's askMergeState, 3e5132c7
+// workflow/review.go:1926-1929).
 func (st *stepping) roundAfter(ti int, by string) {
 	if t := st.s.Tasks[ti]; roundStands(t) && !st.s.Lingers {
 		place := rolePlace(t, Reviewer)
 		row := rowAt(st.s.Rows, t.ID, place, Reviewer)
 		pr := st.s.PullRequest
 		if by == CauseMergeState && deferredFor(row, pr) &&
-			(pr.Mergeability == MergeabilityMergeable || conflictRound(pr) && pr.HeadChecks == HeadChecksConcluded) {
+			(pr.Mergeability == MergeabilityMergeable ||
+				conflictRound(pr) && pr.Mergeability == MergeabilityConflicting && pr.HeadChecks == HeadChecksConcluded) {
 			st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
 		}
 		row = rowAt(st.s.Rows, t.ID, place, Reviewer)
@@ -599,6 +611,10 @@ func (st *stepping) roundAfter(ti int, by string) {
 		ended, worked := endingOf(st.s, view, Reviewing, row, entry)
 		st.settleRound(ti, row, summaryOf(by), st.at, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session,
 			Head: row.Commit, Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+	}
+	if by == CauseMergeState {
+		st.endRound(ti)
+		return
 	}
 	st.waitOnGitHub(ti)
 }

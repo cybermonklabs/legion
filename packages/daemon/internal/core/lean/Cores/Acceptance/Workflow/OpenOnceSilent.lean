@@ -35,7 +35,7 @@ def spendOnly (s : State) (e : Event) : State × List Effect :=
 /-- CLOSED: `spendOnly` emits nothing at an `AwaitAgent`, so `AwaitAgentHoldsStart` (`C5Answers.lean`) rejects it. -/
 theorem spend_only_rejected_c5 : ¬ Transport.AllC5 spendOnly := by
   intro h
-  have hone := (h.2.2.2.2.2.2.2.2.2.2.2.2.2.1 C5Witness.busyAt2 (NewAwaitAgent 300 C5Witness.implStart) rfl
+  have hone := (h.2.2.2.2.2.2.2.2.2.2.2.2.1 C5Witness.busyAt2 (NewAwaitAgent 300 C5Witness.implStart) rfl
     (by unfold C5Frames.DistinctTasks; decide +kernel)
     (C5Witness.busyAt2.tasks.getD 0 default) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
@@ -72,7 +72,7 @@ theorem silent_satisfies_reports : ValidReportAdvances silentAt := by
   exact valid_report_advances s e he
 
 theorem silent_rejected : ¬ Transport.AllC5 silentAt := fun h =>
-  Workflow.Faults.SilentAnswers.refutes_await h.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+  Workflow.Faults.SilentAnswers.refutes_await h.2.2.2.2.2.2.2.2.2.2.2.2.1
 
 /-- On the entry's own coverage states (`await_agent_coverage`, `close_only_at_outcome_coverage`), the copy holds
 the busy agent's start and closes the delivered task's wait; `silentAt` does neither. -/

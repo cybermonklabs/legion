@@ -13,9 +13,9 @@ def stepEndItemEarly (l : Limits) (t : Table) (e : TableEvent) : Table × List T
 /-- Two entries, opened at 1000 and 2000, join outage item 1 at their outage points. -/
 def twoInItem : List TableEvent :=
   [openEvent 1000 (deliver task), openEvent 2000 (deliver other),
-   pointEvent 3881000 task pointOutage, pointEvent 3882000 other pointOutage]
+   pointEvent 2011000 task pointOutage, pointEvent 2012000 other pointOutage]
 
-def closeTask : TableEvent := closeEvent 3882001 ⟨"step", "LEG-7", 3, "delivered"⟩
+def closeTask : TableEvent := closeEvent 2012001 ⟨"step", "LEG-7", 3, "delivered"⟩
 
 /-- The second entry, in item 1. -/
 def otherInItem : Entry := { newEntry defaultLimits 2000 122000 (deliver other) with outage := 1 }

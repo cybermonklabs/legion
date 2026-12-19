@@ -15,12 +15,12 @@ import (
 const legacyReviewerRunsMigration = 20261210084214
 
 // signOffTimeMigration is the version of the migration that keeps the moment of each sign-off on
-// step_sign_offs (20261217002200_step_sign_off_time), a table the step runs make.
-const signOffTimeMigration = 20261217002200
+// step_sign_offs (20261217084900_step_sign_off_time), a table the step runs make.
+const signOffTimeMigration = 20261217084900
 
 // noRoundCountMigration is the version of the migration that drops the counts of review rounds
-// (20261217002208_no_round_count), the newest of the five this test rolls back.
-const noRoundCountMigration = 20261217002208
+// (20261217084908_no_round_count), the newest of the five this test rolls back.
+const noRoundCountMigration = 20261217084908
 
 // generationBoundsMigration is the migration that bounds the generation of a run and of a plan
 // (20261215102522_plan_run_generation_bounds); it replaces the check the step runs write on

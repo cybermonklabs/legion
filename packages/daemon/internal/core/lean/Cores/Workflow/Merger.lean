@@ -33,9 +33,18 @@ def noRunWords (issue : String) (generation : Int64) (p : Phase) (holds : String
 def recordedEarlierWords (issue : String) (recorded current : Int64) : String :=
   s!"this completion belongs to no run of {issue}: the daemon already recorded it as the merger's completion of generation {recorded}, and {issue} is now on generation {current}; nothing was recorded. That completion stands: end this turn without completing, and do not send it again"
 
+/-- The words of the refusal of a merger's repeat its receipt says was taken (`servesNoRun`). The completion route
+answers `HANDOFF_ALREADY_RECORDED` in its own words (`api/handoff.go:593-594` at 0d2156a2); these are the core's. -/
+def alreadyRecordedWords (issue : String) (generation : Int64) : String :=
+  s!"this completion of {issue} was already received: the daemon recorded it as the merger's completion of generation {generation}; this call changed nothing"
+
+/-- Go's `servesNoRun` (`merger.go`). A merger's repeat its receipt says was taken in this generation, its task still
+in verifying (`recoversByReceipt`), is refused 409 `HANDOFF_ALREADY_RECORDED`, unspent: the explicit refusal the
+route's `AnswerOf` reads, where at 0d2156a2 the step answered nothing and `AnswerOf` inferred the code from "unspent
+and no effects" (`corerun/workflowcore/workflowcore.go:264-266`; LEGION, 2026-12-18 23:12Z, INFRA-6532 (c)). -/
 def servesNoRun (st : Stepping) (t : Task) (r : Report) : State × List Effect := Id.run do
   if recoversByReceipt st.s r then
-    return (st.s, [])
+    return refuse st 409 "HANDOFF_ALREADY_RECORDED" (alreadyRecordedWords st.s.issue st.s.generation)
   let g := (newestReceipt st.s.receipts r.claim r.commit).generation
   if r.role == Merger && g != 0 && g < st.s.generation then
     return refuse st 409 "HANDOFF_NO_RUN" (recordedEarlierWords st.s.issue g st.s.generation)

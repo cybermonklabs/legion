@@ -134,7 +134,15 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	// The daemon's store, with the tree's lifecycle open under the workflow as admission opens it.
 	st := outboxTreeStore(t, pool, r.root)
 	r.sup, r.rt = newOutboxSupervisor(t, "legion", t.TempDir())
-	answers := &workflowRuntime{pool: pool, records: records, gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
+	// The rig's runtime wires the workflow core as the daemon does (wireCore), and its outbox tells
+	// the core each owed start it delivers or is done with (owedDelivered), as the daemon's outbox
+	// does (workflowRuntime.newOutbox): every start of a step is the core's to owe (INFRA-3570 S2),
+	// so an outbox that told the core nothing would leave each owe standing for good, and the core
+	// would answer a later start of that task at that place "already owed" — a re-admission's
+	// promotion of the child's running step among them, whose entry then writes no record.
+	answers := &workflowRuntime{pool: pool, records: records, engine: engine, handlers: []intake.Handler{engine, r.admission},
+		gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
+	answers.wireCore()
 	r.sup.deps.Store = st
 	r.sup.deps.StepStands, r.sup.deps.RootHears = answers.stepStands, answers.rootHears
 	r.sup.deps.RootTask, r.sup.deps.DesignNews = answers.rootTask, answers.designNews
@@ -142,7 +150,8 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: r.sup, trees: st,
 		dispatch: r.client, notices: r.notices, handlers: []intake.Handler{engine, r.admission}, tokens: outboxTokens{},
 		project: "legion", stateDir: t.TempDir(), gatedSteps: steps,
-		now: func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
+		now:           func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
+		owedDelivered: answers.owedTaskDelivered,
 		acts: outboxActs{
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + r.root}, nil

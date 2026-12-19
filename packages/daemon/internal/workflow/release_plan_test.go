@@ -16,7 +16,7 @@ import (
 
 // seedPlanOfTheReleaseBefore writes the plan of key at generation as a release before this one
 // wrote it and as the upgrade leaves it, which drops the columns of its task tree (20261207052831)
-// and the round counts (20261217002208):
+// and the round counts (20261217084908):
 // one version, given by source (an owner's version 1 of planArtifact by the architect of
 // LEGION-208, or the default version 0 with no document and no giver), and one task, waiting at
 // no act, with steps, each with the type of its role. The block of the task names its steps where

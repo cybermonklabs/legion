@@ -797,16 +797,17 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
   have mOwed : ∀ o : Owed, (o.task == T'.id && o.place == T'.«at» && o.role == (stepAt T' T'.«at»).fst.role) = true →
       o.task = T'.id := fun o h => by simp only [Bool.and_eq_true, beq_iff_eq] at h; exact h.1.1
   -- a merge the move takes, no stale step owed again (`takesMergeNow`, LEGION 2026-12-18 16:27Z)
-  by_cases htk : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeNow working T') = true
+  by_cases htk : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeNow working waiting) = true
   · obtain ⟨hs, -⟩ := hTake hh' hc' ha hb htk
     subst hs
     exact entered_quiet (frame _ _ (by exact hwid) rfl rfl rfl (owedFilter _ _ mOwed [] (by simp)
       (by rw [List.append_nil]))) (Or.inl (by simp only; rw [hleft])) hsnap hap
       (notRunning _ _ verifying_ne_running)
-  have htk' : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeNow working T') = false := by simpa using htk
+  have htk' : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeNow working waiting) = false := by
+    simpa using htk
   -- a merge already made into the issue's base
-  by_cases hmb : ((stepAt T' T'.«at»).fst.phase == Merging && working.pullRequest.state == PullRequestMerged &&
-      working.pullRequest.mergedIntoIssueBase) = true
+  by_cases hmb : ((stepAt T' T'.«at»).fst.phase == Merging && waiting.pullState == PullRequestMerged &&
+      waiting.pullMergedIntoIssueBase) = true
   · -- what follows the entry of a merge runs after it (R1, `AfterOutput`)
     refine afterOutput_inv (hBase hh' hc' ha hb htk' hmb) fun E hs => ?_
     suffices key : RunningSnapshot E ∧ OccupantsApart E from
@@ -817,8 +818,8 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     rintro ⟨-, -, -, -, -, hm, -⟩
     simp only [Bool.and_eq_true, beq_iff_eq] at hmb
     exact hm (by rw [hwstep]; exact hmb.1.1)
-  have hmb' : ((stepAt T' T'.«at»).fst.phase == Merging && working.pullRequest.state == PullRequestMerged &&
-      working.pullRequest.mergedIntoIssueBase) = false := by simpa using hmb
+  have hmb' : ((stepAt T' T'.«at»).fst.phase == Merging && waiting.pullState == PullRequestMerged &&
+      waiting.pullMergedIntoIssueBase) = false := by simpa using hmb
   -- the start owed at once, then what follows the entry of a merge (R1, `AfterOutput`)
   refine afterOutput_inv (hReady hh' hc' ha hb htk' hmb') fun S hs => ?_
   suffices key : RunningSnapshot S ∧ OccupantsApart S from
@@ -896,11 +897,10 @@ end StartAgentStep
 /-! ## The per-agent statement over a step function -/
 
 /-- At most one live start per agent at any time: every event the step takes, from a state that meets the invariant,
-leaves at most one live start per agent. The merger's start is left out of the hand-off: a merge reserves no agent,
-and its hand-off may take a merge already made, which is row 5's rule. -/
+leaves at most one live start per agent. The merger's hand-off is one of those events; a merge reserves no agent on
+this core, so this says nothing of a merger's agent (`MergerHandOff`, `StartAgentExclusive.lean`). -/
 def StepKeepsOneLiveStart (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), AgentInv s → (e.kind = EventAwaitAgent → e.agentStart.phase ≠ Merging) →
-    OneLiveStartPerAgent (stepFn s e).1
+  ∀ (s : State) (e : Event), AgentInv s → OneLiveStartPerAgent (stepFn s e).1
 
 /-! ## A late report behind its role's entry (rule 8c, "HANDOFF_STALE_ENTRY")
 

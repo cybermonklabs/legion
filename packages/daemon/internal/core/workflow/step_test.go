@@ -202,27 +202,6 @@ func episodeOf(kind, subject string, episode int64) string {
 	return fmt.Sprintf("%s %s episode %d", kind, subject, episode)
 }
 
-func TestRecordedIsAnAppliedKeyWithItsBody(t *testing.T) {
-	t.Parallel()
-	taken := afterTesterPass()
-	other := testerPass()
-	other.Body = failBody
-	for _, c := range []struct {
-		name string
-		s    State
-		r    Report
-		want bool
-	}{
-		{"before the report is taken", atTesting(), testerPass(), false},
-		{"the same report once taken", taken, testerPass(), true},
-		{"another report under the taken key", taken, other, false},
-	} {
-		if got := Recorded(c.s, c.r); got != c.want {
-			t.Errorf("Recorded, %s, = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
 func clone(s State) State {
 	data, err := json.Marshal(s)
 	if err != nil {
@@ -293,7 +272,7 @@ func atTesting() State {
 
 func testerPass() Report {
 	return Report{Key: "tester-pass", Claim: cTester, Role: Tester, Task: "a", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "h2", Verdict: VerdictPass, Summary: "tests pass", Body: testBody, Write: WriteWritten,
+		Commit: "h2", Verdict: VerdictPass, Summary: "tests pass", Body: testBody,
 		Record: "rec-test", Version: 1, Session: "s-tester"}
 }
 
@@ -473,7 +452,7 @@ func atReviewing(decision, head string) State {
 
 func reviewerReport() Report {
 	return Report{Key: "reviewer", Claim: cReviewer, Role: Reviewer, Task: "a", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "h2", Summary: "reviewed", Body: reviewBody, Write: WriteWritten, Record: "rec-review", Version: 1, Session: "s-reviewer"}
+		Commit: "h2", Summary: "reviewed", Body: reviewBody, Record: "rec-review", Version: 1, Session: "s-reviewer"}
 }
 
 // reviewedAt is the reviewer's completion reporting commit, which its decision's head may differ from.
@@ -504,7 +483,7 @@ func atImplementing(pr PullRequest) State {
 
 func implementerReport() Report {
 	return Report{Key: "implementer", Claim: cImplementer, Role: Implementer, Task: "a", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "h2", Summary: "implemented", Body: implBody, Write: WriteWritten, Record: "rec-impl", Version: 1, Session: "s-impl"}
+		Commit: "h2", Summary: "implemented", Body: implBody, Record: "rec-impl", Version: 1, Session: "s-impl"}
 }
 
 func implementerRow(at core.Time) Row {
@@ -545,11 +524,17 @@ func retroReport(rating int64, reason string) Report {
 }
 
 // mergedAtRetro is atRetro with the task's pull request, acme/widgets#12, already merged as the
-// issue's own.
+// issue's own, as the loader gives it both to the state and to the task.
 func mergedAtRetro() State {
 	return with(atRetro(), func(s *State) {
 		s.PullRequest.State, s.PullRequest.Repo, s.PullRequest.Number = PullRequestMerged, "acme/widgets", 12
+		s.Tasks[0].PullState, s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = PullRequestMerged, "acme/widgets", 12
 	})
+}
+
+// intoIssueBase marks s's pull request and its first task's as merged into another issue's branch.
+func intoIssueBase(s *State) {
+	s.PullRequest.MergedIntoIssueBase, s.Tasks[0].PullMergedIntoIssueBase = true, true
 }
 
 // retroOwesMerger is start once the rated retro's completion at 300 moved the task into merging and
@@ -618,9 +603,6 @@ func sequences() []sequence {
 	oweStale := func(id core.EffectID) Effect {
 		return Effect{ID: id, Kind: EffectOweEntry, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 2}}
 	}
-	changed := testerReport(func(r *Report) { r.Body = `{"head":"h2","verdict":"pass","note":"again"}` })
-	reused := testerReport(func(r *Report) { r.Key = "tester-pass-reused"; r.Write = WriteKeyReused })
-	retryWords := "the same completion of LEG-7 was sent again with another report: the daemon holds the first call's report under this completion's key, and a retry sends that report again; nothing was recorded"
 	oldRun := testerReport(func(r *Report) { r.Key = "tester-old-run"; r.Serving = 2 })
 	other := testerReport(func(r *Report) { r.Key = "tester-2"; r.Claim = "LEG-7/tester-2" })
 	fail := testerReport(func(r *Report) {
@@ -667,7 +649,6 @@ func sequences() []sequence {
 	noBody := testerReport(func(r *Report) {
 		r.Key = "tester-no-report"
 		r.Body = ""
-		r.Write = WriteNone
 		r.Record = ""
 		r.Version = 0
 	})
@@ -689,7 +670,6 @@ func sequences() []sequence {
 	atHead := testerReport(func(r *Report) { r.Key = "tester-behind-at-head" })
 	unraised := testerReport(func(r *Report) { r.Key = "tester-unraised"; r.Entry = 3 })
 	noTask := testerReport(func(r *Report) { r.Key = "tester-no-task"; r.Task = "z" })
-	notTaken := testerReport(func(r *Report) { r.Write = WriteFailed })
 	failedInputs := testerReport(func(r *Report) { r.Key = "tester-failed-inputs"; r.FailedTasks = []string{"b"} })
 	lastStep := with(atTesting(), func(s *State) {
 		s.Tasks = []Task{{ID: "c", At: 2, State: TaskRunning, Line: []LineStep{
@@ -746,25 +726,6 @@ func sequences() []sequence {
 					owed[1].Open.Subject = "LEG-7/a/4/reviewer/4"
 					return owed
 				}()},
-			},
-		},
-		{
-			name:    "the same report sent again is already recorded",
-			control: "rule 1 removed: an applied key is judged again",
-			start:   atTesting(),
-			steps: []step{
-				{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)},
-				{NewReport(300, testerPass()), afterTesterPass(), nil},
-			},
-		},
-		{
-			name:    "a changed retry is refused and owes nothing",
-			control: "rule 1 compares the key alone, so a changed body is answered as already recorded",
-			start:   atTesting(),
-			steps: []step{
-				{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)},
-				{NewReport(300, changed), refused(afterTesterPass(), 5), []Effect{refuse(5, 409, "HANDOFF_RETRY_CHANGED", retryWords)}},
-				{NewReport(400, reused), refused(afterTesterPass(), 6), []Effect{refuse(6, 409, "HANDOFF_RETRY_CHANGED", retryWords)}},
 			},
 		},
 		{
@@ -840,7 +801,6 @@ func sequences() []sequence {
 			steps: []step{
 				{NewReport(200, oldRun), spent(atTesting(), 1, oldRun), []Effect{refuse(1, 409, "HANDOFF_STALE_GENERATION",
 					"LEG-7 is on generation 3 and this completion is generation 2's; the run it reports is over")}},
-				{NewReport(300, oldRun), spent(atTesting(), 1, oldRun), nil},
 			},
 		},
 		{
@@ -939,15 +899,14 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a late report of a run whose fail returned its task is a retry that changes nothing, or a stale attempt refused, telling no one",
-			control: "the retry is taken again; or the stale attempt is taken as current, unspent, or tells the owner",
+			name:    "a late report of a run whose fail returned its task, a stale attempt, is refused, telling no one",
+			control: "the stale attempt is taken as current, unspent, or tells the owner",
 			start:   atTesting(),
 			steps: []step{
 				{NewReport(200, fail), with(atTesting(), func(s *State) { sentBack(s, 200) }), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{
 					Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing, Entry: 2, MovedBack: true,
 					Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(2, "LEG-7/a/2/implementer/2", 1),
 					finished(3, "a", 3, Tester, Testing, "tests fail", VerdictFail), testerEnd(4, 1, ResultFailed, 2)}},
-				{NewReport(300, fail), with(atTesting(), func(s *State) { sentBack(s, 200) }), nil},
 				{NewReport(400, testerPass()), spent(with(atTesting(), func(s *State) { sentBack(s, 200) }), 5, testerPass()), []Effect{
 					refuse(5, 409, "HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase implementing of LEG-7; this completion changed nothing"),
 				}},
@@ -1245,18 +1204,6 @@ func sequences() []sequence {
 			steps: []step{{NewAgentAvailable(500, 3), with(reviewerResumed(freedReviewer()), func(s *State) {
 				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer})
 			}), resumedReviewerEffects()}},
-		},
-		{
-			name:    "a restart between events keeps every record and owed task",
-			control: "Restart drops Owed",
-			start:   atTesting(),
-			steps: []step{
-				{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)},
-				{NewRestart(250), afterTesterPass(), nil},
-				{NewReport(300, testerPass()), afterTesterPass(), nil},
-				{NewDelivered(350, 1), with(afterTesterPass(), func(s *State) { s.Owed = nil; s.LastEffect = 5 }),
-					[]Effect{closeStep(5, reviewerSubject, 1, core.Delivered)}},
-			},
 		},
 		{
 			name: "an owed task's work point changes nothing: its wait stays open until its delivery closes it",
@@ -1568,15 +1515,31 @@ func sequences() []sequence {
 			},
 		},
 		{
-			// LEGION 2026-12-17 23:07Z (INFRA-3570): taken, the completion would move nothing and tell no one,
-			// so the refusal is the implementer's next move.
-			name:    "the implementer's completion with no pull request recorded is refused and records nothing",
-			control: "the implementer's completion moves on with no pull request recorded; or it is taken and moves nothing",
+			// LEGION 2026-12-18 09:36Z (INFRA-3570): a completion with no pull request known yet is held as on
+			// main, and waits for a pull request at its own head.
+			name:    "the implementer's completion with no pull request recorded is held: recorded, and moves nothing",
+			control: "the implementer's completion moves on with no pull request recorded; or it is refused",
 			start:   atImplementing(PullRequest{}),
 			steps: []step{
-				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{}), func(s *State) { s.LastEffect = 1 }),
-					[]Effect{refuse(1, 409, "HANDOFF_NO_PULL_REQUEST", "no pull request of task a's branch is recorded, so this completion cannot move the task; "+
-						"nothing was recorded. Open the pull request and complete again.")}},
+				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{}), func(s *State) {
+					s.Applied = []Applied{{Key: "implementer", Report: implBody}}
+					s.Rows = append(s.Rows, implementerRow(200))
+					s.MovedAt = 200
+				}), nil},
+			},
+		},
+		{
+			// LEGION 2026-12-18 09:36Z (INFRA-3570): only a completion whose own pull request is closed without
+			// merging is refused, with its reason, and the issue stays in implementing.
+			name:    "the implementer's completion on a pull request closed without merging is refused and records nothing",
+			control: "the completion on a closed pull request is taken and held; or its refusal does not say the pull request closed without merging",
+			start:   atImplementing(PullRequest{State: PullRequestClosed, Repo: "acme/widgets", Number: 42}),
+			steps: []step{
+				{NewReport(200, implementerReport()), with(atImplementing(PullRequest{State: PullRequestClosed, Repo: "acme/widgets", Number: 42}),
+					func(s *State) { s.LastEffect = 1 }),
+					[]Effect{refuse(1, 409, "HANDOFF_NO_PULL_REQUEST", "pull request acme/widgets#42 of task a is closed without merging, so this completion cannot move the task; "+
+						"nothing was recorded. Your architect was told of the close and decides this issue's phase. "+
+						"Open a pull request of the task's branch to its base and complete again.")}},
 			},
 		},
 		{
@@ -1689,10 +1652,10 @@ func sequences() []sequence {
 		{
 			name:    "a move into merging over a merge into another issue's branch starts no merger and takes nothing: the task stands at its merge",
 			control: "a merge into another issue's branch is taken as the issue's own; or a move into merging over a merge into another issue's branch owes the merger",
-			start:   with(mergedAtRetro(), func(s *State) { s.PullRequest.MergedIntoIssueBase = true }),
+			start:   with(mergedAtRetro(), intoIssueBase),
 			steps: []step{
 				{NewReport(300, retroReport(4, "fit")), with(mergedAtRetro(), func(s *State) {
-					s.PullRequest.MergedIntoIssueBase = true
+					intoIssueBase(s)
 					s.Applied = []Applied{{Key: "retro"}}
 					s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
 						Completed: 300, Rating: 4, Reason: "fit"})
@@ -1748,21 +1711,6 @@ func sequences() []sequence {
 			steps: []step{
 				{NewReport(200, noTask), spent(atTesting(), 1, noTask), []Effect{refuse(1, 409, "HANDOFF_NOT_CURRENT_PHASE",
 					"the tester's agent runs no step of any task of the plan of LEG-7, so the completion completes no phase; this completion changed nothing")}},
-			},
-		},
-		{
-			name:    "a report whose record Dispatch did not take is refused unspent, and the same completion applies once it is",
-			control: "rule 2 spends the refusal, so the completion sent again is already recorded",
-			start:   atTesting(),
-			steps: []step{
-				{NewReport(200, notTaken), refused(atTesting(), 1), []Effect{refuse(1, 502, "DISPATCH_WRITE_FAILED",
-					"Dispatch did not take the handoff record of this completion of LEG-7; send the same completion again; nothing was recorded")}},
-				{NewReport(300, testerPass()), with(afterTesterPass(), func(s *State) {
-					s.Rows[2].Completed = 300
-					s.MovedAt = 300
-					s.Owed[0].Effect = 2
-					s.LastEffect = 5
-				}), reviewerOwed(2)},
 			},
 		},
 		{
