@@ -17,7 +17,7 @@ The graph-selected private-name test, docs-site.yaml's build job and both pr-tit
 the rules the script spells, on every event, with no list.
 
 This workflow is where the list meets a pull request.
-GitHub takes its file, and every file it runs, from main: the trigger is `pull_request_target`, and both scripts come from main's commit.
+GitHub takes its file, and every file it runs, from main: the trigger is `pull_request_target`.
 The pull request's head is checked out beside them and read as data alone.
 
 ## Why pull_request_target, and these types
@@ -43,7 +43,6 @@ the job reports `private-names`, which main's ruleset is to require, and a cance
 A run here is seconds long, so letting two finish costs a runner for those seconds.
 A run that has not started is GitHub's to drop: of the runs waiting on the group's running one it keeps the newest pending and cancels the one before it.
 The newer run checks the head its own event names, and the text as it now is against the list.
-A text edit's run that takes the place of a push's applies the list alone to the text, and ci.yaml's pr-title job applies the title rule and the public rules at that push.
 An `edited` event that names none of the title, the body and the base starts no job, and its run takes a group of its own, `private-names-<number>-none`, so it never takes the pending place of a run that scans.
 Every other run's group is `private-names-<number>`: the one event family carries the pull request, so its number is the key.
 
@@ -107,7 +106,7 @@ So the Environments, their policies and their secrets come first, and the reposi
 
 ## The five steps, and why the head's files are only read
 
-1. main's commit at trusted/ (the event's `GITHUB_SHA`), whose two scripts run;
+1. main's commit at trusted/ (the event's `GITHUB_SHA`);
 
 2. the head at candidate/, with no credential left in its git config;
 
