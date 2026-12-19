@@ -108,6 +108,21 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
 
+### The pure cores and their runner
+
+- `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import only `internal/core`, so each rule a core holds is a function of its state and event, tested and compared as one.
+
+- `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event once under its subject's lock and key, commits the next state with the effects in one transaction, carries each effect out and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
+
+- `internal/corerun/workflowcore` is the workflow core's adapter: it loads an issue's state from the daemon's tables, writes back what a step changes, and carries each effect through the engine's own writes, which it reaches through an interface of its own (`Engine`), the port.
+  Imports run one way: the adapter imports neither `internal/workflow` nor `internal/daemon`, and `internal/workflow` imports no adapter but takes its door to the core as an argument of `workflow.New` (`workflow.CoreDoor`), which the daemon builds over its runner and a test over `internal/workflow/workflowtest`.
+
+- The composed step (`core/daemon`) gives each event to the core that owns it and holds the one table of obligations, `core_obligation_tables`, that every core opens, closes and withdraws through `core.Open`, `core.Close` and `core.Moot`: a core stores no deadline or point, and the table alone times an obligation's work point, its owner's and the controller's notices and its outage.
+
+- An obligation's points are outbox rows of kind `core_point` on a lane of their own (`record.LaneCorePoint`), each due at its point's runner time on the core's clock: a point must apply within the runner's allowance of its time, so it waits behind no start or notice, and a project's pause holds none, since its event starts no turn.
+
+- Each pure core has an exact Lean copy in `internal/core/lean`, where its theorems are proved: a build with the tags `leancopy` and `cgo` links the copy into the core's Go tests, whose `TestStepAgreesWithLean` compares the Go step with it after each event, and production runs the Go step alone.
+
 ### Agents, workspaces and pods
 
 - A claim keeps its session across restarts.
