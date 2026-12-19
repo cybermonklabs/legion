@@ -7691,11 +7691,13 @@ jq -e '.spec.template.spec.containers[0].resources.requests.cpu and .spec.templa
 # No secret value: no secretKeyRef block, no inline credential. (automountServiceAccountToken is a
 # field name, not a value; the token the Job mounts is the ServiceAccount's, injected by the kubelet.)
 ! grep -qiE 'secretKeyRef|BEGIN [A-Z ]*PRIVATE KEY|password:' "$tmp/out" || fail "run-job's YAML holds a secret value: $(cat "$tmp/out")"
-# The List passes a client-side dry run (real kubectl, no cluster), which decodes each item by its
-# kind. --validate=false: the schema check reads the server's OpenAPI, and a kubectl that tries it
-# with no cluster asks localhost:8080.
-PATH=$real_path KUBECONFIG=/dev/null kubectl create --dry-run=client --validate=false -f "$tmp/out" -o name >/dev/null 2>"$tmp/dryrun.err" ||
-  fail "run-job's List failed a client dry run: $(cat "$tmp/dryrun.err"; cat "$tmp/out")"
+# Each item is a kind the runner creates: a batch/v1 Job or a v1 ConfigMap. kubectl's client dry run
+# maps each kind through an API server's discovery, and the test has no server to ask.
+run_job_kinds() {
+  jq -e '[.items[] | "\(.apiVersion) \(.kind)"] | all(. == "batch/v1 Job" or . == "v1 ConfigMap")' <<<"$1" >/dev/null ||
+    fail "run-job's List holds an item that is no batch/v1 Job or v1 ConfigMap: $(jq -c '[.items[] | [.apiVersion, .kind]]' <<<"$1")"
+}
+run_job_kinds "$doc"
 # A local --mix/--reuse-copy file is carried in a ConfigMap, mounted read-only, with the command line
 # rewritten to the mounted path.
 local mixfile=$tmp/run-job-mix.json
@@ -7715,8 +7717,7 @@ local mountdir; mountdir=$(jq -r '.spec.template.spec.containers[0].volumeMounts
 jq -e --arg p "$mountdir/mix" '.spec.template.spec.containers[0].args | index("--mix") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "the Job's --mix arg is not the mounted path: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
 ! grep -qF -- "$mixfile" "$tmp/out" || fail "run-job left the local mix path in the manifest: $(grep -F -- "$mixfile" "$tmp/out")"
-PATH=$real_path KUBECONFIG=/dev/null kubectl create --dry-run=client --validate=false -f "$tmp/out" -o name >/dev/null 2>"$tmp/dryrun.err" ||
-  fail "run-job's List with a ConfigMap failed a client dry run: $(cat "$tmp/dryrun.err"; cat "$tmp/out")"
+run_job_kinds "$doc"
 # A file over the ConfigMap's 1 MiB limit is refused, naming the limit.
 local bigmix=$tmp/run-job-bigmix.json
 head -c 1048577 /dev/zero | tr '\0' x >"$bigmix"
@@ -7735,7 +7736,7 @@ run_cluster run-job --name x --namespace dispatch-scratch --image "$image" -- up
 # run-job itself makes no kubectl call; a status call gives part_end_check one to check carries -n.
 run_cluster status --namespace "$ns"
 ((RC == 0)) || fail "status in the run-job part exited $RC: $(cat "$tmp/out")"
-pass "run-job prints a v1 List in --namespace carrying a batch/v1 Job that runs cluster.sh <args...> in in-cluster mode, with serviceAccountName dispatch-scratch-runner (the one ServiceAccount) and its token mounted, backoffLimit 0, restartPolicy Never, the operator's activeDeadlineSeconds, POD_UID from the downward API, LEGION_ISSUE from the printing shell, the --image and resources for cluster.sh alone, and no secret value; it carries each local --mix/--reuse-copy file in a ConfigMap mounted read-only with the command line rewritten to the mounted path, refuses a file over 1 MiB, passes a client dry run, makes no kubectl call and refuses a missing --, a bad image and a missing deadline"
+pass "run-job prints a v1 List in --namespace carrying a batch/v1 Job that runs cluster.sh <args...> in in-cluster mode, with serviceAccountName dispatch-scratch-runner (the one ServiceAccount) and its token mounted, backoffLimit 0, restartPolicy Never, the operator's activeDeadlineSeconds, POD_UID from the downward API, LEGION_ISSUE from the printing shell, the --image and resources for cluster.sh alone, and no secret value; it carries each local --mix/--reuse-copy file in a ConfigMap mounted read-only with the command line rewritten to the mounted path, refuses a file over 1 MiB, holds no kind but a batch/v1 Job and a v1 ConfigMap, makes no kubectl call and refuses a missing --, a bad image and a missing deadline"
 }
 
 part_incluster_up() {
