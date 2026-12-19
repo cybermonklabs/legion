@@ -85,25 +85,16 @@ const forgeStream = "READER_RULES_FORGE"
 //
 // Each control's reader, without one rule, must store each of that rule's cases (once, and a
 // laundered copy beside its original) and count no drop: the rule is what kept it out. Without the
-// kind drops, every example is stored once: the lane's rules accept every entry.
+// kind drops, every example is stored once: the lane's rules accept every entry. The shipped
+// check, run on what each control's reader made of its cases (shippedFailures), must fail, and the
+// test logs each of its failures.
 func TestTheReaderTakesOnlyGenuineLaneMessages(t *testing.T) {
 	examples := readLaneExamples(t)
 	cases := laneCases(t, examples)
 
 	shipped := readLanes(t, telemetry.ReaderConfig, cases)
-	want := map[telemetrytest.Drop]int{}
-	for _, c := range cases {
-		if c.reason != "" {
-			want[telemetrytest.Drop{Stream: c.stream, Reason: c.reason}]++
-		}
-		for i, rows := range shipped.rows[c.name] {
-			if rows != c.shipped {
-				t.Errorf("the shipped reader: %s: events.bus holds %d rows of message %d, want %d", c.name, rows, i+1, c.shipped)
-			}
-		}
-	}
-	if !maps.Equal(shipped.dropped, want) {
-		t.Errorf("the shipped reader counts the drops %v, want %v", shipped.dropped, want)
+	for _, failure := range shippedFailures(cases, shipped) {
+		t.Errorf("the shipped reader: %s", failure)
 	}
 	t.Logf("the shipped reader: %d cases, %d of INFRA-3663's examples; drops %v", len(cases), len(examples), shipped.dropped)
 
@@ -129,8 +120,35 @@ func TestTheReaderTakesOnlyGenuineLaneMessages(t *testing.T) {
 		if len(control.dropped) != 0 {
 			t.Errorf("control: without %s, the reader counts the drops %v, want none", rule, control.dropped)
 		}
-		t.Logf("control: without %s (%s), the reader stored each of its %d cases", rule, strings.Join(readerRules[rule], ", "), len(of))
+		failures := shippedFailures(of, control)
+		if len(failures) == 0 {
+			t.Errorf("control: without %s (%s), the shipped check passes, so it cannot fail", rule, strings.Join(readerRules[rule], ", "))
+			continue
+		}
+		t.Logf("control: without %s (%s), the shipped check fails %d times:\n\t%s", rule, strings.Join(readerRules[rule], ", "), len(failures), strings.Join(failures, "\n\t"))
 	}
+}
+
+// shippedFailures are the shipped reader's check on what a reader made of cases: each message's
+// rows of events.bus against the case's shipped count, and the drops it counted against the
+// cases' reasons, exactly.
+func shippedFailures(cases []laneCase, read lanes) []string {
+	var failures []string
+	want := map[telemetrytest.Drop]int{}
+	for _, c := range cases {
+		if c.reason != "" {
+			want[telemetrytest.Drop{Stream: c.stream, Reason: c.reason}]++
+		}
+		for i, rows := range read.rows[c.name] {
+			if rows != c.shipped {
+				failures = append(failures, fmt.Sprintf("%s: events.bus holds %d rows of message %d, want %d", c.name, rows, i+1, c.shipped))
+			}
+		}
+	}
+	if !maps.Equal(read.dropped, want) {
+		failures = append(failures, fmt.Sprintf("the reader counts the drops %v, want %v", read.dropped, want))
+	}
+	return failures
 }
 
 // laneCase is a message a case puts on a lane, or a few, and what each reader must make of it:
