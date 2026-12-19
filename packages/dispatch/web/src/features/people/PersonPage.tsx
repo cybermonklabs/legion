@@ -5,6 +5,7 @@ import { api } from "../../api/client";
 import { nextOffsetPage } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -20,7 +21,6 @@ import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { parseIssuePath, unknownToShell } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { Timestamp } from "../refs/Timestamp";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -110,7 +110,8 @@ export function PersonPage(): ReactNode {
                     // conversation, so a role reference in its line is read by that issue.
                     // An address of the new issue page alone, which no row's link is, names no
                     // issue here, as on `main` (`unknownToShell`).
-                    unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key
+                    unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key,
+                    row.question_document
                   )}
                   surface="person-node-title"
                   tree={row.title_tree}

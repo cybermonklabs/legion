@@ -212,7 +212,13 @@ test("each card names the cards it waits on and the cards that wait on it", asyn
 test("a card that waits on an issue outside the tree names it with its title and status", async () => {
   await drawMap(seed());
 
-  within(cardOf("A")).getByText("Waits on X The outside issue · Todo");
+  const statusWords = cardOf("A").querySelectorAll(
+    '[data-list-part="status"][data-list-form="word"]'
+  );
+  const waits = [...statusWords].find(
+    (word) => word.parentElement?.textContent === "Waits on X The outside issue · Todo"
+  );
+  expect(waits?.textContent).toBe("Todo");
 });
 
 test("each card of a loop names the other two", async () => {

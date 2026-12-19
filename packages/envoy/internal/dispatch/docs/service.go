@@ -171,15 +171,16 @@ type Deps struct {
 	Logger *slog.Logger
 	// NoCompactionQueue builds the service with its compaction queue shut as New starts it, as
 	// Shutdown leaves it: no load or commit of the service notes a document there, so the service
-	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction). A
-	// compaction commits on a transaction of its own, on the compaction pool, which no caller's
-	// rollback reaches, so a caller that must write nothing sets it: cmd/dispatch's decisions step
-	// under --dry-run, whose own transactions roll back, and whose step refuses a dry run through a
-	// service that schedules compaction (ErrDryRunSchedulesCompaction). A room's close and a
-	// compaction sweep the caller runs still compact (servicePersistenceAdapter.Compact,
-	// RunCompactionSweep), so such a caller holds no room and runs no sweep: the dry run forks each
-	// document it writes from the store (coldFork).
-	// kept for one release: decisions-step
+	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction).
+	// The queue's check of a document and its compaction run on the compaction pool, the
+	// compaction on a transaction of its own, which no caller's rollback reaches. Two callers set
+	// it: cmd/dispatch's decisions step under --dry-run, which must write nothing, whose own
+	// transactions roll back, and whose step refuses a dry run through a service that schedules
+	// compaction (ErrDryRunSchedulesCompaction); and the api package's text-read cost test, whose
+	// counted server must send no statement of its own on its store while a read is counted. A
+	// room's close and a compaction sweep the caller runs still compact
+	// (servicePersistenceAdapter.Compact, RunCompactionSweep), so the dry run holds no room and
+	// runs no sweep: it forks each document it writes from the store (coldFork).
 	NoCompactionQueue bool
 }
 
@@ -204,10 +205,11 @@ type Deps struct {
 // its preflight load, and only while its head is still the one that load read. Load, ygo's, is a
 // room's load. Head is the version Load would fold up to now, which says whether a state loaded
 // earlier is still the stored one. DocumentStamp names the stored state a read of the document
-// meets now, and LoadDocument is that state decoded once with the stamp it was read under, which
-// a read of a document no room holds caches its rendering by (coldRead). compactRoom is the
-// compaction every path Dispatch compacts a document on runs (a room's close, the compaction
-// queue, the compaction sweep), under the tail rule; Compact, ygo's, is the keep-N rule only.
+// meets now, DocumentStamps each of several documents' in one batch, and LoadDocument is that
+// state decoded once with the stamp it was read under, which a read of a document no room holds
+// caches its rendering by (coldRead). compactRoom is the compaction every path Dispatch compacts a
+// document on runs (a room's close, the compaction queue, the compaction sweep), under the tail
+// rule; Compact, ygo's, is the keep-N rule only.
 // pgVersioned is the PgVersioned the store is or wraps, which New hands the Service's
 // per-process values: its process id (Service.ProcessID), which every content-changing write's
 // announcement names (announceDocumentHead), and its note of each append and load
@@ -224,6 +226,7 @@ type VersionedStore interface {
 	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error)
 	Head(ctx context.Context, room string) (persistence.Version, error)
 	DocumentStamp(ctx context.Context, room string) (DocumentStamp, error)
+	DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error)
 	LoadDocument(ctx context.Context, room string) (LoadedDocument, error)
 	compactRoom(ctx context.Context, room string, rule compactRule, wait bool) (compactResult, error)
 	pgVersioned() *PgVersioned
@@ -1251,7 +1254,6 @@ func New(deps Deps) *Service {
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker
 	// returns at its next take, and every note after finds the queue shut.
-	// kept for one release: decisions-step
 	if deps.NoCompactionQueue {
 		service.compactions.shutDown()
 	}
