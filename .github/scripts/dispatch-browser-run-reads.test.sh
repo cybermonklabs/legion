@@ -29,7 +29,7 @@
 # records and returns, and the script.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-run-reads.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:dispatch_browser_run_reads_test, in a test leg of ci.yaml.
 set -euo pipefail
 # The fixtures are built in command substitutions, and bash does not carry errexit into one on
 # its own: without this, a page that failed to build is read anyway and the case reports on
@@ -490,6 +490,21 @@ check "and so are the other caller's" \
   "$(is "$(jq -r '[.[] | select(.id == 19 or .id == 20)] | length' "$work/out.json")" 0)"
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 immediate_jobs=$(job_records)
+
+echo "case: the layout job is a blob leg under its target's project name, under any caller depth"
+fixture 0
+page "51|dispatch-browser / layout|failure" \
+  "52|approval / dispatch-browser / layout|cancelled" \
+  "53|dispatch-browser-pr / layout|failure" \
+  "54|dispatch-browser / layout extra|failure"
+drive jobs "$work/out.json" "$caller"
+check "exits 0" "$(is "$status" 0)"
+check "keeps this caller's two layout jobs and no other" \
+  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[51,52]')"
+check "the layout job reads alone-chromium-layout and keeps its failed conclusion" \
+  "$(is "$(field 51 '"\(.leg) \(.conclusion)"')" 'alone-chromium-layout failure')"
+check "and under an outer caller keeps its cancelled conclusion" \
+  "$(is "$(field 52 '"\(.leg) \(.conclusion)"')" 'alone-chromium-layout cancelled')"
 
 echo "case: the route is this run's attempt endpoint"
 # The same drive: what the stand-in recorded is what the script asked GitHub for.

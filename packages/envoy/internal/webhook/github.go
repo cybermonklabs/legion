@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -59,6 +61,11 @@ type CIRecorder interface {
 // each text an envelope copies from it is capped (contracts' maxEnvelopeTextRunes).
 const githubMaxBody = 25 << 20
 
+// githubPublishAction names a GitHub delivery's publish in its failure line (failureLine): the
+// listener's `publish-failure` and `webhook-refused` alarms take `github publish` as the source and
+// verb of the lines they count, the CI lane's publish included.
+const githubPublishAction = "github publish"
+
 // githubRoomWait is the most a GitHub delivery waits, in all, for room in the listener's body
 // budget (BodyBudget) before it is answered 503: half the 10 s GitHub waits for an answer, so a
 // delivery that gets room late still has the other half to be read and answered. A delivery that
@@ -105,8 +112,9 @@ var (
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
 // or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
 // remembers the failed deliveries it has logged (failedDeliveries).
-func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
+func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
+	options := githubHandlerOptions(opts)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusOK)
@@ -147,13 +155,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// integration and the App's id, so a line that names it says which App delivered.
 		targetType := r.Header.Get("X-GitHub-Hook-Installation-Target-Type")
 		targetID := r.Header.Get("X-GitHub-Hook-Installation-Target-ID")
-		objectID, changeKey, digest := githubDeliveryIdentity(event, payload, body)
+		objectID, changeKey, digest, members := githubDeliveryIdentity(event, payload, body)
 		repository, _ := githubIdentityValue(payload, "repository", "full_name")
 		action, _ := payload["action"].(string)
 		headSHA, parent := githubDeliveryContext(event, payload)
-		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q head_sha=%q parent=%q",
+		log.Printf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q payload_digest=%q member_digests=%q head_sha=%q parent=%q",
 			delivery, event, githubLogBodyField(action), githubLogBodyField(repository),
-			githubLogBodyField(objectID), githubLogBodyField(changeKey), targetID, digest,
+			githubLogBodyField(objectID), githubLogBodyField(changeKey), targetID, digest, members,
 			githubLogBodyField(headSHA), githubLogBodyField(parent))
 		// The body's signature covers neither these two headers nor X-GitHub-Delivery, so a signed
 		// body replayed with forged headers chooses them. Each line logs what it holds of them
@@ -249,12 +257,21 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					delivery, event, action, topic, item.DedupeKey, targetID, publishResult(duplicate, resent), resent, group)
 			})
 			if err != nil {
-				failures.deliveryFailed(w, delivery, "github publish", err)
+				failures.deliveryFailed(w, delivery, githubPublishAction, err)
 				return
 			}
 		}
+		// The GitHub lane goes first, so a CI-lane failure never holds back an envelope the GitHub
+		// lane's readers take: GitHub's redelivery keeps the delivery's GUID, so its republish there
+		// is a duplicate the stream drops, and the CI lane then stores the delivery. The CI-record
+		// branch above never takes a CI-lane event: contracts.GithubCIObservations reads check_run
+		// and check_suite alone.
+		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
+		if laneStored && !options.publishCILane(answer, w, failures, delivery, event, action, payload, body) {
+			return
+		}
 		effect := "ignored"
-		if len(items) > 0 {
+		if len(items) > 0 || laneStored {
 			effect = "published"
 		}
 		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
@@ -388,7 +405,7 @@ func githubDeliveryContext(event string, body map[string]any) (head, parent stri
 	return head, parent
 }
 
-func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (object, change, digest string) {
+func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (object, change, digest, members string) {
 	get := func(path ...string) string {
 		value, _ := githubIdentityValue(body, path...)
 		return value
@@ -433,12 +450,15 @@ func githubDeliveryIdentity(event string, body map[string]any, raw []byte) (obje
 	case "installation":
 		object, change = get("installation", "id"), get("installation", "updated_at")
 	}
-	return object, change, githubPayloadDigest(raw)
+	digest, members = githubPayloadDigest(raw)
+	return object, change, digest, members
 }
 
 // githubPayloadDigest omits only the App-specific installation member. The
 // original byte spelling of everything else remains part of the comparison.
-func githubPayloadDigest(raw []byte) string {
+// members is empty where a member name repeats, since such members cannot be
+// told apart by name.
+func githubPayloadDigest(raw []byte) (digest, members string) {
 	space := func(i int) int {
 		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\n' || raw[i] == '\r' || raw[i] == '\t') {
 			i++
@@ -495,57 +515,73 @@ func githubPayloadDigest(raw []byte) string {
 	i := space(0)
 	if i >= len(raw) || raw[i] != '{' {
 		sum := sha256.Sum256(raw)
-		return fmt.Sprintf("%x", sum)
+		return fmt.Sprintf("%x", sum), ""
 	}
 	hasher := sha256.New()
+	var named strings.Builder
+	seen := map[string]bool{}
 	cursor, previousComma, found := 0, -1, false
 	i = space(i + 1)
 	for i < len(raw) && raw[i] != '}' {
 		keyStart := i
 		keyEnd := stringEnd(i)
 		if keyEnd < 0 {
-			return ""
+			return "", ""
 		}
 		i = space(keyEnd)
 		if i >= len(raw) || raw[i] != ':' {
-			return ""
+			return "", ""
 		}
 		valueStart := space(i + 1)
 		end := valueEnd(valueStart)
 		if end < 0 {
-			return ""
+			return "", ""
 		}
 		next := space(end)
-		if keyEnd-keyStart <= 2+6*len("installation") {
-			var key string
-			err := json.Unmarshal(raw[keyStart:keyEnd], &key)
-			if err != nil {
-				return ""
+		var key string
+		if err := json.Unmarshal(raw[keyStart:keyEnd], &key); err != nil {
+			return "", ""
+		}
+		switch {
+		case key == "installation":
+			if found {
+				return "", ""
 			}
-			if key == "installation" {
-				if found {
-					return ""
-				}
-				found = true
-				from, until := keyStart, end
-				if previousComma >= 0 {
-					from = previousComma
-				} else if next < len(raw) && raw[next] == ',' {
-					until = next + 1
-				}
-				_, _ = hasher.Write(raw[cursor:from])
-				cursor = until
+			found = true
+			from, until := keyStart, end
+			if previousComma >= 0 {
+				from = previousComma
+			} else if next < len(raw) && raw[next] == ',' {
+				until = next + 1
 			}
+			_, _ = hasher.Write(raw[cursor:from])
+			cursor = until
+		case seen != nil && seen[key]:
+			seen = nil
+		case seen != nil:
+			seen[key] = true
+			sum := sha256.Sum256(raw[valueStart:end])
+			if named.Len() > 0 {
+				named.WriteByte(',')
+			}
+			var short [16]byte
+			hex.Encode(short[:], sum[:8])
+			named.WriteString(url.QueryEscape(key))
+			named.WriteByte(':')
+			named.Write(short[:])
 		}
 		if next >= len(raw) || raw[next] == '}' {
 			break
 		}
 		if raw[next] != ',' {
-			return ""
+			return "", ""
 		}
 		previousComma = next
 		i = space(next + 1)
 	}
 	_, _ = hasher.Write(raw[cursor:])
-	return fmt.Sprintf("%x", hasher.Sum(nil))
+	if seen == nil {
+		return fmt.Sprintf("%x", hasher.Sum(nil)), ""
+	}
+	return fmt.Sprintf("%x", hasher.Sum(nil)), named.String()
 }

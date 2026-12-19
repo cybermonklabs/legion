@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -240,6 +241,7 @@ func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: lingering.Key, Index: 0, AdmittedAt: fixedNow}})
 	readmittedEffects := []effect{
+		{kind: record.OutboxKindDesignGatesPublish, issue: lingering.Key, payload: record.DesignGatesPublish{Issue: lingering.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: lingering.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindIssueBranch, issue: lingering.Key, payload: record.IssueBranch{Generation: 4}},
 		{kind: record.OutboxKindSupervise, issue: lingering.Key, payload: record.SuperviseRequest{Op: "start", Tree: lingering.Key, Role: claim.RoleArchitect, Generation: 4,
@@ -297,6 +299,11 @@ func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
 	assertEffects(t, pool, []effect{
+		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-210", payload: record.DesignGatesPublish{Issue: "LEGION-210", Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-211", payload: record.DesignGatesPublish{Issue: "LEGION-211", Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-212", payload: record.DesignGatesPublish{Issue: "LEGION-212", Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindIssueBranch, issue: root.Key, payload: record.IssueBranch{Generation: 2}},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
@@ -340,6 +347,8 @@ func TestAResumedMergerIsToldNoApprovedHeadAcrossGenerations(t *testing.T) {
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
 	assertEffects(t, pool, []effect{
+		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindIssueBranch, issue: root.Key, payload: record.IssueBranch{Generation: 2}},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
@@ -393,6 +402,8 @@ func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
 	assertEffects(t, pool, []effect{
+		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindIssueBranch, issue: root.Key, payload: record.IssueBranch{Generation: 2}},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
@@ -741,7 +752,7 @@ func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *t
 	before := written()
 
 	listed := []intake.DispatchIssue{intake.ListedIssue(dispatch.IssueSummary{Key: "LEGION-3", Title: title, Status: "todo", Rank: "C", HandedOver: handed, LastSeq: 2, ResolvedRepo: "acme/widgets"})}
-	if err := store.Transact(ctx, facts, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), facts, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := admission.Reconcile(ctx, tx, listed, 2, intake.DispatchConsumerPosition{AckFloorStream: 2, Idle: true})
 		return err
 	}); err != nil {
@@ -1195,7 +1206,7 @@ func TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot(t *testing.T) {
 		}
 		return nil, false, nil
 	}
-	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	consumers, err := intake.OpenConsumers(context.Background(), js, countedFixturePool(pool), intake.ConsumerSpec{Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ReadDispatchEvent: readBack, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the admission's consumers")})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

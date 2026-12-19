@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -123,16 +122,12 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	}); err != nil {
 		t.Fatalf("record a passing build for the pull request head: %v", err)
 	}
-	publisher, err := bus.Connect([]string{natsURL})
-	if err != nil {
-		t.Fatalf("connect the webhook publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := connectEventPublisher(t, natsURL)
 
 	handled := make(chan struct{})
 	github := &windowOffGitHub{t: t, handled: handled}
 	base := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	env := map[string]string{
 		"DISPATCH_APP_CLIENT_ID":                    "Iv1.window-off",
 		"DISPATCH_APP_PEM_B64":                      pemText,

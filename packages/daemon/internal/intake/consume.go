@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -155,6 +157,21 @@ type ConsumerSpec struct {
 	// statement of the record counts it in), as the daemon's records wake a lane for every row
 	// they write. None (a test) wakes nothing, and the outbox's sweep finds the row.
 	WakeOutbox func(issue string, kind record.OutboxKind)
+	// DispatchGivenUp is told, once a transaction that gave up messages of the Dispatch consumer has
+	// committed, the key of each issue whose message it gave up, once each: a give-up at the bound
+	// or the retention, a message that did not decode, and a message the consumer moved past (the
+	// failure sweep). The event given up may have moved that issue's status, label or parent, which
+	// nothing else then tells the daemon, so the daemon reads that issue from Dispatch at once in its
+	// place (its issue reconcile). A message whose subject names no issue (a project's event) tells
+	// nothing. None (a test) tells nobody.
+	DispatchGivenUp func(issue string)
+	// DispatchGap is told when the Dispatch consumer is created where its stream may already have
+	// passed events it never delivered: created at the next message, since the pool keeps no position
+	// for it (DeliverNewPolicy), or at a stored position older than the stream's first message, which
+	// the stream has deleted the events after (createConsumer). Which issues those events moved is
+	// unknown, so the daemon reads every issue of its project from Dispatch (its issue reconcile).
+	// None (a test) tells nobody.
+	DispatchGap func()
 	// HandlerLimit is how long one message's handling may run before it is cut. A caller that
 	// sets none gets HandlerLimitFor(AckWait), which gives one AckWait to each bounded read a
 	// fact may make (boundedReadsPerFact names them) and one window more for the part nothing
@@ -417,7 +434,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
 	}
 	wake, err := openConsumer(ctx, js, stream, pool, spec, remade, jetstream.ConsumerConfig{
-		Durable:       wakeConsumerName(spec.Project),
+		Durable:       WakeConsumerName(spec.Project),
 		FilterSubject: legionWakeSubject,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       spec.AckWait,
@@ -431,7 +448,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	opened := spec.Now()
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
-	consumers.progress.wake = &consumerProgress{name: wakeConsumerName(spec.Project), opened: opened}
+	consumers.progress.wake = &consumerProgress{name: WakeConsumerName(spec.Project), opened: opened}
 	deletePreviousConsumers(ctx, stream, spec)
 	return consumers, nil
 }
@@ -461,13 +478,14 @@ func deletePreviousConsumers(ctx context.Context, stream jetstream.Stream, spec 
 		deleting, cancel := context.WithTimeout(ctx, previousConsumerDeleteBound)
 		err := stream.DeleteConsumer(deleting, name)
 		cancel()
+		failure := fault.NATS(fault.NATSConsumerDelete, err)
 		switch {
 		case err == nil:
 			spec.Logger.Info("intake: an earlier release's durable consumer is deleted", "consumer", name)
-		case errors.Is(err, jetstream.ErrConsumerNotFound):
+		case failure.Class == fault.Gone:
 		case errors.Is(ctx.Err(), context.Canceled):
 			return
-		case errors.Is(err, context.DeadlineExceeded):
+		case failure.RecognizedTransient():
 			spec.Logger.Warn("intake: an earlier release's durable consumer's delete was not answered in time, and the daemon starts: NATS does not answer a delete the daemon's NATS user lacks the grant for, and a NATS that is only slow may still delete the consumer; the next start sends the delete again",
 				"consumer", name, "subject", consumerDeleteSubject(name), "bound", previousConsumerDeleteBound, "error", err)
 		default:
@@ -585,7 +603,7 @@ func (c *Consumers) Records() Records {
 // position starts at the next message.
 func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	existing, err := stream.Consumer(ctx, config.Durable)
-	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
 		return createConsumer(ctx, js, stream, pool, spec, remade, config)
 	}
 	if err != nil {
@@ -611,7 +629,11 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 	}
 	if !stored {
 		config.DeliverPolicy = jetstream.DeliverNewPolicy
-		return stream.CreateConsumer(ctx, config)
+		consumer, err := stream.CreateConsumer(ctx, config)
+		if err == nil {
+			spec.toldOfGap(config.Durable)
+		}
+		return consumer, err
 	}
 	if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
 		return nil, err
@@ -633,8 +655,18 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 	if first := info.State.FirstTime; start.Before(first.Truncate(time.Microsecond)) {
 		logger.Warn("intake: a missing durable consumer's last applied message is older than the stream's first message; events published between may have been missed: the daemon applied none of them, and nothing replays them, so an issue one of them would have moved waits for its next event",
 			"consumer", config.Durable, "start", start.UTC().Format(time.RFC3339Nano), "stream_first", first.UTC().Format(time.RFC3339Nano))
+		spec.toldOfGap(config.Durable)
 	}
 	return consumer, nil
+}
+
+// toldOfGap tells the spec's DispatchGap, where one is set, of the consumer durable created past a
+// gap (createConsumer), when it is the Dispatch consumer: only Dispatch's events move an issue's
+// status, label or parent.
+func (spec ConsumerSpec) toldOfGap(durable string) {
+	if spec.DispatchGap != nil && durable == dispatchConsumerName(spec.Project) {
+		spec.DispatchGap()
+	}
 }
 
 // DispatchTarget is the notification stream's own current last sequence, read fresh from
@@ -890,7 +922,7 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 	var first *jetstream.RawStreamMsg
 	for _, filter := range filters {
 		message, err := c.stream.GetMsg(ctx, after+1, jetstream.WithGetMsgSubject(filter))
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
 			continue
 		}
 		if err != nil {
@@ -1271,12 +1303,12 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	}
 
 	// One message's work is one entry point of the daemon's pool, and it takes a hold mark of its
-	// own (store.ForConcurrentWorker): the three durable consumers run beside each other on one
+	// own (pg.Worker): the three durable consumers run beside each other on one
 	// context, so a mark they shared would have one consumer's open transaction refuse the other
 	// two their first connection, while a mark per message refuses only the handling that already
-	// holds one (store.ErrNestedAcquire). A consumer delivers its messages one at a time, so this
+	// holds one (poolguard.ErrNestedAcquire). A consumer delivers its messages one at a time, so this
 	// mark covers one handling and is gone with it.
-	work, cancel := context.WithTimeout(store.ForConcurrentWorker(ctx), spec.HandlerLimit)
+	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), spec.HandlerLimit)
 	defer cancel()
 	stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
 	log := func(level slog.Level, line string, attributes ...any) {
@@ -1930,7 +1962,10 @@ func githubConsumerName(project string) string {
 	return "legion-go-" + project + "-github"
 }
 
-func wakeConsumerName(project string) string {
+// WakeConsumerName is the durable consumer of project's daemon that reads the listener's wake
+// reports (legionWakeSubject). A test that waits for the daemon to have taken a wake report reads
+// this consumer's acknowledgement floor.
+func WakeConsumerName(project string) string {
 	return "legion-go-" + project + "-wake"
 }
 

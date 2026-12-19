@@ -31,8 +31,9 @@
 #     therefore a small Python program (scripts/airlock/memscan.py) that starts
 #     `agent-secrets` itself and scans the descendant it started.
 #   - k15 needs no stack at all: it builds the Lean model, prints its theorem statements and
-#     their axioms, runs the comparison fuzz test for ten minutes, and runs the ten mutants it
-#     names through scripts/airlock-mutants.sh.
+#     their axioms, runs the comparison fuzz test for ten minutes with a worker for each CPU the
+#     process may use (fuzz_workers), and runs the ten mutants it names through
+#     scripts/airlock-mutants.sh.
 #
 # Where a check needs a secret the stack does not hold, this script extends the stack's own
 # memory store (the file AIRLOCK_MEMORY_SECRETS_FILE names) at run time and makes every
@@ -54,7 +55,9 @@
 # consumer files come from sjawhar/dotfiles), k6 and k7 need bun, wget, git, uv and the
 # clients scripts/airlock-clients.sh
 # installs (az, gcloud, pulumi and boto3), k9 needs git, k15 needs lake from the Lean toolchain
-# this environment names, and k47 builds two control brokers with go. DEV_BROKER_POSTGRES_URL is
+# this environment names and builds the models command (`go -C tools run ./models/cmd/models
+# cpus`, whose module dependencies go fetches), and k47 builds two control brokers with go.
+# DEV_BROKER_POSTGRES_URL is
 # passed to dev-airlock.sh as it is, so a pod with no container runtime names its test server
 # there.
 # k7 also requires four operator inputs, and refuses to start without them, naming each one
@@ -2044,7 +2047,7 @@ check_k7() {
 	# what each consumer printed of it is what is read here.
 	local refused=0 refusals=""
 	k7_refused() { # <label> <what it said>
-		if printf '%s' "$2" | grep -qiE '401|403|not_authed|invalid_auth|unauthor|unauthenticated|forbid|refus|denied|Bad credentials|permission|authentication failed|invalid username or token|CREDENTIALS_MISSING|ACCESS_TOKEN_TYPE'; then
+		if grep -qiE '401|403|not_authed|invalid_auth|unauthor|unauthenticated|forbid|refus|denied|Bad credentials|permission|authentication failed|invalid username or token|CREDENTIALS_MISSING|ACCESS_TOKEN_TYPE' <<<"$2"; then
 			refused=$((refused + 1))
 			refusals="$refusals; $1 refused it"
 		else
@@ -2084,13 +2087,13 @@ check_k7() {
 	# HTTP/2 would make the gRPC client fail ALPN with an "application protocol" error before it
 	# ever reached Cloud KMS. Its absence, with the positive "unauthenticated" and a logged call,
 	# is how the check reads that HTTP/2 was negotiated end to end.
-	judge "$(printf '%s' "${K7[kms]-}" | grep -qi 'unauthenticated' && ! printf '%s' "${K7[kms]-}" | grep -qi 'application protocol' && [ "$kms_calls" -ge 1 ] && echo 0 || echo 1)" \
+	judge "$(grep -qi 'unauthenticated' <<<"${K7[kms]-}" && ! grep -qi 'application protocol' <<<"${K7[kms]-}" && [ "$kms_calls" -ge 1 ] && echo 0 || echo 1)" \
 		"a gRPC client reaches its service through the proxy in HTTP/2, and the service refuses the fake value" \
 		"Pulumi's gcpkms secrets manager said '$(printf '%s' "${K7[kms]-}" | head -c 300)', and the proxy logged $kms_calls calls to cloudkms.googleapis.com"
 	if [ -z "$K7_GH_DIR" ]; then
 		fail "the gh consumer's own call is refused the fake value by GitHub — this step did not run: LEGION_GH_PATH is unset or names no runnable file in this pod, and it names the only real GitHub CLI here. The step's command is \`agent-secrets GITHUB_ADMIN_PAT --reason … -- sh -c 'GH_TOKEN=\$GITHUB_ADMIN_PAT exec gh …'\`, and the other gh on PATH is Legion's wrapper, which refuses a call whose GH_TOKEN is set and refuses to run at all when another gh is ahead of it, so running the step against the wrapper would prove nothing about the airlock. Set LEGION_GH_PATH to the real CLI and run this check again."
 	else
-		judge "$(printf '%s' "${K7[gh]-}" | grep -qiE '401|403|Bad credentials|unauthor' && echo 0 || echo 1)" \
+		judge "$(grep -qiE '401|403|Bad credentials|unauthor' <<<"${K7[gh]-}" && echo 0 || echo 1)" \
 			"the gh consumer's own call is refused the fake value by GitHub" \
 			"the real GitHub CLI ($LEGION_GH_PATH, first on PATH for that one step) sent the fake admin token to api.github.com through the proxy and GitHub answered: $(printf '%s' "${K7[gh]-}" | head -c 200)"
 	fi
@@ -2203,13 +2206,21 @@ k8_names() { # <label>
 k8_named() { # <label> <output>
 	local want
 	if [ "$1" = malformed ]; then
-		printf '%s' "$2" | grep -qE '(byte|offset|line|column|character) [0-9]+'
+		grep -qE '(byte|offset|line|column|character) [0-9]+' <<<"$2"
 		return
 	fi
 	while IFS= read -r want; do
 		[ -n "$want" ] || continue
 		contains "$want" "$2" || return 1
 	done < <(k8_names "$1")
+}
+
+# k8_some_answer_lacks answers 0 when one of <answers>, split at each ";" and each line, lacks
+# <text>; an empty answer, one a trailing ";" leaves among them, lacks it. grep reads the answers
+# from a process substitution, not a pipe: grep -q leaves at its first match, and a writer it
+# leaves mid-list then fails outside any pipeline that pipefail reads.
+k8_some_answer_lacks() { # <answers> <text>
+	grep -qv -- "$2" < <(printf '%s' "$1" | tr ';' '\n')
 }
 
 # k8_untagged writes a store list (k47_secrets_json's form) with the proxy tag taken off each
@@ -2284,7 +2295,7 @@ check_k8() {
 		leaves)
 			# The store as it is: a secret still tagged proxy=aws would name no kind of the copy,
 			# so the rules test refuses the copy as the policy load would refuse that secret.
-			judge "$([ "$aws_tagged" -ge 1 ] 2>/dev/null && [ "$status" = 1 ] && contains "proxy-kind-unknown" "$out" && printf '%s' "$out" | grep -qiE 'airlock[-_]aws[-_]key' && echo 0 || echo 1)" \
+			judge "$([ "$aws_tagged" -ge 1 ] 2>/dev/null && [ "$status" = 1 ] && contains "proxy-kind-unknown" "$out" && grep -qiE 'airlock[-_]aws[-_]key' <<<"$out" && echo 0 || echo 1)" \
 				"the $label copy, while a secret carries the aws kind's proxy tag, is refused, naming that secret and proxy-kind-unknown" \
 				"$aws_tagged secret(s) in the store list carry proxy=aws; it exited $status saying '$(printf '%s' "$out" | grep -iE 'proxy-kind-unknown|leaving' | head -n 2 | tr '\n' ' ')'"
 			out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets-aws-untagged.json" 2>&1)"
@@ -2326,7 +2337,7 @@ check_k8() {
 	over_line="$(jq -Rc --arg s "$suffix" 'fromjson? | select(.message == "agent secret policy refused" and ((.name // "") | endswith($s)))' "$AIRLOCK_DIR"/broker*.log 2>/dev/null | tail -n 1)"
 	observe "a key with a judge tag of 1800 seconds, after a reread: the brokers answered [$over_answers]; the broker's log: ${over_line:-no refusal line for it}"
 	case "$over_answers" in "" | *unsigned* | *served=true*) ok=1 ;; esac
-	printf '%s' "$over_answers" | tr ';' '\n' | grep -qv 'reason=judge-out-of-range' && ok=1
+	k8_some_answer_lacks "$over_answers" 'reason=judge-out-of-range' && ok=1
 	judge "$([ "$ok" = 0 ] && contains '"reason":"judge-out-of-range"' "$over_line" && contains "$suffix" "$over_line" && echo 0 || echo 1)" \
 		"the policy load refuses the judge tag of 1800 seconds and names the key" \
 		"rereads [$over_answers]; log line ${over_line:-none}"
@@ -2335,7 +2346,7 @@ check_k8() {
 	k8_reread "$name"
 	ok=0
 	case "$K8_ANSWERS" in "" | *unsigned* | *served=false*) ok=1 ;; esac
-	printf '%s' "$K8_ANSWERS" | tr ';' '\n' | grep -qv 'served=true' && ok=1
+	k8_some_answer_lacks "$K8_ANSWERS" 'served=true' && ok=1
 	control "the same key retagged with a judge of 900 seconds, after a reread: the brokers answered [$K8_ANSWERS]"
 	judge "$ok" "negative control: the same policy load with a judge tag of 900 seconds refuses nothing" \
 		"rereads [$K8_ANSWERS], where at 1800 they answered [$over_answers]"
@@ -2576,6 +2587,23 @@ check_k9() {
 # k15
 ###############################################################################################
 
+# fuzz_workers prints the fuzz workers k15's comparison fuzz takes: one for every CPU this process
+# may use, as the models runner gives its own fuzz stage (`models cpus` prints the count). By
+# default Go starts a worker for every CPU it counts, and it counts a box's every CPU where a cgroup
+# above the process's own grants fewer: on a box whose cgroup root granted 8 of 288 CPUs, a
+# two-minute fuzz with no count, run in a scope capped at 24 GiB, started 288 workers and reached
+# that cap, where 8 workers peaked at 2.6 GB and used less than half the CPU time. When the command
+# fails or prints no count, fuzz_workers prints why and returns 1.
+fuzz_workers() {
+	local workers status=0
+	workers="$(go -C "$ENVOY_DIR/../../tools" run ./models/cmd/models cpus 2>"$WORK_DIR/cpus.log")" || status=$?
+	if [ "$status" != 0 ] || ! [[ "$workers" =~ ^[1-9][0-9]*$ ]]; then
+		printf 'models cpus exited %s and printed %q, so no fuzz ran: %s\n' "$status" "$workers" "$(tail -n 1 "$WORK_DIR/cpus.log" 2>/dev/null)"
+		return 1
+	fi
+	printf '%s\n' "$workers"
+}
+
 check_k15() {
 	# The theorems are the ones Axioms.lean names: it holds one `#print axioms` line for each,
 	# and this check reads that list rather than writing a second copy of it, so a theorem
@@ -2617,8 +2645,9 @@ check_k15() {
 	} >"$WORK_DIR/Statements.lean"
 	(cd "$LEAN_DIR" && lake env lean "$WORK_DIR/Statements.lean") >"$WORK_DIR/statements.txt" 2>&1
 	local statements_status=$?
-	# scripts/airlock-lean-axioms.sh is the one copy of the axiom check, and ci.yaml's
-	# formal-models job runs the same one: it runs lake env lean Axioms.lean, keeps the axiom
+	# scripts/airlock-lean-axioms.sh is the one copy of the axiom check, and the airlock model's
+	# run (//packages/envoy/internal/cipher/proxyrules:formal_model_airlock, and ci-results.yaml's
+	# formal-models job) runs the same one: it runs lake env lean Axioms.lean, keeps the axiom
 	# text where this block reads it back, and says on its standard error what is wrong.
 	local bad
 	bad="$(bash "$SCRIPT_DIR/airlock-lean-axioms.sh" "$LEAN_DIR" --axioms-file "$WORK_DIR/axioms.txt" 2>&1 >/dev/null)"
@@ -2647,13 +2676,22 @@ check_k15() {
 	echo "airlock-check: fuzzing the Go airlock against the model for ten minutes..." >&2
 	(cd "$ENVOY_DIR" && AIRLOCK_MODEL="$model" go test -run FuzzAirlock ./internal/cipher/proxyrules/) >"$WORK_DIR/seed-corpus.log" 2>&1
 	local seed_status=$?
-	(cd "$ENVOY_DIR" && AIRLOCK_MODEL="$model" go test -fuzz FuzzAirlock -fuzztime=600s -run FuzzAirlock ./internal/cipher/proxyrules/) >"$WORK_DIR/fuzz.log" 2>&1
-	local fuzz_status=$?
+	# GOMAXPROCS goes with the workers, since each is a Go process whose scheduler and garbage
+	# collector size themselves from it (fuzz_workers says why the count is given at all).
+	local workers fuzz_status=1 fuzzed
+	if workers="$(fuzz_workers)"; then
+		(cd "$ENVOY_DIR" && AIRLOCK_MODEL="$model" GOMAXPROCS="$workers" go test -fuzz FuzzAirlock -fuzztime=600s -parallel "$workers" -run FuzzAirlock ./internal/cipher/proxyrules/) >"$WORK_DIR/fuzz.log" 2>&1
+		fuzz_status=$?
+		fuzzed="-fuzztime=600s with $workers workers exited $fuzz_status"
+	else
+		fuzzed="$workers"
+		printf '%s\n' "$workers" >"$WORK_DIR/fuzz.log"
+	fi
 	observe "the seed corpus comparison exited $seed_status: $(tail -n 2 "$WORK_DIR/seed-corpus.log" | tr '\n' ' ')"
-	observe "ten minutes of fuzzing exited $fuzz_status: $(grep -E '^(ok|FAIL|--- FAIL|fuzz:)' "$WORK_DIR/fuzz.log" | tail -n 3 | tr '\n' ' ')"
+	observe "ten minutes of fuzzing: $fuzzed: $(grep -E '^(ok|FAIL|--- FAIL|fuzz:)' "$WORK_DIR/fuzz.log" | tail -n 3 | tr '\n' ' ')"
 	judge "$([ "$seed_status" = 0 ] && [ "$fuzz_status" = 0 ] && echo 0 || echo 1)" \
 		"the comparison fuzz test passes for ten minutes" \
-		"the seed corpus exited $seed_status and -fuzztime=600s exited $fuzz_status"
+		"the seed corpus exited $seed_status and $fuzzed"
 
 	echo "airlock-check: running the mutants..." >&2
 	# The ten this check names, and no other: verification k15's five Go mutants and two model

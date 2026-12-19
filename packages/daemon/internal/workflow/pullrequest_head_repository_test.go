@@ -100,7 +100,7 @@ func headRepositoryPublisher(t *testing.T, pool *pgxpool.Pool, repo string, rena
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard, Renames: renames, AckWait: testwait.Remaining(t), Logger: slog.Default(),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "headRepositoryPublisher"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "headRepositoryPublisher")}
-	consumers, err := intake.OpenConsumers(t.Context(), js, pool, spec)
+	consumers, err := intake.OpenConsumers(t.Context(), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatal(err)
 	}

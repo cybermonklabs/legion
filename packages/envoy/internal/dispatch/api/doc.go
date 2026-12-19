@@ -174,7 +174,9 @@
 //
 // GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It uses
 // the browser’s sign-in cookie or, with IAP, the assertion on the upgrade. It ignores
-// Authorization for admission and rechecks only the browser credential during the connection.
+// Authorization for admission and rechecks only the browser credential during the connection. A
+// room of a document of a project that person cannot see answers 404 as a room no document has,
+// and an open socket closes at its next heartbeat once that person can no longer see the project.
 //
 // # Live socket: subscriptions and close codes
 //
@@ -360,6 +362,11 @@
 //
 // POST /api/v1/artifacts/_test/quiesce closes all live document rooms and waits for their active
 // settlements. A 200 response means each called process that still holds its lock has quiesced.
+//
+// POST /api/v1/artifacts/_test/schema-recheck runs one pass of the current process's
+// schema-admission re-check now, the pass its ticker runs every live window of the registry. It
+// returns {"closed": n}, the writable document sockets the pass closed; each is still closing when
+// the response is written.
 //
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //

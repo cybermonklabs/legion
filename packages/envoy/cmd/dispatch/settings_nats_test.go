@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -70,7 +70,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		_, url := testnats.Start(t)
 		three := map[string]string{"ENVOY_NATS_REPLICAS": "3"}
 		client := connectSettingsBus(t, url)
-		key, pemText := githubapptest.Key(t)
+		key, pemText := githubtest.Key(t)
 		app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
 		// The sweep's App client and redeliver-webhooks both read the GitHub rate limits
 		// every process shares, so each needs the database that holds them.
@@ -82,7 +82,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if _, err := sweeper.Open(t.Context()); err == nil || !strings.Contains(err.Error(), "ENVOY_NATS_REPLICAS=3: ") {
 			t.Errorf("the redelivery bucket at ENVOY_NATS_REPLICAS=3 on one server: err = %v, want the server's refusal naming the setting", err)
 		}
-		github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
+		github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 		for value, want := range map[string]string{"3": "ENVOY_NATS_REPLICAS=3: ", "6": `invalid ENVOY_NATS_REPLICAS "6"`} {
 			var stdout logtest.Buffer
 			var stderr bytes.Buffer
@@ -103,12 +103,22 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"ENVOY_STREAM_MAX_BYTES": func(t *testing.T) {
 		log := &logtest.Recorder{}
 		logtest.SetDefault(t, log)
+		slog.Info("unrelated background record")
 		resolveWith(t, nil)
-		if got := log.Records(); len(got) != 0 {
-			t.Fatalf("an unset retired setting logged %v", got)
+		for _, record := range log.Records() {
+			if strings.Contains(record.Message, "ENVOY_STREAM_MAX_BYTES") {
+				t.Fatalf("an unset retired setting logged %v", record)
+			}
 		}
+		before := len(log.Records())
+		slog.Info("unrelated background record")
 		resolveWith(t, map[string]string{"ENVOY_STREAM_MAX_BYTES": "no longer a byte count"})
-		got := log.Records()
+		var got []slog.Record
+		for _, record := range log.Records()[before:] {
+			if strings.Contains(record.Message, "ENVOY_STREAM_MAX_BYTES") {
+				got = append(got, record)
+			}
+		}
 		const want = "ENVOY_STREAM_MAX_BYTES is no longer read by Dispatch: the stream's byte limit is the listener's setting"
 		if len(got) != 1 || got[0].Level != slog.LevelWarn || got[0].Message != want {
 			t.Errorf("boot logged %v, want one warning: %s", got, want)

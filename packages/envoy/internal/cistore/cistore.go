@@ -804,7 +804,7 @@ func (w *Writer) RecordSuite(ctx context.Context, observation contracts.CIObserv
 // it, as RecordRuns does (recordStatus). A status the record already holds, an older one than the
 // record keeps for its context, and one the record's bounds refuse (write) change nothing. It
 // refuses, with an error, a status with no context or in a state other than success, failure and
-// error (contracts.TerminalStatusState): contracts.GithubStatusObservation maps no other, so a
+// error (contracts.TerminalStatusState): contracts.NormalizeStatusObservation maps no other, so a
 // caller that sends one has skipped that mapping.
 func (w *Writer) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
 	return w.store.recordStatus(ctx, observation)
@@ -1917,7 +1917,8 @@ func checkOrder(a, b Check) int {
 		strings.Compare(a.Status, b.Status),
 		strings.Compare(a.ObservedAt, b.ObservedAt),
 		strings.Compare(a.URL, b.URL),
-		strings.Compare(a.Name, b.Name))
+		strings.Compare(a.Name, b.Name),
+		strings.Compare(a.AppID, b.AppID))
 }
 
 // suiteOrder ranks two records' copies of one suite as checkOrder ranks a check's, with no run id:

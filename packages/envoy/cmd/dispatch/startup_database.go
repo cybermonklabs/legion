@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // openServerStore opens the server's database (store.Open), applying any test-only pool options
@@ -88,8 +89,8 @@ func (startup *startupState) openDatabase() {
 	// stops the boot as a failed migration does. The reinstall on each change is a loop of its
 	// own, started beside the other woken loops in startStoreLoops. Each opens the pool's
 	// transactions, so each marks its context for the pool's nested-acquire guard
-	// (store.WithTransactionTracking).
-	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
+	// (poolguard.WithTransactionTracking).
+	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		os.Exit(1)
 	}
@@ -163,6 +164,20 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 	}
 
+	// artifact_version_counts (migration 20261203071000) holds each artifact's version count, kept
+	// by 20261203071001's database triggers from the deploy on so pods of the older build keep it
+	// during a roll, and this stores a row for each artifact that has none, in committed batches
+	// before this process listens: one whose versions were all written before the triggers, or one
+	// with no version written since its creation, an artifact made after the triggers that has no
+	// version yet among them. An artifact with no row is counted by each reader with count(*). A
+	// failed fill exits this pod, stops the rollout and leaves the old pods serving.
+	if filled, err := store.FillVersionCounts(ctx, database.Pool); err != nil {
+		slog.Error("dispatch: fill artifact_version_counts for the artifacts stored before this release", "error", err)
+		os.Exit(1)
+	} else if filled > 0 {
+		slog.Info("dispatch: filled artifact_version_counts for the artifacts stored before this release", "rows", filled)
+	}
+
 	// issue_sessions (migration 20261204124950) holds each (issue, session) pair named by a
 	// session event with its earliest created_at, 20261204124951's triggers keep it in step from
 	// the deploy on, and this fills it for the events stored before that in committed batches
@@ -223,7 +238,7 @@ func (startup *startupState) openDatabase() {
 	// processes it would have replaced. The build is what serve registers (joinRegistry) as the
 	// build this process serves, and its entry chunk what GET /api/v1/dashboard/builds answers as
 	// this process's and GET /api/v2/dashboard-builds marks as serving.
-	dashboardBuild, err := publishDashboard(store.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
+	dashboardBuild, err := publishDashboard(poolguard.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
 	if err != nil {
 		slog.Error("dispatch: publish dashboard assets", "error", err)
 		os.Exit(1)

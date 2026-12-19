@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // One keyed path for every write (INFRA-258). A caller names the intent behind a write with an
@@ -220,9 +221,7 @@ type keyedRoute struct {
 // can read; and the status change, whose steps a repeat finishes.
 // Each key names a registered route (TestEveryKeyedRouteTableNamesARoute).
 func (s *server) keyedReplays() map[string]keyedRoute {
-	upload := replayKeptOrRecovered(s, s.replayUpload(func(_ context.Context, _ *http.Request, a model.Artifact, v model.Version) (any, error) {
-		return uploadBodyV1(a, v), nil
-	}))
+	upload := replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
 	return map[string]keyedRoute{
 		http.MethodPost + " /api/v1/agents/{session_id}/messages":  {replay: replayRecovered(s, s.replayAgentMessage)},
 		http.MethodPost + " /api/v1/broadcasts":                    {replay: replayRecovered(s, s.replayBroadcast)},
@@ -695,7 +694,7 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 // fails is logged and tried again at the next tick: the lease lapses only once renewals have
 // failed for all of it.
 func (s *server) renewRequestKey(claim requestKeyClaim) bool {
-	ctx, cancel := context.WithTimeout(store.WithTransactionTracking(context.Background()), keyedBookkeeping)
+	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), keyedBookkeeping)
 	defer cancel()
 	tag, err := s.deps.Store.Pool.Exec(ctx, `
 		update request_keys set leased_at = now()
@@ -1719,10 +1718,11 @@ func storedStatus(status int, keepsFailure bool) bool {
 
 // storedAnswer reports whether the answer of status whose kept body is body is a key's answer:
 // each storedStatus keeps, including a 5xx when keepsFailure is set, and 503 CHECK_STATES_UNSETTLED,
-// a test handoff whose wait ran out (awaitCheckStatesSettled). That verdict is kept so a repeat
-// under the key, which a client sends after its attempt fell silent, is answered the refusal
-// again and never writes the handoff once the states settle later. The caller writes it again
-// under a new key. Other 503s release the key unless the run kept its failure.
+// a test handoff whose wait ran out in a release whose test handoff waits for its issue's check
+// states. That verdict is kept so a repeat under the key, which a client sends after its attempt
+// fell silent, is answered the refusal again and never writes the handoff once the states settle
+// later. The caller writes it again under a new key. Other 503s release the key unless the run kept
+// its failure.
 func storedAnswer(status int, body []byte, keepsFailure bool) bool {
 	if storedStatus(status, keepsFailure) {
 		return true

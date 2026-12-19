@@ -38,6 +38,7 @@ go_library(
         "contract_20261129180443_test-postgres-disk.go",
         "contract_20261129202346_status-writes-name-their-reading.go",
         "contract_20261130013039_reviewer-own-clone.go",
+        "contract_20261130025255_state-read-credential.go",
         "contract_20261130060630_controller-notice-read.go",
         "contract_20261130065724_architect-escalation.go",
         "contract_20261130090804_stall-stopped.go",
@@ -87,6 +88,7 @@ go_library(
         "contract_20261209015059_step-run-waits.go",
         "contract_20261209115026_watched-workflows-alert-route.go",
         "contract_20261209150614_retired-merger-retries.go",
+        "contract_20261211051455_shown-claims-list.go",
         "contract_20261211120656_retired-activity.go",
         "contract_20261211144214_retired-owed-bridge.go",
         "contract_20261213110235_review-assignment.go",
@@ -96,6 +98,10 @@ go_library(
         "contract_20261214162916_open-steps-task-required.go",
         "contract_20261214231304_repository-visibility.go",
         "contract_20261215031312_gh-session-rest-budget-removed.go",
+        "contract_20261215201949_stable-delivery-id.go",
+        "contract_20261216100342_narrowed-github-credentials.go",
+        "contract_20261217042417_failed-inputs-on-main.go",
+        "contract_20261218203636_parked-tree-adoption.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
@@ -130,6 +136,7 @@ go_library(
         "shaping.go",
         "stall_stopped.go",
         "state.go",
+        "state_auth.go",
         "state_route.go",
         "stepworker.go",
         "storable_text.go",
@@ -161,6 +168,7 @@ go_library(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/redact",
@@ -373,6 +381,7 @@ go_test(
         "stale_plugin_read_test.go",
         "stale_plugin_test.go",
         "stall_record_test.go",
+        "state_auth_test.go",
         "state_blocked_test.go",
         "state_caller_test.go",
         "state_deployment_roles_test.go",
@@ -432,12 +441,8 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":api"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
-    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
-    # the test's action holds that server's state, so no pass of it is reused.
+    services = ["postgres"],
     tags = [
-        "external",
-        "requires-network",
         "x86_64",
     ],  # keep
     deps = [
@@ -462,6 +467,7 @@ go_test(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/projection",
         "//packages/daemon/internal/prompts",
@@ -526,9 +532,7 @@ go_test_part(
         ]),
     ],
     deadline = 60,
-    # Its two tests do not read LEGION_E2E_PG_DSN, the variable api_test inherits (no Go file of the
-    # repository reads it), so its cache key does not change when that variable does.
-    env_inherit = [],
+    services = [],
     # Its two tests read the contract entries and fixture files and open no database, so it takes
     # no external tag, and a pass of it may be reused.
     tags = ["x86_64"],
@@ -547,9 +551,7 @@ go_test_part(
     ],
     data = ["//:tree"],
     deadline = 900,
-    # Its test does not read LEGION_E2E_PG_DSN, the variable api_test inherits (no Go file of the
-    # repository reads it), so its cache key does not change when that variable does.
-    env_inherit = [],
+    services = [],
     # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

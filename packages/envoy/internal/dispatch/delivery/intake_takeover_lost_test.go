@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lostReplyPoll is fine enough that what a row measures with it is not its own polling.
-const lostReplyPoll = 5 * time.Millisecond
-
 // A holder that dies is replaced within the bound held_durable.go states, intakeHoldTTL plus one
 // durableBindInterval, when the standby's take-over loses a JetStream reply with its connection.
 // The standby's link runs through a relay that drops the take-over's read of the durable under the
@@ -331,20 +328,19 @@ type holdReads struct {
 }
 
 // holdRead is one read of the hold as holdReads noted it: left is how long it found the hold had
-// left, on the database's clock, or as answerNext set it; and answered is zero until its answer or
-// its failure is noted (holdReads.answer).
+// left, on the database's clock, or as answerNext set it, once its answer or its failure is noted
+// (holdReads.answer).
 type holdRead struct {
-	sent, answered time.Time
-	left           time.Duration
-	err            error
+	sent time.Time
+	left time.Duration
+	err  error
 }
 
 // leaseExec is one statement a process sent through its lease pool's Exec, as that pool notes it
-// (holdReads.Exec, heldRenewals.Exec).
+// (holdReads.Exec).
 type leaseExec struct {
-	sent, forwarded, answered time.Time
-	rows                      int64
-	err                       error
+	rows int64
+	err  error
 }
 
 func (r *holdReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -364,10 +360,9 @@ func (r *holdReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 }
 
 func (r *holdReads) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	sent := time.Now()
 	tag, err := r.DurableLeases.Exec(ctx, sql, arguments...)
 	r.mu.Lock()
-	r.execs = append(r.execs, leaseExec{sent: sent, forwarded: sent, answered: time.Now(), rows: tag.RowsAffected(), err: err})
+	r.execs = append(r.execs, leaseExec{rows: tag.RowsAffected(), err: err})
 	r.mu.Unlock()
 	return tag, err
 }
@@ -392,7 +387,7 @@ func (r *holdReads) answerNext(left time.Duration) {
 func (r *holdReads) answer(index int, left time.Duration, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.reads[index].answered, r.reads[index].left, r.reads[index].err = time.Now(), left, err
+	r.reads[index].left, r.reads[index].err = left, err
 }
 
 // notedHoldRead is the row one read of the hold answers, which notes that answer as it is
@@ -418,39 +413,11 @@ func (n notedHoldRead) Scan(dest ...any) error {
 	return err
 }
 
-// times is when the standby sent each read, in order.
-func (r *holdReads) times() []time.Time {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	times := make([]time.Time, len(r.reads))
-	for i, read := range r.reads {
-		times[i] = read.sent
-	}
-	return times
-}
-
 // noted is every read noted so far and every statement sent through Exec, each in order.
 func (r *holdReads) noted() ([]holdRead, []leaseExec) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.reads), slices.Clone(r.execs)
-}
-
-// awaitRead waits up to within for the first read the standby sent at or after from to be
-// answered, and answers it. what names that read in the failure.
-func (r *holdReads) awaitRead(t *testing.T, from time.Time, within time.Duration, what string) holdRead {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
-		reads, _ := r.noted()
-		if i := slices.IndexFunc(reads, func(read holdRead) bool { return !read.sent.Before(from) }); i >= 0 && !reads[i].answered.IsZero() {
-			return reads[i]
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the standby's %s was not answered within %s: its reads went out at %v", what, within, r.times())
-		}
-		time.Sleep(lostReplyPoll)
-	}
 }
 
 // holdRow is the delivery durable's hold as one read of its row found it: the expiry the last
@@ -479,21 +446,4 @@ func readHold(t *testing.T, ctx context.Context, pool *store.Pool) holdRow {
 	row.left = time.Duration(seconds * float64(time.Second))
 	row.lapse = sent.Add(time.Since(sent) / 2).Add(row.left)
 	return row
-}
-
-// awaitRenewal reads the hold's row every every until a renewal later than previous's has landed,
-// and answers the row it wrote.
-func awaitRenewal(t *testing.T, ctx context.Context, pool *store.Pool, previous holdRow, every time.Duration) holdRow {
-	t.Helper()
-	deadline := time.Now().Add(2 * intakeHoldRenew)
-	for {
-		row := readHold(t, ctx, pool)
-		if row.expires.After(previous.expires) {
-			return row
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the holder's hold was not renewed within %s", 2*intakeHoldRenew)
-		}
-		time.Sleep(every)
-	}
 }

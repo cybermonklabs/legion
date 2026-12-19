@@ -567,7 +567,7 @@ func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 	`, artifactID, number, uploaded, []model.Actor{uploader}); err != nil {
 		t.Fatalf("insert the upload's version: %v", err)
 	}
-	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}}, uploaded)
+	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}})
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the upload: %v", err)
 	}
@@ -633,8 +633,8 @@ func TestAnUploadOnOneProcessClearsTheAuthorItReadFromTheStore(t *testing.T) {
 func TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload(t *testing.T) {
 	// Not parallel: alone under the race detector it holds 547 MB of live heap after a collection
 	// (build-cluster run legion-race-docssoak-1); with the detector's shadow of it that is about
-	// three times as much, so beside the package's other tests it would take the binary toward
-	// the step's 8 GB RACE_MEM_LIMIT_KB.
+	// three times as much, so beside the package's other tests it would take the binary past
+	// the memory its race targets reserve (resources:memory in BUILD.bazel).
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
@@ -867,7 +867,7 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 	`, artifactID, number, uploaded, []model.Actor{uploader}); err != nil {
 		t.Fatalf("insert the upload's version: %v", err)
 	}
-	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}}, uploaded)
+	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}})
 	if err := ledger.Commit(ctx); err == nil {
 		t.Fatal("the upload's commit succeeded, want the injected refusal")
 	}
@@ -919,7 +919,7 @@ func uploadOn(t *testing.T, service *Service, artifactID, markdown string, uploa
 	`, artifactID, number, markdown, []model.Actor{uploader}); err != nil {
 		t.Fatalf("insert the upload's version: %v", err)
 	}
-	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}}, markdown)
+	ledger.WroteVersion(artifactID, model.Version{Number: number, Authors: []model.Actor{uploader}})
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the upload: %v", err)
 	}
