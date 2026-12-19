@@ -32,6 +32,7 @@ import {
   scopedSeen,
   user,
 } from "./live-conversation-scenarios";
+import { type TerminalInputs, terminalSenderOrigin } from "./live-conversation-terminal-cases";
 
 /** Whole runtime-shaped blocks, sent as a person's own words through both native input paths. */
 function pastedBlocks(tag: string): { kind: string; body: string }[] {
@@ -77,16 +78,19 @@ function judged(reports: Report[], failed: (report: Report) => string | undefine
 /**
  * Whether journal row `row` is the pane's row of a person's Send of `body`: a user row, no meta row
  * and no tool result, of its exact words, that the pane wrote after the Send was made, when the
- * journal held `after` lines, and neither the card's own row (`card.uuid`), whose words a Send of
- * the card's text repeats, nor a row the card's inbox line (`card.line`) put in, as the bridge's
- * redelivery of the card does; `line` is the inbox line that put `row` in, where the bridge's
- * inputs watch mapped one. Each such row carries the Send, a redelivery's among them.
+ * journal held `after` lines, and never the card's: not the card's own row (`card.uuid`), whose
+ * words a Send of the card's text repeats, nor a row that holds the card's `id:` line
+ * (`card.event`) unless the bridge's inputs watch mapped it to an inbox line (`line`) other than
+ * the card's own (`card.line`). A Send of the card's text holds that line too, and only the line
+ * that put a row in tells the person's paste from the bridge's redelivery of the card, so a row of
+ * the card's words no line names is the card's. Each such row carries the Send, a redelivery's
+ * among them.
  */
 export function paneSendRow(
   row: TranscriptRow,
   body: string,
   after: number,
-  card: { uuid: string; line: string | undefined } | undefined,
+  card: { uuid: string; event: string; line: string | undefined } | undefined,
   line: string | undefined
 ): boolean {
   return (
@@ -94,7 +98,9 @@ export function paneSendRow(
     row.isMeta !== true &&
     row.line > after &&
     text(row.uuid) !== card?.uuid &&
-    (card?.line === undefined || line !== card.line) &&
+    (card === undefined ||
+      !holdsCard(row, card.event) ||
+      (line !== undefined && line !== card.line)) &&
     exactUserText(row, body)
   );
 }
@@ -213,8 +219,13 @@ export function busyPaneFailure(
   return `the Claude Code pane stayed busy after the bridge's deliveries (${answer}): ${named.join("; ")}`;
 }
 
-/** The real Claude Code pane's delivered card and pasted Sends, including restart and history. */
-async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Promise<Report[]> {
+/** The real Claude Code pane's delivered card and pasted Sends, including restart and history,
+ *  and the text of the card the pane took, which the person pastes. */
+async function claudeOrigin(
+  view: ConversationPage,
+  rig: Rig,
+  tag: string
+): Promise<{ reports: Report[]; cardText: string }> {
   const { signal } = view;
   const runtime = rig.cc;
   const phase = "Claude Code senders from the delivery";
@@ -319,7 +330,9 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
         row,
         body,
         after,
-        cardRow === undefined ? undefined : { uuid: text(cardRow.uuid), line: cardLine() },
+        cardRow === undefined
+          ? undefined
+          : { uuid: text(cardRow.uuid), event: cardEvent, line: cardLine() },
         lineOf(row)
       );
     await attempt(operation, async () => {
@@ -491,18 +504,31 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     report.failures.push(unknown);
     delete report.verdict;
   }
-  return [...reports, ...unreportedFailures(failures, reports, phase)];
+  return { reports: [...reports, ...unreportedFailures(failures, reports, phase)], cardText };
 }
 
-/** Native Codex owns sender-origin only; the other Codex scenarios retain their stand-in rig. */
+/**
+ * Native Codex owns sender-origin only; the other Codex scenarios retain their stand-in rig. On
+ * the head, the Claude Code pane's cases follow, then the person's pasted blocks in a Claude Code
+ * and an Oh My Pi terminal (`terminalSenderOrigin`): the card the pane took, a realtime
+ * delegation block and a command-output block.
+ */
 export async function senderOriginScenario(
   view: ConversationPage,
   rig: Rig,
   baseline: boolean,
-  options: NativeSenderOptions
+  options: NativeSenderOptions,
+  terminals: TerminalInputs
 ): Promise<Report[]> {
   const tag = randomUUID().slice(0, 8);
   const reports = await nativeSenderOrigin(view, rig, baseline, tag, pastedBlocks(tag), options);
-  if (!baseline) reports.push(...(await claudeOrigin(view, rig, tag)));
+  if (baseline) return reports;
+  const pane = await claudeOrigin(view, rig, tag);
+  reports.push(...pane.reports);
+  const [delegation, command] = pastedBlocks(`${tag}-TERMINAL`);
+  const pasted = [{ kind: "pasted Envoy card", body: pane.cardText }];
+  if (delegation !== undefined) pasted.push(delegation);
+  if (command !== undefined) pasted.push(command);
+  reports.push(...(await terminalSenderOrigin(view, pasted, terminals)));
   return reports;
 }

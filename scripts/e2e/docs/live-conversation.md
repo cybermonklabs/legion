@@ -37,6 +37,7 @@ It uses the same driver, fixtures, and loopback services as the head run.
 `--web-dist DIR` accepts a prebuilt dashboard under `TMPDIR`, which the driver hands the stack as `SESSION_DELIVERY_WEB_DIST`.
 For the baseline, build that dashboard from the same revision as the plugins.
 Neither command switches branches or replaces the checkout's `web/dist`.
+`--help` prints the usage and exits 0, starting nothing (`live-conversation.ts --help prints its usage and exits 0, starting nothing` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts)).
 
 `--older-dispatch` marks a run whose web app predates event rows: the baseline's, whose default web app comes from `main`, and both runs of `c-old-clients` that draw on `main`'s web app.
 The flag alone names the web's age; neither `--baseline` nor `--plugins-from` implies it, so a baseline drawn by the head's web app (`--web-dist` of it) omits it.
@@ -191,6 +192,20 @@ It records the interruption but not the model output.
 Without a gateway URL, the driver tries an abort and `/retry`.
 The case fails if the transcript contains no reminder.
 
+The regular run also causes the question kind, Claude Code's `AskUserQuestion` (`claudeQuestionScenario` in [`lib/live-conversation-terminal-cases.ts`](../lib/live-conversation-terminal-cases.ts)).
+The stack's Claude Code is a stream-json session under the bridge, and Claude Code 2.1.310 offers that tool only in an interactive session, so the case runs in the driver's own Claude Code terminal: the pinned CLI in a pseudo-terminal past its start dialogs (`startNativeTerminal` in `lib/live-conversation-native-terminal.ts`), the one the earlier-turns steps type `!` commands into.
+For this case the terminal runs on the served stack's model, as the stack's own sessions do: `ANTHROPIC_BASE_URL`, the key in `SESSION_DELIVERY_MODEL_KEY_FILE` (by default `/var/run/model-gateway-key/key`) and `SESSION_DELIVERY_MODEL` (by default `claude-haiku-4-5`), in place of its loopback stand-in (`servedModelProvider`).
+The person asks the model to call `AskUserQuestion` once with two single-choice questions, and answers both through Claude Code's own form in the terminal, as a person does: Return on each question's first choice, then on Submit answers.
+The call's card must be headed `Question from the agent` and the first line of its first question, its form must hold both questions in order, and the answer's card must hold the tool result's words, each taken from the session's own record of the call (`questionCases`), live, after a reload and in the earlier turns behind `!` commands; with `--main-reference`, as `main` draws them.
+A model that answers without calling the tool fails the case, naming the prompt, the session's answer, what the terminal last drew and the code of Claude Code 2.1.310 that decides whether a session offers the tool.
+A missing `ANTHROPIC_BASE_URL` or an empty key file fails the case before the terminal starts.
+Its reports in `report.json` are the phase `Claude Code terminal question`, with the kinds `question call`, `question result` and `the model's window`, and that phase's `Load earlier turns`.
+`A question case takes its questions, title and answer from the session's own AskUserQuestion record, and a card whose form or title differs from it fails` checks the case, and `A terminal on the served model takes the stack's base URL, key file and model, and refuses a missing URL or an empty key` the model's settings.
+
+A tool card's expected title comes from the session's own record of the call, never from the frame the view drew: a shell call's is Claude Code's description of it, else its command's first line, and Oh My Pi's intent of it, else the tool's name (`bashTitle` in `lib/live-conversation-scenarios.ts`).
+The frame must carry that title and the card must show it after the kind's words; a frame and a card that agree on another title fail.
+`A tool card is judged by the header that names its call, ...` and `A shell call's expected title comes from the session's own record: ...` check it.
+
 Read `report.json` for the native journal line and ID, the settled wire IDs, the rendered row count and content digest, the source, and the order.
 For each event, the driver checks the ordered wire parts and matches the visible source and exact body in the sender-styled row.
 If an attachment contains no conversation words, the driver expects a source with no body.
@@ -241,6 +256,11 @@ A missing expected ordering defect in either observation also produces exit 2.
 The driver saves `head-trace.zip` or `baseline-trace.zip` in the directory it prints, even when an assertion fails.
 The trace contains synthetic session data, not production data.
 Do not attach the raw stack directory or its credentials.
+
+Each phase that runs a session on the served model reports that session's window (`windowReport` in `lib/live-conversation-check.ts`): its largest prompt in input tokens, and each turn its model refused for the window, which fails the phase, since a run with such a refusal proves only what happened before it.
+After the stack stops, the run reads every transcript under the stack's `sessions` directory the same way (`sessionWindows`): each refusal fails the run, naming the transcript, the error record's line and the line and first words of the input that opened the turn, and `report.json` keeps each transcript's largest prompt as `sessionWindows`.
+A refusal is Claude Code's API error row (`isApiErrorMessage`, whose words say `Prompt is too long`), an Oh My Pi reply that stopped on an error, or a Codex `task_complete` with an error (Codex keeps its `error` events out of the rollout), whose words name the context window; any other error is no refusal.
+`A session's window: its largest prompt, and each turn its model refused for the window, ...` and `The stack's session windows are read from every transcript under its sessions directory that records a model call, ...` check it.
 
 ## Focused Claude Code attachment proof
 
@@ -476,6 +496,7 @@ Select the unmodified native binary, or its npm launcher, explicitly:
 
 ```sh
 export SESSION_DELIVERY_NATIVE_CODEX="/absolute/path/to/codex"
+export ANTHROPIC_BASE_URL="$MODEL_GATEWAY" SESSION_DELIVERY_MODEL_KEY_FILE=/var/run/model-gateway-key/key
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --web-dist "$HEAD_WEB" --sender-origin             # expect exit 0
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --web-dist "$HEAD_WEB" --sender-origin --baseline  # expect exit 1
 ```
@@ -483,10 +504,12 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --web-dist "$HEAD_WE
 `--native-codex PATH` overrides `SESSION_DELIVERY_NATIVE_CODEX`; otherwise the driver tries `LEGION_TEST_CODEX`, then `codex` on `PATH`.
 It resolves an npm launcher to the actual Linux executable and refuses any version other than the release `.codex-pin` names.
 Keep the existing loopback `LEGION_TEST_PG_DSN`, `TMPDIR`, `SESSION_DELIVERY_OMP`, stack model settings and optional five `SESSION_DELIVERY_*_BIN` inputs described above.
+The head run's terminal cases below also need the served model's `ANTHROPIC_BASE_URL` and `SESSION_DELIVERY_MODEL_KEY_FILE`, and optionally `SESSION_DELIVERY_MODEL`; the head run refuses to start without an absolute `SESSION_DELIVERY_OMP`.
 `--web-dist` uses the supplied dashboard without rebuilding it.
 For a different plugin build, use `--plugins-from REV`; the default full head check has no case filter or assertion switch.
+The head run writes `head-sender-origin-report.json` and `head-sender-origin-trace.zip` in the directory it prints; the terminal cases' phases are `Claude Code terminal senders from the person` and `Oh My Pi terminal senders from the person`, each with its `Load earlier turns` phase and its `the model's window` report.
 
-[`live-conversation-sender-origin.ts`](../lib/live-conversation-sender-origin.ts) selects the native scenario and the Claude Code pane cases.
+[`live-conversation-sender-origin.ts`](../lib/live-conversation-sender-origin.ts) selects the native scenario, the Claude Code pane cases and, on the head, the terminal cases of [`live-conversation-terminal-cases.ts`](../lib/live-conversation-terminal-cases.ts).
 [`live-conversation-native-codex.ts`](../lib/live-conversation-native-codex.ts) installs the already packed `<dirname(rig.manifest)>/codex-market` with native marketplace/plugin commands.
 It passes only the private config file path `<rig.cc.home>/config/envoy.json` as `ENVOY_CONFIG_FILE`, without reading or reporting its credentials.
 Each installation has its own `HOME`, `CODEX_HOME` and sibling process `TMPDIR` beneath the caller's scratch volume.
@@ -520,6 +543,15 @@ The first native prompt must produce the real SessionStart record and exactly on
   A bridge can deliver one Send or the card more than once: each transcript row that carries it must be drawn by one row of its own, never by two and never beside Dispatch's own copy of the Send, and each row that carries a Send as the person's own, live, after a reload and in the earlier turns; a carrier no row draws fails ([`lib/live-conversation-sender-origin.ts`](./lib/live-conversation-sender-origin.md#liblive-conversation-sender-origints)).
   Each pane case's report records, as `evidence.delivery`, the delivery's id, the id of each inbox line the plugin wrote that put in a row carrying it, which the bridge reports with the row's uuid to an inputs watch the step holds on its inbox from the start and again after the restart (`watchPaneInputs` in `lib/live-conversation-runtime.ts`), the bridge's deliveries of those lines, a Send's accepts in `dispatch.log` and the transcript rows that carry it.
   The check asks for the count of the bridge's deliveries of each Send, so a Send whose count is unknown, where the watch mapped fewer of the rows that carry it to an inbox line than carry it, fails each of its reports, naming both numbers (`bridgeCountProblem`); no other count fails a case.
+
+- On the head, the person then pastes three whole blocks, the card the pane took, a realtime delegation block and a Claude Code command-output block, into an interactive Claude Code terminal and an interactive Oh My Pi, each in one bracketed paste, as a terminal pastes (`terminalSenderOrigin`).
+  Both run on the served stack's model, as the stack's own sessions do.
+  The Claude Code terminal is the driver's own, as the question case above starts it.
+  The Oh My Pi terminal is the release `SESSION_DELIVERY_OMP` names, its own terminal UI in a pseudo-terminal, with this run's pi-envoy and the test extension, in a `HOME` whose `.config/legion/envoy.json` is the stack's Oh My Pi's, so it registers with the served stack as that session does ([`lib/live-conversation-pi-terminal.ts`](../lib/live-conversation-pi-terminal.ts)).
+  Return goes only once the terminal shows the block or its paste placeholder, and each block waits for the model's answer to end its turn.
+  Each block must show as the person's own row, under the id its plugin gives it (`u:<uuid>` in Claude Code, `u<time>` in Oh My Pi), with every word, live, after a reload and in the earlier turns behind padding that asks the model nothing: 101 `!` commands in Claude Code and 201 visible cards in Oh My Pi.
+  A Dispatch row of the same words is another input, never the block's row.
+  `A person's block pasted at a Claude Code or Oh My Pi terminal is judged by its own row only, ...`, `A terminal session answered an input once a reply after it ends the turn, never at a tool call` and `A person's paste at a terminal is one bracketed paste, ...` check the case, its wait and the paste.
 
 Every target is checked live and after reload, then again after it leaves the opening replay and the person presses the existing "Load earlier turns".
 The presses go back to the session's start, as every earlier-turns phase's do ([Event rows older than the replay](#event-rows-older-than-the-replay)).
@@ -704,10 +736,11 @@ Each SessionStart context of the head's plugin shows under `Codex hook`, each ot
 The head's typed line and its three hand-run lines, the two of words X among them, show as the person's own rows of their words.
 A case names its line by the id the head's host gives it: a user message's item id, a hook context's row id and, for a delivery that context carries, the delivery's place in it.
 The cases are judged live and after a reload (`judgeLive`, which reads the head host's replay beside the live frames, `checkPhase`'s `liveReplay`): each drawn once, under its sender, with its words, and in rollout order.
-Then it pads past one replay with a typed prompt of 110 `exec_command` calls, and keeps the rows live, after a reload and from "Load earlier turns" back to the session's start (`s1-live.json` to `s6-earlier.json`, with screenshots, and `step6.jsonl`) for the step's reading of each row's sender.
+Then it pads past one replay with a typed prompt of 110 `exec_command` calls, each asked for `max_output_tokens` of 1, since each call's output enters the model's next prompt, and keeps the rows live, after a reload and from "Load earlier turns" back to the session's start (`s1-live.json` to `s6-earlier.json`, with screenshots, and `step6.jsonl`) for the step's reading of each row's sender.
 Last it opens the view anew and judges the cases again (`judgeEarlier`): no case may have a frame or a row in the opening replay, where a copy Dispatch draws of a stored Send counts once a frame of the session's row takes it over; a press of "Load earlier turns" must read a page, the presses must reach the session's start, and each case must be drawn from the pages above every row the replay drew; and the same after a reload.
 The size of each replay is recorded, in the `earlier turns` report and in each snapshot, and not judged: the step requires that its lines left the replay, which these absences show.
-The mode exits 0 where each delivery of the three pairs landed in a hook context of its own, each case passed live, after a reload and in the earlier turns, every operation passed and the page logged no error, and 2 otherwise.
+The mode then reports the thread's window (`windowReport`), as the regular run reports each session's above; at c0855107, where the model chose that bound for 106 of the 110 calls, the thread's largest prompt was 33,168 input tokens.
+The mode exits 0 where each delivery of the three pairs landed in a hook context of its own, each case passed live, after a reload and in the earlier turns, the model refused no turn for its window, every operation passed and the page logged no error, and 2 otherwise.
 It writes `codex-stages-report.json`, which lists each case with its failures, and `codex-stages-trace.zip` in the directory it prints after `Evidence:`, and prints each case's verdict and failures.
 `Each delivery of a step-6 pair lands in a hook context of its own` and `A pair's taken files are removed by its deliveries' ids` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) check the pairs' verdict and the removal.
 `Step 6's cases of the run at c0855107 pass on its rows, live, after a reload and in the earlier turns, each line under the sender the step names` builds that run's cases from what its operations knew and its rollout's lines of them ([`testdata/codex-stages/`](../lib/testdata/codex-stages)), and judges them with `judgeLive` and `judgeEarlier` on its snapshots' rows and frames of those lines, through a view that draws the snapshots one document after another.

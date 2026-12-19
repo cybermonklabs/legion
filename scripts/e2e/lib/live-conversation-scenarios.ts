@@ -57,7 +57,7 @@ export const user = "agent-message-user";
 export const assistant = "agent-message-assistant";
 const piSource = (row: TranscriptRow) => `e:omp:${text(row.id)}`;
 export const claudeSource = (row: TranscriptRow) => `e:${text(row.uuid)}`;
-const piPersonId = (row: TranscriptRow) => {
+export const piPersonId = (row: TranscriptRow) => {
   const { timestamp, tag } = fields(row.message);
   return typeof timestamp === "number"
     ? `u${timestamp}${typeof tag === "string" ? `:${tag}` : ""}`
@@ -334,6 +334,23 @@ export function bashCall(row: TranscriptRow, runtime: "pi" | "cc", command: stri
   return text(part?.id);
 }
 
+/**
+ * The title the session's own record of call `id` on `row` gives it, as each plugin of this
+ * checkout titles a shell call: Claude Code's own description of the call, else its command's
+ * first line; Oh My Pi's intent of it, else the tool's name.
+ */
+export function bashTitle(row: TranscriptRow, runtime: "pi" | "cc", id: string): string {
+  const part = blocks(fields(row.message).content).find((part) => part.id === id);
+  const firstLine = (value: unknown) =>
+    text(value)
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line !== "");
+  if (runtime === "pi") return text(part?.intent) || "bash";
+  const input = fields(part?.input);
+  return firstLine(input.description) ?? firstLine(input.command) ?? "Bash";
+}
+
 export function bashResult(row: TranscriptRow, runtime: "pi" | "cc", id: string): boolean {
   const message = fields(row.message);
   return runtime === "pi"
@@ -363,7 +380,8 @@ function tools(operation: string, runtime: "pi" | "cc", command: string): Check[
       if (!call) return undefined;
       const id = bashCall(call, runtime, command);
       if (!id) return undefined;
-      if (kind === "call") return { command, id, kind, name, toolKind: "execute" };
+      const title = bashTitle(call, runtime, id);
+      if (kind === "call") return { command, id, kind, name, title, toolKind: "execute" };
       const message = fields(row.message);
       const content =
         runtime === "pi"
@@ -377,7 +395,7 @@ function tools(operation: string, runtime: "pi" | "cc", command: string): Check[
           : blocks(content)
               .map((part) => text(part.text))
               .join("\n");
-      return { command, id, kind, name, output, toolKind: "execute" };
+      return { command, id, kind, name, output, title, toolKind: "execute" };
     },
   }));
 }
@@ -588,20 +606,22 @@ type Padding = NonNullable<Report["padding"]>;
 
 /**
  * Writes one visible Envoy card more than the replay keeps messages into Oh My Pi session
- * `runtime`, with no turn, through the test extension's `/conversation-history-cards`, each
- * `<marker>-<n>`, so the session's replay holds none of its rows before them. Answers the cards
- * `scope` keeps, their characters and the replies written after the first, which a caller
- * requires none of.
+ * `runtime`, an RPC session or a terminal a person types at, with no turn, through the test
+ * extension's `/conversation-history-cards`, each `<marker>-<n>`, so the session's replay holds
+ * none of its rows before them. Answers the cards `scope` keeps, their characters and the replies
+ * written after the first, which a caller requires none of.
  */
 export async function padWithCards(
-  runtime: Runtime,
+  runtime: Runtime | { submit(prompt: string): Promise<void> },
   journal: Journal,
   scope: (rows: TranscriptRow[]) => TranscriptRow[],
   marker: string,
   signal: AbortSignal
 ): Promise<Padding> {
   const cards = AGENT_STREAM_LIMITS.historyMessages + 1;
-  await promptWhenIdle(runtime, `/conversation-history-cards ${cards} ${marker}`, signal);
+  const command = `/conversation-history-cards ${cards} ${marker}`;
+  if ("submit" in runtime) await runtime.submit(command);
+  else await promptWhenIdle(runtime, command, signal);
   const card = (row: TranscriptRow) =>
     custom("envoy-message")(row) &&
     row.display === true &&
@@ -2922,7 +2942,8 @@ export function paneEarlierTurns({
 /**
  * A Claude Code terminal's `phases`, those of `phase` on `terminal`, whose rows `scope` keeps,
  * judged once their rows are older than its replay (`earlierTurnsPhase`), behind `!` commands
- * (`padWithBashCommands`), of which an assistant row written meanwhile is a model call.
+ * (`padWithBashCommands`), of which an assistant row written meanwhile is a model call; with
+ * `reference`, against `main`'s own drawing of them.
  */
 export function terminalEarlierTurns({
   view,
@@ -2932,6 +2953,7 @@ export function terminalEarlierTurns({
   phases,
   baseline,
   globalPrivateValues,
+  reference,
 }: {
   view: ConversationPage;
   terminal: { id: string; journal: Journal; submit(prompt: string): Promise<void> };
@@ -2940,6 +2962,7 @@ export function terminalEarlierTurns({
   phases: readonly JudgedPhase[];
   baseline: boolean;
   globalPrivateValues?: readonly string[];
+  reference?: MainReference;
 }): Promise<Report[]> {
   const replies = async () =>
     scope(await terminal.journal.read()).filter((row) => roleOf(row) === "assistant").length;
@@ -2955,6 +2978,7 @@ export function terminalEarlierTurns({
       padWithBashCommands(terminal, scope, "CONVERSATION-CLAUDE-EARLIER-PAD", replies, view.signal),
     baseline,
     globalPrivateValues,
+    reference,
   });
 }
 

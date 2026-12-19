@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   type AgentStreamToolKind,
@@ -33,13 +34,14 @@ import {
   fields,
   fixturePng,
   isPiModeKind,
-  type Journal,
+  Journal,
   type PiModeKind,
   piInstructionMarker,
   piLongTail,
   piModePrefixChars,
   piRawMarker,
   readObject,
+  render,
   type TranscriptRow,
   text,
   WaitTimeout,
@@ -86,13 +88,20 @@ export type HookWitness =
     };
 type NativeWitness = { kind: "journal"; line: number; id?: string; type: string };
 /**
- * A tool call a case names by its tool's name and its `command` argument, and `toolKind`, the
- * kind a plugin of this checkout sends it as, whose words head its card.
+ * A tool call a case names by its tool's name, its `command` argument where it runs a command,
+ * and `toolKind`, the kind a plugin of this checkout sends it as, whose words head its card, then
+ * `title`, the title the session's own record of the call gives it, never one read from a frame. A
+ * question names the questions it asks, in their order (`questions`), which its frame's form must
+ * hold.
  */
-type Tool = { name: string; command: string; id: string; toolKind: AgentStreamToolKind } & (
-  | { kind: "call" }
-  | { kind: "result"; output: string }
-);
+type Tool = {
+  name: string;
+  command?: string;
+  id: string;
+  toolKind: AgentStreamToolKind;
+  title: string;
+  questions?: readonly string[];
+} & ({ kind: "call" } | { kind: "result"; output: string });
 type QueueWitness = { eventId: string; callId: string; callRow: string; bridgeLogLine: number };
 /**
  * A Pi Send pressed while a held Bash call kept the turn running: `get_state` once the session
@@ -127,6 +136,10 @@ export type Check = {
   testId?: string;
   tool?: (row: TranscriptRow, rows: TranscriptRow[]) => Tool | undefined;
   dispatch?: StoredSend;
+  /** The case is a person's whole input typed or pasted at a Claude Code or Oh My Pi terminal,
+   *  `personText`: its own row only, by its id, and its words the person's literal input
+   *  (`typedTerminal`). */
+  typed?: boolean;
   /**
    * Each row of the transcript that carries the case's delivery, a redelivery among them: each
    * must be drawn by one row, and, for a Send, as the person's own (`carrierProblems`).
@@ -465,16 +478,16 @@ function currentFrames(wires: Wire[], mode: "frame" | "replay", liveReplay = fal
   return { messages, results };
 }
 
-/** A person's whole input typed at a native Codex terminal: the selected rollout row is Codex's
- *  own UserMessage, and Codex recorded the terminal's client id on it. A queued Dispatch Send
- *  also has a client id, but it is judged by its Dispatch message instead. */
+/** A person's whole input typed or pasted at a terminal: the selected row is a Claude Code or Oh
+ *  My Pi terminal's row of it, which its case declares (`Check.typed`), or Codex's own
+ *  UserMessage, on which Codex recorded the terminal's client id. A queued Dispatch Send also has
+ *  a client id, but it is judged by its Dispatch message instead. */
 function typedTerminal(check: Check, row: TranscriptRow | undefined): boolean {
   const item = fields(fields(row?.payload).item);
   return (
     check.dispatch === undefined &&
     check.personText !== undefined &&
-    item.type === "UserMessage" &&
-    text(item.client_id) !== ""
+    (check.typed === true || (item.type === "UserMessage" && text(item.client_id) !== ""))
   );
 }
 
@@ -784,16 +797,18 @@ export function assess(
     if (tool) {
       // Join by the exact wire turn and its tool-part slot, and check that the card at that slot
       // renders that call's name, command and result. A plugin of this checkout sends the call as
-      // the case's kind, with a title, the tool's name where it has none better, and this
-      // checkout's card names the call and heads it with that kind's words and then that title. A
-      // baseline runs an older release's plugins, which send no kind and no title, so the card
-      // heads the call with its tool's name. `main`'s older card names no call and names its tool,
-      // and passes only on a run whose web may be that old: an older Dispatch's, or a baseline's,
-      // which is `main`'s unless the run names another.
+      // the case's kind, with the title the session's record gives it, and this checkout's card
+      // names the call and heads it with that kind's words and then that title. A baseline runs
+      // an older release's plugins, which send no kind and no title, so the card heads the call
+      // with its tool's name. `main`'s older card names no call and names its tool, and passes
+      // only on a run whose web may be that old: an older Dispatch's, or a baseline's, which is
+      // `main`'s unless the run names another.
       const card = dom.tools[slot];
       const args = text(call?.argsText);
-      const title = normalize(text(call?.title));
-      const sent = baseline || (call?.kind === tool.toolKind && title !== "");
+      const title = normalize(tool.title);
+      const sent =
+        baseline ||
+        (call?.kind === tool.toolKind && title !== "" && normalize(text(call?.title)) === title);
       const named =
         card?.callId === null
           ? (olderWeb || baseline) && card.name === tool.name
@@ -801,13 +816,20 @@ export function assess(
             (baseline
               ? card.name === tool.name
               : card.name === KIND_WORDS[tool.toolKind] && normalize(card.title) === title);
+      const view = fields(call?.view);
+      const asked = [fields(view.question), ...blocks(view.more)].map((question) =>
+        text(question.question)
+      );
       source =
         ids.has(dom.id) &&
         dom.model !== "" &&
         dom.model === message.model &&
         callParts.filter((part) => part.toolCallId === tool.id).length === 1 &&
         call?.toolName === tool.name &&
-        readObject(args).command === tool.command &&
+        (tool.command === undefined || readObject(args).command === tool.command) &&
+        (tool.questions === undefined ||
+          baseline ||
+          (view.kind === "question" && JSON.stringify(asked) === JSON.stringify(tool.questions))) &&
         card !== undefined &&
         sent &&
         named &&
@@ -1347,6 +1369,137 @@ function stringLeaves(value: unknown): string {
  *  empty or the operation threw something other than an error. */
 export function failureStatus(error: unknown): string {
   return (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
+}
+
+// What a refusal of a prompt past the model's window says: Claude Code's own words for it ("Prompt
+// is too long", which its 2.1.310 bundle reads an API error row by), the model API's and the
+// gateway's error names, and Codex's ContextWindowExceeded message and error kind.
+const windowRefusal =
+  /prompt is too long|context ?window|context_window_exceeded|context_length_exceeded|context limit reached/i;
+
+/** The words of a runtime's error record on `row`, or undefined for any other row: Claude Code's
+ *  API error row (`isApiErrorMessage`), an Oh My Pi reply that stopped on an error, and a Codex
+ *  turn that completed with one. */
+function errorRecord(row: TranscriptRow): string | undefined {
+  const message = fields(row.message);
+  if (row.isApiErrorMessage === true) {
+    const { content } = message;
+    return typeof content === "string" ? content : asText(blocks(content)).join("\n");
+  }
+  if (message.role === "assistant" && message.stopReason === "error") {
+    return text(message.errorMessage);
+  }
+  const payload = fields(row.payload);
+  if (row.type === "event_msg" && payload.type === "task_complete" && payload.error != null) {
+    const error = fields(payload.error);
+    return `${text(error.message)} ${render(error.codex_error_info)}`.trim();
+  }
+  return undefined;
+}
+
+/** The input tokens of the model call `row` records: Claude Code's usage, its cache reads and
+ *  writes among them, Oh My Pi's, and Codex's last token count; 0 for any other row. */
+function promptTokens(row: TranscriptRow): number {
+  const count = (value: unknown) => (typeof value === "number" ? value : 0);
+  const usage = fields(fields(row.message).usage);
+  if (row.type === "assistant") {
+    return (
+      count(usage.input_tokens) +
+      count(usage.cache_creation_input_tokens) +
+      count(usage.cache_read_input_tokens)
+    );
+  }
+  if (fields(row.message).role === "assistant") {
+    return count(usage.input) + count(usage.cacheRead) + count(usage.cacheWrite);
+  }
+  const payload = fields(row.payload);
+  return row.type === "event_msg" && payload.type === "token_count"
+    ? count(fields(fields(payload.info).last_token_usage).input_tokens)
+    : 0;
+}
+
+/** Whether `row` is an input that opens a turn: a person's or a session's prompt row of Claude
+ *  Code, a user message of Oh My Pi, or a user message Codex completed. */
+function opensTurn(row: TranscriptRow): boolean {
+  const message = fields(row.message);
+  if (row.type === "user") {
+    const parts = blocks(message.content);
+    return row.isMeta !== true && !parts.some((part) => part.type === "tool_result");
+  }
+  if (row.type === "message") return message.role === "user";
+  const payload = fields(row.payload);
+  return payload.type === "item_completed" && fields(payload.item).type === "UserMessage";
+}
+
+/**
+ * What transcript `rows` says of its model's window: its largest prompt, in input tokens, and each
+ * turn its model refused for the window, named by the error record's line, the line and first
+ * words of the input that opened the turn, and the error's words. A run whose session holds such a
+ * refusal proves only what happened before it.
+ */
+export function transcriptWindow(rows: readonly TranscriptRow[]): {
+  largestPrompt: number;
+  refusals: string[];
+} {
+  let largestPrompt = 0;
+  let turn: TranscriptRow | undefined;
+  const refusals: string[] = [];
+  for (const row of rows) {
+    largestPrompt = Math.max(largestPrompt, promptTokens(row));
+    if (opensTurn(row)) turn = row;
+    const error = errorRecord(row);
+    if (error === undefined || !windowRefusal.test(error)) continue;
+    const content = fields(turn?.message).content ?? fields(fields(turn?.payload).item).content;
+    const words = typeof content === "string" ? content : asText(blocks(content)).join(" ");
+    const opened =
+      turn === undefined
+        ? "no input before it"
+        : `the turn of line ${turn.line} (${normalize(words).slice(0, 80)})`;
+    refusals.push(
+      `line ${row.line}, ${opened}: the model refused it for its window: ${normalize(error).slice(0, 200)}`
+    );
+  }
+  return { largestPrompt, refusals };
+}
+
+/** `transcriptWindow` of each JSONL transcript under `directory` that records a model call or a
+ *  refusal, by its path; none where a stack that stopped early made no such directory. */
+export async function sessionWindows(
+  directory: string
+): Promise<{ transcript: string; largestPrompt: number; refusals: string[] }[]> {
+  const windows: { transcript: string; largestPrompt: number; refusals: string[] }[] = [];
+  if (!existsSync(directory)) return windows;
+  const found = new Bun.Glob("**/*.jsonl").scan({
+    cwd: directory,
+    absolute: true,
+    onlyFiles: true,
+  });
+  for await (const transcript of found) {
+    const { largestPrompt, refusals } = transcriptWindow(await new Journal(transcript).read());
+    if (largestPrompt > 0 || refusals.length > 0) {
+      windows.push({ transcript, largestPrompt, refusals });
+    }
+  }
+  return windows.sort((a, b) => a.transcript.localeCompare(b.transcript));
+}
+
+/** The report of `phase`'s session (`transcript` names it) on its model's window: its largest
+ *  prompt, and each turn its model refused for the window (`transcriptWindow`), which fails it. */
+export function windowReport(
+  phase: string,
+  transcript: string,
+  rows: readonly TranscriptRow[]
+): Report {
+  const { largestPrompt, refusals } = transcriptWindow(rows);
+  return {
+    baseline: "shown",
+    evidence: { transcript, largestPrompt },
+    failures: refusals,
+    kind: "the model's window",
+    operation: "every turn under the model's window",
+    phase,
+    ...(refusals.length === 0 && { verdict: "shown" as const }),
+  };
 }
 
 /** A report for each failed operation of `phase` that no report of `reports` names, so an

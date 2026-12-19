@@ -40,7 +40,10 @@ import {
   replaySize,
   rowWatchProblems,
   type SendTake,
+  sessionWindows,
   takePlaceInversions,
+  transcriptWindow,
+  windowReport,
 } from "./live-conversation-check";
 import {
   codexFixtureFrames,
@@ -67,6 +70,12 @@ import {
 import { nativeTurnEnd } from "./live-conversation-native-codex";
 import { appendixAnswer } from "./live-conversation-native-pi";
 import {
+  type DrawnTerminal,
+  personInputs,
+  servedModelProvider,
+} from "./live-conversation-native-terminal";
+import { modelWords } from "./live-conversation-pi-terminal";
+import {
   blocks,
   type Fields,
   fields,
@@ -76,6 +85,7 @@ import {
   watchPaneInputs,
 } from "./live-conversation-runtime";
 import {
+  bashTitle,
   pictureSendRow,
   servesHistoryPages,
   taskReminder,
@@ -100,6 +110,7 @@ import {
   paneDelivery,
   paneSendRow,
 } from "./live-conversation-sender-origin";
+import { questionCases, turnEnded, typedBlockCase } from "./live-conversation-terminal-cases";
 import { liveSocketURL } from "./live-socket";
 
 const temporary = temporaryDirectories("live-conversation-sender-check");
@@ -295,12 +306,14 @@ test("A tool card is judged by the header that names its call, the case's kind a
     operation: "Pi bash",
     testId: "agent-message-assistant",
   };
+  // The session's record of the call gives it its title, which no frame decides.
   const tool = {
     command: "printf hi",
     id: "call-1",
     kind: "result" as const,
     name: "bash",
     output: "hi\n",
+    title: "Print hi",
     toolKind: "execute" as const,
   };
   const judge = (
@@ -344,6 +357,10 @@ test("A tool card is judged by the header that names its call, the case's kind a
   for (const title of ["", "bash", "Print bye"]) {
     expect(judge(sent, { ...head, title })).toEqual(wrong);
   }
+  // A frame and a card that agree on a title other than the record's fail too, and so does a
+  // card headed by the record's title over a frame that carries another.
+  expect(judge(turn("execute", "Print bye"), { ...head, title: "Print bye" })).toEqual(wrong);
+  expect(judge(turn("execute", "Print bye"), head)).toEqual(wrong);
   // A head run's plugin titles every call, with its tool's name where it has nothing better: a
   // call sent with no title fails, whatever the header shows.
   for (const title of ["", "bash"]) {
@@ -2543,7 +2560,7 @@ test("Plugins answer history pages where they are built from the first revision 
   );
 });
 
-test("A pasted card's case reads the pane's row written after the Send, never the card's own row or a row the card's inbox line put in", () => {
+test("A pasted card's case reads the pane's row written after the Send, never the card's own row or a row the card's inbox line put in, nor a row of the card's words no inbox line names", () => {
   const event = "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c";
   const card = [
     "Envoy message from conversation-driver",
@@ -2564,10 +2581,13 @@ test("A pasted card's case reads the pane's row written after the Send, never th
     "pasted-row": "send-line",
     "redelivered-row": "card-line",
   };
-  const owner = { uuid: "card-row", line: "card-line" };
+  const owner = { uuid: "card-row", event, line: "card-line" };
   // The journal held 6 lines when the person sent the card's words.
-  const select = (rows: TranscriptRow[], known = owner) =>
-    rows.find((row) => paneSendRow(row, card, 6, known, lines[text(row.uuid)]));
+  const select = (
+    rows: TranscriptRow[],
+    known: { uuid: string; event: string; line: string | undefined } = owner,
+    watched: Record<string, string> = lines
+  ) => rows.find((row) => paneSendRow(row, card, 6, known, watched[text(row.uuid)]));
   // Before the pane writes the paste, the case has no native witness.
   expect(select([cardRow])).toBeUndefined();
   expect(select([cardRow, pasted])).toBe(pasted);
@@ -2582,6 +2602,14 @@ test("A pasted card's case reads the pane's row written after the Send, never th
   const ofCard = (row: TranscriptRow) =>
     paneCardRow(row, event, 6, "card-line", lines[text(row.uuid)]);
   expect([cardRow, redelivered, pasted].filter(ofCard)).toEqual([cardRow, redelivered]);
+  // Where the watch mapped the card's own row to no line, a row of the card's words that no line
+  // names is still the card's redelivery, and the paste the watch mapped to its own line is the
+  // Send's; where the watch mapped nothing at all, no row is the Send's.
+  const unmapped = { uuid: "card-row", event, line: undefined };
+  const pasteOnly = { "pasted-row": "send-line" };
+  expect(select([cardRow, redelivered], unmapped, pasteOnly)).toBeUndefined();
+  expect(select([cardRow, redelivered, pasted], unmapped, pasteOnly)).toBe(pasted);
+  expect(select([cardRow, redelivered, pasted], unmapped, {})).toBeUndefined();
 });
 
 // A pane Send of a Claude Code block, which main's bridge redelivers, and its two transcript rows.
@@ -3839,4 +3867,452 @@ real_codex_next_plugin
   expect(installedPluginProblem(record("codex-plugins.json"), 2)).toBe(
     `the plugin built from ${commits[1]} is installed, not the one built from ${commits[2]} (plugin 3): ${failure}`
   );
+});
+
+test("A person's block pasted at a Claude Code or Oh My Pi terminal is judged by its own row only, under the id its plugin gives it, and a Dispatch row of the same words is another input", () => {
+  const body =
+    "<realtime_delegation>\n  <input>CONVERSATION-TYPED: pasted.</input>\n</realtime_delegation>";
+  const claudeRow = {
+    line: 7,
+    type: "user",
+    uuid: "c0ffee",
+    message: { role: "user", content: body },
+  };
+  const piRow = {
+    line: 4,
+    type: "message",
+    id: "p1",
+    message: { role: "user", content: [{ type: "text", text: body }], timestamp: 1794614355037 },
+  };
+  for (const [runtime, typed, id] of [
+    ["cc", claudeRow, "u:c0ffee"],
+    ["pi", piRow, "u1794614355037"],
+  ] as const) {
+    const check = typedBlockCase(runtime, "pasted realtime delegation block", "paste", body, 3);
+    // The case's row is the session's first row of exactly those words past the line it names.
+    const earlier = { ...typed, line: 2 };
+    expect(check.select?.([earlier, typed])).toBe(typed);
+    expect(
+      typedBlockCase(runtime, "block", "paste", body, 7).select?.([earlier, typed])
+    ).toBeUndefined();
+    const native = frame(id, body);
+    expect(problems(inspect(check, [native], [row(id, body)], typed), "shown")).toEqual([]);
+    const besideSend = inspect(
+      check,
+      [native, frame("dispatch-copy", body, "send-x")],
+      [row(id, body), row("dispatch-copy", body, "send-x")],
+      typed
+    );
+    expect(problems(besideSend, "shown")).toEqual([]);
+    expect(besideSend.wireKeys).toEqual([id]);
+    // Drawn under another id, as an event row's or another person's, the block is not shown.
+    expect(
+      problems(inspect(check, [frame("e:other", body)], [row("e:other", body)], typed), "shown")
+    ).not.toEqual([]);
+  }
+});
+
+test("A terminal session answered an input once a reply after it ends the turn, never at a tool call", () => {
+  const rows = [
+    { line: 1, type: "user", message: { role: "user", content: "words" } },
+    { line: 2, type: "assistant", message: { role: "assistant", stop_reason: "tool_use" } },
+    { line: 3, type: "message", message: { role: "assistant", stopReason: "toolUse" } },
+  ];
+  expect(turnEnded(rows, 1)).toBe(false);
+  for (const end of [
+    { line: 4, type: "assistant", message: { role: "assistant", stop_reason: "end_turn" } },
+    { line: 4, type: "assistant", isApiErrorMessage: true, message: { role: "assistant" } },
+    { line: 4, type: "message", message: { role: "assistant", stopReason: "stop" } },
+  ]) {
+    expect(turnEnded([...rows, end], 1)).toBe(true);
+    // A reply before the input answers an earlier one.
+    expect(turnEnded([...rows, end], 4)).toBe(false);
+  }
+});
+
+test("A question case takes its questions, title and answer from the session's own AskUserQuestion record, and a card whose form or title differs from it fails", () => {
+  const questions = ["Which color should Q use?\nPick one.", "Which size should Q use?"];
+  const input = {
+    questions: questions.map((question, index) => ({
+      question,
+      header: index === 0 ? "Color" : "Size",
+      options: [
+        { label: index === 0 ? "Blue" : "Small" },
+        { label: index === 0 ? "Green" : "Large" },
+      ],
+      multiSelect: false,
+    })),
+  };
+  const answer = 'User has answered your questions: "Which color should Q use?"="Blue".';
+  const call = {
+    line: 10,
+    type: "assistant",
+    message: {
+      role: "assistant",
+      content: [{ type: "tool_use", id: "toolu_1", name: "AskUserQuestion", input }],
+      stop_reason: "tool_use",
+    },
+  };
+  const result = {
+    line: 11,
+    type: "user",
+    message: {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: "toolu_1", content: answer }],
+    },
+  };
+  const rows = [call, result];
+  const [callCase, resultCase] = questionCases("ask", 9);
+  if (callCase === undefined || resultCase === undefined) throw new Error("two cases expected");
+  expect(callCase.select?.(rows)).toBe(call);
+  expect(resultCase.select?.(rows)).toBe(result);
+  expect(questionCases("ask", 10)[0]?.select?.(rows)).toBeUndefined();
+  const asked = {
+    id: "toolu_1",
+    name: "AskUserQuestion",
+    questions,
+    title: "Which color should Q use?",
+    toolKind: "question" as const,
+  };
+  expect(callCase.tool?.(call, rows)).toEqual({ ...asked, kind: "call" });
+  expect(resultCase.tool?.(result, rows)).toEqual({ ...asked, kind: "result", output: answer });
+
+  const argsText = JSON.stringify(input);
+  const turn = (title: string, view: Fields): Fields => ({
+    v: 1,
+    kind: "message",
+    seq: 2,
+    publishedAt: 1794614360000,
+    message: {
+      id: "a1",
+      at: 1794614355037,
+      order: 2,
+      role: "assistant",
+      streaming: false,
+      model: "anthropic/model-a",
+      parts: [
+        {
+          type: "tool-call",
+          toolCallId: "toolu_1",
+          toolName: "AskUserQuestion",
+          argsText,
+          kind: "question",
+          title,
+          view,
+        },
+      ],
+    },
+  });
+  const form = (words: readonly string[]): Fields => ({
+    kind: "question",
+    question: { question: words[0] },
+    ...(words.length > 1 ? { more: words.slice(1).map((question) => ({ question })) } : {}),
+  });
+  const tool = callCase.tool?.(call, rows);
+  const judge = (frame: Fields, card: Row["tools"][number]) =>
+    problems(
+      assess(
+        callCase,
+        { row: { line: 1, type: "message" }, tool },
+        [
+          {
+            ...row("a1", ""),
+            model: "anthropic/model-a",
+            testId: "agent-message-assistant",
+            text: [],
+            tools: [card],
+          },
+        ],
+        { messages: new Map([["a1", frame]]), results: new Map() },
+        "shown",
+        new Set(),
+        false,
+        false
+      ),
+      "shown"
+    );
+  const head = {
+    callId: "toolu_1",
+    name: "Question from the agent",
+    title: "Which color should Q use?",
+    args: argsText,
+    output: "",
+  };
+  const wrong = ["wrong frame shape, source or rendered content"];
+  expect(judge(turn(head.title, form(questions)), head)).toEqual([]);
+  // The form holds every question the call asks, in order.
+  expect(judge(turn(head.title, form([...questions].reverse())), head)).toEqual(wrong);
+  expect(judge(turn(head.title, form(questions.slice(0, 1))), head)).toEqual(wrong);
+  expect(judge(turn(head.title, { kind: "other" }), head)).toEqual(wrong);
+  // A frame and a card that agree on a title other than the record's fail.
+  expect(judge(turn("Pick one.", form(questions)), { ...head, title: "Pick one." })).toEqual(wrong);
+});
+
+test("A shell call's expected title comes from the session's own record: Claude Code's description, else its command's first line, and Oh My Pi's intent, else the tool's name", () => {
+  const claude = (input: Fields) => ({
+    line: 1,
+    type: "assistant",
+    message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input }] },
+  });
+  expect(bashTitle(claude({ command: "printf hi", description: "Print hi" }), "cc", "t1")).toBe(
+    "Print hi"
+  );
+  expect(bashTitle(claude({ command: "\n  printf hi\nprintf bye" }), "cc", "t1")).toBe("printf hi");
+  expect(bashTitle(claude({}), "cc", "t1")).toBe("Bash");
+  const pi = (intent?: string) => ({
+    line: 1,
+    type: "message",
+    message: {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "t1", name: "bash", arguments: {}, ...(intent ? { intent } : {}) },
+      ],
+    },
+  });
+  expect(bashTitle(pi("Print hi"), "pi", "t1")).toBe("Print hi");
+  expect(bashTitle(pi(), "pi", "t1")).toBe("bash");
+});
+
+test("A person's paste at a terminal is one bracketed paste, and Return follows only once the composer shows the block or its placeholder, each input once", async () => {
+  const written: string[] = [];
+  let shown = "";
+  let echo = (data: string) => data;
+  let stopped = false;
+  const terminal: DrawnTerminal = {
+    tty: {
+      write: (data: string) => {
+        written.push(data);
+        shown += echo(data);
+        return data.length;
+      },
+    } as unknown as Bun.Terminal,
+    drawn: () => shown,
+    clear: () => {
+      shown = "";
+    },
+    ready: () => true,
+  };
+  const check = () => {
+    if (stopped) throw new Error("the test terminal stopped");
+  };
+  const inputs = personInputs(terminal, check, "the test terminal", AbortSignal.timeout(10_000));
+  const block = "<realtime_delegation>\n  <input>pasted</input>\n</realtime_delegation>";
+  await inputs.paste(block);
+  expect(written).toEqual([`\x1b[200~${block}\x1b[201~`, "\r"]);
+  await expect(inputs.paste(block)).rejects.toThrow("already given this input");
+  // A long paste stands in the composer as its placeholder.
+  echo = () => "[Pasted text #1 +3 lines]";
+  written.length = 0;
+  await inputs.paste(`${block}\nmore`);
+  expect(written.at(-1)).toBe("\r");
+  // A block the composer never shows is never sent.
+  echo = () => "";
+  written.length = 0;
+  const silent = personInputs(terminal, check, "the test terminal", AbortSignal.timeout(400));
+  await expect(silent.paste("never drawn")).rejects.toThrow();
+  expect(written).toEqual(["\x1b[200~never drawn\x1b[201~"]);
+  stopped = true;
+  expect(() => inputs.keys("\r")).toThrow("the test terminal stopped");
+});
+
+test("A terminal on the served model takes the stack's base URL, key file and model, and refuses a missing URL or an empty key", async () => {
+  const work = temporary();
+  const key = join(work, "key");
+  const empty = join(work, "empty");
+  writeFileSync(key, "gateway-key\n");
+  writeFileSync(empty, "\n");
+  const url = "http://model-gateway.example:4000";
+  expect(
+    await servedModelProvider({ ANTHROPIC_BASE_URL: url, SESSION_DELIVERY_MODEL_KEY_FILE: key })
+  ).toEqual({ url, key: "gateway-key", model: "claude-haiku-4-5" });
+  expect(
+    await servedModelProvider({
+      ANTHROPIC_BASE_URL: url,
+      SESSION_DELIVERY_MODEL_KEY_FILE: key,
+      SESSION_DELIVERY_MODEL: "claude-sonnet-4-6",
+    })
+  ).toEqual({ url, key: "gateway-key", model: "claude-sonnet-4-6" });
+  await expect(servedModelProvider({ SESSION_DELIVERY_MODEL_KEY_FILE: key })).rejects.toThrow(
+    "ANTHROPIC_BASE_URL"
+  );
+  await expect(
+    servedModelProvider({ ANTHROPIC_BASE_URL: url, SESSION_DELIVERY_MODEL_KEY_FILE: empty })
+  ).rejects.toThrow(`The model key file ${empty} is empty`);
+  // Oh My Pi's status line names the model by these words once its terminal is ready.
+  expect(modelWords("claude-haiku-4-5")).toEqual(["haiku"]);
+  expect(modelWords("claude-sonnet-4-6")).toEqual(["sonnet"]);
+});
+
+test("A session's window: its largest prompt, and each turn its model refused for the window, named by the turn, in each runtime's own record, never another error", () => {
+  const claude = [
+    { line: 1, type: "user", message: { role: "user", content: "CC-TURN-ONE please" } },
+    {
+      line: 2,
+      type: "assistant",
+      message: {
+        role: "assistant",
+        stop_reason: "end_turn",
+        usage: {
+          input_tokens: 10,
+          cache_creation_input_tokens: 2_000,
+          cache_read_input_tokens: 150_000,
+        },
+      },
+    },
+    {
+      line: 3,
+      type: "user",
+      message: { role: "user", content: [{ type: "text", text: "CC-TURN-TWO" }] },
+    },
+    {
+      line: 4,
+      type: "assistant",
+      isApiErrorMessage: true,
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "API Error: 529 Overloaded" }],
+      },
+    },
+    {
+      line: 5,
+      type: "assistant",
+      isApiErrorMessage: true,
+      message: { role: "assistant", content: [{ type: "text", text: "Prompt is too long" }] },
+    },
+  ];
+  expect(transcriptWindow(claude)).toEqual({
+    largestPrompt: 152_010,
+    refusals: [
+      "line 5, the turn of line 3 (CC-TURN-TWO): the model refused it for its window: Prompt is too long",
+    ],
+  });
+  const pi = [
+    {
+      line: 1,
+      type: "message",
+      message: { role: "user", content: [{ type: "text", text: "PI-TURN" }] },
+    },
+    {
+      line: 2,
+      type: "message",
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        usage: { input: 5, cacheRead: 900, cacheWrite: 95 },
+      },
+    },
+    {
+      line: 3,
+      type: "message",
+      message: { role: "assistant", stopReason: "error", errorMessage: "rate limited" },
+    },
+    {
+      line: 4,
+      type: "message",
+      message: {
+        role: "assistant",
+        stopReason: "error",
+        errorMessage:
+          '400 {"type":"error","error":{"message":"prompt is too long: 201234 tokens > 200000 maximum"}}',
+      },
+    },
+  ];
+  const piWindow = transcriptWindow(pi);
+  expect(piWindow.largestPrompt).toBe(1_000);
+  expect(piWindow.refusals).toEqual([
+    'line 4, the turn of line 1 (PI-TURN): the model refused it for its window: 400 {"type":"error","error":{"message":"prompt is too long: 201234 tokens > 200000 maximum"}}',
+  ]);
+  const codex = [
+    {
+      line: 1,
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: { type: "UserMessage", content: [{ type: "text", text: "CODEX-TURN" }] },
+      },
+    },
+    {
+      line: 2,
+      type: "event_msg",
+      payload: { type: "token_count", info: { last_token_usage: { input_tokens: 33_168 } } },
+    },
+    { line: 3, type: "event_msg", payload: { type: "task_complete", error: null } },
+    {
+      line: 4,
+      type: "event_msg",
+      payload: {
+        type: "task_complete",
+        error: {
+          message: "Codex ran out of room in the model's context window.",
+          codex_error_info: "context_window_exceeded",
+        },
+      },
+    },
+  ];
+  expect(transcriptWindow(codex)).toEqual({
+    largestPrompt: 33_168,
+    refusals: [
+      "line 4, the turn of line 1 (CODEX-TURN): the model refused it for its window: Codex ran out of room in the model's context window. context_window_exceeded",
+    ],
+  });
+  // A refusal fails the session's report; a window the model never refused passes it.
+  const refused = windowReport("phase", "cc.jsonl", claude);
+  expect(refused.failures).toHaveLength(1);
+  expect(refused.verdict).toBeUndefined();
+  const kept = windowReport("phase", "cc.jsonl", claude.slice(0, 4));
+  expect({ failures: kept.failures, verdict: kept.verdict, evidence: kept.evidence }).toEqual({
+    failures: [],
+    verdict: "shown",
+    evidence: { transcript: "cc.jsonl", largestPrompt: 152_010 },
+  });
+});
+
+test("The stack's session windows are read from every transcript under its sessions directory that records a model call, and from none where the stack made no such directory", async () => {
+  const sessions = join(temporary(), "sessions");
+  mkdirSync(join(sessions, "cc", "projects", "cwd"), { recursive: true });
+  mkdirSync(join(sessions, "pi"), { recursive: true });
+  const refused = join(sessions, "cc", "projects", "cwd", "a.jsonl");
+  writeFileSync(
+    refused,
+    `${[
+      { type: "user", message: { role: "user", content: "CC-TURN" } },
+      {
+        type: "assistant",
+        isApiErrorMessage: true,
+        message: { role: "assistant", content: [{ type: "text", text: "Prompt is too long" }] },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n")}\n`
+  );
+  const called = join(sessions, "pi", "b.jsonl");
+  writeFileSync(
+    called,
+    `${JSON.stringify({ type: "message", message: { role: "assistant", stopReason: "stop", usage: { input: 42 } } })}\n`
+  );
+  writeFileSync(join(sessions, "pi", "c.jsonl"), `${JSON.stringify({ type: "session" })}\n`);
+  expect(await sessionWindows(sessions)).toEqual([
+    {
+      transcript: refused,
+      largestPrompt: 0,
+      refusals: [
+        "line 2, the turn of line 1 (CC-TURN): the model refused it for its window: Prompt is too long",
+      ],
+    },
+    { transcript: called, largestPrompt: 42, refusals: [] },
+  ]);
+  expect(await sessionWindows(join(sessions, "missing"))).toEqual([]);
+});
+
+test("live-conversation.ts --help prints its usage and exits 0, starting nothing", () => {
+  const run = Bun.spawnSync(
+    [process.execPath, join(import.meta.dir, "..", "live-conversation.ts"), "--help"],
+    {
+      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect({ exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ exit: 0, stderr: "" });
+  expect(run.stdout.toString()).toStartWith("bun scripts/e2e/live-conversation.ts");
 });

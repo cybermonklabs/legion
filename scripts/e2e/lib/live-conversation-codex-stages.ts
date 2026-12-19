@@ -10,6 +10,7 @@ import {
   failureStatus,
   type Report,
   replaySize,
+  windowReport,
 } from "./live-conversation-check";
 import { userMessageOf } from "./live-conversation-codex";
 import { hookContextParts, inboxItems, removeTaken } from "./live-conversation-codex-inbox";
@@ -868,8 +869,10 @@ async function codexStages(
   });
   await operation("padding past one replay", async () => {
     const floor = await end();
+    // Each call's output enters the model's next prompt, so max_output_tokens at 1 keeps the 110
+    // calls far under the window.
     await type(
-      "SO6 PADDING. Run the shell command `seq 1 1500` 110 times, each time as its own separate exec_command call; you may put several calls in one response, but never combine two runs into one command. Use no other tool. After all 110 runs, reply only DONE."
+      "SO6 PADDING. Run the shell command `seq 1 1500` 110 times, each time as its own separate exec_command call with max_output_tokens set to 1; you may put several calls in one response, but never combine two runs into one command. Use no other tool. After all 110 runs, reply only DONE."
     );
     await idleAfter("the padding prompt", floor, 1_500_000);
   });
@@ -893,6 +896,8 @@ async function codexStages(
     await view.open(stack.thread);
     reports.push(...(await judgeEarlier(view, journal, cases)));
   });
+  // A turn the model refused for its window leaves every line after it unproved.
+  reports.push(windowReport(stepSix, join(codexHome, "sessions", found), await journal.read()));
   return reports;
 }
 

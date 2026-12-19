@@ -118,8 +118,14 @@ The exposure guard still judges a legacy person's row of an event frame as that 
 control is the head with each accepted Send kept at its press place until a reload; case 3's is the
 head with the restored Send placed at its stored time. The guide's patch makes each, on its own
 web.
+The regular run asks a Claude Code terminal's model for an AskUserQuestion form and answers it in
+the terminal; --sender-origin's head run pastes its blocks into a Claude Code terminal and an
+interactive Oh My Pi (SESSION_DELIVERY_OMP). Those terminals run on the served model:
+ANTHROPIC_BASE_URL, SESSION_DELIVERY_MODEL_KEY_FILE and SESSION_DELIVERY_MODEL, as the stack's
+sessions do. A turn any session's model refused for its window fails the run.
 Exit 0: head passed, a reference recorded, or the drawing matched the reference. Exit 1: baseline
 omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
+    return 0;
   }
   if (values["codex-stages"] !== undefined) {
     // c-sender-origin step 6 drives a stack already served with --real-sessions and
@@ -242,7 +248,12 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     );
   }
   const omp = process.env.SESSION_DELIVERY_OMP ?? "";
-  if ((profile === "normal" || focused.includes("copied-rows")) && !isAbsolute(omp)) {
+  if (
+    (profile === "normal" ||
+      focused.includes("copied-rows") ||
+      (codexSteps.includes("sender-origin") && !values.baseline)) &&
+    !isAbsolute(omp)
+  ) {
     throw new Error("Set SESSION_DELIVERY_OMP to the absolute path of the Oh My Pi in .omp-pin");
   }
   const scratch = process.env.TMPDIR;
@@ -288,7 +299,8 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     { senderOriginScenario },
     { sendOrderScenario },
     { copiedRowsScenario },
-    { dispatchLogRefusals, historyProbeExcused, MainReference },
+    { dispatchLogRefusals, historyProbeExcused, MainReference, sessionWindows },
+    { claudeQuestionScenario },
   ] = await Promise.all([
     import("./lib/live-conversation-browser"),
     import("./lib/live-conversation-scenarios"),
@@ -297,6 +309,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     import("./lib/live-conversation-send-order"),
     import("./lib/live-conversation-copied-rows"),
     import("./lib/live-conversation-check"),
+    import("./lib/live-conversation-terminal-cases"),
   ]);
   const mergeBase = await driverMergeBase(
     {
@@ -483,6 +496,14 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         historyProbeResponses = view.historyProbeResponses;
         historyProbeFailures = view.historyProbeFailures;
         view.olderDispatch = values["older-dispatch"] === true;
+        // The driver's Claude Code terminal, as `historyPageScenario` starts it, for the cases a
+        // person types or answers there.
+        const claudeTerminal = {
+          scratch: temp,
+          cli: join(work, "bin/claude"),
+          plugin: join(work, "claude-envoy"),
+          envoyConfig: join(checkedRig.cc.home, "config/envoy.json"),
+        };
         if (oldPlugin) {
           if (mergeBase === undefined) throw new Error("The older Codex host has no merge base");
           return codexOldPluginScenario(view, checkedRig, reference, mergeBase);
@@ -494,11 +515,25 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
           // last case; the Codex history fills the Codex session last.
           if (codexSteps.includes("sender-origin")) {
             reports.push(
-              ...(await senderOriginScenario(view, checkedRig, baseline, {
-                scratch: temp,
-                evidence: join(evidence, "native-sender-origin"),
-                cli: values["native-codex"],
-              }))
+              ...(await senderOriginScenario(
+                view,
+                checkedRig,
+                baseline,
+                {
+                  scratch: temp,
+                  evidence: join(evidence, "native-sender-origin"),
+                  cli: values["native-codex"],
+                },
+                {
+                  claude: claudeTerminal,
+                  pi: {
+                    scratch: temp,
+                    omp,
+                    plugin: join(work, "pi-envoy/dist/envoy.js"),
+                    envoyConfig: join(checkedRig.pi.home, "home/.config/legion/envoy.json"),
+                  },
+                }
+              ))
             );
           }
           if (codexSteps.includes("send-order")) {
@@ -557,7 +592,21 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
           return reports;
         }
         if (profile === undefined) {
-          return scenarios(view, checkedRig, values.baseline === true, mainReference);
+          const regular = await scenarios(
+            view,
+            checkedRig,
+            values.baseline === true,
+            mainReference
+          );
+          regular.push(
+            ...(await claudeQuestionScenario(
+              view,
+              values.baseline === true,
+              claudeTerminal,
+              mainReference
+            ))
+          );
+          return regular;
         }
         const terminalOptions = checkedRig.nativeModelUrl
           ? {
@@ -646,6 +695,15 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       process.removeListener("SIGTERM", interrupt);
     }
   }
+  // Each session's largest prompt, and a turn its model refused for its window, which leaves
+  // every case after it unproved: the stack's sessions keep their transcripts under its evidence.
+  const windows = await sessionWindows(join(work, "sessions")).catch((error: unknown) => {
+    failures.push(`The sessions' transcripts could not be read: ${String(error)}`);
+    return [];
+  });
+  for (const { transcript, refusals } of windows) {
+    for (const refusal of refusals) failures.push(`${transcript}: ${refusal}`);
+  }
   if (signal.aborted && failures.length === 0) failures.push("Conversation proof interrupted");
   if (mainReference !== undefined && mainReference.untaken() > 0) {
     failures.push(
@@ -731,6 +789,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         plugins: rig?.plugins,
         nativePiProvider,
         nativeMentionProvider,
+        sessionWindows: windows,
         ...(profile !== undefined && {
           nativeAttachments: {
             profile,
