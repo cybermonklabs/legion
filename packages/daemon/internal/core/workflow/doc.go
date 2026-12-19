@@ -86,8 +86,8 @@
 //     R7 names: its own pull request merged to main (PullState merged, not PullMergedIntoIssueBase),
 //     or a person merged that work outside Legion's merge (PassedHeadOnMain). Every rule of merged
 //     work below reads that one fact; the move that takes a merge (take_merge) reads the own pull
-//     request alone, since it takes that pull request's merge (LEGION 2026-12-17 23:45Z, 2026-12-18
-//     00:51Z and 03:00Z).
+//     request alone, since it takes that pull request's merge. PullRepo and PullNumber name that
+//     pull request (record.PullRequest.Repo and Number), which take_merge and tell_close_holds name.
 //     A LineStep is the phase it runs as, its Role, the Claim its start runs under, Implements,
 //     whether its plan step's recorded type is implementation, the type a return reads
 //     (Walk.returnTarget reads the plan's steps, not a run's), and Attests, whether its step attests
@@ -355,13 +355,14 @@
 //   - judge_close: the close of the issue is judged again (the engine's judgeClose), since a next
 //     change waits for the merger's completion of the generation that merged (changeDue). It
 //     carries nothing and opens no wait.
-//   - tell_close_holds: Merge names the pull request (Repo, Number) merged as the issue's own at a
-//     move into merging that owes the merger because CloseHeld: the runner tells the owner each link
-//     of the set that holds the close and no notice named yet (the engine's tellHolds), or nothing
-//     while this process's boot has not taken the links. It opens no wait.
+//   - tell_close_holds: Merge names T's own pull request (Repo, Number: its PullRepo and PullNumber),
+//     merged to main, at a move into merging that owes the merger because CloseHeld: the runner tells
+//     the owner each link of the set that holds the close and no notice named yet (the engine's
+//     tellHolds), or nothing while this process's boot has not taken the links. It opens no wait.
 //   - take_merge: the runner takes, at T's move into merging, the merge GitHub already made of
-//     Merge, the pull request (Repo, Number), as the issue's own: the merge step's record written
-//     whole on Step (Task, Place, Role and Claim of the merge), and what the engine's take of the
+//     Merge, T's own pull request (Repo, Number: its PullRepo and PullNumber), as the issue's own:
+//     the merge step's record written whole on Step (Task, Place, Role and Claim of the merge), and
+//     what the engine's take of the
 //     merge writes beside the move into verifying (its merge snapshot, the change it ends, the
 //     stored wait, the merge forward cleared, the row that writes close-wait.md, the first read of
 //     the checks and the close-waits notice). It opens no wait.
@@ -679,8 +680,9 @@
 // notice follows; and at its retro, T's RetroHeldTold empties, since a new run of the retro begins. An
 // accepting place is the owner's acceptance: it keeps a run of its role and claim with no entry,
 // not given, touches no row, raises no entry and owes no task; the phase-finished notice of the move
-// hands the architect the acceptance. A merging place takes a merge already made where PullRequest
-// merged as the issue's own (not MergedIntoIssueBase) and CloseHeld is false (the engine's
+// hands the architect the acceptance. A merging place takes a merge already made where T's own pull
+// request merged to main (PullState merged, not PullMergedIntoIssueBase), never the pull request
+// PullRequest holds, and CloseHeld is false (the engine's
 // mergeClosesAtMove; where CloseHeld, the merger is owed as at any place, and after the move's
 // phase-finished notice tell_close_holds has the runner tell the owner what holds the close, as the
 // engine's closeMerged does through tellHolds): its role's row there loses its completion; no
@@ -688,8 +690,9 @@
 // place and role is mooted as entry superseded; T stands verifying at its merge; MergerOwed is
 // whether a run of the merger given its task stands there, the highest entry (the engine's
 // mergedEntry); the move's phase-finished notice follows; and take_merge asks the runner to take the
-// merge. Where PullRequest merged into another issue's branch (MergedIntoIssueBase), a merging place
-// starts no merger and takes nothing (the engine's startStandingStep): the row loses its completion,
+// merge. Where T's own pull request merged into another issue's branch (PullMergedIntoIssueBase), a
+// merging place starts no merger and takes nothing (the engine's startStandingStep): the row loses
+// its completion,
 // a task still owed there is mooted, T stands running at its merge with no entry raised and no task
 // owed, and the move's phase-finished notice follows.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the

@@ -347,6 +347,7 @@ func generateSteps(seed uint64) (workflow.State, []workflow.Event) {
 		start = withRunningAgents(start)
 	}
 	start.CloseHeld = agents.IntN(6) == 0
+	start = pullDraws(start, rand.New(rand.NewPCG(seed, 6539)))
 	g.s = start
 	var events []workflow.Event
 	for most, idle, drawn := 24+g.r.IntN(41), 0, 0; drawn < most && idle < 8; drawn++ {
@@ -375,7 +376,9 @@ type seedRun struct {
 }
 
 // seedRuns are the runs a seed draws: the generator's, and the busy retro's, the attestation wait's,
-// the settle's, the hand-off's and the held completion's, each on a stream of its own.
+// the settle's, the hand-off's, the held completion's and the merged gate's, each on a stream of its
+// own, and the tasks of each start given their own pull requests and on-main facts (pullDraws) on a
+// stream of its own too.
 func seedRuns(seed uint64) []seedRun {
 	start, events := generateSteps(seed)
 	retroStart, retroEvents := generateBusyRetro(seed)
@@ -383,9 +386,42 @@ func seedRuns(seed uint64) []seedRun {
 	settleStart, settleEvents := generateSettle(seed)
 	handStart, handEvents := generateAwaitAgent(seed)
 	heldStart, heldEvents := generateHeldCompletion(seed)
-	return []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
+	gateStart, gateEvents := generateMergedGate(seed)
+	runs := []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
 		{"attestation wait", waitStart, waitEvents}, {"settle", settleStart, settleEvents},
 		{"await agent", handStart, handEvents}, {"held completion", heldStart, heldEvents}}
+	for i := 1; i < len(runs); i++ {
+		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
+	}
+	return append(runs, seedRun{"merged gate", gateStart, gateEvents})
+}
+
+// generateMergedGate draws, on a stream of its own, the one merge of Faults/MergeTakenOffMain.lean
+// (takeOwnStart): m, the one task that merges, needs x and waits at its merge's gate, and x runs at its
+// implementation step or has passed there. The tasks' own pull requests and on-main facts are drawn as
+// pullDraws draws them, the state holds x's as the loader gives it for x's event, and a link holds the
+// issue's close by chance. The events are x's implementer's completion, at x1 or at another head, and
+// a settle, in either order.
+func generateMergedGate(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6545))
+	s := takeOwnStart(workflow.PullRequestOpen, workflow.PullRequestOpen)
+	if r.IntN(2) == 0 {
+		s.Tasks[0].State = workflow.TaskPassed
+	}
+	s.CloseHeld = r.IntN(6) == 0
+	s = pullDraws(s, r)
+	x := s.Tasks[0]
+	s.PullRequest = workflow.PullRequest{State: x.PullState, Head: x.PullHead, Repo: x.PullRepo, Number: x.PullNumber, Task: "x",
+		MergedIntoIssueBase: x.PullMergedIntoIssueBase}
+	done := takeOwnReport()
+	if r.IntN(4) == 0 {
+		done.Commit = "x2"
+	}
+	events := []workflow.Event{workflow.NewReport(200, done), workflow.NewSettle(210)}
+	if r.IntN(2) == 0 {
+		events = []workflow.Event{workflow.NewSettle(200), workflow.NewReport(210, done)}
+	}
+	return s, events
 }
 
 // generateHeldCompletion draws, on a stream of its own, task a whose implementer completed at `h2`
@@ -758,6 +794,31 @@ func withRunningAgents(s workflow.State) workflow.State {
 		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: t.ID, Agent: step.Agent, ClaimAgent: claim})
 	}
 	slices.SortFunc(s.RunningAgents, func(a, b workflow.AgentOccupant) int { return strings.Compare(a.Task, b.Task) })
+	return s
+}
+
+// pullDraws gives each task of s its own pull request and on-main facts as the loader reads them, drawn
+// on r, a stream of its own, so the seed's other draws stay as they were. Two tasks in three get a pull
+// request open, merged (into another issue's branch one time in three) or closed, at the head they
+// joined most of the time; each task with a pull request names one of two repositories and numbers;
+// and one task in four has its passed head on main by another route (PassedHeadOnMain).
+func pullDraws(s workflow.State, r *rand.Rand) workflow.State {
+	s.Tasks = slices.Clone(s.Tasks)
+	for i := range s.Tasks {
+		t := &s.Tasks[i]
+		if r.IntN(3) != 0 {
+			t.PullState = []string{workflow.PullRequestOpen, workflow.PullRequestMerged, workflow.PullRequestClosed}[r.IntN(3)]
+			t.PullHead = cmp.Or(t.JoinedHead, t.PullHead, t.PassedHead, "h9")
+			if r.IntN(5) == 0 {
+				t.PullHead = "h9"
+			}
+			t.PullMergedIntoIssueBase = t.PullState == workflow.PullRequestMerged && r.IntN(3) == 0
+		}
+		if t.PullState != "" {
+			t.PullRepo, t.PullNumber = []string{genRepo, "o/r"}[r.IntN(2)], []int64{7, 42}[r.IntN(2)]
+		}
+		t.PassedHeadOnMain = r.IntN(4) == 0
+	}
 	return s
 }
 
@@ -2240,10 +2301,43 @@ var stepRules = []string{
 	"one run-end pass ends two runs of one place at a nonzero generation",
 	"settle before a relaunch keeps the owed start of the run it starts again",
 	"settle before a relaunch at another role withdraws the run's owed start",
+	"a failure that names only work on main is refused", "a merged input stands", "the merged gate takes the merge",
 }
 
 func isStartedClose(f workflow.Effect) bool {
 	return f.Kind == workflow.EffectClose && f.Close.Kind == "start" && f.Close.Outcome == core.Started
+}
+
+// genStandingOnMain says whether t passed and its work is on main, by its own pull request merged to
+// main or its passed head on main (the core's standsOnMain short of done).
+func genStandingOnMain(t workflow.Task) bool {
+	return t.State == workflow.TaskPassed &&
+		(t.PullState == workflow.PullRequestMerged && !t.PullMergedIntoIssueBase || t.PassedHeadOnMain)
+}
+
+// genMergedInputStands says whether a step kept an input whose work stands on main where it would move
+// one whose work does not: a taken failure names the input and leaves it as it was (revocable), or a
+// task at its merge's gate moves on past it while it stands undone (inputDone).
+func genMergedInputStands(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect,
+	refused string) bool {
+	if len(after.Tasks) != len(before.Tasks) {
+		return false
+	}
+	for i, u := range before.Tasks {
+		if !genStandingOnMain(u) {
+			continue
+		}
+		if v := after.Tasks[i]; e.Kind == workflow.EventReport && refused == "" && len(effects) > 0 &&
+			slices.Contains(e.Report.FailedTasks, u.ID) && v.State == u.State && v.At == u.At && v.Pass == u.Pass {
+			return true
+		}
+		for j, t := range before.Tasks {
+			if j != i && workflow.WaitsAtMergeGate(t) && after.Tasks[j].At > t.At {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow.State, []workflow.Effect) {
@@ -2304,6 +2398,17 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 		case e.Kind == workflow.EventWorkPoint && e.Point.Kind == "start" && len(effects) == 0 &&
 			slices.ContainsFunc(before.AgentWaiters, func(w workflow.AgentWaiter) bool { return int64(w.Episode) == e.Point.Episode }):
 			seen["start work point of a busy waiter"] = true
+		}
+		if refused == "FAILED_INPUTS_ON_MAIN" {
+			seen["a failure that names only work on main is refused"] = true
+		}
+		if genMergedInputStands(before, e, after, effects, refused) {
+			seen["a merged input stands"] = true
+		}
+		for _, f := range effects {
+			if t, ok := genTask(before.Tasks, f.Step.Task); ok && f.Kind == workflow.EffectTakeMerge && workflow.WaitsAtMergeGate(t) {
+				seen["the merged gate takes the merge"] = true
+			}
 		}
 		// agentAvailable's re-entry checks: a ready waiter's agent frees while a child of the issue is
 		// open, which holds the retro the waiter would start.
@@ -2890,6 +2995,60 @@ func caseVerifying() workflow.State {
 	return s
 }
 
+// takeOwnStart is the one-merge trace of Faults/MergeTakenOffMain.lean (oneMerge): m, the one task that
+// merges, needs x and waits at its merge's gate; x runs at its implementation step. x's own pull
+// request #31 is in state xPull, and the loader gives the state #31 for x's report; m's own #32 is in
+// state mPull.
+func takeOwnStart(xPull, mPull string) workflow.State {
+	impl := func(claim string) workflow.LineStep {
+		return workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: claim, Implements: true,
+			Type: workflow.TypeImplementation}
+	}
+	return workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, Attests: true, MovedAt: 100,
+		PullRequest: workflow.PullRequest{State: xPull, Head: "x1", Repo: "o/r", Number: 31, Task: "x"},
+		Tasks: []workflow.Task{
+			{ID: "x", Line: []workflow.LineStep{impl("LEG-7/impl-x")}, At: 1, State: workflow.TaskRunning, PassedHead: "x1",
+				JoinedHead: "x1", JoinedInputs: []workflow.Input{{Key: "head:x", Head: "x1"}}, ReadComparedKnown: true,
+				PullState: xPull, PullHead: "x1", PullRepo: "o/r", PullNumber: 31},
+			{ID: "m", Line: []workflow.LineStep{impl("LEG-7/impl-m"), {Phase: workflow.Merging, Role: workflow.Merger, Claim: "LEG-7/merger"}},
+				At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAttestation, Needs: []string{"x"}, PassedHead: "m1",
+				JoinedHead: "m1", JoinedInputs: []workflow.Input{{Key: "head:m", Head: "m1"}, {Key: "x", Head: "x1"}}, JoinAttempt: 1,
+				ReadCompared: []workflow.Input{{Key: "x", Head: "x1"}}, ReadComparedKnown: true,
+				PullState: mPull, PullHead: "m1", PullRepo: "o/r", PullNumber: 32},
+		},
+		Runs: []workflow.Run{{Task: "x", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-x", Entry: 1, Given: true},
+			{Task: "m", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-m", Entry: 1, Given: true}},
+		Rows: []workflow.Row{{Task: "m", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-m", Commit: "m1", Completed: 90,
+			Record: "rec-m", Version: 1}},
+	}
+}
+
+// takeOwnReport is x's implementer completing at x1 (xDone).
+func takeOwnReport() workflow.Report {
+	return workflow.Report{Key: "impl-x", Claim: "LEG-7/impl-x", Role: workflow.Implementer, Task: "x", Generation: 3,
+		Serving: 3, Entry: 1, Commit: "x1", Body: "{}", Write: workflow.WriteWritten, Record: "rec-x", Version: 1, Session: "s-x"}
+}
+
+// takeOwnCheck holds Go's answer to x's report: x done, m at its merge in state want, and either the take of
+// take alone or, where take is nil, m's merger owed and no merge taken.
+func takeOwnCheck(t *testing.T, s workflow.State, effects []workflow.Effect, want workflow.TaskState, take *workflow.PullRequestKey) {
+	t.Helper()
+	if x, m := s.Tasks[0], s.Tasks[1]; x.State != workflow.TaskDone || m.State != want || m.At != 2 {
+		t.Fatalf("x is %s and m is %s at %d, want x done and m %s at 2", x.State, m.State, m.At, want)
+	}
+	var takes []workflow.PullRequestKey
+	owed := false
+	for _, f := range effects {
+		if f.Kind == workflow.EffectTakeMerge {
+			takes = append(takes, f.Merge)
+		}
+		owed = owed || f.Kind == workflow.EffectOweTask && f.Owe.Task == "m" && f.Owe.Role == workflow.Merger
+	}
+	if take == nil && (len(takes) != 0 || !owed) || take != nil && (!slices.Equal(takes, []workflow.PullRequestKey{*take}) || owed) {
+		t.Fatalf("the step took %v and owed m's merger %v, want the take %v (none where nil)", takes, owed, take)
+	}
+}
+
 func stepCases() []stepCase {
 	back := caseRun("a", 2, workflow.Implementer, 2)
 	back.MovedBack = true
@@ -2975,14 +3134,18 @@ func stepCases() []stepCase {
 	resent := l15
 	stale := caseReport("stale", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody)
 	stale.Commit = "old"
+	// The task's own pull request is the state's, as the loader gives both for an event of the task.
 	merged := caseAt(3, false)
 	merged.Tasks[0].Line = append(merged.Tasks[0].Line[:3:3], workflow.LineStep{
 		Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)})
 	merged.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Repo: "o/r", Number: 7}
+	merged.Tasks[0].PullState, merged.Tasks[0].PullRepo, merged.Tasks[0].PullNumber = workflow.PullRequestMerged, "o/r", 7
 	heldMerge := merged
 	heldMerge.CloseHeld = true
 	otherBase := merged
 	otherBase.PullRequest.MergedIntoIssueBase = true
+	otherBase.Tasks = slices.Clone(merged.Tasks)
+	otherBase.Tasks[0].PullMergedIntoIssueBase = true
 	treeMerge := merged
 	treeMerge.Beneath = []string{"LEG-8"}
 
@@ -3033,6 +3196,22 @@ func stepCases() []stepCase {
 				if states[0].Tasks[0].State != workflow.TaskRunning || states[0].Tasks[0].At != 4 {
 					t.Fatalf("other issue base state: %+v", states[0].Tasks[0])
 				}
+			},
+		},
+		{
+			// x's own #31 merged to main, m's own #32 open: m's merger is owed, no merge taken.
+			name: "take_merge_own_pull_request", start: takeOwnStart(workflow.PullRequestMerged, workflow.PullRequestOpen),
+			events: []workflow.Event{workflow.NewReport(200, takeOwnReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				takeOwnCheck(t, states[0], effects[0], workflow.TaskRunning, nil)
+			},
+		},
+		{
+			// m's own #32 merged to main while the state holds x's open #31: the move takes #32.
+			name: "take_merge_own_pull_request_merged", start: takeOwnStart(workflow.PullRequestOpen, workflow.PullRequestMerged),
+			events: []workflow.Event{workflow.NewReport(200, takeOwnReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				takeOwnCheck(t, states[0], effects[0], workflow.TaskVerifying, &workflow.PullRequestKey{Repo: "o/r", Number: 32})
 			},
 		},
 		{
@@ -3453,16 +3632,18 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// The copy's Faults/MergedGateUnloaded.lean unloaded_owes_merger: as merged_gate_lacking_moves with no
-			// pull request of the issue in the state (the loader's contract broken): its merge is owed to the merger.
-			name:   "merged_gate_unloaded_owes_merger",
+			// The copy's Witnesses/MergedGateUnloaded.lean unloaded_takes_merge: as merged_gate_lacking_moves with no
+			// pull request of the issue in the state: the move reads m's own pull request, so it takes m's merge, #7.
+			name:   "merged_gate_unloaded_takes_merge",
 			start:  gateMergedHead(false, false),
 			events: []workflow.Event{workflow.NewSettle(100)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the settle of a merged gate with no pull request loaded", effects[0], workflow.EffectOweTask,
-					workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
-				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 2 {
-					t.Fatalf("the settle left m %s at %d; want it running at its merge, 2", m.State, m.At)
+				wantKinds(t, "the settle of a merged gate with no pull request loaded", effects[0], workflow.EffectNotice,
+					workflow.EffectTakeMerge, workflow.EffectEndStep)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskVerifying || m.At != 2 ||
+					effects[0][1].Merge != (workflow.PullRequestKey{Repo: "o/r", Number: 7}) {
+					t.Fatalf("the settle left m %s at %d and took %v; want it verifying at its merge, 2, taking o/r#7", m.State, m.At,
+						effects[0][1].Merge)
 				}
 			},
 		},
@@ -3818,6 +3999,7 @@ func gateMergedHead(intoBase, loaded bool) workflow.State {
 	s := gateLackingHead()
 	s.Issue, s.Generation, s.Owner = "L-1", 1, "arch"
 	s.Tasks[1].PullState, s.Tasks[1].PullMergedIntoIssueBase = workflow.PullRequestMerged, intoBase
+	s.Tasks[1].PullRepo, s.Tasks[1].PullNumber = "o/r", 7
 	s.Rows[0].Commit = "h"
 	if loaded {
 		s.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h", Repo: "o/r", Number: 7, Task: "m",
@@ -4441,6 +4623,64 @@ func mergeKeyDropped(s workflow.State, e workflow.Event) (workflow.State, []work
 	return next, effects
 }
 
+// revokeIgnoresOnMain is the Go step with a revoke that reads no onMain: at a failing report it answers
+// as if the work of the reporter and of each task the failure names were off main, and its answer keeps
+// those tasks' on-main facts as they were.
+func revokeIgnoresOnMain(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	rep := e.Report
+	if e.Kind != workflow.EventReport || rep.Verdict != workflow.VerdictFail && len(rep.FailedTasks) == 0 && rep.Role != workflow.Reviewer {
+		return workflow.Step(s, e)
+	}
+	kept := map[string]workflow.Task{}
+	off := slices.Clone(s.Tasks)
+	for i, t := range off {
+		onMain := t.PullState == workflow.PullRequestMerged && !t.PullMergedIntoIssueBase || t.PassedHeadOnMain
+		if !onMain || t.ID != rep.Task && !slices.Contains(rep.FailedTasks, t.ID) {
+			continue
+		}
+		kept[t.ID] = t
+		if t.PullState == workflow.PullRequestMerged {
+			off[i].PullState = workflow.PullRequestOpen
+		}
+		off[i].PassedHeadOnMain = false
+	}
+	if len(kept) == 0 {
+		return workflow.Step(s, e)
+	}
+	s.Tasks = off
+	next, effects := workflow.Step(s, e)
+	next.Tasks = slices.Clone(next.Tasks)
+	for i, t := range next.Tasks {
+		if k, ok := kept[t.ID]; ok {
+			next.Tasks[i].PullState, next.Tasks[i].PassedHeadOnMain = k.PullState, k.PassedHeadOnMain && t.PassedHead == k.PassedHead
+		}
+	}
+	return next, effects
+}
+
+// faultAt is the first event of a run at which fault answers otherwise than Go's step, each from the
+// state Go's step left and compared as the comparison compares them (by their encodings), or -1; sent
+// says whether the fault's answer there sends back a task Go's keeps: at an earlier place or a higher pass.
+func faultAt(fault func(workflow.State, workflow.Event) (workflow.State, []workflow.Effect), start workflow.State,
+	events []workflow.Event) (at int, sent bool) {
+	s := start
+	for i, e := range events {
+		next, effects := workflow.Step(s, e)
+		faulted, faultedEffects := fault(s, e)
+		if bytes.Equal(leancopy.EncodeStep(next, effects), leancopy.EncodeStep(faulted, faultedEffects)) {
+			s = next
+			continue
+		}
+		for j := range min(len(next.Tasks), len(faulted.Tasks)) {
+			if u, v := next.Tasks[j], faulted.Tasks[j]; v.At < u.At || v.Pass > u.Pass {
+				return i, true
+			}
+		}
+		return i, false
+	}
+	return -1, false
+}
+
 func nonNil[T any](xs []T) []T {
 	if xs == nil {
 		return []T{}
@@ -4549,5 +4789,34 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 				t.Errorf("%s: an empty list for nil failed the comparison: %v", c.name, d)
 			}
 		}
+	})
+	// A revoke that reads no onMain sends merged work back. A fixed seed's run must meet it: the comparison
+	// with Go's own step agrees on the run, and the comparison with the fault fails at the first event at
+	// which the fault answers otherwise, an event at which it sends back work Go's step keeps.
+	t.Run("go_revoke_ignores_on_main", func(t *testing.T) {
+		t.Parallel()
+		for i := range uint64(stepSeedCount) {
+			seed := stepSeedBase + i
+			for _, run := range seedRuns(seed) {
+				at, sent := faultAt(revokeIgnoresOnMain, run.start, run.events)
+				if !sent {
+					continue
+				}
+				if d, err := compareWithLean(leancopy.Copy, goWorkflow, run.start, run.events, nil); err != nil || d != nil {
+					continue
+				}
+				d, err := compareWithLean(leancopy.Copy, goCore{revokeIgnoresOnMain, workflow.Recorded}, run.start, run.events, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if d == nil || d.event != at {
+					t.Fatalf("seed %d (%s): the fault answers otherwise at events[%d], and the comparison answered %v", seed,
+						run.family, at, d)
+				}
+				t.Logf("the comparison failed as planted: seed %d (%s): %v", seed, run.family, d)
+				return
+			}
+		}
+		t.Fatal("no fixed seed's run meets the planted revoke that ignores onMain")
 	})
 }

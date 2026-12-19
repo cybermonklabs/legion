@@ -423,11 +423,11 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		}
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-	if step.Phase == Merging && takesMergeAtMove(st.s) {
+	if step.Phase == Merging && takesMergeAtMove(st.s, t) {
 		st.takeMerge(t, step, claim, ended)
 		return
 	}
-	if step.Phase == Merging && st.s.PullRequest.State == PullRequestMerged && st.s.PullRequest.MergedIntoIssueBase {
+	if step.Phase == Merging && t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase {
 		st.tellEnded(ended)
 		return
 	}
@@ -440,8 +440,8 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent})
 	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
-	if pr := st.s.PullRequest; step.Phase == Merging && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase {
-		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
+	if step.Phase == Merging && onMainByOwnPullRequest(t) {
+		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
 	}
 }
 
@@ -499,20 +499,20 @@ func startBusy(s State, t Task, step LineStep, claim string) bool {
 	return agentBusyUnder(s, t, step, claim, startIdentity(s, t, step, claim))
 }
 
-// takesMergeAtMove says whether a move into merging takes a merge already made (the engine's
-// mergeClosesAtMove): the pull request merged as the issue's own, and no link of the issue's set
-// holds its close (CloseHeld), where the engine starts the merger and the issue waits in merging.
-// A merge into another issue's branch starts no merger and takes nothing (the engine's
-// startStandingStep): the task stands at its merge, as enter leaves it.
-func takesMergeAtMove(s State) bool {
-	pr := s.PullRequest
-	return pr.State == PullRequestMerged && !pr.MergedIntoIssueBase && !s.CloseHeld
+// takesMergeAtMove says whether t's move into merging takes a merge already made (the engine's
+// mergeClosesAtMove): t's own pull request merged to main (onMainByOwnPullRequest), so the merge
+// taken is t's own, never that of the pull request the loader gives the state for the event's task,
+// and no link of the issue's set holds its close (CloseHeld), where the engine starts the merger and
+// the issue waits in merging. A merge into another issue's branch starts no merger and takes nothing
+// (the engine's startStandingStep): the task stands at its merge, as enter leaves it.
+func takesMergeAtMove(s State, t Task) bool {
+	return onMainByOwnPullRequest(t) && !s.CloseHeld
 }
 
-// takeMerge takes, at t's move into its merge, the merge GitHub already made: no merger is owed, t
-// stands in verifying at its merge, the merger's completion is owed only where a run of the merger
-// given its task stands there (the engine's mergedEntry), and the runner takes the merge after the
-// owner is told of the step the move ended.
+// takeMerge takes, at t's move into its merge, the merge GitHub already made of t's own pull request:
+// no merger is owed, t stands in verifying at its merge, the merger's completion is owed only where a
+// run of the merger given its task stands there (the engine's mergedEntry), and the runner takes the
+// merge after the owner is told of the step the move ended.
 func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice) {
 	entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 	st.s.MergerOwed = ran && entry.Given
@@ -521,7 +521,7 @@ func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice)
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.tellEnded(ended)
 	st.emit(Effect{Kind: EffectTakeMerge, Step: StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim},
-		Merge: PullRequestKey{Repo: st.s.PullRequest.Repo, Number: st.s.PullRequest.Number}})
+		Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
 }
 
 // tellEnded tells the owner of the step a move ended, where the move ended one: a task an

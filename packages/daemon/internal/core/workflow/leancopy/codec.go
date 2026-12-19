@@ -504,11 +504,8 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.PassedHeadOnMain)
 	leancodec.List(w, t.ReadCompared, PutInput)
 	w.Bool(t.ReadComparedKnown)
-	// The copy's pullRepo and pullNumber (Mark p+24, p+25), the task's own pull request (LEGION 2026-12-18
-	// 01:51Z), which this Task does not hold yet, so the state the Go holds gives each its zero value and the
-	// copy's take_merge and tell_close_holds name an empty pull request where the Go names the event's.
-	w.String("")
-	w.Int64(0)
+	w.String(t.PullRepo)
+	w.Int64(t.PullNumber)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -520,11 +517,7 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool(),
-		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool()}
-	// pullRepo and pullNumber, which this Task does not hold (PutTask). A step of the copy that writes one
-	// differs from Go's encoding, so the comparison still fails on it.
-	r.String()
-	r.Int64()
+		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(), PullRepo: r.String(), PullNumber: r.Int64()}
 	return t
 }
 
@@ -545,7 +538,9 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		AgentHeldByChildren:     leancodec.MarkBool(at+20, t.AgentHeldByChildren),
 		PassedHeadOnMain:        leancodec.MarkBool(at+21, t.PassedHeadOnMain),
 		ReadCompared:            leancodec.MarkList(at+22, t.ReadCompared, MarkInput),
-		ReadComparedKnown:       leancodec.MarkBool(at+23, t.ReadComparedKnown)}
+		ReadComparedKnown:       leancodec.MarkBool(at+23, t.ReadComparedKnown),
+		PullRepo:                leancodec.MarkString(at+24, t.PullRepo),
+		PullNumber:              leancodec.MarkInt64(at+25, t.PullNumber)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {

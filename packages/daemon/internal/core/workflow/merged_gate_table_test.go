@@ -20,12 +20,12 @@ var (
 )
 
 // mergedGateM: m needs a, merges, and waits for attestation at the merge's gate with the record inputs,
-// its own pull request in state pull at h, merged into another issue's branch where intoBase. A read of
-// h, where inputs holds one, compared a@head-a.
+// its own pull request o/r#7 in state pull at h, merged into another issue's branch where intoBase. A
+// read of h, where inputs holds one, compared a@head-a.
 func mergedGateM(inputs []Input, pull string, intoBase bool) Task {
 	return Task{ID: "m", At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"a"}, PassedHead: "h",
 		JoinedHead: "h", JoinedInputs: inputs, PullState: pull, PullHead: "h", PullMergedIntoIssueBase: intoBase,
-		Line: ownHeadMergeLine(), ReadCompared: ownHeadCarried, ReadComparedKnown: true}
+		PullRepo: "o/r", PullNumber: 7, Line: ownHeadMergeLine(), ReadCompared: ownHeadCarried, ReadComparedKnown: true}
 }
 
 // mergedGateShut: m at the merge's gate with no read of h, its own pull request in state pull, while o,
@@ -100,14 +100,14 @@ func TestMergedGateTable(t *testing.T) {
 					t.Errorf("the settle asked the read %+v, want %+v", effects[0].Inputs, want)
 				}
 			}},
-		// Faults/MergedGateUnloaded.lean unloaded_owes_merger: the loader's contract broken (no pull request
-		// loaded for m at its merge gate, which load.go's settleSubject now loads): the merger start is owed.
-		{name: "unloaded_owes_merger", start: mergedGateAt(mergedGateLacking, PullRequestMerged, false, PullRequest{}),
-			task: 1, want: Task{State: TaskRunning, At: 2},
-			kinds: []EffectKind{EffectOweTask, EffectOpen, EffectNotice, EffectEndStep},
+		// Witnesses/MergedGateUnloaded.lean unloaded_takes_merge: no pull request loaded in the state for
+		// m at its merge gate; the move reads m's own pull request, so it still takes m's merge, #7.
+		{name: "unloaded_takes_merge", start: mergedGateAt(mergedGateLacking, PullRequestMerged, false, PullRequest{}),
+			task: 1, want: Task{State: TaskVerifying, At: 2},
+			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep},
 			also: func(t *testing.T, effects []Effect) {
-				if o := effects[0].Owe; o.Task != "m" || o.Place != 2 || o.Role != Merger {
-					t.Errorf("the settle owed %s at %d to %s; want m at 2 to the merger", o.Task, o.Place, o.Role)
+				if e := effects[1]; e.Merge != (PullRequestKey{Repo: "o/r", Number: 7}) || e.Step.Task != "m" || e.Step.Place != 2 {
+					t.Errorf("take_merge names %v, task %s at %d; want o/r#7, m at 2", e.Merge, e.Step.Task, e.Step.Place)
 				}
 			}},
 		{name: "issue_base_passed_returns", start: cIssueBase, task: 1,
