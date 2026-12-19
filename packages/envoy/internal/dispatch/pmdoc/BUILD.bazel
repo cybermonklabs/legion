@@ -403,10 +403,12 @@ go_test_part(
 # Each benchmark of the package, run once and no test (BENCH_ONCE). A part of pmdoc_test, so it
 # runs again only when one of its inputs changes: its sources, dependencies or data. Its deadline
 # is a few times its slower measured run uncached on an 8-CPU build pod: 21.5 s and 32.5 s on two
-# nodes (runs 20261218T201831Z-f53d6be26cb7-5508 and 20261218T203013Z-9e84732e46e6-7995).
+# nodes (runs 20261218T201831Z-f53d6be26cb7-5508 and 20261218T203013Z-9e84732e46e6-7995). On CI's
+# arm64 runner it passed in 52.2 s (run 50538808887, job 155942407591).
 # keep
 go_test_part(
     name = "pmdoc_bench_test",
+    timeout = "moderate",  # holds the deadline of 120 s below and twice the 52.2 s CI measured above; short's 60 s cut it (run 50540729495)
     of = "pmdoc_test",
     args = BENCH_ONCE,
     deadline = 120,
