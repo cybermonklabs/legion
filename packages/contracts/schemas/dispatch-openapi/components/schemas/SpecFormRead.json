@@ -3,6 +3,15 @@
     "artifact_id": {
       "type": "string"
     },
+    "definitions": {
+      "items": {
+        "$ref": "#/components/schemas/SpecFormDefinition"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "finding_lines": {
       "items": {
         "type": "string"
@@ -29,6 +38,15 @@
     },
     "name": {
       "type": "string"
+    },
+    "nodes": {
+      "items": {
+        "$ref": "#/components/schemas/SpecFormText"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "plays": {
       "type": "string"
@@ -90,7 +108,9 @@
     "finding_lines",
     "terms",
     "unread",
-    "refuses_approval"
+    "refuses_approval",
+    "nodes",
+    "definitions"
   ],
   "type": "object"
 }

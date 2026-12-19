@@ -493,6 +493,7 @@ filegroup(
         "//scripts/red-at-base:all_files",
         "//scripts/search-measure:all_files",
         "//scripts/sessions:all_files",
+        "//scripts/spec-review-eval:all_files",
     ],
     visibility = ["//visibility:public"],
 )
