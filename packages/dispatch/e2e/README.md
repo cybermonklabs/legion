@@ -378,6 +378,10 @@ commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
 closed page left in flight can hold a table past the reset's 5 s.
 
+A Firefox that a worker launches makes its profile on `/dev/shm` where that is
+a writable tmpfs with 256 MiB free, else in `$TMPDIR` as before, for the same
+disk (e2e/browser-profiles.ts says why).
+
 ```bash
 cd packages/dispatch
 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
@@ -636,7 +640,7 @@ The bounds above are `clickBounds` in `e2e/settled.ts`, which every caller of th
 The 250 ms watchdog margins are Playwright's time to report, not bounds, so no `ClickBounds` changes them.
 
 `e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.
-Its rows run them on shorter bounds of the same order (`fast`: 2 s clicks and judgment, 3 s probes, 0.25 s state reads, the 1 s probe window and a 6 s deadline), so each meets the failure a bound ends in seconds rather than waiting out the suite's bound; the rows that time a failure also check that `clickBounds`' deadline leaves 5 s under the project's action timeout.
+Its rows run them on shorter bounds (`fast`): a tenth to a twentieth of the suite's for the clicks, judgment, probes, state reads and deadline (1 s clicks, 0.75 s judgment, 1.5 s probes, 0.1 s state reads and a 3.1 s deadline), and half its probe window (0.5 s). Each renderer hold or delay a row writes is reckoned from those bounds, so each row meets the failure a bound ends in a second or two rather than waiting out the suite's bound; the rows that time a failure also check that `clickBounds`' deadline leaves 5 s under the project's action timeout.
 From the repository root, build the prerequisites, then run that file:
 
 ```bash
@@ -807,6 +811,10 @@ find "$TEST_UNDECLARED_OUTPUTS_DIR/browser-consumption" -name '*.json' -exec \
 It checks both issues' payloads through the real events API, then reads each issue's Activity rows and pins both events through their Pin buttons.
 The margin's Pinned tab exercises `PinnedTab` → `EventBody` → `eventDescription`; Activity uses `activityDescription`, so the row reaches both existing renderers without a new page.
 It checks the PR, both issue keys and source on old and new events, and the full trailer on new events, and saves `departed-activity.png`, `reached-activity.png`, `departed-pinned.png` and `reached-pinned.png` under `testInfo.outputPath()`.
+
+An attribution reason quotes the deciding input, so Markdown punctuation and reference-looking text remain literal characters.
+The recording contract follows `attribution-move-reason` in `packages/contracts/src/dispatch-reading-surfaces.ts` and exempts only that event's top-level `payload.reason`, not its other Markdown fields or nested reasons.
+
 The row has no `@pr` tag; select it explicitly:
 
 ```bash
