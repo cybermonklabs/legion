@@ -2,11 +2,10 @@ import { describe, expect, test } from "bun:test";
 import {
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
-  type SchemaApi,
-  SESSION_LIVE_WINDOW_MS,
-  SLACK_POST_TEXT_MAX,
-  zodSchemaApi,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts/envoy-session";
+import { SLACK_POST_TEXT_MAX } from "@legion/contracts/slack";
+import { type SchemaApi, zodSchemaApi } from "@legion/contracts/tool-schema";
 import { namesMissing, namesWhole } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import { delivered } from "../../test/delivered";

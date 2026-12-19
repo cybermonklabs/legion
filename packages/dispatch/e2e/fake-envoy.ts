@@ -1,9 +1,7 @@
-import {
-  type ExpectsReply,
-  NO_LIVE_SESSION,
-  parseRoleToken,
-  ROLE_TOPIC_PREFIX,
-} from "@legion/contracts";
+import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
+import type { ExpectsReply } from "@legion/contracts/envelope";
+import { parseRoleToken } from "@legion/contracts/legion-roles";
+import { ROLE_TOPIC_PREFIX } from "@legion/contracts/subject";
 import { connect, type KV, type NatsConnection, StringCodec } from "nats";
 import type { TmuxPlace } from "../web/src/api/types";
 import {

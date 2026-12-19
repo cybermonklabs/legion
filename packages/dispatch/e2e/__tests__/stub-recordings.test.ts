@@ -40,7 +40,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { issueClaimEventPayloadFields } from "@legion/contracts";
+import { issueClaimEventPayloadFields } from "@legion/contracts/dispatch-api-issues";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 

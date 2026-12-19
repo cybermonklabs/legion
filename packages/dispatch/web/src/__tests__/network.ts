@@ -33,7 +33,7 @@
  * node build, which intercepts neither `fetch` nor `XMLHttpRequest` here.
  */
 
-import type { WhoamiUser } from "@legion/contracts";
+import type { WhoamiUser } from "@legion/contracts/dispatch-api";
 import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
 import { http, type RequestHandler } from "msw";

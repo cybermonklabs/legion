@@ -22,7 +22,7 @@
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { LegionRole } from "@legion/contracts";
+import type { LegionRole } from "@legion/contracts/legion-roles";
 import { DEFAULT_ENVOY_URL } from "@legion/envoy-client/envoy-settings";
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";

@@ -1,4 +1,4 @@
-import { dispatchToolSpecs } from "@legion/contracts";
+import { dispatchToolSpecs } from "@legion/contracts/dispatch-tools";
 import type { z } from "zod";
 import { commandFlags, commandLine, commandName, fieldFlag } from "./dispatch-command";
 

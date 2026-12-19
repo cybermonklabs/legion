@@ -4,7 +4,8 @@
  *  @stack real seeds enough live rows to fill and scroll the lists and their pickers, then checks
  *  focus and layout as writes, held reads, and live updates change the rows and controls the
  *  reader can reach */
-import { IDEMPOTENCY_KEY_COMMITTED, ISSUE_STATUSES } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts/dispatch-api-constants";
+import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
 import type { JSHandle, Locator, Request, Route } from "@playwright/test";
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";

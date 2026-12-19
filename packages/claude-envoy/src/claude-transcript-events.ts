@@ -1,5 +1,6 @@
 import { win32 } from "node:path"
-import { AGENT_STREAM_LIMITS, capAgentStreamText, PICTURE_PLACEHOLDER } from "@legion/contracts"
+import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts/agent-stream"
+import { PICTURE_PLACEHOLDER } from "@legion/contracts/dispatch-text-rules"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
   type AgentStreamEvent,

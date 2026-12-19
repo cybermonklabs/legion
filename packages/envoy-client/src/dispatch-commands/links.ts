@@ -1,9 +1,5 @@
-import {
-  DISPATCH_DASHBOARD_PAGES,
-  decodeBlockId,
-  encodeBlockId,
-  itemFromSearch,
-} from "@legion/contracts";
+import { decodeBlockId, encodeBlockId } from "@legion/contracts/dispatch-block-ref";
+import { DISPATCH_DASHBOARD_PAGES, itemFromSearch } from "@legion/contracts/dispatch-href";
 import { isCleanUrl } from "@legion/contracts/log-text";
 
 /** The segment of the `dispatch://` reference of each tab of an issue that names the issue, by

@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { legacyAgentSubject } from "@legion/contracts";
+import { legacyAgentSubject } from "@legion/contracts/subject";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";

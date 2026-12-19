@@ -17,7 +17,7 @@
  */
 import { readFileSync } from "node:fs";
 
-import { PRIORITY_ID_MAX } from "@legion/contracts";
+import { PRIORITY_ID_MAX } from "@legion/contracts/dispatch-api-constants";
 import { devices } from "@playwright/test";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";

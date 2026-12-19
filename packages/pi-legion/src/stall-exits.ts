@@ -1,6 +1,6 @@
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import path from "node:path";
-import { sanitizeToken } from "@legion/contracts";
+import { sanitizeToken } from "@legion/contracts/legion-roles";
 import { messageFor } from "@legion/envoy-client/errors";
 import type { StallWatchdogExits, StallWatchdogLog } from "@legion/pi-shared/stall-watchdog";
 import type { LegionSessionKind } from "./classify";

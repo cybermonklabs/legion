@@ -1,4 +1,4 @@
-import type { UpdateIssueInput } from "@legion/contracts";
+import type { UpdateIssueInput } from "@legion/contracts/dispatch-api";
 import { commandLine, commandName } from "../dispatch-command";
 import { DispatchWriteLandedError, type IssueNeedsMember } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";

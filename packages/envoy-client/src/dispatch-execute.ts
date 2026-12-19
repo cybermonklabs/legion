@@ -1,4 +1,4 @@
-import type { WhoamiResponse } from "@legion/contracts";
+import type { WhoamiResponse } from "@legion/contracts/dispatch-api-user";
 import { printsJson, readAtCut, withLeftOut } from "./dispatch-commands/as-of";
 import { checkDispatchCall, dispatchServerUrls } from "./dispatch-commands/check";
 import { commandContext } from "./dispatch-commands/command-context";

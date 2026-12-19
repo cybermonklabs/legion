@@ -6,7 +6,7 @@ import {
   agentStreamControlSubject,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
-} from "@legion/contracts"
+} from "@legion/contracts/agent-stream"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { ChannelConnection, ChannelTopicSubscription } from "./channel-topics"
 

@@ -1,4 +1,4 @@
-import type { DeliveryRankRequest } from "@legion/contracts";
+import type { DeliveryRankRequest } from "@legion/contracts/dispatch-api";
 import { type CommandContext, type DispatchToolResult, stringArg } from "./context";
 
 export async function deliveryRankCommand(context: CommandContext): Promise<DispatchToolResult> {

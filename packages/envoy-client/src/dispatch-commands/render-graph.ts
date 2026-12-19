@@ -2,13 +2,15 @@ import type {
   Actor,
   ArtifactBlock,
   AskWithTrees,
-  GraphEdge,
-  GraphEdgeKind,
   GraphNode,
   GraphReferences,
   IssueCoverage,
+} from "@legion/contracts/dispatch-api";
+import type {
+  GraphEdge,
+  GraphEdgeKind,
   IssueReferencesAnswer,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-graph";
 import { actorText, deletedMark, editedMark, withEditedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
 import type { DispatchClient, GraphReferencesQuery } from "../dispatch-http";

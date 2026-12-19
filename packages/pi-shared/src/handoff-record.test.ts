@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { lstat, mkdir, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { LEGION_ROLES, type LegionRole } from "@legion/contracts";
 import { forgetHeldSecrets } from "@legion/contracts/held-secrets";
 import {
   LEGION_PHASES,
@@ -10,6 +9,7 @@ import {
   LegionIssueRecordResponse,
   type LegionPhase,
 } from "@legion/contracts/legion-api";
+import { LEGION_ROLES, type LegionRole } from "@legion/contracts/legion-roles";
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import { DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { fakeLatestHandoff } from "@legion/envoy-client/test/fake-dispatch";

@@ -6,7 +6,7 @@
  * document plays, its role or the role its slug names (`rolePlayed`), the issue member naming each
  * role's document (`ROLE_MEMBERS`), and the members of model.Issue (`ISSUE_MEMBERS`).
  */
-import { issueFields } from "@legion/contracts";
+import { issueFields } from "@legion/contracts/dispatch-api-issues";
 import { isJson, type Json, text } from "./replay-values";
 
 /** Member `member` of `value`, an answer of the capture's or the run's own filing, `of` naming that

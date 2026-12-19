@@ -16,7 +16,7 @@
 // bus holds that token, so a frame saying a person wrote it proves nothing: what makes a turn
 // is Dispatch recording that this session accepted that very attempt, and what it injects is
 // the body Dispatch answers with, never the frame's own text.
-import { comparableLines } from "@legion/contracts"
+import { comparableLines } from "@legion/contracts/dispatch-text-rules"
 import { mayHaveReachedServer } from "@legion/contracts/http-status"
 import type {
   DeliveryReplyArgs,

@@ -4,11 +4,9 @@ import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:
 import { dirname, join, resolve } from "node:path"
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
-import {
-  IDEMPOTENCY_KEY_COMMITTED,
-  legacyAgentSubject,
-  MOVED_ACCEPTED_SEND_REPLY,
-} from "@legion/contracts"
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream"
+import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts/dispatch-api-constants"
+import { legacyAgentSubject } from "@legion/contracts/subject"
 import { bearerCredential } from "@legion/envoy-client/bearer"
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"

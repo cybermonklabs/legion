@@ -1,4 +1,4 @@
-import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { ROLE_TOPIC_PREFIX } from "@legion/contracts/subject";
 import {
   EnvoyApiError,
   type EnvoyClient,

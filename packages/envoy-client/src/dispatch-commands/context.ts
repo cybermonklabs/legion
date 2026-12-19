@@ -2,14 +2,13 @@ import type {
   Actor,
   Artifact,
   ArtifactUploadResponse,
-  CreateArtifactInput,
   IssueComponentsInput,
-  IssueComponentsMode,
   IssueDetails,
-  IssuePriority,
-  Sleep,
-  WhoamiResponse,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+import type { Sleep } from "@legion/contracts/dispatch-api-constants";
+import type { IssueComponentsMode, IssuePriority } from "@legion/contracts/dispatch-api-issues";
+import type { CreateArtifactInput } from "@legion/contracts/dispatch-api-requests";
+import type { WhoamiResponse } from "@legion/contracts/dispatch-api-user";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { urlForText } from "@legion/contracts/log-text";
 import type { ActiveDispatchConfig } from "../dispatch-config";

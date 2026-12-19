@@ -1,4 +1,4 @@
-import type { DispatchReadingSurface } from "@legion/contracts";
+import type { DispatchReadingSurface } from "@legion/contracts/dispatch-reading-surfaces";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";

@@ -2,12 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import {
-  DISPATCH_AS_OF_HEADER,
-  LISTENER_CALL_ATTEMPTS,
-  LISTENER_CALL_TIMEOUT_MS,
-  SHELL_INPUT_CAPABILITY,
-} from "@legion/contracts";
+import { SHELL_INPUT_CAPABILITY } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
+import { LISTENER_CALL_ATTEMPTS, LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts/envoy-session";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import {

@@ -1,10 +1,10 @@
 import type {
-  ISSUE_STATUS_OPTIONS,
   IssueDetails,
   StatusChangeAnswer,
   StatusChangeEntry,
   StatusChangeInput,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+import type { ISSUE_STATUS_OPTIONS } from "@legion/contracts/dispatch-tools";
 import {
   type DispatchClient,
   DispatchServiceError,

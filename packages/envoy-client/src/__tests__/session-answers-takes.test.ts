@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SessionAnswer } from "@legion/contracts";
+import type { SessionAnswer } from "@legion/contracts/dispatch-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";

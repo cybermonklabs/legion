@@ -40,10 +40,10 @@
 
 import { generateKeyPairSync, type KeyObject, randomUUID } from "node:crypto";
 import {
-  BROKER_REQUEST_REASON_MAX,
   DISPATCH_SIGN_IN_SCOPES,
   type DispatchSignInScope,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import { BROKER_REQUEST_REASON_MAX } from "@legion/contracts/dispatch-api-core";
 import { holdSecret, holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { outage } from "@legion/contracts/http-status";
 import { isHttpUrl, urlForText } from "@legion/contracts/log-text";

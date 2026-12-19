@@ -1,5 +1,5 @@
-import type { AskWithTrees } from "@legion/contracts";
-import { actorActText } from "@legion/contracts";
+import { actorActText } from "@legion/contracts/actor-label";
+import type { AskWithTrees } from "@legion/contracts/dispatch-api";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { commandLine } from "../dispatch-command";
 import type { DispatchClient } from "../dispatch-http";

@@ -23,17 +23,16 @@
  * string), the row writes the route's form. No `@legion/contracts` schema holds a whole write's
  * answer: the answer types are generated from the OpenAPI document as TypeScript types alone.
  */
+import { askFields } from "@legion/contracts/dispatch-api-asks";
+import { commentFields } from "@legion/contracts/dispatch-api-comments";
 import {
   ArchitectureSourceSchema,
-  artifactFields,
-  askFields,
-  commentFields,
   ExternalLinkSchema,
   InboundActorSchema,
-  issueFields,
-  messageFields,
-  versionFields,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-core";
+import { artifactFields, versionFields } from "@legion/contracts/dispatch-api-documents";
+import { issueFields } from "@legion/contracts/dispatch-api-issues";
+import { messageFields } from "@legion/contracts/dispatch-api-messages";
 import { z } from "zod";
 
 export const writeRecipientsRow = z.looseObject({

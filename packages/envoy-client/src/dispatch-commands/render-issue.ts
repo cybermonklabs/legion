@@ -1,9 +1,8 @@
+import { actorLabel } from "@legion/contracts/actor-label";
+import type { ClaimHolderLiveness } from "@legion/contracts/claim-holds";
+import { claimHolds, claimTakeableAt } from "@legion/contracts/claim-holds";
 import type {
   Agent,
-  ClaimHolderLiveness,
-  CommentEventPayload,
-  DispatchEvent,
-  GraphEdgeKind,
   GraphReferences,
   Issue,
   IssueAdvance,
@@ -12,19 +11,15 @@ import type {
   IssueCoverage,
   IssueDetails,
   IssueProgress,
-  IssueReferencesAnswer,
-  IssueRouteStatus,
-  MessageEventPayload,
   ReferenceLink,
-} from "@legion/contracts";
-import {
-  actorLabel,
-  claimHolds,
-  claimTakeableAt,
-  graphNodeKey,
-  ISSUE_ROUTE_STATUSES,
-  issueReferenceSections,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+import type { CommentEventPayload } from "@legion/contracts/dispatch-api-comments";
+import type { DispatchEvent } from "@legion/contracts/dispatch-api-events";
+import type { GraphEdgeKind, IssueReferencesAnswer } from "@legion/contracts/dispatch-api-graph";
+import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
+import type { IssueRouteStatus } from "@legion/contracts/dispatch-api-issues";
+import type { MessageEventPayload } from "@legion/contracts/dispatch-api-messages";
+import { ISSUE_ROUTE_STATUSES } from "@legion/contracts/dispatch-tools";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
 import type { DispatchClient } from "../dispatch-http";

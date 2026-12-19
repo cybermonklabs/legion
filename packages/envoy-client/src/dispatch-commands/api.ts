@@ -24,7 +24,7 @@
 // bearer. Where no host is found, as in a GitHub Actions job, the CLI reads Dispatch from the
 // environment alone (`unhostedDispatch`, host-session.ts).
 
-import type { DispatchApiMethod } from "@legion/contracts";
+import type { DispatchApiMethod } from "@legion/contracts/dispatch-tools";
 import type { DispatchClient } from "../dispatch-http";
 import { ReadCut } from "./as-of";
 import {

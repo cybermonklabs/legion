@@ -1,9 +1,9 @@
 import { beforeAll, expect, test } from "bun:test";
 import {
   DELETED_POST_DELIVERY_ERROR,
-  NO_LIVE_SESSION,
   type SettledDeliveryState,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 
 import type { DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

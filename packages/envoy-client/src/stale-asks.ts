@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { OpenAsk, OpenAsksResponse } from "@legion/contracts";
+import type { OpenAsk, OpenAsksResponse } from "@legion/contracts/dispatch-api";
 import { linkFor } from "./dispatch-commands/links";
 import { openAskAge } from "./dispatch-commands/render-item";
 import { ownerTitle } from "./dispatch-owner";

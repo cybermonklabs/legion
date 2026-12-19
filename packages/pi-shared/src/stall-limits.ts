@@ -1,4 +1,4 @@
-import type { LegionRole } from "@legion/contracts";
+import type { LegionRole } from "@legion/contracts/legion-roles";
 
 /**
  * The numbers the endless phase reminder (`src/phase-reminder.ts`) and the worker's own watch on

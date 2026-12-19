@@ -1,8 +1,12 @@
 // The refusals a call meets while a document holds an ask block a person has yet to answer:
 // an approval request over one (`dispatch request-approval`, and the `legion` tool's register_gate
 // on an ancestor's basis), and an edit that would take one out of the document (`dispatch doc-edit`).
-import type { ArtifactBlock, AskWithTrees, EditOp, TextAsk } from "@legion/contracts";
-import { askOpenerAttributes, askOpenerLines, askOpeners } from "@legion/contracts";
+import type { ArtifactBlock, AskWithTrees, EditOp, TextAsk } from "@legion/contracts/dispatch-api";
+import {
+  askOpenerAttributes,
+  askOpenerLines,
+  askOpeners,
+} from "@legion/contracts/dispatch-block-ref";
 import { commandName } from "../dispatch-command";
 import type { DispatchClient } from "../dispatch-http";
 import {

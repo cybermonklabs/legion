@@ -1,6 +1,7 @@
 import { describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { type Envelope, legacyDispatchIssueSubject } from "@legion/contracts";
+import type { Envelope } from "@legion/contracts/envelope";
+import { legacyDispatchIssueSubject } from "@legion/contracts/subject";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { decode } from "@toon-format/toon";

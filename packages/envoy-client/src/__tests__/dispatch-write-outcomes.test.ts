@@ -28,14 +28,14 @@ import {
   TradeRetryingError,
   TradeUnansweredError,
 } from "@legion/cipher-client/token-errors";
+import type { CommentWriteResponse } from "@legion/contracts/dispatch-api";
 import {
   CHECK_STATES_UNSETTLED,
-  type CommentWriteResponse,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_IN_FLIGHT,
-  IDEMPOTENCY_KEY_REUSED,
   TEXT_REFUSAL_HEADER,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
 import { TEST_LONG_GUARD_MS } from "../../test/command-guards";
 import { hang } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";

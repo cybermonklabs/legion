@@ -1,7 +1,7 @@
 import { afterEach, expect, jest, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { slackMentionTopic } from "@legion/contracts";
+import { slackMentionTopic } from "@legion/contracts/slack";
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";

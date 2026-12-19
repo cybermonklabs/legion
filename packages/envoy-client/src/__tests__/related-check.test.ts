@@ -4,7 +4,7 @@ import type {
   SessionAnswer,
   WriteAdvice,
   WriteSuggestion,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
 import { declinedAskLines, relatedCheckLines } from "../related-check";
 import { renderSessionAnswerItem } from "../session-answers";
 

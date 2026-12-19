@@ -120,8 +120,8 @@
  * Answered requests name the paths they meet in `approvalPaths` (approval-paths.ts).
  */
 
-import { isIssueStatus } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
+import { isIssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { type MetPaths, namedPaths, specWriterHolds } from "./approval-paths";
 import { requestApproval } from "./approval-request";

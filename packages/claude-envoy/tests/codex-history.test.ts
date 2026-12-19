@@ -11,7 +11,7 @@ import {
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
-} from "@legion/contracts"
+} from "@legion/contracts/agent-stream"
 import {
   temporaryDirectories,
   temporaryDirectory,

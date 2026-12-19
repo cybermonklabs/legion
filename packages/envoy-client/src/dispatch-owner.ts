@@ -1,11 +1,8 @@
-import {
-  canonicalTopic,
-  DISPATCH_DASHBOARD_PAGES,
-  dispatchDocumentSubject,
-  legacyDispatchIssueSubject,
-  type OpenAskOwner,
-  parseBlockFragment,
-} from "@legion/contracts";
+import type { OpenAskOwner } from "@legion/contracts/dispatch-api";
+import { parseBlockFragment } from "@legion/contracts/dispatch-block-ref";
+import { DISPATCH_DASHBOARD_PAGES } from "@legion/contracts/dispatch-href";
+import { dispatchDocumentSubject, legacyDispatchIssueSubject } from "@legion/contracts/subject";
+import { canonicalTopic } from "@legion/contracts/subject-project";
 
 /** The reference of each tab of an issue that is a view of the issue itself, as the dashboard's
  *  pages file lists them, beside the three a kind of their own reads (`log` and `activity`, the

@@ -3,7 +3,7 @@ import {
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 
 /** The UTF-16 length of the first `count` characters (code points) of `text`, or undefined when
  *  `text` holds no more than `count` characters. */

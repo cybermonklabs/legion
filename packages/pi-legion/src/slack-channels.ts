@@ -1,4 +1,4 @@
-import { SLACK_CHANNEL_ID_PATTERN } from "@legion/contracts";
+import { SLACK_CHANNEL_ID_PATTERN } from "@legion/contracts/slack";
 
 /**
  * Whether this process is a Legion controller of either launch form: the controller marker and no

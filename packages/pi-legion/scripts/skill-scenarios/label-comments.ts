@@ -42,7 +42,7 @@
  */
 import { mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Comment } from "@legion/contracts";
+import type { Comment } from "@legion/contracts/dispatch-api";
 import { outage } from "@legion/contracts/http-status";
 import { messageFor } from "@legion/envoy-client/errors";
 import {

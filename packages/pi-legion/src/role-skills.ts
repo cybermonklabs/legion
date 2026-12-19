@@ -29,7 +29,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { isLegionRole } from "@legion/contracts";
+import { isLegionRole } from "@legion/contracts/legion-roles";
 import {
   allowModelInvocation,
   COMMUNITY_PACKAGES,

@@ -61,7 +61,7 @@ source "${script_dir}/local-stack.sh"
 # runs in this package's directory, where its own @legion/contracts dependency resolves from.
 command -v bun >/dev/null 2>&1 || refuse "bun is required"
 contracts_timing="$(cd -- "${repo_root}/packages/pi-envoy" &&
-  bun -e 'import { SESSION_HEARTBEAT_MS, SESSION_LIVE_WINDOW_MS } from "@legion/contracts";
+  bun -e 'import { SESSION_HEARTBEAT_MS, SESSION_LIVE_WINDOW_MS } from "@legion/contracts/envoy-session";
 console.log(SESSION_HEARTBEAT_MS, SESSION_LIVE_WINDOW_MS);')" ||
   refuse "reading SESSION_HEARTBEAT_MS and SESSION_LIVE_WINDOW_MS from @legion/contracts failed (the reason is above)"
 [[ "$contracts_timing" =~ ^[0-9]+[[:space:]][0-9]+$ ]] ||

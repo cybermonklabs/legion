@@ -8,7 +8,7 @@ import {
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   type CIResultsStack,

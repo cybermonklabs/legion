@@ -1,10 +1,6 @@
 import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import {
-  type IssueMapCard,
-  type IssueMapHead,
-  type IssueMapResponse,
-  WrittenIssueEventPayloadSchema,
-} from "@legion/contracts";
+import type { IssueMapCard, IssueMapHead, IssueMapResponse } from "@legion/contracts/dispatch-api";
+import { WrittenIssueEventPayloadSchema } from "@legion/contracts/dispatch-api-issues";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

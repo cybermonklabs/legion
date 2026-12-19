@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { roleToken } from "@legion/contracts";
+import { roleToken } from "@legion/contracts/legion-roles";
 
 import type { FakeInterest, FakeSession } from "../agents";
 import { withoutHarnessPort } from "../harness-ports";

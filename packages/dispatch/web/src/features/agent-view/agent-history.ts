@@ -1,4 +1,4 @@
-import type { AgentStreamMessage } from "@legion/contracts";
+import type { AgentStreamMessage } from "@legion/contracts/agent-stream";
 
 import {
   type AgentConversation,

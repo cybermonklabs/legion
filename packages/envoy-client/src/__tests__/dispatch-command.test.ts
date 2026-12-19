@@ -3,8 +3,8 @@ import {
   type DispatchToolSpec,
   dispatchToolSchema,
   dispatchToolSpecs,
-  zodSchemaApi,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-tools";
+import { zodSchemaApi } from "@legion/contracts/tool-schema";
 import { z } from "zod";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";
 import { bearerCredential } from "../bearer";

@@ -1,4 +1,5 @@
-import type { Artifact, Ask, Comment } from "@legion/contracts";
+import type { Artifact, Comment } from "@legion/contracts/dispatch-api";
+import type { Ask } from "@legion/contracts/dispatch-api-asks";
 import type { DispatchClient } from "../dispatch-http";
 import { documentLabel, documentTopicOf, issueTopic, type OwnerTopic } from "../dispatch-owner";
 import { ownerSubscribeLine } from "../dispatch-subscribe";

@@ -9,8 +9,8 @@ import type {
   SupersededApprovalGate,
   WriteAdvice,
   WriteSuggestion,
-} from "@legion/contracts";
-import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts/dispatch-api-limits";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";

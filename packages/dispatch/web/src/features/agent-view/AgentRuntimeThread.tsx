@@ -3,18 +3,18 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type {
-  AgentConversationMessage,
-  AgentConversationRead,
-  AgentStreamCommand,
-  MessageDeliveryMode,
-} from "@legion/contracts";
+import type { AgentStreamCommand } from "@legion/contracts/agent-stream";
 import {
   completedShellOutput,
   MOVED_ACCEPTED_SEND_REPLY,
   SHELL_COMMAND_REPORT_SEPARATOR,
   shellCommandFrom,
 } from "@legion/contracts/agent-stream";
+import type {
+  AgentConversationMessage,
+  AgentConversationRead,
+} from "@legion/contracts/dispatch-api";
+import type { MessageDeliveryMode } from "@legion/contracts/dispatch-api-limits";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message } from "../../api/types";

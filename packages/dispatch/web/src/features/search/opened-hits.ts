@@ -1,4 +1,4 @@
-import type { SearchOpenedHitInput } from "@legion/contracts";
+import type { SearchOpenedHitInput } from "@legion/contracts/dispatch-api";
 
 import { ApiError, api } from "../../api/client";
 import { newSendKey } from "../../lib/send-key";

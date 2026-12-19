@@ -1,4 +1,5 @@
-import { DELIVERY_CAPABILITIES, type LegionRole, roleToken } from "@legion/contracts";
+import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
+import { type LegionRole, roleToken } from "@legion/contracts/legion-roles";
 import {
   type BrowserContext,
   expect,

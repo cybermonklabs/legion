@@ -1,15 +1,15 @@
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import {
   dispatchToolSchema,
   dispatchToolSpecs,
-  isIdPrefix,
-  PROJECT_KEY_PATTERN,
   PROJECT_KEY_RULE,
   withoutOwnerRule,
-  zodSchemaApi,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-tools";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
+import { zodSchemaApi } from "@legion/contracts/tool-schema";
 import { z } from "zod";
 import { commandName } from "../dispatch-command";
 import type { ActiveDispatchConfig } from "../dispatch-config";

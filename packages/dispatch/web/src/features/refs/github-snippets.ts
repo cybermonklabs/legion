@@ -30,7 +30,7 @@
  * not immediately ask again: a later mount or paint starts a new read. Null answers still recover
  * after one minute.
  */
-import type { GitHubAccountStatus, GitHubSnippetLines } from "@legion/contracts";
+import type { GitHubAccountStatus, GitHubSnippetLines } from "@legion/contracts/dispatch-api";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { LinkPreviewDrawer } from "@legion/proof-editor";
 

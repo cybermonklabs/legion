@@ -23,7 +23,7 @@ import {
   stubDeviceLoginBroker,
   writeDeviceLoginFile,
 } from "@legion/cipher-client/test/device-logins"
-import { dispatchToolSpecs } from "@legion/contracts"
+import { dispatchToolSpecs } from "@legion/contracts/dispatch-tools"
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
   commandFlags,

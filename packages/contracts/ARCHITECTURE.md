@@ -35,8 +35,6 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 ## Import rules
 
-- Import `@legion/contracts/legion-api`, never the barrel, so a bundle that does not speak to the daemon does not carry it.
-
 - A Dispatch shape goes in its area's `src/dispatch-api-*.ts`, which `src/dispatch-api.ts` re-exports.
   A page takes a plain value from a subpath that builds no schema (`dispatch-api-constants`, `dispatch-api-graph`, `dispatch-api-limits`, `dispatch-tools-constants`), since a bundler keeps a module's schemas with any value it uses.
 

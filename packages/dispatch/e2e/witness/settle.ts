@@ -4,7 +4,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE } from "@legion/contracts";
+import { DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 
 import { binaryB, type DispatchProcess } from "../harness-processes";
 import { liveWindowSeconds } from "../seed";

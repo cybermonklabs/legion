@@ -3,11 +3,13 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DISPATCH_READING_SURFACES,
-  DISPATCH_WRITING_BOXES,
   type DispatchReadingSurface,
   type DispatchReadingSurfaceRow,
+} from "@legion/contracts/dispatch-reading-surfaces";
+import {
+  DISPATCH_WRITING_BOXES,
   type DispatchWritingBoxRow,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-writing-boxes";
 import * as ts from "typescript";
 
 import { stripComments } from "../../__tests__/strip-comments";

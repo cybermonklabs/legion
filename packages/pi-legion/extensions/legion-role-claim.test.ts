@@ -2,7 +2,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, test } from "
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
-import { legacyAgentSubject, roleToken } from "@legion/contracts";
+import { roleToken } from "@legion/contracts/legion-roles";
+import { legacyAgentSubject } from "@legion/contracts/subject";
 import {
   HEARTBEAT_RETRY_MAX_MS,
   HEARTBEAT_RETRY_MIN_MS,

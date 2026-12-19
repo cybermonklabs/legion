@@ -1,7 +1,7 @@
 /** @stack real the row writes two `check.state_changed` events into the stack's event log through
  *  its database and reads them back as the server serves the issue's event log, a read of the
  *  row's own write */
-import type { CheckStateChangedEventPayload } from "@legion/contracts";
+import type { CheckStateChangedEventPayload } from "@legion/contracts/dispatch-api-issues";
 
 import { createIssue, createProject } from "./api";
 import { sql } from "./psql";

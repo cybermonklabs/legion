@@ -1,5 +1,11 @@
-import type { FinishedIssue, PlanRating, PlanRecord, SetModelSteps } from "@legion/contracts";
-import { DISPATCH_PLANS_DEFAULT_COUNT, LEGION_PLAN_RATING_MOST } from "@legion/contracts";
+import type {
+  FinishedIssue,
+  PlanRating,
+  PlanRecord,
+  SetModelSteps,
+} from "@legion/contracts/dispatch-api";
+import { DISPATCH_PLANS_DEFAULT_COUNT } from "@legion/contracts/dispatch-tools";
+import { LEGION_PLAN_RATING_MOST } from "@legion/contracts/legion-roles";
 import { leftOutWords, orLeftOut } from "./as-of";
 import type { CommandContext, DispatchToolResult } from "./context";
 import { optionalString, stringArg } from "./context";

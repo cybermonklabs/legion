@@ -1,5 +1,5 @@
 /** @stack real original Conversation controls survive incomplete and non-atomic comment refreshes */
-import type { CommentThreadPage } from "@legion/contracts";
+import type { CommentThreadPage } from "@legion/contracts/dispatch-api";
 
 import {
   answerAsk,

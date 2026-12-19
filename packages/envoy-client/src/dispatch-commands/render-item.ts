@@ -1,19 +1,21 @@
+import { actorActText } from "@legion/contracts/actor-label";
 import type {
   Actor,
-  AskOption,
   AskRead,
   AskWithTrees,
   BlockPath,
   Comment,
   CommentRead,
-  GraphEdge,
   GraphReferences,
   MessageRead,
   OpenAsk,
   OpenAsksResponse,
   PostHistoryRead,
-} from "@legion/contracts";
-import { actorActText, encodeBlockId, POST_HISTORY_PAGE_LIMIT } from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+import type { AskOption } from "@legion/contracts/dispatch-api-asks";
+import { POST_HISTORY_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import type { GraphEdge } from "@legion/contracts/dispatch-api-graph";
+import { encodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "../ask-answer";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";

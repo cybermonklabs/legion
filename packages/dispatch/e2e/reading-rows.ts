@@ -2,7 +2,7 @@ import {
   DISPATCH_READING_FORMS,
   DISPATCH_READING_SURFACES,
   type DispatchReadingForm,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-reading-surfaces";
 import { expect, type Locator, test } from "@playwright/test";
 
 import type { Issue } from "../web/src/api/types";

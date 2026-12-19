@@ -1,4 +1,4 @@
-import type { ReferenceReading } from "@legion/contracts";
+import type { ReferenceReading } from "@legion/contracts/dispatch-mentions";
 
 import { markdownClassName } from "./markdown-engine";
 import type { ReferenceAnchor } from "./RefLink";

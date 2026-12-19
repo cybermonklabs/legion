@@ -1,4 +1,4 @@
-import type { AgentConversationMessage, MessageWithTrees } from "@legion/contracts";
+import type { AgentConversationMessage, MessageWithTrees } from "@legion/contracts/dispatch-api";
 import { type RefObject, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { CreateAgentMessageInput } from "../../api/types";

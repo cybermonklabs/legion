@@ -1,4 +1,4 @@
-import type { LegionStepRole } from "@legion/contracts";
+import type { LegionStepRole } from "@legion/contracts/legion-roles";
 import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";

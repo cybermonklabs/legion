@@ -1,4 +1,4 @@
-import type { CommentThreadPage } from "@legion/contracts";
+import type { CommentThreadPage } from "@legion/contracts/dispatch-api";
 
 import type { Comment } from "../api/types";
 import { rootOf } from "../features/conversation/conversation-model";

@@ -7,13 +7,15 @@ import {
   TradeRetryingError,
   TradeUnansweredError,
 } from "@legion/cipher-client/token-errors";
+import type { CommentWriteResponse } from "@legion/contracts/dispatch-api";
 import {
-  type CommentWriteResponse,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
+} from "@legion/contracts/dispatch-api-constants";
+import {
   IDEMPOTENCY_KEY_PATTERN,
   IDEMPOTENCY_KEY_REUSED,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { hang, type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";

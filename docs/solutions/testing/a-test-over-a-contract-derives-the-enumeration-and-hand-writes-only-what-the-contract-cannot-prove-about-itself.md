@@ -44,7 +44,7 @@ contract order and spreads it first into `hooks.tool`, so `Object.keys` insertio
 contract's order and an ordered `toEqual` is right):
 
 ```ts
-import { dispatchToolSpecs } from "@legion/contracts";
+import { dispatchToolSpecs } from "@legion/contracts/dispatch-tools";
 
 expect(Object.keys(tools).filter((name) => name.startsWith("dispatch_"))).toEqual(
   dispatchToolSpecs.map((spec) => spec.name)

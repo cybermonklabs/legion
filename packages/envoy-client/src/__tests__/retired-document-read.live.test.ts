@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { Artifact } from "@legion/contracts/dispatch-api";
 import {
-  type Artifact,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 import {
   type CreatedIssue,
   dispatchCliLive,

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { roleToken, roleTopic } from "@legion/contracts";
 import type { LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api";
+import { roleToken, roleTopic } from "@legion/contracts/legion-roles";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   EnvoyApiError,

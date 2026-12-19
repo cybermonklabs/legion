@@ -19,8 +19,8 @@ import {
   agentStreamCardOrigin,
   capAgentStreamText,
   isTypableCommandName,
-  PICTURE_PLACEHOLDER,
-} from "@legion/contracts"
+} from "@legion/contracts/agent-stream"
+import { PICTURE_PLACEHOLDER } from "@legion/contracts/dispatch-text-rules"
 import {
   type AgentStreamEvent,
   type AgentStreamSettingsState,

@@ -8,7 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { ID_AMBIGUOUS } from "@legion/contracts";
+import { ID_AMBIGUOUS } from "@legion/contracts/dispatch-api-constants";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import {
   EditorState,

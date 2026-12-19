@@ -124,7 +124,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
+import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts/legion-roles";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import {
   commandName,

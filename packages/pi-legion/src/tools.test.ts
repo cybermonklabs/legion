@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { type LegionRole, type LegionStepRole, roleToken } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASES,
@@ -13,6 +12,7 @@ import {
   type LegionState,
   LegionStateResponse,
 } from "@legion/contracts/legion-api";
+import { type LegionRole, type LegionStepRole, roleToken } from "@legion/contracts/legion-roles";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { fakeDispatchFetch } from "@legion/envoy-client/test/fake-dispatch";

@@ -16,23 +16,27 @@ import { readdirSync, readFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
-  githubDefaultBranchWorkflowSubject,
-  type IssueKey,
-  isGithubDefaultBranchWorkflowSubject,
-  LEGION_ROLES,
-  type LegionRole,
-  type LegionStepRole,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
-  roleToken,
-  slackMentionTopic,
-} from "@legion/contracts";
-import { daemonContract } from "@legion/contracts/daemon-contract";
+} from "@legion/contracts/envoy-session";
 import {
   LegionCapabilityReport,
   type LegionCapabilityReportBody,
 } from "@legion/contracts/legion-api";
+import {
+  type IssueKey,
+  LEGION_ROLES,
+  type LegionRole,
+  type LegionStepRole,
+  roleToken,
+} from "@legion/contracts/legion-roles";
+import { slackMentionTopic } from "@legion/contracts/slack";
+import {
+  githubDefaultBranchWorkflowSubject,
+  isGithubDefaultBranchWorkflowSubject,
+} from "@legion/contracts/subject";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { readSessionTitle } from "@legion/envoy-client/dispatch-session-state";

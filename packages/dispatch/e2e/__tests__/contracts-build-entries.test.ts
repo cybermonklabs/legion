@@ -42,7 +42,9 @@ test(
       exports: Record<string, { default: string }>;
     };
     const imported = [...new Set(importers.flatMap((tree) => [...importedSubpaths(tree)]))].sort();
-    expect(imported).toContain(".");
+    // The package has no index (an import of `.` would be unexported below); the dashboard
+    // imports its tool schemas, so a scan that read nothing fails here.
+    expect(imported).toContain("./dispatch-tools");
     const unexported = imported.filter((subpath) => manifest.exports[subpath] === undefined);
     expect(unexported).toEqual([]);
 

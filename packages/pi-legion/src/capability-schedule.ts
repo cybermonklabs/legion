@@ -1,5 +1,5 @@
-import { LEGION_ROLES } from "@legion/contracts";
 import type { LegionCapabilityReportBody } from "@legion/contracts/legion-api";
+import { LEGION_ROLES } from "@legion/contracts/legion-roles";
 import { messageFor } from "@legion/envoy-client/errors";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import { budgetLabel } from "./capability-report";

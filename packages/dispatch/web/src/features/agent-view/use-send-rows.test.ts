@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { MessageDeliveryMode } from "@legion/contracts";
+import type { MessageDeliveryMode } from "@legion/contracts/dispatch-api-limits";
 
 import { permutations } from "../../__tests__/permutations";
 import { sendRowId } from "../../lib/dispatch-turn-id";

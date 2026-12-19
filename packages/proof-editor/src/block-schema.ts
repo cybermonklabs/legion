@@ -6,8 +6,8 @@ import type {
   BlockSchema,
   BlockSchemaElement,
   BlockTypeSchema,
-} from "@legion/contracts";
-import { PARENT_ATTRIBUTE } from "@legion/contracts";
+} from "@legion/contracts/block-schema.generated";
+import { PARENT_ATTRIBUTE } from "@legion/contracts/dispatch-block-ref";
 import {
   type DOMOutputSpec,
   DOMParser,

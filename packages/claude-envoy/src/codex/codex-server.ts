@@ -4,7 +4,7 @@ import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { delimiter, isAbsolute, join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { DELIVERY_CAPABILITIES } from "@legion/contracts"
+import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants"
 import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,

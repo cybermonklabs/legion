@@ -10,7 +10,7 @@ import type {
   MessageRead,
   MessageWithTrees,
   ReplyBlockWithTrees,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";

@@ -1,5 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS, JSON_REQUEST_MAX_BYTES, utf8Bytes } from "@legion/contracts";
+import {
+  IDEMPOTENCY_KEY_TTL_MS,
+  JSON_REQUEST_MAX_BYTES,
+} from "@legion/contracts/dispatch-api-constants";
+import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";

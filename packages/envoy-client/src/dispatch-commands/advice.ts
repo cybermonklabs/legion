@@ -1,5 +1,5 @@
-import type { DocumentWriteAdvice, WriteAdvice } from "@legion/contracts";
-import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
+import type { DocumentWriteAdvice, WriteAdvice } from "@legion/contracts/dispatch-api";
+import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts/dispatch-api-limits";
 import type { DispatchClient } from "../dispatch-http";
 import { messageFor } from "../errors";
 

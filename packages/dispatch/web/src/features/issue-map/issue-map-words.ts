@@ -6,7 +6,12 @@
  * Pure: it takes the answer the map read and gives the lines each card draws, with the cards its
  * own arrows join, which is what pointing at it marks. It reads and draws nothing.
  */
-import type { IssueMapCard, IssueMapHead, IssueMapLane, IssueMapResponse } from "@legion/contracts";
+import type {
+  IssueMapCard,
+  IssueMapHead,
+  IssueMapLane,
+  IssueMapResponse,
+} from "@legion/contracts/dispatch-api";
 
 import { statusText } from "../project/board-model";
 

@@ -1,6 +1,6 @@
 import * as bunTest from "bun:test";
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
+import type { AgentStreamFrame } from "@legion/contracts/agent-stream";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";

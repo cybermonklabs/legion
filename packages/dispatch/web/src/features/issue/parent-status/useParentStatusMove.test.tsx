@@ -1,5 +1,5 @@
 import { expect, jest, type Mock, mock, spyOn, test } from "bun:test";
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
+import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";

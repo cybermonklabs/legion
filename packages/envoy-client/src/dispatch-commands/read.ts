@@ -1,4 +1,4 @@
-import type { AskWithTrees } from "@legion/contracts";
+import type { AskWithTrees } from "@legion/contracts/dispatch-api";
 import { askAnswerText } from "../ask-answer";
 import type { IssueReadOptions } from "../dispatch-http";
 import {

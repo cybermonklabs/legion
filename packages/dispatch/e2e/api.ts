@@ -2,10 +2,10 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
-  DISPATCH_ASKS_HEADER,
-  type DispatchEvent,
-  type InboxThreadKind,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
+import type { DispatchEvent } from "@legion/contracts/dispatch-api-events";
+import type { InboxThreadKind } from "@legion/contracts/dispatch-api-inbox";
+import { DISPATCH_ASKS_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { Cookie } from "@playwright/test";
 import {
   type Body,

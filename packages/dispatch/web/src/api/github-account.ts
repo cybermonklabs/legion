@@ -1,4 +1,4 @@
-import type { GitHubAccountStatus } from "@legion/contracts";
+import type { GitHubAccountStatus } from "@legion/contracts/dispatch-api";
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 

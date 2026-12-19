@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DISPATCH_CODE_RANGES } from "@legion/contracts";
+import { DISPATCH_CODE_RANGES } from "@legion/contracts/dispatch-code-ranges";
 
 import { codeRanges } from "./code-ranges";
 

@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { DISPATCH_AS_OF_TOKEN_NOT_SERVED } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_AS_OF_FILLED_THROUGH_HEADER,
   DISPATCH_AS_OF_NOT_SERVED,
   DISPATCH_AS_OF_SEARCH_NOT_FILLED,
-  DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_INVALID_AS_OF,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 import {
   leftOutParts,
   READ_COMMANDS,

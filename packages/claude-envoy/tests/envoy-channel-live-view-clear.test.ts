@@ -7,7 +7,7 @@
 // refused. The server's own adoption of the `/clear` (`adoptHandoff`) moves it. Whole processes:
 // the mod is `./fake-mod`, and the registration is held until it has reported the `/clear`.
 import { expect, test } from "bun:test"
-import { agentStreamControlSubject } from "@legion/contracts"
+import { agentStreamControlSubject } from "@legion/contracts/agent-stream"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import {

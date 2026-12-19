@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type { CommentThreadPage } from "@legion/contracts/dispatch-api";
 
 import type { EventPages } from "../../../api/event-feed";
 import type {

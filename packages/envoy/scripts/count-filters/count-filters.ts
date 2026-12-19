@@ -3,7 +3,7 @@
  *  visibility without changing the parity verdict to hide an exposure. */
 import { readFileSync } from "node:fs";
 
-import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import { SQL } from "bun";
 
 import {

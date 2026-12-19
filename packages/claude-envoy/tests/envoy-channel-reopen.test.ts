@@ -7,7 +7,8 @@
 // `/clear` is the handoff file the server polls, which names this test's process, the server's
 // parent.
 import { expect, test } from "bun:test"
-import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
+import { agentStreamControlSubject } from "@legion/contracts/agent-stream"
+import { legacyAgentSubject } from "@legion/contracts/subject"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { nkeys } from "nats"

@@ -37,7 +37,7 @@
  * through `ParseGitHubRepo`, while `github-repository-names.test.ts` holds the copy equal to the
  * table. Regenerate the copy from `packages/contracts` after a change to a row:
  *
- *     bun -e 'import {GITHUB_REPOSITORY_NAMES as t} from "@legion/contracts";
+ *     bun -e 'import {GITHUB_REPOSITORY_NAMES as t} from "@legion/contracts/github-repository-names";
  *             console.log(JSON.stringify(t, null, 2))' \
  *       > ../envoy/internal/dispatch/refs/testdata/github-repository-names.json
  */

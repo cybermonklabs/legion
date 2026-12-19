@@ -5,8 +5,8 @@ import type {
   EditBlockPrecondition,
   EditOp,
   EditPrecondition,
-  UploadPrecondition,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+import type { UploadPrecondition } from "@legion/contracts/dispatch-api-requests";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { commandName } from "../dispatch-command";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";

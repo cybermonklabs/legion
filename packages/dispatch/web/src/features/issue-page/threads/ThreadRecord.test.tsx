@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts/dispatch-api";
 import { QueryObserver } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";

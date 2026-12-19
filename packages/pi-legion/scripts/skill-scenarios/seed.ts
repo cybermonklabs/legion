@@ -108,7 +108,8 @@
 //                                          <run dir> (forward-seed.ts captureForward)
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Actor, ArtifactBlock, Ask, AskOption } from "@legion/contracts";
+import type { Actor, ArtifactBlock } from "@legion/contracts/dispatch-api";
+import type { Ask, AskOption } from "@legion/contracts/dispatch-api-asks";
 import {
   answerAsk,
   createAsk,

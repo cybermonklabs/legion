@@ -1,8 +1,8 @@
-import type { MessageDeliveryMode } from "@legion/contracts";
 import {
   DELIVERY_CAPABILITIES,
   SHELL_INPUT_CAPABILITY,
 } from "@legion/contracts/dispatch-api-constants";
+import type { MessageDeliveryMode } from "@legion/contracts/dispatch-api-limits";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";

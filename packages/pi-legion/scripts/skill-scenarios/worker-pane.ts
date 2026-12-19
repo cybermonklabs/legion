@@ -10,7 +10,7 @@
 //                  <checkout> <state dir> <gh host path>
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { isLegionRole } from "@legion/contracts";
+import { isLegionRole } from "@legion/contracts/legion-roles";
 import { workerPane } from "./daemon-pane";
 
 const [runDir, baseEnvFile, port, profile, project, issue, role, checkout, stateDir, ghPath] =

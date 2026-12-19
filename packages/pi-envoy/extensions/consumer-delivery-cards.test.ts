@@ -5,7 +5,7 @@
 // the three files are apart. Each has the `describe` "consumer delivery", and they boot one
 // session (`../test/consumer-delivery-session`) on one harness (`../test/extension-harness`).
 import { describe, expect, test } from "bun:test";
-import { legacyDispatchIssueSubject } from "@legion/contracts";
+import { legacyDispatchIssueSubject } from "@legion/contracts/subject";
 import { until } from "@legion/test-fixtures/wait";
 import type { logger } from "@oh-my-pi/pi-utils";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";

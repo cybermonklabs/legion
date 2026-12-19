@@ -1,4 +1,4 @@
-import type { WhoamiAgent } from "@legion/contracts";
+import type { WhoamiAgent } from "@legion/contracts/dispatch-api";
 import { type DispatchToolName, dispatchCommands } from "../dispatch-commands/table";
 import {
   type DispatchToolResult,

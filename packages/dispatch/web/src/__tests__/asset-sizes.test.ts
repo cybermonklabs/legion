@@ -9,7 +9,7 @@ import {
   oversizedAssets,
   oversizedBuildFiles,
   sourceMapAssets,
-} from "../asset-sizes-in-build";
+} from "../asset-sizes";
 
 const directory = temporaryDirectories("dispatch-assets-");
 

@@ -9,9 +9,9 @@ import {
   agentStreamControlSubject,
   agentStreamFramesSubject,
   isAgentStreamTurnFrame,
-  legacyAgentSubject,
   parseAgentStreamInterruptAnswer,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
+import { legacyAgentSubject } from "@legion/contracts/subject";
 import {
   type Block,
   type Cleanup,

@@ -14,12 +14,12 @@
 // the other tests' stubs serve for a keyed write come from `routeAnswer`, which holds each to its
 // route's schema.
 import { describe, expect, test } from "bun:test";
+import type { Actor } from "@legion/contracts/dispatch-api";
 import {
-  type Actor,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_HEADER,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
 import { z } from "zod";
 import { ADDED, captured } from "../../test/approval-readers";
 import { keyedLayer } from "../../test/keyed-layer";

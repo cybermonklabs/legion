@@ -1,18 +1,22 @@
+import { actorActText } from "@legion/contracts/actor-label";
+import type {
+  AskAnswer,
+  AskResolution,
+  SearchAsk,
+  SearchResponse,
+  SearchResult,
+} from "@legion/contracts/dispatch-api";
 import {
-  type AskAnswer,
-  type AskResolution,
-  actorActText,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
-  SEARCH_KIND_DEPTH,
-  type SearchAsk,
-  type SearchResponse,
-  type SearchResult,
-  type SearchResultsPage,
-  type SearchResultsPageAbsentAs,
-  snippetText,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import type {
+  SearchResultsPage,
+  SearchResultsPageAbsentAs,
+} from "@legion/contracts/dispatch-api-search";
+import { snippetText } from "@legion/contracts/dispatch-snippet";
+import { SEARCH_KIND_DEPTH } from "@legion/contracts/dispatch-tools";
 import { actorText, deletedMark, withEditedMark } from "./actor-text";
 import { dispatchWordsText } from "./ask-answer";
 import { leftOutWords } from "./dispatch-commands/as-of";

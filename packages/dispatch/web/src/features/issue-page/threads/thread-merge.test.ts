@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type {
+  AskThreadPage,
+  CommentThreadPage,
+  MessageThreadPage,
+} from "@legion/contracts/dispatch-api";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import asksThreadAuthorBody from "./fixtures/asks-thread-author.json";
 import commentsInBody from "./fixtures/comments-in.json";

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { Artifact } from "@legion/contracts";
-import { artifactKindConflictRule } from "@legion/contracts";
+import type { Artifact } from "@legion/contracts/dispatch-api";
+import { artifactKindConflictRule } from "@legion/contracts/dispatch-tools-constants";
 import { artifactNameExistsProblem } from "../dispatch-commands/upload-checks";
 
 // Dispatch takes a Markdown upload under the name of an issue's plan or Verification document

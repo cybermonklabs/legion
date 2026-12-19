@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { actorName } from "@legion/contracts/actor-label";
 import {
   AGENT_STREAM_EVENT_ID_PREFIX,
   AGENT_STREAM_HISTORY_PROBE,
@@ -22,13 +23,12 @@ import {
   type AgentStreamTurnFrame,
   agentStreamFramesSubject,
   agentStreamPiCardId,
-  blockPlaceholder,
   capAgentStreamText,
   formatAgentStreamDeliveredMessage,
   formatAgentStreamPiCardText,
   isTypableCommandName,
-} from "@legion/contracts";
-import { actorName } from "@legion/contracts/actor-label";
+} from "@legion/contracts/agent-stream";
+import { blockPlaceholder } from "@legion/contracts/dispatch-text-rules";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {

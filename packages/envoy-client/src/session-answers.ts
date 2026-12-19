@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { actorActText, type SessionAnswer } from "@legion/contracts";
+import { actorActText } from "@legion/contracts/actor-label";
+import type { SessionAnswer } from "@legion/contracts/dispatch-api";
 import { urlForText } from "@legion/contracts/log-text";
 import { deletedMark, editedMark } from "./actor-text";
 import { dispatchWordsText, QUESTION_HEAD, textHead } from "./ask-answer";

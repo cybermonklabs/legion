@@ -1,4 +1,4 @@
-import type { dispatchToolSpecs } from "@legion/contracts";
+import type { dispatchToolSpecs } from "@legion/contracts/dispatch-tools";
 import { answerCommand } from "./answer";
 import { apiCommand } from "./api";
 import { architectureSourceCommand } from "./architecture-source";

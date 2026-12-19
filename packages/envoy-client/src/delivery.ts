@@ -1,41 +1,55 @@
 import { isDeepStrictEqual } from "node:util";
+import type { CommentRead, MessageRead, MessageReplyInput } from "@legion/contracts/dispatch-api";
 import {
-  ActorActSchema,
-  ArtifactCreatedEventPayloadSchema as ArtifactCreatedPayloadSchema,
-  ArtifactHumanEditedEventPayloadSchema as ArtifactHumanEditedPayloadSchema,
-  ArtifactVersionEventPayloadSchema as ArtifactVersionPayloadSchema,
   AskEditedEventPayloadSchema as AskEditedPayloadSchema,
   AskFollowerEventPayloadSchema as AskFollowerPayloadSchema,
   AskEventPayloadSchema as AskPayloadSchema,
-  ChildStatusEventPayloadSchema as ChildStatusPayloadSchema,
+} from "@legion/contracts/dispatch-api-asks";
+import {
   CommentEventPayloadSchema as CommentPayloadSchema,
-  type CommentRead,
-  DELIVERY_DUPLICATE_WINDOW_MS,
-  type DeliveryCapability,
-  DISPATCH_DOCUMENT_TOPIC_PREFIX,
-  DISPATCH_TOPIC_PREFIX,
-  type InboundDispatchEvent as DispatchEvent,
+  ThreadFollowerEventPayloadSchema as ThreadFollowerPayloadSchema,
+} from "@legion/contracts/dispatch-api-comments";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
+import { ActorActSchema } from "@legion/contracts/dispatch-api-core";
+import {
+  ArtifactCreatedEventPayloadSchema as ArtifactCreatedPayloadSchema,
+  ArtifactHumanEditedEventPayloadSchema as ArtifactHumanEditedPayloadSchema,
+  ArtifactVersionEventPayloadSchema as ArtifactVersionPayloadSchema,
+} from "@legion/contracts/dispatch-api-documents";
+import type { InboundDispatchEvent as DispatchEvent } from "@legion/contracts/dispatch-api-events";
+import {
+  ChildStatusEventPayloadSchema as ChildStatusPayloadSchema,
+  IssueEventPayloadSchema as IssuePayloadSchema,
+} from "@legion/contracts/dispatch-api-issues";
+import type {
+  DeliveryCapability,
+  SessionAnswerRelation,
+} from "@legion/contracts/dispatch-api-limits";
+import {
+  MessageDeliveryEventPayloadSchema as MessageDeliveryPayloadSchema,
+  MessageEventPayloadSchema as MessagePayloadSchema,
+} from "@legion/contracts/dispatch-api-messages";
+import { SubscriptionRemovedEventPayloadSchema as SubscriptionRemovedPayloadSchema } from "@legion/contracts/dispatch-api-sessions";
+import {
   type DispatchPayloadReading,
   DispatchTargetedCommentPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
+  isCommentTargetedDelivery,
+  readDispatchPayload,
+} from "@legion/contracts/dispatch-api-targeted";
+import {
   dedupeKeyNamesItsEvent,
   EnvelopeSchema,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
-  IssueEventPayloadSchema as IssuePayloadSchema,
-  isCommentTargetedDelivery,
+} from "@legion/contracts/envelope";
+import {
+  DISPATCH_DOCUMENT_TOPIC_PREFIX,
+  DISPATCH_TOPIC_PREFIX,
   legacyAgentSubject,
-  MessageDeliveryEventPayloadSchema as MessageDeliveryPayloadSchema,
-  MessageEventPayloadSchema as MessagePayloadSchema,
-  type MessageRead,
-  type MessageReplyInput,
   ROLE_TOPIC_PREFIX,
-  readDispatchPayload,
-  type SessionAnswerRelation,
-  SubscriptionRemovedEventPayloadSchema as SubscriptionRemovedPayloadSchema,
-  ThreadFollowerEventPayloadSchema as ThreadFollowerPayloadSchema,
-  topicForms,
-} from "@legion/contracts";
+} from "@legion/contracts/subject";
+import { topicForms } from "@legion/contracts/subject-project";
 import { encode, encodeLines, escapeString } from "@toon-format/toon";
 import { z } from "zod";
 import { deletedMark, editedMark } from "./actor-text";

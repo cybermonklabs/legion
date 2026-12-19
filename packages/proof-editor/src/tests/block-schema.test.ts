@@ -1,5 +1,5 @@
-import { DISPATCH_BLOCK_POINTER_VALUES } from "@legion/contracts";
 import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
+import { DISPATCH_BLOCK_POINTER_VALUES } from "@legion/contracts/dispatch-block-ref";
 import { DOMParser, DOMSerializer, Schema } from "@milkdown/kit/prose/model";
 import { EditorState } from "@milkdown/kit/prose/state";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";

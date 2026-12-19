@@ -7,7 +7,7 @@ import {
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
   agentStreamControlSubject,
-} from "@legion/contracts"
+} from "@legion/contracts/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { TRANSCRIPT_READ_FAILED } from "../src/claude-transcript"
 import { controlSubscription } from "../src/control-subscription"

@@ -1,4 +1,4 @@
-import type { OpenAsksResponse } from "@legion/contracts";
+import type { OpenAsksResponse } from "@legion/contracts/dispatch-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   evaluateStaleAsks,

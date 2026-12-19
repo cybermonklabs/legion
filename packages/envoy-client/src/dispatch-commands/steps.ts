@@ -1,5 +1,5 @@
-import type { PlannedStep, StepRecord } from "@legion/contracts";
-import { answeredText, setModelText } from "@legion/contracts";
+import type { PlannedStep, StepRecord } from "@legion/contracts/dispatch-api";
+import { answeredText, setModelText } from "@legion/contracts/step-answers";
 import { jsonEscape } from "../runner-log";
 import type { CommandContext, DispatchToolResult } from "./context";
 import { oneLineJson } from "./one-line-json";

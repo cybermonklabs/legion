@@ -1,10 +1,5 @@
-import {
-  relatedCheckFormOf,
-  relatedCheckSearchWords,
-  type Suggestions,
-  type WriteAdvice,
-  type WriteSuggestion,
-} from "@legion/contracts";
+import type { Suggestions, WriteAdvice, WriteSuggestion } from "@legion/contracts/dispatch-api";
+import { relatedCheckFormOf, relatedCheckSearchWords } from "@legion/contracts/related-forms";
 import { linkFor } from "./dispatch-commands/links";
 import { messageFor } from "./errors";
 

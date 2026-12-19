@@ -1,7 +1,7 @@
 /** @stack real the document editor over `/ws/doc` in its four places, and Define's popover over
  *  the server's definition route and the stand-in model */
 
-import type { ArtifactText } from "@legion/contracts";
+import type { ArtifactText } from "@legion/contracts/dispatch-api";
 
 import { setLiveSessions } from "./agents";
 import {

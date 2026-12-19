@@ -49,9 +49,9 @@ import type {
   CheckBlock,
   CheckResult,
   CheckResultRecorded,
-  IssuePullRequestAttributionEventPayload,
   IssueSummaryPage,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+import type { IssuePullRequestAttributionEventPayload } from "@legion/contracts/dispatch-api-issues";
 import { connect } from "nats";
 // By path: the root package does not depend on @legion/contracts, so bun resolves no value from
 // it here. The type import above is erased before the driver runs.

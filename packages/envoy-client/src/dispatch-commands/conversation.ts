@@ -1,11 +1,11 @@
-import {
-  type Artifact,
-  type Comment,
-  type CreateCommentInput,
-  DELIVERY_DUPLICATE_WINDOW_HOURS,
-  type MessageDelivery,
-  type MessageDeliveryMode,
-} from "@legion/contracts";
+import type {
+  Artifact,
+  Comment,
+  CreateCommentInput,
+  MessageDelivery,
+} from "@legion/contracts/dispatch-api";
+import { DELIVERY_DUPLICATE_WINDOW_HOURS } from "@legion/contracts/dispatch-api-constants";
+import type { MessageDeliveryMode } from "@legion/contracts/dispatch-api-limits";
 import { commandLine, commandName } from "../dispatch-command";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import {

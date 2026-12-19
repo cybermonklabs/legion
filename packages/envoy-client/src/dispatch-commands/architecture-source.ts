@@ -1,4 +1,4 @@
-import type { ArchitectureSource } from "@legion/contracts";
+import type { ArchitectureSource } from "@legion/contracts/dispatch-api";
 import { commandLine } from "../dispatch-command";
 import { type CommandContext, type DispatchToolResult, stringArg } from "./context";
 import { refusalWithCode } from "./failures";

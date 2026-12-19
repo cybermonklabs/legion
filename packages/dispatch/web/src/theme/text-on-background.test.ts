@@ -4,8 +4,8 @@ import { join } from "node:path";
 import * as ts from "typescript";
 
 import { themeTokenDeclarations } from "./built-css-tokens";
+import { classStringsOf, SHELL_CLASS_FUNCTION_BRANCHES } from "./class-strings";
 import * as classes from "./classes";
-import { classStringsOf, SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
 import type * as P from "./palette";
 import { COLOR_FAMILIES } from "./raw-color-pattern";
 import * as shellClasses from "./shell-classes";

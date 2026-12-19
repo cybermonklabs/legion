@@ -1,37 +1,41 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import type {
+  Artifact,
+  BlockPath,
+  GraphNode,
+  GraphReferences,
+  IssueComponents,
+  ReferenceLink,
+  ReferenceVia,
+  SearchResult,
+  TablePosition,
+} from "@legion/contracts/dispatch-api";
 import {
-  ARTIFACT_NAME_EXISTS_RULE,
-  type Artifact,
-  type BlockPath,
+  POST_HISTORY_PAGE_LIMIT,
+  TEXT_REFUSAL_HEADER,
+} from "@legion/contracts/dispatch-api-constants";
+import type { GraphEdge, GraphEdgeKind } from "@legion/contracts/dispatch-api-graph";
+import {
   DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
-  dispatchToolSpecs,
-  type GraphEdge,
-  type GraphEdgeKind,
-  type GraphNode,
-  type GraphReferences,
-  type IssueComponents,
-  overCapMessage,
-  POST_HISTORY_PAGE_LIMIT,
-  PROJECT_KEY_RULE,
-  type ReferenceLink,
-  type ReferenceVia,
-  SEARCH_QUERY_MAX,
-  type SearchResult,
-  type TablePosition,
-  TEXT_REFUSAL_HEADER,
-  zodSchemaApi,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 import {
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   DISPATCH_ITEM_BLOCKS,
+  dispatchToolSpecs,
+  PROJECT_KEY_RULE,
 } from "@legion/contracts/dispatch-tools";
+import {
+  ARTIFACT_NAME_EXISTS_RULE,
+  SEARCH_QUERY_MAX,
+} from "@legion/contracts/dispatch-tools-constants";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
+import { overCapMessage, zodSchemaApi } from "@legion/contracts/tool-schema";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";

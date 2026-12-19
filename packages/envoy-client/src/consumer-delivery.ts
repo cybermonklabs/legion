@@ -1,4 +1,5 @@
-import { legacyAgentSubject, topicForms } from "@legion/contracts";
+import { legacyAgentSubject } from "@legion/contracts/subject";
+import { topicForms } from "@legion/contracts/subject-project";
 import { z } from "zod";
 import {
   type DedupeIdentity,

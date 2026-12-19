@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { type ExportSurface, readExportSurface, SURFACE_ENTRIES } from "./export-surface";
+import { type EntrySurface, type ExportSurface, readExportSurface } from "./export-surface";
 
 /**
  * A branch may add to what `@legion/contracts` exports; it may not quietly change what a name
@@ -24,10 +24,15 @@ const MAIN = JSON.parse(readFileSync(SNAPSHOT, "utf8")) as ExportSurface;
 
 const HEAD = await readExportSurface(import.meta.dir);
 
-for (const entry of SURFACE_ENTRIES) {
+/** Every name the head exports, from any entry. */
+const HEAD_NAMES: EntrySurface = Object.assign({}, ...Object.values(HEAD));
+
+for (const entry of Object.keys(MAIN)) {
   test(`${entry} keeps every name main exports, and reads a frame as main does`, () => {
     const main = MAIN[entry] ?? {};
-    const head = HEAD[entry] ?? {};
+    // An entry the head no longer has (the package index, whose modules each became a subpath of
+    // their own) keeps its names where any entry of the head exports them as main read them.
+    const head = HEAD[entry] ?? HEAD_NAMES;
     const changed = Object.entries(main)
       .filter(([name, kind]) => head[name] !== kind)
       .map(([name, kind]) => `${name}: main ${kind}, head ${head[name] ?? "absent"}`);

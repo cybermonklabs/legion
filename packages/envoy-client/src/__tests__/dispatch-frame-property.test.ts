@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { readDispatchPayload } from "@legion/contracts";
+import { readDispatchPayload } from "@legion/contracts/dispatch-api-targeted";
 import { renderInbound } from "../delivery";
 import { parseFrameJSON } from "../frame-json";
 

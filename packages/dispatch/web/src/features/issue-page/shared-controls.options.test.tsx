@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
-import type { ArtifactRebuildReport } from "@legion/contracts";
+import type { ArtifactRebuildReport } from "@legion/contracts/dispatch-api";
 import { useQuery } from "@tanstack/react-query";
 import {
   act,

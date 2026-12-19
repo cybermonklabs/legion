@@ -7,7 +7,7 @@
  * written (`capturedBlocks`), which dispatch-replay.ts asks with no write. It answers no write.
  */
 import { randomUUID } from "node:crypto";
-import { issueProject } from "@legion/contracts";
+import { issueProject } from "@legion/contracts/subject-project";
 import type { MetPaths } from "./approval-paths";
 import { brokenPointers } from "./block-pointers";
 import { type CaseBlockSchema, stagedBlockSchema } from "./block-schema";

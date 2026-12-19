@@ -6,7 +6,7 @@
 // (`specCheckResultsCommand`). result-commands.ts runs both (`resultCommand`,
 // `resultsCommand`), and job-result.ts runs a job's record.
 
-import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
+import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts/dispatch-api";
 import type { DispatchClient } from "../dispatch-http";
 import { printable, printableJson } from "../runner-log";
 import { printsJson } from "./as-of";

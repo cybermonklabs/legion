@@ -1,9 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import {
-  type CommentWriteResponse,
-  type EditArtifactResponse,
-  IDEMPOTENCY_KEY_IN_FLIGHT,
-} from "@legion/contracts";
+import type { CommentWriteResponse, EditArtifactResponse } from "@legion/contracts/dispatch-api";
+import { IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts/dispatch-api-constants";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";

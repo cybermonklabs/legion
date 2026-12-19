@@ -7,7 +7,7 @@
 // extension, and starts and resets this state around each row (`advanceRowGeneration`,
 // `resetNatsStandIn`).
 import { AsyncLocalStorage } from "node:async_hooks";
-import { BUS_UNANSWERED_PREFIX } from "@legion/contracts";
+import { BUS_UNANSWERED_PREFIX } from "@legion/contracts/envoy-session";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { subjectsOverlap } from "@legion/envoy-client/stream-topics";

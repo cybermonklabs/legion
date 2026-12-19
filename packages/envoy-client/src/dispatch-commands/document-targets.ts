@@ -1,4 +1,4 @@
-import type { Artifact, ArtifactBlock } from "@legion/contracts";
+import type { Artifact, ArtifactBlock } from "@legion/contracts/dispatch-api";
 import { commandLine } from "../dispatch-command";
 import type { AsOfRead, DispatchClient, DocumentRead } from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";

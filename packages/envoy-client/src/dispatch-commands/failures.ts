@@ -1,4 +1,4 @@
-import { ISSUE_UPDATE_PATCH_FIELDS } from "@legion/contracts";
+import { ISSUE_UPDATE_PATCH_FIELDS } from "@legion/contracts/dispatch-tools";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { commandLine } from "../dispatch-command";
 import {

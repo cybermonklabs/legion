@@ -7,7 +7,7 @@ import type {
   AgentStreamSettingsReported,
   AgentStreamToolResult,
   AgentStreamTurnFrame,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
 import {
   agentStreamDeliveredHeading,
   compareAgentStreamHistoryPosition,

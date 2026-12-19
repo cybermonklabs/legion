@@ -21,7 +21,7 @@ import {
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { stubDeviceLoginBroker } from "@legion/cipher-client/test/device-logins";
-import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts";
+import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts/dispatch-api-constants";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type FakeDispatchCall, startFakeDispatch } from "../../test/fake-dispatch";
 import { keyedLayer } from "../../test/keyed-layer";

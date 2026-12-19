@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts/dispatch-api-events";
 import {
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
-  type DispatchEvent,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 
 import { bearerCredential } from "../bearer";
 import {

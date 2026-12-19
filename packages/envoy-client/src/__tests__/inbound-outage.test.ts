@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BUS_UNANSWERED_PREFIX } from "@legion/contracts";
+import { BUS_UNANSWERED_PREFIX } from "@legion/contracts/envoy-session";
 import { envoyNoticeText } from "../delivery-ledger";
 import {
   type InboundOutage,

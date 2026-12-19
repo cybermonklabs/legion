@@ -8,9 +8,9 @@ import {
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
-  legacyDispatchIssueSubject,
-  PICTURE_PLACEHOLDER,
-} from "@legion/contracts"
+} from "@legion/contracts/agent-stream"
+import { PICTURE_PLACEHOLDER } from "@legion/contracts/dispatch-text-rules"
+import { legacyDispatchIssueSubject } from "@legion/contracts/subject"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import {
   temporaryDirectories,

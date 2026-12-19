@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { IssueCheckResults } from "@legion/contracts";
+import type { IssueCheckResults } from "@legion/contracts/dispatch-api";
 import { formatCheckResults } from "../dispatch-commands/check-results";
 
 // results-each-head.test.ts holds `dispatch results` to the line of each open head under a

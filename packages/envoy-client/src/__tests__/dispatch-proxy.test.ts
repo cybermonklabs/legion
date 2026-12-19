@@ -23,10 +23,10 @@ import { connect, createServer, type Socket } from "node:net";
 import { join, posix } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
-  dispatchToolSpecs,
   IDEMPOTENCY_KEY_HEADER,
   NO_ROUTE_MESSAGE_PREFIX,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import { dispatchToolSpecs } from "@legion/contracts/dispatch-tools";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { bearerCredential } from "../bearer";

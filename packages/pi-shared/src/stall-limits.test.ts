@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { LEGION_ROLES } from "@legion/contracts";
+import { LEGION_ROLES } from "@legion/contracts/legion-roles";
 import {
   DEFAULT_STALL_LIMITS,
   defaultCallBoundMs,

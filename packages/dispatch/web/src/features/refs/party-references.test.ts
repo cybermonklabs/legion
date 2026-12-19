@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import { referenceReading } from "@legion/contracts";
+import { referenceReading } from "@legion/contracts/dispatch-mentions";
 
 import { replyPrefill, seededDraft } from "../conversation/composer-draft";
 

@@ -1,12 +1,13 @@
 import type {
   AskRead,
-  AskUrgency,
   AskWithTrees,
   CreateAskInput,
   EditAskInput,
   OpenAsk,
-} from "@legion/contracts";
-import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
+} from "@legion/contracts/dispatch-api";
+import type { AskUrgency } from "@legion/contracts/dispatch-api-core";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
 import { textHead } from "../ask-answer";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";

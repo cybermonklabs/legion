@@ -10,7 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
-import { collectClassTokens } from "../../theme/classes-in-build-css";
+import { collectClassTokens } from "../../theme/class-strings";
 import { ruleDeclarations, topLevelBlocks, withoutComments } from "../../theme/css-source";
 import { isRawColorUtility } from "../../theme/raw-color-pattern";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

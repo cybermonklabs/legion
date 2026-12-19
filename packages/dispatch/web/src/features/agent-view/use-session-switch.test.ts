@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import { NO_LIVE_SESSION } from "@legion/contracts";
+import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type { Message, MessageDelivery, MessageRead } from "../../api/types";

@@ -7,7 +7,7 @@ import {
   AGENT_STREAM_TRANSCRIPT_SEQ,
   type AgentStreamConversationFrame,
   type AgentStreamFrame,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
 
 import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
 import {

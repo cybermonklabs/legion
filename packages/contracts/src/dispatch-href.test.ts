@@ -46,7 +46,7 @@ test("the golden table covers both item shapes on every document path", () => {
 test("the Go reader's table is the same table", async () => {
   // `packages/envoy/internal/dispatch/text` cannot import TypeScript, so it walks a JSON copy.
   // Regenerate it from here rather than editing it:
-  //   bun -e 'import {DISPATCH_HREF_REFERENCES as t} from "@legion/contracts";
+  //   bun -e 'import {DISPATCH_HREF_REFERENCES as t} from "@legion/contracts/dispatch-href";
   //           console.log(JSON.stringify(t, null, 2))' > <that file>
   const path = new URL(
     "../../envoy/internal/dispatch/text/testdata/dispatch-href-references.json",

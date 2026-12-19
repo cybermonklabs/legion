@@ -1,4 +1,3 @@
-import type { MessageDeliveryMode } from "@legion/contracts";
 import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
@@ -7,6 +6,7 @@ import {
   type DeliveryAttemptState,
   POSSIBLY_DELIVERED_CAUSES,
 } from "@legion/contracts/dispatch-api-constants";
+import type { MessageDeliveryMode } from "@legion/contracts/dispatch-api-limits";
 
 import type { AgentPart } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";

@@ -4,7 +4,7 @@
 // as, the person's approval of a spec, the filing of a world issue, the requests made as the agent
 // bearer, and every handoff record of an issue. e2e/api.ts, which this module imports, reads its
 // port (DISPATCH_E2E_PORT) when it loads.
-import type { Handoff, HandoffSummary } from "@legion/contracts";
+import type { Handoff, HandoffSummary } from "@legion/contracts/dispatch-api";
 import {
   answerAsk,
   baseUrl,

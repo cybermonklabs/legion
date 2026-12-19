@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { IDEMPOTENCY_KEY_COMMITTED, IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts";
+import {
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_IN_FLIGHT,
+} from "@legion/contracts/dispatch-api-constants";
 import type { Page, Route } from "@playwright/test";
 
 import { MESSAGE_REFUSED, refusePosts, WRITE_REFUSED } from "../sends";

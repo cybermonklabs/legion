@@ -11,7 +11,7 @@ import {
   compareAgentStreamHistoryPosition,
   isAgentStreamHistoryTie,
   parseAgentStreamHistoryRequest,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
 import { type AgentStreamHistoryRead, AgentStreamPublisher } from "./agent-stream";
 import { HistoryFrames } from "./agent-stream-history";
 

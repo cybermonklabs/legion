@@ -1,9 +1,7 @@
-import {
-  type Actor,
-  actorActText,
-  serviceSubjectLabel,
-  type WrittenActor,
-} from "@legion/contracts";
+import { actorActText } from "@legion/contracts/actor-label";
+import type { Actor } from "@legion/contracts/dispatch-api";
+import { serviceSubjectLabel } from "@legion/contracts/dispatch-api-constants";
+import type { WrittenActor } from "@legion/contracts/dispatch-api-core";
 
 /** How an event, comment, message or ask author reads in the tools: `<kind> <id>`, plus
  *  ` (as <namespace>/<name>)` — the verified service token's subject through

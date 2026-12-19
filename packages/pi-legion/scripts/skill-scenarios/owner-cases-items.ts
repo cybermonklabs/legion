@@ -6,7 +6,7 @@
  * owner-cases-score.ts scores a run on them (ownerCases), and owner-cases-panels.ts holds the
  * judges of the items no program decides.
  */
-import { issueProject } from "@legion/contracts";
+import { issueProject } from "@legion/contracts/subject-project";
 import {
   newestPlans,
   type OwnerCasesEvidence,

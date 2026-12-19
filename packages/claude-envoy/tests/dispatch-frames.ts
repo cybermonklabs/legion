@@ -5,7 +5,7 @@
  * carries it, with the same words and author and no delivery at all. Both are rendered by the
  * real renderer (`renderInbound`) into the card the session is handed.
  */
-import { legacyAgentSubject } from "@legion/contracts"
+import { legacyAgentSubject } from "@legion/contracts/subject"
 
 /** The owner topic a person's message on issue CORE-1 is published on. */
 export const ISSUE_MESSAGE_TOPIC = "notifications.dispatch.issue.CORE-1.message"

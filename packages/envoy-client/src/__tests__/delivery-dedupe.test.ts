@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 import { createDeliveryDedupe, DELIVERY_DEDUPE_KEY_LIMIT } from "../delivery";
 
 // The listener mints a fresh event id for every send, so a re-send of one message - a Dispatch

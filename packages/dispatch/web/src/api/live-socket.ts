@@ -13,7 +13,7 @@
 // the page's build, since a browser sets no header on a websocket, and Dispatch closes the socket of
 // a retired build with 4002: the page stops reconnecting and asks the shell for a reload.
 
-import type { AgentStreamResponder } from "@legion/contracts";
+import type { AgentStreamResponder } from "@legion/contracts/agent-stream";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import {
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,

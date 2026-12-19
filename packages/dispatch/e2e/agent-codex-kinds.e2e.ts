@@ -12,13 +12,13 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import {
-  type AgentStreamFrame,
-  type AgentStreamMessage,
-  type AgentStreamPart,
-  type AgentStreamToolResult,
-  DELIVERY_CAPABILITIES,
-} from "@legion/contracts";
+import type {
+  AgentStreamFrame,
+  AgentStreamMessage,
+  AgentStreamPart,
+  AgentStreamToolResult,
+} from "@legion/contracts/agent-stream";
+import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 
 import { type FakeSession, setLiveSessions } from "./agents";

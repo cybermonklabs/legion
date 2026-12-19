@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { ArtifactBlock } from "@legion/contracts";
+import type { ArtifactBlock } from "@legion/contracts/dispatch-api";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,

@@ -20,7 +20,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import path from "node:path";
-import { issueProject } from "@legion/contracts";
+import { issueProject } from "@legion/contracts/subject-project";
 import {
   type CaseRecords,
   ownerCasesRun,

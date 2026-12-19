@@ -1,5 +1,6 @@
 /** @stack real broadcast sends, server-side exclusion, retry and idempotency */
-import { NO_LIVE_SESSION, shortSessionId } from "@legion/contracts";
+import { shortSessionId } from "@legion/contracts/actor-label";
+import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import {

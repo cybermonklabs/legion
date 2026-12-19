@@ -1,12 +1,12 @@
 import { resolve } from "node:path";
-import type { Artifact } from "@legion/contracts";
+import type { Artifact } from "@legion/contracts/dispatch-api";
 import {
   ARTIFACT_NAME_EXISTS_RULE,
   artifactKindConflictRule,
   fileNameExistsRule,
   uploadStoredName,
   uploadTypeFrom,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-tools-constants";
 import { actorText } from "../actor-text";
 import { sniffPictureType } from "../dispatch-pictures";
 

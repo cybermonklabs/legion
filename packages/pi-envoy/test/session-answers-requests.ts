@@ -1,7 +1,7 @@
 // The messages and requests the `withSessionAnswers` cases are built from. Two suites share them:
 // `src/session-answers-context.test.ts`, whose reads are scripted, and
 // `src/session-answers-read.test.ts`, whose reads go through the real `readSessionAnswers`.
-import type { SessionAnswer } from "@legion/contracts";
+import type { SessionAnswer } from "@legion/contracts/dispatch-api";
 import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import type { CarriedAnswers, SessionAnswersRequest } from "../src/session-answers-context";
 import { NO_TAKES } from "../src/untaken-messages";

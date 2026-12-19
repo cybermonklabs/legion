@@ -4,12 +4,6 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
-    ".": {
-      "types": "./src/index.ts",
-      "bun": "./src/index.ts",
-      "browser": "./src/index.ts",
-      "default": "./dist/index.js"
-    },
     "./actor-label": {
       "types": "./src/actor-label.ts",
       "bun": "./src/actor-label.ts",
@@ -231,10 +225,182 @@
       "bun": "./src/text-cut.ts",
       "browser": "./src/text-cut.ts",
       "default": "./dist/text-cut.js"
+    },
+    "./block-schema.generated": {
+      "types": "./src/block-schema.generated.ts",
+      "bun": "./src/block-schema.generated.ts",
+      "browser": "./src/block-schema.generated.ts",
+      "default": "./dist/block-schema.generated.js"
+    },
+    "./check-results-words": {
+      "types": "./src/check-results-words.ts",
+      "bun": "./src/check-results-words.ts",
+      "browser": "./src/check-results-words.ts",
+      "default": "./dist/check-results-words.js"
+    },
+    "./dispatch-api-asks": {
+      "types": "./src/dispatch-api-asks.ts",
+      "bun": "./src/dispatch-api-asks.ts",
+      "browser": "./src/dispatch-api-asks.ts",
+      "default": "./dist/dispatch-api-asks.js"
+    },
+    "./dispatch-api-comments": {
+      "types": "./src/dispatch-api-comments.ts",
+      "bun": "./src/dispatch-api-comments.ts",
+      "browser": "./src/dispatch-api-comments.ts",
+      "default": "./dist/dispatch-api-comments.js"
+    },
+    "./dispatch-api-core": {
+      "types": "./src/dispatch-api-core.ts",
+      "bun": "./src/dispatch-api-core.ts",
+      "browser": "./src/dispatch-api-core.ts",
+      "default": "./dist/dispatch-api-core.js"
+    },
+    "./dispatch-api-delivery": {
+      "types": "./src/dispatch-api-delivery.ts",
+      "bun": "./src/dispatch-api-delivery.ts",
+      "browser": "./src/dispatch-api-delivery.ts",
+      "default": "./dist/dispatch-api-delivery.js"
+    },
+    "./dispatch-api-documents": {
+      "types": "./src/dispatch-api-documents.ts",
+      "bun": "./src/dispatch-api-documents.ts",
+      "browser": "./src/dispatch-api-documents.ts",
+      "default": "./dist/dispatch-api-documents.js"
+    },
+    "./dispatch-api-events": {
+      "types": "./src/dispatch-api-events.ts",
+      "bun": "./src/dispatch-api-events.ts",
+      "browser": "./src/dispatch-api-events.ts",
+      "default": "./dist/dispatch-api-events.js"
+    },
+    "./dispatch-api-inbox": {
+      "types": "./src/dispatch-api-inbox.ts",
+      "bun": "./src/dispatch-api-inbox.ts",
+      "browser": "./src/dispatch-api-inbox.ts",
+      "default": "./dist/dispatch-api-inbox.js"
+    },
+    "./dispatch-api-issues": {
+      "types": "./src/dispatch-api-issues.ts",
+      "bun": "./src/dispatch-api-issues.ts",
+      "browser": "./src/dispatch-api-issues.ts",
+      "default": "./dist/dispatch-api-issues.js"
+    },
+    "./dispatch-api-live": {
+      "types": "./src/dispatch-api-live.ts",
+      "bun": "./src/dispatch-api-live.ts",
+      "browser": "./src/dispatch-api-live.ts",
+      "default": "./dist/dispatch-api-live.js"
+    },
+    "./dispatch-api-messages": {
+      "types": "./src/dispatch-api-messages.ts",
+      "bun": "./src/dispatch-api-messages.ts",
+      "browser": "./src/dispatch-api-messages.ts",
+      "default": "./dist/dispatch-api-messages.js"
+    },
+    "./dispatch-api-refs": {
+      "types": "./src/dispatch-api-refs.ts",
+      "bun": "./src/dispatch-api-refs.ts",
+      "browser": "./src/dispatch-api-refs.ts",
+      "default": "./dist/dispatch-api-refs.js"
+    },
+    "./dispatch-api-requests": {
+      "types": "./src/dispatch-api-requests.ts",
+      "bun": "./src/dispatch-api-requests.ts",
+      "browser": "./src/dispatch-api-requests.ts",
+      "default": "./dist/dispatch-api-requests.js"
+    },
+    "./dispatch-api-search": {
+      "types": "./src/dispatch-api-search.ts",
+      "bun": "./src/dispatch-api-search.ts",
+      "browser": "./src/dispatch-api-search.ts",
+      "default": "./dist/dispatch-api-search.js"
+    },
+    "./dispatch-api-sessions": {
+      "types": "./src/dispatch-api-sessions.ts",
+      "bun": "./src/dispatch-api-sessions.ts",
+      "browser": "./src/dispatch-api-sessions.ts",
+      "default": "./dist/dispatch-api-sessions.js"
+    },
+    "./dispatch-api-targeted": {
+      "types": "./src/dispatch-api-targeted.ts",
+      "bun": "./src/dispatch-api-targeted.ts",
+      "browser": "./src/dispatch-api-targeted.ts",
+      "default": "./dist/dispatch-api-targeted.js"
+    },
+    "./dispatch-api-user": {
+      "types": "./src/dispatch-api-user.ts",
+      "bun": "./src/dispatch-api-user.ts",
+      "browser": "./src/dispatch-api-user.ts",
+      "default": "./dist/dispatch-api-user.js"
+    },
+    "./dispatch-block-reader": {
+      "types": "./src/dispatch-block-reader.ts",
+      "bun": "./src/dispatch-block-reader.ts",
+      "browser": "./src/dispatch-block-reader.ts",
+      "default": "./dist/dispatch-block-reader.js"
+    },
+    "./dispatch-code-ranges": {
+      "types": "./src/dispatch-code-ranges.ts",
+      "bun": "./src/dispatch-code-ranges.ts",
+      "browser": "./src/dispatch-code-ranges.ts",
+      "default": "./dist/dispatch-code-ranges.js"
+    },
+    "./dispatch-reading-surfaces": {
+      "types": "./src/dispatch-reading-surfaces.ts",
+      "bun": "./src/dispatch-reading-surfaces.ts",
+      "browser": "./src/dispatch-reading-surfaces.ts",
+      "default": "./dist/dispatch-reading-surfaces.js"
+    },
+    "./envelope": {
+      "types": "./src/envelope.ts",
+      "bun": "./src/envelope.ts",
+      "browser": "./src/envelope.ts",
+      "default": "./dist/envelope.js"
+    },
+    "./envoy-session": {
+      "types": "./src/envoy-session.ts",
+      "bun": "./src/envoy-session.ts",
+      "browser": "./src/envoy-session.ts",
+      "default": "./dist/envoy-session.js"
+    },
+    "./slack": {
+      "types": "./src/slack.ts",
+      "bun": "./src/slack.ts",
+      "browser": "./src/slack.ts",
+      "default": "./dist/slack.js"
+    },
+    "./subject": {
+      "types": "./src/subject.ts",
+      "bun": "./src/subject.ts",
+      "browser": "./src/subject.ts",
+      "default": "./dist/subject.js"
+    },
+    "./subject-project": {
+      "types": "./src/subject-project.ts",
+      "bun": "./src/subject-project.ts",
+      "browser": "./src/subject-project.ts",
+      "default": "./dist/subject-project.js"
+    },
+    "./tool-schema": {
+      "types": "./src/tool-schema.ts",
+      "bun": "./src/tool-schema.ts",
+      "browser": "./src/tool-schema.ts",
+      "default": "./dist/tool-schema.js"
+    },
+    "./going": {
+      "types": "./src/going.ts",
+      "bun": "./src/going.ts",
+      "browser": "./src/going.ts",
+      "default": "./dist/going.js"
+    },
+    "./legion-handoff": {
+      "types": "./src/legion-handoff.ts",
+      "bun": "./src/legion-handoff.ts",
+      "browser": "./src/legion-handoff.ts",
+      "default": "./dist/legion-handoff.js"
     }
   },
-  "main": "dist/index.js",
-  "types": "src/index.ts",
   "//": [
     "test: --timeout 20000 is at least twice the slowest row or hook that runs under it without a guard of its own. #4437 read this package under 8 busy loops on 2 CPUs (its package.json at 439c866a9c67; at its round-4 tree 24b2e96b28, three runs in builds Job g4b-co-first, legion-load-run-8zsvp, 2026-11-21, each hook timed by a preload the Job's patch added, since Bun prints no hook times): no row took longer than 9,109.10 ms, gen-api > a hand-edit of packages/contracts/src/dispatch-api.generated.ts makes --check fail, naming it (a row main has since replaced), so 20000 holds twice every row that run read; the slowest hook, the row-deadline preload's afterEach, 78.17 ms. At main 91e57a4886 with this change (two runs of this command in an issue pod, 2 CPUs, beside the pod's other agents with no load added, the junit report's row times), the slowest row without a guard of its own, legion-api.test.ts's every Go-written fixture parses to a value equal to the file, read 187.55 and 169.72 ms. No row of this package waits through @legion/test-fixtures/wait. These rows keep the guard of their own that main gave them, because each runs real programs with no time limit per command: gen-api.test.ts's two rows that run the generator (openapi-typescript) their 120,000 ms, gen-go.test.ts's rows (the generator, through gofmt) their 120,000 ms, adopt-api-layout.test.ts's rows (the script, git and jj) their 60,000 ms, and build-entries.test.ts's two build rows (bun build) their 60,000 ms. In those two runs they read at most 1,826.00, 653.80, 1,209.18 and 194.51 ms."
   ],
@@ -242,8 +408,8 @@
     "gen:go": "bun run scripts/gen-go.ts",
     "check:go": "bun run scripts/gen-go.ts --check",
     "gen:api": "bun run scripts/gen-api.ts",
-    "build": "bun build src/index.ts src/repo.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/legion-api.ts src/trailing-slash.ts src/actor-label.ts src/agent-stream.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/github-addresses.ts src/github-repository-names.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/log-text.ts src/held-secrets.ts src/daemon-contract.ts src/daemon-api-records.ts src/http-status.ts src/elapsed-text.ts src/ids.ts src/text-cut.ts --root src --outdir dist --target bun --format esm",
-    "build:dispatch": "bun build src/index.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/actor-label.ts src/agent-stream.ts src/claim-holds.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/github-addresses.ts src/github-repository-names.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/http-status.ts src/legion-api.ts src/elapsed-text.ts src/ids.ts src/text-cut.ts --root src --outdir dist --target bun --format esm",
+    "build": "bun build src/repo.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/legion-api.ts src/trailing-slash.ts src/actor-label.ts src/agent-stream.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/github-addresses.ts src/github-repository-names.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/log-text.ts src/held-secrets.ts src/daemon-contract.ts src/daemon-api-records.ts src/http-status.ts src/elapsed-text.ts src/ids.ts src/text-cut.ts src/block-schema.generated.ts src/check-results-words.ts src/dispatch-api-asks.ts src/dispatch-api-comments.ts src/dispatch-api-core.ts src/dispatch-api-delivery.ts src/dispatch-api-documents.ts src/dispatch-api-events.ts src/dispatch-api-inbox.ts src/dispatch-api-issues.ts src/dispatch-api-live.ts src/dispatch-api-messages.ts src/dispatch-api-refs.ts src/dispatch-api-requests.ts src/dispatch-api-search.ts src/dispatch-api-sessions.ts src/dispatch-api-targeted.ts src/dispatch-api-user.ts src/dispatch-block-reader.ts src/dispatch-code-ranges.ts src/dispatch-reading-surfaces.ts src/envelope.ts src/envoy-session.ts src/slack.ts src/subject.ts src/subject-project.ts src/tool-schema.ts src/going.ts src/legion-handoff.ts --root src --outdir dist --target bun --format esm",
+    "build:dispatch": "bun build src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/actor-label.ts src/agent-stream.ts src/claim-holds.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/github-addresses.ts src/github-repository-names.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/http-status.ts src/legion-api.ts src/elapsed-text.ts src/ids.ts src/text-cut.ts src/block-schema.generated.ts src/check-results-words.ts src/dispatch-api.ts src/dispatch-api-asks.ts src/dispatch-api-comments.ts src/dispatch-api-core.ts src/dispatch-api-delivery.ts src/dispatch-api-documents.ts src/dispatch-api-events.ts src/dispatch-api-inbox.ts src/dispatch-api-issues.ts src/dispatch-api-live.ts src/dispatch-api-messages.ts src/dispatch-api-refs.ts src/dispatch-api-requests.ts src/dispatch-api-search.ts src/dispatch-api-sessions.ts src/dispatch-api-user.ts src/dispatch-code-ranges.ts src/dispatch-reading-surfaces.ts src/envelope.ts src/subject.ts --root src --outdir dist --target bun --format esm",
     "typecheck": "bun scripts/gen-api.ts && bunx tsc --noEmit",
     "test": "bun test --timeout 20000 --preload @legion/test-fixtures/row-deadline",
     "lint": "bunx biome check src/ schemas/"

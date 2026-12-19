@@ -121,7 +121,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { controllerToken, isLegionRole, legionProjectToken, roleToken } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASES,
@@ -144,6 +143,12 @@ import {
   LegionTaskStopRequest,
   LegionWaveReleaseRequest,
 } from "@legion/contracts/legion-api";
+import {
+  controllerToken,
+  isLegionRole,
+  legionProjectToken,
+  roleToken,
+} from "@legion/contracts/legion-roles";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
 import pkg from "../../package.json";

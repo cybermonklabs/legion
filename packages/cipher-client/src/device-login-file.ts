@@ -33,7 +33,10 @@ import {
 } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { DISPATCH_SIGN_IN_SCOPES, type DispatchSignInScope } from "@legion/contracts";
+import {
+  DISPATCH_SIGN_IN_SCOPES,
+  type DispatchSignInScope,
+} from "@legion/contracts/dispatch-api-constants";
 import { holdSecret } from "@legion/contracts/held-secrets";
 import {
   DEVICE_LOGIN_MOST_BYTES,

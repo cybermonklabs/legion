@@ -1,5 +1,5 @@
 /** @stack real unresponsive, takeable and a second agent's refusal are server decisions */
-import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts";
+import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 
 import { agentRow, setLiveSessions, setSessionLastSeen, setSessionState } from "./agents";
 import {

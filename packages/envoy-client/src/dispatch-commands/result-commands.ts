@@ -5,7 +5,7 @@
 // (`resultCommand`, `resultsCommand`), and whether the CLI's dry run of a call asks Dispatch
 // (`dryRunAsksDispatch`). The project form of both (`--project`) is spec-check-results.ts's.
 
-import type { CheckResultRecorded } from "@legion/contracts";
+import type { CheckResultRecorded } from "@legion/contracts/dispatch-api";
 import { actorText } from "../actor-text";
 import { printableJson, printableLine, printableStrings } from "../runner-log";
 import { printsJson } from "./as-of";

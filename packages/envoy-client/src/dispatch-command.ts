@@ -2,9 +2,9 @@ import {
   type DispatchToolSpec,
   dispatchToolSchema,
   dispatchToolSpecs,
-  zodSchemaApi,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-tools";
 import { goBlankPattern } from "@legion/contracts/go-blank";
+import { zodSchemaApi } from "@legion/contracts/tool-schema";
 import { z } from "zod";
 import {
   ENVOY_CREDENTIAL_COMMAND,

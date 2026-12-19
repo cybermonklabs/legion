@@ -1,6 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import type { RumEvent } from "@datadog/browser-rum-slim";
-import type { AgentStreamFrame } from "@legion/contracts";
+import type { AgentStreamFrame } from "@legion/contracts/agent-stream";
 import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_TIMING_HEADER,

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isPendingPictureAddress } from "@legion/contracts";
+import { isPendingPictureAddress } from "@legion/contracts/dispatch-text-rules";
 import { redoDepth, undoDepth } from "@milkdown/kit/prose/history";
 import type { Node } from "@milkdown/kit/prose/model";
 import { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";

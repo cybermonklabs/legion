@@ -9,7 +9,7 @@
  * The route answers no comment on an ask: those are the ask's, and come with the asks read
  * (`thread.replies`).
  */
-import type { CommentThreadPage, CommentThreadRow } from "@legion/contracts";
+import type { CommentThreadPage, CommentThreadRow } from "@legion/contracts/dispatch-api";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { type InfiniteData, infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
 import { useMemo } from "react";

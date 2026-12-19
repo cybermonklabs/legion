@@ -3,7 +3,7 @@ import {
   agentStreamCardOrigin,
   isAgentStreamEventId,
   isAgentStreamPiCardId,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
 import {
   type AttachmentExpectation,

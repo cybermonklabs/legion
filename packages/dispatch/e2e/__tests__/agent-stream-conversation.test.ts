@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 
 import { agentStreamConversationAtLimit } from "../api";
 

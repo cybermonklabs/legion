@@ -1,4 +1,4 @@
-import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts/agent-stream";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";

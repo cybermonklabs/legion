@@ -1,4 +1,4 @@
-import type { MessageDeliveryMode } from "@legion/contracts";
+import type { MessageDeliveryMode } from "@legion/contracts/dispatch-api-limits";
 import type { MutationKey } from "@tanstack/react-query";
 
 import type { AgentMessageSource } from "../../api/client";

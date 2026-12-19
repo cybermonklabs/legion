@@ -63,7 +63,7 @@
  * (`packages/envoy/internal/dispatch/delivery/github_addresses_test.go`) holds `citedIssues` to
  * the copy. Regenerate the copy from `packages/contracts` after a change to a row:
  *
- *     bun -e 'import {GITHUB_ADDRESSES as t} from "@legion/contracts";
+ *     bun -e 'import {GITHUB_ADDRESSES as t} from "@legion/contracts/github-addresses";
  *             console.log(JSON.stringify(t, null, 2))' \
  *       > ../envoy/internal/dispatch/delivery/testdata/github-addresses.json &&
  *       bunx biome format --write \

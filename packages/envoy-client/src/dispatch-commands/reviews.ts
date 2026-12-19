@@ -1,4 +1,4 @@
-import type { ArtifactReview } from "@legion/contracts";
+import type { ArtifactReview } from "@legion/contracts/dispatch-api";
 import { actorText } from "../actor-text";
 import { commandLine } from "../dispatch-command";
 import {

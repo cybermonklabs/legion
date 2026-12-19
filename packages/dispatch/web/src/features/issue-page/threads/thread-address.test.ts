@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
+import type { MessageThreadPage } from "@legion/contracts/dispatch-api";
 
 import type { MessageRead } from "../../../api/types";
 import messagesBareBody from "./fixtures/messages-bare.json";

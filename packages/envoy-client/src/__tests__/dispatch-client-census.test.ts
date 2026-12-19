@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENCY_KEY_PATTERN } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
+import { IDEMPOTENCY_KEY_PATTERN } from "@legion/contracts/dispatch-api-limits";
 import { keyedLayer } from "../../test/keyed-layer";
 import { leastAnswerFor } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";

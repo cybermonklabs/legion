@@ -1,4 +1,4 @@
-import type { ClaimHolderLiveness, ClaimHolding } from "@legion/contracts";
+import type { ClaimHolderLiveness, ClaimHolding } from "@legion/contracts/claim-holds";
 import { claimHolds, claimTakeableAt, claimTakeableNow } from "@legion/contracts/claim-holds";
 import type { ReactNode } from "react";
 

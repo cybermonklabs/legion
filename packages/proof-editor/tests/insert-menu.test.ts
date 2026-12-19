@@ -1,6 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { isPendingPictureAddress } from "@legion/contracts";
-import { PICTURE_ACCEPT } from "@legion/contracts/dispatch-text-rules";
+import { isPendingPictureAddress, PICTURE_ACCEPT } from "@legion/contracts/dispatch-text-rules";
 import { AllSelection, Plugin } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { yUndoPluginKey } from "y-prosemirror";

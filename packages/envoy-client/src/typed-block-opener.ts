@@ -8,7 +8,8 @@
 // the block's id, so it reads a line as the server does: each rule here is the server's, and a
 // line the server refuses opens nothing.
 
-import { directiveNameChar, runOf, TYPED_BLOCK_ID_SHORTCUT_EXCLUDED } from "@legion/contracts";
+import { directiveNameChar, runOf } from "@legion/contracts/dispatch-block-reader";
+import { TYPED_BLOCK_ID_SHORTCUT_EXCLUDED } from "@legion/contracts/dispatch-block-ref";
 
 /** One attribute as it is written (`#id`, `.class`, `name` or `name="value"`), under the name
  *  Dispatch reads it by: `id` for `#…` and `id="…"`, `class` for `.…`, and its key otherwise. */

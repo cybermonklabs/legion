@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { EnvelopeSchema } from "@legion/contracts";
+import { EnvelopeSchema } from "@legion/contracts/envelope";
 import type { LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api";
 import {
   createEnvoyClient,

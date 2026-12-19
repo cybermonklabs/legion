@@ -11,7 +11,8 @@ import {
 import { type Server as ControlBridge, createServer } from "node:http"
 import { connect as connectSocket } from "node:net"
 import { basename, dirname, join, resolve } from "node:path"
-import { EnvelopeSchema, legacyAgentSubject } from "@legion/contracts"
+import { EnvelopeSchema } from "@legion/contracts/envelope"
+import { legacyAgentSubject } from "@legion/contracts/subject"
 import { createConsumerDelivery } from "@legion/envoy-client/consumer-delivery"
 import { createDeliveryLedger } from "@legion/envoy-client/delivery-ledger"
 import {

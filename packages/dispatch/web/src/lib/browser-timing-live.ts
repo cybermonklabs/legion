@@ -1,4 +1,4 @@
-import type { AgentStreamFrame } from "@legion/contracts";
+import type { AgentStreamFrame } from "@legion/contracts/agent-stream";
 
 import type { BrowserDraws, Draw } from "./browser-timing-draws";
 import { streamId } from "./dispatch-turn-id";

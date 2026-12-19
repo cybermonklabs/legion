@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { legacyAgentSubject, legacyDispatchIssueSubject } from "@legion/contracts";
+import { legacyAgentSubject, legacyDispatchIssueSubject } from "@legion/contracts/subject";
 import { decode } from "@toon-format/toon";
 import { renderInbound } from "../delivery";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";

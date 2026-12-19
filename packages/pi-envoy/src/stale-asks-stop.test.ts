@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { getEventListeners } from "node:events";
-import type { OpenAsk, OpenAsksResponse } from "@legion/contracts";
+import type { OpenAsk, OpenAsksResponse } from "@legion/contracts/dispatch-api";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import {
   clearUpdateAnswered,

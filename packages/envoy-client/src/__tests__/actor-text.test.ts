@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Actor } from "@legion/contracts";
+import type { Actor } from "@legion/contracts/dispatch-api";
 import { actorText } from "../actor-text";
 
 describe("actorText", () => {

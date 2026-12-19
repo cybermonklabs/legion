@@ -10,7 +10,7 @@ import {
   type AgentStreamInterruptAnswer,
   agentStreamFramesSubject,
   parseAgentStreamInterruptAnswer,
-} from "@legion/contracts"
+} from "@legion/contracts/agent-stream"
 import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"

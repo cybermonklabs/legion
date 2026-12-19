@@ -16,7 +16,7 @@ import { createPrivateKey, createPublicKey } from "node:crypto";
 import { readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { BROKER_REQUEST_REASON_MAX } from "@legion/contracts";
+import { BROKER_REQUEST_REASON_MAX } from "@legion/contracts/dispatch-api-core";
 import { holdSecret, scrub } from "@legion/contracts/held-secrets";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";

@@ -1,4 +1,4 @@
-import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
+import { SESSION_HEARTBEAT_MS } from "@legion/contracts/envoy-session";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { bearerCredential, bearerSource, fileBearer, type RequestCredential } from "./bearer";
 import {
