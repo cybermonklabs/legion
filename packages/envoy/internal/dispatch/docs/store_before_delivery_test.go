@@ -1729,6 +1729,42 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 		}
 	})
 
+	// The delete's refusal of an append marks the instance deleted at once and closes its sockets
+	// later, on its own goroutine (refuseDeletedDocumentAppend). A close of the room that comes in
+	// between, an eviction's or a closed issue's (awaitCloseFrames), closes them first, and a
+	// socket's first close stands: it closes each with the delete's own code, so a page with the
+	// capability gets 4410 and opens the fresh copy, and an earlier page gets 4412.
+	t.Run("a close of the room between the delete's refusal and its close gives each socket the delete's code", func(t *testing.T) {
+		t.Parallel()
+		instance := &roomInstance{}
+		capable, closeCapable := context.WithCancelCause(context.Background())
+		defer closeCapable(nil)
+		earlier, closeEarlier := context.WithCancelCause(context.Background())
+		defer closeEarlier(nil)
+		instance.unstoredMu.Lock()
+		instance.bindSocketLocked(&schemaAdmission{cancel: closeCapable})
+		instance.bindSocketLocked(&schemaAdmission{cancel: closeEarlier, earlierPage: true})
+		instance.unstoredMu.Unlock()
+		instance.failDeliveryForDelete(errStoreDropped, false)
+		instance.closeSocketsForStore()
+		for _, socket := range []struct {
+			name string
+			ctx  context.Context
+			want int
+		}{
+			{"a page with the capability", capable, contracts.DocumentDeletedCloseCode},
+			{"an earlier page", earlier, contracts.DocumentAdmissionRevokedCloseCode},
+		} {
+			var closed deleteClose
+			if !errors.As(context.Cause(socket.ctx), &closed) {
+				t.Fatalf("%s's socket was closed with %v, want the delete's close", socket.name, context.Cause(socket.ctx))
+			}
+			if code, _ := closed.CloseCode(); code != socket.want {
+				t.Fatalf("%s's socket was closed with %d, want %d", socket.name, code, socket.want)
+			}
+		}
+	})
+
 	// The releaser lets later messages go with the oldest, whose wait it met. One whose own limit
 	// has passed by then - the releaser can be held up between its wait and the release - stays held
 	// for the releaser's next wait, which answers late. The release counts each position it lets go

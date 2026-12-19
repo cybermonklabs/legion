@@ -342,11 +342,18 @@ func (instance *roomInstance) failDeliveryLocked(cause error) bool {
 
 // closeSocketsForStore closes every socket of the failed instance with the store hold's code
 // (storeHoldClose): ygo drops what each holds and sends it the close frame from the socket's
-// context watcher. A socket that joins later is closed as it joins (bindSocketLocked).
+// context watcher. An instance a delete marked (delivery.deleted: the delete's refusal of its
+// append, whose own close comes later on its goroutine) gives each socket the delete's own code
+// instead (deletedRoomClose), since a socket's first close stands. A socket that joins later is
+// closed as it joins (bindSocketLocked).
 func (instance *roomInstance) closeSocketsForStore() {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
 	for admission := range instance.delivery.sockets {
+		if instance.delivery.deleted {
+			admission.closeFor(deletedRoomClose(admission, instance.delivery.deletedEarlier4410))
+			continue
+		}
 		admission.closeForStore(instance.delivery.failure)
 	}
 }
