@@ -92,14 +92,16 @@ function sampler(session: Session, owned: (record: Record<string, unknown>) => b
 
 /** Sends `count` Sends from the view, each once the turn before has ended at the bridge and on the
  *  page, so each is taken by its echo, and gives how many went through before `until` held or 25
- *  minutes passed. */
+ *  minutes passed. `progress` hears the count after each Send, since a failure ends the stream by
+ *  its throw. */
 async function stream(
   ctx: RowContext,
   session: Session,
   view: LiveView,
   label: string,
   count: number,
-  until: () => boolean = () => false
+  until: () => boolean = () => false,
+  progress: (sent: number) => void = () => {}
 ): Promise<number> {
   const started = Date.now();
   const ended = session.turnsEnded();
@@ -116,8 +118,7 @@ async function stream(
       100
     );
     sent = i;
-    // A failure ends the stream by its throw, so the count so far is kept as it grows.
-    ctx.facts[`${label}Sent`] = sent;
+    progress(sent);
   }
   return sent;
 }
@@ -223,9 +224,12 @@ export async function loadStream(ctx: RowContext): Promise<void> {
     let firstGood: { at: number; line: string } | undefined;
     try {
       // A Send that never gets past F ends its wait here, so the claim below is what fails.
-      pastF = await stream(ctx, session, view, "past", PAST_F).catch((error: unknown) => {
+      let pastSent = 0;
+      pastF = await stream(ctx, session, view, "past", PAST_F, undefined, (sent) => {
+        pastSent = sent;
+      }).catch((error: unknown) => {
         ctx.facts.pastError = String(error);
-        return Number(ctx.facts.pastSent ?? 0);
+        return pastSent;
       });
       const firstHanded = session.lines(
         /Envoy delivery \S+ goes to Claude Code once its client records its handoff/,
