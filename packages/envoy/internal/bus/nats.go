@@ -4574,9 +4574,11 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // ErrNoForwardMsgID before anything is sent. A sender that forwards one
 // envelope again under one MsgId until it is stored leaves the stream one copy per message and
 // recipient, however many attempts it makes, and the stream acknowledges each repeat as a
-// duplicate, which counts as stored. An error here is the publish's own, before any reply could
-// arrive (a refused, denied or invalid forward, a connection that never came back within
-// timeout), or the loss of its connection in its flush (ErrRequestLostWithConnection, sent). A
+// duplicate, which counts as stored. A forward past the max payload its connection advertises is
+// ErrTooLarge before anything is sent, however much of the window is left, when the read of that
+// limit answers. Any other error here is the publish's own, before any reply could arrive (a
+// refused, denied or invalid forward, a connection that never came back within timeout), or the
+// loss of its connection in its flush (ErrRequestLostWithConnection, sent). A
 // forward that loss cut off whose acknowledgement is already in its inbox is returned instead, and
 // its Wait answers that acknowledgement. Every returned forward must be waited for, which releases
 // its reply subscription.
@@ -4611,7 +4613,9 @@ func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, i
 }
 
 // startStoredForward is the publish both forms make, within ctx: the forward to subject under
-// msgID, with its reply inbox subscribed first.
+// msgID, with its reply inbox subscribed first. A forward past the max payload its connection
+// advertises is refused ErrTooLarge before anything is subscribed or sent, however much of ctx is
+// left, when the read of that limit answers (checkEnvelopePayload).
 func (c *Client) startStoredForward(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
@@ -4631,11 +4635,6 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, reconnectWaitEnded(ctx)
 	}
 	conn := watch.conn
-	inbox := conn.NewInbox()
-	replies, err := conn.SubscribeSync(inbox)
-	if err != nil {
-		return nil, c.refusedAtSend(subject, err)
-	}
 	headers := keep.header()
 	if headers == nil {
 		headers = make(nats.Header, 1)
@@ -4643,10 +4642,18 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	headers.Set(nats.MsgIdHdr, msgID)
 	forward := &nats.Msg{
 		Subject: subject,
-		Reply:   inbox,
 		Data:    data,
 		Header:  headers,
 	}
+	if err := checkEnvelopePayload(ctx, conn, forward); err != nil {
+		return nil, err
+	}
+	inbox := conn.NewInbox()
+	replies, err := conn.SubscribeSync(inbox)
+	if err != nil {
+		return nil, c.refusedAtSend(subject, err)
+	}
+	forward.Reply = inbox
 	requestCtx, stopWatching := watch.bound(ctx)
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
 	stopWatching()

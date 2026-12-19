@@ -666,9 +666,10 @@ func readWithin[T any](ctx context.Context, read func() T) (value T, answered bo
 }
 
 // readFloor is how long readWithin waits for a read at the least, whatever its ctx does. It is
-// ConnLockWait outside tests. A row that must have a read answer after its ctx ended, once a held
-// handshake ends, raises it, since under the race detector a handshake can take longer than
-// ConnLockWait to end once it is released.
+// ConnLockWait outside tests. A row that must have a read answer after its ctx ended raises it:
+// one that releases a held handshake, since under the race detector a handshake can take longer
+// than ConnLockWait to end once it is released, and one whose reads run under a window already
+// spent, since a loaded machine can take longer than ConnLockWait to answer them.
 var readFloor atomic.Int64
 
 func init() { readFloor.Store(int64(ConnLockWait)) }

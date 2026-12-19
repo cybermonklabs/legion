@@ -1,0 +1,5 @@
+kind: Fixed
+body: A stored forward (the bus's StartRequestStoredTo and StartRequestStoredWithin) of an envelope past the max payload its connection advertises is refused as too large before anything is subscribed or sent, whatever is left of its window, where the read of that limit answers. Before, a forward under a window already spent was answered that its window had ended, and the size refusal came only from nats.go once the forward was sent.
+time: 2026-12-18T23:50:00Z
+custom:
+    Issue: INFRA-8446

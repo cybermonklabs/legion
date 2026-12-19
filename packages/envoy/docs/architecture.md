@@ -266,7 +266,7 @@ That read waits for nats.go's connection lock until the route's deadline, or unt
 A cached limit refuses nothing by itself; a cache left too low by a reconnect or an INFO update, a read that does not answer because a reconnect or a write holds the lock, and a client with no connected connection give no `413` there, and the route goes on to its usual answers.
 The check sends nothing, and an envelope it refuses is refused before the sender limit or any bus request.
 On the publish route, it follows arming the bus-work budget, whose deadline bounds its read, and precedes reading the deployed stream's subjects.
-It measures only the envelope built so far, not the sender stamp or a keep's headers added later; the size check before each send (`checkEnvelopePayload`) still refuses what crosses the limit with them, and what the early check let through.
+It measures only the envelope built so far, not the sender stamp or a keep's headers added later; the size check that the stored-envelope publish, the core publish and the stored forward each make before they send (`checkEnvelopePayload`) still refuses what crosses the limit with them, and what the early check let through.
 
 A target whose entry the store holds within the gone horizon is resolved whatever its state, so a
 send to an `unresponsive` session is published to its inbox and waits there for it. The `404` is
@@ -344,8 +344,10 @@ proves, else the request's `source_session`. Only a message whose `source` is `a
 and that has a sender is counted. So a message of Dispatch (`dispatch`) or of Envoy itself
 (`envoy`) is not counted, and neither is the Legion daemon's notice, which names no sender. The
 check comes after the request's own checks, the publish route's `ReachesNoSession` 400 included,
-and before the route reads a session, resolves a role, reports a wake or stores anything
-(`senderLimit.admit`).
+and after the `413` of a message past the max payload its connection advertises
+(`refuseTooLargeToPublish`), so a sender at its limit is told the message is too large, not to
+wait; it comes before the route reads a session, resolves a role, reports a wake or stores
+anything (`senderLimit.admit`).
 
 A message that finds its count at 0 is answered `429`, recorded `sender_rate_limited`, and the
 listener stores it nowhere, keeps it for no later holder of a role and reports no wake for it

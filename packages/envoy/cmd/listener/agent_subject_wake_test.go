@@ -1577,6 +1577,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open the registering listener's session registry: %v", err)
 			}
+			t.Cleanup(registrar.StopWatch)
 			// The record names no consumer delivery, so a read of it that answers is the record
 			// path's plain acknowledgement this row reads: a record whose consumer holds the
 			// message would have it held for that consumer (decideConsumerCopy), which
