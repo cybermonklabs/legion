@@ -1901,7 +1901,10 @@ func (got boundedAnswer[T]) raise(log func() *slog.Logger) {
 // sequence space it holds, how many messages are in it, when it was created and how long it keeps
 // a message (its MaxAge, the bucket's TTL; 0 keeps them for good). A KV revision is a stream
 // sequence, so a caller comparing revisions against the bucket's sequence space reads them from
-// here.
+// here. Leader is the server the answer names as the stream's leader, a standalone server naming
+// itself; it is empty when a member of a replicated stream answered from its own store while the
+// stream had no leader (nats-server answers STREAM.INFO so during an election), and such an
+// answer's sequence space can lack a write the stream acknowledged.
 type StreamState struct {
 	Name     string
 	FirstSeq uint64
@@ -1909,6 +1912,7 @@ type StreamState struct {
 	Msgs     uint64
 	Created  time.Time
 	MaxAge   time.Duration
+	Leader   string
 }
 
 // ReadStreamState reads the stream behind kv (one STREAM.INFO) through its jetstream context,
@@ -1933,14 +1937,18 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return StreamState{}, Reconnecting(err)
 	}
 	info := stream.CachedInfo()
-	return StreamState{
+	state := StreamState{
 		Name:     info.Config.Name,
 		FirstSeq: info.State.FirstSeq,
 		LastSeq:  info.State.LastSeq,
 		Msgs:     info.State.Msgs,
 		Created:  info.Created,
 		MaxAge:   info.Config.MaxAge,
-	}, nil
+	}
+	if info.Cluster != nil {
+		state.Leader = info.Cluster.Leader
+	}
+	return state, nil
 }
 
 // ReadHistory reads every revision of key the bucket holds, oldest first, through a watch of the key

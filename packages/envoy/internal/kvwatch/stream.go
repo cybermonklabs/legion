@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // streamProbeInterval is how often a watcher reads its bucket's stream to find the bucket deleted,
@@ -117,13 +119,13 @@ func (w *Watcher) confirmStream(generation uint64) streamCheck {
 	return check
 }
 
-// confirmStreamState is confirmStream, and with streamSame the stream's last sequence the read found
-// (0 with any other finding).
-func (w *Watcher) confirmStreamState(generation uint64) (streamCheck, uint64) {
+// confirmStreamState is confirmStream, and with streamSame the stream's state that read found (the
+// zero state with any other finding).
+func (w *Watcher) confirmStreamState(generation uint64) (streamCheck, bus.StreamState) {
 	w.mu.Lock()
 	if generation != w.generation || w.stopped {
 		w.mu.Unlock()
-		return streamMoot, 0
+		return streamMoot, bus.StreamState{}
 	}
 	kv := w.kv
 	if w.confirming == 0 {
@@ -145,7 +147,7 @@ func (w *Watcher) confirmStreamState(generation uint64) (streamCheck, uint64) {
 	}
 	if generation != w.generation || w.stopped {
 		w.mu.Unlock()
-		return streamMoot, 0
+		return streamMoot, bus.StreamState{}
 	}
 	if err != nil && !gone {
 		ended := w.unread(generation, sent)
@@ -154,7 +156,7 @@ func (w *Watcher) confirmStreamState(generation uint64) (streamCheck, uint64) {
 			w.logger().Warn(w.name+" could not read its bucket's stream for longer than its stale bound; its cache stops following and is re-read once the stream answers",
 				slog.String("bucket", w.bucket), slog.String("error", err.Error()))
 		}
-		return streamUnread, 0
+		return streamUnread, bus.StreamState{}
 	}
 	w.unreadSince = time.Time{}
 	if !gone && state.Created.Equal(w.stream) {
@@ -162,7 +164,7 @@ func (w *Watcher) confirmStreamState(generation uint64) (streamCheck, uint64) {
 			w.confirmedAt = sent
 		}
 		w.mu.Unlock()
-		return streamSame, state.LastSeq
+		return streamSame, state
 	}
 	stopped := w.following || w.reading
 	w.stopFollowing()
@@ -179,7 +181,7 @@ func (w *Watcher) confirmStreamState(generation uint64) (streamCheck, uint64) {
 		w.logger().Info(w.name+" bucket was deleted under its watcher; its cache stops following and is kept until the bucket is created again and read",
 			slog.String("bucket", w.bucket))
 	}
-	return streamReplaced, 0
+	return streamReplaced, bus.StreamState{}
 }
 
 // unread records, under mu, that a read of generation's stream sent at sent got no answer, and

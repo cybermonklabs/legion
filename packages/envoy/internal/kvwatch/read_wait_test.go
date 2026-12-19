@@ -155,10 +155,11 @@ func TestAWatcherOfSomeKeysWaitsOnlyForTheNewestRecordOfItsKeys(t *testing.T) {
 	}
 }
 
-// A read whose stream read after its scan finds no record past what the read applied holds every
-// record stored before its scan ended, and completes with no read of its newest record from the
-// stream's leader: a request per read that a bucket nobody wrote during the read needs no more of
-// than the read's own stream read.
+// A read whose stream read after its scan finds no record past what the read applied, in an answer
+// the stream's leader gave (a standalone server names itself), holds every record stored before its
+// scan ended, and completes with no read of its newest record from the stream's leader: a request
+// per read that a bucket nobody wrote during the read needs no more of than the read's own stream
+// read.
 func TestAReadThatAppliedItsStreamsLastRecordReadsNoNewestRecord(t *testing.T) {
 	t.Parallel()
 	_, kv := bucket(t, testnats.URL(t))
@@ -171,6 +172,50 @@ func TestAReadThatAppliedItsStreamsLastRecordReadsNoNewestRecord(t *testing.T) {
 	if calls := leader.calls.Load(); calls != 0 {
 		t.Fatalf("the read sent %d reads of its newest record from the leader, want none: its stream read found nothing past what it applied", calls)
 	}
+}
+
+// A stream read a member answered while the stream had no leader vouches for no read: during an
+// election nats-server answers STREAM.INFO from a member's own store, whose last sequence can lack
+// a write the stream acknowledged. A read whose post-scan stream read names no leader reads its
+// newest record from the leader although that answer's last sequence is at or below what it
+// applied; with no leader that read fails too, so the read completes nothing, keeps every row and
+// is read again.
+func TestAStreamReadAnsweredWithNoLeaderVouchesForNoRead(t *testing.T) {
+	t.Parallel()
+	_, kv := bucket(t, testnats.URL(t))
+	putKeys(t, kv, "one")
+	leader := leaderReads{KeyValue: kv.Legacy(), real: kv, calls: &atomic.Int32{}, fail: &atomic.Bool{}}
+	leader.fail.Store(true)
+	into := newSeen()
+	into.hold("gone")
+	timers := &pending{}
+	w := kvwatch.New("test cache", bus.NewKeyValue(leader, kv.WatchHandle(), leaderless{JetStream: kv.Streams()}), into,
+		kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
+	t.Cleanup(w.Stop)
+	w.Start()
+	eventually(t, "the read to arm its re-read, or to complete", func() bool {
+		return len(timers.armed(readAgainAfter)) == 1 || len(into.completions()) != 0
+	})
+	if calls, completed := leader.calls.Load(), len(into.completions()); calls != 1 || completed != 0 || !into.has("gone") || w.Following() {
+		t.Fatalf("after a post-scan stream read that named no leader: %d leader reads, %d reads completed, gone row kept %v, Following %v; want one leader read, none completed, the row kept, not following",
+			calls, completed, into.has("gone"), w.Following())
+	}
+}
+
+// leaderless is a JetStream whose reads of the bucket's stream answer as a member of a replicated
+// stream answers while the stream has no leader: the stream's own state, its cluster naming none.
+type leaderless struct {
+	jetstream.JetStream
+}
+
+func (k leaderless) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	stream, err := k.JetStream.Stream(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	info := *stream.CachedInfo()
+	info.Cluster = &jetstream.ClusterInfo{Name: "envoy-nats"}
+	return staleStream{Stream: stream, info: &info}, nil
 }
 
 // A read that waits past its scan's end for the record stored after its create releases readiness

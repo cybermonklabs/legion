@@ -8,6 +8,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // tellScanEnded tells a cache that asks (ScanEnd) that generation's scan has ended at its nil,
@@ -32,21 +34,22 @@ func (w *Watcher) tellScanEnded(generation uint64, read Read) {
 // Then the read must hold every record stored before its scan ended: a record stored after the
 // watch made its consumer, and before the scan's nil, is delivered after that nil, so a read that
 // completed at the nil would follow its bucket without it, and serve a list that leaves out a
-// session another listener registered while this one's read began. Where the stream read found no
-// record past what the read applied, it holds them all and completes now. Otherwise it reads the
-// newest record of its keys the bucket holds (settleFor); when the consumer has not yet delivered
-// that record, completeRead arms the scan's idle wait on idle and returns its sequence, and consume
-// completes the read once its consumer delivers a record at or past it (finishWaitedRead), or
-// reads the bucket again when the consumer delivers nothing for the idle timeout. Otherwise it
-// completes the read now and returns 0. A read of that record that fails completes nothing and is
-// read again.
+// session another listener registered while this one's read began. Where the stream's leader
+// answered that stream read and its last sequence is at or below what the read applied (caughtUp),
+// the read holds them all and completes now. Otherwise it reads the newest record of its keys the
+// bucket holds from the stream's leader (settleFor); when the consumer has not yet delivered that
+// record, completeRead arms the scan's idle wait on idle and returns its sequence, and consume
+// completes the read once its consumer delivers a record at or past it (finishWaitedRead), or reads
+// the bucket again when the consumer delivers nothing for the idle timeout. Otherwise it completes
+// the read now and returns 0. A read of that record that fails, as it does while the stream has no
+// leader, completes nothing and is read again.
 func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{}) uint64 {
-	switch check, lastSeq := w.streamBeforeCompletion(generation); check {
+	switch check, state := w.streamBeforeCompletion(generation); check {
 	case streamReplaced, streamUnread:
 		return 0
 	case streamSame:
 		w.mu.RLock()
-		caughtUp := lastSeq <= w.applied
+		caughtUp := w.caughtUp(state)
 		w.mu.RUnlock()
 		if caughtUp {
 			break
@@ -87,20 +90,29 @@ func (w *Watcher) finishWaitedRead(generation uint64, read Read) {
 // stop took that right from, which finishRead then refuses. Another stream, or none, stops the
 // copy following, and a recreated bucket is read again (confirmStream); a stream read that fails
 // arms the re-read (readAgainLater), as a timed-out scan does. Either completes nothing. With
-// streamSame it reports the stream's last sequence that read found, which says whether any record
-// was stored past what the read applied.
-func (w *Watcher) streamBeforeCompletion(generation uint64) (streamCheck, uint64) {
+// streamSame it reports the stream's state that read found.
+func (w *Watcher) streamBeforeCompletion(generation uint64) (streamCheck, bus.StreamState) {
 	w.mu.RLock()
 	completes := w.completes(generation)
 	w.mu.RUnlock()
 	if !completes {
-		return streamMoot, 0
+		return streamMoot, bus.StreamState{}
 	}
-	check, lastSeq := w.confirmStreamState(generation)
+	check, state := w.confirmStreamState(generation)
 	if check == streamUnread {
 		w.readAgainLater(generation, unconfirmedCause)
 	}
-	return check, lastSeq
+	return check, state
+}
+
+// caughtUp reports, under mu, whether state, a stream read sent once generation's scan ended,
+// says the read already holds every record stored before that read: the answer names the
+// stream's leader and its last sequence is at or below what the read applied. An answer that names
+// no leader came from a member of a replicated stream answering from its own store while the
+// stream had no leader, whose last sequence can lack a write the stream acknowledged, so it says
+// nothing either way.
+func (w *Watcher) caughtUp(state bus.StreamState) bool {
+	return state.Leader != "" && state.LastSeq <= w.applied
 }
 
 // settleFor is the stream sequence a read must have applied a record at or past before it
