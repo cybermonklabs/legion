@@ -16,7 +16,7 @@ body: |-
     route write to such a role or session is refused `400 ROUTE_INVALID`. A read of whether the
     writer may reach the role that fails reads, sends and publishes nothing for the route: the
     attempt fails with `dispatch: could not read whether this post may reach <route>`, and a route
-    write is refused `500 INTERNAL_ERROR`. `GET /api/v1/agents`,
+    write is refused `500 INTERNAL`. `GET /api/v1/agents`,
     `GET /api/v2/agents`, `GET /api/v2/agents/states` and an issue's or a document's subscriber
     list name no session that holds a Legion role of a project the caller does not see,
     `GET /api/v1/agents/known` and `GET /api/v2/known-sessions` answer it with no title, judged by

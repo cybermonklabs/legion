@@ -644,7 +644,7 @@ const heldProjectRead = "select exists (select 1 from projects where key = $1)"
 // send fails saying the read failed, and nothing is stored, sent or published for the route. Bob,
 // PRIV's owner, who reaches PRIV's roles, routes TEST-1 to the reviewer of PRIV-1 and to
 // priv-held-session, the live session that holds that role, and messages each, while every read of
-// whether Dispatch holds a role's project fails. Each route write is answered 500 INTERNAL_ERROR,
+// whether Dispatch holds a role's project fails. Each route write is answered 500 INTERNAL,
 // not 400 ROUTE_INVALID, and TEST-1 keeps no route; each message fails with the text that says the
 // read failed, naming the route, not with the listener's no-holder or no-live-session text, and the
 // listener takes no send. The read failed for each write and each message, so the fault the test

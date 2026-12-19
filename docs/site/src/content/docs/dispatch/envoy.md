@@ -555,7 +555,7 @@ route that does not parse is, so the outbox sends no event of the issue to that 
 whether the writer may reach the role that fails is no answer about the route: a send fails with
 `dispatch: could not read whether this post may reach <route>` and nothing is read, sent or
 published for the route, an answer leaves the party out, and a route write is refused
-`500 INTERNAL_ERROR` and stores nothing.
+`500 INTERNAL` and stores nothing.
 
 The reads of the listener's sessions answer each caller with no session that holds a Legion role
 of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents`,
