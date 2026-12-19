@@ -90,8 +90,7 @@ type CIIntake struct {
 	backoff time.Duration
 	// working counts the held work the intake started and that has not returned (awaitHeldWork).
 	working sync.WaitGroup
-	// open are the messages fetched and not settled, which the watch reads for the ones that left the
-	// stream without being worked (lostCIRanges).
+	// open tracks messages not yet settled so a watch can tell whether the intake is quiet.
 	open ciOpenMessages
 
 	heldMu sync.Mutex
@@ -316,7 +315,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 				}
 				handBack(messages)
 				c.pause(delivering)
-				continue
+				return
 			}
 			stale = false
 			if failed && c.epoch.Load() != epoch {
@@ -342,6 +341,9 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		}
 		if hook := c.tuning.fetched.Load(); hook != nil {
 			(*hook)(len(messages))
+		}
+		if failed {
+			return
 		}
 	}
 }
@@ -680,10 +682,8 @@ func (c *CIIntake) consumerInfo(ctx context.Context) (bus.CIConsumerState, error
 	return c.nats.CIConsumerInfo(bounded, c.durable)
 }
 
-// watch reads the durable and the stream with the stored position locked, then what the intake
-// holds open, records the gaps they show (findCIGaps), stores the epoch, and sets the lag and the
-// oldest pending age. A durable the hub no longer holds, its stream deleted with it or not, ends the
-// delivery, and the next bind waits for it.
+// watch reads the stream and durable with the stored position locked and records gaps before
+// advancing the oldest-uncommitted time.
 func (c *CIIntake) watch(ctx context.Context) error {
 	defer func() {
 		if hook := c.tuning.watched.Load(); hook != nil {
@@ -691,26 +691,36 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		}
 	}()
 	var consumer bus.CIConsumerState
-	var firstSeq uint64
+	var checked ciStreamReading
 	read := func(ctx context.Context) (ciStreamReading, error) {
 		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 		defer cancel()
-		var err error
-		if consumer, err = c.nats.CIConsumerInfo(bounded, c.durable); err != nil {
+		stream, err := c.nats.NotificationStreamInfo(bounded)
+		if err != nil {
+			return ciStreamReading{}, fmt.Errorf("read the stream: %w", err)
+		}
+		consumer, err = c.nats.CIConsumerInfo(bounded, c.durable)
+		if err != nil {
 			return ciStreamReading{}, fmt.Errorf("read the durable: %w", err)
 		}
 		if !consumer.Exists {
 			return ciStreamReading{}, errCIDurableGone
 		}
-		stream, err := c.nats.NotificationStreamInfo(bounded)
-		if err != nil {
-			return ciStreamReading{}, fmt.Errorf("read the stream: %w", err)
+		quiet := consumer.NumPending == 0 && consumer.NumAckPending == 0 && len(c.open.snapshot()) == 0
+		var oldest time.Time
+		var found bool
+		if !quiet {
+			oldest, found, err = c.nats.FirstStoredAfter(bounded, consumer.AckFloorStreamSeq, contracts.DispatchCIFilterSubjects())
+			if err != nil {
+				return ciStreamReading{}, fmt.Errorf("read oldest pending message: %w", err)
+			}
 		}
-		firstSeq = stream.FirstSeq
-		return ciStreamReading{
+		checked = ciStreamReading{
 			firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
-			epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq,
-		}, nil
+			epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq, consumerCreated: consumer.Created,
+			now: stream.Now, maxAge: stream.MaxAge, fetchWait: c.tuning.fetchWait, quiet: quiet, oldest: oldest, oldestFound: found,
+		}
+		return checked, nil
 	}
 	open := func() ciOpenReading { return ciOpenReading{waiting: c.open.snapshot()} }
 	finding, recorded, err := watchCIPosition(ctx, c.pool, c.durable, read, open, time.Now())
@@ -725,8 +735,6 @@ func (c *CIIntake) watch(ctx context.Context) error {
 	if finding.recreated {
 		// The messages left open belong to the stream that is gone.
 		c.open.clear()
-	} else {
-		c.open.forgetBelow(firstSeq)
 	}
 	for _, gap := range recorded {
 		c.metrics.gapMessages.Add(int64(gap.count))
@@ -736,8 +744,8 @@ func (c *CIIntake) watch(ctx context.Context) error {
 	}
 	c.metrics.lag.Set(int64(consumer.NumPending))
 	oldest := int64(0)
-	if consumer.NumPending > 0 {
-		oldest = int64(time.Since(finding.position.lastAppliedPublishedAt) / time.Second)
+	if !checked.quiet && !finding.position.behindSince.IsZero() {
+		oldest = max(0, int64(checked.now.Sub(finding.position.behindSince)/time.Second))
 	}
 	c.metrics.oldestPending.Set(oldest)
 	return nil

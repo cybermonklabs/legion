@@ -34,6 +34,8 @@ type NotificationStreamState struct {
 	// Now is the server's time when it gathered the answer (its ts), the clock the CI intake's gap
 	// check measures a message's age by, since the server's MaxAge removes a message by that clock.
 	Now time.Time
+	// MaxAge is the stream's configured maximum message age.
+	MaxAge time.Duration
 }
 
 // StreamEpoch is the canonical epoch of a stream created at created: microseconds since the Unix
@@ -52,6 +54,9 @@ func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStream
 	var response struct {
 		Created time.Time `json:"created"`
 		Now     time.Time `json:"ts"`
+		Config  struct {
+			MaxAge time.Duration `json:"max_age"`
+		} `json:"config"`
 		State   struct {
 			FirstSeq  uint64    `json:"first_seq"`
 			FirstTime time.Time `json:"first_ts"`
@@ -69,7 +74,7 @@ func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStream
 	return NotificationStreamState{
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
-		Epoch: StreamEpoch(response.Created), Now: response.Now,
+		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
 	}, nil
 }
 

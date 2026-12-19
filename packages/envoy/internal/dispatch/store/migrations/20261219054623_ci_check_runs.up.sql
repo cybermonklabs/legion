@@ -120,6 +120,9 @@ create table ci_event_positions (
     fetched_published_at timestamptz,
     fetched_seq bigint,
     stream_epoch bigint,
+    consumer_created bigint,
+    behind_since timestamptz,
+    open_gap_seq bigint,
     primary key (durable, worker)
 );
 
