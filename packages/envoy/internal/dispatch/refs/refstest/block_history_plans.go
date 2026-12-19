@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -27,6 +28,10 @@ const (
 	// deletes every item whose number is a multiple of the second.
 	seededRewrittenEvery = 3
 	seededDeletedEvery   = 8
+	// seededSchemaVersion is the schema version each seeded version records (versions.Insert): a
+	// version's text is one paragraph, which every version of the block manifest reads, for which
+	// pmdoc.DocumentSince answers 1.
+	seededSchemaVersion = 1
 )
 
 // SeededItem is the block id of item n, from 1, of a seeded document's list.
@@ -83,13 +88,11 @@ func SeedBlockHistory(t testing.TB, db Database) []SeededDocument {
 		t.Fatalf("seed the block history's documents: %v", err)
 	}
 	slices.SortFunc(documents, func(a, b SeededDocument) int { return strings.Compare(a.RefKey, b.RefKey) })
+	if err := seedVersions(ctx, tx); err != nil {
+		t.Fatalf("seed the block history, the versions: %v", err)
+	}
 	item := `'item-' || lpad(n::text, 3, '0')`
 	for _, step := range []struct{ what, statement string }{
-		{"the versions", fmt.Sprintf(`
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			select a.id, v, 'Version ' || v || ' of ' || a.slug, '[{"kind":"user","id":"alice"}]'
-			from artifacts a cross join generate_series(1, %d) v
-			where a.project_key = '%s'`, SeededVersions, seededProject)},
 		{"the indexed versions", fmt.Sprintf(`
 			insert into document_indexed_versions (artifact_id, version)
 			select a.id, v from artifacts a cross join generate_series(1, %d) v
@@ -145,6 +148,38 @@ func SeedBlockHistory(t testing.TB, db Database) []SeededDocument {
 		t.Fatalf("analyze the seeded block history: %v", err)
 	}
 	return documents
+}
+
+// seedVersions writes, in tx, versions 1 to SeededVersions of each document of the seeded project,
+// version v of a document reading "Version v of <its slug>", through the accessor (versions.Insert),
+// all in one batch.
+func seedVersions(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `select id::text, slug from artifacts where project_key = $1`, seededProject)
+	if err != nil {
+		return err
+	}
+	type seeded struct{ ID, Slug string }
+	documents, err := pgx.CollectRows(rows, pgx.RowToStructByPos[seeded])
+	if err != nil {
+		return err
+	}
+	batch := &pgx.Batch{}
+	for _, document := range documents {
+		for v := 1; v <= SeededVersions; v++ {
+			statement, args, err := versions.Insert(versions.InsertParams{
+				Columns:       `artifact_id, number, authors`,
+				Values:        `$1::uuid, $2, '[{"kind":"user","id":"alice"}]'`,
+				Args:          []any{document.ID, v},
+				Markdown:      fmt.Sprintf("Version %d of %s", v, document.Slug),
+				SchemaVersion: seededSchemaVersion,
+			})
+			if err != nil {
+				return err
+			}
+			batch.Queue(statement, args...)
+		}
+	}
+	return tx.SendBatch(ctx, batch).Close()
 }
 
 // The two tables a block-text history is stored in: BlockTextsTable until the contract migrations
