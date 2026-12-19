@@ -941,7 +941,9 @@ var progressJoinedHead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Prog
 	"Workflow.Progress.JoinedHead.readHead_clears",
 	"Workflow.Progress.JoinedHead.replan_rerun_breaks",
 	"Workflow.Progress.JoinedHead.runStartedInputs_breaks",
-	"Workflow.Progress.JoinedHead.runStarted_join_breaks")
+	"Workflow.Progress.JoinedHead.runStarted_join_breaks",
+	"Workflow.Progress.JoinedHead.waitAttestJoin_breaks",
+	"Workflow.Progress.JoinedHead.vacuousJoin_current")
 
 func TestLean_Progress_JoinedHead_fj_moves(t *testing.T) {
 	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.fj_moves")
@@ -977,6 +979,33 @@ func TestLean_Progress_JoinedHead_replan_rerun_breaks(t *testing.T) {
 
 func TestLean_Progress_JoinedHead_runStarted_join_breaks(t *testing.T) {
 	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.runStarted_join_breaks")
+}
+
+func TestLean_Progress_JoinedHead_waitAttestJoin_breaks(t *testing.T) {
+	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.waitAttestJoin_breaks")
+}
+
+func TestLean_Progress_JoinedHead_vacuousJoin_current(t *testing.T) {
+	progressJoinedHead.Check(t, "Workflow.Progress.JoinedHead.vacuousJoin_current")
+}
+
+var progressJoinedHeadEvents = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressJoinedHeadEvents",
+	"Workflow.JHWalk.step_joinedHeadKept")
+
+func TestLean_JHWalk_step_joinedHeadKept(t *testing.T) {
+	progressJoinedHeadEvents.Check(t, "Workflow.JHWalk.step_joinedHeadKept")
+}
+
+var progressJoinedHeadWrites = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressJoinedHeadWrites",
+	"Workflow.JHWalk.write_joinedHeadKept",
+	"Workflow.JHWalk.factOf_joinedHeadKept")
+
+func TestLean_JHWalk_write_joinedHeadKept(t *testing.T) {
+	progressJoinedHeadWrites.Check(t, "Workflow.JHWalk.write_joinedHeadKept")
+}
+
+func TestLean_JHWalk_factOf_joinedHeadKept(t *testing.T) {
+	progressJoinedHeadWrites.Check(t, "Workflow.JHWalk.factOf_joinedHeadKept")
 }
 
 var progressPullKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressPullKept",

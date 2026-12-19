@@ -408,12 +408,12 @@ theorem jhOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent
     JHOut s (pullRequestEvent s t p) := by
   have hR : KeepsJHR { s, effects := [], «at» := t } (pullRequestEvent s t p) := by
     ok_unfold [Workflow.pullRequestEvent]
-    repeat' kj_step
+    repeat' kj_step cond
     all_goals first
       | exact hasHead_of_cond hI (by assumption)
       | exact KeepsJH.fresh_at (KeepsJH.refl _ hN hS) (lt_of_found_and (by assumption))
-      | exact fun hst hw => EnterHead.fresh_at (KeepsJH.refl _ hN hS) (lt_of_found_and (by assumption))
-          (hasHead_of_merging hS (by assumption) hst hw)
+      | exact EnterHead.fresh_at (KeepsJH.refl _ hN hS) (lt_of_found_and (by assumption))
+          (hasHead_of_merging hS (by assumption) (by assumption) (by assumption))
       | exact EnterHead.fresh_at (KeepsJH.refl _ hN hS) (lt_of_found_cond (by assumption))
           (hasHead_of_cond hI (by assumption))
   exact jhOut_ofR hR.1 hR.2 (anchor_refl hS)
@@ -471,6 +471,23 @@ theorem avail_taskJH {a y : Stepping} (hy : KeepsJH a y) {w : AgentWaiter} {A B 
       { y.s.tasks.getD (taskIndex y.s.tasks w.task).1 default with wait := "" } :=
   TaskJH.headed (hy.task _) rfl rfl (hasHead_of_avail hy hc)
 
+/-- The task a later stepping of the walk reads at a valid agent wait's index (the entry after the wait ends, past the
+start's hold, `holdsStart`): the wait's task stands at an index of the list, and the reference held its head. -/
+theorem enterHead_avail_at {a y z : Stepping} (hy : KeepsJH a y) {w : AgentWaiter} {A B C D : Bool}
+    (hc : ¬(A || B || (invalidAgentWait y.s w != "") || C || D) = true) (hz : KeepsJH a z) :
+    EnterHead a (z.s.tasks.getD (taskIndex y.s.tasks w.task).1 default) := by
+  have hv : invalidAgentWait y.s w = "" := by
+    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Classical.not_not] at hc
+    exact hc.1.1.2
+  have hw := (invalidAgentWait_facts hv).1
+  have hlt : (taskIndex y.s.tasks w.task).1 < y.s.tasks.length := by
+    refine Classical.byContradiction fun hn => ?_
+    rw [getD_default_of_le (by omega)] at hw
+    exact absurd hw (by decide)
+  refine EnterHead.fresh_at hz ?_ (hasHead_of_avail hy hc)
+  rw [hz.2.1, ← hy.2.1]
+  exact hlt
+
 set_option maxHeartbeats 4000000 in
 theorem jhOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hN : (s.tasks.map (·.id)).Nodup) (hS : StartsJH { s, effects := [], «at» := at_ })
@@ -485,11 +502,20 @@ theorem jhOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : 
       | (refine jhOut_of (b := { s, effects := [], «at» := at_ }) ?_ (anchor_refl hS) _
          repeat' kj_step
          all_goals first
-           | exact hasHead_of_avail (by assumption) (by assumption)
-           | exact enterHead_of_avail (by assumption) (by assumption)
-           | exact avail_taskJH (by assumption) (by assumption)
-           | exact EnterJH.headed (EnterJH.fresh (by assumption) (by assumption) _) rfl rfl
-               (enterHead_of_avail (by assumption) (by assumption)))
+           | with_reducible exact hasHead_of_avail (by assumption) (by assumption)
+           | with_reducible exact enterHead_of_avail (by assumption) (by assumption)
+           | with_reducible exact avail_taskJH (by assumption) (by assumption)
+           | with_reducible
+               exact EnterJH.headed (EnterJH.fresh (by assumption) (by assumption) _) rfl rfl
+                 (enterHead_of_avail (by assumption) (by assumption))
+           | (refine enterHead_avail_at (by assumption) (by assumption) ?_
+              repeat' kj_step
+              all_goals first
+                | with_reducible exact enterHead_of_avail (by assumption) (by assumption)
+                | with_reducible exact avail_taskJH (by assumption) (by assumption)
+                | with_reducible
+                    exact EnterJH.headed (EnterJH.fresh (by assumption) (by assumption) _) rfl rfl
+                      (enterHead_of_avail (by assumption) (by assumption))))
 
 /-- The task an `AwaitAgent` takes, which waits for nothing or for its agent at a step of its line, keeps the walk with
 its wait ended, and has a joined head where the field reads it (it is out of `Unjoined`). -/

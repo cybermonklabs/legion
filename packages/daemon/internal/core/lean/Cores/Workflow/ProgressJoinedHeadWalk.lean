@@ -790,9 +790,15 @@ theorem kj_of_list {a : Stepping} {S : State} {E : List Effect} {t : Core.Time} 
 /-- The state of an event's output keeps `a`'s task count, each task as `TaskJH` says, its runs as `RunsJH` says. -/
 def KeepsJHR (a : Stepping) (p : State × List Effect) : Prop := ListJH a p.1.tasks ∧ RunsJH a p.1.runs
 
-/-- A branch of an event's output, each side under its condition (the walk's closers may read it, as the pull-request
-event's merge branch reads the merge's standing). -/
-theorem kjR_ite {a : Stepping} {x y : Id (State × List Effect)} {c : Prop} [Decidable c] (hx : c → KeepsJHR a x)
+theorem kjR_ite {a : Stepping} {x y : Id (State × List Effect)} {c : Prop} [Decidable c] (hx : KeepsJHR a x)
+    (hy : KeepsJHR a y) : KeepsJHR a (if c then x else y) := by
+  split
+  · exact hx
+  · exact hy
+
+/-- A branch of an event's output, each side under its condition (`kj_step cond`: the closers may read it, as the
+pull-request event's merge branch reads the merge's standing). -/
+theorem kjR_iteD {a : Stepping} {x y : Id (State × List Effect)} {c : Prop} [Decidable c] (hx : c → KeepsJHR a x)
     (hy : ¬ c → KeepsJHR a y) : KeepsJHR a (if c then x else y) := by
   split
   · exact hx ‹_›
@@ -823,8 +829,9 @@ open Lean Elab Tactic Meta in
 /-- One step of `KeepsJH`, `KeepsJHP`, `KeepsJHStep`, `KeepsJHStepM`, `OptKeepsJH` or `OptKeepsJHStep` by the head of
 the term the goal names: `DoneOnlyWalk.kd_step`'s dispatch, with the lemma `KeepsJH.f` for each function `f` of the
 copy, a record update by `KeepsJH.mk` or, where it writes a task, `KeepsJH.put`, and a task `TaskJH` reads where it is
-read fresh from a stepping of the walk. -/
-elab "kj_step" : tactic => withMainContext do
+read fresh from a stepping of the walk. `kj_step cond` keeps each branch's condition of an event's output in the
+context (`kjR_iteD`). -/
+elab "kj_step" cond:(&" cond")? : tactic => withMainContext do
   let tgt := (← instantiateMVars (← getMainTarget)).consumeMData
   if tgt.isForall then
     evalTactic (← `(tactic| intros))
@@ -913,7 +920,8 @@ elab "kj_step" : tactic => withMainContext do
     let env ← getEnv
     let hd := x.getAppFn.constName?
     if hd == some ``ite then
-      evalTactic (← `(tactic| first | apply kjR_ite | split))
+      if cond.isSome then evalTactic (← `(tactic| first | apply kjR_iteD | split))
+      else evalTactic (← `(tactic| first | apply kjR_ite | split))
     else if hd == some ``dite || (hd.map (isMatcherCore env)).getD false then
       evalTactic (← `(tactic| split))
     else if hd == some ``Bind.bind then

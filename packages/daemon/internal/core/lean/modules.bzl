@@ -1479,13 +1479,32 @@ MODULES = {
         "Cores.Workflow.FirstJoinRules",
         "Cores.Workflow.ProgressHeads",
     ],
+    "Cores.Workflow.ProgressJoinedHeadEvents": [
+        "Cores.Workflow.ProgressJoinedHeadWalk",
+    ],
+    "Cores.Workflow.ProgressJoinedHeadWalk": [
+        "Cores.Workflow.OutOfWorkflowFrame",
+        "Cores.Workflow.OwnHeadRead",
+        "Cores.Workflow.ProgressJoinedHead",
+        "Cores.Workflow.ProgressPassedNoMerge",
+        "Cores.Workflow.ProgressReportFrame",
+        "Cores.Workflow.ProgressSelfCoveredStep5",
+        "Cores.Workflow.StaleEvidenceOnce",
+    ],
+    "Cores.Workflow.ProgressJoinedHeadWrites": [
+        "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.MergedNeverBackStep",
+        "Cores.Workflow.ProgressJoinedHeadEvents",
+        "Cores.Workflow.ProgressSelfCoveredStep11",
+        "Cores.Workflow.ProgressWrites",
+    ],
     "Cores.Workflow.ProgressKept": [
         "Cores.Workflow.ProgressPassHead",
         "Cores.Workflow.ProgressPassedNoMerge",
     ],
     "Cores.Workflow.ProgressKeptAll": [
         "Cores.Workflow.ProgressHeads",
-        "Cores.Workflow.ProgressJoinedHead",
+        "Cores.Workflow.ProgressJoinedHeadWrites",
         "Cores.Workflow.ProgressKept",
         "Cores.Workflow.ProgressPullKeptFact",
         "Cores.Workflow.ProgressSelfCoveredStep9",
