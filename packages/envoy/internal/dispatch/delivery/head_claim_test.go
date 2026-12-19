@@ -168,13 +168,13 @@ func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
 	pool, ctx := database.Pool, t.Context()
 	const delivery = "successive-head-claim-writers"
 	h, _ := beginOn(t, pool)
-	if _, err := h.Exec(ctx, beforeClaimEffect, delivery, effectPullRequestHead); err != nil {
+	if _, err := h.Exec(ctx, controlFirstClaim, delivery, effectPullRequestHead); err != nil {
 		t.Fatal(err)
 	}
 	w1, pid := beginOn(t, pool)
 	granted := make(chan error, 1)
 	go func() {
-		tag, err := w1.Exec(ctx, beforeClaimEffect, delivery, effectPullRequestHead)
+		tag, err := w1.Exec(ctx, controlSecondClaim, delivery, effectPullRequestHead)
 		if err == nil && tag.RowsAffected() != 1 {
 			err = fmt.Errorf("the second older claim writer inserted %d claims, want the one it then holds", tag.RowsAffected())
 		}
@@ -223,3 +223,16 @@ func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
 		t.Fatalf("claims after successive older writers = %d, error %v; want one", claims, err)
 	}
 }
+
+// The control's older writers: the first holds an advisory lock beside its claim, and the second
+// waits for that lock, then waits a second in the database before it inserts, so the head write's
+// probe takes the claim when the first writer ends and its next try would take it before the
+// second writer.
+const (
+	controlFirstClaim = `with held as (select pg_advisory_xact_lock(4242))
+		insert into applied_deliveries (delivery_id, effect) select $1::text, $2::text from held
+		on conflict (delivery_id, effect) do nothing`
+	controlSecondClaim = `insert into applied_deliveries (delivery_id, effect)
+		select $1::text, $2::text from (select pg_sleep(1) from (select pg_advisory_xact_lock(4242)) held) slept
+		on conflict (delivery_id, effect) do nothing`
+)
