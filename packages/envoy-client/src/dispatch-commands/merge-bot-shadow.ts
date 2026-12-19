@@ -53,7 +53,7 @@ function runLines(run: MergeBotShadowRunV2): string[] {
   ];
   if (run.members === null) {
     lines.push(
-      "  members unknown: no queue read holds its merge group, or the only reads that hold it are out of order"
+      "  members unknown: no queue read holds its merge group, or the only reads that hold it have places that repeat or skip"
     );
   } else {
     const members = run.members.map((member) => {
