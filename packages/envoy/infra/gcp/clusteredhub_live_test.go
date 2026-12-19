@@ -1179,6 +1179,7 @@ func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
 // only on a restart, which is why the hub rolls its pods for one.
 func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Parallel()
+	forcedStart(t, "fr629-colocate")
 	r := renderClusteredHub(t)
 	bin := t.TempDir()
 	tools := installTools(t, bin, natsServerTool, reloaderTool, exporterTool)
@@ -1425,6 +1426,17 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	// the co-location holds at the instant of the kill rather than 1.5 s before it. About 5 s of
 	// publishing is left when the 200-acknowledgement wait returns (795 messages at about 6 ms
 	// each), so a longer bound would let the require.Less below fail for an unrelated reason.
+	if metaNow, err := agreedMetaLeader(servers); err != nil {
+		forcedLine("fr629-colocate", "no follower stopped: the servers agree on no meta leader: %v", err)
+	} else {
+		for _, s := range servers {
+			if s.name != metaNow {
+				forcedStop("fr629-colocate", "the follower "+s.name, 10*time.Second, s.proc.Cmd.Process.Pid)
+				forcedAwaitStopped(t, "fr629-colocate", s)
+				break
+			}
+		}
+	}
 	meta := forceCoLocated(3*time.Second, "the JetStream meta leader still leads "+r3+" at the kill")
 	leader, err := streamLeader()
 	require.NoError(t, err)
