@@ -599,6 +599,91 @@ test("applying kept rows deletes no row where the store refuses one of the new r
   );
 });
 
+// A refusal on a store it could not read keeps each refused edit in this tab's memory, parked, and
+// IndexedDB may still hold the edit's row (`keepInMemory`): the kept rows list it once, and Apply
+// is offered on it as on any parked row. Apply copies the stored row, as it copies any, and once
+// IndexedDB holds the copy the memory copy goes too: the edit is then one new row, not a new row
+// beside a parked copy that lists it again, and no copy of it is left in memory.
+test("applying a refused edit this tab keeps in memory and IndexedDB holds leaves one new row and no memory copy", async () => {
+  const artifact = artifactId();
+  const writer = await open(artifact, 131, 0, alice);
+  const update = edit(131, "kept twice");
+  await writer.record(update).written;
+  const key = newFormKey(artifact, 131, 1);
+  await keepInMemory(artifact, [{ key, update }], 0, alice);
+
+  await applyKeptRows([key], { deleteCount: 1, login: "alice" });
+
+  const read = await readKeptRows(artifact, "alice");
+  expect(
+    read.map((row) => [row.clientId === 131, row.parked, row.deletes, [...row.update]])
+  ).toEqual([[false, false, 1, [...update]]]);
+  const reader = await open(artifact, 10, 1, alice);
+  expect((await reader.restoreRows()).map((row) => [...row.update])).toEqual([[...update]]);
+});
+
+// A refused edit whose own write the store refused is in no row: the refusal keeps it only in this
+// tab's memory (`keepInMemory`). Apply on a page whose browser opens IndexedDB stores its new copy
+// there, where the page's restore reads it, and the memory copy goes once that copy is stored.
+test("applying a refused edit this tab keeps only in memory stores its copy in IndexedDB and drops the memory copy", async () => {
+  const artifact = artifactId();
+  const update = edit(132, "never stored");
+  const key = newFormKey(artifact, 132, 1);
+  await keepInMemory(artifact, [{ key, update }], 0, alice);
+
+  await applyKeptRows([key], { deleteCount: 1, login: "alice" });
+
+  const stored = await storedRowsOf(artifact);
+  expect(
+    stored.map((row) => [row.clientId === 132, row.deletes, [...(row.update as Uint8Array)]])
+  ).toEqual([[false, 1, [...update]]]);
+  expect((await readKeptRows(artifact, "alice")).map((row) => row.parked)).toEqual([false]);
+  const reader = await open(artifact, 10, 1, alice);
+  expect((await reader.restoreRows()).map((row) => [...row.update])).toEqual([[...update]]);
+});
+
+/** A v36.7.0 row a refusal of this tab could not park, so it keeps a parked copy in memory under
+ *  the row's old-form key; another tab's refusal then parks the stored row, which moves it to the
+ *  new form under the same client and seq. */
+async function refusalCopyWhoseRowAnotherTabParked(): Promise<{
+  artifact: string;
+  oldKey: PendingKey;
+  update: Uint8Array;
+}> {
+  const artifact = artifactId();
+  const update = edit(201, "kept in the old form");
+  await putOldFormRow({ artifactId: artifact, at: 1, clientId: 201, seq: 1, update });
+  const oldKey: PendingKey = [artifact, 201, 1];
+  await keepInMemory(artifact, [{ key: oldKey, update }], 0, alice);
+  const otherTab = await open(artifact, 9, 0, alice);
+  await otherTab.park([oldKey]);
+  otherTab.close();
+  return { artifact, oldKey, update };
+}
+
+// Apply, like Discard, reads both key forms: a park moves a row of the old form to the new form,
+// maybe after the key was read, so the old key that holds no row applies the new-form row of its
+// edit, and the memory copy goes with it. The edit is then one new row, listed once.
+test("applying a refused edit whose stored row another tab parked since leaves it listed once", async () => {
+  const { artifact, oldKey, update } = await refusalCopyWhoseRowAnotherTabParked();
+  expect((await readKeptRows(artifact, "alice")).length, "listed once before the Apply").toBe(1);
+
+  await applyKeptRows([oldKey], { deleteCount: 1, login: "alice" });
+
+  const read = await readKeptRows(artifact, "alice");
+  expect(read.map((row) => [row.parked, row.deletes, [...row.update]])).toEqual([
+    [false, 1, [...update]],
+  ]);
+});
+
+// The control of the row above: Discard of the same key, which reads both key forms, leaves
+// nothing.
+test("discarding a refused edit whose stored row another tab parked since leaves nothing", async () => {
+  const { artifact, oldKey } = await refusalCopyWhoseRowAnotherTabParked();
+  await discardPendingEdits([oldKey]);
+  expect(await readKeptRows(artifact, "alice")).toEqual([]);
+});
+
 // A page reports its count after every row it stores and every row the server acknowledges, so a
 // tally that read the whole document each time cost every keystroke of a long offline session a
 // read of every row before it. After its first count, a store keeps the count in memory and reads

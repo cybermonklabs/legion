@@ -513,7 +513,7 @@ test("a panel whose connection the server closes for a refused update offers no 
     );
     const readsBefore = reads.mock.calls.length;
     await act(async () => {
-      dropped.resolve({ changed: true, dropped: 1, kept: 1 });
+      dropped.resolve({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
       await dropped.promise;
     });
     await waitFor(() => expect(reads.mock.calls.length).toBeGreaterThan(readsBefore));

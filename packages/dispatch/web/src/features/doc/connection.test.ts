@@ -1618,6 +1618,7 @@ test("a refused-update close with no message and no answer keeps the frame's row
       changed: false,
       dropped: 0,
       kept: 0,
+      keptInTab: 0,
     });
     expect(await rowsOf(artifact), "the row the close left unanswered stays").toEqual([refusedKey]);
     expect(await sendableKeys(artifact), "the row stays to send again").toEqual([refusedKey]);
@@ -1630,7 +1631,7 @@ test("a refused-update close with no message and no answer keeps the frame's row
     serveInYgoOrder(next, server, "read-write", artifact);
     await waitFor(() => expect(syncPayloads(next, artifact, 2)).toEqual([refusedRow]));
     refuseUpdate(next, artifact, [[9001, 0]]);
-    expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1 });
+    expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 0 });
     expect(await rowsOf(artifact), "the refused row is kept").toContainEqual(refusedKey);
     expect(await sendableKeys(artifact), "the refused row parks").not.toContainEqual(refusedKey);
   });

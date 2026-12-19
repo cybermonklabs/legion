@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
 import { baseUrl } from "./api";
-import { heldFromHostNetwork } from "./chromium-network";
 import {
   askCardPicturesProject,
   askCardPicturesVariable,
@@ -574,9 +573,7 @@ export default defineConfig({
         },
   // Omits stub projects on deployed runs via `stub.declared` so projects and `webServer` stay
   // aligned and deployed runs test the target (e2e/README.md, "The Playwright configuration").
-  // Every Chromium project preloads e2e/chromium-netlink.c, so no change of the host's network
-  // fails a page's request (`heldFromHostNetwork`, e2e/chromium-network.ts).
-  projects: heldFromHostNetwork(
+  projects:
     harnessProcessCount === 2
       ? multiprocessProjects
       : [
@@ -590,6 +587,5 @@ export default defineConfig({
           ...visualProjects,
           ...picturesProjects,
           ...(stub.declared ? stubProjects : []),
-        ]
-  ),
+        ],
 });

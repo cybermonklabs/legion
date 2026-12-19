@@ -13,12 +13,12 @@
  * IndexedDB is two rows, and a restore applies it once: the second copy changes nothing and goes.
  * A browser with no IndexedDB holds each kept edit in the page's memory instead, as it holds the
  * edits it types, and keeps its key until the server answers 1 to a frame that carried it or the
- * person discards it (`keepInMemory`).
+ * person discards it (`keepUnloadRowInMemory`).
  */
 
 import { startEverySessionSave } from "./editing-session";
 import {
-  keepInMemory,
+  keepUnloadRowInMemory,
   openPendingEdits,
   type RowDocument,
   readKeptRows,
@@ -180,7 +180,7 @@ async function documentHolds(row: UnloadRow): Promise<boolean> {
  * document holds the edit, which that tab stored, and is made again on a store opened afresh
  * where none does. Where the browser opens no IndexedDB, it holds each edit of the run in the
  * page's memory as a row of its document, in the same order, and keeps its key: the key goes as
- * that row does (`keepInMemory`). A key whose value it cannot read stays as it is.
+ * that row does (`keepUnloadRowInMemory`). A key whose value it cannot read stays as it is.
  */
 export async function moveUnloadFallback(
   storage: Storage = window.localStorage
@@ -211,7 +211,7 @@ export async function moveUnloadFallback(
     const open = () => openPendingEdits(first.artifactId, first.clientId, first.deletes, writer);
     let store = await open();
     if (store === undefined) {
-      for (const { key, row } of run) keepInMemory(row, { key, storage });
+      for (const { key, row } of run) keepUnloadRowInMemory(row, { key, storage });
       inMemory += run.length;
       continue;
     }
