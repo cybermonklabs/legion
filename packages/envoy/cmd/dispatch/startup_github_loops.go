@@ -53,7 +53,7 @@ func (startup *startupState) startGitHubLoops() {
 		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
 	}
 
-	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls)
+	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls, startup.gitHubConditional)
 	if err != nil {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
 		os.Exit(1)
@@ -155,13 +155,14 @@ func (startup *startupState) startGitHubLoops() {
 	}
 
 	// The merge-group cancel's own App client (DISPATCH_MERGE_GROUP_CANCELS, DISPATCH_CANCEL_APP_*),
-	// built only when the list names an entry, on the GitHub rate limits every process shares and
-	// the process's one count of its calls to GitHub. No reader of the API's client is handed it:
-	// the cancel worker is its one reader. The worker is a woken loop with no lease, whose durable
-	// claim on each event is the one exclusion between processes (mergecancel.Worker), so it
-	// reserves nothing of the lease pool. It runs only beside the App's key: without it the
-	// delivery intakes, which record the events it works, are idle (delivery.StartIntakes).
-	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls)
+	// built only when the list names an entry, on the GitHub rate limits every process shares, the
+	// process's one count of its calls to GitHub and its one store of kept answers. No reader of the
+	// API's client is handed it: the cancel worker is its one reader. The worker is a woken loop
+	// with no lease, whose durable claim on each event is the one exclusion between processes
+	// (mergecancel.Worker), so it reserves nothing of the lease pool. It runs only beside the App's
+	// key: without it the delivery intakes, which record the events it works, are idle
+	// (delivery.StartIntakes).
+	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls, startup.gitHubConditional)
 	if err != nil {
 		slog.Error("dispatch: build the merge-group cancel App client", "error", err)
 		os.Exit(1)
@@ -218,13 +219,14 @@ func (startup *startupState) startGitHubLoops() {
 
 // mergeGroupCancelClient is the merge-group cancel's own App client, built through
 // githubapp.NewCancelClient for boot.CancelApp only when boot.MergeGroupCancels names an entry, on
-// limits, the GitHub rate limits every process shares, and counted, the process's one count of its
-// calls to GitHub; nil otherwise, so a process with the cancel off holds no cancel client, starts
-// no cancel worker and makes no call as the cancel App. It is apart from the API's client
-// (appCtx.GitHub()), the cancel worker is its one reader, and building it sends nothing.
-func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter) (*githubapp.CancelClient, error) {
+// limits, the GitHub rate limits every process shares, counted, the process's one count of its
+// calls to GitHub, and conditional, the process's one store of kept answers, which a nil leaves
+// to a store of the client's own; nil otherwise, so a process with the cancel off holds no cancel
+// client, starts no cancel worker and makes no call as the cancel App. It is apart from the API's
+// client (appCtx.GitHub()), the cancel worker is its one reader, and building it sends nothing.
+func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter, conditional *githubapp.ConditionalReads) (*githubapp.CancelClient, error) {
 	if len(boot.MergeGroupCancels) == 0 {
 		return nil, nil
 	}
-	return githubapp.NewCancelClient(boot.CancelApp, boot.GitHubAPIBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
+	return githubapp.NewCancelClient(boot.CancelApp, boot.GitHubAPIBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted), githubapp.WithConditionalReads(conditional))
 }

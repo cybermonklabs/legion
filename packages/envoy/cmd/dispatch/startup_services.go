@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -153,6 +154,12 @@ func (startup *startupState) configureRuntime() {
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
 	go receipts.Run(ctx)
+	// The process's one store of the answers its GitHub clients keep for their conditional reads
+	// (githubapp.ConditionalReads), which every App client of the process keeps theirs in: the
+	// API's, the CI reconcile's, the webhook redelivery sweep's and the merge-group cancel's. One
+	// store holds the process's answers to one share of its memory, where a store each would hold
+	// them to four.
+	gitHubConditional := githubapp.NewConditionalReads()
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
@@ -184,6 +191,7 @@ func (startup *startupState) configureRuntime() {
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 	}
+	built.GitHubConditional = gitHubConditional
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
 	// this process's evaluator judges by.
@@ -232,6 +240,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
+	startup.gitHubConditional = gitHubConditional
 	startup.answersLatency = answersLatency
 	// serving is closed once this process serves (serve, once the registry of live server processes
 	// admits it). The keyword fill, which pauses on answersLatency, takes nothing and writes nothing

@@ -83,12 +83,16 @@ func (r *registeredInstance) get() string {
 // for one interval ends on it, logs its line and leaves the heads it did not reach unread for the
 // next, so the loop's lease is never held past the pass that is due next, unless a test process
 // sets DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE (Reconciler.PassDeadline, set by the caller). The
-// pass leaves cireconcile.RequestPace between two of its requests.
+// pass leaves cireconcile.RequestPace between two of its requests, and the verify loop starts its
+// REST requests for heads cireconcile.VerifyRequestPace apart across every answer it runs at once.
 //
 // instance is the holder the registration fills in (registeredInstance), which each pass records
 // its row under: the loop starts before the process is registered, so a pass has to ask for the
 // id rather than be handed it. counted is the process's one count of its calls to GitHub, which
-// the pass's client counts on for the rate reading (nil counts none).
+// the pass's client counts on for the rate reading (nil counts none). conditional is the process's
+// one store of the answers its GitHub clients keep for their conditional reads
+// (githubapp.ConditionalReads), which the pass's client keeps its answers in beside the API's and
+// the redelivery sweep's (nil gives the client a store of its own).
 //
 // requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
@@ -97,12 +101,14 @@ func (r *registeredInstance) get() string {
 // After its heads, each pass reads the CI-results runs an event missed with a reader of CI-results
 // runs (delivery.NewCIResults) built here on the pass's own App client.
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
-	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, conditional *githubapp.ConditionalReads,
+	requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	limits := ratelimit.New(database.Pool)
-	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
+	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted),
+		githubapp.WithConditionalReads(conditional))
 	if err != nil || github == nil {
 		return nil, err
 	}
@@ -132,6 +138,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		VerdictAppID: verdict,
 		Logger:       slog.Default(),
 		Pace:         cireconcile.RequestPace,
+		VerifyPace:   cireconcile.VerifyRequestPace,
 		PassTimeout:  interval,
 		Instance:     instance.get,
 		CIResults:    delivery.NewCIResults(database.Pool, github),
