@@ -1,6 +1,8 @@
 package store
 
 import (
+	"time"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -37,3 +39,8 @@ func RetiredIndexRebuildsForTest() []string {
 	}
 	return statements
 }
+
+// SetLockingRetryBudgetForTest changes only s's migration retry budget, keeping production's
+// lock_timeout and lock watch. The caller sets it before any concurrent migration runner use,
+// as with SetLockingDeadlineForTest.
+func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
