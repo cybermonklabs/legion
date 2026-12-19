@@ -32,17 +32,10 @@ type FileAtRef struct {
 // Repository is what GitHub answered of a repository beside a read of it: its numeric id
 // (GraphQL's databaseId, REST's id) and its visibility as GraphQL spells it (PUBLIC, PRIVATE or
 // INTERNAL), empty where the answer named none. An answer with no visibility is no evidence of
-// any: it grants nothing. The GraphQL file read and the repository authority reads fill those two
-// alone. The REST repository read (Client.Repository) fills every field from its one
-// GET /repos/{owner}/{repo} answer: also the default branch, the name GitHub gives the repository
-// now, which a rename or a transfer changes and GitHub's redirect from the old name answers, and
-// whether it is a fork.
+// any: it grants nothing.
 type Repository struct {
-	ID            int64
-	Visibility    string
-	DefaultBranch string
-	FullName      string
-	Fork          bool
+	ID         int64
+	Visibility string
 }
 
 // MissingFile is a path a commit holds no file at: none at all, or a directory or a submodule.

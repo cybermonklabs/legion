@@ -49,22 +49,22 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 		if branch, read := branches.DefaultBranchOf(ctx, client, row.repo, asked); branch != "main" || read != RepositoryReadable {
 			t.Fatalf("DefaultBranchOf(%s) = %q, %v; want main, %v", row.repo, branch, read, RepositoryReadable)
 		}
-		if fork, renamed, read := branches.RepositoryFacts(nil, row.repo); fork != row.fork || renamed != row.renamed || read != row.read {
-			t.Fatalf("RepositoryFacts(%s) = fork %v, renamed %v, read %v; want %v, %v, %v",
-				row.repo, fork, renamed, read, row.fork, row.renamed, row.read)
+		if facts := branches.RepositoryFacts(row.repo); facts != (RepositoryFacts{Fork: row.fork, Renamed: row.renamed, Read: row.read}) {
+			t.Fatalf("RepositoryFacts(%s) = %+v; want fork %v, renamed %v, read %v",
+				row.repo, facts, row.fork, row.renamed, row.read)
 		}
 	}
-	if fork, renamed, read := branches.RepositoryFacts(nil, "acme/other"); fork || renamed || read {
-		t.Fatalf("RepositoryFacts of a repository never read = %v, %v, %v; want all false", fork, renamed, read)
+	if facts := branches.RepositoryFacts("acme/other"); facts != (RepositoryFacts{}) {
+		t.Fatalf("RepositoryFacts of a repository never read = %+v; want all false", facts)
 	}
 
 	failing.Store(true)
 	if _, read := branches.DefaultBranchOf(ctx, client, "acme/widgets", asked.Add(BranchCommitStaleAfter)); read != RepositoryReadFailed {
 		t.Fatalf("DefaultBranchOf(acme/widgets) while GitHub answers 503 = %v, want %v", read, RepositoryReadFailed)
 	}
-	if fork, renamed, read := branches.RepositoryFacts(nil, "acme/widgets"); !fork || renamed || !read {
-		t.Fatalf("RepositoryFacts(acme/widgets) after a failed read = %v, %v, %v; want the last answer's true, false, true",
-			fork, renamed, read)
+	if facts := branches.RepositoryFacts("acme/widgets"); facts != (RepositoryFacts{Fork: true, Read: true}) {
+		t.Fatalf("RepositoryFacts(acme/widgets) after a failed read = %+v; want the last answer's fork true, renamed false, read true",
+			facts)
 	}
 
 	failing.Store(false)
@@ -72,7 +72,7 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := githubapp.Repository{ID: 7, Visibility: "PRIVATE", DefaultBranch: "main", FullName: "acme/widgets", Fork: true}
+	want := githubapp.RepositoryAnswer{DefaultBranch: "main", FullName: "acme/widgets", Fork: true}
 	if repository, err := client.Repository(ctx, token, "acme", "widgets"); err != nil || repository != want {
 		t.Fatalf("Repository(acme/widgets) = %+v, %v; want %+v", repository, err, want)
 	}

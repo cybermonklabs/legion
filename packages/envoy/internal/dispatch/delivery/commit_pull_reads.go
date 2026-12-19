@@ -315,15 +315,13 @@ func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold Comm
 // completed hold: GitHub has been read for the pair and named a pull request whose head is
 // another commit, so this commit is behind that pull request and nothing a read within that span
 // can learn about it repairs a result there (api/results_comparison.go,
-// comparisonReader.readThroughHead). A read settles only where Dispatch may hear of no event that
-// moves the answer (CommitPullSettledFor), and completes a held answer otherwise. Without it the
-// pair would be claimed again every CommitPullReadStaleAfter for as long as the result is read,
-// since nothing is stored at a commit no pull request heads. The holder of a claim settles it in
-// place of Complete, with the moment its claim was granted. A retained entry may be settled only
-// while that same claim is in flight: a late terminal call leaves a newer holder's claim or
-// finished hold as it is, and a finished claim is counted once. Where nothing holds the pair,
-// Settle records all the same. It reports whether it settled this holder's claim and when that
-// completed hold ends.
+// comparisonReader.readThroughHead). Without it the pair would be claimed again every
+// CommitPullReadStaleAfter for as long as the result is read, since nothing is stored at a commit
+// no pull request heads. The holder of a claim settles it in place of Complete, with the moment
+// its claim was granted. A retained entry may be settled only while that same claim is in flight:
+// a late terminal call leaves a newer holder's claim or finished hold as it is, and a finished
+// claim is counted once. Where nothing holds the pair, Settle records all the same. It reports
+// whether it settled this holder's claim and when that completed hold ends.
 //
 // It carries a moment because the answer does go stale: GitHub has answered about this commit
 // for now, and a pull request opened later can have its head at it, so the answer is believed
@@ -387,11 +385,13 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 // at that commit can stand at a basis now, so the next read reads the stored heads and, where they
 // do not answer, asks GitHub once.
 //
-// It reads first and deletes only where a row is there. The delete gives the head write's
-// transaction its id, and every statement from there to the COMMIT holds back every reader's
-// snapshot (storetest.XidShape); most head writes are at a commit no hold names, and the read takes
-// no id. A hold recorded after the read is one recorded after the head write, which is harmless:
-// every read reads the stored heads at a commit before any hold of it.
+// It reads first and deletes only where a row is there. Postgres gives a transaction its id at the
+// first row it changes or locks, so a delete that matches no row takes none, but the xid rig takes
+// a delete it cannot place between two of its polls as the start of the window it measures
+// (storetest.XidShape), and most head writes are at a commit no hold names. On the intake's path
+// the delivery's claim (claimEffect) gave the transaction its id already, so there the read and any
+// delete run inside its window. A hold recorded after the read is one recorded after the head
+// write, which is harmless: every read reads the stored heads at a commit before any hold of it.
 func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {
 	var held bool
 	if err := tx.QueryRow(ctx, `
@@ -408,31 +408,11 @@ func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) er
 	return nil
 }
 
-// PullRequestEventsArrive reports whether the delivery intake applied a GitHub pull_request
-// delivery's head (applied_deliveries, effect pull_request_head) within the last
-// CommitPullHeldMost, by the database's clock. Only the intake records an applied delivery, so
-// Dispatch's own read-throughs cannot make the evidence. Without it, a deployment whose listener
-// publishes no GitHub lane, or that runs no intake, hears no head move, and a results read keeps
-// the short spans (api/results_comparison.go, comparisonReader.holdsUntilHeadMoves).
-func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error) {
-	var arrive bool
-	if err := q.QueryRow(ctx, `
-		select exists (
-			select 1 from applied_deliveries
-			where effect = $1 and applied_at > now() - $2::bigint * interval '1 second'
-		)
-	`, effectPullRequestHead, int64(CommitPullHeldMost/time.Second)).Scan(&arrive); err != nil {
-		return false, fmt.Errorf("read whether GitHub's pull request deliveries arrive: %w", err)
-	}
-	return arrive, nil
-}
-
 // AnsweredCommitPulls is each pair, at one of shas, whose commit_pull_reads row holds a stored
-// answer of GitHub's that still stands at now (RecordCommitPullAnswered), a held answer among
-// them, by its repository lowercased and its commit: GitHub compares a repository's name without
-// case, and a process records the pair under the spelling its own read resolved. A results read
-// reads it before it reads any bases, so every store such a row stands for is already in those
-// bases.
+// answer of GitHub's that still stands at now (RecordCommitPullAnswered), by its repository
+// lowercased and its commit: GitHub compares a repository's name without case, and a process
+// records the pair under the spelling its own read resolved. A results read reads it before it
+// reads any bases, so every store such a row stands for is already in those bases.
 func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {
 	rows, err := q.Query(ctx, `
 		select repo, sha from commit_pull_reads where answered and not_before > $1 and sha = any($2)

@@ -20,7 +20,7 @@
 #   2. the fake GitHub holds acme/widgets, with pull requests #97 (open, head Y, the issue KEY's),
 #      #96 (open, head Y6, of the base repository upstream/widgets), #98 (closed, head X1) and #99
 #      (open, head X2, KEY's), whose deliveries the rows post, GitHub naming #97 for X1-X5, nothing
-#      for N1 and #96 for P1, and the bare commits G1 and D1-D3; and acme/forked, a fork, with #95
+#      for N1 and #96 for P1, and the bare commits G1, D1 and D2; and acme/forked, a fork, with #95
 #      (open, head F9), GitHub naming nothing for F1 and #95 for F2. Every commit is the sha1 of the
 #      run's tag and its name;
 #   3. process A migrates the run's empty database;
@@ -123,7 +123,7 @@ readonly held_least=$((11 * 3600 + 50 * 60)) held_most=$((24 * 3600))
 # The commits of the run, by name: the sha1 of the run's tag and the name, as ci-check.sh makes
 # them, so no two runs share one.
 declare -A sha
-for name in X1 X2 X3 X4 X5 N1 G1 P1 Y Y6 F1 F2 F9 D1 D2 D3; do
+for name in X1 X2 X3 X4 X5 N1 G1 P1 Y Y6 F1 F2 F9 D1 D2; do
   sha[$name]="$(printf '%s %s' "$stamp" "$name" | sha1sum | cut -c1-40)"
 done
 readonly -A sha
@@ -297,6 +297,17 @@ read_requests() {
   fi
 }
 
+# fake_github WHAT METHOD PATH [BODY]: one request to the fake GitHub's /__fixture/PATH, with the
+# JSON BODY where it is given (`@FILE` for a file's), which stops the driver at setup step WHAT
+# where it does not answer 200.
+fake_github() {
+  local what="$1" method="$2" path="$3" data=()
+  [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
+  status="$(curl -sS --max-time 10 -o "$work/body" -w '%{http_code}' -X "$method" "${data[@]}" \
+    "http://127.0.0.1:$github_port/__fixture/$path" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+  [[ "$status" == 200 ]] || fail setup "$what" "the fake GitHub answered $status: $(body)"
+}
+
 # count_in FILE ROUTE KEY: the requests of ROUTE for KEY in FILE, a read_requests answer, or
 # `unread` where FILE holds no counts.
 count_in() {
@@ -392,18 +403,15 @@ widgets_pulls() {
 jq -n --arg repo "$repo" --arg fork "$fork_repo" --argjson pulls "$(widgets_pulls "")" \
   --arg x1 "${sha[X1]}" --arg x2 "${sha[X2]}" --arg x3 "${sha[X3]}" --arg x4 "${sha[X4]}" --arg x5 "${sha[X5]}" \
   --arg n1 "${sha[N1]}" --arg p1 "${sha[P1]}" --arg g1 "${sha[G1]}" \
-  --arg d1 "${sha[D1]}" --arg d2 "${sha[D2]}" --arg d3 "${sha[D3]}" \
+  --arg d1 "${sha[D1]}" --arg d2 "${sha[D2]}" \
   --arg f1 "${sha[F1]}" --arg f2 "${sha[F2]}" --arg f9 "${sha[F9]}" '
   {($repo): {installation_id: 1, contents: "read", pull_requests: "read", pulls: $pulls,
      commit_pulls: {($x1): [97], ($x2): [97], ($x3): [97], ($x4): [97], ($x5): [97], ($n1): [], ($p1): [96]},
-     commits: [$g1, $d1, $d2, $d3]},
+     commits: [$g1, $d1, $d2]},
    ($fork): {installation_id: 1, contents: "read", pull_requests: "read", fork: true,
      pulls: {"95": {head_sha: $f9, state: "open", title: "the held commits driver, pull request 95", head_ref: "topic-95"}},
      commit_pulls: {($f1): [], ($f2): [95]}}}' >"$work/seed.json"
-status="$(curl -sS --max-time 10 -o "$work/body" -w '%{http_code}' -X PUT -H 'Content-Type: application/json' \
-  --data-binary "@$work/seed.json" "http://127.0.0.1:$github_port/__fixture/repos" 2>"$work/curl")" ||
-  status="curl failed: $(<"$work/curl")"
-[[ "$status" == 200 ]] || fail setup "seed the fake GitHub with $repo and $fork_repo" "it answered $status: $(body)"
+fake_github "seed the fake GitHub with $repo and $fork_repo" PUT repos "@$work/seed.json"
 read_requests
 widgets_id="$(jq -er --arg repo "$repo" '.repositories[$repo].database_id' "$work/requests.json")" ||
   fail setup "read $repo's numeric id from the fake GitHub" "$(<"$work/requests.json")"
@@ -446,10 +454,8 @@ readonly key="$checked"
 checked RCF
 readonly fork_key="$checked"
 # #97's and #99's bodies name KEY from here on, as GitHub answers them.
-status="$(curl -sS --max-time 10 -o "$work/body" -w '%{http_code}' -X PATCH -H 'Content-Type: application/json' \
-  --data-binary "$(jq -cn --argjson pulls "$(widgets_pulls "$key")" '{pulls: $pulls}')" \
-  "http://127.0.0.1:$github_port/__fixture/repos/$repo" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
-[[ "$status" == 200 ]] || fail setup "name $key in the bodies of #97 and #99" "the fake GitHub answered $status: $(body)"
+fake_github "name $key in the bodies of #97 and #99" PATCH "repos/$repo" \
+  "$(jq -cn --argjson pulls "$(widgets_pulls "$key")" '{pulls: $pulls}')"
 declare -A result_id=()
 # record ISSUE NAME: a pass of k1 on ISSUE at commit NAME, its id in result_id[NAME].
 record() {
@@ -474,13 +480,9 @@ wait_value 30 "select ($(head_of 97)) || ' ' || (select (count(*) >= 1)::text fr
 pass setup "the intake wrote #97 open at Y for $key and recorded its pull_request_head effect"
 
 # 6. G1 gone, and every count cleared.
-status="$(curl -sS --max-time 10 -o "$work/body" -w '%{http_code}' -X PATCH -H 'Content-Type: application/json' \
-  --data-binary "$(jq -cn --arg g1 "${sha[G1]}" '{gone_commits: [$g1]}')" \
-  "http://127.0.0.1:$github_port/__fixture/repos/$repo" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
-[[ "$status" == 200 ]] || fail setup "make G1 a commit GitHub no longer holds" "the fake GitHub answered $status: $(body)"
-status="$(curl -sS --max-time 10 -o "$work/body" -w '%{http_code}' -X PUT \
-  "http://127.0.0.1:$github_port/__fixture/requests" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
-[[ "$status" == 200 ]] || fail setup "clear the fake GitHub's counts" "it answered $status: $(body)"
+fake_github "make G1 a commit GitHub no longer holds" PATCH "repos/$repo" \
+  "$(jq -cn --arg g1 "${sha[G1]}" '{gone_commits: [$g1]}')"
+fake_github "clear the fake GitHub's counts" PUT requests
 pass setup "G1 is gone from $repo, and the fake's counts are cleared"
 
 # 7. Process B, over the same database.

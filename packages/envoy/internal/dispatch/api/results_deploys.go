@@ -179,15 +179,16 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if deployedAt.After(now.Add(5 * time.Minute)) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
 	}
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return displaymodel.Deploy{}, false, errorf(apicode.DatabaseUnavailable, "database unavailable")
+	pool, err := s.readyPool()
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
 	record := displaymodel.Deploy{
 		Repo: repo, Program: input.Program, Commit: input.Commit, DeployedAt: deployedAt,
 		Source: "route", URL: input.URL, RecordedBy: deployWriterOf(actor),
 		Generation: input.Generation, ImageDigest: input.ImageDigest, ConfigFingerprint: input.ConfigFingerprint,
 	}
-	stored, repeated, err := delivery.RepeatedDeploy(ctx, s.deps.Store.Pool, record)
+	stored, repeated, err := delivery.RepeatedDeploy(ctx, pool, record)
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
@@ -202,7 +203,7 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if readErr != nil {
 		slog.Info("dispatch: GitHub could not prove a deploy's commit", "repo", repo, "commit", input.Commit, "error", readErr)
 	}
-	deploy, created, err := delivery.RecordDeploy(ctx, s.deps.Store.Pool, record)
+	deploy, created, err := delivery.RecordDeploy(ctx, pool, record)
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}

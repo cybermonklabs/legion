@@ -142,8 +142,7 @@ func (s *server) resultsNow() time.Time {
 // one key for both would collapse into whichever was asked first. Across reads, a repository's
 // default branch, a commit's place on a branch, whether a commit holds a merge and the last
 // read-through of a commit's pull requests are held by delivery (server.branches, branch_commits,
-// commit_holds, server.commitPulls and, for every process, commit_pull_reads, where a held answer
-// stands until a head is written at its commit or its backstop ends).
+// commit_holds, server.commitPulls and, for every process, commit_pull_reads).
 // A read-only caller's read writes none of those: it reads them as a
 // writer's read does, and carries what a writer's read would write for the rest of its own
 // request alone (answers, carried).
@@ -236,8 +235,8 @@ type comparisonReader struct {
 	completionMark uint64
 	// answeredElsewhere is each repository-and-commit pair, by its repository lowercased, whose
 	// stored answer from GitHub a writer's read of any process recorded as still standing
-	// (delivery.AnsweredCommitPulls), a held answer's among them, read once before this read read
-	// any bases (prefetchCommitPulls): such a pair is held off GitHub as a completion at or before
+	// (delivery.AnsweredCommitPulls), read once before this read read any bases
+	// (prefetchCommitPulls): such a pair is held off GitHub as a completion at or before
 	// completionMark is, and its store is in this read's bases already (discover).
 	answeredElsewhere map[[2]string]bool
 	// eventsArrive is whether the delivery intake applied a GitHub pull_request delivery within the
@@ -1270,15 +1269,13 @@ func (c *comparisonReader) onNamedBranch(
 //     (delivery.UpsertPullRequestHead). So where Dispatch hears those events
 //     (holdsUntilHeadMoves), the answer holds every process until a head is written at the commit
 //     or a backstop of at most delivery.CommitPullHeldMost passes (delivery.CommitPullHeldUntil),
-//     which bounds what a lost delivery costs. Where it may hear of none (a deployment no GitHub
-//     pull_request delivery reached lately, a fork, a repository read under a former name, an
-//     answer naming another repository's pull request), the answer naming a pull request headed
-//     elsewhere is held for delivery.CommitPullSettledFor (delivery.CommitPullReads.Settle, a
-//     completed hold Claim refuses from), and one naming none for the claim's span alone, since a
-//     pull request may open at the commit a moment later. A writer's read records each such hold
-//     for every process on the database (delivery.RecordCommitPullAnswered), and a read of any
-//     process takes a pair recorded before it read any bases as this process's own completion
-//     (answeredElsewhere, discover).
+//     which bounds what a lost delivery costs. Where it may hear of none, the answer naming a pull
+//     request headed elsewhere is held for delivery.CommitPullSettledFor
+//     (delivery.CommitPullReads.Settle, a completed hold Claim refuses from), and one naming none
+//     for the claim's span alone, since a pull request may open at the commit a moment later. A
+//     writer's read records each such hold for every process on the database
+//     (delivery.RecordCommitPullAnswered), and a read of any process takes a pair recorded before
+//     it read any bases as this process's own completion (answeredElsewhere, discover).
 //
 // What holds the pair decides what a read refused its claim answers the commit with, a writer's
 // and a read-only caller's alike (discover):
@@ -1453,14 +1450,10 @@ func (c *comparisonReader) pullsOf(ctx context.Context, repo, sha string, now ti
 // storeClaimed applies GitHub's answer for sha's pull requests in repo under the claim a writer's
 // read was granted at claimed, and ends the claim by what came of it for issue's result
 // (readThroughHead): an ask of GitHub that failed, and an answer holding a head past the commit
-// that may be the issue's pull request (unattributedPast), each fail it. An answer naming no pull
-// request headed at the commit is held for every process until a head is written there or its
-// backstop ends (delivery.CommitPullHeldUntil) where holdsUntilHeadMoves says Dispatch hears the
-// events that write such a head, and completes the claim in this process; elsewhere an answer
-// naming a pull request headed past the commit settles the claim, and every other answer completes
-// it. A claim it completes or settles it records for every process too, with the same moment, or
-// with the backstop for a held answer (recordAnswered). recordOn is keepFetched's existing bounded
-// context, or nil for the walk's separately bounded shared record.
+// that may be the issue's pull request (unattributedPast), each fail it. A claim it completes or
+// settles it records for every process too, with the same moment, or with the backstop for a held
+// answer (recordAnswered). recordOn is keepFetched's existing bounded context, or nil for the
+// walk's separately bounded shared record.
 func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
 	claims := &c.server.commitPulls
 	pulls, readErr := c.pullsOf(ctx, repo, sha, claimed, read)
@@ -1494,18 +1487,16 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 	case failed:
 		claims.Fail(repo, sha, claimed)
 		return commitDiscovery{learned: written > 0, failed: true}
-	}
-	held := !pulls.AtHead && c.holdsUntilHeadMoves(ctx, repo, pulls)
-	switch {
-	case written > 0 && !pulls.AtHead && !held:
+	case !pulls.AtHead && c.holdsUntilHeadMoves(ctx, repo, pulls):
+		if _, accepted := claims.Complete(repo, sha, claimed); accepted {
+			c.recordAnswered(ctx, recordOn, repo, sha, delivery.CommitPullHeldUntil(sha, claimed))
+		}
+	case written > 0 && !pulls.AtHead:
 		if until, accepted := claims.Settle(repo, sha, claimed); accepted {
 			c.recordAnswered(ctx, recordOn, repo, sha, until)
 		}
 	default:
 		if until, accepted := claims.Complete(repo, sha, claimed); accepted {
-			if held {
-				until = delivery.CommitPullHeldUntil(sha, claimed)
-			}
 			c.recordAnswered(ctx, recordOn, repo, sha, until)
 		}
 	}
@@ -1531,7 +1522,7 @@ func (c *comparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string,
 	if pulls.OtherBase {
 		return false
 	}
-	if fork, renamed, read := c.server.branches.RepositoryFacts(nil, repo); !read || fork || renamed {
+	if facts := c.server.branches.RepositoryFacts(repo); !facts.Read || facts.Fork || facts.Renamed {
 		return false
 	}
 	if c.eventsArrive == nil {

@@ -278,39 +278,37 @@ func responseMessage(body []byte) string {
 	return answer.Message
 }
 
-// Repository is what GitHub answers of the repository (`GET /repos/{owner}/{repo}`): its id, its
-// visibility upper-cased to the spelling GraphQL answers (empty where the answer names none), its
+// RepositoryAnswer is what Client.Repository reads of GitHub's answer about a repository: its
 // default branch, which a default-branch result's commit must be on and one of the two an
 // after-merge result's commit may be on (the other is the base branch its issue's pull request
-// merged into), the name GitHub gives it now, and whether it is a fork. A 403 or 404 is
-// ErrRepositoryUnreadable, and an answer naming no default branch is an error: every caller reads
-// the branch.
-func (c *Client) Repository(ctx context.Context, token, owner, repo string) (Repository, error) {
+// merged into), the name GitHub gives it now, which a rename or a transfer changes and GitHub's
+// redirect from the old name answers, and whether it is a fork.
+type RepositoryAnswer struct {
+	DefaultBranch string `json:"default_branch"`
+	FullName      string `json:"full_name"`
+	Fork          bool   `json:"fork"`
+}
+
+// Repository is what GitHub answers of the repository (`GET /repos/{owner}/{repo}`). A 403 or 404
+// is ErrRepositoryUnreadable, and an answer naming no default branch is an error: every caller
+// reads the branch.
+func (c *Client) Repository(ctx context.Context, token, owner, repo string) (RepositoryAnswer, error) {
 	if c == nil {
-		return Repository{}, ErrNoAppKey
+		return RepositoryAnswer{}, ErrNoAppKey
 	}
 	path := RepoPath(owner, repo)
 	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
 	if err != nil {
-		return Repository{}, err
+		return RepositoryAnswer{}, err
 	}
-	var answer struct {
-		ID            int64  `json:"id"`
-		Visibility    string `json:"visibility"`
-		DefaultBranch string `json:"default_branch"`
-		FullName      string `json:"full_name"`
-		Fork          bool   `json:"fork"`
-	}
+	var answer RepositoryAnswer
 	if err := json.Unmarshal(body, &answer); err != nil {
-		return Repository{}, fmt.Errorf("decode %s/%s: %w", owner, repo, ShownErr(err))
+		return RepositoryAnswer{}, fmt.Errorf("decode %s/%s: %w", owner, repo, ShownErr(err))
 	}
 	if answer.DefaultBranch == "" {
-		return Repository{}, fmt.Errorf("%s/%s: GitHub named no default branch", owner, repo)
+		return RepositoryAnswer{}, fmt.Errorf("%s/%s: GitHub named no default branch", owner, repo)
 	}
-	return Repository{
-		ID: answer.ID, Visibility: strings.ToUpper(answer.Visibility), DefaultBranch: answer.DefaultBranch,
-		FullName: answer.FullName, Fork: answer.Fork,
-	}, nil
+	return answer, nil
 }
 
 // RepoPath is the API path of owner/repo, each part escaped as CommitOnBranch escapes its own.

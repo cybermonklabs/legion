@@ -205,17 +205,13 @@ func (r RepositoryRead) String() string {
 // never by a later read of the repository (branchOf).
 //
 // It also keeps what the newest read that named the branch said of the repository, kept across
-// a read that could not name it as the name is (RepositoryFacts): whether it is a fork (fork),
-// whether GitHub named it otherwise than the name read (renamed), and whether any read named the
-// branch (factsRead). A results read holds an answer about a commit until a head is written at it
-// only where Dispatch hears the events that write such a head, and a fork's parent's events, and
-// the events of a repository renamed since, reach it under another name
-// (api/results_comparison.go, comparisonReader.holdsUntilHeadMoves).
+// a read that could not name it as the name is (RepositoryFacts): whether it is a fork (fork) and
+// whether GitHub named it otherwise than the name read (renamed).
 type cachedBranch struct {
-	branch                   string
-	read                     RepositoryRead
-	readAt                   time.Time
-	fork, renamed, factsRead bool
+	branch        string
+	read          RepositoryRead
+	readAt        time.Time
+	fork, renamed bool
 }
 
 // DefaultBranchOf is the default branch this process last resolved for repoFull, and what the
@@ -237,10 +233,6 @@ type cachedBranch struct {
 // (api's comparisonReader.defaultBranchIn), so where the newest read failed it asks GitHub again
 // however fresh that failure is: a failure is believed by the branch steps of a read while it is
 // fresh, the read that met it among them (branchOf), and the next read asks the repository again.
-//
-// The one GET /repos/{owner}/{repo} it makes also says whether the repository is a fork and
-// what GitHub calls it now, which it keeps for RepositoryFacts: whether a results read may hold
-// an answer about a commit until a head is written at it turns on both.
 func (c *Branches) DefaultBranchOf(
 	ctx context.Context, client *githubapp.Client, repoFull string, now time.Time,
 ) (string, RepositoryRead) {
@@ -258,16 +250,20 @@ func (c *Branches) ReadDefaultBranchOf(
 	return c.branchOf(ctx, client, carry, repoFull, now, true)
 }
 
-// RepositoryFacts is what the newest read of repoFull that named its default branch found:
-// whether the repository is a fork, whether GitHub named it otherwise than repoFull, compared
-// without case (renamed), and whether any such read happened in this process or in carry (read).
-// It reads what DefaultBranchOf or ReadDefaultBranchOf put, carry's entry first, and asks GitHub
-// nothing.
-func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) (fork, renamed, read bool) {
+// RepositoryFacts is what the newest read of a repository that named its default branch found:
+// whether the repository is a fork, whether GitHub named it otherwise than the name read, compared
+// without case (Renamed), and whether any read of it in this process named the branch (Read).
+type RepositoryFacts struct {
+	Fork, Renamed, Read bool
+}
+
+// RepositoryFacts is what DefaultBranchOf put for repoFull (RepositoryFacts), read without asking
+// GitHub.
+func (c *Branches) RepositoryFacts(repoFull string) RepositoryFacts {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	held, _ := c.heldLocked(carry, repoFull)
-	return held.fork, held.renamed, held.factsRead
+	held := c.known[repoFull]
+	return RepositoryFacts{Fork: held.fork, Renamed: held.renamed, Read: held.branch != ""}
 }
 
 // ApplyCommitOnBranch answers what Dispatch can say about branch of repoFull carrying sha: one
@@ -562,7 +558,7 @@ func (c *Branches) branchOf(
 	if held, fresh := c.get(carry, repoFull, now); fresh && !(askFailed && held.read == RepositoryReadFailed) {
 		return held.branch, held.read
 	}
-	var answer githubapp.Repository
+	var answer githubapp.RepositoryAnswer
 	read := RepositoryUnseen
 	if client != nil {
 		named, err := readRepository(ctx, client, repoFull)
@@ -593,7 +589,7 @@ func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBr
 // afterwards. A read that could not name the branch leaves the name and the repository's facts
 // standing, for the reason cachedBranch gives. A read-only read's answer is recorded in carry, on
 // what heldLocked finds, and this process's cache is left as it was.
-func (c *Branches) put(carry *BranchCarry, repo string, answer githubapp.Repository, read RepositoryRead, now time.Time) string {
+func (c *Branches) put(carry *BranchCarry, repo string, answer githubapp.RepositoryAnswer, read RepositoryRead, now time.Time) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	held, _ := c.heldLocked(carry, repo)
@@ -603,7 +599,6 @@ func (c *Branches) put(carry *BranchCarry, repo string, answer githubapp.Reposit
 		held.branch = answer.DefaultBranch
 		held.fork = answer.Fork
 		held.renamed = answer.FullName == "" || !strings.EqualFold(answer.FullName, repo)
-		held.factsRead = true
 	}
 	if carry != nil {
 		if carry.known == nil {
@@ -854,10 +849,10 @@ var ErrTokenMint = errors.New("mint installation token")
 
 // readRepository is what GitHub answers of repoFull (githubapp.Client.Repository), read through
 // the App: its default branch, and its current name and fork flag beside it.
-func readRepository(ctx context.Context, client *githubapp.Client, repoFull string) (githubapp.Repository, error) {
+func readRepository(ctx context.Context, client *githubapp.Client, repoFull string) (githubapp.RepositoryAnswer, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {
-		return githubapp.Repository{}, err
+		return githubapp.RepositoryAnswer{}, err
 	}
 	return client.Repository(ctx, token, owner, repo)
 }

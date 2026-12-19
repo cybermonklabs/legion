@@ -841,9 +841,7 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 		fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
 	})
 	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"id": 7, "full_name": "acme/widgets", "default_branch": "main", "fork": false, "visibility": "public",
-		})
+		mustEncode(t, w, map[string]any{"full_name": "acme/widgets", "default_branch": "main"})
 	})
 	client := fake.newTestClient()
 	ctx := t.Context()
@@ -880,8 +878,8 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 		}
 	}
 	if repository, err := client.Repository(ctx, token, "acme", "widgets"); err != nil ||
-		repository != (githubapp.Repository{ID: 7, Visibility: "PUBLIC", DefaultBranch: "main", FullName: "acme/widgets"}) {
-		t.Fatalf("Repository = %+v, %v; want #7, PUBLIC, main, acme/widgets and no fork", repository, err)
+		repository != (githubapp.RepositoryAnswer{DefaultBranch: "main", FullName: "acme/widgets"}) {
+		t.Fatalf("Repository = %+v, %v; want main, acme/widgets and no fork", repository, err)
 	}
 	if _, err := client.CommitOnBranch(ctx, token, "acme", "hidden", "main", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		t.Fatalf("CommitOnBranch on an unreadable repository = %v, want ErrRepositoryUnreadable", err)

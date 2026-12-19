@@ -38,17 +38,13 @@ import (
 // Three writers keep it: the `pull_request` envelope (intake.go, every action), the read-through
 // made for a commit that is no head Dispatch knows (ReadThroughCommitPulls) — by a recorded
 // result, and by a writer's read of an issue's results for a `before_merge` result's commit, at
-// most once every CommitPullReadStaleAfter, and where GitHub named no pull request headed at the
-// commit, once until a head is written at it or its backstop ends (CommitPullHeldUntil), save
-// where Dispatch may hear of no event that moves it, which keeps CommitPullSettledFor — and the
-// reconcile's pass (reconcile.go), which reads a row only while it is unread, and once per rule
-// version (ListStalePullRequestHeads, which states the pass's limits). UpsertPullRequestHead says
-// which writes leave a row unread; no timer does. Every write of a head ends the holds of the
-// commit it is written at (commit_pull_reads.go). A read-only caller's read of an issue's results
-// reads GitHub the same way and writes nothing: it passes GitHub's answer to the rest of its own
-// request alone (ReadCommitPulls, HeadAnswers), and each of the five reads of these rows on the
-// results path runs its one statement over the stored rows with that request's answers laid on
-// (headsStatement).
+// most once every CommitPullReadStaleAfter — and the reconcile's pass (reconcile.go), which reads
+// a row only while it is unread, and once per rule version (ListStalePullRequestHeads, which
+// states the pass's limits). UpsertPullRequestHead says which writes leave a row unread; no timer
+// does. A read-only caller's read of an issue's results reads GitHub the same way and writes
+// nothing: it passes GitHub's answer to the rest of its own request alone (ReadCommitPulls,
+// HeadAnswers), and each of the five reads of these rows on the results path runs its one
+// statement over the stored rows with that request's answers laid on (headsStatement).
 //
 // A write that moves a row from one issue to another, or gives an unattributed row an issue, or
 // takes one away, appends AttributionEventType on the issue the row left and on the issue it
@@ -291,12 +287,9 @@ func markHeadNotStored(err error) error {
 // Every write, applied or refused by the event-time guard, ends the holds of its head commit:
 // right after the row's advisory lock, in its own transaction, it deletes the commit_pull_reads
 // rows of head.HeadSHA in head.Repo, the repository compared without case (endCommitPullReads).
-// A results read holds GitHub's answer about a commit no pull request heads until a head is
-// written at it (api/results_comparison.go, comparisonReader.storeClaimed), and such a head can
-// make the commit a basis. The delete takes the rows of one pair before any owner lock this write
-// takes, so two head writes cannot each hold an owner lock while waiting on the other's rows. A
-// refused write costs at most one more ask of GitHub, and a transaction that fails rolls the
-// delete back with the write.
+// The delete takes the rows of one pair before any owner lock this write takes, so two head writes
+// cannot each hold an owner lock while waiting on the other's rows. A refused write costs at most
+// one more ask of GitHub, and a transaction that fails rolls the delete back with the write.
 //
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written: GitHub completing the merge is itself the proof that the branch held
@@ -3003,12 +2996,8 @@ func (a *Attributor) ReadThroughCommitPulls(
 // whose reads of the results path lay it on the stored rows (Branches.ApplyCommitOnBranch among
 // them), so both reads answer alike.
 type CommitPulls struct {
-	Heads  []PullRequestHead
-	AtHead bool
-	// OtherBase is whether a pull request GitHub named is of another repository than the one read:
-	// its base repository's full name, compared without case, is not the repository read, or
-	// GitHub named none. Its later heads reach Dispatch as events of that other repository, which
-	// end no hold under the one read, so a results read keeps the short span for such an answer.
+	Heads     []PullRequestHead
+	AtHead    bool
 	OtherBase bool
 	// stamped carries only the checked marker of an unreadable existing row, not a new merge.
 	stamped bool

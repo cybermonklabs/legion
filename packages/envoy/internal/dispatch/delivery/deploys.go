@@ -111,6 +111,13 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy displaymodel.Dep
 	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
+	stored, repeated, err := RepeatedDeploy(ctx, tx, deploy)
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
+	if repeated {
+		return stored, false, nil
+	}
 	if deploy.Generation != nil {
 		recorded, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+` from deploys
 			where repo = $1 and program = $2 and generation = $3`, deploy.Repo, deploy.Program, *deploy.Generation))
@@ -132,9 +139,6 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy displaymodel.Dep
 	current, err := currentDeploy(ctx, tx, deploy.Repo, deploy.Program)
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
-	}
-	if deploy.Generation == nil && current.ID != 0 && current.Commit == deploy.Commit {
-		return current, false, nil
 	}
 	if current.ID != 0 && deploy.DeployedAt.Before(current.DeployedAt) {
 		return displaymodel.Deploy{}, false, &DeployNotNewest{Current: current}
@@ -163,7 +167,7 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy displaymodel.Dep
 // RepeatedDeploy is the stored deploy a record of deploy would answer unchanged (created=false)
 // at deploy's own commit, and whether there is one: with a generation, that generation's row of
 // the program where its commit is deploy's; with none, the program's current deploy where its
-// commit is deploy's. It takes no lock: RecordDeploy decides under the program's lock.
+// commit is deploy's. It takes no lock: RecordDeploy reads it again under the program's lock.
 func RepeatedDeploy(ctx context.Context, q store.Queryer, deploy displaymodel.Deploy) (displaymodel.Deploy, bool, error) {
 	if deploy.Generation != nil {
 		stored, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+` from deploys
