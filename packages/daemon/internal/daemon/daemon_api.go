@@ -130,6 +130,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
 		keeper.recordLaunchesIn(s.runtime, st)
+		keeper.ticks = p.keeperTicks
 	}
 	// The runtime's read of which pod an issue's Sandbox holds now, which the confirmation of an
 	// issue pod's release holds the requested pod to (api.Options.IssuePods). A runtime that runs no

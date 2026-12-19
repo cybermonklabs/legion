@@ -2421,20 +2421,7 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 		}
 	})
 
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		response, err := pollClient.Get("http://127.0.0.1:" + strconv.Itoa(cfg.Port) + "/healthz")
-		if err == nil {
-			response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("daemon did not answer /healthz: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	awaitHealthz(t, cfg, done)
 
 	// This boot mints no App token: the key proof under the App's JWT mints no token for an owner
 	// (proveAppKeys), and the project's records name no repository for another step to read.
@@ -2573,50 +2560,38 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	awaitHealthz(t, cfg, done)
 	// The move reaches admission through the consumer once supervision serves; on a loaded machine
 	// that takes seconds, not milliseconds.
-	var active []string
-	deadline := time.Now().Add(60 * time.Second)
-	for {
+	testwait.Until(t, "admission to hold "+key+", moved to todo while boot listed Dispatch", func() ([]string, bool) {
 		var state struct {
 			Admission struct {
 				Active []string `json:"active"`
 			} `json:"admission"`
 		}
-		if response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state"); err == nil {
-			err = json.NewDecoder(response.Body).Decode(&state)
-			response.Body.Close()
-			if err == nil && response.StatusCode == http.StatusOK {
-				active = state.Admission.Active
-				if slices.Contains(active, key) {
-					break
-				}
-			}
+		response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state")
+		if err != nil {
+			return nil, false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("admission is %v, want %s, moved to todo while boot listed Dispatch", active, key)
+		defer response.Body.Close()
+		if err := json.NewDecoder(response.Body).Decode(&state); err != nil || response.StatusCode != http.StatusOK {
+			return nil, false
 		}
-		time.Sleep(50 * time.Millisecond)
+		return state.Admission.Active, slices.Contains(state.Admission.Active, key)
+	})
+	creates := testwait.Until(t, "the GitHub stand-in's create of "+key+"'s branch", func() ([]branchCreate, bool) {
+		creates := github.created()
+		return creates, len(creates) > 0
+	})
+	if want := "refs/heads/legion/" + key; creates[0].ref != want {
+		t.Fatalf("the GitHub stand-in's first create is of %s, want %s", creates[0].ref, want)
 	}
-	for deadline := time.Now().Add(60 * time.Second); ; {
-		if creates := github.created(); len(creates) > 0 {
-			if want := "refs/heads/legion/" + key; creates[0].ref != want {
-				t.Fatalf("the GitHub stand-in's first create is of %s, want %s", creates[0].ref, want)
-			}
-			readsMu.Lock()
-			read := slices.Clone(reads)
-			readsMu.Unlock()
-			if !slices.Equal(read, []string{"9015"}) {
-				t.Fatalf("the reads of %s's events by id = %v, want one, of the delivered event 9015, and none for the issue view", key, read)
-			}
-			admitted := issueInStore(t, cfg.PostgresDSN, key)
-			if admitted == nil || admitted.Title != viewTitle {
-				t.Fatalf("the admitted record of %s = %+v, want the title %q of Dispatch's view of it", key, admitted, viewTitle)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the GitHub stand-in saw no create of %s's branch", key)
-		}
-		time.Sleep(50 * time.Millisecond)
+	readsMu.Lock()
+	read := slices.Clone(reads)
+	readsMu.Unlock()
+	if !slices.Equal(read, []string{"9015"}) {
+		t.Fatalf("the reads of %s's events by id = %v, want one, of the delivered event 9015, and none for the issue view", key, read)
+	}
+	admitted := issueInStore(t, cfg.PostgresDSN, key)
+	if admitted == nil || admitted.Title != viewTitle {
+		t.Fatalf("the admitted record of %s = %+v, want the title %q of Dispatch's view of it", key, admitted, viewTitle)
 	}
 }
 
