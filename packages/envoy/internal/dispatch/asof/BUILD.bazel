@@ -121,3 +121,10 @@ exports_files(
     ["testdata/absent-fields.json"],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
+
+# The statements Bind's tests read, which pgmigrate's driver comparison reads too.
+# keep
+exports_files(
+    ["testdata/bind-statements.txt"],
+    visibility = ["//packages/envoy/internal/pgmigrate:__pkg__"],
+)

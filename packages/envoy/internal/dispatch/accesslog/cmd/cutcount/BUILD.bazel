@@ -20,5 +20,6 @@ go_binary(
 go_test(
     name = "cutcount_test",
     srcs = ["main_test.go"],
+    data = ["//packages/envoy/internal/dispatch/api:testdata/cut-request-lines.txt"],  # keep
     embed = [":cutcount_lib"],
 )

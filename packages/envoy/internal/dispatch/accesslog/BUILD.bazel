@@ -24,6 +24,7 @@ go_test(
         "cut_count_test.go",
         "github_calls_test.go",
     ],
+    data = ["//packages/envoy/internal/dispatch/api:testdata/cut-request-lines.txt"],  # keep
     embed = [":accesslog"],
     deps = [
         "//packages/envoy/internal/contracts",
