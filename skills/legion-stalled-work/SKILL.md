@@ -14,7 +14,7 @@ Each entry is advice that the architect weighs against the evidence. None is a l
 ## Steps
 
 1. **Read the record.** The architect gives you the issue's record: each round's findings, the plan, the handoffs and the pull request's state. Verify facts in that brief against their sources. Read also the issue's other open pull requests, their changed files and their merge queue entries. Read how long each round and each CI run took. Keep the investigation read-only.
-2. **Rule out what is not stalled work.** A misread pull request state, such as a conflicting head with no checks read as broken CI, is no entry. Read the state as `skill://legion-pr-state` says. A blocker that is not real is no entry either. Name each such misreading on its own.
+2. **Rule out what is not stalled work.** A misread pull request state, such as a conflicting head with no checks read as broken CI, is no entry. A blocker that is not real is no entry either. Name each such misreading on its own.
 3. **Match the evidence to the advice.** Take each row whose signal the record shows.
 4. **Report.** For each row that applies, give the signal that you saw and the act that it suggests here. Give its evidence: a round, a comment, a run or a time. Name the rows that you checked and that do not apply. Give the architect the choice: you advise, and the architect decides.
 
@@ -22,7 +22,7 @@ Each entry is advice that the architect weighs against the evidence. None is a l
 
 | Signal in the record | Advice |
 | --- | --- |
-| Several approved pull requests of one delivery wait for the merge queue. | Have their mergers enter the queue together, as `skill://legion-pr-state` part 3 says. |
+| Several approved pull requests of one delivery wait for the merge queue. | Have their mergers enter the queue together. |
 | A pull request stays open a long time, or goes through many review rounds. | Check whether it is too big to review well. Count the merge-train trips before splitting it into independently mergeable parts. A plan element need not become a separate pull request. |
 | Many pull requests of the tree are open at once. | Choose the next independently deployable change and finish it before starting more. Forecast no future pull request count. |
 | So much work is in flight that the work conflicts with itself. | Compare the files changed by open pull requests before more parallel work. Fix or separate the shared hotspot first, then order work that still touches the same files. |

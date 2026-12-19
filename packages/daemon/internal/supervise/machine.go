@@ -1247,6 +1247,15 @@ func (c Claim) Released() bool {
 	return c.State == StateSuspended && c.SuspendedBy == SuspendedByReleased
 }
 
+// ExitSuspended is whether the claim is one its agent's own exit suspended (SuspendedByExit): a
+// tree root's architect, the one role an exit suspends rather than retires, which a delivery, a
+// role message or a task resumes by rule. The outbox's wake for a delivery (internal/daemon's
+// claimWakeOf) and the workflow's wake on a listener's report (listenerWake) each read it here
+// rather than spelling the pair out again.
+func (c Claim) ExitSuspended() bool {
+	return c.State == StateSuspended && c.SuspendedBy == SuspendedByExit
+}
+
 // RuleHolds is whether a suspension that holds blocks a daemon rule: the claim is suspended by the
 // operator or the controller, or such a suspension is held for its agent's turn. Holder says which
 // of the two.
@@ -6842,18 +6851,19 @@ func (a AbandonedSession) OfAnotherAgent(agent plan.AgentID) bool {
 // wrote it last (cleanSessionStop reads its client instance id first), and where another claim
 // holds the id its live process can be that writer, as after a rollback: the stop of this claim's
 // ended process would delete the registration of a process it never ran, and that claim's role
-// would read gone until the next heartbeat. The boot suspends such a claim (the merge of
-// cybermonklabs/legion#4088 into #4220 made that suspension send a stop), so the stop is held as
-// a publish to the claim's role is (outbox.publish). A store that does not answer sends nothing
-// either, since whose registration the id names is then unknown; the registration lapses when its
-// record expires, the wait the session had before the stop existed. A claim holding its session
-// is stopped as before (R9): with names this machine has admitted already (Machine.heldNames) it
-// asks nothing of the store, and with names it has not, as after a restart, which NewMachine
-// starts with none of, it asks the store once, and a store that does not answer then sends no
-// stop for it either. That ask runs on a context the decision's end does not cancel, bounded by
-// the store write's own timeout (Machine.write): the daemon's stop must not cut a clean stop
-// short (sessionStop.send in internal/daemon/daemon_sessions.go says why), and a hold cancelled
-// mid-ask would send none.
+// would read gone until the next heartbeat. The boot suspends such a claim with a request that
+// says it holds no name it records (SuspendSessionNotHeld, RequestSuspend.sessionNotHeld), which
+// sends no stop and asks nothing here; a death of such a claim, or any other suspension of it,
+// comes here, so the stop is held as a publish to the claim's role is (outbox.publish). A store that
+// does not answer sends nothing either, since whose registration the id names is then unknown;
+// the registration lapses when its record expires, the wait the session had before the stop
+// existed. A claim holding its session is stopped as before (R9): with names this machine has
+// admitted already (Machine.heldNames) it asks nothing of the store, and with names it has not, as
+// after a restart, which NewMachine starts with none of, it asks the store once, and a store that
+// does not answer then sends no stop for it either. That ask runs on a context the decision's end
+// does not cancel, bounded by the store write's own timeout (Machine.write): the daemon's stop
+// must not cut a clean stop short (sessionStop.send in internal/daemon/daemon_sessions.go says
+// why), and a hold cancelled mid-ask would send none.
 func (m *Machine) sessionGone(ctx context.Context) {
 	m.sessionGoneOf(ctx, m.claim.Session, m.claim.SessionFile)
 }

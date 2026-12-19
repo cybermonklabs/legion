@@ -52,7 +52,7 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 
 ## Working with Legion
 
-- **A stacked pull request.** Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. The retarget alone starts no merge: merge the base only for a trigger of `skill://legion-pr-state`.
+- **A stacked pull request.** Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. The retarget alone starts no merge.
 - **A production check is the tester's, unless your task gives you a look.** A task that starts `Production check of` can come to you: do that look as its task says. Outside such a task, record no result after the merge, because no agent passes behaviour that it wrote.
 - **Legion's plan** is Dispatch's `plan.md` (`:::plan_task` blocks), not a local plan file. In `skill://subagent-driven-development` and `skill://executing-plans`, run no `sdd-workspace`, `task-brief`, `review-package`, `task-start` or `task-done`. Write subagent briefs directly from task blocks. Read CI at your head instead of a skill's whole suite.
 
@@ -66,5 +66,4 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 | `skill://verification-before-completion` | Before each claim, push and handoff. | |
 | `skill://receiving-code-review` | A finding of the reviewer, the tester, a bot or your own subagents. | Answer a finding that the spec rules out with the requirement. Send a finding that needs a new requirement to the architect. |
 | `skill://dispatching-parallel-agents` | Tasks, checks or investigations can run independently. | "Build each task of your step" sets the limits for coding in the shared workspace. |
-| `skill://legion-pr-state` | You read the pull request's state, its checks, or a conflict, or you merge the base. | |
 | `skill://legion-retro` | The daemon gives you the retro. | |
