@@ -44,12 +44,12 @@
 // It reads the write routes the Legion daemon's client calls from the source of every non-test file
 // of its package, ClientDir, read from disk relative to the repository root (ReadClient, which
 // api's daemonClientWriteRoutes reads them with too), and reports each the walk does not reach, at
-// its route's declaration. The rule is held to what it must see,
-// so it cannot pass by seeing nothing: the functions of Reached are reached, a bare pool statement
-// is seen, each stop of Stops is met and each function of Allowed reached. An entry whose function
-// is gone is reported at its package's clause, and a route declaration whose method, pattern,
-// handler, mounts, scopes, write class, fence mark or Replay the route reader cannot read at that
-// declaration or field.
+// its route's declaration. The rule is held to what it must see, so it cannot pass by seeing
+// nothing: the functions of Reached are reached, a bare pool statement is seen, each stop of Stops
+// is met and each function of Allowed reached. An entry whose function is gone is reported at its
+// package's clause, and a route declaration whose method, pattern, handler, mounts, scopes, write
+// class, fence mark or Replay the route reader cannot read is reported at that declaration or
+// field.
 //
 // Its known limits, through none of which anyone has shown a write:
 //
