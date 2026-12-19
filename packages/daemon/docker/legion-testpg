@@ -133,7 +133,7 @@ has_collation() {
 	[ "$(LC_ALL=$collation locale charmap 2>/dev/null)" = UTF-8 ]
 }
 no_collation() {
-	die "no $collation locale on this machine: the cluster is made in it (initdb --locale), and the worker image generates it (worker.Dockerfile, locale-gen)"
+	die "no $collation locale on this machine: the cluster is made in it (initdb --locale), and the worker image generates it (locale-gen, packages/daemon/image/postinst)"
 }
 
 # bindir is the newest PostgreSQL server bin directory Debian's postgresql-<major> packages install

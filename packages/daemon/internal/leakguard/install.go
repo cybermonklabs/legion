@@ -49,12 +49,12 @@ const InstalledCheck = InstallDir + "/" + checkName
 // unpacked from the repository and this is the one entry of the install that is not of it.
 const tagFile = ".installed-tag"
 
-// TagVariable is the name of the pin the worker image carries (`ENV LEGION_LEAK_CHECK_TAG`,
-// packages/daemon/docker/worker.Dockerfile, from its `ARG LEAK_CHECK_TAG`): the tag of the check's
-// repository this pod runs. The pod's launcher reads it from its own environment and names it to
-// the daemon, which serves that tag; each role's shim reads it from its own and starts no agent
-// unless the install is of it (Installed). So the version lives in the Dockerfile alone and this
-// package holds no second copy of it.
+// TagVariable is the name of the pin the worker image carries (LEGION_LEAK_CHECK_TAG of
+// packages/daemon/image/env.txt, from LEAK_CHECK_TAG of packages/daemon/image/constants.bzl): the
+// tag of the check's repository this pod runs. The pod's launcher reads it from its own environment
+// and names it to the daemon, which serves that tag; each role's shim reads it from its own and
+// starts no agent unless the install is of it (Installed). So the version lives in constants.bzl
+// alone and this package holds no second copy of it.
 const TagVariable = "LEGION_LEAK_CHECK_TAG"
 
 // Where the shared check is published: a tag of the repository the deployment names

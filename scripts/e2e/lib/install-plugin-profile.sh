@@ -15,8 +15,8 @@
 #
 # The plugin is packed by lib/pack-plugin.sh, the one pack step every branch-built install shares
 # (its header maps each step to the release's), then:
-#   1. unpack the tarball into <dir>           worker.Dockerfile's `tar xzf ./*.tgz -C /out/<package>`
-#   2. OMP_PROFILE=<name> omp plugin install   worker.Dockerfile's `omp plugin install /opt/legion/<package>`
+#   1. unpack the tarball into <dir>           as packages/daemon/image/bun/plugins-tree.sh unpacks the image's
+#   2. OMP_PROFILE=<name> omp plugin install
 #   3. verify with OMP_PROFILE=<name> omp plugin list
 # Steps 2 and 3 run the Oh My Pi the daemon pins (.omp-pin) under HOME=<home>, or the build --omp
 # names: a stage proof passes the one build its daemon and panes run, so the profile is never

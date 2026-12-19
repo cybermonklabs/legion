@@ -1,9 +1,8 @@
 #!/bin/sh
 # az on the worker image's PATH: /usr/local/bin/az is a link to /opt/azure-cli/bin/az, this file
-# (packages/daemon/docker/worker.Dockerfile, the toolchain stage). It runs azure-cli from
-# /opt/azure-cli/env, a virtual environment on the CPython uv installed under
-# /opt/azure-cli/python, so the tree runs in any image that copies /opt/azure-cli whole, one built
-# on another distribution included.
+# (//packages/daemon/image/azure). It runs azure-cli from /opt/azure-cli/env, a virtual environment
+# on the CPython installed under /opt/azure-cli/python, so the tree runs in any image that copies
+# /opt/azure-cli whole, one built on another distribution included.
 #
 # It sets two defaults, each only when the variable is unset or empty, so a role's own value of
 # either wins. They are set here rather than by an ENV of the image because Oh My Pi's Python tool

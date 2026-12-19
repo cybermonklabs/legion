@@ -1184,19 +1184,19 @@ func unsetCloneConfig(ctx context.Context, run Runner, cloneDir, key string) err
 // Every git of an issue pod and of a repository cache gets them, the cache's repack apart, from five
 // places, each for gits the others miss: the role environment's GIT_CONFIG pairs (sandbox's
 // gitConfigPairs, through PackWindowConfig), for every role's git and the git jj runs for a push or
-// a fetch; the worker image's /etc/gitconfig (packages/daemon/docker/worker.Dockerfile), for
+// a fetch; the worker image's /etc/gitconfig (packages/daemon/image/etc/gitconfig), for
 // provisioning's git, whose runner removes the role's pairs (execRunner.Run); the shared clone's
 // own configuration (configurePackWindows), for the shared public leak check's git; the
 // isolatedGit command prefix and the verified review reader; neither reads the system file.
-// The Dockerfile cannot read this list, so it writes the four values out twice: its `git config
-// --system` writes, and the smoke list its build holds /etc/gitconfig to. What holds both copies to
-// this list in CI is TestTheWorkerImageWritesPackWindowConfig (sharedclone_test.go), which reads
-// them out of the Dockerfile and requires each, in order, to equal this list. The pack-memory
-// measurement Job (scripts/e2e/pack-memory-job.sh) measures the built image itself: its
-// `c-pack-window-config system <key>` rows hold the image's `git config --system` to the probe's
-// copy of the four values, and its `c-git-rows role scope <key>` rows hold the pairs rolegitconfig
-// prints from this list to that same copy. A value changed here is changed in the Dockerfile, which
-// that test requires, and in that probe too.
+// The image cannot read this list, so it writes the four values out twice: its /etc/gitconfig, and
+// the list its final probe holds `git config --system` to (packages/daemon/image/probes/60-final.sh).
+// What holds the file to this list in CI is TestTheWorkerImageWritesPackWindowConfig
+// (sharedclone_test.go), which reads it with git and requires each value, in order, to equal this
+// list. The pack-memory measurement Job (scripts/e2e/pack-memory-job.sh) measures the built image
+// itself: its `c-pack-window-config system <key>` rows hold the image's `git config --system` to
+// the probe's copy of the four values, and its `c-git-rows role scope <key>` rows hold the pairs
+// rolegitconfig prints from this list to that same copy. A value changed here is changed in the
+// image's /etc/gitconfig, which that test requires, and in that probe too.
 var packWindowConfig = [][2]string{
 	{"core.packedGitWindowSize", "32m"},
 	{"core.packedGitLimit", "256m"},

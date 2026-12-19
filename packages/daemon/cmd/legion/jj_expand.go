@@ -19,9 +19,10 @@ import (
 //
 // The command word and the built-in names are a port of the pod's wrapper (command_word and its
 // builtins= line). The expansion follows jj 0.45's resolve_aliases and expand_args, which jj
-// 0.46.0 keeps (the worker image pins jj 0.46.0-sami, worker.Dockerfile), where the pod's wrapper
-// does not: an alias of options alone used twice on one line (`jj q q …`), which the pod's wrapper
-// refuses, expands, and a name is a cycle only where jj finds one (resolveAliases); there is no
+// 0.46.0 keeps (the worker image ships jj 0.46.0-sami, .github/ci-tools.yaml's jj row), where the
+// pod's wrapper does not: an alias of options alone used twice on one line (`jj q q …`), which the
+// pod's wrapper refuses, expands, and a name is a cycle only where jj finds one (resolveAliases);
+// there is no
 // bound of 32 aliases; any word of help or version with no command word, a cluster such as `-hV`
 // among them, runs as written (jjHelpWord); a name jj warns is a built-in command is never
 // expanded (jjOverridesBuiltin); and where the pod's wrapper refuses a line, legion jj prints one

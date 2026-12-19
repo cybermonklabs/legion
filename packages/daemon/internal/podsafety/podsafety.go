@@ -265,8 +265,8 @@ func clearSetgid(dir string) error {
 	return os.Chmod(dir, info.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSticky))
 }
 
-// GhExtensionsDir is where the worker image installs the gh extensions it ships
-// (packages/daemon/docker/worker.Dockerfile's ARG GH_STACK_TOOL): one directory per extension,
+// GhExtensionsDir is where the worker image installs the gh extensions it ships (GH_EXTENSIONS_DIR
+// of packages/daemon/image/constants.bzl, gh-stack's row among them): one directory per extension,
 // named gh-<name> and holding the extension's executable under that same name, as gh lays out an
 // extension it installs itself. It is root's, so no role changes the copy its siblings run.
 const GhExtensionsDir = "/opt/legion/gh-extensions"

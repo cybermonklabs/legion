@@ -7,7 +7,7 @@
 # In each image a running project names as its image, and in the image the deployment's sessions/
 # stack pins for its agent sessions (built FROM the worker image), the worker build puts the two
 # clients a session loads at /opt/legion/pi-envoy and /opt/legion/claude-envoy, built from the
-# checkout its legion is built from (packages/daemon/docker/worker.Dockerfile). The gate checks both
+# checkout its legion is built from (packages/daemon/image/bun/plugins-tree.sh). The gate checks both
 # are there and compares the commit that build ran at, which the image's own legion prints. A
 # manifest's version names no build: claude-envoy's keeps its source's static 1.0.0, and pi-envoy's
 # names a release only when a release build sets it. So each image below carries manifests whose

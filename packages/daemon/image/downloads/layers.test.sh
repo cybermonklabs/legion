@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Tests the download layers of packages/daemon/image/downloads/BUILD.bazel against the paths,
-# owners and modes the worker image main publishes holds for them (packages/daemon/docker/
-# worker.Dockerfile's toolchain, tools and bazel stages and its runtime stage's copies of them).
+# owners and modes the worker image main publishes holds for them.
 #
 # - Layer 4, /opt/go, holds the SDK's go, gofmt, pkg/, LICENSE and the whole of src/, the standard
 #   library's tests, test data and test-only packages among them, and the image's go.env, whose

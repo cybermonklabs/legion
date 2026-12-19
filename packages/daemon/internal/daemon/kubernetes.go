@@ -50,8 +50,8 @@ var agentSandbox = sandbox.InstallRef{
 }
 
 // workerImageTools are the worker image's own gh, git, jj, legion and agent-secrets
-// (packages/daemon/docker/worker.Dockerfile: git from the distribution, gh and jj copied to
-// /usr/local/bin, legion and agent-secrets under /opt/legion/bin).
+// (packages/daemon/image: git from the distribution's package, gh and jj in /usr/local/bin, legion
+// and agent-secrets under /opt/legion/bin).
 var workerImageTools = sandbox.Tools{
 	GH: "/usr/local/bin/gh", Git: "/usr/bin/git", JJ: "/usr/local/bin/jj", Legion: "/opt/legion/bin/legion",
 	AgentSecrets: "/opt/legion/bin/agent-secrets",

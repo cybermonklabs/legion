@@ -17,7 +17,7 @@ import (
 )
 
 // The two wrappers a pod's PATH puts in front of git and jj (packages/daemon/docker/git and
-// packages/daemon/docker/jj, installed by worker.Dockerfile) are what put this guard in front of
+// packages/daemon/docker/jj, which the worker image ships) are what put this guard in front of
 // a push at all: the git one points git at the root-owned pre-push hook, which runs the guard over
 // every push but one that can only write to a local path, and the jj one refuses a `jj git push`
 // or a `jj gerrit upload` that would shell out to some other git. Neither is Go, so these tests

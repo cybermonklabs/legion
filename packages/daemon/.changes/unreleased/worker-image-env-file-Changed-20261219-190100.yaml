@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  `legion config check` and the Kubernetes runtime name `packages/daemon/image/env.txt` as the
+  file that sets the worker image's environment when they refuse a pod `env` that collides with
+  it, in place of the image's Dockerfile.
+time: 2026-12-19T19:01:00Z
+custom:
+    Issue: worker-image-env-file

@@ -1,5 +1,5 @@
 #!/bin/sh
-# The Git wrapper first on a pod's PATH, /opt/legion/bin/git (worker.Dockerfile).
+# The Git wrapper first on a pod's PATH, /opt/legion/bin/git (//packages/daemon/image's layer 20).
 # It changes a commit and a push, and runs every other command with /usr/bin/git unchanged.
 #
 # A commit goes to `legion git --real /usr/bin/git` (packages/daemon/cmd/legion/git.go), which

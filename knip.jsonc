@@ -59,8 +59,9 @@
         "scripts/semantic-line-breaks.ts",
         // scripts/sessions/__tests__/message-wait.test.ts runs it as a process.
         "scripts/sessions/message-wait.ts",
-        // packages/daemon/docker/worker.Dockerfile runs both.
+        // //packages/daemon/image/bun:playwright_core runs it.
         "packages/daemon/docker/resolve-playwright-core.mjs",
+        // The worker image's WebKit probe runs it (packages/daemon/image/probes/40-webkit.sh).
         "packages/daemon/docker/webkit-launch.mjs",
         // //packages/daemon:codegraph_text_test runs it.
         "packages/daemon/docker/omp-plugins/codegraph-text.test.ts",

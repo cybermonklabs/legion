@@ -85,8 +85,8 @@ func init() {
 }
 
 // revision is the commit the binary was built from, linked in by the worker image's build
-// (packages/daemon/docker/worker.Dockerfile) and the legion release (.github/workflows/release.yaml)
-// with `-ldflags "-X main.revision=<commit>"`; empty otherwise.
+// (packages/daemon/image/go, from the stamp's STABLE_IMAGE_REVISION) and the legion release
+// (.github/workflows/release.yaml) as main.revision; empty otherwise.
 var revision string
 
 // release is the legion-v* version a release binary was built for, linked in by the release

@@ -835,7 +835,8 @@ type codegraphResult struct {
 // reads its config/cache under it), TMPDIR when the caller's own environment sets one, in an issue
 // pod's warm-up (podGuard) the size of CodeGraph's parse pool (codegraphParseWorkers, the count the
 // memory cap was measured at), CODEGRAPH_NO_WAL_DEFER=1, which the worker image sets for every
-// other process of an issue pod (worker.Dockerfile's ENV), and the telemetry/update-check opt-out.
+// other process of an issue pod (packages/daemon/image/env.txt), and the telemetry/update-check
+// opt-out.
 // Nothing else — never GH_*, LEGION_*, provider keys, or any other token-shaped variable a
 // provisioning caller's own process environment may hold. CODEGRAPH_NO_WAL_DEFER=1 keeps SQLite's
 // own checkpoint interval during an `index` over an existing index and a `sync`, where CodeGraph

@@ -1,8 +1,8 @@
 #!/bin/sh
 # agent-browser on the worker image's PATH: /usr/local/bin/agent-browser is a link to
-# /opt/agent-browser/bin/agent-browser, this file (packages/daemon/docker/worker.Dockerfile, the
-# toolchain stage). It runs the pinned release's binary beside it by that binary's own path. The
-# binary finds the skill files its `skills` command serves in its own directory's parent
+# /opt/agent-browser/bin/agent-browser, this file (//packages/daemon/image/downloads). It runs the
+# pinned release's binary beside it by that binary's own path. The binary finds the skill files
+# its `skills` command serves in its own directory's parent
 # (find_package_root, cli/src/skills.rs of the pinned release): /opt/agent-browser/skill-data and
 # /opt/agent-browser/skills. So `agent-browser skills get core`, the first step of
 # compound-engineering's ce-dogfood driver, reads the pinned release's guide and downloads nothing.

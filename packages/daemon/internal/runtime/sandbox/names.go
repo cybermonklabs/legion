@@ -182,7 +182,7 @@ const (
 	AgentSecretsExchangeFile = "token"
 )
 
-// The image's own paths (packages/daemon/docker/worker.Dockerfile: ENV and the COPY lines).
+// The image's own paths (packages/daemon/image: env.txt and the layers of its BUILD.bazel).
 const (
 	// ompProfileDir is the image's Oh My Pi profile, <HOME>/.omp/profiles/<OMP_PROFILE>, whose
 	// plugins/ holds the plugin the image installed; ompAgentDir is the profile's agent directory,

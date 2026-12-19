@@ -67,5 +67,5 @@ Each item below names an option and its measurement, then the verdict on it.
 
 The forms a role types, the rule that a pin names a coordinate as well as a version, and the line between a sanctioned pinned run and the withheld `operator-setup` capability are a role's own documentation rather than an operator's.
 The shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) gives a role the rule: a tool the image lacks runs pinned to its version through `uvx`, `bunx` or `go run`, kept off any `PATH` that outlives the command.
-A tool no runner reaches is an image change, which carries the new name to every site an existing client's two names appear at (`git grep -n -e redis-cli -e redis-tools`), the smoke step of `packages/daemon/docker/worker.Dockerfile` included.
+A tool no runner reaches is an image change, which carries the new name to every site an existing client's two names appear at (`git grep -n -e redis-cli -e redis-tools`), the image's toolchain probe (`packages/daemon/image/probes/30-toolchain.sh`) included.
 The change adds the tool to the `toolchain` row of `packages/daemon/internal/capabilities/image.go` only when every deployment's image must carry it, since the probe refuses an image without it.

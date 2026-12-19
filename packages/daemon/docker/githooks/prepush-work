@@ -1,8 +1,8 @@
 #!/bin/sh
 # The work of the push step: /opt/legion/githooks/prepush-work, root's, beside prepush-check in the
-# root-owned directory no role can write (worker.Dockerfile). prepush-check runs it by its path, in
-# a session of its own under timeout, with git's update lines on standard input, its own three
-# arguments ($1 the remote's name, $2 the URL, $3 the remote-tracking ref of the destination's
+# root-owned directory no role can write (//packages/daemon/image). prepush-check runs it by its
+# path, in a session of its own under timeout, with git's update lines on standard input, its own
+# three arguments ($1 the remote's name, $2 the URL, $3 the remote-tracking ref of the destination's
 # default branch) and PREPUSH_DIR, the push's own directory, which prepush-check made. Once on each
 # pushed commit it runs that commit's own bazel/prepush.sh, as the contract in prepush-check's
 # header says, and prints the commit's verdict, and it exits 0 once each commit has one. It writes

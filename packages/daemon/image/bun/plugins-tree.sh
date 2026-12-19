@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The action of :plugins_tree (BUILD.bazel): writes <layer>, the worker image's layer of
-# /opt/legion/pi-envoy, /opt/legion/pi-legion and /opt/legion/claude-envoy, as
-# packages/daemon/docker/worker.Dockerfile's plugin stage builds them.
+# /opt/legion/pi-envoy, /opt/legion/pi-legion and /opt/legion/claude-envoy, as the worker image
+# main publishes holds them.
 #
-# - pi-envoy and pi-legion are each release directory's one tarball, unpacked as the stage's
+# - pi-envoy and pi-legion are each release directory's one tarball, unpacked as
 #   `tar xzf … --strip-components=1` unpacks it: each file with the tarball's bytes and mode, its
 #   package/ prefix gone.
 # - claude-envoy is the build's tree, which must hold dist/envoy-channel.js, the worker's MCP
-#   server, and the manifest of each role's three plugins, as the stage checks. A tree Bazel built
+#   server, and the manifest of each role's three plugins, as this action checks. A tree Bazel built
 #   keeps no file's mode, so each of its files is 0755, the mode tar.bzl's mtree_spec gives a file,
 #   which keeps bin/dispatch runnable.
 # - dist/build-commit of pi-envoy and of claude-envoy holds the first line of <revision file>,

@@ -397,9 +397,8 @@ t --zstd -xf zs.tar.zst -C zsout || fail "tar --zstd -xf exited $?"
 same_tree src zsout || fail "the tree extracted from zs.tar.zst differs from src"
 pass "a round trip through the image's zstd gives the same tree"
 
-# -J and -j: the image installs xz-utils and bzip2 for the repositories the workers work
-# (worker.Dockerfile's runtime-base). -J has a call (the toolchain stage's `tar -xJf`, which runs
-# that stage's own tar); -j has none.
+# -J and -j: the image installs xz-utils and bzip2 for the repositories the workers work (the
+# worker image's Debian package set, packages/daemon/image/apt).
 option '-J'
 option '-j'
 t -cJf j.txz -C src . || fail "tar -cJf exited $?"

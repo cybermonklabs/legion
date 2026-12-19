@@ -1,7 +1,7 @@
-// worker.Dockerfile's codegraph-text-check stage runs this file. It sets TMPDIR to a scratch
-// directory and its EXIT trap removes that directory; the test makes its own scratch directory
-// inside TMPDIR and does not remove it. A hand run sets TMPDIR to a scratch directory of its own
-// and removes it afterwards: a run leaves about 1,100 files there.
+// codegraph-text-test.sh (//packages/daemon:codegraph_text_test) runs this file. It sets TMPDIR to
+// a scratch directory under the test's own, which Bazel removes; the test makes its own scratch
+// directory inside TMPDIR and does not remove it. A hand run sets TMPDIR to a scratch directory of
+// its own and removes it afterwards: a run leaves about 1,100 files there.
 import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
@@ -175,7 +175,7 @@ test("B — help documents all 14 actions without maintenance examples", async (
 });
 
 // The scratch directory is made in the caller's TMPDIR, and the caller removes it with TMPDIR:
-// worker.Dockerfile's codegraph-text-check RUN deletes its scratch directory when it exits. The
+// codegraph-text-test.sh's TMPDIR is under the test's own, which Bazel removes. The
 // test does not remove this directory itself. By the end the H rows have left about 1,100 files
 // there (fixture projects, their indexes and Git directories, and the CLI's Node compile cache),
 // and an afterAll hook that removed them ran past Bun's 5 s hook deadline on loaded CI runners.

@@ -190,7 +190,6 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   A Go test that type-checks source needs no go command for the types of what that source imports: it names a `go_export_data` instead (below).
   An image target whose Docker build runs go (`//packages/envoy:merge_window_image`, `//packages/envoy:smoke_image`, `//packages/envoy/infra/host/heldportwrapper:heldport_image`) gets its modules the same way: a `go_module_proxy_repository` of `MODULE.bazel` for each module set its Dockerfile downloads, in the target's data, passed as `--build-context <name>=$${TEST_SRCDIR}/<its rlocationpath>` with `--build-arg GOPROXY=off --build-arg GOSUMDB=off`.
   The Dockerfile names each such context as an empty `FROM scratch AS <name>` stage and puts `file:///<its mount>,` before its `GOPROXY`, so a build that passes no context, as a release's does, reads the module proxy as before; `.github/scripts/check-image-trigger-paths.sh` refuses a named context from anywhere but the target's runfiles.
-  `//packages/daemon:worker_image` still downloads its modules from the proxy: its go-modules stage drops `packages/envoy/infra` from `go.work`, so a tree of its download would rest on `go.work.sum` lines that the root workspace's go commands remove, and only its merge-group build would see them go.
 
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
 

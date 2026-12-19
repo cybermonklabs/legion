@@ -7,7 +7,7 @@ Where the digest is published:
 
 - the job summary of every run that pushes the image or keeps the one its `sha-` tag already names:
   `release.yaml`'s run on `main` or a dispatched `Worker Image` run (Actions → the run → Summary);
-  the test target `//packages/daemon:worker_image` in a merge group's `ci.yaml` run builds and probes the image, pushes nothing and records no digest;
+  a merge group's `ci.yaml` run builds and probes the image through its tests (`//packages/daemon/image:probes_test` among them), pushes nothing and records no digest;
 
 - the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
 

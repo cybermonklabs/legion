@@ -183,7 +183,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 ## Build and deploy
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`.
-`docker/worker.Dockerfile` builds the worker image, `ghcr.io/cybermonklabs/legion-worker` (`.github/workflows/worker-image.yaml`).
+`//packages/daemon/image:image` is the worker image, `ghcr.io/cybermonklabs/legion-worker`, which Bazel composes from declared, digest-pinned layers and `.github/workflows/worker-image.yaml` publishes; `docker/` holds the wrappers, hooks and scripts it ships.
 Agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes.md`).
 
 ## Where to start

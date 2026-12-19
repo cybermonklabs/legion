@@ -41,7 +41,7 @@ load_version() {
 }
 
 # read_clients <ref>: prints `commit <revision>`, the commit the image's build ran at, once it has
-# found both clients the worker build puts at /opt/legion (packages/daemon/docker/worker.Dockerfile:
+# found both clients the worker build puts at /opt/legion (packages/daemon/image/bun/plugins-tree.sh:
 # pi-envoy packed from the build's own checkout, claude-envoy built from it), or `error <why>` naming
 # what it could not read. The revision is the one the image's own legion prints (`legion version`'s
 # first line, `legion <version> commit <revision>`, packages/daemon/cmd/legion/main.go), never a

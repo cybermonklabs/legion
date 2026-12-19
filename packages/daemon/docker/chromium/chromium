@@ -1,11 +1,11 @@
 #!/bin/sh
 # chromium on the worker image's PATH: /usr/local/bin/chromium is a link to
-# /opt/chromium-launcher/bin/chromium, this file (packages/daemon/docker/worker.Dockerfile, the
-# toolchain stage). The image carries no browser. This launcher runs the Chrome for Testing
-# release that /opt/chromium-launcher/pin names, the image's ARG CHROMIUM_VERSION and ARG
-# CHROMIUM_SHA256, and downloads it from Google's Chrome for Testing archive the first time a pod
-# launches it. Oh My Pi's browser tools and agent-browser both find it as `chromium` on PATH, so
-# neither downloads a browser of its own.
+# /opt/chromium-launcher/bin/chromium, this file (//packages/daemon/image/downloads). The image
+# carries no browser. This launcher runs the Chrome for Testing release that
+# /opt/chromium-launcher/pin names, CHROMIUM_VERSION and CHROMIUM_SHA256 of
+# packages/daemon/image/constants.bzl, and downloads it from Google's Chrome for Testing archive the
+# first time a pod launches it. Oh My Pi's browser tools and agent-browser both find it as
+# `chromium` on PATH, so neither downloads a browser of its own.
 #
 # `chromium --version`, that one argument alone, prints the pinned version and exits 0: it
 # downloads nothing and starts nothing. The image build's toolchain step and the browser row of

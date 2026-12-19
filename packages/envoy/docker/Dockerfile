@@ -2,7 +2,7 @@
 
 # Dispatch SPA build + Go contract codegen. Both come from the bun workspace,
 # so they share one stage keyed off the root lockfile.
-# Bun is pinned to the version the repo locks, like packages/daemon/docker/worker.Dockerfile:
+# Bun is pinned to the version the repo locks:
 # bundler output differs across Bun releases, so a published SPA must not be built by whatever
 # 1.x is newest that day. The web stage runs the copy of that Bun, named by digest;
 # .github/scripts/check-bun-version.sh holds that row's upstream tag to .bun-version.
@@ -15,8 +15,7 @@ WORKDIR /repo
 # of its config, so no registry read can hold that label to the bytes it points at
 # (.github/scripts/mirror-ci-images.sh says so where it holds a library/golang row to its own
 # GOLANG_VERSION). This build is where the two meet: it refuses any Bun but the one
-# .bun-version pins, before it installs or builds anything, as the plugin stage of
-# packages/daemon/docker/worker.Dockerfile does through its build script.
+# .bun-version pins, before it installs or builds anything.
 COPY .bun-version .bun-version
 RUN set -eu; \
     pinned="$(tr -d '[:space:]' < .bun-version)"; \

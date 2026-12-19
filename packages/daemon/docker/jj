@@ -1,5 +1,5 @@
 #!/bin/sh
-# The jj first on a pod's PATH, /opt/legion/bin/jj (worker.Dockerfile). Every command runs the
+# The jj first on a pod's PATH, /opt/legion/bin/jj (//packages/daemon/image). Every command runs the
 # real jj, /usr/local/bin/jj, a `jj git push` through `legion jj --real` (below). What this wrapper
 # adds is that jj's push reaches the remote only through Legion's git wrapper, and that a commit
 # a `jj git push` sends gets the author of the role its Legion-Role trailer names, where

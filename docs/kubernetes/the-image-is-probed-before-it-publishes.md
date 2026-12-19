@@ -260,13 +260,10 @@ and `dig -v` prints its version on stdout, measured in a pod of the image (`dig 
 The step checks `yq` with `--version` rather than `-v`, which is mikefarah's verbose flag:
 `-v` emits `level=DEBUG` lines and reads stdin rather than printing a version.
 It reruns only when the toolchain or an earlier layer changes, so a commit that only rebuilds `legion` needs no package registry.
-A WebKit check runs in a build stage of its own, `webkit-check`, as `legion`, on the same base as the image.
-It downloads the WebKit build of the Playwright `packages/dispatch` locks, about 90 MB from Playwright's CDN, into a scratch directory it removes, and launches it once, headless, through Playwright's own host validation (`packages/daemon/docker/webkit-launch.mjs`).
-So a change that moves `packages/dispatch` to a Playwright whose WebKit needs a library the image lacks fails the test target `//packages/daemon:worker_image` in its merge group.
-Playwright checks that download against no hash, so nothing it writes may reach the image:
-only the launch's one line, `webkit: Playwright <version> launched WebKit <version>`, crosses, as a marker file the runtime stage binds, prints and checks right after the toolchain step and the Claude Code pin.
-That bind is what makes BuildKit build the stage at all.
-The stage reads Node from the toolchain stage's `/opt/node` and `playwright-core` from the plugin-deps stage by bind mount, and BuildKit reads a bind mount's source by content, so it reruns only when the base or its packages, the Node pin, the locked Playwright or `webkit-launch.mjs` changes, never for a change to the plugins, the skills, the toolchain step or `legion`.
+A WebKit probe runs in a container of the image, as `legion` (`packages/daemon/image/probes/40-webkit.sh`).
+It installs the WebKit build of the Playwright `packages/dispatch` locks from a server of the probe's own (`PLAYWRIGHT_DOWNLOAD_HOST`), into a scratch directory, and launches it once, headless, through Playwright's own host validation (`packages/daemon/docker/webkit-launch.mjs`).
+So a change that moves `packages/dispatch` to a Playwright whose WebKit needs a library the image lacks fails `//packages/daemon/image:probes_test` in its merge group.
+The probe's container is thrown away, so nothing that download writes reaches the image.
 To check a published image's toolchain end to end, a project Python install included:
 
 ```sh

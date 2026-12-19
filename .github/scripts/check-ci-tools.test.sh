@@ -362,11 +362,11 @@ check "fails" "$(is "$status" 1)"
 check "names the row and the file" \
   "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the bun-linux-x64 row takes its version from .bun-version, which is missing, is not readable as text or pins no version")"
 
-echo "case: rule 2 — the rows the worker image's Dockerfile pinned are their own pins"
+echo "case: rule 2 — jj, uv and bazelisk are their own pins, whatever a Dockerfile holds"
 # jj, uv and bazelisk are their own pins: a Dockerfile that holds other versions and digests for
 # them decides nothing, and a mise row shaped as jj's is its own pin too.
 root=$(fixture pin-own bazelisk)
-cat > "$root/packages/daemon/docker/worker.Dockerfile" <<DOCKERFILE
+cat > "$root/packages/daemon/docker/tool.Dockerfile" <<DOCKERFILE
 ARG JJ_TOOL=github:example/jj@6.6.6
 ARG JJ_SHA256=$BUN
 ARG UV_VERSION=8.8.8
@@ -395,7 +395,7 @@ run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 check "and counts the mise row with the rest" \
   "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it')"
-rm -- "$root/packages/daemon/docker/worker.Dockerfile"
+rm -- "$root/packages/daemon/docker/tool.Dockerfile"
 run_gate "$root"
 check "and exits 0 with no Dockerfile at all" "$(is "$status" 0)"
 
@@ -1937,13 +1937,13 @@ jobs:
       - shell: bash
         run: curl -fsSL -O $SOLO_URL
 YAML
-  printf '%s\n' "$@" >> "$root/packages/daemon/docker/worker.Dockerfile"
+  printf '%s\n' "$@" >> "$root/packages/daemon/docker/tool.Dockerfile"
   cat >> "$root/.github/ci-tools.yaml" <<YAML
 
 no_second_source:
   - url: $SOLO_URL
     digest: $SOLO
-    pinned_in: packages/daemon/docker/worker.Dockerfile
+    pinned_in: packages/daemon/docker/tool.Dockerfile
 $pinned_as_line
     why: No registry outside this release serves these bytes today, and copying them into the ghcr package is the work dispatch://INFRA-1986 owns.
 YAML
@@ -1963,7 +1963,7 @@ decline_by_arg "$root" "ARG SOLO_SHA256" "# was $SOLO" "ARG SOLO_SHA256=$TOOL"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the digest, the file and the ARG's value" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this entry's digest is $SOLO and packages/daemon/docker/worker.Dockerfile pins ARG SOLO_SHA256=$TOOL. ")"
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this entry's digest is $SOLO and packages/daemon/docker/tool.Dockerfile pins ARG SOLO_SHA256=$TOOL. ")"
 
 echo "case: a no_second_source entry whose pinned_as is not an ARG"
 root=$(fixture decline-pinned-as-shape)
@@ -1981,7 +1981,7 @@ decline_by_arg "$root" - "ARG SOLO_SHA256=$SOLO"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the entry, the Dockerfile and the ARG line that holds the digest" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this entry names packages/daemon/docker/worker.Dockerfile, a Dockerfile, as the file that pins these bytes, and carries no \`pinned_as: ARG <NAME>\`. .*packages/daemon/docker/worker.Dockerfile:[0-9]* holds it as ARG SOLO_SHA256: add \`pinned_as: ARG SOLO_SHA256\` to this entry.")"
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this entry names packages/daemon/docker/tool.Dockerfile, a Dockerfile, as the file that pins these bytes, and carries no \`pinned_as: ARG <NAME>\`. .*packages/daemon/docker/tool.Dockerfile:[0-9]* holds it as ARG SOLO_SHA256: add \`pinned_as: ARG SOLO_SHA256\` to this entry.")"
 
 echo "case: a no_second_source entry whose pinned_as line is deleted and whose ARG moved, its old digest left in a comment"
 # The reviewer's plant: without the requirement above, the comment meets the occurrence rule and
@@ -1991,7 +1991,7 @@ decline_by_arg "$root" - "# was $SOLO" "ARG SOLO_SHA256=$TOOL"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the entry and says no ARG line holds the digest" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this entry names packages/daemon/docker/worker.Dockerfile, a Dockerfile, as the file that pins these bytes, and carries no \`pinned_as: ARG <NAME>\`. .*No ARG line of packages/daemon/docker/worker.Dockerfile holds $SOLO")"
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: this entry names packages/daemon/docker/tool.Dockerfile, a Dockerfile, as the file that pins these bytes, and carries no \`pinned_as: ARG <NAME>\`. .*No ARG line of packages/daemon/docker/tool.Dockerfile holds $SOLO")"
 
 echo "case: a no_second_source entry pinned in the manifest itself"
 # The trap the rule above exists for: the entry's own `digest:` line is in the manifest, so the

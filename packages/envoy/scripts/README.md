@@ -1111,7 +1111,7 @@ that matches is the install. `--dir DIR` installs elsewhere, `--force` fetches a
 
 Every fetch is a download with a checksum, this repository's one toolchain pattern
 (`.github/actions/install-elan/install.sh`,
-`packages/daemon/docker/worker.Dockerfile`): the bytes are written to a temporary
+`.github/scripts/ci-tools.sh`): the bytes are written to a temporary
 name, their SHA-256 is compared with the pinned digest, and only then are they
 unpacked or installed. A digest that does not match leaves nothing behind and ends the
 run. The two Python clients are pinned that way rather than by `uv run --with

@@ -38,7 +38,7 @@ run_check() {
 
 write_passing_dockerfile() {
   local root=$1
-  cat > "$root/docker/worker.Dockerfile" <<'DOCKERFILE'
+  cat > "$root/docker/web.Dockerfile" <<'DOCKERFILE'
 FROM oven/bun:1.3.14 AS cli
 WORKDIR /repo
 COPY package.json bun.lock ./
@@ -58,25 +58,25 @@ DOCKERFILE
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "names the checked frozen-install Dockerfile and workspace count" \
-  "$(contains "$out" 'docker/worker.Dockerfile: checked 2 root workspaces before bun install --frozen-lockfile')"
+  "$(contains "$out" 'docker/web.Dockerfile: checked 2 root workspaces before bun install --frozen-lockfile')"
 check "names the Dockerfile with no frozen install" \
   "$(contains "$out" 'docker/no-install.Dockerfile: checked 2 root workspaces; no bun install --frozen-lockfile')"
 
 echo "case: a missing workspace manifest is rejected"
 root=$(fixture missing-manifest)
 write_passing_dockerfile "$root"
-sed -i '/packages\/beta\/package.json/d' "$root/docker/worker.Dockerfile"
+sed -i '/packages\/beta\/package.json/d' "$root/docker/web.Dockerfile"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the Dockerfile" "$(contains "$out" 'docker/worker.Dockerfile')"
+check "names the Dockerfile" "$(contains "$out" 'docker/web.Dockerfile')"
 check "names the missing workspace manifest" \
   "$(contains "$out" 'missing COPY for packages/beta/package.json before bun install --frozen-lockfile')"
 
 echo "case: a manifest copied after the frozen install is rejected"
 root=$(fixture copied-too-late)
 write_passing_dockerfile "$root"
-sed -i '/packages\/beta\/package.json/d' "$root/docker/worker.Dockerfile"
-cat >> "$root/docker/worker.Dockerfile" <<'DOCKERFILE'
+sed -i '/packages\/beta\/package.json/d' "$root/docker/web.Dockerfile"
+cat >> "$root/docker/web.Dockerfile" <<'DOCKERFILE'
 COPY packages/beta/package.json packages/beta/package.json
 DOCKERFILE
 run_check "$root"
@@ -86,7 +86,7 @@ check "still names the manifest copied too late" \
 
 echo "case: a COPY whose JSON-array form cannot be decoded fails loudly"
 root=$(fixture malformed-json-copy)
-cat > "$root/docker/worker.Dockerfile" <<'DOCKERFILE'
+cat > "$root/docker/web.Dockerfile" <<'DOCKERFILE'
 FROM oven/bun:1.3.14 AS cli
 WORKDIR /repo
 COPY package.json bun.lock ./
@@ -97,11 +97,11 @@ DOCKERFILE
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the Dockerfile and the line of the COPY it could not read" \
-  "$(contains "$out" "docker/worker.Dockerfile:5: malformed JSON-array COPY")"
+  "$(contains "$out" "docker/web.Dockerfile:5: malformed JSON-array COPY")"
 
 echo "case: a COPY whose shell form cannot be split fails loudly"
 root=$(fixture unparseable-shell-copy)
-cat > "$root/docker/worker.Dockerfile" <<'DOCKERFILE'
+cat > "$root/docker/web.Dockerfile" <<'DOCKERFILE'
 FROM oven/bun:1.3.14 AS cli
 WORKDIR /repo
 COPY package.json bun.lock ./
@@ -112,11 +112,11 @@ DOCKERFILE
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the Dockerfile and the line of the COPY it could not read" \
-  "$(contains "$out" "docker/worker.Dockerfile:5: unparseable COPY")"
+  "$(contains "$out" "docker/web.Dockerfile:5: unparseable COPY")"
 
 echo "case: a tree where the check covers no frozen install at all is a failure"
 root=$(fixture zero-covered)
-cat > "$root/docker/worker.Dockerfile" <<'DOCKERFILE'
+cat > "$root/docker/web.Dockerfile" <<'DOCKERFILE'
 FROM debian:bookworm-slim
 RUN echo no-bun-install
 DOCKERFILE

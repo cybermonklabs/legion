@@ -63,7 +63,7 @@
 #     `<project>:image`, under the name sessions/Pulumi.yaml declares; that image is built FROM the
 #     worker image and links its /opt/legion/pi-envoy), the two clients the worker build puts at
 #     /opt/legion, /opt/legion/pi-envoy and /opt/legion/claude-envoy
-#     (packages/daemon/docker/worker.Dockerfile), each of which must be there, judged by the commit
+#     (packages/daemon/image/bun/plugins-tree.sh), each of which must be there, judged by the commit
 #     that build ran at, which the image's own /opt/legion/bin/legion prints (`legion version`),
 #     never by its manifests' versions. A sessions/ stack or pin it cannot read is UNKNOWN by name.
 #     The pins are what the gate reads, not running pods: a session launched with an image of its

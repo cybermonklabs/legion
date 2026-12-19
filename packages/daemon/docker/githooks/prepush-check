@@ -1,6 +1,6 @@
 #!/bin/sh
 # The push step of a pod's push: /opt/legion/githooks/prepush-check, root's, beside the pre-push
-# hook in the root-owned directory no role can write (worker.Dockerfile). `legion leak-check
+# hook in the root-owned directory no role can write (//packages/daemon/image). `legion leak-check
 # pre-push` (packages/daemon/cmd/legion/leak_check.go) runs it for a push that the leak check
 # cleared and whose destination is on the deployment's trusted list, with git's update lines on
 # standard input as git gave them and three arguments: $1 the remote's name, $2 the URL, and $3

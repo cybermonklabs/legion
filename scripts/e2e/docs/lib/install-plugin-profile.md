@@ -55,9 +55,9 @@ Every step's own output goes to stderr.
 The plugin is packed by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), the release's pack steps run in a staged copy of the checkout, into the run's `mktemp -d` directory (never beside `package.json`, so an interrupted run strands no `.tgz` in the checkout).
 Then:
 
-1. unpack the tarball into `<dir>` (`worker.Dockerfile`'s `mkdir -p /out/<package>` and `tar xzf ./*.tgz -C /out/<package> --strip-components=1`);
+1. unpack the tarball into `<dir>` (`tar xzf ./*.tgz -C <dir> --strip-components=1`, as `packages/daemon/image/bun/plugins-tree.sh` unpacks the worker image's);
 
-2. `OMP_PROFILE=<name> omp plugin install <dir>` (`worker.Dockerfile`'s `omp plugin install /opt/legion/<package>`);
+2. `OMP_PROFILE=<name> omp plugin install <dir>`;
 
 3. `OMP_PROFILE=<name> omp plugin list --json` must show the package, by its npm name, at the tarball's version, enabled, and resolving to `<dir>`.
 

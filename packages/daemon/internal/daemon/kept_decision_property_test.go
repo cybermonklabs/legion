@@ -4315,7 +4315,7 @@ func (r *keptRun) fatalf(format string, args ...any) {
 
 // replay is the command that runs this one failing subtest again, as CI ran it and with nothing
 // served from the test cache: CGO_ENABLED=1, which -race needs and a Legion pod leaves at 0
-// (packages/daemon/docker/worker.Dockerfile), where these failures are replayed; -count=1, since
+// (packages/daemon/image/env.txt), where these failures are replayed; -count=1, since
 // -run is a cacheable flag and the cache keys on the files and the environment rather than on
 // what Postgres holds, so a second identical run would print `ok … (cached)` and run nothing;
 // and -race, which is how CI runs this package (.github/workflows/ci.yaml) and where the

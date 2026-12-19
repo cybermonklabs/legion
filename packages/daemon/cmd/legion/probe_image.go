@@ -32,7 +32,7 @@ import (
 )
 
 // imageClaudeRoot and imageClaudeCodePin are where the worker image carries the claude-envoy root
-// and the Claude Code pin (packages/daemon/docker/worker.Dockerfile; claudePluginDir and
+// and the Claude Code pin (packages/daemon/image's layers; claudePluginDir and
 // claudeCodePin, internal/runtime/sandbox/names.go, which a Claude role's pod names): the defaults
 // of --claude-root and --claude-code-pin.
 const (
@@ -43,8 +43,8 @@ const (
 // digits is what --daemon-api-version accepts before it is read as a number.
 var digits = regexp.MustCompile(`^[0-9]+$`)
 
-// newProbeImageCommand is `legion probe-image`, run inside the worker image: by its build's final step
-// (packages/daemon/docker/worker.Dockerfile), and with the daemon's own contract by the daemon's
+// newProbeImageCommand is `legion probe-image`, run inside the worker image: by its final probe
+// (packages/daemon/image/probes/60-final.sh), and with the daemon's own contract by the daemon's
 // probe Sandbox, which reads the OK line back from the pod's log (internal/runtime/sandbox,
 // ProbeImage). Both pass --plugin-root and --envoy-plugin-root, the Legion and Envoy plugin
 // directories a pod loads as its two explicit extensions, and the command refuses a run without

@@ -6,7 +6,8 @@
 // the count of entries, and the daemon built from the same tree serves that number
 // (`api.DaemonAPIVersion()`). Every step that packs a plugin writes the number into the manifest it
 // packs as `legion.daemonApiVersion` (`scripts/daemon-contract.sh` computes it there): pi-legion's
-// `bun pm pack` (release.yaml's pi_legion_build, worker.Dockerfile, scripts/e2e/lib/pack-plugin.sh),
+// `bun pm pack` (release.yaml's pi_legion_build, the worker image's packages/daemon/image/bun,
+// scripts/e2e/lib/pack-plugin.sh),
 // claude-envoy's `scripts/build.ts --out` and the release's release-claude-envoy-version.sh. The
 // bundle inlines that manifest, so an installed plugin reads the field, the number the daemon's
 // boot gate holds the installed manifest to. Only code run from a checkout, a test or a plugin

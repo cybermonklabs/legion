@@ -1,12 +1,12 @@
-// gopls, which packages/daemon/docker/worker.Dockerfile's gopls stage builds for the worker image
-// with `go build golang.org/x/tools/gopls` here (GOWORK=off: no Go workspace of the repository
-// lists this module). The tool directive's module is this module's one requirement of its own, so
-// the versions below are gopls's own go.mod's, as `go install golang.org/x/tools/gopls@<version>`
+// gopls, which //packages/daemon/image/go:gopls builds for the worker image from this go.mod and
+// go.sum alone (no Go workspace of the repository lists this module), over a module tree of exactly
+// the modules they name. The tool directive's module is this module's one requirement of its own,
+// so the versions below are gopls's own go.mod's, as `go install golang.org/x/tools/gopls@<version>`
 // builds it, and the build reads no list of versions from the module proxy: that install loads
 // the newest release's go.mod, and fails while a release is on the proxy and not yet in the
-// checksum database. The stage refuses a version other than its ARG GOPLS_VERSION, which the
-// image's notices name. To raise gopls, run `GOWORK=off go get -tool golang.org/x/tools/gopls@<v>`
-// and `GOWORK=off go mod tidy` here, and move that ARG with it.
+// checksum database. //tools/notices-lock:notices_lock_check_test holds this release to the tag of
+// gopls's notices row. To raise gopls, run `GOWORK=off go get -tool golang.org/x/tools/gopls@<v>`
+// and `GOWORK=off go mod tidy` here, and write the notices rows again with tools/notices-lock.
 module github.com/sjawhar/legion/tools/pinned/gopls
 
 go 1.26.0
