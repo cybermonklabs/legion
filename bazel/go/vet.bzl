@@ -183,7 +183,7 @@ def go_vet(name, scope, variants, libraries, data = [], twins = "every"):
     for platform in variants:
         if platform != "host" and platform not in _PLATFORM_LABELS:
             fail("//%s:%s: variant platform %s is neither host nor one of %s" % (native.package_name(), name, platform, ", ".join(_PLATFORM_LABELS)))
-    go_vet_test(name = name, variants = variants, libraries = libraries, data = data + ["//:bazel_pins"])
+    go_vet_test(name = name, timeout = "short", variants = variants, libraries = libraries, data = data + ["//:bazel_pins"])
     sets = variants.get("darwin_arm64")
     if not sets:
         return

@@ -308,12 +308,10 @@ def tree_checks_targets():
     # is //:gazelle_test, the gofmt check is one target a Go module (gofmt-check.sh says which), and
     # the names census and the editor import check are targets of //packages/dispatch.
 
-    # One timeout for every check of the loop: moderate, as the slowest of them
-    # (check_release_credentials) ran 77.3 s at most in CI's passing runs of 2026-12-13 to 18.
     for name, command in _TREE_CHECKS.items():
         tool_harness_test(
             name = name,
-            timeout = "moderate",
+            timeout = "moderate",  # the loop's slowest, check_release_credentials, ran 77.3 s in CI 2026-12-13 to 18; check_go_build_tags 79.0 s in run 50538808887
             src = command[0],
             args = command[1:],
             data = ["//:tree"],
@@ -391,7 +389,7 @@ def tree_checks_targets():
     # four.
     harness_test(
         name = "check_biome_sleeps",
-        size = "medium",
+        timeout = "moderate",  # passing run in CI 2026-12-19 (run 50538808887): 37.1 s, 40 s above; twice either passes short's 60 s
         src = "with-legion-base.sh",
         args = [
             "BIOME_SLEEP_BASE",

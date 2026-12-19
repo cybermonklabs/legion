@@ -1263,7 +1263,7 @@ step_test(
 # keep
 step_test(
     name = "intake_receiver_image_arm64",
-    timeout = "long",
+    timeout = "long",  # the amd64 twin's build ran 154.1 s in CI run 50538808887 (this one 71.1 s): twice it passes moderate's 300 s
     command = [
         "bash",
         ".github/scripts/test-intake-receiver-image.sh",
@@ -1292,7 +1292,7 @@ step_test(
 # keep
 step_test(
     name = "intake_receiver_image_amd64",
-    timeout = "long",
+    timeout = "long",  # passing run in CI 2026-12-19 (run 50538808887): 154.1 s; twice it passes moderate's 300 s
     command = [
         "bash",
         ".github/scripts/test-intake-receiver-image.sh",

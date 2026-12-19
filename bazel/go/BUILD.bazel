@@ -48,6 +48,7 @@ nogo(
 
 go_vet_suite_test(
     name = "vet_suite_test",
+    timeout = "short",
     data = ["//:bazel_pins"],
 )
 

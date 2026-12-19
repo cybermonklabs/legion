@@ -746,7 +746,7 @@ tool_harness_test(
 # keep
 harness_test(
     name = "forced_order_intake_test",
-    timeout = "long",
+    timeout = "long",  # passing run in CI 2026-12-19 (run 50538808887): 385.0 s
     src = "forced-order.sh",
     args = [
         "-C",
@@ -777,7 +777,7 @@ harness_test(
 # keep
 tool_harness_test(
     name = "forced_order_linked_test",
-    timeout = "eternal",
+    timeout = "eternal",  # its 1,800 s deadline: two cold-cache runs side by side took 846.1 s and 852.2 s (above)
     src = "forced-order.sh",
     args = [
         "-C",
