@@ -44,10 +44,12 @@ type etagGitHub struct {
 	seen      []etagRequest
 }
 
-// etagRequest is one GET the stand-in answered: the If-None-Match it carried, the ETag it served
-// (none where it serves none) and the status it answered.
+// etagRequest is one GET the stand-in answered: the If-None-Match it carried, whether it carried
+// that field at all (an empty one reads as none), the ETag it served (none where it serves none)
+// and the status it answered.
 type etagRequest struct {
 	ifNoneMatch, etag string
+	sentIfNoneMatch   bool
 	status            int
 }
 
@@ -97,7 +99,8 @@ func (f *etagGitHub) answer(w http.ResponseWriter, r *http.Request, body string)
 	body += strings.Repeat(" ", f.padding)
 	digest := sha256.Sum256([]byte(installation + "\n" + body))
 	etag := `"` + hex.EncodeToString(digest[:8]) + `"`
-	request := etagRequest{ifNoneMatch: r.Header.Get("If-None-Match"), status: http.StatusOK}
+	_, sent := r.Header["If-None-Match"]
+	request := etagRequest{ifNoneMatch: r.Header.Get("If-None-Match"), sentIfNoneMatch: sent, status: http.StatusOK}
 	w.Header().Set("Cache-Control", "private, max-age=60, s-maxage=60")
 	w.Header().Set("Last-Modified", "Mon, 30 Nov 2026 00:00:00 GMT")
 	w.Header().Set("Vary", "Accept, Authorization, Cookie, X-GitHub-OTP")
@@ -253,17 +256,21 @@ func TestANotModifiedAnswerGivesTheKeptAnswer(t *testing.T) {
 // An answer GitHub gives no ETag is not kept, so the next read of it sends no If-None-Match.
 func TestAnAnswerWithNoETagIsNotKept(t *testing.T) {
 	t.Parallel()
-	client, github := newETagGitHub(t)
+	reads := newConditionalReads(conditionalReadsBytes)
+	client, github := newETagGitHub(t, WithConditionalReads(reads))
 	github.mu.Lock()
 	github.noETag = true
 	github.mu.Unlock()
 	read(t, client, 1, "/repos/acme/widgets/pulls/7")
 	read(t, client, 1, "/repos/acme/widgets/pulls/7")
 	for i, request := range github.requests() {
-		if request.ifNoneMatch != "" || request.status != http.StatusOK {
-			t.Fatalf("read %d sent If-None-Match %q and was answered %d, want none and 200: an answer with no ETag was kept",
-				i+1, request.ifNoneMatch, request.status)
+		if request.sentIfNoneMatch || request.status != http.StatusOK {
+			t.Fatalf("read %d sent If-None-Match %v (%q) and was answered %d, want none and 200: an answer with no ETag was kept",
+				i+1, request.sentIfNoneMatch, request.ifNoneMatch, request.status)
 		}
+	}
+	if held := reads.kept.Held(); held != 0 {
+		t.Fatalf("the store holds %d bytes after two reads of an answer with no ETag, want none", held)
 	}
 }
 
