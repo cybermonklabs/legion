@@ -3,16 +3,25 @@
 # reading them from Compose's own resolution (`docker compose config`). The script runs from a copy
 # of the deploy directory, with the real compose file, so no real compose/.env is read. A docker on
 # PATH hands `compose version` and `compose ... config ...` to the real binary and records every
-# other command, running nothing.
+# other command, running nothing. The real binary is the Compose plugin DOCKER_COMPOSE names (the
+# docker_compose tool of bazel/tools/defs.bzl), run straight as autodeploy_test.sh's docker_direct
+# runs it, with DOCKER_HOST on a socket nothing listens on, since a config read needs no daemon.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-real_docker=$(command -v docker || true)
-[[ -n "$real_docker" ]] || { printf 'up-dispatch: docker is not on PATH; this test reads the resolution of docker compose config\n' >&2; exit 1; }
-"$real_docker" compose version >/dev/null || { printf 'up-dispatch: docker compose version failed with %s; this test needs Docker Compose\n' "$real_docker" >&2; exit 1; }
+[[ -x "${DOCKER_COMPOSE:-}" ]] || { printf 'up-dispatch: DOCKER_COMPOSE names no executable (%s); this test reads the resolution of docker compose config\n' "${DOCKER_COMPOSE:-unset}" >&2; exit 1; }
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 mkdir -p "$root/deploy/scripts" "$root/deploy/compose" "$root/bin"
+docker_direct="$root/docker-direct"
+cat >"$docker_direct" <<EOF
+#!/usr/bin/env bash
+[[ "\$1" == compose ]] || { printf 'docker-direct runs compose alone, not: %s\n' "\$*" >&2; exit 1; }
+shift
+DOCKER_HOST="unix://$root/no-daemon.sock" exec "$DOCKER_COMPOSE" "\$@"
+EOF
+chmod +x "$docker_direct"
+"$docker_direct" compose version >/dev/null || { printf 'up-dispatch: %s version failed; this test needs Docker Compose\n' "$DOCKER_COMPOSE" >&2; exit 1; }
 cp "$here/up-dispatch.sh" "$here/compose-refusal.sh" "$root/deploy/scripts/"
 cp "$here/../compose/dispatch.compose.yml" "$root/deploy/compose/"
 cat >"$root/bin/docker" <<'EOF'
@@ -48,7 +57,7 @@ $line
 EOF
   : >"$log"
   env -u ENVOY_ACCOUNT_GOOGLE_AUDIENCE -u ENVOY_ACCOUNT_TOKEN_FILE -u UP_DISPATCH_TEST_UNSET "$@" \
-    PATH="${test_path:-$root/bin:$PATH}" UP_DISPATCH_TEST_LOG="$log" UP_DISPATCH_TEST_REAL_DOCKER="${test_real_docker:-$real_docker}" \
+    PATH="${test_path:-$root/bin:$PATH}" UP_DISPATCH_TEST_LOG="$log" UP_DISPATCH_TEST_REAL_DOCKER="${test_real_docker:-$docker_direct}" \
     bash "$root/deploy/scripts/up-dispatch.sh" 2>&1
 }
 started='compose -f compose/dispatch.compose.yml up -d --build'
@@ -133,20 +142,19 @@ rm "$root/bin/python3"
 
 # The script reads only through `docker compose config --format json`, so it runs on Compose
 # releases that lack `config --environment` (before 2.28): it starts Dispatch through Compose 2.12.2,
-# the oldest release measured, taken by digest out of this repository's copy of the image that
-# ships it (compose-2.12.2_test.sh), through a `docker` that hands `compose ...` to it and counts
-# the calls.
+# the oldest release measured, the declared release binary (compose-2.12.2_test.sh), through a
+# `docker` that hands `compose ...` to it, as docker_direct does, and counts the calls.
 # shellcheck source=SCRIPTDIR/compose-2.12.2_test.sh
 . "$here/compose-2.12.2_test.sh"
 compose_2_12="$root/docker-compose-2.12.2"
-take_compose_2_12 "$real_docker" "$compose_2_12" ||
-  fail 'UNKNOWN: could not take Compose 2.12.2 out of its image, so the oldest release was not judged'
+take_compose_2_12 "$compose_2_12" ||
+  fail 'UNKNOWN: could not take the declared Compose 2.12.2, so the oldest release was not judged'
 cat >"$root/docker-2.12" <<EOF
 #!/usr/bin/env bash
-[[ "\$1" == compose ]] || exec "$real_docker" "\$@"
+[[ "\$1" == compose ]] || { printf 'docker-2.12 runs compose alone, not: %s\n' "\$*" >&2; exit 1; }
 shift
 printf '%s\n' "\$*" >>"$root/compose-2.12.calls"
-exec "$compose_2_12" "\$@"
+DOCKER_HOST="unix://$root/no-daemon.sock" exec "$compose_2_12" "\$@"
 EOF
 chmod +x "$root/docker-2.12"
 : >"$root/compose-2.12.calls"
@@ -160,7 +168,7 @@ grep -q ' config --format json' "$root/compose-2.12.calls" || fail 'UNKNOWN: Com
 # listener's ENVOY_REVIEWER_APP_ID as DISPATCH_REVIEWER_APP_ID, which Dispatch reads while
 # DISPATCH_VERDICT_APP_ID is empty, as the listener reads that name while its ENVOY_VERDICT_APP_ID
 # is empty. Each case is read from Compose's own resolution of the real compose file, through the
-# Compose on PATH and through 2.12.2, the oldest release the deploy scripts are held to, with no
+# declared Compose and through 2.12.2, the oldest release the deploy scripts are held to, with no
 # shell value to override compose/.env, and with the image tag up-dispatch.sh itself defaults.
 # resolved_dispatch_variable DOCKER NAME LINES is NAME in the dispatch service's environment as
 # DOCKER's Compose resolves it with compose/.env holding LINES, or <absent>; a resolution or a read
@@ -185,7 +193,7 @@ DISPATCH_VERDICT_APP_ID|ENVOY_REVIEWER_APP_ID=5341243|
 DISPATCH_REVIEWER_APP_ID|ENVOY_REVIEWER_APP_ID=5341243|5341243
 DISPATCH_REVIEWER_APP_ID||'
 judged=0
-for docker in "$real_docker" "$root/docker-2.12"; do
+for docker in "$docker_direct" "$root/docker-2.12"; do
   while IFS='|' read -r name lines want; do
     lines=${lines//\\n/$'\n'}
     got=$(resolved_dispatch_variable "$docker" "$name" "$lines")

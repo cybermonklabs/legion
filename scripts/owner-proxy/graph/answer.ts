@@ -13,7 +13,7 @@ import { answerOf } from "./judge.ts";
 
 /** The searches and issue reads a judge may ask for, as its reference promises. */
 const MAX_SEARCHES = 3;
-export const MAX_NEEDED_ISSUES = 5;
+const MAX_NEEDED_ISSUES = 5;
 /**
  * The most UTF-8 bytes an entry the judge's text makes may take in the day's record document,
  * which Dispatch holds to 1 MiB: text a record's cited sources fed the judge reaches it, and a
@@ -21,9 +21,9 @@ export const MAX_NEEDED_ISSUES = 5;
  */
 const MAX_ENTRY_BYTES = 16_384;
 /**
- * The fields of the entry that the runner, not the judge, sets, each at its widest: so the entry
- * the runner writes is never larger than the one measured, and the backtest, which knows none of
- * them, refuses the same answers.
+ * The fields of the entry that the judge's caller, not the judge, sets, each at its widest: so the
+ * entry the caller writes is never larger than the one measured, and the backtest, which knows
+ * none of them, refuses the same answers.
  */
 const WIDEST: Omit<GraphEntry, "item" | "state" | "verdict" | "act" | "evidence" | "reason"> = {
   kind: "graph_items",
@@ -50,9 +50,9 @@ export type JudgeReading =
   | { kind: "reversed"; reason: string }
   /** No act fits, so the item is judged again later. */
   | { kind: "none"; reason: string }
-  /** One act, normalised and validated as the runner's final entry takes it. */
+  /** One act, normalised and validated as the caller's final entry takes it. */
   | { kind: "act"; verdict: GraphVerdict; act: GraphAct; evidence: string[]; reason: string }
-  /** The answer cannot be used; `reason` says why, in the runner's own words. */
+  /** The answer cannot be used; `reason` says why, in the caller's own words. */
   | { kind: "refused"; reason: string };
 
 /** The judge's searches: each a query, or a query with the one project it is scoped to. */
@@ -72,7 +72,7 @@ function searchesOf(value: unknown): Search[] | null {
 }
 
 /**
- * Why `reading` is too large, or null: the entry the runner writes from it passes the limit, or,
+ * Why `reading` is too large, or null: the entry the caller writes from it passes the limit, or,
  * for needs, which make no entry but reach the packet and the next round's prompt, the answer does.
  */
 function sizeFault(
