@@ -264,7 +264,7 @@ test("every reader keeps a list-bearing requirement, check, plan task and readin
   });
 
   await test.step("a version page draws the widened block typed", async () => {
-    await page.goto(`/issues/${issue.key}/spec?version=1`);
+    await page.goto(`/issues/${issue.key}/artifacts/spec?v=1`);
     const version = page.getByRole("region", { name: "Document version 1" });
     await expectDrawn(typedBlock(version, widened), widened, "the version page");
   });
