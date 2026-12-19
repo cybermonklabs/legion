@@ -37,6 +37,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -61,6 +62,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -7871,39 +7873,60 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 	})
 }
 
-// cancelGrace is how long cancelOnceHeld gives Dispatch to act on a cancelled request before the
-// listener answers the send that request made, when Dispatch does not abandon that send itself:
-// well inside the listener client's five-second window, so the answer is still awaited.
-const cancelGrace = 2 * time.Second
+// contextEndedLine is the line Dispatch writes under DISPATCH_TEST_HOOKS when a request's context
+// ends while its route's handler still runs (api's reportsContextEnd).
+const contextEndedLine = `msg="dispatch: test hook: a request's context ended while its handler ran"`
 
 // cancelOnceHeld sends body to path on p with a request the test cancels as soon as the listener
 // holds the send it made, which is after its commit, and waits for the client to return. The send
-// is then answered once Dispatch has had the cancellation: at once if Dispatch gave up on the send
-// with its request, after cancelGrace if it did not. It answers the send's idempotency key.
+// is answered only once Dispatch has ended the request's context, so the answer reaches only a
+// send that outlives its request: for a POST answered before the cut, once the client has read the
+// answer to its end; for a POST the cut stopped, once p logs that its context ended while its
+// handler ran (contextEndedLine, for the connection the POST went out on), or, where its handler
+// had returned and its answer was still on the way, its access-log line, which that handler's
+// return writes just before net/http ends the context. It answers the send's idempotency key.
 func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, path, body string) string {
 	t.Helper()
 	sends := listener.hold(listenerSend)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// Dispatch names the request by the address of its peer, which is this connection's own.
+	local := make(chan string, 1)
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) {
+		select {
+		case local <- got.Conn.LocalAddr().String():
+		default:
+		}
+	}})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url(path), strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("build POST %s: %v", path, err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", dispatchTestLogin)
-	returned := make(chan struct{})
+	served := []string{`msg="dispatch: request"`, "method=POST", "path=" + path + " "}
+	servedBefore := len(p.logLines(served...))
+	answered := make(chan bool, 1)
 	go func() {
-		defer close(returned)
-		if response, err := http.DefaultClient.Do(request); err == nil {
+		response, err := http.DefaultClient.Do(request)
+		if err == nil {
+			_, err = io.Copy(io.Discard, response.Body)
 			_ = response.Body.Close()
 		}
+		answered <- err == nil
 	}()
+	remote := testwait.Receive(t, "the connection of POST "+path, local)
 	held := sends.next(t, "the send of POST "+path)
 	cancel()
-	testwait.Receive(t, "POST "+path+" to return after its cancellation", returned)
-	select {
-	case <-held.gone:
-	case <-time.After(cancelGrace):
+	// Go's HTTP/1.1 server, which Dispatch is to this http:// client, ends a request's context before
+	// it writes the end of the response (conn.serve: cancelCtx, then finishRequest), so the client's
+	// EOF follows the context's end.
+	if !testwait.Receive(t, "POST "+path+" to return after its cancellation", answered) {
+		ended := []string{contextEndedLine, "method=POST", "path=" + path + " ", "remote=" + remote}
+		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s", path, remote), func() (bool, bool) {
+			logged := p.logged(ended...) || len(p.logLines(served...)) > servedBefore
+			return logged, logged
+		})
 	}
 	sends.Release()
 	return held.subject
@@ -7917,7 +7940,13 @@ func TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient(t *testin
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	listener := startFakeListener(t, resumeSession)
-	pair := startPair(t, listener.processEnv())
+	// cancelOnceHeld holds each send at the listener until Dispatch has had its request's
+	// cancellation, which a loaded machine can delay past the listener client's window
+	// (envoy.CallWindow). This row does not measure that window, so its sends end at the test's own
+	// give-up instead.
+	env := listener.processEnv()
+	env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	pair := startPair(t, env)
 	project := uniqueProjectKey(t, "CNL")
 	pair.a.createProject(t, project, "Cancelled requests")
 	issue, _ := pair.a.createIssueIn(t, project, "Mentioned, then cut off", "spec")
