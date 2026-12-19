@@ -209,9 +209,12 @@ def service_owner(target, tags, env_inherit, outside_sandbox):
     exits and external among them, and takes no block-network. As an external test does, it
     inherits the job's PATH; it inherits none of the job's server URLs, since it starts its own. An
     owner outside_sandbox that carries no sandbox exit is refused: it would run in the sandbox all
-    the same."""
+    the same. So is one whose external cacheable lifted: its result could be reused, though it
+    inherits the job's PATH."""
     if not outside_sandbox:
         return struct(tags = service_test_tags(tags), env_inherit = env_inherit)
     if not [tag for tag in tags if tag in SANDBOX_EXITS]:
         fail("%s: outside_sandbox keeps a service owner's sandbox exits, and it carries none of %s" % (target, ", ".join(SANDBOX_EXITS)))
+    if "external" not in tags:
+        fail("%s: outside_sandbox keeps a service owner's external, which cacheable lifted: such an owner inherits the job's PATH, so no result of it may be reused" % target)
     return struct(tags = tags, env_inherit = list(env_inherit) + [key for key in ["PATH"] if key not in env_inherit])
