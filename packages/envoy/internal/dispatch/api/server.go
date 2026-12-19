@@ -132,6 +132,11 @@ type Deps struct {
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
 	// pings its page and sends it a heartbeat frame.
 	StreamHeartbeat time.Duration
+	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
+	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
+	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks), so a row
+	// that reads two processes inside one answer's life needs no timing window.
+	RouteRosterTTL time.Duration
 	// ListenerTakeoverWindow replaces how long a sender keeps trying a listener that is being
 	// replaced (listenerTakeoverWindow, envoy_resolve.go). Zero keeps twelve seconds; a
 	// deployment leaves it zero, and only a test process sets another (cmd/dispatch:
@@ -197,6 +202,12 @@ type Deps struct {
 	// holds the server's clock still, as many of this package's do, still has these waits end on
 	// the wall clock.
 	PollClock clock.Clock
+	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
+	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
+	// the listener rather than reading the stored answer every process shares (the route_roster
+	// row), so a test that changes the listener's sessions sees the change at its next read. A
+	// deployment leaves it false.
+	ListenerRosterUncached bool
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
@@ -346,6 +357,9 @@ type DepsInput struct {
 	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds; a test proving a connection closes
 	// sets a short one.
 	StreamHeartbeat time.Duration
+	// RouteRosterTTL replaces the five seconds a stored listener answer serves issue reads and
+	// agents lists; see Deps.RouteRosterTTL.
+	RouteRosterTTL time.Duration
 	// ListenerTakeoverWindow replaces the twelve-second listener take-over window; see
 	// Deps.ListenerTakeoverWindow.
 	ListenerTakeoverWindow time.Duration
@@ -355,6 +369,9 @@ type DepsInput struct {
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
+	// ListenerRosterUncached is for end-to-end test processes only; see
+	// Deps.ListenerRosterUncached.
+	ListenerRosterUncached bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
 	// DashboardEntry is this process's dashboard entry chunk; see Deps.DashboardEntry.
@@ -445,10 +462,12 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Files:                    input.Files,
 		TestHooksEnabled:         input.TestHooksEnabled,
 		StreamHeartbeat:          heartbeat,
+		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
 		DefineBound:              input.DefineBound,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
+		ListenerRosterUncached:   input.ListenerRosterUncached,
 		Metrics:                  input.Metrics,
 		DashboardEntry:           input.DashboardEntry,
 		BuildCommit:              input.BuildCommit,
@@ -487,6 +506,16 @@ type server struct {
 	// ever end the work it bounds; a test passes its own t.Context(). A server a test builds
 	// directly has none unless the test sets it (directServer sets context.Background()).
 	lifetime context.Context
+	// rosters is how this process reads and refreshes the stored listener answer every process's
+	// issue reads judge routes against and agents lists list (issue_route_status.go). Only
+	// register gives it non-zero TTLs.
+	rosters rosterCache
+	// listAnswers keeps what the comment list and the activity feed last answered, under the ETag
+	// each answers with, so a warm read of either writes bytes instead of making them again
+	// (list_answers.go). Every server register mounts has one; a server a test builds directly
+	// (directServer) has none, and every method of the cache takes a nil one, which keeps
+	// nothing.
+	listAnswers *listAnswerCache
 	serverRouteState
 	serverSearchState
 	serverSourceMapsState
@@ -500,7 +529,6 @@ type server struct {
 	serverQuestionsState
 	serverIssueMapsState
 	serverBroadcastState
-	serverIssuesState
 	serverGitHubState
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
@@ -47,5 +48,53 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "The Google Workspace domain whose people may sign in with Google, a lowercase domain name such as `example.com`; with cookie identity it needs `DISPATCH_SIGNIN_ISSUER` `https://accounts.google.com`, and a Google web client whose OAuth consent screen is Internal. Name the organization's primary domain, which Google puts in `hd` for every account of the organization: a secondary domain admits nobody, and a member whose address is on a secondary domain signs in under that address. A person signs in when their Google ID token's `hd` is this domain and Google has verified their `email`; Dispatch confirms that at least hourly, and a person no longer in it loses every browser session. Under `iap` identity it is the only sign-in setting, and admits each request whose verified assertion's `hd` is this domain and whose `sub` names a Google account, named by the assertion's `email`; it is decided again on every request."},
 		{Name: "DISPATCH_IDENTITY_HEADER_TRUSTED", Required: "when `DISPATCH_IDENTITY` is a header",
 			Description: "Set to `1` to acknowledge header identity, which is for tests and local harnesses only; without it a header-identity server refuses to start."},
+	},
+})
+
+var _ = declareSettingGroup(settingGroup{
+	Order: 121,
+	Settings: []setting{
+		{Name: "DISPATCH_DEV_SIGNIN", Required: "no",
+			Description: "Set to `1` on a loopback-only local server to sign anyone in by email at `/auth/_dev/signin` without the sign-in issuer; refused alongside any `DISPATCH_SIGNIN_*` setting, `DISPATCH_SIGNIN_DOMAIN` included." +
+				" The local sign-in route is `GET /auth/_dev/signin`. The `login` parameter gives the email. The " +
+				"optional `next` parameter gives the return path on the same origin. " +
+				"Dispatch exits with status 1 if any of these startup requirements are not met. " +
+				"`DISPATCH_IDENTITY` must be `cookie` and all `DISPATCH_SIGNIN_*` settings must be unset. " +
+				"The listen address from `DISPATCH_LISTEN_HOST` or `DISPATCH_LISTEN_FD` must use a loopback IP literal. " +
+				"The dashboard origin (`DISPATCH_SERVER_URL` or `dispatch.serverUrl`) must name `localhost` or a loopback IP literal such as `127.0.0.1` or `[::1]`. " +
+				"Every `DATABASE_URL` host must be loopback or a Unix socket. `DISPATCH_SIGNING_KEY` must be unset. " +
+				"`ENVOY_ALLOW_REMOTE_NATS=1` is not allowed while NATS is enabled. `ENVOY_URL` must name a loopback host. " +
+				"If set, `DISPATCH_AGENT_SECRETS_URL` must also name a loopback host. An App private key cannot come " +
+				"from `app.json`, even with a loopback GitHub base. If an App private key is configured, it " +
+				"must come from `DISPATCH_APP_PEM_B64` and `DISPATCH_GITHUB_API_BASE` must name a loopback host. " +
+				"A local signed-in " +
+				"caller can ask Dispatch to probe or import repositories and to read GitHub as the configured App. " +
+				"Use a throwaway App private key. Each App call sends a signed App JWT to the configured GitHub API. " +
+				"The dashboard router returns `421 HOST_MISMATCH` when `Host` does not match the configured dashboard " +
+				"origin. Each process generates a new session signing key at startup unless " +
+				"`DISPATCH_DEV_SIGNIN_SHARED_KEY` gives the local harness a common key. Database writes still " +
+				"persist. A local test session can mint a personal agent token with the `" + api.PersonalAgentTokenPrefix + "` prefix. " +
+				"Signing out advances the person's session generation in the database. Every server on that database honors those rows. " +
+				"Use a dedicated test database. A loopback address can reach a " +
+				"shared database through a tunnel or another local process can use it. A process refuses to serve " +
+				"beside a live peer with a different signing key. Processes in a local harness can serve together " +
+				"when they use the same shared key. After a kill, a restart can wait for the previous process's " +
+				"database row to expire. See the operating limits at " +
+				"https://cybermonklabs.github.io/legion/dispatch/reference/limits/. Dispatch accepts `1` or an empty " +
+				"value. It rejects other values at startup."},
+		{Name: "DISPATCH_DEV_SIGNIN_SHARED_KEY", Default: "a key generated for each process", Required: "no",
+			Description: "With `DISPATCH_DEV_SIGNIN=1`, a secret every process of one local harness is given, so a session cookie one of them mints is accepted by the others; each signs with HMAC-SHA256 of it under a dev-only label, never with the value itself, so no value placed here signs a cookie a production server accepts. Refused without `DISPATCH_DEV_SIGNIN=1`." +
+				" The browser test harness gives both servers a fresh shared value for each two-process dev sign-in " +
+				"run. Dispatch encodes the HMAC-SHA256 of the fixed label `dispatch dev sign-in` in base64url. The " +
+				"setting is the HMAC key. Production and dev sign-in do not accept each other's cookies or " +
+				"refresh-token seals. Dispatch refuses startup if `DISPATCH_SIGNING_KEY` is set."},
+	},
+})
+
+var _ = declareSettingGroup(settingGroup{
+	Order: 150,
+	Settings: []setting{
+		{Name: "DISPATCH_TEST_OIDC_DISCOVERY_RETRY", Default: "`1s` first wait, `5s` spacing", Required: "no",
+			Description: "The first background wait and the minimum time between failed OIDC discovery attempts for both issuers, in place of a deployment's one-second wait and five-second spacing; a positive Go duration of at most `1s`, so an end-to-end test can watch discovery recover without lengthening either wait. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	},
 })

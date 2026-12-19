@@ -7,7 +7,7 @@ import (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 90,
+	Order: 87,
 	Settings: []setting{
 		{Name: "DISPATCH_SIGNING_KEY", Default: "a key kept in `~/.local/share/dispatch/signing-key`, created on first start", Required: "no",
 			Description: fmt.Sprintf("One or more HMAC keys separated by whitespace, which sign session cookies and seal the refresh tokens Dispatch stores: the first signs and seals, and every one verifies a cookie and opens a seal. Dropping the key a cookie or seal was made under signs its person out; to rotate, add the new key second, then move it first, then remove the old key no sooner than %d days later.", auth.SessionMaxAgeSeconds/(24*60*60)) +
@@ -34,25 +34,12 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_OIDC_AUDIENCE", Required: "when `DISPATCH_OIDC_ISSUER` is set",
 			Description: "Audience those service-account tokens must carry, from every issuer." +
 				" Set the audience your tokens carry, for example `dispatch`."},
-		{Name: "DISPATCH_PROJECT_REPOSITORY_READERS", Required: "no",
-			Description: "Whitespace-separated entries naming the verified service-account tokens (`DISPATCH_OIDC_ISSUER`, `DISPATCH_OIDC_AUDIENCE`) that may read `GET /api/v2/access/projects/{key}/repositories`: the repositories of every issue of a project and of their pull requests, a private project's included." +
-				" Beside one bare issuer URL an entry is a subject (`sub`), such as " +
-				"`system:serviceaccount:<namespace>:<name>`. Beside named issuers an entry is `<subject>=<issuer " +
-				"name>`, such as `system:serviceaccount:cipher:cipherd=cipher`, and only that issuer's token of that " +
-				"subject matches it, so a service account of the same name in another trusted cluster does not. " +
-				"Startup refuses an entry with no subject, an issuer name beside one bare issuer URL or none, no " +
-				"issuer name beside named issuers, and a name `DISPATCH_OIDC_ISSUER` does not hold." +
-				" Every other caller with a credential, a broker token whose service is one of these subjects " +
-				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. While " +
-				"it lists any entry, a verified service-account token is accepted as a listed entry on that " +
-				"route alone: every other route of the API, public ones and the test hooks included, and `GET " +
-				"/ws/live` answer a listed entry's token `401 UNAUTHORIZED` before anything is read, as a bearer " +
-				"Dispatch does not know, and so does every route, that one included, for a token no entry " +
-				"names. The paths that read no credential (`/healthz`, `/livez`, `/metrics`, `/auth/*`, the " +
-				"dashboard's files) answer such a token as they answer any request. Unset, it narrows no " +
-				"token of one bare issuer URL; beside named issuers, a token is admitted only as a listed entry, " +
-				"so with no entry listed no token of them is: an actor a write records names its subject " +
-				"alone, and two trusted clusters can each run a service account of one name."},
+	},
+})
+
+var _ = declareSettingGroup(settingGroup{
+	Order: 89,
+	Settings: []setting{
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",
 			Description: "Base URL of the secrets broker's API, an absolute http(s) URL with no path; set, the credential-request pages are on. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Required: "when `DISPATCH_AGENT_SECRETS_URL` is set",

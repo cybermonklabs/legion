@@ -28,12 +28,6 @@ type serverCommentsState struct {
 	// mentions sends comment mentions after their comment's response (comment_mention_sender.go),
 	// on every server register mounts.
 	mentions *mentionSender
-	// listAnswers keeps what the comment list and the activity feed last answered, under the ETag
-	// each answers with, so a warm read of either writes bytes instead of making them again
-	// (list_answers.go). Every server register mounts has one; a server a test builds directly
-	// (directServer) has none, and every method of the cache takes a nil one, which keeps
-	// nothing.
-	listAnswers *listAnswerCache
 	// commentLists keeps each comment list a read built, so the next build reads only the comments
 	// written since (comment_list_rows.go).
 	commentLists *commentListCache

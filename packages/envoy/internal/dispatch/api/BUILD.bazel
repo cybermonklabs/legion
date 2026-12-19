@@ -785,7 +785,6 @@ go_library(
         "server_events_state.go",
         "server_github_state.go",
         "server_issue_maps_state.go",
-        "server_issues_state.go",
         "server_live_state.go",
         "server_priorities_state.go",
         "server_processes.go",
