@@ -396,7 +396,7 @@ func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pin
 	), ` + reads.walk + terms + `
 	select ` + columns + `
 	from ` + from + `
-	` + issueSummaryJoins(readAdvances, values, issueMovedJoin) + `
+	` + issueSummaryJoins(readAdvances, values, reads.progress, issueMovedJoin) + `
 	order by ` + order + `
 `
 }
@@ -411,6 +411,7 @@ const listingPageSeed = "subjects s join issues i on i.key = s.key"
 // joins (values), and the `matched` and `filtered` terms.
 type listingReads struct {
 	filterTerms, advancesTerms, walk, valueTerms string
+	progress                                     string
 	values                                       listingValues
 	filtered                                     func(filters, columns, pinnedJoin string) string
 }
@@ -424,7 +425,7 @@ func listingReadsOf(source issueListingSource, seed string) listingReads {
 		return refs.IssueChainTerm(chain, seed) + `, `,
 			componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
 	}
-	reads := listingReads{values: listingValuesWalked, filtered: issueListFiltered}
+	reads := listingReads{values: listingValuesWalked, filtered: issueListFiltered, progress: issueProgressGroupedJoin}
 	switch source {
 	case listingStored:
 		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
@@ -437,6 +438,7 @@ func listingReadsOf(source issueListingSource, seed string) listingReads {
 		reads.advancesTerms = issueAdvancesTermsOn(chain, issueAdvancesLiveAtCut)
 		reads.filtered = issueListFilteredAtCut
 		reads.walk, reads.valueTerms = walked(issueComponentsTermsAtCutOn)
+		reads.progress = issueProgressLateralAtCut
 	default:
 		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTerms, issueAdvancesTermsOn(chain, prioritystore.AdvancesLiveJoin)
 		reads.walk, reads.valueTerms = walked(issueComponentsTermsOn)
@@ -1001,6 +1003,17 @@ const issueSummaryPrimaryArtifactJoin = `left join (
 		where a.is_primary
 	) spec on spec.issue_key = i.key`
 
+// issueProgressGroupedJoin counts the children of a listing's whole page in one grouped read over
+// issues, keyed by each page row's parent. The present listing reads it (listingReadsOf); at a cut,
+// where issues is the shadow and its parent_key filter reaches no index, the listing counts each
+// page row's children from their candidates instead (issueProgressLateralAtCut).
+const issueProgressGroupedJoin = `left join (
+		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+		from issues c
+		where c.parent_key in (select key from subjects)
+		group by c.parent_key
+	) progress on progress.parent_key = i.key`
+
 // issueSummaryJoins resolve the eight values a listing row carries beside the issue's own
 // columns, each for every issue of `subjects` at once rather than for one row at a time, and the
 // move a request asked for (moved: issueMovedJoin for a listing text), one issue at a time. The
@@ -1010,13 +1023,16 @@ const issueSummaryPrimaryArtifactJoin = `left join (
 // `advances` join is the one a text may leave out (issueSummaryQuery's readAdvances), since
 // nothing else reads its terms. values names the joins of the components, repository and
 // priority (listingValues).
+// progress is the join that counts each row's children, passed in because it differs with the
+// source: the grouped read over issues for the present listing, and the lateral over each page
+// row's candidates at a cut (issueProgressGroupedJoin, issueProgressLateralAtCut).
 //
 // The open-ask count reads the ask's row's state, not its node's: the one writer of an answer
 // state writes the two in one transaction (asks.Settle), so they differ only inside a roll's
 // window, between a process of the release before writing an answer state to the row alone and
 // the decisions step's catch-up tick that states it on the node; R3 holds the reads that show an
 // answer to the node, and a count shows none.
-func issueSummaryJoins(readAdvances bool, values listingValues, moved string) string {
+func issueSummaryJoins(readAdvances bool, values listingValues, progress, moved string) string {
 	joins := `left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
 		from issue_links l
@@ -1030,12 +1046,7 @@ func issueSummaryJoins(readAdvances bool, values listingValues, moved string) st
 		where a.state = 'open' and a.issue_key in (select key from subjects)
 		group by a.issue_key
 	) open_asks on open_asks.issue_key = i.key
-	left join (
-		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from issues c
-		where c.parent_key in (select key from subjects)
-		group by c.parent_key
-	) progress on progress.parent_key = i.key
+	` + progress + `
 	`
 	if readAdvances {
 		joins += issueListAdvancesJoin + `
