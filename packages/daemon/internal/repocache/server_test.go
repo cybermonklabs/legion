@@ -204,9 +204,15 @@ func git(t *testing.T, dir string, args ...string) string {
 // newRemote is a bare remote whose default branch is main, holding one commit.
 func newRemote(t *testing.T) string {
 	t.Helper()
+	return newRemoteIn(t, "sha1")
+}
+
+// newRemoteIn is newRemote in the object format git's --object-format calls format.
+func newRemoteIn(t *testing.T, format string) string {
+	t.Helper()
 	root := t.TempDir()
 	remote := filepath.Join(root, "remote.git")
-	git(t, root, fixturegit.InitBare(remote, "main")[1:]...)
+	git(t, root, append(fixturegit.InitBare("", "main")[1:], "--object-format="+format, remote)...)
 	advance(t, remote, "seed")
 	return remote
 }
