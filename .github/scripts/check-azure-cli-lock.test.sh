@@ -14,7 +14,7 @@
 # PATH that record each call: the check resolves nothing and starts none of them.
 #
 # Run from anywhere: .github/scripts/check-azure-cli-lock.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_azure_cli_lock_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

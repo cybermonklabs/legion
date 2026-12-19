@@ -594,12 +594,12 @@ test("a failed import shows the banner with the last model's commit and hatches 
 
   const stale = renderPane(
     fixture({
-      sources: [legionSource({ last_sync_at: new Date(Date.now() - 11 * 60_000).toISOString() })],
+      sources: [legionSource({ last_sync_at: new Date(Date.now() - 71 * 60_000).toISOString() })],
     })
   );
   try {
     const source = await screen.findByTestId("architecture-source");
-    expect(source).toHaveTextContent("checked 11 minutes ago (stale)");
+    expect(source).toHaveTextContent("checked 1 hour ago (stale)");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(rowFor("Legion")).toHaveClass("border-dashed");
   } finally {

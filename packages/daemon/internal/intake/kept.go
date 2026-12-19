@@ -17,7 +17,9 @@ package intake
 //     (keepOrJudge, stateKinds);
 //   - a checks settlement, a dequeue and a review apply whether older or newer, as main applies one
 //     delivered after the recording: a read recorder carries no checks and no reviews, and a
-//     dequeue only asks for a read of the merge queue;
+//     dequeue asks for a read of the merge queue or, a removal by the merge that reports the merge
+//     (PullRequestDequeued.Merge), applies that merge, which is final, so an older one changes
+//     nothing the recording could hold newer (a pull request recorded merged takes no merge again);
 //   - a review applies by its own content, with its body restored and its author's permission read
 //     as a recorded pull request's review is (ResolveReview), and those reads are made before the
 //     recorder's transaction (resolveKeptReviews), never inside it.
@@ -49,6 +51,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -620,7 +623,7 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 		}
 		recordedAt := StreamPoint{Created: created, Seq: seq}
 		if slices.Contains(stateKinds, kind) && recordedAt.Known() && !recordedAt.Before(message.point) {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				slog.Debug("intake: a fact older than its pull request's recording does nothing",
 					"source", source, "event_id", eventID, "kind", kind, "repo", repo, "number", number,
 					"stream_seq", message.point.Seq, "recorded_seq", seq)
@@ -638,7 +641,7 @@ func keepOrJudge(ctx context.Context, tx pgx.Tx, source, eventID string, fact Fa
 		message.message()); err != nil {
 		return false, false, err
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		slog.Debug("intake: a fact of a pull request the daemon does not record yet is kept",
 			"source", source, "event_id", eventID, "kind", kind, "repo", repo, "number", number, "stream_seq", message.point.Seq)
 	})
@@ -775,7 +778,7 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 			}
 			applied++
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			slog.Info("intake: a pull request was recorded, and the facts kept for it applied in stream order",
 				"repo", strings.Join(pr.names, ","), "number", pr.number, "recorded_seq", pr.point.Seq, "applied", applied, "older", older)
 		})
@@ -809,7 +812,7 @@ func giveUpGoneReviews(ctx context.Context, tx pgx.Tx, resolution keptResolution
 			return err
 		}
 		logger := resolution.resolver.Logger()
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			logGiveUp(logger, given, uint64(given.Deliveries), gone.err.Error(), "answer", gone.status, "pull_request", pr.number)
 		})
 	}
@@ -979,7 +982,7 @@ func keptFactsBound(maxAge time.Duration) time.Duration {
 func (c *Consumers) DeleteExpiredKeptFacts(ctx context.Context) (int64, error) {
 	bound := keptFactsBound(c.maxAge)
 	before := c.spec.Now().Add(-bound)
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	var expired bool
 	if err := store.TransactWith(ctx, c.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error

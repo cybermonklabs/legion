@@ -17,7 +17,7 @@ import (
 )
 
 var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", manifest.ToolRows, ".github/scripts/ci-tools.sh",
-	"go.work", "go.work.sum", ".github/actions/go-test-events-upload", ".github/workflows/ci.yaml"}
+	"go.work", "go.work.sum", ".github/workflows/ci.yaml"}
 
 // Git runs git at the repository root and returns its stdout.
 func Git(ctx context.Context, root string, args ...string) (string, error) {
@@ -91,10 +91,9 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 		for _, test := range model.GoTests {
 			keys = append(keys, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package))
 			if test.Postgres {
-				// The settings script reads a Postgres service's settings back, and it
-				// fetches the workflow revision it holds the server to through
-				// fetch-depth-if-shallow.sh, so a change to either selects the model.
-				keys = append(keys, ".github/scripts/postgres-service-settings.sh", ".github/scripts/fetch-depth-if-shallow.sh")
+				// The settings script reads a Postgres service's settings back, so a
+				// change to it selects the model.
+				keys = append(keys, ".github/scripts/postgres-service-settings.sh")
 			}
 		}
 		keys = append(keys, model.LinkTargets(keys)...)

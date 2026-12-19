@@ -40,12 +40,13 @@ func rolesRows(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) ma
 // stands on (record.Store.MovePhaseToStep): the role keeps one row, which carries the record it last
 // named across the generation, and no row of no step stands beside the step's. The entry is raised
 // on the run of that step, one above the entry the role's run of the generation before raised,
-// which the clear keeps (record.Store.ClearGeneration).
+// which the clear keeps (record.Store.ClearGeneration). The root stands at generation 2, so the
+// generation before is 1, the first an admission mints.
 func TestARowOfNoStepBecomesTheRowOfTheRolesStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
-	root := stepRoot(t, pool, phase.Admitted)
+	root := stepRootAt(t, pool, "LEGION-208", phase.Admitted, 2)
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, LastHandoff: "implement-of-the-generation-before"})
 	seedDefaultPlan(t, pool, root.Key, root.Generation-1)
 	seedRunAt(t, pool, root.Key, root.Generation-1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 2},

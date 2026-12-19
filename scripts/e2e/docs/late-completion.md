@@ -36,7 +36,7 @@ It runs on any Linux host with `go`, `awk`, `tar`, `jj`, `git`, `bun` (after `bu
 `LEGION_TEST_PG_DSN` is required, its host must be loopback, and, as for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh), the driver also creates Dispatch's own database on that server, so the DSN's role must be allowed to create databases and the server must offer `pgvector`.
 The broker is the run's own.
 In CI, `ci.yaml`'s `test-x86_64` job runs the test of the Claude Code mode through Bazel (`//packages/daemon/internal/daemon:daemon_step_models_chain_test`) and not through this script.
-There the job's PostgreSQL service is the store, the job's installs name `LEGION_TEST_OMP` and `LEGION_TEST_CLAUDE`, and, with `LEGION_E2E_NATS_URL` unset, the test takes the package's own broker (`workflowNATS`).
+There the job's PostgreSQL service is the store, the job's `install-omp` names `LEGION_TEST_OMP`, the target's declared `claude` tool names `LEGION_TEST_CLAUDE` (`bazel/tools/defs.bzl`; no job installs Claude Code), and, with `LEGION_E2E_NATS_URL` unset, the test takes the package's own broker (`workflowNATS`).
 The target's runner, `packages/daemon/internal/daemon/step-models-chain-run.sh`, sets `LEGION_E2E_DAEMON_LOG` to a file in the evidence directory it makes for `TestStepModelsLive`, which runs after this test, so this test makes `late-completion/` inside that directory first and writes its daemon, Dispatch and pane logs there, apart from that test's own.
 The proof waits on no clock of its own beyond the 3 s it watches after each completion for a second request.
 The four checks are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s;
@@ -179,7 +179,7 @@ Neither a synthetic contract nor a synthetic exemption is used.
 With `--plugins-ref OLD`, OLD supplies the first daemon, plugins and helpers.
 The proof runs twice, each run on a store, issue and evidence directory of its own, and swaps OLD for the selected server, H by default, in each.
 The runs share the proof's one broker, which the second run empties before it creates its stream.
-So an OLD row installs nats-server v2.15.3, the oldest release whose stream delete a following create cannot race, and the reset refuses an older broker.
+So an OLD row builds nats-server v2.15.4, the version `packages/envoy` pins; 2.15.3 is the oldest release whose stream delete a following create cannot race, and the reset refuses an older broker.
 OLD holds one claim's phase task while another claim of the issue is in a turn in the working copy they share, so the early retro and the merger are never mid-turn together.
 In `old-early-retro`, the implementer's early retro is held across the swap, and OLD's own log shows the merger's merging task held behind that turn.
 The retained OLD retro reports under the server's mid-turn exemption; the server relaunches the idle OLD merger, and the relaunched merger takes its merging task on the current plugin.

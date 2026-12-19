@@ -28,6 +28,7 @@ func (h *harness) observeDisplaced(kind runtime.ObservationKind) {
 // launch failure (TestAProcessFoundGoneIsRelaunchedAsTheSameSession). A registered claim resumes
 // its recorded session after the ended incarnation; one that never registered spawns again.
 func TestAProcessEndedWithAPodTheDaemonReplacedIsRelaunchedChargingNothing(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []runtime.ObservationKind{runtime.Gone, runtime.NotRecordedProcess} {
 		for _, state := range liveStates {
 			t.Run(string(kind)+"/"+string(state), func(t *testing.T) {
@@ -61,6 +62,7 @@ func TestAProcessEndedWithAPodTheDaemonReplacedIsRelaunchedChargingNothing(t *te
 // a turn does, but counts no death with work outstanding: more replacements in a row than the launch
 // failure limit leave the claim relaunched each time, its task re-sent, never failed.
 func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
@@ -72,8 +74,8 @@ func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testin
 
 		h.wantState(StateLaunching)
 		h.wantBudgets(Budgets{})
-		if p := h.pending(); !p.Interrupted || p.ID == sent || !p.ConfirmedAt.IsZero() {
-			t.Fatalf("pending after replacement %d = %+v, want the task taken back, unconfirmed and interrupted", replaced, p)
+		if p := h.pending(); !p.Interrupted || p.ID != sent || !p.ConfirmedAt.IsZero() {
+			t.Fatalf("pending after replacement %d = %+v, want the task %s taken back, unconfirmed and interrupted", replaced, p, sent)
 		}
 		h.relaunched()
 		resent := h.wantPrompts(1 + replaced)[replaced]
@@ -89,6 +91,7 @@ func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testin
 // to end. The replacement ends the hold as a death does (endHeld): the claim is suspended at once,
 // charged nothing, and nothing is launched only to be suspended again.
 func TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
@@ -117,6 +120,7 @@ func TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testi
 // sentence of its turn cut off. Without the hold, the turn's end retires the task, and the
 // relaunched process is sent nothing.
 func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
+	t.Parallel()
 	const task = "push work 2 and verify"
 	h := newHarness(t)
 	h.inPod(testRoundPod)
@@ -148,8 +152,8 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 		t.Fatalf("resumed %+v from %+v, want the claim's own session after the replaced incarnation", resume.Spec, resume.Previous)
 	}
 	resent, p := h.wantPrompts(2)[1], h.pending()
-	if resent.DeliveryID != p.ID || p.ID == cut || !p.Interrupted || !strings.HasSuffix(resent.Message, "\n\n"+task) {
-		t.Fatalf("the relaunch was sent %+v for %+v, want the interrupted task under a fresh id", resent, p)
+	if resent.DeliveryID != cut || p.ID != cut || !p.Interrupted || !strings.HasSuffix(resent.Message, "\n\n"+task) {
+		t.Fatalf("the relaunch was sent %+v for %+v, want the interrupted task under its id %s", resent, p, cut)
 	}
 }
 
@@ -158,6 +162,7 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 // its task, and nothing is sent again. A release that names another replacement releases nothing,
 // and a hold is put only on the process, the pod and the round's opening the last word read.
 func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
@@ -211,6 +216,7 @@ func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
 }
 
 func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -253,12 +259,11 @@ func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
 			h.must(gone)
 			h.relaunched()
 			resent := h.wantPrompts(2)[1]
-			if resent.DeliveryID == "outbox:42" || !strings.HasSuffix(resent.Message, "\n\npush work 2") {
-				t.Fatalf("the retry sent %+v, want the task taken back under a fresh id", resent)
+			if resent.DeliveryID != "outbox:42" || !strings.HasSuffix(resent.Message, "\n\npush work 2") {
+				t.Fatalf("the retry sent %+v, want the task taken back under its id outbox:42", resent)
 			}
-			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "completed"})
-			if p := h.claim().Pending; p == nil || p.ID != resent.DeliveryID || !p.ConfirmedAt.IsZero() {
-				t.Fatalf("the old result changed the retry's pending task: %+v", p)
+			if p := h.claim().Pending; p == nil || p.ID != "outbox:42" || !p.Interrupted || !p.ConfirmedAt.IsZero() {
+				t.Fatalf("the retry's pending task is %+v, want outbox:42 interrupted and unconfirmed", p)
 			}
 		})
 	}

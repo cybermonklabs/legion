@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // NoRecordedPullRequestLine is the line that names a checks settlement dropped because no pull
@@ -75,13 +75,13 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 			}
 		}
 		// The write above is one of the three pull-request writes of this package that mark no
-		// movement of the issue (record.Issue.MovedAt, the rule in engine.go's dispatchIssue),
-		// the others being a push onto the base branch, which is no news of the pull request
-		// either (base_push.go's basePush, record.Store.SetPullRequestBaseMoved), and the launch
-		// a merge forward's ask was last told (merge_forward.go's recordAskEnd), which changes
-		// the merge forward alone. It records the fence the daemon read and decides nothing — no
-		// run and no outcome changed — so it is the daemon learning what it already knew, which
-		// is never a movement. Marking it would refresh a stopped tree's quiet time at every
+		// movement of the issue (record.Issue.MovedAt, the rule in engine_dispatch.go's
+		// dispatchIssue), the others being a push onto the base branch, which is no news of the
+		// pull request either (base_push.go's basePush, record.Store.SetPullRequestBaseMoved), and
+		// the launch a merge forward's ask was last told (merge_forward.go's recordAskEnd), which
+		// changes the merge forward alone. It records the fence the daemon read and decides nothing
+		// — no run and no outcome changed — so it is the daemon learning what it already knew,
+		// which is never a movement. Marking it would refresh a stopped tree's quiet time at every
 		// duplicate settlement the listener sends, and a tree that stopped with a settled head
 		// would never be found at all. The write is made with the store's own PutPullRequest and
 		// not through putPullRequest, though that helper's own test would mark nothing for most
@@ -108,7 +108,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken)
+	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken, fact.StatusesUnread)
 }
 
 // settlementCandidate is the settlement fact as the apply step reads it, and the one place it is
@@ -147,7 +147,7 @@ func (e *Engine) logUnappliedSettlement(ctx context.Context, fact intake.PullReq
 func (e *Engine) logDroppedSettlement(ctx context.Context, fact intake.PullRequestChecks, msg string, args ...any) {
 	identity := fact.Identity()
 	args = append(identity.Attributes(), args...)
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		if e.droppedSettlements.Add(identity) {
 			e.log.Info(msg, args...)
 		}
@@ -723,13 +723,21 @@ func namedStatuses(statuses []record.CommitStatus) string {
 	return "; commit statuses: " + strings.Join(named, ", ")
 }
 
+// ciMessageEnd is the sentence that ends the CI message tellChecks sends.
+const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
+
 // tellChecks tells the roles that work the pull request's task what the settlement now standing for
 // the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
-// on, and the worker that holds the phase decides whether to re-run, wait or fix. The settlement
-// reaches the task whose branch the pull request is on. Each step's stored worker and the task's
-// implementation worker are told, with the owning architect. Another task's agent of the same role
-// hears nothing. A repeated settlement that changes no conclusions tells nobody.
-// (record.TreeLingers): every role of the tree is suspended there, so
+// on, and the worker that holds the phase decides whether to re-run, wait or fix. The message names
+// the head, then the head's CI as a settlement wake's task lists it (ciListed: each check's word,
+// its App and a red check's run id, then the commit statuses), with the sentence that a skipped
+// check ran nothing where the line names one (skippedClause) between the two parts, and then
+// ciMessageEnd. The settlement reaches the task whose branch the pull request is on. Each step's
+// stored worker and the task's implementation worker are told, with the owning architect. Another
+// task's agent of the same role hears nothing. A repeated settlement that changes no conclusions
+// tells nobody: what is new is the settlement's line, which names no App and no run id, so a
+// settlement that changes an App alone tells nobody again. Linger holds a member of a closed tree
+// where it stood (record.TreeLingers): every role of the tree is suspended there, so
 // the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
 // waits, and its next testing round runs the checks on its head merged with the base's tip
@@ -774,7 +782,7 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // the next settlement of the head asks again.
 //
 // The settlement's reach and implementation worker share one read of the issue's plan.
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token) error {
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token, statusesUnread bool) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
 	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
@@ -880,7 +888,8 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("Pull request %s: %s. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.", prName(pr.Repo, pr.Number), settled)
+	checks, statuses := ciListed(*pr, statusesUnread)
+	body := "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(now.shown) + statuses + ciMessageEnd
 	for _, to := range addressed {
 		if slices.Contains(woken, to.token) {
 			continue
@@ -1856,8 +1865,8 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
-		if s.plan != nil && s.plan.TaskAttestations && !s.plan.Implements(s.walk.Task) {
-			ready, err := e.rejectedAttestation(ctx, tx, s, row)
+		if s.plan != nil && s.plan.TaskAttestations {
+			ready, err := e.rejectedAttestation(ctx, tx, s, row, r.other)
 			if err != nil || !ready {
 				return false, err
 			}
@@ -2103,7 +2112,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		}
 		if owed {
 			read := keyOf(prs[at])
-			store.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
+			pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
 		}
 	}
 	return nil
@@ -2204,6 +2213,18 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
+// MergeStateReadOwed says whether a fact of pr, an open pull request the record holds, that moves
+// neither its head nor its base would owe a read of GitHub's merge state as the record stands
+// (mergeStateOwed, as a CI settlement of the recorded head weighs it): the round waits on GitHub's
+// answer or an approval ends it, a technical review stands at a confirmed conflict, or a
+// settlement decides a conflict again. A read such a fact asked for is held in memory
+// (Config.ReadMergeState), so a restart ends it, and the daemon's start read reads the pull
+// request in its place.
+func (e *Engine) MergeStateReadOwed(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
+	owed, _, err := e.mergeStateOwed(ctx, tx, &pr, causeHeadSettled)
+	return owed, err
+}
+
 // A rollup read can remain in flight while the last CI settlement commits, then record running
 // checks after that settlement. Neither an unconfirmed conflict nor the recorded HeadChecks
 // can suppress the settlement's read without losing that event.
@@ -2256,7 +2277,10 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 		return err
 	}
 	counts.Pass++
-	if openMergeForHead(pr) {
+	// A return into the phase it leaves, where no hook can name that move (phase.IsMovePair), such as
+	// a task's one implementation step sent back to itself, counts the pass alone. Every other pair
+	// is counted as it stands.
+	if openMergeForHead(pr) || from == to && !phase.IsMovePair(from, to) {
 		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
 	}
 	if counts.BackwardMoves == nil {
@@ -2472,8 +2496,8 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 }
 
 // capPromptTypes are the types of the steps whose agents the review round cap prompts (capAgents):
-// the agent of the planning step revises the task's plan, and the agents of the other three finish
-// it (capPrompt).
+// the agents of the planning, testing and review steps write the task's new plan, and the agents of
+// the implementation, testing and review steps work through it (capPrompt).
 var capPromptTypes = []plan.Type{plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
 // capNamed names each of agents that works a step of one of types, a role of the deployment or of
@@ -2489,35 +2513,34 @@ func capNamed(agents []capAgent, types ...plan.Type) []string {
 	return named
 }
 
-// capRemedy is who the review round cap's prompt has revise the task's plan (capPrompt): given,
-// whom the architect gives its choice of remedy to, the agents of the task's planning and testing
-// steps, each named once in the order of agents (capNamed), so an agent of both steps is one name,
-// with a planning step whose agent was not prompted named by its type; and revisers, who revise
-// the plan with it, the same, or, on a task with no planning step (planned false), whose plan the
-// architect writes, the architect and the agents of its testing steps.
-func capRemedy(w Walk, agents []capAgent) (given, revisers []string, planned bool) {
+// capReplanners is who the review round cap's prompt has write the task's new plan (capPrompt):
+// the agents of the task's planning, testing and review steps, each named once in the order of
+// agents (capNamed), so an agent of two of those steps is one name, with a planning step whose
+// agent was not prompted named by its type; on a task with no planning step (planned false), whose
+// plan the architect writes, the architect first.
+func capReplanners(w Walk, agents []capAgent) (replanners []string, planned bool) {
 	planned = slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return step.Type == plan.TypePlanning })
-	given = capNamed(agents, plan.TypePlanning, plan.TypeTesting)
+	replanners = capNamed(agents, plan.TypePlanning, plan.TypeTesting, plan.TypeReview)
 	if planned && len(capNamed(agents, plan.TypePlanning)) == 0 {
-		given = append([]string{"the agent of the task's planning step"}, given...)
+		replanners = append([]string{"the agent of the task's planning step"}, replanners...)
 	}
 	if !planned {
-		return given, append([]string{"the architect"}, given...), false
+		replanners = append([]string{"the architect"}, replanners...)
 	}
-	return given, given, true
+	return replanners, planned
 }
 
 // capPrompt is the prompt the review round cap sends each of agents (capAgents), the agents of the
 // task of w: the issue, the task, the cap and the counted rounds, each agent's name (capNamed) and
-// role topic, and the work that takes the place of another review round. The architect, which the
-// round's pr-blocked notice tells, gives its choice of remedy to the agents of the task's planning
-// and testing steps, who agree on Envoy a revised plan that answers every finding; the agents of
-// its implementation, testing and review steps then finish that plan together on Envoy. The
-// architect writes the plan of a task with no planning step, so there it revises the plan with the
-// agents of the testing steps. A planning step whose agent was not prompted, the owner's or one
-// whose claim could not be named, is named by its type, and so are the finishing agents where none
-// could be named. The prompt says that it moves no phase and holds no step: the move that reached
-// the cap starts the next role as every request for changes does.
+// role topic, and the work that takes the place of another round. The rounds stop: the agents of
+// the task's planning, testing and review steps agree on Envoy one new plan that fixes the root
+// cause of all the findings, with the diagnosis of the architect, which the round's pr-blocked
+// notice tells; the agents of its implementation, testing and review steps then work through that
+// plan together on Envoy in one pass. The architect writes the plan of a task with no planning
+// step, so there it writes the new plan with them. A planning step whose agent was not prompted,
+// the owner's or one whose claim could not be named, is named by its type, and so are the agents of
+// the pass where none could be named. The prompt says that it moves no phase and holds no step:
+// the move that reached the cap starts the next role as every request for changes does.
 func capPrompt(issue string, w Walk, value, counted int, agents []capAgent) string {
 	topics := make([]string, len(agents))
 	for i, to := range agents {
@@ -2527,28 +2550,32 @@ func capPrompt(issue string, w Walk, value, counted int, agents []capAgent) stri
 	fmt.Fprintf(&b, "Task %s of %s reached review_round_cap=%d with %d counted review rounds. "+
 		"Legion prompts each agent of the task's planning, implementation, testing and review steps: %s.",
 		w.Task, issue, value, counted, listed(topics, "and"))
-	given, revisers, planned := capRemedy(w, agents)
+	b.WriteString(" The rounds stop here: no further send-back round starts, and no finding is patched on its own.")
+	replanners, planned := capReplanners(w, agents)
 	if !planned {
 		b.WriteString(" The task has no planner step, so the architect, who writes its plan, takes the planner's part.")
 	}
-	switch {
-	case len(given) == 0:
-		b.WriteString(" The architect writes a revised plan that applies its choice of remedy and answers every finding.")
-	case len(revisers) == 1:
-		fmt.Fprintf(&b, " The architect gives its choice of remedy to %s. With it, %s writes a revised plan that answers every finding.",
-			revisers[0], revisers[0])
-	default:
-		fmt.Fprintf(&b, " The architect gives its choice of remedy to %s. With it, %s agree on Envoy a revised plan that answers every finding.",
-			listed(given, "and"), listed(revisers, "and"))
+	if len(replanners) == 1 {
+		fmt.Fprintf(&b, " Now %s writes one new plan that fixes the root cause of all the findings, the architectural problem that they come from.",
+			replanners[0])
+	} else {
+		fmt.Fprintf(&b, " Now %s step back, talk on Envoy and agree one new plan that fixes the root cause of all the findings, the architectural problem that they come from.",
+			listed(replanners, "and"))
 	}
-	switch finishers := capNamed(agents, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview); len(finishers) {
+	if planned {
+		b.WriteString(" The architect gives them its diagnosis.")
+	}
+	switch pass := capNamed(agents, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview); len(pass) {
 	case 0:
-		b.WriteString(" Then the agents of the task's implementation, testing and review steps finish it together on Envoy, in place of another review round.")
+		b.WriteString(" When that plan is written, the agents of the task's implementation, testing and review steps work through it together on Envoy, in one pass, until the head is right.")
 	case 1:
-		fmt.Fprintf(&b, " Then %s finishes it on Envoy, in place of another review round.", finishers[0])
+		fmt.Fprintf(&b, " When that plan is written, %s works through it on Envoy, in one pass, until the head is right.", pass[0])
 	default:
-		fmt.Fprintf(&b, " Then %s finish it together on Envoy, in place of another review round.", listed(finishers, "and"))
+		fmt.Fprintf(&b, " When that plan is written, %s work through it together on Envoy, in one pass, until the head is right.", listed(pass, "and"))
 	}
+	b.WriteString(" A defect found in the pass is fixed inside it, with no fail and no request for changes. The pass ends when the tester passes, and the reviewer approves, a head whose checks passed and where CI shows no red job; the implementer hands off only at such a head, once neither has a finding open." +
+		" A `ci-ok` that tested nothing is no red job there: one its run names not tested, one from a draft's run, or a failed one whose message starts \"Not tested: the merge window holds this pull request\", which is a hold, not a test failure." +
+		" For a defect found after the implementer's handoff, the tester and the reviewer hold their verdicts and the architect decides; it is never another round.")
 	b.WriteString(" This prompt moves no phase and holds no step.")
 	return b.String()
 }
@@ -2567,6 +2594,6 @@ func capPrompted(w Walk, agents []capAgent) string {
 	if taskSentence(w) != "" {
 		of = " of task " + w.Task
 	}
-	return fmt.Sprintf(" Legion prompted %s%s to revise the plan and finish it together on Envoy, in place of another review round.",
+	return fmt.Sprintf(" Legion prompted %s%s to stop the rounds, agree one new plan at the root cause and work through it together in one pass.",
 		listed(capNamed(agents, capPromptTypes...), "and"), of)
 }

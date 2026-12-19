@@ -62,6 +62,9 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		{"an operator token file that is not there", func(c *config.Config, _ *overrides) {
 			c.OperatorTokenFile = filepath.Join(c.StateDir, "absent")
 		}, "operator_token_file names"},
+		{"a state token file that is not there", func(c *config.Config, _ *overrides) {
+			c.StateTokenFile = filepath.Join(c.StateDir, "absent")
+		}, "state_token_file names a file that could not be read: it does not exist"},
 		{"an Envoy token file that is not there", func(c *config.Config, _ *overrides) {
 			c.EnvoyTokenFile = filepath.Join(c.StateDir, "absent")
 		}, "envoy_token_file names"},
@@ -413,7 +416,7 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	}
 
 	// OMP taking back a prompt it acknowledged is a stream event of its own: the task returns to
-	// waiting under a new id, and nothing is charged — the agent is in a turn of its own.
+	// waiting under its id, unread, and nothing is charged — the agent is in a turn of its own.
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
 		api.DeliverRequest{Task: "Say it again."}, true); status != http.StatusOK {
 		t.Fatalf("deliver = %d; body %s", status, body)
@@ -430,7 +433,7 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 		Code:  shimwire.CodeSessionBusy})
 	testwait.Eventually(t, "the refused task to return to waiting", func() bool {
 		c := d.claim(token)
-		return c.Pending != nil && c.Pending.ID != acknowledged && c.Budgets.PromptFailures == 0
+		return c.Pending != nil && c.Pending.ID == acknowledged && c.Pending.DeliveredAt == nil && c.Budgets.PromptFailures == 0
 	})
 
 	// The sweep finding the process gone relaunches the recorded session.
@@ -808,6 +811,15 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 	return let
 }
 
+// refusedWriteWindow is the probe interval a test that refuses a release (refuseRelease) runs its
+// daemon on. A claim write the store refused opens a window of one probe interval in which no
+// claim write of that claim reaches the store (supervise's reread, Machine.writesWaitUntil), and
+// the release the orphan sweep tries again waits for its end, which the machine reads on its clock.
+// The daemon tests' clock (stillClock) reads the wall clock and fires no timer, so the probe
+// interval sets nothing else, and testConfig's 30 s would hold the retried release for 30 s of the
+// wall clock after the store takes it.
+const refusedWriteWindow = 100 * time.Millisecond
+
 // A release of an uncertain launch the store does not take, outside the daemon's stop, leaves the
 // claim launch_uncertain, which nothing but a release moves on. The daemon tries the release again
 // at each orphan sweep and relaunches the claim once the store takes it, rather than leave it
@@ -815,6 +827,7 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	cfg.ProbeInterval = refusedWriteWindow
 	project, _ := claim.ProjectToken(cfg.Project)
 	token, _ := claim.NewToken(project, "LEGION-3", claim.RolePlanner)
 	putClaim(t, cfg, supervise.Claim{
@@ -1372,8 +1385,8 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 				ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true}},
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Generation: 3},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Generation: 3}},
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun}},
 		// Every member of the error object the machine decides on, Oh My Pi's class of the

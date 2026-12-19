@@ -107,7 +107,7 @@ func (f *reasonFixture) snapshot() reasonState {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	status, data := reasonRead(f.t, &httpClientReason, "GET", f.base+"/legion/v1/state", "", "", nil)
+	status, data := reasonRead(f.t, &httpClientReason, "GET", f.base+"/legion/v1/state", "Authorization", "Bearer next-change-operator", nil)
 	if status != 200 {
 		f.t.Fatalf("daemon state = HTTP %d %s", status, data)
 	}

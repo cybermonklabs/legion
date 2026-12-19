@@ -151,24 +151,28 @@ var (
 	ApprovalWaitsOnHuman = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
 	ApproverMeOnly       = both("APPROVER_ME_ONLY", http.StatusBadRequest)
 	ArtifactAgentOwned   = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
-	// ArtifactDeleted refuses a read or a write of a document its delete marked: every route keyed
-	// by the document answers it but for its events, comments, asks, reviews, check results and
-	// references, and so does an upload under its name or its slug. Its body names who deleted the
-	// document and when (deleted_at, deleted_by) beside the code and the message, which names the
-	// document, who deleted it and when, and says how it comes back (dispatch artifact-restore).
-	// The answer carries Cache-Control: no-store, since a browser may keep a 410 that carries no
-	// cache header and read a restored document as deleted. The document websocket's counterpart
-	// is DOCUMENT_DELETED_CLOSE_CODE (4410).
+	// ArtifactDeleted refuses a read or a write of a document an earlier build's delete marked: every
+	// route keyed by the document answers it but for its events, comments, asks, reviews, check
+	// results and references, and so does an upload under its name or its slug. Its body names who
+	// deleted the document and when (deleted_at, deleted_by) beside the code and the message, which
+	// names the document, who deleted it and when, and says that this Dispatch does not restore
+	// documents yet. The answer carries Cache-Control: no-store, since a browser may keep a 410 that
+	// carries no cache header. The document websocket's counterpart is DOCUMENT_DELETED_CLOSE_CODE
+	// (4410).
 	ArtifactDeleted      = both("ARTIFACT_DELETED", http.StatusGone)
 	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest)
 	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
 	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
 	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
-	// ArtifactNotDeletable refuses the delete of an issue's primary document and of a document
-	// that plays a role, naming which.
-	ArtifactNotDeletable           = both("ARTIFACT_NOT_DELETABLE", http.StatusConflict)
-	ArtifactNotFound               = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
-	ArtifactPrimary                = both("ARTIFACT_PRIMARY", http.StatusBadRequest)
+	ArtifactNotFound     = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
+	// ArtifactNotUntouched refuses the removal of a document that holds something or that
+	// something names, of the issue's spec, of a document that plays a role and of an artifact that
+	// is no document, saying which (removeArtifact).
+	ArtifactNotUntouched = both("ARTIFACT_NOT_UNTOUCHED", http.StatusConflict)
+	ArtifactPrimary      = both("ARTIFACT_PRIMARY", http.StatusBadRequest)
+	// ArtifactProjectDocument refuses the removal of a project's document, which the removal of
+	// an untouched document never takes (removeArtifact).
+	ArtifactProjectDocument        = both("ARTIFACT_PROJECT_DOCUMENT", http.StatusBadRequest)
 	ArtifactReferenceAmbiguous     = both("ARTIFACT_REFERENCE_AMBIGUOUS", http.StatusBadRequest)
 	ArtifactRoleName               = both("ARTIFACT_ROLE_NAME", http.StatusBadRequest)
 	AskAnswerChanged               = both("ASK_ANSWER_CHANGED", http.StatusConflict)
@@ -423,15 +427,24 @@ var (
 	// QueuedOnBus is the queued-messages test hook's read on a process that publishes a queued
 	// message to NATS, where the stream holds it (#4088).
 	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)
+	// RankContended refuses a board move with nothing applied: one between equal neighbours while
+	// a live process of an earlier release serves (boardrank.ProbeOlderRelease), or any move whose
+	// placement changed three times under it. The caller can retry.
+	RankContended = both("RANK_CONTENDED", http.StatusConflict)
 	// RankInput refuses a move to a place the order does not have, which is the code and the
 	// wording the issue board's own drag is refused with (the api package's issue_rank.go).
-	RankInput                      = both("RANK_INPUT", http.StatusBadRequest)
-	ReasonRequired                 = both("REASON_REQUIRED", http.StatusBadRequest)
-	ReferencesTimeout              = both("REFERENCES_TIMEOUT", http.StatusServiceUnavailable)
-	ReplaceFields                  = both("REPLACE_FIELDS", http.StatusBadRequest)
-	ReplyForbidden                 = both("REPLY_FORBIDDEN", http.StatusForbidden)
-	RequestBodyUnreadable          = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)
-	RequestTooLarge                = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
+	RankInput             = both("RANK_INPUT", http.StatusBadRequest)
+	ReasonRequired        = both("REASON_REQUIRED", http.StatusBadRequest)
+	ReferencesTimeout     = both("REFERENCES_TIMEOUT", http.StatusServiceUnavailable)
+	ReplaceFields         = both("REPLACE_FIELDS", http.StatusBadRequest)
+	ReplyForbidden        = both("REPLY_FORBIDDEN", http.StatusForbidden)
+	RequestBodyUnreadable = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)
+	RequestTooLarge       = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
+	// RestoreNotAvailable refuses every restore of a document, of a deleted one and of a live one
+	// alike, with nothing written, while the restore is withheld: a page of the release before the
+	// delete mark still holding edits typed before a delete would send them into the restored
+	// document (restoreArtifact).
+	RestoreNotAvailable            = both("RESTORE_NOT_AVAILABLE", http.StatusConflict)
 	ResultCommitUnknown            = both("RESULT_COMMIT_UNKNOWN", http.StatusBadRequest)
 	ResultContradicts              = both("RESULT_CONTRADICTS", http.StatusBadRequest)
 	ResultIDInput                  = both("RESULT_ID_INPUT", http.StatusBadRequest)
@@ -482,6 +495,7 @@ var (
 	TargetSpansBlocks  = both("TARGET_SPANS_BLOCKS", http.StatusBadRequest)
 	TestHookFailed     = both("TEST_HOOK_FAILED", http.StatusInternalServerError)
 	TestHooksOff       = both("TEST_HOOKS_OFF", http.StatusNotFound)
+	NothingToAge       = both("NOTHING_TO_AGE", http.StatusNotFound)
 	ThreadForbidden    = both("THREAD_FORBIDDEN", http.StatusForbidden)
 	ThreadIDInput      = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	TokenIDInput       = both("TOKEN_ID_INPUT", http.StatusBadRequest)
@@ -557,10 +571,12 @@ var (
 	// not declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// CheckStatesUnsettled is a test handoff whose issue still owes, past the handoff's wait, a
-	// check state its results changed (awaitCheckStatesSettled): nothing is recorded. The keyed
-	// layer stores it under the request's Idempotency-Key on every route, as it stores the other
-	// 5xx only of a run that keeps its failure (storedAnswer), so a repeat under that key is
-	// answered it again and never writes the handoff after a later settle.
+	// check state its results changed: nothing is recorded. This build never answers it: its test
+	// handoff waits for nothing (recordHandoff), as legion-envoy-v37.0.0's does, so no route of it
+	// declares the refusal, and the code stays defined for the release that waits again. The keyed
+	// layer stores it under the request's Idempotency-Key on every route, as it stores the other 5xx
+	// only of a run that keeps its failure (storedAnswer), so a repeat under that key is answered it
+	// again and never writes the handoff after a later settle.
 	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)
 	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
 	// row on.
@@ -729,6 +745,12 @@ var (
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
 	// with `*` (the api package's ifMatchMissingRefusal).
 	PreconditionRequired = v2Only("PRECONDITION_REQUIRED", http.StatusBadRequest)
+	// ProjectRepositoryReaderRequired refuses GET /api/v2/access/projects/{key}/repositories, a
+	// row served at /api/v2 alone whose answer names a private project's repositories, to an
+	// authenticated caller other than a verified service-account token whose subject
+	// DISPATCH_PROJECT_REPOSITORY_READERS lists. The rule is the api package's
+	// readsProjectRepositories (project_repositories.go).
+	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden)
 
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
 	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's
@@ -861,6 +883,12 @@ var (
 	// APIV1Ended is a /api/v1 path once the deployment's end of /api/v1 has passed (R3.4).
 	APIV1Ended = v1Only("API_V1_ENDED", http.StatusGone)
 
+	// ArtifactTextNotFound is the by-id text read (GET /api/v1/artifacts/{id}/text) of a document
+	// Dispatch does not hold. It is not ARTIFACT_NOT_FOUND because a page of the release before the
+	// delete mark deletes every edit its browser kept of a document whose text read answers that
+	// code, and those edits may be the only copy of what a person typed.
+	ArtifactTextNotFound = v1Only("ARTIFACT_TEXT_NOT_FOUND", http.StatusNotFound)
+
 	// The refusals of a read at a past time that answers as_of, which only a /api/v1 route is:
 	// /api/v2 stands at main's freeze
 	// (dispatch://INFRA-4071/spec R2). InvalidAsOf is an as_of the gate cannot read, one sent more
@@ -968,4 +996,15 @@ var (
 	RiskInput            = v1Only("RISK_INPUT", http.StatusBadRequest)
 	SettleNotPermitted   = v1Only("SETTLE_NOT_PERMITTED", http.StatusForbidden)
 	StateNotPermitted    = v1Only("STATE_NOT_PERMITTED", http.StatusForbidden)
+
+	// The refusals of PUT /api/v1/asks/{id}/agreement, a person's agree mark on one answer
+	// (answer_agreements.go): a route a merge on main added after /api/v2's freeze, which awaits
+	// its /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until
+	// that route lands.
+	//
+	// AnswerNotFound refuses an answer_event_id that names none of the ask's answers.
+	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict)
+	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
+	// the answer that stands, and a changed answer is the mark of their disagreement.
+	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)
 )

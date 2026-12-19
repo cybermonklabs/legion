@@ -3,9 +3,10 @@
 # text an agent of the rig gets comes from the label's own code, built in the label's own tree:
 # five tests of the label's daemon module. Three of them each read a request and write an answer,
 # and one runs the label's whole daemon for a scored run. The fifth, TestRigDaemon, runs that
-# daemon in its own case; it is a check of its own (CI's daemon-go job), and no verb runs it.
-# This script lives in the label's checkout and runs that checkout's tests. Its request and answer
-# files are the shapes of scored-runs-contracts.ts.
+# daemon in its own case; it is a check of its own (//packages/daemon/internal/daemon:daemon_test,
+# in ci.yaml's test-x86_64 leg), and no verb runs it. This script lives in the label's checkout and
+# runs that checkout's tests. Its request and answer files are the shapes of
+# scored-runs-contracts.ts.
 #
 #   label-texts.sh build [--compile]
 #       Uses the supplied prebuilt binaries for their named checkout and tree, otherwise compiles

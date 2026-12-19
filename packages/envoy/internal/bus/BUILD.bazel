@@ -7,10 +7,13 @@ go_library(
         "async.go",
         "bucket_grant.go",
         "callback_lines.go",
+        "ci_publish.go",
+        "clickhouse_durable.go",
         "close_settled.go",
         "confirm.go",
         "conn_lives.go",
         "connect.go",
+        "consumer_list.go",
         "credential.go",
         "credential_wait.go",
         "default_logger.go",
@@ -100,6 +103,8 @@ go_test(
         "callback_lines_test.go",
         "callers_loss_recovery_test.go",
         "cas_conflict_replicated_test.go",
+        "ci_publish_test.go",
+        "clickhouse_durable_test.go",
         "clock_options_test.go",
         "close_answer_test.go",
         "close_core_publish_test.go",
@@ -110,8 +115,10 @@ go_test(
         "confirm_class_test.go",
         "confirm_reconnect_test.go",
         "conn_lives_check_test.go",
+        "conn_lives_handshake_test.go",
         "conn_requester_loss_test.go",
         "conn_status_closed_test.go",
+        "conn_status_record_test.go",
         "conn_status_test.go",
         "connect_background_test.go",
         "connect_deadline_test.go",
@@ -164,6 +171,7 @@ go_test(
         "kv_catchup_test.go",
         "kv_create_missing_test.go",
         "kv_create_test.go",
+        "kv_default_wait_test.go",
         "kv_delete_at_read_test.go",
         "kv_delete_within_test.go",
         "kv_denied_test.go",
@@ -320,11 +328,8 @@ go_test(
     deadline = 1800,  # keep
     embed = [":bus"],
     race = "on",  # keep
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # Its live tests, which start NATS containers through testcontainers, run in bus_natslive_test
+    # (the natslive tag); this build starts no container and runs in the sandbox.
     # forced-order.sh's runs of this package compile its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -339,6 +344,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/goroutinetest",
@@ -359,6 +365,7 @@ go_test(
         "//packages/envoy/natsversion",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testparallel",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
@@ -383,7 +390,7 @@ go_tagged_test(
     ],
 )
 
-# The one test the race build cannot run (//go:build !race), for envoy-go's race-impossible unit.
+# The one test the race build cannot run (//go:build !race), in the plain build.
 # keep
 go_test_part(
     name = "bus_norace_test",
@@ -393,10 +400,7 @@ go_test_part(
         anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
     ],
     deadline = 480,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = [],
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.

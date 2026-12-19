@@ -2,7 +2,9 @@
 # packages/envoy/scripts/airlock-lean-axioms.sh
 #
 # Holds the airlock model's theorems to the axioms Lean's own kernel admits, and is the one copy
-# of that check: ci.yaml's formal-models job runs it, and so does check k15 of airlock-check.sh,
+# of that check: the airlock model's run (the axioms_script of tests/models/manifest.json), which
+# //packages/envoy/internal/cipher/proxyrules:formal_model_airlock runs in a test leg of ci.yaml and
+# ci-results.yaml's formal-models job runs too, runs it, and so does check k15 of airlock-check.sh,
 # so what the model must rest on is written here once.
 #
 # `#print axioms` names, per theorem, the axioms its proof rests on. propext, Classical.choice

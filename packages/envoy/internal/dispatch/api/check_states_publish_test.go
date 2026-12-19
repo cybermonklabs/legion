@@ -11,6 +11,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -20,13 +21,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // TestAStateEventIsPublishedForEachCheckAtEachOpenHead: ACME-1 has the open pull requests #70 at
 // H1 and #71 at H3. When the two heads appear, the settler publishes one state of each check at
 // each head: no, for no_result. Then the tester records a fail of k1 at H1, and one more event
-// comes: k1 at H1, no, for fail. It fails at main, which has no settler.
+// comes: k1 at H1, no, for fail. It fails at a settler that appends no check.state_changed.
 func TestAStateEventIsPublishedForEachCheckAtEachOpenHead(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -45,16 +49,24 @@ func TestAStateEventIsPublishedForEachCheckAtEachOpenHead(t *testing.T) {
 
 // TestAHeadWithNoRepositoryConsumesNoCheckStateSerial: a settle whose computed heads include one
 // that names no repository is refused before that head takes a serial, and the transaction rolls
-// back the event of the head before it, so the issue's serial stays 0; the corrected settle then
-// numbers its one event 1, with no gap.
+// back the event and the set of the head before it, so the issue's log holds no new
+// check.state_changed, no set is stored at that head and the issue's serial stays 0; the corrected
+// settle then numbers its one event 1, with no gap, and stores the head's set.
 func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	ctx := t.Context()
 	good := headStates{repo: ciJobRepository, head: eachHeadH1, pullRequests: []int{70}, checks: []string{}}
 	bad := headStates{head: eachHeadH3, pullRequests: []int{71}, checks: []string{}}
+	after := lastEventID(t, rig.database)
 	if _, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good, bad}}); err == nil {
 		t.Fatal("a head without a repository was published, want the settle refused")
+	}
+	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
+		t.Fatalf("the refused settle left %v in the log, want the event of the head before the one with no repository rolled back", eventLines(events))
+	}
+	if holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, eachHeadH1) {
+		t.Fatal("the refused settle stored the set of the head before the one with no repository, want it rolled back")
 	}
 	if serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 0 {
 		t.Fatalf("serial after the refused settle = %d, %v; want 0", serial, err)
@@ -65,6 +77,9 @@ func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	}
 	if len(events) != 1 || events[0].Type != model.CheckStateChangedEventType {
 		t.Fatalf("corrected settle returned %v, want one check state event", events)
+	}
+	if !holdsPublishedSet(t, rig.database, rig.issue, ciJobRepository, eachHeadH1) {
+		t.Fatal("the corrected settle stored no set at H1")
 	}
 	if serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 1 {
 		t.Fatalf("serial after the corrected settle = %d, %v; want 1", serial, err)
@@ -172,10 +187,9 @@ func parseWithContractsSchema(t *testing.T, payloads ...[]byte) {
 	if err := os.WriteFile(file, encoded, 0o600); err != nil {
 		t.Fatalf("write the payloads: %v", err)
 	}
-	contracts, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "contracts"))
-	if err != nil {
-		t.Fatalf("find packages/contracts: %v", err)
-	}
+	// packages/contracts in this package's tree (testcheckout): under Bazel the declared files the
+	// target copies into a tree of real files, with the install bun_checkout publishes there.
+	contracts := testcheckout.In(t, filepath.Join("..", "..", "..", "..", "contracts"))
 	cmd := exec.CommandContext(t.Context(), bun, "-e", `import { CheckStateChangedEventPayloadSchema } from "./src/index.ts";
 const payloads = JSON.parse(await Bun.file(process.env.CHECK_STATE_PAYLOADS).text());
 for (const payload of payloads) CheckStateChangedEventPayloadSchema.parse(payload);
@@ -194,7 +208,7 @@ console.log("parsed " + payloads.length);`)
 // record holds as concluded, whose settlement the test stands in for with check_states_owe, a
 // check removed, which publishes the head's new set of checks in the set form, and a read of the
 // record that failed, which publishes unknown for read_failed and leaves one mark for a later
-// read. It fails at main, which has no settler.
+// read. It fails at a settler that appends no check.state_changed.
 func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 	t.Parallel()
 	t.Run("recorded", func(t *testing.T) {
@@ -368,8 +382,8 @@ func TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testin
 }
 
 // TestTheSerialCountsEachStateEventOfTheIssue: the events of two heads carry the serials 1, 2, 3
-// and on, in the order the issue's log holds them, with no gap and no repeat, and a test handoff
-// written once they are published carries the serial of the newest, which counts them all.
+// and on, in the order the issue's log holds them, with no gap and no repeat, and the issue's
+// check_state_serials row holds the serial of the newest, which counts them all.
 func TestTheSerialCountsEachStateEventOfTheIssue(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -384,12 +398,8 @@ func TestTheSerialCountsEachStateEventOfTheIssue(t *testing.T) {
 	settleOwed(t, rig)
 	events := checkStateEventsAfter(t, rig.database, 0)
 	wantContiguousSerials(t, events, 8)
-	handoff := recordedHandoff(t, rig.handler, rig.issue, "test", `{"tested":"H2"}`)
-	if handoff.CheckStatesSerial == nil {
-		t.Fatalf("the test handoff carries no check_states_serial, want %d, the count of the issue's state events", len(events))
-	}
-	if serial := *handoff.CheckStatesSerial; serial != int64(len(events)) {
-		t.Fatalf("the test handoff carries check_states_serial %d, want %d, the count of the issue's state events", serial, len(events))
+	if serial, err := checkStatesSerial(t.Context(), rig.database.Pool, rig.issue); err != nil || serial != int64(len(events)) {
+		t.Fatalf("the check states serial of %s is %d (%v), want %d, the count of the issue's state events", rig.issue, serial, err, len(events))
 	}
 }
 
@@ -416,9 +426,10 @@ func wantContiguousSerials(t *testing.T, events []checkStatesEvent, least int) {
 // Verification document publishes the set form, which names no check and no document; a head
 // whose set of checks moved with no check's state moving (k2 removed) publishes the set form,
 // naming k1 alone; and a head whose set is empty once its last check is reworded to `after_merge`
-// publishes the set form with no check. Every one parses with @legion/contracts' schema, and the
-// issue's serials run 1, 2, 3 across the events of both forms with no gap. It fails at main, which
-// has no settler.
+// publishes the set form with no check. Every one parses with @legion/contracts' schema, and each
+// issue's serials run on from 1 across the events of both forms with no gap: the bare issue's set
+// form carries 1, and the issue's four events, H1's two states and its two set forms, carry 1 to 4.
+// It fails at a settler that appends no check.state_changed.
 func TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -471,7 +482,7 @@ func TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous(t *testing.T) {
 
 // TestACheckThatIsNotBeforeMergeHasNoState: an `after_merge` and a `default_branch` check beside
 // k1 publish no state at an open head, whatever results they hold there, and the head's set of
-// checks names k1 alone. It fails at main, which has no settler.
+// checks names k1 alone. It fails at a settler that appends no check.state_changed.
 func TestACheckThatIsNotBeforeMergeHasNoState(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesBlock("k1", ciCheckOrdinary, "The server records a result against a check.")+"\n"+
@@ -490,4 +501,200 @@ func TestACheckThatIsNotBeforeMergeHasNoState(t *testing.T) {
 			t.Fatalf("a state of %s, which is no before_merge check, is published", check)
 		}
 	}
+}
+
+// TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark: a release that withheld
+// check.state_changed stored each state with no event (event_seq 0), and this release publishes
+// such a row at its next pass, with no mark owed. ACME-1's head H1 appears, and its states settle
+// as k1 and k2 no for no_result, carried by events of the serials 1 and 2. (1) The rows of both
+// states and of H1's set are then written as such a release writes them, naming no event, with k1
+// stored yes, a state the settle no longer computes, and no mark owed. One pass publishes k1 and k2
+// no for no_result, in that order, with the serials 3 and 4 and no set form, since each state event
+// carries H1's set; each state's row then names its event's seq, the set's row k2's, and ACME-1
+// owes no mark. (2) Only H1's set row is written so: the next pass publishes the set form at H1
+// alone, serial 5, and the set's row names it. (3) With every row carried by an event, a pass
+// publishes nothing. It fails at a settler that settles only the issues that hold a due mark, whose
+// passes never reach ACME-1, and at one that takes event_seq for no part of a row's state, whose
+// passes publish only k1's change; at a settler that appends no check.state_changed, no event comes.
+func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	appeared := settleOwed(t, rig)
+	wantEvents(t, "H1 appears", appeared, stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
+	wantContiguousSerials(t, appeared, 2)
+
+	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.issue)
+	rig.exec(t, `update check_states set state = 'yes', reason = '' where issue_key = $1 and check_block_id = 'k1'`, rig.issue)
+	rig.exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.issue)
+	if held := marksOf(t, rig.database, rig.issue); held != 0 {
+		t.Fatalf("%s holds %d marks before the pass, want none: the pass must find it by its rows", rig.issue, held)
+	}
+	after := lastEventID(t, rig.database)
+	rig.settler.pass(ctx)
+	published := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the pass after H1's rows were stored with no event", published,
+		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
+	if published[0].Payload.Serial != 3 || published[1].Payload.Serial != 4 {
+		t.Fatalf("the serials of the two events are %d and %d, want 3 and 4", published[0].Payload.Serial, published[1].Payload.Serial)
+	}
+	wantStoredSeqs(t, "after the pass", rig, eachHeadH1, map[string]int64{"k1": published[0].Seq, "k2": published[1].Seq, "": published[1].Seq})
+	if held := marksOf(t, rig.database, rig.issue); held != 0 {
+		t.Fatalf("the pass left %d marks of %s, want none", held, rig.issue)
+	}
+
+	rig.exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.issue)
+	after = lastEventID(t, rig.database)
+	rig.settler.pass(ctx)
+	set := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the pass after H1's set alone was stored with no event", set, stateWant{"", eachHeadH1, "", ""})
+	if got := set[0].Payload; got.Serial != 5 || !slices.Equal(got.Checks, []string{"k1", "k2"}) {
+		t.Fatalf("the set form is %s, want the checks [k1 k2] and the serial 5", set[0].Raw)
+	}
+	wantStoredSeqs(t, "after the set form", rig, eachHeadH1, map[string]int64{"k1": published[0].Seq, "k2": published[1].Seq, "": set[0].Seq})
+
+	after = lastEventID(t, rig.database)
+	rig.settler.pass(ctx)
+	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
+		t.Fatalf("a pass with every row carried by an event published %v, want nothing", eventLines(events))
+	}
+}
+
+// TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot: the first start of a release that
+// appends check.state_changed publishes each state a release that withheld it stored, none of them
+// a change anybody made then, so those events are quiet; a change is not. ACME-1's head H1
+// appears and its states settle, k1 and k2 no for no_result. Then the rows of both states and of
+// H1's set are written as such a release leaves them, naming no event, and a process starts: its
+// settler reads them as its backlog. (1) After the start the tester's fail of k2 at H1 changes
+// k2's state. The first settle publishes k1 no for no_result quiet, the backlog's as stored, and
+// k2 no for fail not quiet; both carry H1's set, so no set form comes. (2) Such a release, still
+// running, stores k1 again with no event after the start: the next settle publishes k1 not quiet,
+// since the first settle's commit dropped ACME-1 from the backlog. (3) A process that read no
+// backlog marks nothing quiet. Each event is read as its payload holds it and as events.Quiet,
+// which the outbox puts on the wire, reads the payload the log stored. It fails at a settler that
+// marks no event quiet (k1 in (1)), at one that marks quiet every row no event carried (k2 in (1),
+// k1 in (2) and in (3)), and at one that keeps an issue in its backlog after its settle (k1 in (2)).
+func TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	wantEvents(t, "H1 appears", settleOwed(t, rig), stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
+
+	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.issue)
+	rig.exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.issue)
+	started := rig.newSettler(t, "a process that starts after a release that withheld the event")
+	if err := started.readBacklog(ctx); err != nil {
+		t.Fatalf("read the backlog at the start: %v", err)
+	}
+	eachHeadResult(t, rig.handler, rig.issue, "k2", "tester", "fail", eachHeadH1)
+	first := settleBy(t, rig, started)
+	wantEvents(t, "the first settle after the start", first,
+		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "fail"})
+	wantQuiet(t, "the first settle after the start", first, true, false)
+
+	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k1'`, rig.issue)
+	again := settleBy(t, rig, started)
+	wantEvents(t, "the settle of k1 stored with no event after the start", again, stateWant{"k1", eachHeadH1, "no", "no_result"})
+	wantQuiet(t, "the settle of k1 stored with no event after the start", again, false)
+
+	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k1'`, rig.issue)
+	unread := settleBy(t, rig, rig.settler)
+	wantEvents(t, "the settle of a process that read no backlog", unread, stateWant{"k1", eachHeadH1, "no", "no_result"})
+	wantQuiet(t, "the settle of a process that read no backlog", unread, false)
+}
+
+// TestABacklogWaitsWhileAProcessOfAnotherBuildLives: the outbox's publisher marks an event quiet on
+// the wire by its own build's events.Quiet, and a build that withholds check.state_changed reads
+// no Quiet of it, so while a process of another build lives, a pass leaves an issue the backlog
+// holds. ACME-1's states at H1 settle, and their rows are written as a release that withheld the
+// event leaves them. A process of another build is registered live, and a process of this build
+// starts. Its pass publishes nothing, and ACME-1 still holds its rows with no event. Once the
+// other build's process is gone, the next pass publishes k1 and k2, both quiet. It fails at a pass
+// that settles the backlog whatever builds the fleet serves: its first pass publishes both.
+func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	settleOwed(t, rig)
+	rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.issue)
+	rig.exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.issue)
+	rig.exec(t, `insert into server_processes (instance, commit, signing_keys, heartbeat_at)
+		values (gen_random_uuid(), 'a-build-that-withholds-the-event', '{fingerprint}', now() + interval '1 hour')`)
+	started := rig.newSettler(t, "a process that starts while another build lives")
+	if err := started.readBacklog(ctx); err != nil {
+		t.Fatalf("read the backlog at the start: %v", err)
+	}
+	after := lastEventID(t, rig.database)
+	started.pass(ctx)
+	if held := checkStateEventsAfter(t, rig.database, after); len(held) != 0 {
+		t.Fatalf("a pass while a process of another build lives published %v, want nothing", eventLines(held))
+	}
+	if unpublished, err := holdsUnpublishedStates(ctx, rig.database.Pool, rig.issue); err != nil || !unpublished {
+		t.Fatalf("%s holds a state no event published: %t (%v), want true", rig.issue, unpublished, err)
+	}
+	rig.exec(t, `delete from server_processes where commit = 'a-build-that-withholds-the-event'`)
+	started.pass(ctx)
+	published := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the pass once every process serves this build", published,
+		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
+	wantQuiet(t, "the pass once every process serves this build", published, true, true)
+}
+
+// wantQuiet fails the test unless each of got is quiet as want says, in order: in its payload, and
+// as events.Quiet, which the outbox puts on the wire, reads the payload the log stored.
+func wantQuiet(t *testing.T, what string, got []checkStatesEvent, want ...bool) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s: %d events %v, want %d", what, len(got), eventLines(got), len(want))
+	}
+	for i, event := range got {
+		var stored map[string]any
+		if err := json.Unmarshal(event.Raw, &stored); err != nil {
+			t.Fatalf("%s: decode %s: %v", what, event.Raw, err)
+		}
+		wire := events.Quiet(model.Event{Type: model.CheckStateChangedEventType, Actor: event.Actor, Payload: stored})
+		if event.Payload.Quiet != want[i] || wire != want[i] {
+			t.Fatalf("%s: %s is quiet %t in its payload and %t on the wire, want %t", what, event.line(), event.Payload.Quiet, wire, want[i])
+		}
+	}
+}
+
+// wantStoredSeqs fails the test unless the rows of the rig's issue at head name exactly the event
+// seqs of want (storedSeqs).
+func wantStoredSeqs(t *testing.T, what string, rig *checkStatesRig, head string, want map[string]int64) {
+	t.Helper()
+	if got := storedSeqs(t, rig, head); !maps.Equal(got, want) {
+		t.Fatalf("%s: the rows at %.6s name the seqs %v, want %v", what, head, got, want)
+	}
+}
+
+// storedSeqs is the event_seq of each row of check_states of the rig's issue at head of
+// ciJobRepository, by check, and of its row of check_state_sets there, under "".
+func storedSeqs(t *testing.T, rig *checkStatesRig, head string) map[string]int64 {
+	t.Helper()
+	rows, err := rig.database.Pool.Query(t.Context(), `
+		select check_block_id, event_seq from check_states where issue_key = $1 and repo = $2 and head_sha = $3
+		union all
+		select '', event_seq from check_state_sets where issue_key = $1 and repo = $2 and head_sha = $3`,
+		rig.issue, ciJobRepository, head)
+	if err != nil {
+		t.Fatalf("read the stored seqs at %.6s: %v", head, err)
+	}
+	seqs := map[string]int64{}
+	for rows.Next() {
+		var check string
+		var seq int64
+		if err := rows.Scan(&check, &seq); err != nil {
+			t.Fatalf("read a stored seq at %.6s: %v", head, err)
+		}
+		seqs[check] = seq
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the stored seqs at %.6s: %v", head, err)
+	}
+	return seqs
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const defaultEditNoticeQuiet = 30 * time.Second
@@ -121,17 +122,18 @@ const (
 	editNoticeDiffBytes = 4096
 )
 
-// editNoticeSchedule is the sweep's pace. minGap is the least time from one sweep's start to the
-// next one's, whatever woke it (duty.WokenLoop.MinGap), and also how long a sweep waits, plus up to
-// a tenth again, when another process holds the lease (duty.WokenLoop.Retry). A test runs the loop
-// faster.
+// editNoticeSchedule is the sweep's pace. minGap is the least time from one sweep attempt's
+// start to the next, including lease acquisition (duty.WokenLoop.MinGap), and also how long
+// an attempt waits, plus up to a tenth again, when another process holds the lease
+// (duty.WokenLoop.Retry). A test runs the loop faster.
 type editNoticeSchedule struct {
 	minGap time.Duration
 }
 
-// editNoticeSweepSchedule is the server's pace: five seconds between sweeps, the period of the
-// timer this loop replaced, so under load it sweeps no more often than that timer did, and a
-// notice goes at most five seconds after its quiet window ends.
+// editNoticeSweepSchedule limits sweep frequency under load. Its five-second minimum
+// gap between sweep attempts is not a delivery deadline: each sweep takes at most twenty
+// due notices (editNoticeBatch), so backlog, failures or sweep duration can delay a
+// notice by more than five seconds after its quiet window ends.
 var editNoticeSweepSchedule = editNoticeSchedule{minGap: 5 * time.Second}
 
 // dueEditNotices lists the documents whose quiet window has ended, oldest first. It is read with no
@@ -183,19 +185,24 @@ const nextEditNoticeDue = `
 // pglisten.Hub wake on EditNoticesChannel, which a trigger on document_edit_notices notifies each
 // time a writer gives a notice a due time, and which the hub also signals after each successful
 // LISTEN - and at the earliest due time of any notice, which each sweep reads after it sends
-// (nextEditNoticeDue). Sweeps start at least five seconds apart, so a notice goes within five
-// seconds of its due time, and a notice still due after a sweep - past a full batch, or one whose
-// send failed - is swept again five seconds later. With no notice due or pending it holds no
-// timer and makes no statement. A nil wake leaves the loop with its start and its due times.
+// (nextEditNoticeDue). The five-second minimum gap between sweep attempts, including
+// lease acquisition, limits work under load. It is not a delivery deadline.
+// Each sweep takes at most twenty due notices
+// (editNoticeBatch), so backlog, failures or sweep duration can delay a notice by more
+// than five seconds past its due time. Due notices left after a sweep request another
+// sweep, which waits for the minimum start gap, any running sweep to end and the lease.
+// With no notice due or pending it holds no timer and makes no statement. A nil wake
+// leaves the loop with its start and its due times.
 //
-// The window is a row, not a timer, so a notice still pending when a process stops is sent by
-// the next sweep of any process: each process's boot sweep reads the earliest due time.
+// The window is a row, not a timer, so a notice still pending when a process stops
+// remains available to later sweeps on any process; each process's boot sweep reads
+// the earliest due time.
 func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	s.runEditNotices(ctx, leases, wake, editNoticeSweepSchedule)
 }
 
 func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule editNoticeSchedule) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Lease:  editNoticeLease,
 		Leases: leases,
@@ -241,7 +248,7 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 // reports how many it sent. A notice it cannot send is logged and left due for the next sweep, so
 // one document never holds back the others; err is the read of the due ids alone.
 func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	rows, err := s.store.Pool.Query(ctx, dueEditNotices, editNoticeBatch)
 	if err != nil {
 		return 0, fmt.Errorf("list due edit notices: %w", err)

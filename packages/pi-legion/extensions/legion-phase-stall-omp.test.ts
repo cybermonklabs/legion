@@ -47,8 +47,8 @@ import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
 // The phase-stall follow-up on the real Oh My Pi (src/phase-stall.ts): only the real binary
 // shows when the host fires `session_stop`, how it turns the returned follow-up into the next turn,
 // what the model is sent, and that the transcript keeps the state a resumed worker restores.
-// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which
-// CI's pi-envoy job installs; on the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL
+// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which ci.yaml's
+// test-x86_64 leg installs; on the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL
 // names the NATS server each pane runs against: a session's only inbound is the consumer the
 // listener builds for it, relayed on its own relay subject, so a pane with no NATS server
 // registers nothing and claims nothing (INFRA-771). A run without both skips, except on GitHub

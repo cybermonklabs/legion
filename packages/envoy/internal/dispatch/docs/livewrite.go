@@ -525,13 +525,12 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 // (roomCursor.outlivedDelete), which this read finds by the count of deletes it reads with the
 // head, under the same lock (headUnderDocumentLock), and marks as one that dropped an update
 // (Service.dropOutlivedInstance): the room may hold what its browsers typed while the document
-// was deleted, which the gate refuses (ErrDocumentDeleted) whether the restore has cleared the
-// mark or not. The restore's own write of the document's ask blocks meets such a room on the
-// process that held it open across the delete (WriteDocumentAskStates), while the row it reads
-// still reads deleted: a warm fork would flush the room's queue ahead of the write, and the
-// gate would refuse that flush. The write reads the store, stores nothing of the room, and its
-// update reaches the room at its publish as the comment's anchor does. This read chooses what the
-// write is rendered from; what is stored is the gate's to judge, whatever this reads.
+// was deleted, which the gate refuses (ErrDocumentDeleted) whether an earlier build's restore has
+// cleared the mark or not; no route of this build marks or restores a document. A warm fork would
+// flush the room's queue ahead of the write, and the gate would refuse that flush, so the write
+// reads the store, stores nothing of the room, and its update reaches the room at its publish as
+// the comment's anchor does. This read chooses what the write is rendered from; what is stored is
+// the gate's to judge, whatever this reads.
 func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	tx, _ := txFromContext(ctx)
 	// What the room's Apply checks before it serves an injection: the document is not shutting

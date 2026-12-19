@@ -36,9 +36,11 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		t.Fatalf("build legion: %v\n%s", err, out)
 	}
 	home := t.TempDir()
+	// `legion state` presents the daemon's operator bearer (--operator-token-file), which every
+	// state read needs.
 	state := func() api.Issue {
 		t.Helper()
-		command := exec.Command(binary, "state", "--json")
+		command := exec.Command(binary, "state", "--json", "--operator-token-file", l.d.cfg.OperatorTokenFile)
 		command.Dir = home
 		command.Env = append(os.Environ(), "HOME="+home, "LEGION_DAEMON_URL="+l.d.base)
 		out, err := command.CombinedOutput()

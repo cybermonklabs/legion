@@ -437,12 +437,12 @@ func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ stri
 // The claims reads, each the store's own with retriedProject in SQL, as the daemon's supervisor
 // reads them (internal/daemon's supervisor).
 
-func (c retriedClaims) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {
-	return c.store.EveryClaimOfProject(ctx, retriedProject)
+func (c retriedClaims) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
+	return c.store.ShownClaims(ctx, retriedProject, retriedProject, time.Now().UTC())
 }
 
-func (c retriedClaims) ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
-	return c.store.ClaimsPage(ctx, retriedProject, after, limit)
+func (c retriedClaims) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	return c.store.ShownClaimsPage(ctx, retriedProject, retriedProject, time.Now().UTC(), after, limit)
 }
 
 func (c retriedClaims) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
@@ -747,7 +747,7 @@ func heldParentReaders() []heldParentReader {
 				return reported, nil
 			})
 		}},
-		{"record/store.go PutStanding's observed_step_role: the role of the step the held parent stands at, as a write of it as it stands records it (WriteIssue)", func(t *testing.T, h heldParent) any {
+		{"record/store_issue_writes.go PutStanding's observed_step_role: the role of the step the held parent stands at, as a write of it as it stands records it (WriteIssue)", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
 				if err := h.r.engine.WriteIssue(ctx, tx, issue); err != nil {
 					return nil, err
@@ -1061,7 +1061,7 @@ func heldParentReaders() []heldParentReader {
 			}
 			return answers
 		}},
-		{"record/record.go Issue.Running as the record reads it, each step with the claim agent it runs as (RunningStep.RunsAsAgent), and RunningAt, RolesAt, RunsAt of each role, at record.StandsAt and at merging", func(t *testing.T, h heldParent) any {
+		{"record/record.go Issue.Running as the record reads it, and record/record_running.go's RunningStep.RunsAsAgent (the claim agent each step runs as) and RunningAt, RolesAt, RunsAt of each role, at record.StandsAt and at merging", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
 			answers := []string{fmt.Sprintf("running %+v", issue.Running)}
 			for _, at := range []phase.Phase{record.StandsAt(issue), phase.Merging} {

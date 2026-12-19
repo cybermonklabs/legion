@@ -188,7 +188,14 @@ func TestAResumeRecordWhoseReplacementClosedAgainAnswersTheLossAtOnceAndDeletesN
 
 // replacementDownRow is the two rows above: a delete of session's consumer whose resume record's
 // first send goes out on the JetStream context of a connection the client has just replaced, and
-// whose replacement is down before the second, cut and, when closeAgain is true, closed.
+// whose replacement is down before the second, cut and, when closeAgain is true, closed. Each call
+// on the session consumers runs within the row's own context (ownWait), which the first delete
+// must answer while it runs: that answer is the row's subject. The calls the row does not make to
+// see the loss - the create before it, and the record's read once the delete made again has
+// answered - are made again once the connection is back where they sent nothing
+// (madeAgainOnceBack), as its info reads and its second delete are: the session consumers' client
+// reads its connection within ConnLockWait before each request (connForRequest), which a loaded
+// runner can read down for a connection that is up.
 func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -213,7 +220,10 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	defer cancel()
 	agent := contracts.LegacyAgentSubject(session)
 	subject := SessionResumeSubject(session)
-	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("ensure the session's consumer: %v", err)
 	}
 
@@ -304,7 +314,13 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	if stored := storedOn(t, subject); stored != 1 {
 		t.Fatalf("the stream holds %d resume records of %s after the second delete, want 1", stored, session)
 	}
-	if got, recorded, err := consumers.resumeFloor(ctx, session, streamIDOf(t, consumers)); err != nil || !recorded || got != floor {
+	streamID := streamIDOf(t, consumers)
+	var got uint64
+	var recorded bool
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		got, recorded, err = consumers.resumeFloor(ctx, session, streamID)
+		return err
+	}); err != nil || !recorded || got != floor {
 		t.Fatalf("the resume record after the second delete = %d, %t, %v; want the floor %d it answered", got, recorded, err, floor)
 	}
 }

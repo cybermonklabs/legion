@@ -33,8 +33,8 @@ import { TYPED_ANSWER_ROUTE, TYPED_LINE_ROUTE, type TypedLine } from "../test/ty
 // that route at its next choice. The plugin sets no model and keeps no deadline, so the session's
 // requested model, the one its `model_change` entries record, never moves; each case reads which
 // failures the plugin recorded from the router's own `model-cooldown` entries.
-// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which
-// CI's pi-legion job installs; on the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL
+// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which ci.yaml's
+// test-x86_64 leg installs; on the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL
 // names the NATS server the pane's Envoy extension connects to: a session is given no consumer
 // without one, and its claim boot then ends the session (INFRA-771). A run without both skips,
 // except on GitHub Actions, where a skip would hide the only run of the check on the host that

@@ -14,6 +14,11 @@ import (
 // no start recorded (20261210084214_legacy_reviewer_runs), on the run rows the step runs make.
 const legacyReviewerRunsMigration = 20261210084214
 
+// generationBoundsMigration is the migration that bounds the generation of a run and of a plan
+// (20261215102522_plan_run_generation_bounds); it replaces the check the step runs write on
+// step_starts.generation, so a rollback runs its way back before theirs.
+const generationBoundsMigration = 20261215102522
+
 // A converted started run resets on tree return until the way back removes its provenance.
 // Its retained plan then follows the native rule, including after the roll forward. A no-plan
 // run begun during the rollback window gets the legacy rule when the roll forward converts it.
@@ -49,12 +54,15 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 		must(t, records.PutReturnCounts(ctx, tx, converted, 1, "default", counts))
 	})
 
-	// A rollback runs the ways back newest first: the legacy reviewer runs', which deletes its
-	// version row alone, before the step runs'.
-	legacyWayBack, err := migrations.WayBack(legacyReviewerRunsMigration)
-	must(t, err)
-	_, err = st.Pool().Exec(ctx, legacyWayBack)
-	must(t, err)
+	// A rollback runs the ways back newest first: the generation bounds', which puts back the step
+	// runs' check on step_starts, and the legacy reviewer runs', which deletes its version row alone,
+	// before the step runs'.
+	for _, version := range []int{generationBoundsMigration, legacyReviewerRunsMigration} {
+		newer, err := migrations.WayBack(version)
+		must(t, err)
+		_, err = st.Pool().Exec(ctx, newer)
+		must(t, err)
+	}
 	wayBack, err := migrations.WayBack(stepRunsMigration)
 	must(t, err)
 	_, err = st.Pool().Exec(ctx, wayBack)

@@ -181,10 +181,6 @@ Moved to [`docs/testing/when-each-shell-harness-ran-its-cases.md`](testing/when-
 
 Moved to [`docs/testing/which-tests-a-ci-job-ran.md`](testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
 
-## The CPU time of each test binary
-
-Moved to [`docs/testing/the-cpu-time-of-each-test-binary.md`](testing/the-cpu-time-of-each-test-binary.md#the-cpu-time-of-each-test-binary).
-
 ## What a spec costs the browser lane
 
 Moved to [`docs/testing/what-a-spec-costs-the-browser-lane.md`](testing/what-a-spec-costs-the-browser-lane.md#what-a-spec-costs-the-browser-lane).

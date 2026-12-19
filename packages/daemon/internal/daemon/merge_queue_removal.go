@@ -21,13 +21,15 @@ import (
 )
 
 // mergeQueueRead runs a merge-queue read (record.MergeQueueRead): the daemon's one read of a pull
-// request that GitHub reported leaving the merge queue at the row's head. The daemon reads no
-// reason for the removal from GitHub's event, and GitHub's merge queue reports a removal in the
-// same second as the merge it makes, so this read is what tells the merge from a removal once
-// GitHub reports the merge. A read made before GitHub reports it answers the pull request open,
-// and the merger is told of a removal that was the merge: step 1 of its role prompt reads the pull
-// request merged and goes on to report the merge, and the merge's own event applies it, so no
-// second read is made for it.
+// request that GitHub reported leaving the merge queue at the row's head, for a reason other than
+// its merge or with no reason, from a listener that relays none (workflow's dequeued). GitHub's
+// merge queue reports a removal in the same second as the merge it makes, so for a removal with no
+// reason this read is what tells the merge from a removal once GitHub reports the merge. A read
+// made while GitHub's REST answer still lags the merge answers the pull request open, which only a
+// removal that is no `MERGE` one meets here: a `MERGE` removal reports the merge, which workflow's
+// dequeued applies with no read. The merger is then told of a removal that was the merge: step 1
+// of its role prompt reads the pull request merged and goes on to report the merge, and the
+// merge's own event applies it, so no second read is made for it.
 //
 // Each attempt first reads the issue, its tree's root and its pull request record, and finishes
 // the row without reading GitHub once the issue has left merging at the row's head (mergingAt,
@@ -116,8 +118,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 // to the Envoy topic of the worker on the issue's merger step (workerToken), and to nothing else:
 // the pull request left the merge queue at the row's head, GitHub did not report it merged, and
 // the row carries no reason for the removal, so the merger reads the reason on GitHub and acts on
-// it (step 1 of its role prompt, through skills/legion-pr-state/references/merge-queue.md). It
-// stops nothing it reaches, as a hook prompt stops nothing.
+// it, as the message says. It stops nothing it reaches, as a hook prompt stops nothing.
 //
 // The row is held as an architect's notice is held (notice_exceptions.go, noticeAnswered), not
 // ended as the row of a hook prompt nobody holds is (hookPrompt). That row can end because the

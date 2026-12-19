@@ -1,12 +1,10 @@
-// Command merge-bot-check checks staging runs, GitHub merge groups, required
-// checks, queue writers and landing goals. Each command reads live API facts or
-// --from-file JSON. --record keeps those same facts for a reproducible check.
+// Command merge-bot-check checks staging runs, required checks, queue writers
+// and landing goals. Each command reads live API facts or --from-file JSON.
+// --record keeps those same facts for a reproducible check.
 //
 // Exit 0 means PASS, 1 means FAIL, 2 means invalid arguments, and 3 means UNKNOWN.
 // An unreadable input or an empty enumeration is UNKNOWN, never a pass.
-// staging, required-set, writer and goal only read. github-groups creates pull
-// requests and check runs, and enters the queue, only in an explicitly named
-// scratch repository. It refuses cybermonklabs/legion.
+// staging, required-set, writer and goal only read.
 package main
 
 import (
@@ -29,10 +27,10 @@ import (
 var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 type options struct {
-	repo, fromFile, record, githubAPI, day, from, sha string
-	run                                               int64
-	entries, days                                     int
-	lastGroupDiffers                                  bool
+	repo, fromFile, record, githubAPI, day, from, sha, base, head string
+	run, self                                                     int64
+	days                                                          int
+	staging                                                       bool
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -66,22 +64,22 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal|private-names> [flags]"
+const usage = "usage: merge-bot-check <staging|required-set|writer|goal|private-names|untouched|failed-targets> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
-	newSubcommand("required-set", "Checks ruleset 12331919 for pr-title and merge-bot, allowing later legion-verdict and private-names checks only.\nEvidence: the GitHub ruleset, live or recorded JSON.",
+	newSubcommand("required-set", "Checks the cutover's required checks, bypass list, merge settings and absent merge queue in ruleset 12331919 and in the rules GitHub applies to main, main's classic branch protection, and the triggers of ci.yaml on main.\nThe ruleset is active, lets only the repository Admin role bypass it, through a pull request, and requires exactly ci-ok, pr-title and private-names from App 15368 and merge-bot from App 5341240, with Legion verification from App 5341240 once it is required; any other check, or a check from another App or from any App, fails.\nThe ruleset has no merge_queue rule, a strict_required_status_checks_policy of false, a required_linear_history rule, and a pull_request rule whose allowed_merge_methods is squash alone and whose required_approving_review_count is at least 1 while Legion verification is not required; a missing pull_request rule fails, and a record without the policy, the merge methods or the review count is UNKNOWN.\nThe bypass list passes empty or with only RepositoryRole 5 entries (actor_type RepositoryRole, actor_id 5) in bypass_mode pull_request; any other actor type, id or mode fails, and a null or missing list is UNKNOWN.\nmain's rules hold the same required checks; a required check from any other ruleset, a merge_queue rule or a workflows rule from any ruleset fails.\nmain's classic branch protection must require no status check; a 404 \"Branch not protected\" or a disabled protection is none, and any other answer but a 200 is UNKNOWN.\nci.yaml, aliases resolved, fails without a merge_group trigger, which the rollback needs, or when the record holds another file or ref, or text whose git blob hash is not its sha; a live read whose text and sha differ is UNKNOWN, and so is a file that is not one YAML document, repeats a key, uses a merge key or names an empty or block-scalar event.\nEvidence: the GitHub ruleset, main's rules, main's classic branch protection and ci.yaml on main, live or recorded JSON.",
 		collectRequiredSet, checkRequiredSet),
-	newSubcommand("staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the selection, each leg's attempt identity, job logs and ordinary Bazel invocation options for native cache writes.",
+	newSubcommand("staging", "Checks the merge bot's staging push run of .github/workflows/ci.yaml: its SHA, bot ref, push event, actor, ci-ok verdict and shared cache.\nThe run's actor and attempt 1's triggering actor must be App 5341240's bot user, legion-implementer[bot]; another identity fails.\nEvidence: the attempt-1 run with its actor and triggering actor, and its jobs, the run's latest attempt, and each test leg's bazel-bep artifact: its listed run and head, and the Bazel invocation options of its ordinary/bep.json for native cache writes.",
 		collectStaging, checkStaging),
-	newSubcommand("github-groups", "Checks that a tested group merges together after earlier groups fail.\nEvidence: scratch queue settings, merge-group trees, checks, timeline events and merge times.\nWrites to the scratch repository.",
-		collectGithubGroups, checkGithubGroups),
-	newSubcommand("writer", "Checks queue entry and removal records against the journal and an explicit empty bypass list.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
+	newSubcommand("writer", "Checks queue entry and removal records against the journal, and the ruleset's bypass list as required-set does: empty, or only RepositoryRole 5 in mode pull_request.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
 		collectWriter, checkWriter),
 	newSubcommand("goal", "Checks readiness-to-merge time, cancellations and new failures on landed trees.\nEvidence: historical groups and runs, exact-tree job artifacts and the main record at merge time.",
 		collectGoal, checkGoal),
 	newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",
 		collectPrivateNames, checkPrivateNames),
+	newSubcommand("untouched", "Checks, from ci-ok on a merge group or the merge bot's staging run, that every failed job is a test leg whose failed-target file explains it and that the group's change reaches none of its failed targets (mergebot.FindCause), so ci-ok may pass the run.\nEvidence: the run's attempt-1 jobs and steps, leaving out ci-ok's own job, the run's artifacts, each failed leg's failed-target file and the group's change, git diff from the comparison base to the tested commit.",
+		collectUntouched, checkUntouched),
 }
 
 func main() {
@@ -101,8 +99,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			description, _, _ := strings.Cut(command.description, "\n")
 			_, _ = fmt.Fprintf(stderr, "  %-14s %s\n", command.name, description)
 		}
+		_, _ = fmt.Fprintf(stderr, "  %-14s %s\n", "failed-targets", failedTargetsSummary)
 		_, _ = fmt.Fprintln(stderr, "\n"+exitHelp)
 		return 0
+	}
+	if args[0] == "failed-targets" {
+		return runFailedTargets(args[1:], stdout, stderr)
 	}
 	i := slices.IndexFunc(subcommands, func(command subcommand) bool { return command.name == args[0] })
 	if i < 0 {
@@ -125,14 +127,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "staging":
 		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
 		fs.StringVar(&o.sha, "sha", "", "expected staging commit SHA")
-	case "github-groups":
-		fs.IntVar(&o.entries, "entries", 10, "number of one-file pull requests")
-		fs.BoolVar(&o.lastGroupDiffers, "last-group-differs", false, "make the final group differ from the tested tree")
 	case "writer", "private-names":
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 	case "goal":
 		fs.StringVar(&o.from, "from", "", "first UTC date, YYYY-MM-DD")
 		fs.IntVar(&o.days, "days", 7, "number of days")
+	case "untouched":
+		fs.Int64Var(&o.run, "run", 0, "the merge-group or staging workflow run id")
+		fs.Int64Var(&o.self, "self", 0, "ci-ok's own check run id (job.check_run_id), left out of the run's jobs")
+		fs.StringVar(&o.base, "base", "", "the comparison base the run's targets job wrote to base.txt")
+		fs.StringVar(&o.head, "head", "HEAD", "the tested commit")
+		fs.BoolVar(&o.staging, "staging", false, "the run is the merge bot's staging push, whose verdict is ci-ok")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -148,17 +153,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "--repo must name owner/repository")
 		return 2
 	}
-	if o.entries < 0 || o.entries > 50 || (command.name == "github-groups" && o.entries == 0) {
-		_, _ = fmt.Fprintln(stderr, "--entries must be from 1 through 50")
-		return 2
-	}
 	if command.name == "goal" && o.days < 1 {
 		_, _ = fmt.Fprintln(stderr, "--days must be positive")
 		return 2
 	}
 	if o.fromFile == "" {
-		if command.name == "staging" && o.run <= 0 {
+		if (command.name == "staging" || command.name == "untouched") && o.run <= 0 {
 			_, _ = fmt.Fprintln(stderr, "--run is required")
+			return 2
+		}
+		if command.name == "untouched" && (o.self <= 0 || o.base == "") {
+			_, _ = fmt.Fprintln(stderr, "untouched requires --self and --base")
 			return 2
 		}
 		dateFlag, date := "", ""
@@ -170,10 +175,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		if _, err := time.Parse(time.DateOnly, date); dateFlag != "" && err != nil {
 			_, _ = fmt.Fprintf(stderr, "--%s must be YYYY-MM-DD\n", dateFlag)
-			return 2
-		}
-		if command.name == "github-groups" && (strings.EqualFold(o.repo, "cybermonklabs/legion") || !explicitFlag(args[1:], "repo")) {
-			_, _ = fmt.Fprintln(stderr, "github-groups requires --repo naming a scratch repository, not cybermonklabs/legion")
 			return 2
 		}
 	}
@@ -244,13 +245,4 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	_, _ = fmt.Fprintln(stdout, "PASS: "+command.name)
 	return 0
-}
-
-func explicitFlag(args []string, name string) bool {
-	for _, arg := range args {
-		if arg == "--"+name || strings.HasPrefix(arg, "--"+name+"=") {
-			return true
-		}
-	}
-	return false
 }

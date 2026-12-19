@@ -8,12 +8,13 @@
  * `test/extension-harness.ts` wraps as `createPi`): one session manager whose id and branch the
  * driver moves, `pi.appendEntry` writing into that branch, and
  * `context.setInterval` keeping the heartbeat callback rather than arming a timer on it, so a
- * pass runs when the smoke asks for one (`{"op":"heartbeat"}`) and no tick of its own interleaves
- * with what the smoke drives. Nothing else is faked: the extension dials the driver's natsd, and
- * every listener call goes over HTTP to the listener `envoy.url` names in the `ENVOY_CONFIG_FILE`
- * the driver writes (`smoke-role-takeover.sh`'s recording proxy, the stack's own listener in
- * `nats-callout-sessions.sh`). One process is one client instance, which is what the listener's
- * rule turns on (R5, R6 of the role takeover's spec).
+ * pass runs when the smoke asks for one (`{"op":"heartbeat"}`), or on this process's own timer
+ * only between `{"op":"heartbeats"}` and `{"op":"heartbeats-stop"}`, and otherwise no tick of its
+ * own interleaves with what the smoke drives. Nothing else is faked: the extension dials the
+ * driver's natsd, and every listener call goes over HTTP to the listener `envoy.url` names in the
+ * `ENVOY_CONFIG_FILE` the driver writes (`smoke-role-takeover.sh`'s recording proxy, the stack's
+ * own listener in `nats-callout-sessions.sh`). One process is one client instance, which is what
+ * the listener's rule turns on (R5, R6 of the role takeover's spec).
  *
  * Its input ending is the host going away: the extension's `session_shutdown` runs (it deregisters
  * the session and drains NATS), bounded at 10 s, and the process exits, writing its notices.
@@ -27,6 +28,8 @@
  *   {"id":"2","op":"tool","name":"envoy_role_set","args":{"role":"reviewer"}}
  *   {"id":"3","op":"switch","session":"ses_b","reason":"fork"}
  *   {"id":"4","op":"heartbeat"}
+ *   {"id":"8","op":"heartbeats","everyMs":250}
+ *   {"id":"9","op":"heartbeats-stop"}
  *   {"id":"5","op":"deliveries"}
  *   {"id":"6","op":"entries"}
  *   {"id":"7","op":"start","session":"ses_a","branch":[...]}
@@ -40,6 +43,10 @@
  * run: it re-registers the session, which is how a holder says it still answers for the role
  * claims it made, and it re-asserts the role that session holds. It answers as soon as the pass
  * is under way, as a timer tick does; the smoke reads the pass's own calls at the proxy.
+ * `heartbeats` arms that pass on a timer of this process's own, every `everyMs`, as the
+ * extension's interval would run it, until `heartbeats-stop` clears the timer (a pass already
+ * under way runs on). A row uses it to keep the holder answering through a call that needs a live
+ * holder, however long the smoke's own script takes to reach that call.
  * `deliveries` answers every message the extension handed the host, in order: each card it showed
  * (`pi.sendMessage`) and each user turn it started (`pi.sendUserMessage`), the two ways an Envoy
  * delivery reaches the session. `entries` answers the session's branch as the extension wrote it,
@@ -62,6 +69,7 @@ interface Command {
   readonly branch?: readonly BranchEntry[];
   readonly name?: string;
   readonly args?: Record<string, unknown>;
+  readonly everyMs?: number;
 }
 
 const { ROLE_TAKEOVER_CWD, ROLE_TAKEOVER_CLIENT_LOG, ENVOY_HEARTBEAT_MS } = process.env;
@@ -73,6 +81,8 @@ const heartbeatMs = Number(ENVOY_HEARTBEAT_MS);
 let sessionID = "";
 /** The extension's heartbeat callback, kept by `context.setInterval` and run by `heartbeat`. */
 let heartbeatPass: (() => void) | undefined;
+/** The timer `heartbeats` armed, which `heartbeats-stop` clears. */
+let ticking: Timer | undefined;
 // One host, shared with the package's own suite: its `entries` are this session's branch, which
 // the extension's `pi.appendEntry` writes into.
 const { entries, handlers, messages, pi, tools, userMessages } = createStandInHost();
@@ -100,8 +110,9 @@ const context = {
   // transcript notice (an outage, a refused topic, a gap) for good, so this client could see none.
   hasPendingMessages: () => false,
   // The extension arms its heartbeat here. The smoke drives every pass itself, so the callback is
-  // kept for `{"op":"heartbeat"}` rather than armed on a timer; a timer on any other period is
-  // dropped, as every timer here was.
+  // kept for `{"op":"heartbeat"}` (and for the timer `{"op":"heartbeats"}` arms on the smoke's
+  // word) rather than armed on a timer; a timer on any other period is dropped, as every timer
+  // here was.
   setInterval: (callback: () => void, intervalMs: number) => {
     if (intervalMs === heartbeatMs) heartbeatPass = callback;
   },
@@ -197,6 +208,19 @@ async function run(command: Command): Promise<Record<string, unknown>> {
       // a timer tick, and what it sent is read at the smoke's proxy.
       if (heartbeatPass === undefined) throw new Error("the extension armed no heartbeat yet");
       heartbeatPass();
+      return { session: sessionID };
+    }
+    case "heartbeats": {
+      if (heartbeatPass === undefined) throw new Error("the extension armed no heartbeat yet");
+      if (ticking !== undefined) throw new Error("heartbeats are already ticking");
+      const pass = heartbeatPass;
+      ticking = setInterval(() => pass(), command.everyMs ?? heartbeatMs);
+      return { session: sessionID };
+    }
+    case "heartbeats-stop": {
+      if (ticking === undefined) throw new Error("no heartbeats are ticking");
+      clearInterval(ticking);
+      ticking = undefined;
       return { session: sessionID };
     }
     case "deliveries":

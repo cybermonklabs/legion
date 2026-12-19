@@ -75,6 +75,7 @@ go_test(
         "cause_test.go",
         "check_test.go",
         "commitfiles_test.go",
+        "credentials_allowlist_test.go",
         "credentials_test.go",
         "curl_hook_test.go",
         "errors_test.go",
@@ -134,7 +135,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":leakguard"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/fixtureenv",
@@ -160,6 +160,7 @@ go_test(
         "//packages/envoy/tlstimeout",
         "@com_github_zricethezav_gitleaks_v8//config",
         "@com_github_zricethezav_gitleaks_v8//detect",
+        "@com_github_zricethezav_gitleaks_v8//regexp",
     ] + select({
         "@rules_go//go/platform:android": [
             "@org_golang_x_sys//unix",
@@ -188,10 +189,7 @@ go_test_part(
         "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",
     ],
     deadline = 900,
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_PREPUSH_STRACE",
-    ],
+    env_inherit = ["LEGION_PREPUSH_STRACE"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

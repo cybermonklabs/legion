@@ -892,7 +892,7 @@ func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (a
 	var state api.State
 	var body []byte
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
-		status, read := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+		status, read := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		body = read
 		if status != http.StatusOK {
 			t.Fatalf("GET the state = %d; body %s", status, body)
@@ -1047,12 +1047,9 @@ func blockersGitHub(t *testing.T) string {
 	}})
 }
 
-// scratchDispatchClient is the test's own client of the scratch Dispatch server; the daemon has
-// its own. It sets no span of its own: each request waits for its reply under replyContext. Its
-// transport is its own, since another test's httptest.Server.Close closes the idle connections
-// of http.DefaultTransport under a request about to reuse one
-// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
-var scratchDispatchClient = &http.Client{Transport: &http.Transport{}}
+// scratchDispatchClient sends each request of the test to the scratch Dispatch server, under
+// replyContext's bound.
+var scratchDispatchClient = http.DefaultClient
 
 // dispatchCall sends one request to the scratch Dispatch server as the person `smoke` — the
 // trusted identity header the harness starts the server with — and decodes its answer into `into`

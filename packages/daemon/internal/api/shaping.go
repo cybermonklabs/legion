@@ -858,8 +858,8 @@ var frozenStandIns = []standIn{
 // naming the claim. The pod is empty for a caller the header placed, which no pod answers for. A
 // band or a strip that found nothing to take writes no line: it left the body as it was, and a
 // line for it would say something went that the body never carried. The caller chooses the
-// volume of these lines on a route that authenticates nobody, which is why a band that moved
-// nothing stays quiet.
+// volume of these lines on a route every registered session reads, which is why a band that
+// moved nothing stays quiet.
 //
 // The body itself cannot carry the record, which is why the daemon's log holds it: a key added
 // to a body served down is exactly what the serving-down exists to prevent, so an absent fact
@@ -2864,7 +2864,9 @@ func (s *server) claimsOfPod(ctx context.Context, pod runtime.CallerPod) ([]supe
 //
 // It is the one writer of a response body in this package: the encoding and the write are its
 // own, and no other function of the package writes a body, so a body written around it is one
-// a route writes by hand, which is a body no contract shaped.
+// a route writes by hand, which is a body no contract shaped. A stale registration's early
+// refusal is written by it too, into a heldAnswer, and registration passes those bytes on
+// unchanged with their length stated.
 //
 // It is also where the pair a write makes — the route's own pattern and the answer id it writes
 // under — is told to answerWritten, so that the package's own census can hold each pair to the

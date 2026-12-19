@@ -48,13 +48,8 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.MergeBotGroupSizes, err = mergeBotGroupSizes(env, boot.MergeWindowRepos, boot.MergeBotModes); err != nil {
 		return bootConfig{}, err
 	}
-	switch value := env.get("DISPATCH_MERGE_BOT_CI"); value {
-	case "", "staging":
-		boot.MergeBotCI = "staging"
-	case "dispatch":
-		boot.MergeBotCI = value
-	default:
-		return bootConfig{}, errors.New("DISPATCH_MERGE_BOT_CI must be staging, dispatch or unset")
+	if boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos); err != nil {
+		return bootConfig{}, err
 	}
 	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
 	case "", "off":
@@ -63,6 +58,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		boot.MergeBotRetryRecord = "on"
 	default:
 		return bootConfig{}, errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset")
+	}
+	if boot.MergeBotBroker, err = mergeBotBroker(env, boot.TestHooksEnabled); err != nil {
+		return bootConfig{}, err
 	}
 	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
@@ -91,6 +89,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
+		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
 	} {
 		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
@@ -159,12 +158,20 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		return bootConfig{}, err
 	}
 
-	// The pair's both-or-neither rule lives in internal/oidc so the listener
-	// applies the same one; oidc.New stays out of this function, which reads
-	// the environment and returns errors and nothing else.
-	boot.OIDCIssuer, boot.OIDCAudience, err = oidc.ConfigFromEnv(env.get,
-		"DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
+	// The pair's both-or-neither rule lives in internal/oidc so the listener applies the same one,
+	// and the list's form is the broker's BROKER_K8S_OIDC_ISSUER's (oidc.ParseNamedIssuers); no
+	// verifier is built here, since this function reads the environment and returns errors and
+	// nothing else.
+	issuers, audience, err := oidc.PairFromEnv(env.get, "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
 	if err != nil {
+		return bootConfig{}, err
+	}
+	if boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers); err != nil {
+		return bootConfig{}, err
+	}
+	boot.OIDCAudience = audience
+	if boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS",
+		strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")), boot.OIDCIssuers); err != nil {
 		return bootConfig{}, err
 	}
 

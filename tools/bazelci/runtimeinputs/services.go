@@ -36,7 +36,8 @@ var (
 // services are the job's service containers by name, each an object whose "id" is the id of its
 // container, which inspect reads; extraImages and extraSettings are the inputs of services the job
 // starts itself, by name, taken as they are. A name in services that is also in either extra is
-// an error, and so is a running service whose image is not pinned by digest. A service's settings
+// an error, and so is a running service whose image is not pinned by digest. A service's image
+// is its reference (canonicalReference) and its platform image. A service's settings
 // are its command, entrypoint, sorted environment, user, working directory, health check and
 // resource limits. Nothing about how a test reaches a service (its container id, hostname, ports,
 // network or address) is an input.
@@ -69,7 +70,7 @@ func Services(services map[string]any, inspect Inspect, extraImages, extraSettin
 		if !pinnedReference.MatchString(reference) || !pinnedImage.MatchString(image) {
 			return nil, nil, fmt.Errorf("%s: the running service has no pinned image digest", name)
 		}
-		imageInputs[name] = map[string]any{"reference": reference, "platform_image": image}
+		imageInputs[name] = map[string]any{"reference": canonicalReference(reference), "platform_image": image}
 		host, ok := container["HostConfig"].(map[string]any)
 		if !ok {
 			return nil, nil, fmt.Errorf("%s: the container has no HostConfig object", name)
@@ -102,6 +103,19 @@ func valueOr(object map[string]any, key string, fallback any) any {
 		return value
 	}
 	return fallback
+}
+
+// canonicalReference is reference with an explicit :443 taken off its registry host. CI names
+// each service and job container image ghcr.io:443/…, so that the runner pulls it with no login
+// (rule 4 of .github/scripts/check-ci-images.sh), and that port names the registry ghcr.io/…
+// names, so an image's identity is the same under either spelling. A first path element with a
+// port is always a host: a repository's path components hold no colon.
+func canonicalReference(reference string) string {
+	host, rest, found := strings.Cut(reference, "/")
+	if bare, ok := strings.CutSuffix(host, ":443"); found && ok {
+		return bare + "/" + rest
+	}
+	return reference
 }
 
 // sortedEnvironment returns a container's environment sorted, and [] for none.

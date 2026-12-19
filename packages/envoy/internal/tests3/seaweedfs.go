@@ -41,9 +41,9 @@ import (
 )
 
 // Image is the SeaweedFS image every S3-compatible test container runs: ghcr.io/cybermonklabs/legion/ci,
-// the copy of seaweedfs:3.97 (.github/ci-images.yaml). The envoy-go CI job reads this declaration
-// and pulls the image before its first test step, so no test reaches the registry mid-run; keep it
-// a single-line string constant.
+// the copy of seaweedfs:3.97 (.github/ci-images.yaml). The test-arm64 legs of ci.yaml read this
+// declaration (the pull-test-images step) and pull the image before Bazel runs a test, so no test
+// reaches the registry mid-run; keep it a single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
 
 // The variables an opted-in target gives this package. TESTS3_WEED is the runfiles path of
@@ -84,9 +84,8 @@ const (
 // meets it fails by name within its own bound, 71 s at most. prepare ended within seconds of the S3
 // port answering in this script's runs on a dev box, and 11 to 12 s after it with the volume
 // server held back 10 s. So a step still running at 6 minutes is one the script did not end, a
-// stuck docker exec among them, and it fails the test by name 14 minutes before go test's
-// -timeout in the envoy-go job (.github/workflows/ci-job-envoy-go.yaml) ends the whole package
-// with no name.
+// stuck docker exec among them, and it fails the test by name, where the Go timeout that rules_go
+// sets from the target's Bazel timeout would end the whole package with no name.
 const scriptDeadline = 6 * time.Minute
 
 // requestDeadline bounds one request to the server. Its answers come within a second, and a

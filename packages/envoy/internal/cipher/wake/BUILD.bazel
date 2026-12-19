@@ -15,8 +15,8 @@ go_library(
 go_test(
     name = "wake_test",
     srcs = ["envoy_test.go"],
+    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":wake"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",

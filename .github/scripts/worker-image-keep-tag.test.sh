@@ -47,7 +47,7 @@
 # NO CASE REACHES THE NETWORK: every case is the stand-ins and the script.
 #
 # Run from anywhere: .github/scripts/worker-image-keep-tag.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:worker_image_keep_tag_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 

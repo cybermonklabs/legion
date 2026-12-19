@@ -23,7 +23,6 @@ go_test(
         "credential_argument_test.go",
         "joined_run_readers_test.go",
         "operator_guides_pairs_test.go",
-        "sweep_consumers_test.go",
         "test_executables_test.go",
         "transaction_boundary_test.go",
         "without_jit_test.go",
@@ -53,7 +52,7 @@ go_test(
 )
 
 # The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and
-# packages.Load of ./cmd/legion or the whole daemon module, which runs go list too), outside the
+# packages.Load of ./cmd/legion, which runs go list too), outside the
 # sandbox: go needs its module cache, its build cache and the network for a module the cache
 # lacks, which .bazelrc's ci config passes
 # through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles

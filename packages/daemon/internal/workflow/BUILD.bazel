@@ -33,7 +33,28 @@ go_library(
         "deferred_review.go",
         "design_news.go",
         "effects.go",
+        "effects_handoffs.go",
+        "effects_notices.go",
+        "effects_resumes.go",
+        "effects_start_requests.go",
+        "effects_starts.go",
+        "effects_tasks.go",
         "engine.go",
+        "engine_acceptance.go",
+        "engine_backward.go",
+        "engine_children.go",
+        "engine_claim_failure.go",
+        "engine_dispatch.go",
+        "engine_handoff.go",
+        "engine_memory.go",
+        "engine_phase_start.go",
+        "engine_pull_requests.go",
+        "engine_retry.go",
+        "engine_session_faults.go",
+        "engine_transition.go",
+        "engine_volume.go",
+        "engine_workers.go",
+        "first_message.go",
         "forward_merge.go",
         "gate.go",
         "gate_basis.go",
@@ -99,6 +120,7 @@ go_library(
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/reviewround",
@@ -223,6 +245,7 @@ go_test(
         "fact_repository_test.go",
         "facts_of_a_task_test.go",
         "finished_member_handover_test.go",
+        "first_message_wake_test.go",
         "first_step_test.go",
         "followed_wake_test.go",
         "forward_read_test.go",
@@ -546,22 +569,17 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":workflow"],
-    # testnats's private containers, not the job's NATS: that is core-only nats 2.15.1, shared by
-    # every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
-    env = {
-        "LEGION_TEST_NATS_MONITOR_URL": "",
-        "LEGION_TEST_NATS_URL": "",
-    },
-    env_inherit = [
-        "LEGION_E2E_PG_DSN",
-        "LEGION_RUN_FUZZ_ITERS",
-    ],  # keep
-    # Its tests start NATS containers through the runner's Docker (testnats).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    env_inherit = [],
+    # Its tests use a Postgres server and a pool of JetStream nats-servers of the target's own
+    # (services), eight since its pool tests run in parallel, and reach no server a job runs. It
+    # inherits no variable: no Go file reads LEGION_E2E_PG_DSN, and only classify's fuzz tests read
+    # LEGION_RUN_FUZZ_ITERS, which a pull request's run sets and a merge group's leaves empty, so its
+    # cache key is one for both. Both servers have arm64 builds, so it needs no x86_64 runner.
+    services = [
+        "nats_jetstream_pool",
+        "postgres",
+    ],
+    tags = [],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
@@ -578,6 +596,7 @@ go_test(
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/projection",
         "//packages/daemon/internal/record",

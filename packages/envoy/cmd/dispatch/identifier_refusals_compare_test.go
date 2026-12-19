@@ -14250,10 +14250,11 @@ func identifierRunsListingCreated(call map[string]any) (string, bool) {
 }
 
 // bindRunsListing binds two paired listings of a workflow's runs: the created=<since>..<until>
-// member fetchWorkflowRunsPage formats from the two ends it is handed (delivery/github_runs.go:264
-// at W 6cece6d2, :317 at B b8d58194, :355 at H), the raw query and request URI that carry it, each
-// byte of which outside the range compares exactly, and the time its GitHub front received the
-// call (received_at). Each side's range and receive time bind to its own side's code and window,
+// member each side's listing formats from the two ends it is handed (delivery/github_runs.go
+// fetchWorkflowRunsPage :264 at W 6cece6d2; githubapp/pages.go Client.ListWorkflowRuns at B
+// b53a7a8d and H), the raw query and request URI that carry it, each byte of which
+// outside the range compares exactly, and the time its GitHub front received the call
+// (received_at). Each side's range and receive time bind to its own side's code and window,
 // both sides' to one form of that code (identifierRunsListingOwn), whether or not the two sides'
 // values are equal: two equal ranges are not both their own. It binds only where both windows
 // carry their stacks' settings.
@@ -14314,8 +14315,9 @@ func (c *identifierEffectContext) bindRunsListing(at string, l, r map[string]any
 var identifierMergedWindowPattern = regexp.MustCompile(` merged:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\.\.(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)`)
 
 // identifierPassCallWindow is the window a reconcile pass's GitHub call asks for: a workflow runs
-// listing's created window, with the workflow path it lists (delivery/github_runs.go:317-319 at B
-// b8d58194, :355-357 at H), or the merged search's merged: window, with no path.
+// listing's created window, with the workflow path it lists (githubapp/pages.go
+// Client.ListWorkflowRuns at B b53a7a8d and H), or the merged search's merged: window, with no
+// path.
 type identifierPassCallWindow struct {
 	WorkflowPath string
 	Window       identifierWindowFragment

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -36,12 +37,17 @@ func (state *startupState) prepareServer() {
 	// (joinRegistry, registry.go). A process without NATS announces into the database and leaves
 	// the publish to a process whose bus answers. It announces only the commit it registers under,
 	// with the relation kinds this build writes as tuples, the list graph_edges' tuple arm renders.
+	// In the transaction of a pass that finds every live process serving this build's own stamped
+	// commit, it makes the delivery-rank cutover (api.DeliveryRankCutover) the first time, so the
+	// cutover waits for the last live process of the release before, and commits with that
+	// agreement; every later agreement finds it made.
 	var announcements startup.Publisher
 	if natsClient != nil {
 		announcements = natsClient
 	}
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
+		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
 	})
 
 	routesHandler, background := routes.New(appCtx)
@@ -256,8 +262,7 @@ func (state *startupState) serve() {
 	// (pglisten.Hub.Wake).
 	state.startEmbeddingQueue()
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
-	// loop, whose goroutines prepareServer started, begin, and so does the BM25 counts fill once
-	// the search items fill before it is done (startStoreLoops).
+	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still

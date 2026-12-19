@@ -1,98 +1,138 @@
 import { expect } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
-const { test } = hostGate({ programs: ["bash", "jq"] });
-const fixtures = join(import.meta.dir, "../testdata/github-compare");
+const { test } = hostGate({ programs: ["bash", "git"] });
 const lib = join(import.meta.dir, "merge-base.sh");
 const scratch = temporaryDirectories("merge-base-test");
 
-type Compare = { merge_base_commit: { sha?: string } };
-
-/** Reads a capture and its HTTP status without substituting a synthetic response. */
-function capture(name: string) {
-  const file = join(fixtures, `${name}.json`);
-  const status = readFileSync(join(fixtures, `${name}.headers`), "utf8").split(/\s+/)[1];
-  return { file, status, body: readFileSync(file, "utf8") };
+/** A git command in HOME's own environment, which throws on failure. */
+function git(home: string, args: readonly string[], input?: string): string {
+  const result = Bun.spawnSync(["git", ...args], {
+    env: {
+      PATH: process.env.PATH ?? "",
+      ...versionControlEnvironment(home),
+      GIT_AUTHOR_NAME: "Legion Test",
+      GIT_AUTHOR_EMAIL: "legion-test@example.invalid",
+      GIT_COMMITTER_NAME: "Legion Test",
+      GIT_COMMITTER_EMAIL: "legion-test@example.invalid",
+    },
+    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(`git ${args.join(" ")} exited ${result.exitCode}: ${result.stderr.toString()}`);
+  }
+  return result.stdout.toString().trim();
 }
 
-/** Calls merge_base_sha the way the hosted driver does. */
-function mergeBase(status: string, body: string) {
-  const run = Bun.spawnSync([
-    "bash",
-    "-c",
-    'set -euo pipefail; . "$1"; merge_base_sha "$2" "$3"',
-    "bash",
-    lib,
-    status,
-    body,
+/**
+ * An origin as GitHub serves one (a bare repository that answers partial fetches) whose main runs
+ * m1, m2, m3, m4, and whose branch topic leaves main at m2 with one commit of its own; and a
+ * one-commit-deep clone of topic from it, as actions/checkout makes. Commits are made with git's
+ * plumbing (no `git commit`, which an issue pod's git wrapper hands to Legion).
+ */
+function fixture() {
+  const dir = scratch();
+  const home = join(dir, "home");
+  mkdirSync(home);
+  const source = join(dir, "source");
+  git(home, ["init", "--quiet", "--initial-branch=main", source]);
+  // Git holds the empty tree whatever the object store has, so the commits name a tree of one file.
+  const blob = git(home, ["-C", source, "hash-object", "-w", "--stdin"], "a file\n");
+  const tree = git(home, ["-C", source, "mktree"], `100644 blob ${blob}\tREADME\n`);
+  const commit = (message: string, parent?: string) =>
+    git(home, [
+      "-C",
+      source,
+      "commit-tree",
+      ...(parent ? ["-p", parent] : []),
+      "-m",
+      message,
+      tree,
+    ]);
+  const m1 = commit("m1");
+  const m2 = commit("m2", m1);
+  const m3 = commit("m3", m2);
+  const m4 = commit("m4", m3);
+  const topic = commit("t1", m2);
+  git(home, ["-C", source, "update-ref", "refs/heads/main", m4]);
+  git(home, ["-C", source, "update-ref", "refs/heads/topic", topic]);
+  const origin = join(dir, "origin.git");
+  git(home, ["clone", "--quiet", "--bare", source, origin]);
+  git(home, ["-C", origin, "config", "uploadpack.allowFilter", "true"]);
+  const checkout = join(dir, "checkout");
+  git(home, [
+    "clone",
+    "--quiet",
+    "--depth",
+    "1",
+    "--branch",
+    "topic",
+    `file://${origin}`,
+    checkout,
   ]);
+  const work = join(dir, "work");
+  mkdirSync(work);
+  return { home, checkout, work, m2, m4, topic };
+}
+
+/** Calls merge_base_with_main the way the proofs do. */
+function mergeBase(home: string, root: string, head: string, work: string) {
+  const run = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      'set -euo pipefail; . "$1"; merge_base_with_main "$2" "$3" "$4"',
+      "bash",
+      lib,
+      root,
+      head,
+      work,
+    ],
+    { env: { PATH: process.env.PATH ?? "", ...versionControlEnvironment(home) } }
+  );
   return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
 }
 
-/** A successful compare prints the merge-base SHA, not the head SHA. */
-test("prints the merge base from the pushed head's compare", () => {
-  const { file, status, body } = capture("pushed-head");
-  const answer: Compare = JSON.parse(body);
-  expect(status).toBe("200");
-  expect(mergeBase(status, file)).toEqual({
-    code: 0,
-    out: `${answer.merge_base_commit.sha}\n`,
-    err: "",
-  });
+test("prints where a shallow checkout's head leaves main, not main's tip", () => {
+  const { home, checkout, work, m2, topic } = fixture();
+  expect(git(home, ["-C", checkout, "rev-parse", "--is-shallow-repository"])).toBe("true");
+  expect(mergeBase(home, checkout, topic, work)).toEqual({ code: 0, out: `${m2}\n`, err: "" });
+  // The checkout is left as it was: still shallow, and still without the merge base.
+  expect(git(home, ["-C", checkout, "rev-parse", "--is-shallow-repository"])).toBe("true");
+  expect(() => git(home, ["-C", checkout, "cat-file", "-e", `${m2}^{commit}`])).toThrow();
 });
 
-/** The unknown commit's actual error appears on stderr, with no SHA. */
-test("refuses the unknown commit's 404", () => {
-  const { file, status, body } = capture("unknown-commit");
-  expect(status).toBe("404");
-  const result = mergeBase(status, file);
-  expect(result.code).toBe(1);
+test("fetches commits without their trees", () => {
+  const { home, checkout, work, topic } = fixture();
+  expect(mergeBase(home, checkout, topic, work).code).toBe(0);
+  const missing = git(home, [
+    "-C",
+    join(work, "merge-base.git"),
+    "rev-list",
+    "--objects",
+    "--missing=print",
+    topic,
+  ])
+    .split("\n")
+    .filter((line) => line.startsWith("?"));
+  expect(missing).toHaveLength(1);
+});
+
+test("prints main's own commit as its merge base, which each proof refuses", () => {
+  const { home, checkout, work, m4 } = fixture();
+  expect(mergeBase(home, checkout, m4, work)).toEqual({ code: 0, out: `${m4}\n`, err: "" });
+});
+
+test("refuses a head that origin does not have, with git's words and nothing on stdout", () => {
+  const { home, checkout, work } = fixture();
+  const result = mergeBase(home, checkout, "0000000000000000000000000000000000000001", work);
+  expect(result.code).not.toBe(0);
   expect(result.out).toBe("");
-  expect(result.err).toContain(`HTTP 404: ${body.trimEnd()}`);
-});
-
-/** HTTP 200 alone cannot pass a compare with an invalid or absent SHA. */
-test("refuses a shortened or missing SHA in a 200 response", () => {
-  const fixture = capture("pushed-head");
-  const answer: Compare = JSON.parse(fixture.body);
-  const short = answer.merge_base_commit.sha?.slice(0, 39);
-  expect(short).toHaveLength(39);
-  const file = join(scratch(), "compare.json");
-  for (const sha of [short, undefined]) {
-    if (sha === undefined) delete answer.merge_base_commit.sha;
-    else answer.merge_base_commit.sha = sha;
-    const changed = JSON.stringify(answer);
-    writeFileSync(file, changed);
-    const result = mergeBase(fixture.status, file);
-    expect(result.code).toBe(1);
-    expect(result.out).toBe("");
-    expect(result.err).toContain("HTTP 200");
-    expect(result.err).toContain("merge_base_commit.sha");
-    expect(result.err).toContain(changed.slice(0, 500));
-  }
-});
-
-/** A valid body does not rescue a non-200 status or reach the JSON parser. */
-test("reports a non-200 status before parsing the SHA", () => {
-  const { file, body } = capture("pushed-head");
-  for (const status of ["201", "403", "429", "500"]) {
-    expect(mergeBase(status, file)).toEqual({
-      code: 1,
-      out: "",
-      err: `GitHub compare HTTP ${status}: ${body.slice(0, 500).trimEnd()}\n`,
-    });
-  }
-  const noJQ = Bun.spawnSync([
-    "bash",
-    "-c",
-    'jq() { echo "unexpected JSON parse" >&2; }; . "$1"; merge_base_sha 429 "$2"',
-    "bash",
-    lib,
-    file,
-  ]);
-  expect(noJQ.exitCode).toBe(1);
-  expect(noJQ.stderr.toString()).not.toContain("unexpected JSON parse");
+  expect(result.err).toContain("not our ref 0000000000000000000000000000000000000001");
 });

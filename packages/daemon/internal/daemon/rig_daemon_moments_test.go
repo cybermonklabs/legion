@@ -610,7 +610,7 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 			child.Tree != r.key || child.Parent == nil || *child.Parent != r.key {
 			r.t.Fatalf("the child record %+v, want %s at admitted/todo under %s", child, file.Child.Title, r.key)
 		}
-		status, answer := r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record", nil, false)
+		status, answer := r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record", nil, true)
 		var root api.Issue
 		if status != http.StatusOK || json.Unmarshal(answer, &root) != nil || root.Key != r.key || root.Phase != at {
 			r.t.Fatalf("read_record of %s = %d %s, want 200 in %s", r.key, status, answer, at)

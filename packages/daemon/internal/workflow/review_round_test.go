@@ -172,7 +172,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 				if _, err := pool.Exec(context.Background(), "update claims set given_entry = $1 where token = $2", entry.Entry.Entry, string(token)); err != nil {
 					t.Fatalf("give the reviewer's claim its entry: %v", err)
 				}
-				if _, err := intake.ApplyFact(context.Background(), pool, "supervise", "supervise:reviewer:2:ready",
+				if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "supervise:reviewer:2:ready",
 					intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleReviewer, Launch: 2}, engine, admissionStub{}); err != nil {
 					t.Fatalf("apply the ready: %v", err)
 				}
@@ -490,7 +490,9 @@ func wakes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, se
 	case pods.WakeChecks:
 		fact := settlement(head)
 		apply("wake-checks", fact)
-		return WakeTask(kind, settlementDetail(fact), StoppedByRelease)
+		// The list names every check the record holds for the head once the settlement applied,
+		// an earlier settlement's runs among them; the round's sentences are what this walk checks.
+		return WakeTask(kind, settlementDetail(fact)+checksListed(recordedPR(t, pool, "LEGION-208"), false), StoppedByRelease)
 	case pods.WakeRoleMessage:
 		apply("wake-role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: reviewTestedAt, Report: "report-role"})
 		return WakeTask(kind, token, StoppedByRelease)

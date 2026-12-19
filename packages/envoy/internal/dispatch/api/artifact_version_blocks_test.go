@@ -664,26 +664,36 @@ func sizedPlanText(size string) string {
 // Each read that lists a typed block's attributes gives a task's size as the JSON number of whole
 // minutes the plan document spells (size="90"), and every other attribute as a JSON string: GET
 // /api/v1/artifacts/{id}/blocks, GET /api/v1/artifacts/{id}/versions/{n}?blocks=true, and /api/v2's
-// version and document reads with include=blocks. This build, at block schema version 17, reads
-// size from version 16 and creates it only from 19 (pmdoc/schema/blocks.json), so the upload is
-// first refused, 400 INVALID_MARKDOWN, saying this build reads the attribute but cannot write it
-// yet. The same server then takes the upload once the process creates what its manifest stages
-// (pmdoc.CreateStagedForTest), as the build that creates size would, and still refuses a size that
-// is no whole number of minutes from 1 to contracts.MinutesAttributeMax, the unit form among them.
+// version and document reads with include=blocks. This build, at block schema version 18, reads
+// size from version 16 and creates it in the integer form only from 19 (pmdoc/schema/blocks.json),
+// so it takes an upload of a size as the version-16 build of the release before does, 1h30m among
+// them, and writes it as that build does (size="90m"). The same server, once the process creates
+// what its manifest stages (pmdoc.CreateStagedForTest), as the build that creates size would,
+// refuses a size that is no whole number of minutes from 1 to contracts.MinutesAttributeMax, the
+// unit form among them, and writes the plain integer.
 func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
 	// Not parallel: the hook that lets the second upload create size is process-wide.
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
-	refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText("90")})
-	expectRefusal(t, "the upload of a plan whose task carries a size, at this build", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "size" of typed block "plan_task" but cannot write it yet`)
-
+	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+	before := createIssueDocument(t, handler, issue.Key, "plan-before-the-raise.md", sizedPlanText("1h30m"))
+	if live, _ := documentTexts(t, handler, before.ID); !strings.Contains(live, ` size="90m" `) {
+		t.Errorf("the text read of the plan uploaded with size=\"1h30m\" answers:\n%s\nwant the size written as size=\"90m\"", live)
+	}
+	for _, target := range []string{
+		"/api/v1/artifacts/" + before.ID + "/blocks",
+		"/api/v1/artifacts/" + before.ID + "/versions/1?blocks=true",
+	} {
+		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+			t.Errorf("GET %s lists the task's attributes %v, want %v", target, got, want)
+		}
+	}
 	testcleanup.Add(t, pmdoc.CreateStagedForTest())
 	for _, size := range []string{"90m", "1h30m", "30s", "1.5", "-1", "+5", "0", fmt.Sprint(contracts.MinutesAttributeMax + 1)} {
 		refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText(size)})
 		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax))
 	}
 	plan := createIssueDocument(t, handler, issue.Key, "plan.md", sizedPlanText("90"))
-	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
 	for _, target := range []string{
 		"/api/v1/artifacts/" + plan.ID + "/blocks",
 		"/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true",

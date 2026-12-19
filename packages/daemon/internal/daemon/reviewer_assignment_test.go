@@ -107,7 +107,7 @@ func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
 	ctx := context.Background()
 	rig.rt = fake.NewRuntime()
 	conns := fake.NewConns()
-	sup := newSupervisor(ctx, nil, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rig.rt, Conns: conns, Store: &outboxClaimStore{}, Specs: builder, Clock: rig.clock, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},

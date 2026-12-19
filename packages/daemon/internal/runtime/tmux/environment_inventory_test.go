@@ -81,6 +81,7 @@ func paneEnvironmentDropped(t *testing.T) map[string]string {
 // class: the runtime sets none of them any more, and `pane_env` is where an operator who wants a
 // pane's own directories sets them.
 func TestThePaneEnvironmentIsTheDaemonsLessWhatLegionOwns(t *testing.T) {
+	t.Parallel()
 	dropped := paneEnvironmentDropped(t)
 	var environ []string
 	for _, each := range []map[string]string{paneEnvironmentKept, dropped} {

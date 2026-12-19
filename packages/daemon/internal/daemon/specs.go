@@ -688,10 +688,48 @@ func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role 
 		return "", "", err
 	}
 	if pr == nil {
-		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it", issue)
+		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it: %w", issue, supervise.ErrNoReviewPullRequest)
 	}
 	base, err = w.readReviewBase(ctx, *pr, assigned, raised)
 	return pr.HeadSHA, base, err
+}
+
+// firstMessageKeepEnds is when the keep of the first message that gave c its claim ends
+// (supervise.Deps.FirstMessageKeepEnds): firstMessageKeepBound after the first-message start
+// (record.SuperviseRequest.FirstMessage) was queued, where that start is c's newest
+// (supervise.Claim.LastStartRow), of the run c's issue stands in, and still queued: the outbox holds
+// it until its message starts a turn of the claim or the keep ends (awaitFirstMessageTurn), so
+// while it is queued the claim's launch is that start's, before the role's step, whose start runs
+// behind it (record's outboxInOrder). The zero time answers every other claim: one no start gave,
+// one whose newest start is a step's, a production check's look or any other start, one whose
+// first-message start has finished, and one whose issue has left that start's run, a next change
+// among them (record.RunKey). The bound is measured from the row's created_at, as the outbox
+// measures it.
+func (w *workflowRuntime) firstMessageKeepEnds(ctx context.Context, c supervise.Claim) (time.Time, error) {
+	var ends time.Time
+	if c.LastStartRow == 0 {
+		return ends, nil
+	}
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		run, err := w.records.RoleRun(ctx, tx, c.Token, *issue, c.Role)
+		if err != nil {
+			return err
+		}
+		for _, queued := range run.Queued {
+			if queued.ID == c.LastStartRow && queued.Request.Op == "start" && queued.Request.FirstMessage {
+				ends = queued.QueuedAt.Add(firstMessageKeepBound)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the first-message start of %s: %w", c.Token, err)
+	}
+	return ends, nil
 }
 
 // roleIdentities is the table of every role's identity a launch of c carries
@@ -1204,34 +1242,29 @@ type launchRepository struct {
 
 // RepositoriesClause tells an agent how far its GitHub token reaches, as a clause that ends in a
 // full stop and starts in lower case, to follow a worker's `; `: "your role's GitHub App is
-// installed on the owners a, b, and its token reaches every repository of those owners." owners
-// are the owner accounts of the role's own App, lowercased and sorted (specs.appOwners), and not
-// the owners of any list of the project's repositories: since INFRA-2543 a role's reach is its
-// App's installations and no repository list bounds any of it, so naming such a list's owners
-// told an agent its reach was smaller than it is wherever the App reaches an owner the list held
-// nothing of — the case cmd/legion's own gh tests pin, where a repository of such an owner is
-// answered from that owner's directory.
+// installed on the owners a, b, and its token reaches only the repositories of your work there."
+// owners are the owner accounts of the role's own App that a repository of the project's live
+// records is of, lowercased and sorted (specs.appOwners). Every token the daemon mints names the
+// repositories of the task it serves — a role's, its issue's and those of its issue's pull
+// requests, an architect's those of its tree, the controller's the project's — so the clause
+// tells the agent the accounts it acts on and that nothing else of them is reached; its own
+// issue's repository is named before this clause.
 //
-// It names no repository list: a role's token is its App's own, with no repository narrowing,
-// so the project's repositories are no bound on the work and the list would be a whole
-// installation's worth of names — 216 of them for this deployment's largest owner when that
-// spec was written. What the agent needs is the account its token acts on and that it reaches
-// every repository there; its own issue's repository is named before this clause, and its gh
-// bundle holds a directory per owner.
+// It names no repository list: the repositories of a role's work move as its issue's pull
+// requests do, and its gh bundle holds a directory per owner of one of them.
 //
-// An App installed on no owner, which a deployment with no installation has, is told so
-// plainly, with the GitHub owner the role has, none: a clause that named nothing would read as one
-// the daemon failed to fill, and a controller whose review App is installed on no account is
-// launched on an empty gh bundle (runtime.ErrNoGitHubOwner), so this clause is what tells it that
-// its gh acts as nobody (dispatch://INFRA-4401 A3).
+// An App installed on no such owner is told so plainly, with the GitHub owner the role has, none:
+// a clause that named nothing would read as one the daemon failed to fill, and a controller whose
+// review App reaches no repository of the project is launched on an empty gh bundle
+// (runtime.ErrNoGitHubOwner), so this clause is what tells it that its gh acts as nobody.
 func RepositoriesClause(owners []string) string {
 	if len(owners) == 0 {
 		return "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
 	}
 	if len(owners) == 1 {
-		return "your role's GitHub App is installed on the owner " + owners[0] + ", and its token reaches every repository of that owner."
+		return "your role's GitHub App is installed on the owner " + owners[0] + ", and its token reaches only the repositories of your work there."
 	}
-	return "your role's GitHub App is installed on the owners " + strings.Join(owners, ", ") + ", and its token reaches every repository of those owners."
+	return "your role's GitHub App is installed on the owners " + strings.Join(owners, ", ") + ", and its token reaches only the repositories of your work there."
 }
 
 // RepositoriesSentence is RepositoriesClause as a sentence of its own, for the controller's

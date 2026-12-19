@@ -23,6 +23,5 @@ go_test(
     srcs = ["testbin_test.go"],
     deadline = 900,  # keep
     embed = [":testbin"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
 )

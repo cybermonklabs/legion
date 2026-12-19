@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# merge-group-cancels is the decision half of the merge queue's two cancel acts, and performs
-# neither: given the repository's ci.yaml runs and the facts of one act, it says which runs must be
-# cancelled. The step that cancels (.github/scripts/cancel-started-act.sh) acts on its lines; this
-# script makes no GitHub call, and reads every fact from its environment, so a test drives it from
-# fixtures with no network. It has two modes, one per act.
+# merge-group-cancels is the reference decision of a merge-group cancel, and performs none: given
+# the repository's ci.yaml runs and the facts of one merge-queue event, it says which runs a
+# canceller would cancel. CI runs no canceller of its own: a run whose group the queue no longer
+# holds starts no new test work, finishes the tests it is running, and withholds its verdict
+# (.github/ci-notes/group-held.md). Dispatch's merge-group cancel (packages/envoy/mergegroupcancel,
+# off in production) is this decision written again in Go, and both answer every case of
+# .github/merge-group-cancels.cases.json alike. This script makes no GitHub call, and reads every
+# fact from its environment, so a test drives it from fixtures with no network. It has two modes,
+# one per event.
 #
-# The started mode, RUN_ID and HEAD_BRANCH set, for targets' non-gating step "Cancel the
-# merge-group runs the queue replaced" in ci.yaml. What there is to cancel: the queue builds a
-# newer group for a pull request when it rebuilds after a change below it, and the older group
-# then tests a tree that will not land while its ci.yaml
-# merge-group run, which nothing cancels, runs to the end. That runner time is what the act takes
-# back. A group that can no longer merge because the group below it failed is the queue's own to
-# rebuild.
+# The started mode, RUN_ID and HEAD_BRANCH set, for a newer group's first run. What there is to
+# cancel: the queue builds a newer group for a pull request when it rebuilds after a change below
+# it, and the older group then tests a tree that will not land. A group that can no longer merge
+# because the group below it failed is the queue's own to rebuild.
 #
-# The removal mode, REMOVED_REF set, for .github/workflows/merge-group-removed.yaml, which runs
-# when a gh-readonly-queue branch is deleted. The queue keeps a group's branch at the group's head
-# while the group is in the queue and deletes it when the group leaves, merged or removed (a
-# failing check, a conflict, a person's dequeue). What there is to cancel: a removed group's
-# ci.yaml run tests a tree that will not land, and nothing else ends it.
+# The removal mode, REMOVED_REF set, for the deletion of a gh-readonly-queue branch. The queue
+# keeps a group's branch at the group's head while the group is in the queue and deletes it when
+# the group leaves, merged or removed (a failing check, a conflict, a person's dequeue). What there
+# is to cancel: a removed group's ci.yaml run tests a tree that will not land.
 #
 # A replacement run is a workflow_dispatch run of ci.yaml that runs one job of a merge-group run
 # again, on that run's own branch and head. It tests the tree the run it
@@ -32,8 +32,8 @@
 #   * the run the title names is a merge-group run of RUNS on the replacement's own headBranch, at
 #     the replacement's own headSha.
 # Every other workflow_dispatch run, and a run of any other event, is kept, with a line on stderr
-# that says why. A run with no event is a merge-group run: both acts of cancel-started-act.sh list
-# merge-group runs alone and give no event, so this rule changes nothing either act decides.
+# that says why. A run with no event is a merge-group run: a listing of merge-group runs alone gives
+# no event, so this rule changes nothing such a listing decides.
 #
 # Its inputs, from the step's env. The started mode:
 #   RUN_ID       the asking run's databaseId.
@@ -49,7 +49,7 @@
 #                merge-group run; a "workflow_dispatch" run also carries "headSha", "displayTitle"
 #                and "actor" (the REST answer's actor.login, which `gh run list --json` does not
 #                give), and one without them is no replacement, so it is kept. A run whose "event"
-#                is no string is refused. The started act lists merge-group runs alone:
+#                is no string is refused. A listing of merge-group runs alone:
 #                  gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
 #                    --json databaseId,headBranch,status,createdAt
 # The removal mode:
@@ -66,10 +66,9 @@
 #   MERGED       optional: the head SHAs of RUNS that <base> contains, space-separated.
 #   REMOVED_HEAD optional: the removed group's head, a commit sha of 40 hex digits, refused as
 #                anything else. The destroyed event of GitHub's merge_group webhook names it; the
-#                delete event does not, so the removal act sets none.
+#                delete event does not.
 #   REASON       optional: the destroyed event's reason, which GitHub gives as `dequeued`,
-#                `invalidated` or `merged`. The delete event gives none, so the removal act sets
-#                none.
+#                `invalidated` or `merged`. The delete event gives none.
 #
 # The started mode's act: it cancels every run of RUNS of the same pull request that has not
 # completed and was created before this run (createdAt strictly earlier, the asking run excluded),
@@ -115,8 +114,8 @@
 #   REMOVED_REF=... .github/scripts/merge-group-cancels.sh base
 #   REMOVED_REF=... READ_SECOND=... .github/scripts/merge-group-cancels.sh tip
 # `base` prints REMOVED_REF's base branch and refuses a name that is no queue branch; `tip` prints
-# the commit READ_SECOND names for that base branch, or nothing. The removal act needs both before
-# its decision, and takes them from here, so the act and the decision read a branch name and a ref
+# the commit READ_SECOND names for that base branch, or nothing. A removal needs both before its
+# decision, and takes them from here, so a caller and the decision read a branch name and a ref
 # line one way.
 # Its harness is //.github/scripts:merge_group_cancels_test; find the label in ordinary/bep.json
 # across bazel-bep-* artifacts, then its retained test.log and test.xml. It runs every case of

@@ -34,6 +34,7 @@ import (
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -1296,7 +1297,7 @@ func TestAHeldCopyOfARoleRouteReachesTheRolesHolder(t *testing.T) {
 	roleTopic := contracts.RoleTopicPrefix + role
 
 	t.Run("the holder is forwarded the copy", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		database := storetest.Open(t)
 		publisher := &recordingPublisher{}
 		deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
@@ -1327,7 +1328,7 @@ func TestAHeldCopyOfARoleRouteReachesTheRolesHolder(t *testing.T) {
 	})
 
 	t.Run("a role nobody claims keeps the copy for the role's next holder", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		database := storetest.Open(t)
 		publisher := &keepRecorder{}
 		deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(),
@@ -1370,7 +1371,7 @@ func TestAHeldCopyOfARoleRouteReachesTheRolesHolder(t *testing.T) {
 // holder, which TestAHeldCopyOfARoleRouteReachesTheRolesHolder holds.
 func TestAFallbackPassForwardsARoleCopyToItsOwnMentionedHolderUnderTheMentionsKey(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	// s1 is the session seedHeldRoleFallbackCopy mentions and suppresses the route by, and it
 	// holds the role the route names.
@@ -1419,7 +1420,7 @@ func TestAFallbackPassForwardsARoleCopyToItsOwnMentionedHolderUnderTheMentionsKe
 // the listener's own drain of the lane would forward it under.
 func TestAKeptFallbackCopyHandedToItsOwnMentionedHolderCarriesTheMentionsKey(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	// s1 is the session seedHeldRoleFallbackCopy mentions and suppresses the route by; nobody
 	// holds the role while the pass decides the row, so its copy is kept for the role's next
@@ -1472,7 +1473,7 @@ func TestAKeptFallbackCopyHandedToItsOwnMentionedHolderCarriesTheMentionsKey(t *
 // session received agent.<s>.<comment>:session:<s>:steer and envoy.role.forward.dispatch-<event>.
 func TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	const role, holder, target = "reviewer", "s1", "session:s1"
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
@@ -1518,7 +1519,7 @@ func TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey(t *testi
 // session is one this holder never saw, so it is shown the comment.
 func TestARoleCopyKeptForARoleNobodyHoldsCarriesTheFailedMentionsKey(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	const role, mentioned, target = "unclaimed-mentioned", "s1", "session:s1"
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -1583,7 +1584,7 @@ func TestARoleCopyKeptForARoleNobodyHoldsCarriesTheFailedMentionsKey(t *testing.
 // forward it under.
 func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	const role, key = "kept-for-two-mentioned-sessions", "T-1"
 	const first, second = "ses_a_mentioned_first", "ses_b_mentioned_second"
@@ -1663,7 +1664,7 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 // bus.ForwardMsgID makes of that holder's key.
 func TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	const role, key = "kept-for-two-delivered-mentions", "T-1"
 	const first, second = "ses_a_mention_landed", "ses_b_mention_landed"
@@ -1778,7 +1779,7 @@ func roleRoutedMentioningComment(
 // at all - rather than holding the copy for as long as a sender holds its send.
 func TestACopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	const first, second = "ses_mentioned_first", "ses_mentioned_second"
 	mentionKey := func(commentID, sessionID string) string {
 		return contracts.AgentSendDedupeKey(sessionID,
@@ -1884,7 +1885,7 @@ func TestACopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) {
 // very session, so it holds none of the owner's later events back (destinations.leftTo).
 func TestALaterEventIsNotKeptBeforeACopyWaitingOnACommentsMentions(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	const mentioned = "ses_mentioned_before_the_update"
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -1996,7 +1997,7 @@ func TestAForwardToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
 	}
 
 	t.Run("the holder's live mention holds the forward until it settles", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		rig, recv, deps, commentID, event := heldBy(t, "pending")
 
 		before := databaseNow(t, rig.database)
@@ -2045,7 +2046,7 @@ func TestAForwardToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
 	})
 
 	t.Run("an attempt live past its lease lets the forward proceed", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		rig, recv, deps, _, event := heldBy(t, "resumed")
 
 		holding(t, deps).scan(ctx, unfenced{})
@@ -2097,7 +2098,7 @@ func TestAForwardToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
 // that holder on that same key, wait behind the forward, and reach the holder only once the
 // comment's own copy has.
 func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
@@ -2378,7 +2379,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 	}
 
 	t.Run("the pinned session's own copies are left to its mention", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		rig, pinned, other, commentID, comment, apart := staged(t, "sent")
 
 		holding(t, rig.deps()).scan(ctx, unfenced{})
@@ -2401,7 +2402,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 	})
 
 	t.Run("a pinned session whose mention failed is published to under that mention's key", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		rig, pinned, other, commentID, comment, apart := staged(t, "failed")
 
 		holding(t, rig.deps()).scan(ctx, unfenced{})
@@ -2460,7 +2461,7 @@ func TestAFallbackRoleCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
 	roleTopic := contracts.RoleTopicPrefix + role
 
 	t.Run("the holder the pass resolves", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		rig := newRoleRig(t)
 		// The second mentioned session claimed the role between the comment's write and this
 		// pass, so the pass resolves it as the holder and forwards the held copy to it.
@@ -2493,7 +2494,7 @@ func TestAFallbackRoleCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
 	})
 
 	t.Run("the holder that claims the role under the keep", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		rig := newRoleRig(t)
 		// Nobody holds the role while the pass decides the row, so its copy is kept for the
 		// role's next holder, and the second mentioned session is that holder, claiming the role
@@ -2580,7 +2581,7 @@ func TestAFallbackCopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) 
 	}
 
 	t.Run("a live mention holds the keep until it settles", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		database, publisher, deps, commentID := keptFor(ctx, t, "pending")
 
 		before := databaseNow(t, database)
@@ -2635,7 +2636,7 @@ func TestAFallbackCopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) 
 	})
 
 	t.Run("an attempt live past its lease lets the keep proceed", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		database, publisher, deps, commentID := keptFor(ctx, t, "resumed")
 
 		bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
@@ -2702,7 +2703,7 @@ func TestAFallbackCopyForwardedToALiveHolderWaitsForThatHoldersOwnMention(t *tes
 	}
 
 	t.Run("the holder's live mention holds the forward until it settles", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		rig, recv, deps, commentID := heldFor(ctx, t, "pending")
 
 		before := databaseNow(t, rig.database)
@@ -2756,7 +2757,7 @@ func TestAFallbackCopyForwardedToALiveHolderWaitsForThatHoldersOwnMention(t *tes
 	})
 
 	t.Run("an attempt live past its lease lets the forward proceed", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		rig, recv, deps, commentID := heldFor(ctx, t, "resumed")
 
 		bareOutbox(deps, holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
@@ -2828,7 +2829,7 @@ func TestAFallbackCopyWhoseRoleHolderIsNotReachedStaysPendingUnderItsHolder(t *t
 	roleTopic := contracts.RoleTopicPrefix + role
 
 	t.Run("the holder has not heartbeated", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		var logged lockedBuffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		rig := newRoleRig(t)
@@ -2850,7 +2851,7 @@ func TestAFallbackCopyWhoseRoleHolderIsNotReachedStaysPendingUnderItsHolder(t *t
 	})
 
 	t.Run("the role's claim could not be read", func(t *testing.T) {
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		var logged lockedBuffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		rig := newRoleRig(t)
@@ -2888,7 +2889,7 @@ func TestAFallbackCopyWhoseRoleHolderIsNotReachedStaysPendingUnderItsHolder(t *t
 // session answers one.
 func TestAFallbackCopyTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	ack := clocktest.New(time.Time{})
 	rig := newRoleRigWithAckClock(t, ack)
 	const role, holder = "reviewer", "ses_fallback_unacknowledged"
@@ -2950,7 +2951,7 @@ func (unconfirmedForwardSender) Request(subject string, _ contracts.Envelope, _ 
 // the other.
 func TestAFallbackForwardWhosePublishWasNotConfirmedIsCountedFailed(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_fallback_unconfirmed"
 	roleTopic := contracts.RoleTopicPrefix + role

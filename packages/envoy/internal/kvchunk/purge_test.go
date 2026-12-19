@@ -5,13 +5,14 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // malformedChunkKeys are keys under the chunk prefix that no write of this build makes, and that any
@@ -37,7 +38,7 @@ var malformedChunkKeys = []string{
 // control: it is purged.
 func TestAMalformedChunkKeyIsRefusedAndPurgesNothing(t *testing.T) {
 	conn := kvchunktest.SmallPayloadNATS(t)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -48,7 +49,7 @@ func TestAMalformedChunkKeyIsRefusedAndPurgesNothing(t *testing.T) {
 	record := []byte(`{"topics":["` + strings.Repeat("x", 3*kvchunktest.MaxPayload) + `"]}`)
 	written, err := kvchunk.Write(t.Context(), kv, "live", record, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
 		return kv.Put("live", head)
-	}, time.Now, slog.Default(), "record", nil)
+	}, stillClock(), slog.Default(), "record", nil)
 	if err != nil || !written.Layout.Chunked() {
 		t.Fatalf("store a chunked record: %+v (%v)", written, err)
 	}
@@ -61,8 +62,11 @@ func TestAMalformedChunkKeyIsRefusedAndPurgesNothing(t *testing.T) {
 		return len(info.State.Subjects)
 	}
 	before := subjects()
+	// The purges run under the test's own deadline: PurgeMarkers bounds each request whose context
+	// names no deadline by bus.RequestTimeout on the wall clock (markers.go), which no option of the
+	// held client reaches.
 	for _, key := range malformedChunkKeys {
-		if purged, err := kvchunk.PurgeMarkers(t.Context(), kv, []string{key}); err == nil || purged != 0 {
+		if purged, err := kvchunk.PurgeMarkers(testwait.Context(t), kv, []string{key}); err == nil || purged != 0 {
 			t.Fatalf("a purge of the malformed chunk key %q answered %d purged (%v), want it refused", key, purged, err)
 		}
 		if after := subjects(); after != before {
@@ -75,7 +79,7 @@ func TestAMalformedChunkKeyIsRefusedAndPurgesNothing(t *testing.T) {
 	if err := kv.Delete(replaced); err != nil {
 		t.Fatalf("delete a chunk: %v", err)
 	}
-	if purged, err := kvchunk.PurgeMarkers(t.Context(), kv, []string{replaced}); err != nil || purged != 1 {
+	if purged, err := kvchunk.PurgeMarkers(testwait.Context(t), kv, []string{replaced}); err != nil || purged != 1 {
 		t.Fatalf("a purge of the well-formed chunk key %s answered %d purged (%v), want 1", replaced, purged, err)
 	}
 	if after := subjects(); after != before-1 {

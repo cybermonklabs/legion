@@ -20,7 +20,7 @@ const (
 	readWritesUnset readWrites = iota
 	// readWritesNothing is a read. Wherever its writes run, on the request's own context or on
 	// the server's context in work the request starts or waits on, such a route writes nothing
-	// but these nine:
+	// but these caches and proofs:
 	//
 	//   - the insert into dpop_proofs that spends a broker token's proof;
 	//   - the update of a personal token's last_used_at;
@@ -30,6 +30,14 @@ const (
 	//   - a project's term statistics refresh, in search_term_stats, search_term_totals and
 	//     search_term_queue;
 	//   - the GitHub client recording GitHub's rate limit in github_rate_limits;
+	//   - GitHub snippet bytes, ref resolutions, visibility decisions, reader proofs and read claims,
+	//     in github_snippet_files, github_snippet_refs, github_repository_visibility,
+	//     github_reader_proofs, github_repository_generations and github_read_claims;
+	//   - the refresh of a linked GitHub account's expired access token, in github_connections
+	//     (store.GitHubConnections.Refresh): its claim of the connection, and then the rotated
+	//     sealed token pair, reconnect_required with both tokens removed, or the claim's release
+	//     where GitHub spent nothing. Only a verified browser person's read reaches it
+	//     (snippetReader), never a read-only token's;
 	//   - a compaction's rewrite and delete in doc_updates and doc_compaction_owed;
 	//   - a search's record, the insert into search_records each search the search routes serve
 	//     makes once it has answered (storeSearchRecord), so a read-only token still searches.
@@ -232,8 +240,14 @@ const asOfNoHistoryWriteDescription = "This route keeps no history and answers t
 
 // asOfSearchAtACut is what both search rows answer at a cut (search.go, the past-time legs).
 const asOfSearchAtACut = "At a cut the search reads the text that each item had at the cut: the keyword legs read the keyword table of past text, " +
-	"and the document leg reads each document's newest version at the cut. " +
-	"The meaning legs use the window of an item only when the item did not change after the cut, and the window was embedded by then with the query's model. " +
+	"and the document keyword leg reads each document's newest version at the cut. " +
+	"A search at a past time finds comments and documents by their words alone. " +
+	"Their hits have no own-window meaning score and no block_id. " +
+	"A search at a cut of only comments, documents or both takes no meaning slot and makes no embedding call. " +
+	"Its keyword answer has no degraded marker, even with no configured embedder. " +
+	"Issues, asks and messages still match by words and meaning. " +
+	"Their meaning legs use an item's window only when the item did not change after the cut. " +
+	"The window must have been embedded by then with the query's model. " +
 	"A post deleted after the cut gives no hit and no snippet. " +
 	"Its keyword legs match what websearch_to_tsquery matches, so a keyword hit holds each plain word of a query that writes no OR, and its meaning legs hold their hits to none of the query's words; total counts every match, with no cap and no total_capped. " +
 	"Until the fill of the keyword table reaches the cut, a search at the cut is 409 " + contracts.DispatchAsOfSearchNotFilled + ". " +

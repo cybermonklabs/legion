@@ -13,6 +13,5 @@ go_test(
     srcs = ["testtypes_test.go"],
     deadline = 900,  # keep
     embed = [":testtypes"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
 )

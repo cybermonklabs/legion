@@ -39,9 +39,8 @@ const (
 // catch-up, and the settlement's writes beyond the ask it opens, each the real site reached as its
 // own lock-step driver reaches it, over the rig the drives before them wrote (importedDrives). They
 // run in this order: alice's answer of the ask a session opened; the close of an issue of its own
-// holding an open ask, and its reopen; the delete of an issue's document holding an open block ask,
-// its restore on the open issue, and its restore on the closed issue after a close and a second
-// delete; alice's Keep of a decision a session uploaded; an upload of a decision in a document of
+// holding an open ask, and its reopen; alice's Keep of a decision a session uploaded; an upload of a
+// decision in a document of
 // more blocks than a write indexes in its own request, which writes the decision through the
 // typed-node pass on its own; the settlement of a copy of the notes' ask block on a document of its
 // own; the settlement of an ask block whose question a person's edit emptied; the settlement that
@@ -56,12 +55,11 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	// What each drive's Ready writes for the drive and its check: the issue the close and the
-	// reopen take, the issue and document the delete and restores take, the document the Keep keeps
-	// a decision of and the decision's sum, the copy, the document whose ask block is emptied and
-	// that ask, the document the carry settles and its approval request, the document whose answered
-	// ask a person removes and that ask, the document an upload leaves as it was, and the project
-	// the decisions step converts.
-	var closing, docIssue, deletedDoc, choices, choiceSum, copied, invalid, invalidAsk, carried, request, removal, removedAsk, unchanged string
+	// reopen take, the document the Keep keeps a decision of and the decision's sum, the copy, the
+	// document whose ask block is emptied and that ask, the document the carry settles and its
+	// approval request, the document whose answered ask a person removes and that ask, the document
+	// an upload leaves as it was, and the project the decisions step converts.
+	var closing, choices, choiceSum, copied, invalid, invalidAsk, carried, request, removal, removedAsk, unchanged string
 	// The token of the version same.md's replacement replaces, read before its drive.
 	var unchangedBase map[string]string
 	const decided = "DECIDE"
@@ -112,58 +110,6 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			{graphstore.KindAsk, graphstore.TupleAnswerState}: {"ask_opened"},
 			{graphstore.KindAsk, graphstore.TupleResolution}:  {"ask_resolved"},
 		},
-	}, {
-		// The delete of an issue's document holding an open block ask, which withdraws that ask as
-		// document_deleted (withdrawDocumentAsks).
-		Name: "api/issue_ask_lifecycle.go#withdrawDocumentAsks", Database: r.database,
-		Sites: []string{"api/issue_ask_lifecycle.go#withdrawDocumentAsks", "asks/settle.go#Queue"},
-		Ready: func(t *testing.T) {
-			docIssue = decoded[model.Issue](t, r.request(t, http.MethodPost, "/api/v1/issues", map[string]any{
-				"project": "SIZE", "title": "What a document delete withdraws", "force": true,
-			}, "alice", http.StatusCreated)).Key
-			deletedDoc = decoded[struct {
-				Artifact model.Artifact `json:"artifact"`
-			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+docIssue+"/artifacts", map[string]any{
-				"name":    "withdrawn.md",
-				"content": ":::ask{#doc-withdraw-ask}\nDoes the delete withdraw this?\n:::\n",
-			}, "alice", http.StatusCreated)).Artifact.ID
-			r.settledAsk(t, deletedDoc, "doc-withdraw-ask")
-			if err := r.documents.SettleIssueDocuments(ctx, docIssue); err != nil {
-				t.Fatalf("settle the documents of %s: %v", docIssue, err)
-			}
-		},
-		Drive: func(t *testing.T) {
-			r.request(t, http.MethodDelete, "/api/v1/artifacts/"+deletedDoc, nil, "alice", http.StatusNoContent)
-		},
-		Counts: resolutionCounted,
-	}, {
-		// The restore of that document on the open issue, which reopens the ask its delete withdrew
-		// (restoreDocumentAsks -> queueRestoredAskEvents).
-		Name: "api/issue_ask_lifecycle.go#queueRestoredAskEvents, restoring a document", Database: r.database,
-		Sites: []string{"api/issue_ask_lifecycle.go#queueRestoredAskEvents", "asks/settle.go#Queue"},
-		Drive: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/artifacts/"+deletedDoc+"/restores", nil, "alice", http.StatusOK)
-		},
-		// The restore appends the ask's ask.opened, under which its answer_state is open again, and
-		// the retraction of the document_deleted resolution.
-		Counts: map[graphcensus.StoredKind][]string{
-			{graphstore.KindAsk, graphstore.TupleAnswerState}: {"ask_opened"},
-			{graphstore.KindAsk, graphstore.TupleResolution}:  {"ask_resolved"},
-		},
-	}, {
-		// The restore of that document on the closed issue, after the issue's close withdrew the
-		// ask and a second delete rewrote it to document_deleted: restoreDocumentAsks's closed
-		// branch rewrites it back to withdrawn under a quiet ask.resolved.
-		Name: "api/issue_ask_lifecycle.go#restoreDocumentAsks", Database: r.database,
-		Sites: []string{"api/issue_ask_lifecycle.go#restoreDocumentAsks", "asks/settle.go#Queue"},
-		Ready: func(t *testing.T) {
-			r.request(t, http.MethodPatch, "/api/v1/issues/"+docIssue, map[string]any{"status": "done"}, "alice", http.StatusOK)
-			r.request(t, http.MethodDelete, "/api/v1/artifacts/"+deletedDoc, nil, "alice", http.StatusNoContent)
-		},
-		Drive: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/artifacts/"+deletedDoc+"/restores", nil, "alice", http.StatusOK)
-		},
-		Counts: resolutionCounted,
 	}, {
 		// alice's Keep of a decision a session uploaded (keepDecisionNode), at the text_sha256 the
 		// issue's decisions read serves.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The port of this repository's four private-name rules, proved by comparison rather than by
+# The port of this repository's three private-name rules, proved by comparison rather than by
 # assertion: both engines exist at this head, so every case below runs through
 # .github/scripts/check-private-names.sh — the frozen shell script, which this test never edits —
 # and through the rule file .github/private-names.toml as the `legion` binary runs it, and the two
@@ -19,7 +19,7 @@
 # that the rule file alone decides every verdict here; with no check resolvable the command
 # answers 2 (a setup failure) and nothing would be compared.
 #
-# The corpus is .github/scripts/check-private-names.test.sh's, case for case: its 16 rule cases
+# The corpus is .github/scripts/check-private-names.test.sh's, case for case: its 15 rule cases
 # are ported here with the mapping table below, and its 13 argument-handling cases are run too,
 # each one recording what the engine does instead of the frozen script's own path handling, which
 # the engine replaces rather than inherits. Its pull-request-text cases belong to check-pr-text.sh,
@@ -29,7 +29,7 @@
 # is handed, but with the tree run's reading: the bare reading is CI's alone on purpose, since
 # porting it would refuse agents' own writes, and that is not asked for. Its term-list cases
 # belong to a rule with no port (below).
-# Beyond the corpus the five rules are driven over a file's content and over a file's path, the
+# Beyond the corpus the four rules are driven over a file's content and over a file's path, the
 # conditional allow-list with each half holding alone, and the frozen script's own selection rules
 # one by one.
 #
@@ -58,8 +58,7 @@
 #
 # Run from anywhere: .github/scripts/check-private-names-port.test.sh, or with
 # PRIVATE_NAMES_PORT_LEGION=<a legion binary of this head> to take that binary rather than build one.
-# CI runs it in ci.yaml's private-names-port job (.github/workflows/ci-job-private-names-port.yaml),
-# as `bazel test //.github/scripts:check_private_names_port_test`.
+# CI runs it as //.github/scripts:check_private_names_port_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -128,11 +127,12 @@ git init --quiet --bare "$remote_url"
 # the engine runs from each fixture's own directory.
 export LEGION_PRIVATE_NAME_RULES_FILE="$rule_file"
 
-# The frozen script's fifth rule, the deployment's own term list (PRIVATE_NAME_TERMS, an Actions
-# secret), has no port: no rule file of a public repository can spell those terms, and this job
-# holds no private-name terms and no release credential, and receives only the three cache
-# secrets. So every case runs the frozen script with no list on a pull request's event,
-# where it runs the four rules it spells and warns that it did (a line read_frozen does not read).
+# The frozen script's fourth rule, the deployment's own term list (PRIVATE_NAME_TERMS, an Actions
+# secret), has no port: no rule file of a public repository can spell those terms, and the test
+# leg of ci.yaml that runs this suite holds no private-name terms and no release credential, and
+# receives only the four R2 cache secrets. So every case runs the frozen script with no list on a
+# pull request's event, where it runs the three rules it spells and warns that it did (a line
+# read_frozen does not read).
 # Whatever list or event the job's own environment holds is replaced, never read, and with no
 # tracing, which would print a term once a case sets one.
 set +x
@@ -142,8 +142,8 @@ unset PRIVATE_NAME_TERMS
 # The names the rules hunt are assembled from the pieces below, so this file holds none of them
 # whole and the guard scans it like any other file. The two that are this repository's own are
 # split the way private-names.toml splits its own patterns; every host and tailnet below is
-# invented, and the reserved names (the example host, the example tailnet) stand only in the
-# cases that prove they pass.
+# invented, and the reserved name (the example host) stands only in the cases that prove it
+# passes.
 repo="agent""-c"
 repo_snake="agent""_c"
 repo_joined="agent""c"
@@ -164,8 +164,6 @@ example_host_suffix="example"
 vendored_nats="packages/claude-envoy/dist/envoy-channel.js"
 tailnet_suffix="ts.net"
 tailnet_label="quiet-harbor"
-tailnet_machine="mossy-lantern"
-tailnet_example="example-tailnet"
 
 # ---------------------------------------------------------------------------------------------
 # The mapping table: each class the frozen script labels a finding with, and the rule of
@@ -179,7 +177,6 @@ tailnet_example="example-tailnet"
 #   names the private deployment repository or its Dispatch project key | content | repository_rule
 #   names the company                                                   | content | company_rule, proper_noun_rule
 #   names a private internal host                                       | content | private_host_rule
-#   names a Tailscale MagicDNS host                                     | content | tailnet_host_rule
 #   ... or its Dispatch project key in its path                         | path    | repository_rule_path
 #   names the company in its path                                       | path    | company_rule_path, proper_noun_rule_path
 rules_of() {
@@ -187,7 +184,6 @@ rules_of() {
     'names the private deployment repository or its Dispatch project key') echo "repository_rule" ;;
     'names the company') echo "company_rule proper_noun_rule" ;;
     'names a private internal host') echo "private_host_rule" ;;
-    'names a Tailscale MagicDNS host') echo "tailnet_host_rule" ;;
     'names the private deployment repository or its Dispatch project key in its path') echo "repository_rule_path" ;;
     'names the company in its path') echo "company_rule_path proper_noun_rule_path" ;;
     *) return 1 ;;
@@ -197,7 +193,6 @@ mapped_labels=(
   'names the private deployment repository or its Dispatch project key'
   'names the company'
   'names a private internal host'
-  'names a Tailscale MagicDNS host'
   'names the private deployment repository or its Dispatch project key in its path'
   'names the company in its path'
 )
@@ -452,29 +447,16 @@ check "bare-host: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)
 # allows in the one bundle that vendors it — is the conditional allow-list, driven below where
 # both of its halves can be driven.
 
-echo "rule case 6: a Tailscale MagicDNS host, whatever its case"
-# shellcheck disable=SC2034 # read by name through compare_each's nameref
-tailnet_hosts=(
-  "https://nats.$tailnet_label.$tailnet_suffix:4222"
-  "https://nats.${tailnet_label^^}.$tailnet_suffix:4222"
-  "https://nats.$tailnet_label.${tailnet_suffix^^}"
-  "https://a.$tailnet_example.$tailnet_suffix and https://b.$tailnet_label.$tailnet_suffix"
-  "see _nats.$tailnet_label.${tailnet_suffix}_ in italics"
-  "NATS_$tailnet_label.$tailnet_suffix"
-  "https://$tailnet_machine.$tailnet_label.$tailnet_suffix"
-)
-compare_each tailnet tailnet_hosts
+echo "rule case 6: a Tailscale MagicDNS host passes on both sides, since no rule reads it"
+compare tailnet "$(printf 'https://nats.%s.%s:4222\nNATS_%s.%s' \
+  "$tailnet_label" "$tailnet_suffix" "$tailnet_label" "$tailnet_suffix")"
+check "tailnet: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 
-echo "rule case 7: the reserved example tailnet passes, under any machine name"
-compare example-tailnet "$(printf 'https://nats.%s.%s:4222\nhttps://%s.%s.%s\nnats://<tailnet>.%s:4222\nnats://<name>.<tailnet>.%s:4222\nhost.%s.%swork, a longer word the boundary must not mistake for one' \
-  "$tailnet_example" "$tailnet_suffix" "$tailnet_machine" "$tailnet_example" "$tailnet_suffix" \
-  "$tailnet_suffix" "$tailnet_suffix" "$tailnet_label" "$tailnet_suffix")"
-
-echo "rule case 8: identifiers that merely start with those letters, and the English word, pass"
+echo "rule case 7: identifiers that merely start with those letters, and the English word, pass"
 compare lookalikes "$(printf 'agentCursor AgentConversationPage subagentContext agentCount agentCalls agentCard\nleaveAgentComposer AGENT_COMPOSER_SELECTOR agent-composer agent-cursor agent-card agent-credentials\nagent cards, an agent class, the agents C and D\nThe models may take a different %s in tool calling; %s, plotted. %sPlot.' \
   "$company" "$company" "$company_proper")"
 
-echo "rule case 9: the frozen script names the file, the line and the class; the engine names the text too"
+echo "rule case 8: the frozen script names the file, the line and the class; the engine names the text too"
 compare quiet "the $repo repository"
 check "the frozen script names the file and the line" \
   "$(contains "$frozen_out" '^::error file=docs/notes.md,line=1::docs/notes.md:1:')"
@@ -482,19 +464,19 @@ check "the frozen script does not repeat the name" "$(is "$(contains "$frozen_ou
 check "the engine names the record it refused" "$(contains "$door_out" '^  the title: names the private deployment repository')"
 check "the engine names the match as written, and the line of the record it stands on" \
   "$(contains "$door_out" "^  the title: names the private deployment repository or its Dispatch project key: matched \"[^\"]*${repo}[^\"]*\" on line 1: \"the $repo repository\"\$")"
-note "rule-9-record" "names the file and the line a hit is on, and never the text" \
+note "rule-8-record" "names the file and the line a hit is on, and never the text" \
   "names the record of the write (for a text its title or its body), the text that matched and the line of that record it stands on" \
   "the engine scans a write's records, not a checkout's files, so its line counts from the record's first line; it shows the text because the agent it refuses wrote that text, and this suite reads the class alone out of its report"
 
-echo "rule case 10: a line naming two classes"
+echo "rule case 9: a line naming two classes"
 compare both "$repo, by $company_proper Labs"
 check "the frozen script counts one finding" "$(contains "$frozen_out" '^check-private-names: 1 finding(s)')"
 check "the engine names both classes" "$(is "$(printf '%s\n' "$door_classes" | wc -l)" 2)"
-note "rule-10-two-classes" "reports one class for a line (sort -u over the file and the line)" \
+note "rule-9-two-classes" "reports one class for a line (sort -u over the file and the line)" \
   "reports every class of a record" \
   "a verdict both agree on; the engine's report is the longer one, and no class is lost"
 
-echo "rule case 11: a file git has not been told about, and an ignored one"
+echo "rule case 10: a file git has not been told about, and an ignored one"
 untracked=$(mktemp -d "$work/untracked.XXXX")
 mkdir -p "$untracked/.github/scripts" "$untracked/docs"
 ln -s "$frozen_script" "$untracked/.github/scripts/check-private-names.sh"
@@ -508,7 +490,7 @@ status=$?
 set -e
 read_frozen "$out" "$status"
 check "the frozen script refuses a file git has not been told about" "$(is "$frozen_status" 1)"
-note "rule-11-untracked" "scans a file git has not been told about" \
+note "rule-10-untracked" "scans a file git has not been told about" \
   "never sees it: a file no commit holds is in no push, and no publisher hands it to the text door" \
   "the guard checks what a write would publish, so an unadded file is caught at the push that adds it"
 printf 'dist/\n' > "$untracked/.gitignore"
@@ -570,21 +552,21 @@ compare_file() {
   agree "$name"
 }
 
-echo "rule case 12: a file git tracks under an ignored path"
+echo "rule case 11: a file git tracks under an ignored path"
 root=$(push_fixture tracked-ignored)
 printf 'notes/\n' > "$root/.gitignore"
 git -C "$root" add .gitignore
 git -C "$root" commit -q -m "chore: ignore notes"
 compare_file tracked-ignored "$root" "notes/report.md" "$key-7"
 
-echo "rule case 13: a name in a file's path"
+echo "rule case 12: a name in a file's path"
 root=$(push_fixture path-name)
 compare_file path-name "$root" "docs/notes/$key-7-runbook.md" "clean text"
 check "the frozen script masks the component" "$(contains "$frozen_out" 'docs/notes/<name>')"
 check "the frozen script does not print it" "$(is "$(contains "$frozen_out" "$key")" false)"
 check "the engine names the path as written" \
   "$(contains "$door_out" "^  docs/notes/$key-7-runbook\.md: names the private deployment repository or its Dispatch project key in its path: matched the path\$")"
-note "rule-13-path-as-written" "masks the component of a path that names something private" \
+note "rule-12-path-as-written" "masks the component of a path that names something private" \
   "names the path as written" \
   "the agent the guard refuses named the file itself, and no code of the guard masks a name; this suite reads the class alone out of the report"
 
@@ -593,7 +575,7 @@ compare_file path-name-dir "$root" "docs/${company_proper}/notes.md" "clean text
 check "a directory component naming the company is named as written" \
   "$(contains "$door_out" "^  docs/$company_proper/notes\.md: names the company in its path: matched the path\$")"
 
-echo "rule case 14: a non-ASCII file name reaches the rules unquoted"
+echo "rule case 13: a non-ASCII file name reaches the rules unquoted"
 root=$(push_fixture path-name-dash)
 compare_file path-name-dash "$root" "docs/$repo_en_dash.md" "clean text"
 check "the engine names it as written" \
@@ -602,7 +584,7 @@ root=$(push_fixture path-unicode)
 compare_file path-unicode "$root" "docs/café.md" "$key-7"
 check "the engine names the file as it is, unquoted" "$(contains "$door_out" '^  docs/café\.md: ')"
 
-echo "rule case 15: lockfiles and binary files"
+echo "rule case 14: lockfiles and binary files"
 root=$(push_fixture skipped-lockfile)
 mkdir -p "$root/docs"
 printf '"%s": "sha512-%s"\n' "$repo" "$key" > "$root/bun.lock"
@@ -765,13 +747,12 @@ note "arg-19-to-28-paths" \
   "answers the same for the same write from every one of those directories, and reads an argument starting with '-' as a flag" \
   "the write reaches the engine on its standard input or through the repository the hook runs in, so none of that resolution has an input to work on"
 
-echo "beyond: each of the five rules over a file's content"
+echo "beyond: each of the four rules over a file's content"
 content_rules=(
   "repository_rule|names the private deployment repository or its Dispatch project key|the $repo repository"
   "company_rule|names the company|$company.$labs"
   "proper_noun_rule|names the company|the $company_proper team"
   "private_host_rule|names a private internal host|https://$host_label.$internal.$host_suffix"
-  "tailnet_host_rule|names a Tailscale MagicDNS host|https://$tailnet_machine.$tailnet_label.$tailnet_suffix"
 )
 for row in "${content_rules[@]}"; do
   IFS='|' read -r id label text <<< "$row"
@@ -779,7 +760,7 @@ for row in "${content_rules[@]}"; do
   check "content-$id: the engine gives that rule's class" "$(grep -q -x -F -- "$label" <<< "$door_classes" && echo true || echo false)"
 done
 
-echo "beyond: each of the five rules over a file's path"
+echo "beyond: each of the four rules over a file's path"
 path_rules=(
   "repository_rule_path|names the private deployment repository or its Dispatch project key in its path|docs/$key-7/notes.md"
   "company_rule_path|names the company in its path|docs/$company$labs/notes.md"
@@ -800,19 +781,8 @@ frozen_tree "$root"
 check "the frozen script passes a host-shaped file name with clean content" "$(is "$frozen_status" 0)"
 check "the engine refuses it" "$(is "$door_status" 3)"
 note "path-host-shaped-name" "reads a path with its first three rules only, so a host-shaped file name passes" \
-  "reads an added path as a text as well as a path, so all five rules see it and this one is refused" \
+  "reads an added path as a text as well as a path, so all four rules see it and this one is refused" \
   "a tightening, not a loss: the guard refuses more than the script did, and the class is the host rule's"
-root=$(push_fixture path-rule-tailnet)
-printf 'clean text\n' > "$root/$tailnet_label.$tailnet_suffix.md"
-git -C "$root" add -A
-git -C "$root" commit -q -m "chore: add a file"
-push_door "$root"
-frozen_tree "$root"
-check "the frozen script passes a tailnet-shaped file name with clean content" "$(is "$frozen_status" 0)"
-check "the engine refuses it" "$(is "$door_status" 3)"
-note "path-tailnet-shaped-name" "reads a path with its first three rules only, so a tailnet-shaped file name passes" \
-  "reads an added path as a text as well as a path, so this one is refused" \
-  "the same tightening as the host-shaped name above"
 
 echo "beyond: a directory entry holding no scanned file"
 root=$(arg_fixture dir-entry)
@@ -898,7 +868,7 @@ frozen_tree "$root"
 check "the frozen script skips go.sum as well" "$(is "$frozen_status" 0)"
 check "the engine refuses the line it added, as the lockfile divergence above says" "$(is "$door_status" 3)"
 
-echo "rule case 16: the suite's own output never names a private thing"
+echo "rule case 15: the suite's own output never names a private thing"
 exec 1>&3 2>&4
 wait "$tee_pid" 2> /dev/null || true
 frozen_self=0

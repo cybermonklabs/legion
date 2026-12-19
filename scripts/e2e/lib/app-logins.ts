@@ -15,7 +15,8 @@
 //     defaults to https://api.github.com, the one the daemon calls. An App whose id is not the
 //     configured app_id is refused, naming both ids, and so is an App without the write permission
 //     its role's work needs (roleWrites). Two roles on one App are refused unless `github_apps`
-//     sets one_app_for_both_roles: true, as the daemon refuses them at boot.
+//     sets one_app_for_both_roles: true, as the daemon refuses them at boot; under it a review role
+//     the block leaves out is the implement App, as the daemon reads it.
 //
 // An App's credential is one of the two command fields, and exactly one of them, as the daemon
 // admits exactly one (internal/config, readGitHubApp):
@@ -76,7 +77,9 @@ function member(value: unknown, key: string): unknown {
 }
 
 /** The Apps of `roles` that `github_apps` configures in the legion.yaml text `text`, or a throw
- * naming the role whose id is missing, or whose credential fields are neither one nor a command. */
+ * naming the role whose id is missing, or whose credential fields are neither one nor a command.
+ * Under one_app_for_both_roles a review role the block leaves out is the implement App, as the
+ * daemon reads it (internal/config, readGitHubApps). */
 export function appCredentialSources(
   text: string,
   roles: readonly AppRole[] = appRoles
@@ -85,7 +88,10 @@ export function appCredentialSources(
   if (apps === undefined || apps === null || typeof apps !== "object") {
     throw new Error("the config has no github_apps");
   }
-  const source = (role: AppRole): AppCredentialSource => {
+  const oneApp = member(apps, "one_app_for_both_roles") === true;
+  const source = (asked: AppRole): AppCredentialSource => {
+    const role =
+      asked === "review" && oneApp && member(apps, "review") === undefined ? "implement" : asked;
     const app = member(apps, role);
     const appId = member(app, "app_id");
     if (typeof appId !== "string" && typeof appId !== "number") {
@@ -626,9 +632,9 @@ export async function appLogin(
   return login;
 }
 
-/** Whether `github_apps` in the legion.yaml text `text` sets `one_app_for_both_roles: true`, the
- * test deployment's setting under which one App runs both roles (internal/config,
- * readGitHubApps). Only a YAML boolean true counts. */
+/** Whether `github_apps` in the legion.yaml text `text` sets `one_app_for_both_roles: true`, a
+ * project's switch under which one App runs both roles (internal/config, readGitHubApps). Only a
+ * YAML boolean true counts. */
 function oneAppForBothRoles(text: string): boolean {
   return member(member(Bun.YAML.parse(text), "github_apps"), "one_app_for_both_roles") === true;
 }

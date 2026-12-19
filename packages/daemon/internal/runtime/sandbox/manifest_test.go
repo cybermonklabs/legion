@@ -3542,8 +3542,7 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 				t.Errorf("the session is %q, want a version 4 uuid", session)
 			}
 			claude := func(generation uint64) string {
-				return "/legion/scratch/state/" + string(spec.Role) + "/legion-claude-code/g" + strconv.FormatUint(generation, 10) +
-					"/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
+				return "/legion/scratch/state/" + string(spec.Role) + "/legion-claude-code/g" + strconv.FormatUint(generation, 10) + "/claude"
 			}
 			want := []string{
 				recorder.path, "claude-bridge", "--", claude(spec.Generation),
