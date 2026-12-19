@@ -149,12 +149,7 @@ theorem eventKeeps_settle : EventKeeps step EventSettle := by
 #guard_msgs in #print axioms eventKeeps_workPoint
 /-- info: 'Workflow.ProgressEventsWhole.eventKeeps_awaitAgent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_awaitAgent
-/--
-info: 'Workflow.ProgressEventsWhole.eventKeeps_pullRequest' depends on axioms: [propext,
- sorryAx,
- Classical.choice,
- Quot.sound]
--/
+/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_pullRequest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_pullRequest
 /-- info: 'Workflow.ProgressEventsWhole.eventKeeps_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_settle
