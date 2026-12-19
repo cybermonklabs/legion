@@ -33,10 +33,6 @@
 #   - a-write-that-names-another-session-is-refused: a step write sent with the agent's bearer
 #     and the actor ses_step_agent is refused 403 STEP_WRITER and leaves no record; control: the
 #     same body with the daemon's own credential and the actor legion-daemon:<PROJECT> is taken.
-# Each read of the runs also wants each step and the retro to print
-# `set stand-in/model answered stand-in/model=1(100%)`: each agent answers once a run. The merge
-# prints `set - answered unknown`, since its agent never registers and no read of its calls is
-# answered.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as
@@ -48,8 +44,8 @@
 # create) and drops it on exit. That server must be this machine's: prerequisites reads the DSN
 # with lib/loopback-dsn.sh's require_loopback_dsn and refuses a host that is not 127.0.0.1,
 # localhost or ::1 with exit 2, before it builds or starts anything. This script starts no
-# database. The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one
-# installed with `go install`. STEP_RECORDS_EVIDENCE_DIR (default a fresh directory under TMPDIR,
+# database. The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the one built
+# at packages/envoy's pin. STEP_RECORDS_EVIDENCE_DIR (default a fresh directory under TMPDIR,
 # or /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's log, the
 # daemon's, Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a
 # deployed Dispatch. The run around the driver is lib/live-daemon-proof.sh's.

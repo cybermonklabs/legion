@@ -12,10 +12,12 @@ import {
   patchIssue,
 } from "./api";
 import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
-import { listTrigger, openDisplayMenu, openFilterPanel, pickFromList } from "./filters";
+import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
 import { drawer } from "./inbox-drawer";
+import { pressDone } from "./inbox-filter";
 import {
+  DONE,
   inboxList,
   inboxPane,
   paneScroller,
@@ -31,8 +33,8 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { bandHeadings, drawnIds } from "./inbox-view";
+import { showLoadedRow } from "./inbox-window";
 import { READING_PANE_WIDTH } from "./reading-pane";
-import { expandedState } from "./settled";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -79,22 +81,6 @@ async function dismissedPage(
   expect(loaded).toHaveLength(count);
   await expect(row(page, loaded[0] ?? "")).toBeVisible();
   return { loaded, page };
-}
-
-/** Scroll near a loaded row by its logical position, then let its drawn box finish the move. */
-async function showLoadedRow(page: Page, loaded: readonly string[], id: string): Promise<void> {
-  const index = loaded.indexOf(id);
-  expect(index).toBeGreaterThanOrEqual(0);
-  await page.mouse.move(0, 0);
-  await inboxList(page).evaluate(
-    (list, { count, index }) => {
-      const offset = (list.scrollHeight * index) / count;
-      if (window.innerWidth >= 1280) list.scrollTop = offset;
-      else window.scrollTo(0, window.scrollY + list.getBoundingClientRect().top + offset);
-    },
-    { count: loaded.length, index }
-  );
-  await row(page, id).scrollIntoViewIfNeeded();
 }
 
 /** Picks a loaded target even when scrolling it into view leaves the old selection undrawn. */
@@ -396,22 +382,13 @@ function pressesOf(posted: readonly Request[]): { restore: boolean; threads: str
   });
 }
 
-/** Picks one choice of the **View** menu's **Show** section and shuts the menu again. */
-async function chooseShow(page: Page, label: string): Promise<void> {
-  const menu = await openDisplayMenu(page);
-  const trigger = page.getByRole("button", { exact: true, name: "View" });
-  await menu.getByRole("group", { name: "Show" }).getByRole("radio", { name: label }).click();
-  if ((await expandedState("the View menu", trigger)) === "open") await trigger.click();
-  await expect(menu).toHaveCount(0);
-}
-
-/** Marks the last three loaded Dismissed rows, in reverse pointer order, and hands back their
+/** Marks the last three loaded Done rows, in reverse pointer order, and hands back their
  *  logical order and the preceding row. The window need not draw every loaded row. */
 async function markListEnd(
   page: Page,
   loaded: string[]
 ): Promise<{ drawn: string[]; landing: string; range: string[] }> {
-  await expect(page).toHaveURL(/show=dismissed/);
+  await expect(page).toHaveURL(/[?&]show=done(&|$)/);
   const drawn = loaded;
   expect(drawn.length, "the list loads at least five rows").toBeGreaterThanOrEqual(5);
   await showLoadedRow(page, loaded, loaded.at(-1) ?? "");
@@ -423,17 +400,17 @@ async function markListEnd(
   expect(await markedIds(page)).toEqual(range);
   await expect(
     bar(page).getByRole("button", { name: "Move to Inbox selected threads" }),
-    "the Dismissed view's bar offers Move to Inbox"
+    "Done's bar offers Move to Inbox"
   ).toHaveCount(1);
   await expect(
     bar(page).getByRole("button", { name: "Dismiss selected threads" }),
-    "the Dismissed view's bar offers no Dismiss"
+    "Done's bar offers no Dismiss"
   ).toHaveCount(0);
   return { drawn, landing: drawn.at(-4) ?? "", range };
 }
 
 // SLOW(>=2s): a Dismiss, three snoozes and a Move to Inbox over ten seeded rows, then 300
-// dismissed threads seeded and the Dismissed view scrolled to its 150th row.
+// dismissed threads seeded and Done scrolled to its 150th row.
 test("a shift-click selects the drawn rows between two checkboxes", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -504,10 +481,10 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     expect(dismisses).toHaveLength(1);
     await bar(page).getByRole("button", { name: "Clear selection" }).click();
 
-    // In the Dismissed view a range runs over the rows it has loaded, and one press of Move to
-    // Inbox names exactly those, which leave the view and stand in the Inbox again.
-    await chooseShow(page, "Dismissed");
-    await expect(page).toHaveURL(/show=dismissed/);
+    // In Done a range runs over the rows it has loaded, and one press of Move to Inbox names
+    // exactly those, which leave the view and stand in the Inbox again.
+    await pressDone(page, "done");
+    await expect(page).toHaveURL(/[?&]show=done(&|$)/);
     await expect(rows(page)).toHaveCount(run.length);
     const loaded = await drawnIds(inboxList(page));
     const back = loaded.slice(0, 3);
@@ -521,17 +498,20 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     expect([...restored].sort()).toEqual([...back].sort());
     expect(dismisses).toHaveLength(2);
     await expect(rows(page)).toHaveCount(loaded.length - back.length);
-    await chooseShow(page, "Inbox");
+    await pressDone(page, "inbox");
     for (const id of back) await expect(row(page, id)).toBeVisible();
 
     // The range covers loaded rows even after its anchor has left the drawn window.
     // Of 300 dismissed threads, the first page loads 200 and the range takes its first 150.
+    // The old ?show=dismissed address opens Done and is written back as ?show=done.
     const drill = await createIssue({ project: "CORE", title: "Dismissed drill" });
     await seedDismissedThreads({ count: 300, issueKey: drill.key, prefix: "Drill" });
     const firstPage = page.waitForResponse((response) => isDismissedPage(response));
     await page.goto("/?show=dismissed");
+    await expect(page).toHaveURL(/[?&]show=done(&|$)/);
     const loadedIds = pageIds((await (await firstPage).json()) as MyRepliesResponse);
     expect(loadedIds).toHaveLength(200);
+    await expect(rows(page).first()).toHaveAttribute("aria-setsize", String(loadedIds.length));
     const span = loadedIds.slice(0, 150);
     const spanFirst = span[0] ?? "";
     const spanLast = span.at(-1) ?? "";
@@ -1141,7 +1121,7 @@ test("a range Dismiss hands the focus to a row that stays", async ({ browser }) 
   }
 });
 
-// SLOW(>=2s): thirty-two dismissed threads seeded and the Dismissed view loaded, a range of four
+// SLOW(>=2s): thirty-two dismissed threads seeded and Done loaded, a range of four
 // marked, the list scrolled and one Move to Inbox pressed.
 test("a range action whose rows stood above the view hands the focus to the row after them and shows it whole", async ({
   browser,
@@ -1170,7 +1150,7 @@ test("a range action whose rows stood above the view hands the focus to the row 
     expect(await markedIds(page)).toEqual(range);
     await expect(
       bar(page).getByRole("button", { name: "Move to Inbox selected threads" }),
-      "the Dismissed view's bar offers Move to Inbox"
+      "Done's bar offers Move to Inbox"
     ).toHaveCount(1);
 
     // The list is scrolled until the four stand wholly above the view and the row after them
@@ -1259,7 +1239,7 @@ test("a range action whose rows stood above the view hands the focus to the row 
   }
 });
 
-// SLOW(>=2s): thirty-two dismissed threads seeded and the Dismissed view loaded, its last three
+// SLOW(>=2s): thirty-two dismissed threads seeded and Done loaded, its last three
 // rows marked, the list scrolled and one Move to Inbox pressed.
 test("a range action on the list's last rows hands the focus to the row before them and shows it whole", async ({
   browser,
@@ -1411,7 +1391,7 @@ test("the return to the row marked last takes the least scroll to its checkbox",
   }
 });
 
-// SLOW(>=2s): thirty-two dismissed threads seeded and the Dismissed view loaded, its last three
+// SLOW(>=2s): thirty-two dismissed threads seeded and Done loaded, its last three
 // rows marked, the list scrolled to leave the row before them wholly below the view, and one Move
 // to Inbox pressed.
 test("a range action whose next row stands wholly out of sight lands on that row and shows it whole", async ({
@@ -1682,7 +1662,7 @@ test("a range action with an unmarked row between its last rows hands the focus 
   }
 });
 
-// SLOW(>=2s): three dismissed threads seeded and the Dismissed view loaded, all three marked, one
+// SLOW(>=2s): three dismissed threads seeded and Done loaded, all three marked, one
 // Move to Inbox pressed and the shortcut help opened.
 test("a range action that leaves no row hands the focus to the list's empty message", async ({
   browser,
@@ -1695,7 +1675,7 @@ test("a range action that leaves no row hands the focus to the list's empty mess
 
   const alice = await asUser(browser, "alice");
   try {
-    const page = await inboxPage(alice, "/?show=dismissed");
+    const page = await inboxPage(alice, DONE);
     await expect(rows(page)).toHaveCount(count);
     // The count above waited for every row, and nothing moves them before the marks do.
     const drawn = await drawnIds(inboxList(page));
@@ -1714,7 +1694,7 @@ test("a range action that leaves no row hands the focus to the list's empty mess
     // No row is left: the view's empty message, drawn by the commit that took the last rows away,
     // holds the focus, and the Inbox's keys still work from there.
     expect(await empty.allTextContents(), "the view draws its one empty message").toEqual([
-      "Nothing dismissed",
+      "Nothing here yet. The threads you dismiss and the asks you answer come here.",
     ]);
     expect(
       await holdsFocus(empty),

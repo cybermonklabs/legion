@@ -19,11 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+// TestMain silences the default logger and runs the tests through mergewindowtest.Main.
 func TestMain(m *testing.M) {
 	slog.SetDefault(slog.New(slog.DiscardHandler))
-	os.Exit(m.Run())
+	os.Exit(mergewindowtest.Main(m))
 }
 
 var hexSHARe = regexp.MustCompile(`[0-9a-fA-F]{40}`)
@@ -61,6 +63,8 @@ func buildFixture(t *testing.T) fixtureData {
 	base2 := origin.Commit(t, work, base1, "advance base2", map[string]string{
 		"base2.txt": "second base commit\n",
 	})
+	// The snapshot of the main clone must hold an index and files for the test to catch a rewrite.
+	origin.Git(t, work, "checkout", "--quiet", "--detach", base2)
 
 	// Make a fresh bare clone without uploadpack.allowFilter / allowAnySHA1InWant
 	// configured on it so the tests prove setupReadOnlyOrigin never relies on or
@@ -225,7 +229,8 @@ func TestSampleModeGzipped(t *testing.T) {
 
 	beforeSnap := snapshotDir(t, fx.bareGit)
 
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr logtest.Buffer
 	log := slog.New(logging.NewCloudHandler(&stderr))
 	err := run(t.Context(), []string{
 		"sample",
@@ -325,7 +330,8 @@ func TestSampleModePlainJSONAndWorktree(t *testing.T) {
 	beforeSnap := snapshotDir(t, fx.worktreeGit)
 	beforeMainSnap := snapshotDir(t, fx.workGit)
 
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr logtest.Buffer
 	log := slog.New(logging.NewCloudHandler(&stderr))
 	err := run(t.Context(), []string{
 		"sample",
@@ -388,7 +394,8 @@ func TestBoundMode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			outPath := filepath.Join(t.TempDir(), "out", tc.name+".json")
-			var stdout, stderr bytes.Buffer
+			var stdout bytes.Buffer
+			var stderr logtest.Buffer
 			log := slog.New(logging.NewCloudHandler(&stderr))
 
 			err := run(t.Context(), []string{
@@ -520,7 +527,8 @@ func TestBoundMode(t *testing.T) {
 		}
 		singlePath := writeQuestionsGzip(t, singleNeeded)
 		outPath := filepath.Join(t.TempDir(), "single-base.json")
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr logtest.Buffer
 		log := slog.New(logging.NewCloudHandler(&stderr))
 
 		err := run(t.Context(), []string{
@@ -564,7 +572,8 @@ func TestBoundMode(t *testing.T) {
 	t.Run("maintain_at_0_places_no_pass", func(t *testing.T) {
 		t.Parallel()
 		outPath := filepath.Join(t.TempDir(), "no-maintenance.json")
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr logtest.Buffer
 		log := slog.New(logging.NewCloudHandler(&stderr))
 
 		err := run(t.Context(), []string{
@@ -620,7 +629,8 @@ func TestBoundMode(t *testing.T) {
 		}
 		errPath := writeQuestionsPlain(t, errNeeded)
 		outPath := filepath.Join(t.TempDir(), "error-bound.json")
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr logtest.Buffer
 		log := slog.New(logging.NewCloudHandler(&stderr))
 
 		err := run(t.Context(), []string{
@@ -833,7 +843,8 @@ func TestCLIErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var stdout, stderr bytes.Buffer
+			var stdout bytes.Buffer
+			var stderr logtest.Buffer
 			log := slog.New(logging.NewCloudHandler(&stderr))
 			err := run(t.Context(), tc.args, log, &stdout)
 			if err == nil {

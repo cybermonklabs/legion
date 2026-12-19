@@ -12,8 +12,10 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -52,27 +54,38 @@ const documentStampSQL = `
 
 // readDocumentStamp is the room's DocumentStamp, read through q (documentStampSQL).
 func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (DocumentStamp, error) {
-	var stamp DocumentStamp
-	if err := q.QueryRow(ctx, documentStampSQL, room).Scan(&stamp.Version, &stamp.Row); err != nil {
+	stamp, err := scanDocumentStamp(q.QueryRow(ctx, documentStampSQL, room))
+	if err != nil {
 		return DocumentStamp{}, fmt.Errorf("read document stamp: %w", err)
 	}
 	return stamp, nil
 }
 
-// documentReadBudget is the most weight (documentRead.weight) the cold reads' cache holds in a
-// process that runs with no Go memory limit, where nothing says how much memory it has: 256 MiB.
-// An entry heavier than an eighth of the budget is never stored.
-const documentReadBudget = 256 << 20
+// scanDocumentStamp reads row, a row of documentStampSQL, as the DocumentStamp it names.
+func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
+	var stamp DocumentStamp
+	err := row.Scan(&stamp.Version, &stamp.Row)
+	return stamp, err
+}
 
-// readBudgetFor is the cold reads' cache budget for a process whose Go memory limit is memoryLimit
-// (debug.SetMemoryLimit(-1), math.MaxInt64 when none is set): a sixteenth of the limit, so the
-// cache follows the memory the process is given, at least 64 MiB, so the cache still stores a
-// document of 8 MiB, and at most 1 GiB; documentReadBudget with no limit.
+const (
+	// ColdReadBudgetDefault is the cache budget in bytes without a Go memory limit.
+	ColdReadBudgetDefault = 256 << 20
+	// ColdReadBudgetDivisor is the divisor applied to the Go memory limit (memorybudget.Share).
+	ColdReadBudgetDivisor = memorybudget.Divisor
+	// ColdReadBudgetMin is the floor in bytes. It lets the cache hold an 8 MiB document.
+	ColdReadBudgetMin = 64 << 20
+	// ColdReadBudgetMax is the ceiling in bytes.
+	ColdReadBudgetMax = memorybudget.Ceiling
+)
+
+// readBudgetFor returns the cold-read cache budget in bytes for a process with this
+// Go memory limit. math.MaxInt64 means no limit is configured.
 func readBudgetFor(memoryLimit int64) int64 {
 	if memoryLimit == math.MaxInt64 {
-		return documentReadBudget
+		return ColdReadBudgetDefault
 	}
-	return min(max(memoryLimit/16, 64<<20), 1<<30)
+	return memorybudget.Share(memoryLimit, ColdReadBudgetMin, ColdReadBudgetMax)
 }
 
 // coldReadTimeout bounds a cold read's fold of the stored history (LoadDocument), which belongs to
@@ -195,7 +208,7 @@ func (read *documentRead) measure() int64 {
 		weight += int64(cap(block.Attributes)) * int64(unsafe.Sizeof(model.BlockAttributeValue{}))
 		for index := range block.Attributes {
 			attribute := &block.Attributes[index]
-			weight += int64(len(attribute.Name) + len(attribute.Value) + len(attribute.Kind))
+			weight += int64(len(attribute.Name) + len(attribute.Value) + len(attribute.Kind) + len(attribute.Minutes))
 		}
 		for _, id := range block.DescendantIDs {
 			weight += int64(len(id))
@@ -353,12 +366,19 @@ type coldFold struct {
 // unless the history does not decode, which is ErrDocumentUnloadable, the state a rebuild repairs.
 func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
 	stamp, err := s.persistence.DocumentStamp(ctx, artifactID)
-	if err != nil {
+	return s.coldReadAt(ctx, artifactID, stamp, err)
+}
+
+// coldReadAt is coldRead from the store's answer to the read of artifactID's stamp: stamp, or
+// stampErr, why the store could not read it. coldRead reads the stamp itself; a list's read of
+// many documents reads every one's in one batch (askedTexts, VersionedStore.DocumentStamps).
+func (s *Service) coldReadAt(ctx context.Context, artifactID string, stamp DocumentStamp, stampErr error) (*documentRead, *pmdoc.Node, error) {
+	if stampErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, nil, ctxErr
 		}
-		s.failRoom(artifactID, err)
-		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		s.failRoom(artifactID, stampErr)
+		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, stampErr)
 	}
 	if stamp.Version == 0 {
 		return nil, nil, nil

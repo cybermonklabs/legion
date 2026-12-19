@@ -14,7 +14,8 @@
 -- owed a read is kept.
 --
 -- No stored row can fail the statement: the column is nullable with no default, so the statement
--- writes the catalog alone, and the census answers 0. The release before this migration names
+-- writes the catalog alone. The release before this migration names
 -- pull_request_reads_owed in none of its own statements. Rolling back past this migration is an
 -- image rollback alone.
+-- replaces: 20261130131133_pull_request_reads_owed_unreadable.up.sql sha256:767f4c7df39a3b78105d67811ac5ce16c1bde72282e661bed25a25c68a54a03d
 alter table pull_request_reads_owed add column unreadable_revision bigint;

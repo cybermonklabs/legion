@@ -5,12 +5,14 @@ package conflicts
 import (
 	"container/list"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -80,6 +82,8 @@ type Request struct {
 	Questions  []Question `json:"questions"`
 }
 
+func (r Request) secrets() []string { return []string{r.FetchToken} }
+
 // Answer is one question's verdict, with the files git names for a conflict and the reason for
 // an error. Files holds the first of them, sorted, within the answer's bounds; FileCount counts
 // them all.
@@ -103,7 +107,8 @@ type ForwardMergePair struct {
 }
 
 // ForwardMergeRequest asks, for each of Pairs, whether To only merges Base into From
-// (ForwardMergeAnswer), in the repository Repo, whose commits the worker fetches with FetchToken.
+// (ForwardMergeAnswer), in the repository Repo, whose commits the worker fetches with FetchToken,
+// through Proxy where it is set.
 // Deadline, an RFC 3339 time in JSON and absent when zero, is the moment the caller stops waiting
 // for the response. Where it is later than the worker's clock when the request arrives, the worker
 // answers by Deadline less deadlineMargin, the time the response has to reach the caller, and at
@@ -118,14 +123,68 @@ type ForwardMergeRequest struct {
 	Base       string             `json:"base"`
 	Pairs      []ForwardMergePair `json:"pairs"`
 	Deadline   time.Time          `json:"deadline,omitzero"`
+	Proxy      *Proxy             `json:"proxy,omitempty"`
 }
 
-// ForwardMergeAnswer says whether To only merges Base into From and resolves no conflict doing
-// so: From is an ancestor of To, and every commit of From..To that Base does not hold is a merge of
-// two parents of which Base holds at least one, the first or the second, and whose tree is the
-// tree a clean re-merge of its two parents writes. A merge that resolved a conflict, or that
-// adds an edit neither parent has, answers false, so an approval of From carries across no change
-// its reviewer did not see.
+func (r ForwardMergeRequest) secrets() []string { return r.remote().secrets() }
+
+func (r ForwardMergeRequest) remote() remote { return remote{token: r.FetchToken, proxy: r.Proxy} }
+
+// Proxy is the HTTPS proxy a request's git reaches the origin through, where the token is a
+// placeholder the proxy swaps for a credential it holds: the secrets broker's airlock. URL carries
+// the proxy's password, which is a credential, so no refusal or log names it; CA is the PEM
+// certificate of the authority the proxy's certificate for the origin chains to, which git then
+// trusts alone.
+type Proxy struct {
+	URL string `json:"url"`
+	CA  string `json:"ca"`
+}
+
+// password is the proxy's password, "" for none or a URL that does not parse.
+func (p *Proxy) password() string {
+	if p == nil {
+		return ""
+	}
+	parsed, err := url.Parse(p.URL)
+	if err != nil || parsed.User == nil {
+		return ""
+	}
+	password, _ := parsed.User.Password()
+	return password
+}
+
+// secrets is every credential of r: its token and its proxy's password.
+func (r remote) secrets() []string { return []string{r.token, r.proxy.password()} }
+
+// parseProxy answers p when it is nil or one git can push through: an absolute http(s) URL with a
+// host and a password, and at least one PEM certificate. A refusal names the field and never its
+// value.
+func parseProxy(p *Proxy) (*Proxy, error) {
+	if p == nil {
+		return nil, nil
+	}
+	parsed, err := url.Parse(p.URL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User == nil {
+		return nil, errors.New("proxy.url is no absolute http(s) URL with a host and a user (not echoed)")
+	}
+	if password, set := parsed.User.Password(); !set || password == "" {
+		return nil, errors.New("proxy.url names no password (not echoed)")
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM([]byte(p.CA)) {
+		return nil, errors.New("proxy.ca holds no PEM certificate")
+	}
+	return p, nil
+}
+
+// ForwardMergeAnswer says whether From is an ancestor of To and every commit of From..To that
+// Base does not hold merges Base into the branch: a two-parent merge, one parent held by Base in
+// either position. BaseMergesOnly accepts each such merge whatever tree it records, so a merge
+// that resolves a conflict or adds an edit counts too, but never a merge with three or more
+// parents. A commit beside a Base commit its other parent already holds brings no Base commit in:
+// it counts only where it records that other parent's tree, so it hides no edit.
+// ForwardMergeOnly also requires each such merge's tree to be the tree a clean re-merge writes.
+// ForwardMergeOnly implies BaseMergesOnly. A reader can use either for approval carry while a
+// worker built before BaseMergesOnly was added still serves clean-merge proofs.
 // ConflictMerges lists every merge among From..To that Base lacks, of whose parents Base holds at
 // least one, the first or a later one, and whose re-merge conflicts, writes another tree, or has
 // more than two parents.
@@ -135,6 +194,7 @@ type ForwardMergeRequest struct {
 type ForwardMergeAnswer struct {
 	Pair             ForwardMergePair `json:"pair"`
 	ForwardMergeOnly bool             `json:"forward_merge_only"`
+	BaseMergesOnly   bool             `json:"base_merges_only"`
 	ConflictMerges   []string         `json:"conflict_merges"`
 	Error            string           `json:"error,omitempty"`
 }
@@ -186,8 +246,9 @@ type deadlineClock interface {
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
 }
 
-// NewHandler serves the worker's API: POST /v1/conflicts, POST /v1/forward-merges and GET
-// /livez. It has no authentication of its own, so its deployment admits Dispatch's pods alone.
+// NewHandler serves POST /v1/conflicts, /v1/forward-merges, /v1/staging and
+// /v1/staging-refs/delete, and GET /livez. It has no authentication of its own, so its deployment
+// admits Dispatch's pods alone.
 // gitDir holds a bare, blobless clone per repository; origin is the server the clones fetch
 // from; at most parallel comparisons run at once (runtime.GOMAXPROCS(0), which follows the
 // container's CPU limit, when parallel is 0 or less).
@@ -223,6 +284,8 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("POST /v1/conflicts", h.conflicts)
 	mux.HandleFunc("POST /v1/forward-merges", h.forwardMerges)
+	mux.HandleFunc("POST /v1/staging", h.stage)
+	mux.HandleFunc("POST /v1/staging-refs/delete", h.deleteStagingRefs)
 	h.mux = mux
 	return h
 }
@@ -314,7 +377,11 @@ func parseForwardMerges(req ForwardMergeRequest) (ForwardMergeRequest, error) {
 	if err != nil {
 		return ForwardMergeRequest{}, err
 	}
-	checked := ForwardMergeRequest{Repo: repo, FetchToken: req.FetchToken, Base: base, Pairs: make([]ForwardMergePair, len(req.Pairs)), Deadline: req.Deadline}
+	proxy, err := parseProxy(req.Proxy)
+	if err != nil {
+		return ForwardMergeRequest{}, err
+	}
+	checked := ForwardMergeRequest{Repo: repo, FetchToken: req.FetchToken, Base: base, Pairs: make([]ForwardMergePair, len(req.Pairs)), Deadline: req.Deadline, Proxy: proxy}
 	for i, p := range req.Pairs {
 		var c ForwardMergePair
 		if c.From, err = parseCommit(fmt.Sprintf("pairs[%d].from", i), p.From); err != nil {
@@ -427,7 +494,7 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 		groups = append(groups, []string{req.Base, q.Below, q.Head, q.Protected})
 	}
 	if h.unchanged {
-		h.eachPrepared(ctx, req.Repo, req.FetchToken, req.Base, groups, func(k int, err error) {
+		h.eachPrepared(ctx, req.Repo, remote{token: req.FetchToken}, req.Base, groups, func(k int, err error) {
 			answers[pending[k]] = errorAnswer(req.Questions[pending[k]], err)
 		}, func(k int, repo *repository) {
 			answers[pending[k]] = h.answer(ctx, repo, req, req.Questions[pending[k]])
@@ -445,7 +512,7 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 		return
 	}
 	prepared := make([]int, 0, len(pending))
-	for k, err := range repo.prepareAll(ctx, req.FetchToken, groups) {
+	for k, err := range repo.prepareAll(ctx, remote{token: req.FetchToken}, groups) {
 		if err != nil {
 			answers[pending[k]] = errorAnswer(req.Questions[pending[k]], err)
 			continue
@@ -554,7 +621,7 @@ func (h *handler) finalizeAnswer(key cacheKey, q Question, res judgeResult) Answ
 // whose commits the clone holds, all at once, each within a comparison slot. It calls fail with
 // the error of each group it could not prepare or that found no slot. With no groups it makes no
 // clone.
-func (h *handler) eachPrepared(ctx context.Context, name, token, enter string, groups [][]string, fail func(k int, err error), answer func(k int, repo *repository)) {
+func (h *handler) eachPrepared(ctx context.Context, name string, via remote, enter string, groups [][]string, fail func(k int, err error), answer func(k int, repo *repository)) {
 	if len(groups) == 0 {
 		return
 	}
@@ -565,7 +632,7 @@ func (h *handler) eachPrepared(ctx context.Context, name, token, enter string, g
 		}
 		return
 	}
-	errs := repo.prepareAll(ctx, token, groups)
+	errs := repo.prepareAll(ctx, via, groups)
 	if enter != "" && slices.Contains(errs, nil) {
 		repo.enterBase(ctx, enter)
 	}
@@ -765,7 +832,7 @@ func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, put f
 	for k, pair := range req.Pairs {
 		groups[k] = []string{req.Base, pair.From, pair.To}
 	}
-	h.eachPrepared(ctx, req.Repo, req.FetchToken, "", groups, func(k int, err error) {
+	h.eachPrepared(ctx, req.Repo, req.remote(), "", groups, func(k int, err error) {
 		put(k, forwardErrorAnswer(req.Pairs[k], err))
 	}, func(k int, repo *repository) {
 		put(k, h.forward(ctx, repo, req, req.Pairs[k]))
@@ -773,9 +840,9 @@ func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, put f
 }
 
 func (h *handler) forward(ctx context.Context, repo *repository, req ForwardMergeRequest, pair ForwardMergePair) ForwardMergeAnswer {
-	only, merges, err := repo.forwardMergeOnly(ctx, req.FetchToken, req.Base, pair)
+	answer, err := repo.forwardMergeOnly(ctx, req.remote(), req.Base, pair)
 	if err != nil {
 		return forwardErrorAnswer(pair, err)
 	}
-	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: only, ConflictMerges: merges}
+	return answer
 }

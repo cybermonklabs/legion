@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -23,7 +23,6 @@ import (
 // statusHead is the head the commit status tests record.
 var statusHead = head{"acme", "widgets", "7", "0123456789abcdef0123456789abcdef01234567"}
 
-// status is a commit status of h as the reconcile's mapping gives it (contracts.GithubStatusObservation).
 func (h head) status(name, state, createdAt string) contracts.StatusObservation {
 	return contracts.StatusObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
@@ -169,8 +168,7 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 		kept(t, step.what, step.state, step.createdAt)
 	}
 
-	pending := map[string]any{"context": "ci/build", "state": "pending", "created_at": t4, "target_url": "https://ci.example.com/ci/build"}
-	if observation, ok := contracts.GithubStatusObservation(pending, h.owner, h.repo, h.number, h.sha); ok {
+	if observation, ok := contracts.NormalizeStatusObservation(h.status("ci/build", "pending", t4)); ok {
 		t.Fatalf("a newer pending status maps to %+v, want no observation for the reconcile to record", observation)
 	}
 	before := getRecord(t, s, h.key()).revision
@@ -557,10 +555,11 @@ func bigCheckName(i int) string { return fmt.Sprintf("%s%04d", strings.Repeat("<
 // check of bigCheckName does.
 func bigStatus(t *testing.T, h head, i int) contracts.StatusObservation {
 	t.Helper()
-	observation, ok := contracts.GithubStatusObservation(map[string]any{
-		"context": bigText(i), "state": "failure", "created_at": "2026-11-17T05:00:00Z",
-		"target_url": bigText(i), "description": bigText(i),
-	}, h.owner, h.repo, h.number, h.sha)
+	observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
+		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
+		Context: bigText(i), State: "failure", CreatedAt: "2026-11-17T05:00:00Z",
+		URL: bigText(i), Description: bigText(i),
+	})
 	if !ok {
 		t.Fatal("a big failed status maps to no observation")
 	}
@@ -617,7 +616,7 @@ func fillChecks(t *testing.T, s *Store, h head, from, room int) int {
 }
 
 // warnings returns the JSON lines logs holds whose message is msg.
-func warnings(logs *bytes.Buffer, msg string) []map[string]any {
+func warnings(logs *logtest.Buffer, msg string) []map[string]any {
 	var lines []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
 		var entry map[string]any
@@ -629,7 +628,7 @@ func warnings(logs *bytes.Buffer, msg string) []map[string]any {
 }
 
 // assertWarning fails unless logs holds exactly one WARN line msg naming h and each of fields.
-func assertWarning(t *testing.T, logs *bytes.Buffer, msg string, h head, fields map[string]any) {
+func assertWarning(t *testing.T, logs *logtest.Buffer, msg string, h head, fields map[string]any) {
 	t.Helper()
 	lines := warnings(logs, msg)
 	if len(lines) != 1 {
@@ -660,7 +659,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
 		s := openStore(t, conn)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		s.logger = logging.NewWithWriter("test", &logs)
 		pub := &recPub{}
 		h := statusHead
@@ -698,7 +697,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
 		s := openStore(t, conn)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		s.logger = logging.NewWithWriter("test", &logs)
 		pub := &recPub{}
 		h := statusHead
@@ -738,7 +737,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		// The store stands on a fake (onStandingFake), so no caller's record wait ends while the
 		// write the batch queues behind is held.
 		onStandingFake(s)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		s.logger = logging.NewWithWriter("test", &logs)
 		h := statusHead
 		if err := recordBigCheck(s, h, 0); err != nil {
@@ -783,7 +782,7 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		// The store stands on a fake (onStandingFake), so no caller's record wait ends while the
 		// write the batch queues behind is held.
 		onStandingFake(s)
-		var logs bytes.Buffer
+		var logs logtest.Buffer
 		s.logger = logging.NewWithWriter("test", &logs)
 		h := statusHead
 		if err := recordBigCheck(s, h, 0); err != nil {

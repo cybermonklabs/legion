@@ -138,8 +138,8 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 	}
 	defer st.Close()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: cfg.Project, Tree: root, Title: "Closed root", Phase: phase.Done,
-			Generation: 1, Status: "done", HandedOver: true, Rank: "U", LingerUntil: &until}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, rig.records, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: cfg.Project, Tree: root, Title: "Closed root", Phase: phase.Done,
+			Generation: 1, Status: "done", HandedOver: true, Rank: "U", LingerUntil: &until}, phase.Done); err != nil {
 			return err
 		}
 		return rig.records.PutProductionCheck(ctx, tx, record.ProductionCheck{
@@ -173,10 +173,10 @@ func (rig *checkWakeRig) boot(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, rig.cfg, slog.New(slog.NewJSONHandler(rig.logs, nil)), overrides{
+		done <- run(ctx, rig.cfg, slog.New(slog.NewJSONHandler(rig.logs, nil)), bootEnviron(rig.cfg, overrides{
 			listen: heldListen, runtime: fakeRuntime(rig.rt, rig.built).runtime, clock: stillClock{},
-			workflowTokens: &workflowTokenRecorder{}, githubAPI: rig.github.url,
-		})
+			workflowTokens: &workflowTokenRecorder{}, githubAPI: rig.github.url, owedRest: testOwedPassRest,
+		}))
 	}()
 	t.Cleanup(func() {
 		cancel()

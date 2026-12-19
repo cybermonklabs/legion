@@ -13,6 +13,9 @@
  * Where each plugin stands is load-bearing; the module of each says why:
  * - `remarkKeepAddressesWhole` right after remark-gfm, whose two readers of bare addresses may
  *   start an email or a URL inside a `dispatch://` address (./whole-addresses.ts);
+ * - `remarkTaskCheckOutsideItem` after remark-gfm, whose task box handlers of the compiler it
+ *   replaces, since a later extension's handlers stand over an earlier one's
+ *   (./task-check-outside-item.ts);
  * - `remarkStrictHtmlFlow` with the other syntax extensions, so a complete HTML tag opens no
  *   block while it interrupts a paragraph (./html-blocks.ts);
  * - the mark plugins before `remarkHtmlBlockParagraphs`, since a record mark covering whole
@@ -49,6 +52,13 @@ import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
 import { remarkHoistNestedLinks } from "./nested-links.js";
 import { remarkRawHtmlAsText } from "./raw-html.js";
 import { remarkLiveTypedBlocks, remarkReadOnlyDirectives } from "./read-only-directives.js";
+import {
+  firstRefusedTypedDefinition,
+  treeBefore,
+  typedNestingBoundRefusal,
+  unclosedTypedBlock,
+} from "./strict-typed-refusals.js";
+import { remarkTaskCheckOutsideItem } from "./task-check-outside-item.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
 
@@ -72,13 +82,16 @@ type SoftBreakPolicy = SoftBreaks | "inline";
 /**
  * How a container directive is read against the block schema.
  * - `'strict'`, the headless engine's default with a block schema: a directive the schema refuses
- *   throws, as do the paragraph-line refusals, and a typed block whose content breaks its content
- *   rule is drawn as its literal lines (`remarkTypedBlocks`, then `remarkUnfitTypedBlocks`).
+ *   throws, as do the paragraph-line refusals and the refusals of a typed block left unclosed
+ *   directly in the document and of a footnote definition inside a typed block that the document
+ *   service gives (./strict-typed-refusals.ts), and a typed block whose content breaks its content
+ *   rule is drawn as its literal lines.
  * - `'readOnly'`, the headless engine's read-only parse: a refused directive is drawn as its
  *   lines, and a typed block kept typed loses its `server` attributes
  *   (`remarkReadOnlyDirectives`); without a `blockSchema`, every directive is drawn as its lines.
  * - `'live'`, the live editor's: the read-only drawing decision, keeping every attribute
- *   (`remarkLiveTypedBlocks`).
+ *   (`remarkLiveTypedBlocks`); `written` marks the parse of a write (a paste, a suggestion's
+ *   accept), which draws as its lines a typed block holding a value no write may set.
  * - `'none'`: no typed-block step, for a parse with no block schema.
  * `getSchema` answers the ProseMirror schema the parse builds with, which the content-rule check
  * reads; `milkdownRemarkPlugins` takes the policy without it and always sets the editor's schema.
@@ -91,9 +104,15 @@ type TypedBlocksPolicy =
       readonly getSchema: () => Schema;
     }
   | {
-      readonly mode: "strict" | "live";
+      readonly mode: "strict";
       readonly blockSchema: BlockSchema;
       readonly getSchema: () => Schema;
+    }
+  | {
+      readonly mode: "live";
+      readonly blockSchema: BlockSchema;
+      readonly getSchema: () => Schema;
+      readonly written?: boolean;
     };
 
 /** Each member of the union `T` without its `getSchema`. */
@@ -192,14 +211,38 @@ function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
       const refuse = remarkTypedBlocks(options.blockSchema);
       const drawUnfit = remarkUnfitTypedBlocks(options.getSchema());
       return (tree: MdastNode, file: { toString(): string }): void => {
-        refuse(tree, file);
+        const unclosed = unclosedTypedBlock(tree, file);
+        // Go names the first refusal it meets in document order, a node before its children. It
+        // meets an unclosed typed block before anything inside it, so only the blocks before it
+        // are judged. It meets a refused footnote definition before what the definition holds and
+        // what follows it, so the other refusals are judged only over what comes before the first
+        // such definition: the typed blocks around it and the blocks before it. Then the
+        // definition is refused, or else the unclosed block, whatever either holds. Before that
+        // walk, while it parses, Go refuses a typed block's opening past the typed nesting bound
+        // wherever it stands, so where either cut drops part of the document, the strict reader
+        // first searches the whole tree for an opening its paragraph-line pass refuses for the
+        // bound (`typedNestingBoundRefusal`, whose doc gives that search's limit) and refuses that
+        // first. Where neither stands, `refuse` judges the whole tree, whose paragraph-line pass
+        // refuses such an opening where it meets it.
+        const judged =
+          unclosed === undefined
+            ? tree
+            : { ...tree, children: tree.children?.slice(0, unclosed.index) };
+        const definition = firstRefusedTypedDefinition(judged);
+        if (definition !== undefined || unclosed !== undefined) {
+          const bound = typedNestingBoundRefusal(tree, file);
+          if (bound !== undefined) throw new Error(bound);
+        }
+        refuse(definition === undefined ? judged : treeBefore(judged, definition.path), file);
+        if (definition !== undefined) throw new Error(definition.reason);
+        if (unclosed !== undefined) throw new Error(unclosed.reason);
         drawUnfit(tree, file);
       };
     }
     case "readOnly":
       return remarkReadOnlyDirectives(options.blockSchema, options.getSchema());
     case "live":
-      return remarkLiveTypedBlocks(options.blockSchema, options.getSchema);
+      return remarkLiveTypedBlocks(options.blockSchema, options.getSchema, options.written);
     case "none":
       return undefined;
   }
@@ -227,6 +270,7 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkFrontmatter, option: ["yaml"], writesSyntax: true },
   { plugin: remarkGfm, writesSyntax: true },
   { plugin: remarkKeepAddressesWhole },
+  { plugin: remarkTaskCheckOutsideItem },
   { plugin: remarkContainerDirectives, writesSyntax: true },
   // The writer's escape of a paragraph's or a heading's line that a reader would refuse as a
   // directive. It reads nothing (./directive-like-lines.ts).

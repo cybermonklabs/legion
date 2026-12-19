@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -40,7 +41,7 @@ func gitCredentialBundle(t *testing.T) (root, defaultDir string) {
 		"acme":        ghconfig.Render("ghs_acme_write", "implement", expires),
 		"sjawhar":     ghconfig.Render("ghs_sjawhar_write", "implement", expires),
 		"example-org": ghconfig.Render("ghs_example_org_write", "implement", expires),
-	}}); err != nil {
+	}}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return root, ghconfig.Dir(root, "acme")
@@ -85,7 +86,7 @@ func TestGitCredentialAnswersFromTheOwnersDirectory(t *testing.T) {
 	// A managed user's directory is written on its own (ghconfig.Write) rather than through
 	// WriteBundle, so the row reading it reads this command's own check of the path's owner and
 	// not the bundle's.
-	if _, err := ghconfig.Write(ghconfig.Dir(root, "mona-cat_octo"), ghconfig.Render("ghs_mona_cat_octo_write", "implement", time.Now().Add(time.Hour))); err != nil {
+	if _, err := ghconfig.Write(ghconfig.Dir(root, "mona-cat_octo"), ghconfig.Render("ghs_mona_cat_octo_write", "implement", time.Now().Add(time.Hour)), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	both := map[string]string{"GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root}
@@ -276,11 +277,11 @@ func TestGitCredentialOperationsAnswerHelp(t *testing.T) {
 // daemon's own token source answers one.
 type namedTokens struct{}
 
-func (namedTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (namedTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: "ghs_" + string(role) + "_write_" + owner, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (namedTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (namedTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: "ghs_" + string(role) + "_read_" + owner, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
@@ -299,13 +300,13 @@ func (namedTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, 
 // repository routes to (ghconfig.RouteDir), cybermonklabs' wherever the pair resolves.
 func renamedCredentialBundle(t *testing.T, served []ghrepo.Repository, renames ghrepo.Renames) (root, defaultDir string) {
 	t.Helper()
-	credential := appauth.GitHubCredential(namedTokens{}, servesOneOf(served), renames, nil, nil, nil, slog.Default())
-	bundle, err := credential(context.Background(), legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
+	credential := appauth.GitHubCredential(namedTokens{}, servesOneOf(served), renames, nil, nil, appauth.RoleApps{}, nil, slog.Default())
+	bundle, err := credential(context.Background(), "", legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
 	if err != nil {
 		t.Fatalf("build the bundle: %v", err)
 	}
 	root = filepath.Join(t.TempDir(), "gh")
-	if _, err := ghconfig.WriteBundle(root, bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(root, bundle, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return root, ghconfig.Dir(root, bundle.Default)
@@ -358,7 +359,7 @@ func forkRequest(path string) string {
 
 // forkReadPane sets the environment the helper's fork read runs in: LEGION_GH_OWNERS_DIR names
 // root, GH_CONFIG_DIR names configDir, or nothing where configDir is "", and XDG_STATE_HOME names
-// a directory of the test's own for the fork read's session budget and call log.
+// a directory of the test's own for the fork read's call log.
 func forkReadPane(t *testing.T, root, configDir string) {
 	t.Helper()
 	t.Setenv("LEGION_GH_OWNERS_DIR", root)
@@ -396,7 +397,7 @@ func forkBundle(t *testing.T, dflt string, owners ...string) (root, defaultDir s
 	for _, owner := range owners {
 		dirs[owner] = ghconfig.Render(forkToken(owner), "implement", time.Now().Add(time.Hour))
 	}
-	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: dflt, Dirs: dirs}); err != nil {
+	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: dflt, Dirs: dirs}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return root, ghconfig.Dir(root, dflt)
@@ -821,7 +822,7 @@ func TestGitCredentialsForkReadKeepsTheAirlockAndItsBundleForAPlaceholderToken(t
 			root := filepath.Join(t.TempDir(), "gh")
 			if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
 				"acme": ghconfig.Render(tc.token, "implement", time.Now().Add(time.Hour)),
-			}}); err != nil {
+			}}, paneuser.Modes{}); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("HTTPS_PROXY", airlock)
@@ -947,11 +948,11 @@ func TestGitCredentialAnswersNothingWhenTheForkReadFails(t *testing.T) {
 	if token, err := ghconfig.TokenFromHosts([]byte(rendered.Hosts)); err != nil || token != lineBreakToken {
 		t.Fatalf("the hosts.yml rendered for %q reads back as %q, %v", lineBreakToken, token, err)
 	}
-	if _, err := ghconfig.Write(lineBreak, rendered); err != nil {
+	if _, err := ghconfig.Write(lineBreak, rendered, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	outside := filepath.Join(t.TempDir(), "acme")
-	if _, err := ghconfig.Write(outside, ghconfig.Render("ghs_outside_the_bundle_write", "implement", time.Now().Add(time.Hour))); err != nil {
+	if _, err := ghconfig.Write(outside, ghconfig.Render("ghs_outside_the_bundle_write", "implement", time.Now().Add(time.Hour)), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	// fork-of-a-served-repository.http with its body's opening brace replaced by `<`, as a
@@ -1252,7 +1253,7 @@ func TestGitCredentialMakesNoReadForAServedOwner(t *testing.T) {
 			"sjawhar": ghconfig.Render(forkToken("sjawhar"), "implement", expires),
 		},
 		Pairs: []ghrepo.Rename{ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion")},
-	}); err != nil {
+	}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	// A bundle whose pairs file holds a line that is no pair.

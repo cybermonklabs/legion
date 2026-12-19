@@ -1,7 +1,7 @@
 package cistore
 
 import (
-	"bytes"
+	"context"
 	"fmt"
 	"math"
 	"strings"
@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -77,7 +78,7 @@ func passMinutes(z *summarizer, pub Publisher, logger *logging.Logger, fake *clo
 	start := fake.Now()
 	for i := range n {
 		fake.Set(start.Add(time.Duration(i) * time.Minute))
-		z.pass(pub, logger, fake.Now().UnixMilli())
+		z.pass(context.Background(), pub, logger, fake.Now().UnixMilli())
 	}
 }
 
@@ -184,7 +185,7 @@ func TestAMarkThatFindsNoClaimOnTheLeaderIsLogged(t *testing.T) {
 					t.Errorf("reclaim the published claim = %t, %v; want it reclaimed", reclaimed, err)
 				}
 			}}
-			var logs bytes.Buffer
+			var logs logtest.Buffer
 			runSummaryTick(store, pub, time.Second, logging.NewWithWriter("test", &logs))
 			if got := pub.count(); got != 1 {
 				t.Fatalf("the head was published %d times, want once", got)

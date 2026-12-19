@@ -379,9 +379,8 @@ type endCase struct {
 	clock     *heldClock
 }
 
-// newEndCase records the issues of shape, the open run 1 of the acceptance of the issue whose
-// owner-step ends (or runs 1 and 2 for starts 2), and, where state is set, that issue's own
-// architect's claim supervised in state.
+// newEndCase records the issues of shape, the first acceptance run from the issue's seed (or runs 1 and
+// 2 for starts 2), and, where state is set, that issue's own architect's claim supervised in state.
 func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts int64) *endCase {
 	t.Helper()
 	root, child := ownerRoot(phase.Accepting, "needs_review"), ownerChild()
@@ -391,7 +390,9 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	case endAtOwn:
 		issues = []record.Issue{root}
 	case endAtHeld:
-		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped}
+		// An escalated hold retains the open run, so this control exercises the held-phase
+		// refusal rather than passing at the earlier refusal of an ended run.
+		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldEscalated}
 		issues = []record.Issue{root}
 	case endAtLingering:
 		linger := time.Now().UTC().Add(time.Hour)
@@ -460,10 +461,11 @@ func (c *endCase) rehold() {
 // listener reports after the row finished, an hour later, so the end stays the finish; (c) a
 // holder that refuses the delivery mode; (d) NATS that denies the listener the forward; (e) no
 // holder, where the architect will not hold its role again; (f) an issue with no architect; (g) an
-// architect stopped with its finished tree; (h) a step that no longer runs. A last row holds a
-// stale notice: run 2 of the acceptance started while the owner-step of run 1 was queued, and the
-// end of the notice of run 1 leaves owner_notice_ended_at of run 2 as it was, so the owner's
-// silence over run 2 still runs from its own moments.
+// architect stopped with its finished tree; (h) a step that no longer runs; (i) the listener's
+// refusal of the message itself, which ends the row in finishRefused rather than in finish
+// (endRefused). A last row holds a stale notice: run 2 of the acceptance started while the
+// owner-step of run 1 was queued, and the end of the notice of run 1 leaves owner_notice_ended_at
+// of run 2 as it was, so the owner's silence over run 2 still runs from its own moments.
 //
 // The controls: an end path that finishes its row outside the finish leaves its row's end
 // unwritten; an end written at the publish fails the telling, which then holds T; and a write not
@@ -513,6 +515,9 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 		{name: "(f) an issue with no architect", shape: endAtUnroutable, starts: 1, end: endsAt(&outboxPublisher{})},
 		{name: "(g) an architect stopped with its finished tree", shape: endAtLingering, starts: 1, end: endsAt(&outboxPublisher{})},
 		{name: "(h) a step that no longer runs", shape: endAtHeld, state: supervise.StateIdle, starts: 1, end: endsAt(&outboxPublisher{})},
+		{name: "(i) the listener refuses the message itself", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
+			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 413 Request Entity Too Large: %w",
+				notify.ErrMessageRefused{Status: 413, Message: "too large to publish whole: an envelope of 1114573 bytes against the server's max payload of 1048576 bytes"})})},
 		{name: "a stale notice of run 1 after run 2 started", shape: endAtOwn, state: supervise.StateIdle, starts: 2,
 			end: func(c *endCase) time.Time {
 				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{err: denied})
@@ -632,15 +637,28 @@ const upgradeChild = "LEGION-209"
 func newUpgradeRig(t *testing.T, state supervise.ClaimState, agentIsAbove bool) *upgradeRig {
 	t.Helper()
 	root, child := ownerRoot(phase.Implementing, "in_progress"), ownerChild()
-	base := newOwnerBase(t, root, child)
-	r := &upgradeRig{ownerBase: base, st: outboxTreeStore(t, base.pool, root.Key), own: mustClaimToken(t, upgradeChild, claim.RoleArchitect),
+	base, old := ownerBaseBeforeRuns(t, root, child)
+	r := &upgradeRig{ownerBase: base, own: mustClaimToken(t, upgradeChild, claim.RoleArchitect),
 		above: mustClaimToken(t, root.Key, claim.RoleArchitect)}
-	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "", "ses-child")
 	agent := r.own
 	if agentIsAbove {
 		agent = r.above
 	}
-	seedAcceptanceRun(t, r.pool, upgradeChild, "default", 1, agent, record.RunOpen, r.at.Add(-time.Hour))
+	place := record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 5}
+	// The earlier writer named the architect on agent, not claim, and kept only the latest run.
+	// Keep its start record too: the repair must end that record, not rewrite its actor in place.
+	if _, err := r.pool.Exec(r.ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
+		values ($1, 'default', 'step', 5, 1, $2, 'open', $3, jsonb_build_object(
+			'id', $4::text, 'task', 'default', 'step', 5, 'kind', 'step', 'role', 'architect',
+			'agent', $2::text, 'generation', 1, 'started_at', $3::timestamptz))`,
+		upgradeChild, string(agent), r.at.Add(-time.Hour), workflow.StepID(upgradeChild, 1, place, 1)); err != nil {
+		t.Fatalf("seed the earlier writer's acceptance: %v", err)
+	}
+	if _, err := old.Migrate(r.ctx); err != nil {
+		t.Fatalf("upgrade the earlier writer's acceptance: %v", err)
+	}
+	r.st = outboxTreeStore(t, r.pool, root.Key)
+	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "", "ses-child")
 	return r
 }
 
@@ -716,17 +734,17 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 	t.Parallel()
 	r := newUpgradeRig(t, supervise.StateIdle, true)
 	r.boot(r.at, 1)
-	start, err := func() (record.StepStart, error) {
-		var start record.StepStart
+	latest, err := func() (record.Run, error) {
+		var latest record.Run
 		err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			start, err = r.records.StepStarts(ctx, tx, upgradeChild, record.StepPlace{Task: "default", Kind: "step", Place: 5})
+			latest, _, err = r.records.LatestRun(ctx, tx, upgradeChild, record.StepPlace{Task: "default", Kind: "step", Place: 5})
 			return err
 		})
-		return start, err
+		return latest, err
 	}()
-	if err != nil || start.Starts != 2 || start.Run != record.RunOpen || start.Agent != string(r.own) {
-		t.Fatalf("after the boot the acceptance's row is %+v (%v), want run 2 open under %s", start, err, r.own)
+	if err != nil || latest.Ref.Starts() != 2 || latest.Mark != record.RunOpen || latest.Claim != r.own {
+		t.Fatalf("after the boot the acceptance's latest run is %+v (%v), want run 2 open under %s", latest, err, r.own)
 	}
 	engine := ownerEngine(t, r.st, r.records, r.at)
 	if told := r.ownerSteps(); len(told) != 1 || told[0].OwnerStep == nil || told[0].OwnerStep.Starts != 2 ||
@@ -740,7 +758,7 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 	var entry record.StepEntry
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		entry, err = r.records.OpenStep(ctx, tx, upgradeChild)
+		entry, err = openStepNow(ctx, tx, r.records, upgradeChild)
 		return err
 	}); err != nil {
 		t.Fatalf("read the open step of the child: %v", err)

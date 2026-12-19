@@ -139,6 +139,15 @@
     "legion": {
       "$ref": "#/components/schemas/LegionIssueResponse"
     },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "number": {
       "type": "integer"
     },
@@ -180,6 +189,9 @@
     },
     "rank": {
       "type": "string"
+    },
+    "rank_revision": {
+      "type": "integer"
     },
     "reach": {
       "$ref": "#/components/schemas/IssueReachV2"
@@ -238,6 +250,7 @@
     "labels",
     "parent",
     "blocked_by",
+    "needs",
     "advances",
     "advances_revision",
     "assignee",

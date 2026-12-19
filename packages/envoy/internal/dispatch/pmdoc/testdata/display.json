@@ -608,6 +608,112 @@
     }
   },
   {
+    "name": "editor-frames-plan_role",
+    "markdown": ":::plan_role{#p-frames type=\"testing\" model=\"frames-model\"}\nEdit the plan_role body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "plan_role",
+          "attrs": {
+            "blockId": "p-frames",
+            "model": "frames-model",
+            "type": "testing"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Edit the plan_role body."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Before insertion."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Insertion slot."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "After insertion."
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "plan_role",
+          "attrs": {
+            "blockId": "p-frames",
+            "model": "frames-model",
+            "type": "testing"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Edit the plan_role body."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Before insertion."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Insertion slot."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "After insertion."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
     "name": "emails-after-a-link-address",
     "markdown": "Mail [w](dispatch://ACME-1)me@example.com, or \\[w](dispatch://ACME-1)me@example.com, now.\n",
     "latest": {
@@ -5223,6 +5329,248 @@
                 {
                   "type": "text",
                   "text": "x := 1"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "byte-order-mark-before-a-checked-task",
+    "markdown": "﻿- [x] Shipped.\n- [ ] Announce it.\n",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "checked": true,
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Shipped."
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "checked": false,
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Announce it."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "checked": true,
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Shipped."
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "checked": false,
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Announce it."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "byte-order-mark-before-front-matter",
+    "markdown": "﻿---\ntitle: Behind one mark\n---\n\n# Heading\n",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "frontmatter",
+          "content": [
+            {
+              "type": "text",
+              "text": "---\ntitle: Behind one mark\n---"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Heading"
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "frontmatter",
+          "content": [
+            {
+              "type": "text",
+              "text": "---\ntitle: Behind one mark\n---"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Heading"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "byte-order-mark-before-a-nul-and-crlf-line-endings",
+    "markdown": "﻿\u0000 after the mark\r\n\r\n# Heading\r\n\r\n- [x] Done.\r\n",
+    "latest": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "� after the mark"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Heading"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "checked": true,
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Done."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "version": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "� after the mark"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Heading"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "checked": true,
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Done."
+                    }
+                  ]
                 }
               ]
             }

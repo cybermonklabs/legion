@@ -7,19 +7,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -33,7 +33,11 @@ import (
 // resolve one (ResumeByAgent), is refused before anything is touched: continuing a recorded agent
 // is Resume's, and a fresh agent continues nothing. spec.Plugins travels with a claim that has
 // registered a session (specs.SpawnSpec), which a Spawn's claim never has yet, and is cleared here
-// anyway, so Spawn always installs nothing and a fresh pod always loads the image's copies.
+// anyway, so a Spawn installs nothing and a fresh pod always loads the image's copies. The one
+// Spawn that keeps it is a fresh agent in place of a Resume this runtime refused with
+// runtime.ErrResumeDirectoryUnknown (spec.InPlaceOfResume): that Resume's pod is kept, and its
+// image's plugin is older than this daemon's, so the pair is installed there as a stale-plugin
+// Resume installs it, and relaunch drops it where the launch replaces the pod.
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	switch {
 	case spec.ResumeSessionFile != "":
@@ -43,7 +47,9 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 	case spec.ResumeByAgent:
 		return runtime.Locator{}, fmt.Errorf("spawn %s: ResumeByAgent is Resume's to set, with a ResumeSession", spec.Claim)
 	}
-	spec.Plugins = nil
+	if !spec.InPlaceOfResume {
+		spec.Plugins = nil
+	}
 	return r.relaunch(ctx, nil, spec)
 }
 
@@ -121,9 +127,11 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // on its row (internal/daemon's roleWaitsForItsPod) and never reaches this launch; a launch with
 // no row — a resume, a retry, the boot's launch of an unfinished claim — is refused here with a
 // wait that names the pod (runtime.AwaitingPodRound), which the supervisor keeps on the claim and
-// charges nothing for. Either way the wait ends with the daemon's update
-// round over the pod, which replaces it: the round asks each role to push first, and its read of
-// the workspace keeps a pod that holds work that origin lacks until that work is pushed.
+// charges nothing for. Either way the wait ends with the daemon's update round over the pod,
+// which replaces it. That round opens at once, unless a keep of the pod whose read came after the
+// wait began still stands, and then the controller is told what the wait waits on
+// (internal/daemon's podKeepStands). The round asks each role to push first, and its read of the
+// workspace keeps a pod that holds work that origin lacks until that work is pushed.
 //
 // Such a pod is kept unless the update round over it is over by the daemon's rule for a round with
 // no process in its pod (Options.RoundPodEnds, dispatch://INFRA-4109 R7): no role process runs in
@@ -378,11 +386,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// that role's own resources, so its bindings are not read for a replacement: replacing it would
 	// end every role in it and delete the issue's disk with whatever they did not push. An update
 	// round that is over still replaces it below, and otherwise the launch waits for the pod's round
-	// or its release (runtime.AwaitsPodUpdate).
+	// or its release (runtime.AwaitsPodUpdate). A plan role takes no deployment overlays keyed
+	// by its name, so it judges only its effective slot (runtime.JudgedRole). New starts use
+	// its own or numbered own-role slot; legacy/injected aliases judge their actual slot too.
 	slot, _ := spec.Claim.Slot()
 	var lacks runtime.PodLack
 	if !replace {
-		lacks = podLack(pod, slot, spec.Role)
+		judged := runtime.JudgedRole(spec.PlanRole, slot, spec.Role)
+		lacks = runtime.JudgedLack(podLack(pod, slot, judged), judged, spec.Role)
 	}
 	if !replace && !lacks.Any() {
 		unbound, err := r.launcherBound(bounded, s, pod, &l)
@@ -434,11 +445,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		// reads the pod's drift through it and opens over it. A launch whose slot and role the pod was
 		// built with goes on as before.
 		if lacks.Any() {
-			// A role the deployment no longer defines names no App (namesApp), so the pod can never
-			// be built with its slot and the launch would wait forever: it is refused here, naming
-			// the role, before any start, where a slot the pod was not yet built with still waits
-			// for the pod's update round.
-			if !r.namesApp(spec.Role) {
+			// A role that neither Legion, the issue's plan nor the deployment defines names no
+			// App (namesApp). No future pod can build its slot, so refuse rather than wait.
+			namesApp, err := r.namesApp(bounded, spec.Issue, spec.Role)
+			if err != nil {
+				return runtime.Locator{}, fmt.Errorf("launch %s: read the App of its role: %w", spec.Claim, err)
+			}
+			if !namesApp {
 				return runtime.Locator{}, fmt.Errorf("launch %s: the pod %s of %s was built without %s, the role of its step, which the deployment no longer defines",
 					spec.Claim, pod.UID, spec.Issue, spec.Role)
 			}
@@ -464,12 +477,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			l.kept = &kept
 		}
 	}
-	// A reviewer starts only in a pod at or above the contract floor: a pod a daemon below the
-	// floor made makes no reviewer's own clone, so a reviewer kept in it would review in the
-	// issue's shared workspace. Such a launch is refused, before anything of the pod is touched,
-	// until the pod's update round replaces it (reviewerAwaitsFloor).
+	// A review role the deployment or the issue's plan defines starts only in a kept pod whose
+	// role-init prepares the recorded review commits for it (reviewRoleAwaitsCommits). Such a
+	// launch is refused, before anything of the pod is touched, until the pod's update round
+	// replaces it.
 	if !replace {
-		if err := r.reviewerAwaitsFloor(l, s, pod); err != nil {
+		if err := r.reviewRoleAwaitsCommits(l, s, pod); err != nil {
 			return runtime.Locator{}, err
 		}
 	}
@@ -504,6 +517,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	if err := l.ompResumeRefusal(); err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, err)
+	}
+	// An Oh My Pi resume carries --resume-in-cwd (agentArgv). A pod this launch keeps that cannot
+	// show its Oh My Pi takes the flag is refused the resume here, before anything of the pod is
+	// touched: neither the flag nor a resume without it is sent (resumeDirectoryUnknown), and the
+	// claim starts a fresh agent in the pod instead. A pod this launch makes runs the configured
+	// image, which the boot probe held to the flag.
+	if !replace {
+		if err := r.resumeDirectoryUnknown(l, s, pod); err != nil {
+			return runtime.Locator{}, err
+		}
 	}
 	if installing && replace {
 		// Replaced, a controller pod built on another image included: the fresh pod comes up on
@@ -645,9 +668,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	// Whether the start carries a Dispatch token is the launch's own decision (prepare's bearer,
 	// dispatchCredential's transition token), recorded with the generation's addresses so a
-	// restarted daemon counts it too (Runtime.DispatchTokens).
+	// restarted daemon counts it too (Runtime.DispatchTokens), and so is the role profile the
+	// launch carries, the controller's record's LEGION_ROLE_PROFILE entry (launchRecord).
 	carried := l.secrets[dispatchTokenKey] != ""
-	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried); err != nil {
+	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried, spec.RoleProfile()); err != nil {
 		return fail("record the addresses its generation is handed", err)
 	}
 	// The check's digest is decided against the exact launcher's served tarball. For a kept pod
@@ -818,12 +842,13 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 // false (keptOverlays): no pod is replaced for its record.
 func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	spec := s.Spec.PodTemplate.Spec
+	slot := launcherOf(l.slot())
 	seen, readable := roleMounts(spec, l.spec.Role)
 	if !readable {
 		return keptPod{}, false
 	}
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
-	kept := keptPod{enrolled: r.enrollsIn(&spec, l.spec.Role), trades: r.tradesIn(&spec, l.spec.Role),
+	kept := keptPod{enrolled: r.enrollsIn(&spec, slot), trades: r.tradesIn(&spec, slot),
 		checker: checker, recorded: recorded}
 	r.keptOverlays(&kept, s, podUID, seen, l)
 	return kept, true
@@ -881,9 +906,18 @@ const (
 // since a recorded pod was made, a renamed overlay's new path and an arm whose mount the pod lacks
 // are each named. A changed order names nothing, and neither does a recorded entry the
 // configuration dropped that the role is still told.
+//
+// A role the plan of the launch's issue defines (runtime.SpawnSpec.PlanRole) takes none of the
+// settings the deployment keys by its name: it has no own entries, neither the configuration's
+// (runtime.SpawnSpec.OwnConfigFiles) nor those the record holds for a deployment role of that name,
+// and the record is read for the slot it runs in, the key the pod's build wrote for it
+// (settingsOverlaysRecord over its slots).
 func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []corev1.VolumeMount, l launch) {
-	role := l.spec.Role
-	operator, own := r.operatorOverlays(), r.roleConfigFiles[role]
+	role, recordFor := l.spec.Role, l.spec.Role
+	operator, own := r.operatorOverlays(), l.spec.OwnConfigFiles(r.roleConfigFiles)
+	if l.spec.PlanRole {
+		recordFor = launcherOf(l.slot())
+	}
 	configured := make([]overlayEntry, 0, len(operator)+len(own))
 	for _, file := range operator {
 		configured = append(configured, overlayEntry{source: operatorOverlaysSource, file: file})
@@ -891,7 +925,10 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 	for _, file := range own {
 		configured = append(configured, overlayEntry{source: "role_config_files." + string(role), file: file})
 	}
-	recorded, arms, state, err := recordedOverlays(s.Spec.PodTemplate.Metadata.Annotations, role)
+	recorded, arms, state, err := recordedOverlays(s.Spec.PodTemplate.Metadata.Annotations, recordFor)
+	if l.spec.PlanRole {
+		recorded.Own = nil
+	}
 	if err != nil {
 		r.log.Warn("sandbox runtime: the settings overlays record of the pod this launch keeps cannot be read for its role; the role is told the configuration's entries that the pod can be shown to hold, as in a pod made before the record",
 			"sandbox", s.Name, "pod", podUID, "role", role, "error", err)
@@ -962,24 +999,24 @@ func armOverlaysField(variant runtime.Variant) string {
 	return variant.ConfigFilesField
 }
 
-// dispatchCredential settles, under dispatch_token_broker, the Dispatch credential l's generation
+// dispatchCredential settles, for a brokered launch, the Dispatch credential l's generation
 // carries, once relaunch knows whether l keeps pod, the live pod it found (l.kept), whose name is
-// its Sandbox's (l.name). prepare gave no launch a Dispatch token under the setting. A launch whose
-// pod carries an exchange identity — every pod a launch builds, since configure takes the setting
-// only beside an exchange audience, and a kept pod built with that identity — keeps none, and its
-// role trades the identity for a token of its own (launch.brokersDispatch,
-// DISPATCH_TOKEN_BROKER). A launch that keeps a pod built before the identity has none to trade
-// until the pod's update round replaces the pod (keptPod.trades), so it carries the transition
-// token as a launch carries the bearer without the setting, the role reading it through
-// DISPATCH_TOKEN_FILE; with no transition token named, the launch is refused
+// its Sandbox's (l.name). prepare gave no brokered launch a Dispatch token. A launch whose pod
+// carries an exchange identity — every pod a brokered launch builds, since configure takes either
+// setting only beside an exchange audience, and a kept pod built with that identity — keeps none,
+// and its role trades the identity for a token of its own (launch.brokersDispatch,
+// DISPATCH_TOKEN_BROKER). Under dispatch_token_broker, a launch that keeps a pod built before the
+// identity has none to trade until the pod's update round replaces the pod (keptPod.trades), so it
+// carries the transition token as a launch carries the bearer without the setting, the role
+// reading it through DISPATCH_TOKEN_FILE; with no transition token named, the launch is refused
 // (dispatchAwaitsPodRound) with runtime.AwaitingPodRound, which is runtime.ErrAwaitingPodRound
-// naming the pod, and the supervisor
-// waits for that round, charging nothing. The refusal names the pod by the locator this launch's
-// process in it would have had (locatorFor). The supervisor keeps that locator on the claim, and
-// the round opens over the pod and replaces it through that locator where no claim records a
-// process there. A launch never replaces a pod a round covers, and the controller's pod, which no
-// round covers, is never kept without the identity: its launch replaces it for that drift
-// (movedInPod).
+// naming the pod, and the supervisor waits for that round, charging nothing. The refusal names
+// the pod by the locator this launch's process in it would have had (locatorFor). The supervisor
+// keeps that locator on the claim, and the round opens over the pod and replaces it through that
+// locator where no claim records a process there. A launch never replaces a pod a round covers,
+// and the controller's pod, which no round covers, is never kept without the identity: its launch
+// replaces it for that drift (movedInPod). So under controller_only_exchange no brokered launch
+// keeps a pod without the identity.
 //
 // A launch that carries the transition token is counted, and logged naming the claim, the pod and
 // both counts, once its start is sent (launchedDispatchToken): those are the launches a deployment
@@ -1024,29 +1061,62 @@ func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 	return r.listenerBroker && !trades
 }
 
-// reviewerAwaitsFloor refuses l, a reviewer's launch that keeps pod, the live pod of s, where s's
-// template records a daemon below the contract floor as the pod's maker (floorDrift): such a pod
-// runs a role-init and a launcher that make no reviewer's own clone (workspace.ProvisionReviewClone),
-// so the reviewer starts only in the pod that replaces it. The refusal is runtime.AwaitingPodRound
-// naming the pod by the locator this launch's process in it would have had (locatorFor), as
-// dispatchCredential's is: the supervisor waits for the pod's update round, charging nothing, and
-// the round, which the floor's drift opens over the pod and which the daemon opens at once for a
-// reviewer that waits on it (internal/daemon's reviewer_pod.go), replaces the pod through that
-// locator where no claim records a process there. Every other role keeps the pod until its round,
-// and nil answers every launch of another role and every pod at or above the floor.
-func (r *Runtime) reviewerAwaitsFloor(l launch, s *sandbox, pod *corev1.Pod) error {
-	if l.spec.Role != claim.RoleReviewer {
+// reviewRoleAwaitsCommits refuses l, the launch of a review role the deployment or the issue's plan
+// defines that keeps pod, the live pod of s, where s's template records a maker below the
+// ReviewRoles capability (Contracts.ReviewRolesGap): that pod's role-init prepares the recorded
+// review commits, and tells LEGION_REVIEW_GIT, only for the built-in reviewer, so the role would
+// start without them. The refusal is runtime.AwaitingPodRound naming the pod by the locator this
+// launch's process in it would have had (locatorFor), with the rule's one reason: the supervisor
+// waits for the pod's update round, charging nothing, and the round, which the daemon's sweep opens
+// for the claim's role (internal/daemon's groupDrift), replaces the pod. The built-in reviewer and
+// every role that is no review role are never refused here, nor is a pod at or above the capability.
+func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod) error {
+	if !l.reviewRole() {
 		return nil
 	}
-	reason, below := r.floorDrift(s.Spec.PodTemplate.Metadata.Annotations)
+	reason, below := r.contracts.ReviewRolesGap(templateContract(s.Spec.PodTemplate.Metadata.Annotations), l.spec.Role)
 	if !below {
 		return nil
 	}
 	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod: r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
-		Reason: fmt.Sprintf("a reviewer starts only in a pod at or above the contract floor, and pod %s was made at %s; its update round replaces it",
-			l.name, reason.Text),
+		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+		Reason: fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
 	})
+}
+
+// resumeDirectoryUnknown refuses an Oh My Pi resume, by file or by id, into the live pod s holds,
+// which the launch keeps, when nothing shows that pod's Oh My Pi takes --resume-in-cwd, which every
+// Oh My Pi resume carries (agentArgv). Two things show it. A pod that runs the configured image
+// throughout runs the Oh My Pi this daemon's boot probe held to the flag
+// (ImageProbe.RequireResumeInCWD). A pod whose template records a maker at or above the task-branch
+// adoption entry also takes the flag (Contracts.BelowResumeInCWD): that entry's image already pins
+// an Oh My Pi with the option, and the image probe requires its plugin to declare the maker's
+// contract. Later pins take it too, so a pod alive at rollout at or above that entry resumes with
+// the flag even on another image. Any other pod, on another image and recorded below that entry,
+// recording none, or recording what is no number,
+// may run an Oh My Pi without the flag, which would stop at it. A resume without the flag could
+// run the session in the directory it was saved in, so neither is sent: the error wraps
+// runtime.ErrResumeDirectoryUnknown, naming the pod, its image and its record, and the claim's
+// machine starts a fresh agent in place of the resume (supervise's start). Nothing of the pod is
+// touched and nothing is deleted. A Claude Code launch and a fresh launch are never refused here.
+func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) error {
+	if l.runsClaude() || (l.spec.ResumeSessionFile == "" && l.spec.ResumeSession == "") {
+		return nil
+	}
+	image, other := imageDrift(pod, r.image)
+	if !other {
+		return nil
+	}
+	raw, recorded := s.Spec.PodTemplate.Metadata.Annotations[contractAnnotation]
+	if !r.contracts.BelowResumeInCWD(PodContract{Pod: string(pod.UID), Recorded: raw, Present: recorded}) {
+		return nil
+	}
+	record := "records no maker's contract"
+	if recorded {
+		record = fmt.Sprintf("records its maker's contract as %q", raw)
+	}
+	return fmt.Errorf("launch %s: pod %s runs image %s, not the configured %s, and %s, below %d, the first contract whose pods' Oh My Pi is known to take --resume-in-cwd, so the launch resumes no session there: %w",
+		l.spec.Claim, pod.UID, image, r.image, record, r.contracts.ResumeInCWD, runtime.ErrResumeDirectoryUnknown)
 }
 
 // listenerCredential refuses a launch whose role would have no credential for the Envoy listener.
@@ -1262,7 +1332,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, st
 	backstop := launcherBackstop(start, r.bootTimeout, r.ProvisionBound())
 	err := r.await(ctx, backstop, what, func(context.Context) (bool, error) {
 		view, err := r.view(loc.Sandbox.Name)
-		if serverBusy(err) && r.clock.Now().Before(deadline) {
+		if fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 			// A store whose list or watch the API server answers overloaded is waited out within the
 			// wait's deadline, as the launch's own requests are (resend): the informer lists and
 			// watches again by itself.
@@ -1398,9 +1468,9 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 	tree := r.labels(l)[labelTree]
 	for {
 		u, err := r.sandboxClient().Get(ctx, l.name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 			created, err := r.createSandbox(ctx, l)
-			if apierrors.IsAlreadyExists(err) && r.clock.Now().Before(deadline) {
+			if fault.Kubernetes(fault.KubeSandboxCreate, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 				continue
 			}
 			if err != nil {
@@ -1450,7 +1520,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			r.log.Info("sandbox runtime: relabelling a sandbox for its issue's new tree, keeping the Sandbox",
 				"sandbox", l.name, "uid", s.UID, "tree", s.Labels[labelTree], "for", tree, "operatingMode", s.mode())
 			relabelled, err := r.patch(ctx, s, ops...)
-			if apierrors.IsInvalid(err) && r.clock.Now().Before(deadline) {
+			if fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 				// The fence's test failed: the Sandbox changed since the read, or this patch, sent
 				// again after an overloaded answer (resend), was already applied. Read it again and
 				// decide from what it holds now; one still at the tested resourceVersion refused the
@@ -1466,7 +1536,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 		r.log.Info("sandbox runtime: waiting out a sandbox being deleted", "sandbox", l.name, "uid", s.UID)
 		gone := func(ctx context.Context) (bool, error) {
 			current, err := r.sandboxClient().Get(ctx, l.name, metav1.GetOptions{})
-			if apierrors.IsNotFound(err) {
+			if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 				return true, nil
 			}
 			return err == nil && current.GetUID() != s.UID, err
@@ -1681,7 +1751,7 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 		return nil, err
 	}
 	created, err := r.sandboxClient().Create(ctx, object, metav1.CreateOptions{})
-	if held != "" && (err == nil || apierrors.IsAlreadyExists(err)) {
+	if held != "" && (err == nil || fault.Kubernetes(fault.KubeSandboxCreate, err).RecognizedTransient()) {
 		r.unstrand(l.name)
 	}
 	if err != nil {
@@ -1742,7 +1812,7 @@ func (r *Runtime) awaitPodGone(ctx context.Context, s *sandbox, confirmSuspensio
 			}
 		}
 		pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, s.Name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
 			return true, nil
 		}
 		if err != nil {
@@ -1808,7 +1878,7 @@ func (r *Runtime) awaitNewPod(ctx context.Context, s *sandbox, old map[types.UID
 			return false, nil
 		}
 		held, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, s.Name, metav1.GetOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
+		if err != nil && fault.Kubernetes(fault.KubePodGet, err).Class != fault.Gone {
 			return false, err
 		}
 		if err != nil || held.UID != pod.UID || held.DeletionTimestamp != nil {
@@ -1864,13 +1934,12 @@ func (r *Runtime) waitedOut(ctx context.Context, s *sandbox) string {
 // command instead (launcherCommand). The Secret also carries the role's GitHub
 // credential, its gh bundle (gitHubBundles): each directory of that role's own bundle as its
 // hosts.yml and config.yml (GitHubHostsKey, GitHubConfigKey), the bundle's configured renames
-// (GitHubPairsKey, empty where the project has none that resolve) and the default owner
-// (GitHubDefaultKey), which its container projects at GHConfigDir.
+// (GitHubPairsKey, empty where the project has none that resolve), the deployment's trusted list
+// (PrepushRepositoriesKey, empty where it trusts none) and the default owner (GitHubDefaultKey),
+// which its container projects at GHConfigDir.
 //
-// The Secret holds the role's own directories, where the pod projects only the ones every role
-// holds (l.gitHubDirs, gitHubBundles): a key outside that projection is written and never read,
-// and the refresher keeps it current with the rest (refreshGitHubCredential), so the role's next
-// pod projects it the moment every role's bundle holds it.
+// The Secret holds the role's own directories, which its gh volume projects (l.gitHubDirs,
+// gitHubBundles), and the refresher keeps them current (refreshGitHubCredential).
 // Record the launching slot's role and generation. Every other slot's process ended with
 // the old pod, so it has no launch record until it starts.
 func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launch) error {
@@ -1886,9 +1955,10 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		}
 		bundle := bundles[role]
 		data := map[string][]byte{
-			LauncherTokenFile: []byte(token),
-			GitHubDefaultKey:  []byte(bundle.Default),
-			GitHubPairsKey:    []byte(ghconfig.RenderPairs(bundle.Pairs)),
+			LauncherTokenFile:      []byte(token),
+			GitHubDefaultKey:       []byte(bundle.Default),
+			GitHubPairsKey:         []byte(ghconfig.RenderPairs(bundle.Pairs)),
+			PrepushRepositoriesKey: []byte(r.prepushRepositories),
 		}
 		for _, dir := range bundle.DirNames() {
 			rendered := bundle.Dirs[dir]
@@ -1916,35 +1986,31 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		}
 		written := bundle.Dirs[bundle.Default]
 		r.log.Info("sandbox runtime: github credential written", "sandbox", s.Name, "role", role, "app", written.App,
-			"expiresAt", written.ExpiresAt, "dirs", l.gitHubDirs)
+			"expiresAt", written.ExpiresAt, "dirs", l.gitHubDirs[role])
 	}
 	return nil
 }
 
 // gitHubBundles mints each launcher role's gh bundle for the issue's repository
-// (Options.GitHubBundles) and records on l the directories the pod projects and the bundles'
-// default, which the pod's gh volumes and every agent's GH_CONFIG_DIR are built from. A mint
-// that fails, a bundle Validate refuses, and a role whose bundle names another default fail the
-// launch, naming the role, since a pod whose gh holds no token would start every role unable to
-// reach GitHub. The one exception is the controller of a project with no GitHub owner to mint
-// for (runtime.ErrNoGitHubOwner, its App installed on no account): it runs with gh acting as
-// nobody, as `legion controller start` does there, its bundle empty — no directory, no default —
-// and its gh directory an empty one (volumes).
+// (Options.GitHubBundles) and records on l each role's own directories, which its gh volume
+// projects, and the bundles' default, every agent's GH_CONFIG_DIR. A mint that fails, a bundle
+// Validate refuses, and a role whose bundle names another default fail the launch, naming the
+// role, since a pod whose gh holds no token would start every role unable to reach GitHub. The
+// one exception is the controller of a project with no GitHub owner to mint for
+// (runtime.ErrNoGitHubOwner, its App installed on no account): it runs with gh acting as nobody,
+// as `legion controller start` does there, its bundle empty — no directory, no default — and its
+// gh directory an empty one (volumes).
 //
-// The pod projects the directories every role's bundle holds, and no more (ghDirsShared): a
-// projection item naming a key the role's Secret lacks stops the pod from starting, and the
-// roles of an issue pod run as two Apps whose installations answer for themselves, so one App's
-// installation not reaching `acme/x` leaves acme out of that App's bundles alone (appauth's
-// mintBundle). A role whose bundle holds a directory outside that set simply does not project
-// it; its Secret keeps the key, unused (writeLauncherSecrets), and the launch says once which
-// role lacked which directory. The launch fails where the set the roles share does not hold the
-// bundles' default, an empty set included — GH_CONFIG_DIR would then name a directory the pod
-// does not carry — and where a role's own default is not the pod's, which would leave that
-// role's Secret recording a directory its container never reads from (refreshGitHubCredential).
-// A lease GitHub refuses costs that owner's directory alone (appauth's mintBundle). The bundle
-// fails only where the directory left out is the one it was asked for, the default that
-// GH_CONFIG_DIR names (appauth's bundleDefault). Every role that reaches here therefore holds
-// the directory it works its issue's repository in.
+// Each role projects the directories of its own bundle, which its own Secret holds, so no role
+// loses an owner another role of the pod lacks: the roles of an issue pod run as two Apps whose
+// installations answer for themselves, and an architect's bundle names the repositories of its
+// whole tree, where a phase role's names its issue's. The default is the one directory every role
+// must hold: GH_CONFIG_DIR names it for every agent of the pod, so a role whose own default is
+// not the pod's fails the launch, which would leave that role's Secret recording a directory its
+// container never reads from (refreshGitHubCredential). A lease GitHub refuses costs that owner's
+// directory alone (appauth's mintBundle). The bundle fails only where the directory left out is
+// the one it was asked for, the default that GH_CONFIG_DIR names (appauth's bundleDefault). Every
+// role that reaches here therefore holds the directory it works its issue's repository in.
 //
 // The controller's bundle is asked for by owner (Options.ControllerCredential), the one function
 // a controller's bundle is made from here, by this launch and by the refresh of the pod it makes
@@ -1955,13 +2021,14 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // name can sort first and be taken; a controller works no repository, so its every directory is
 // read-only.
 //
-// An issue pod's slot's bundle is for the role builtSlotApp gives it. The launch spec supplies the
+// An issue pod's slot's bundle is the one builtSlotBundle gives it. The launch spec supplies the
 // role of the starting claim. One memo shares a bundle between slots that use
-// the same App and repository.
+// the same App and repository. Each is asked for on the launch's issue, whose plan can define the
+// slot's role and then decides its App (appauth.RoleApps.Of).
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
-	l.gitHubDirs, l.gitHubDefault = nil, ""
+	l.gitHubDirs, l.gitHubDefault = map[claim.Role][]string{}, ""
 	bundles := make(map[claim.Role]ghconfig.Bundle, len(l.roles))
-	held := make(map[claim.Role][]string, len(l.roles))
+	dirs := make(map[claim.Role][]string, len(l.roles))
 	var holders map[slotKey]slotHolder
 	var launching claim.Agent
 	if slices.ContainsFunc(l.roles, func(role claim.Role) bool { return role != claim.RoleController }) {
@@ -1983,7 +2050,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, "")
 		} else {
-			bundle, err = memo.Bundle(minting, r.builtSlotApp(l, holders, launching, role), l.spec.Repository)
+			bundle, err = r.builtSlotBundle(minting, memo, l, holders, launching, role)
 		}
 		cancel()
 		switch {
@@ -1998,16 +2065,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if i == 0 {
 			l.gitHubDefault = bundle.Default
 		}
-		bundles[role], held[role] = bundle, bundle.DirNames()
-	}
-	shared, lacked := ghDirsShared(held)
-	if len(lacked) > 0 {
-		r.log.Warn("sandbox runtime: the roles' gh bundles hold different directories; the pod projects the ones they share",
-			"sandbox", l.name, "lacked", lacked, "projecting", shared)
-	}
-	if l.gitHubDefault != "" && !slices.Contains(shared, l.gitHubDefault) {
-		return nil, fmt.Errorf("write the github credential: the roles' gh bundles share the directories %v, which do not hold the pod's default owner %s",
-			shared, l.gitHubDefault)
+		bundles[role], dirs[role] = bundle, bundle.DirNames()
 	}
 	for _, role := range l.roles {
 		if bundles[role].Default != l.gitHubDefault {
@@ -2015,63 +2073,33 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 				role, bundles[role].Default, l.gitHubDefault)
 		}
 	}
-	l.gitHubDirs = shared
+	l.gitHubDirs = dirs
 	return bundles, nil
 }
 
-// builtSlotApp is the role whose App the slot of role's name holds in the pod l builds: the role of
-// the stored claim that runs in it where that role names an App, else the App of a plan agent's
-// first step (l.agentRoles), else its own name's. A launching claim whose role names no App — a
-// claim of a role the deployment does not define — holds no slot built for its role: a plan agent's
-// slot it runs in holds its agent's first step's App instead, so the build does not fail for it
-// (the build without a dropped role's slot). But the launching claim's own slot, where it is
-// a real role's and no plan agent's, is built for the role the claim launches as, so a launch whose
-// step's role names no App fails to mint that slot's bundle and is refused, naming the role:
-// launching is that claim's slot (l.slot()), and app is the role its stored holder runs as.
-func (r *Runtime) builtSlotApp(l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) claim.Role {
+// builtSlotBundle reads each slot's App on the issue, including a plan role's type-selected App.
+// Without a running holder, a plan slot uses its own role from Store.PlanAgents: its stored
+// claim's role, or before that claim exists its first current step's role. An undefined holder
+// falls back to that own role, then the slot's name, except that the launching claim's own slot
+// must refuse its undefined role. Other plan-read and mint errors refuse the build.
+func (r *Runtime) builtSlotBundle(ctx context.Context, memo *appauth.Bundles, l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) (ghconfig.Bundle, error) {
 	slot := slotOf(role)
 	first, planned := l.agentRoles[slot]
 	if _, runs := holders[slotKey{sandbox: l.name, slot: slot}]; !runs && planned {
-		return first
+		return memo.Bundle(ctx, l.spec.Issue, first, l.spec.Repository)
 	}
 	app := r.slotAppRole(holders, l.name, slot, "")
-	if r.namesApp(app) {
-		return app
+	bundle, err := memo.Bundle(ctx, l.spec.Issue, app, l.spec.Repository)
+	if !errors.Is(err, appauth.ErrRoleNotDefined) {
+		return bundle, err
 	}
 	if planned {
-		return first
+		return memo.Bundle(ctx, l.spec.Issue, first, l.spec.Repository)
 	}
 	if slot == launching {
-		return app
+		return bundle, err
 	}
-	return launcherOf(slot)
-}
-
-// ghDirsShared is the directories every role's bundle holds, sorted — what a pod of those roles
-// may project (volumes) — and lacked, one phrase for each directory some role's bundle does not
-// hold, naming the directory and the roles that lack it, for the launch to say once.
-func ghDirsShared(held map[claim.Role][]string) (shared, lacked []string) {
-	holders := map[string]int{}
-	for _, dirs := range held {
-		for _, dir := range dirs {
-			holders[dir]++
-		}
-	}
-	roles := slices.Sorted(maps.Keys(held))
-	for _, dir := range slices.Sorted(maps.Keys(holders)) {
-		if holders[dir] == len(held) {
-			shared = append(shared, dir)
-			continue
-		}
-		without := make([]string, 0, len(roles))
-		for _, role := range roles {
-			if !slices.Contains(held[role], dir) {
-				without = append(without, string(role))
-			}
-		}
-		lacked = append(lacked, dir+" ("+strings.Join(without, ", ")+")")
-	}
-	return shared, lacked
+	return memo.Bundle(ctx, l.spec.Issue, launcherOf(slot), l.spec.Repository)
 }
 
 // secretMeta is a pod's Secret's metadata: the pod's labels, the Sandbox as owner, and the
@@ -2092,7 +2120,7 @@ func (r *Runtime) secretMeta(s *sandbox, l launch, name string) metav1.ObjectMet
 // before the launch goes on from it, as bindLauncherSecrets reads again after a conflict.
 func (r *Runtime) upsertSecret(ctx context.Context, want corev1.Secret) error {
 	err := r.writeSecret(ctx, want)
-	if apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
+	if fault.Kubernetes(fault.KubeSecretUpsert, err).RecognizedTransient() {
 		err = r.writeSecret(ctx, want)
 	}
 	return err
@@ -2102,7 +2130,7 @@ func (r *Runtime) writeSecret(ctx context.Context, want corev1.Secret) error {
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	existing, err := secrets.Get(ctx, want.Name, metav1.GetOptions{})
 	switch {
-	case apierrors.IsNotFound(err):
+	case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
 		_, err = secrets.Create(ctx, &want, metav1.CreateOptions{})
 		return err
 	case err != nil:
@@ -2120,7 +2148,7 @@ func (r *Runtime) writeSecret(ctx context.Context, want corev1.Secret) error {
 	default:
 		uid := existing.UID
 		if err := secrets.Delete(ctx, want.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil &&
-			!apierrors.IsNotFound(err) {
+			fault.Kubernetes(fault.KubeSecretDelete, err).Class != fault.Gone {
 			return err
 		}
 		_, err = secrets.Create(ctx, &want, metav1.CreateOptions{})

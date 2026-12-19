@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -13,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const (
@@ -51,7 +51,7 @@ type heldRig struct {
 	store  *Store
 	z      *summarizer
 	pub    *recPub
-	logs   *bytes.Buffer
+	logs   *logtest.Buffer
 	logger *logging.Logger
 }
 
@@ -62,7 +62,7 @@ func newHeldRig(t *testing.T, options ...Option) *heldRig {
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	store := openStore(t, conn, options...)
-	logs := &bytes.Buffer{}
+	logs := &logtest.Buffer{}
 	return &heldRig{
 		t:      t,
 		store:  store,
@@ -93,7 +93,7 @@ func (r *heldRig) record(observations ...contracts.CIObservation) {
 
 // pass runs one summarizer pass at now and returns how many records it held back.
 func (r *heldRig) pass(now int64) int {
-	held, _, _ := r.z.pass(r.pub, r.logger, now)
+	held, _, _ := r.z.pass(r.t.Context(), r.pub, r.logger, now)
 	return held
 }
 

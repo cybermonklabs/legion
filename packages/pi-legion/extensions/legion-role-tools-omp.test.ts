@@ -11,13 +11,13 @@ import { assertRoleToolsWorkload, observeRoleToolsWorkload } from "../test/role-
 // operation-log rule refused — and every result reaches the model as a success, the last one
 // jj's own usage text. Only the real binary shows that its own tools (bash, write, read, the
 // hashline edit) run unrefused under the extension.
-// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which CI's
-// pi-legion job installs (.github/actions/install-omp) before its `bun test` runs this file; on
-// the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL names the NATS server each pane
-// runs against: a session's only inbound is the consumer the listener builds for it, relayed on
-// its own relay subject, so a pane with no NATS server registers nothing and claims nothing
-// (INFRA-771). A run without both skips, except on GitHub Actions, where a skip would hide the
-// only run of the check on the host that ships it (`ompNatsGuard`).
+// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which ci.yaml's
+// test-x86_64 leg installs (.github/actions/install-omp) before //packages/pi-legion:bun_test runs
+// this file; on the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL names the NATS server
+// each pane runs against: a session's only inbound is the consumer the listener builds for it,
+// relayed on its own relay subject, so a pane with no NATS server registers nothing and claims
+// nothing (INFRA-771). A run without both skips, except on GitHub Actions, where a skip would hide
+// the only run of the check on the host that ships it (`ompNatsGuard`).
 const { skip, setup } = ompNatsGuard();
 
 // Each case starts a cold Oh My Pi pane (a pinned binary spawning and registering over NATS, which

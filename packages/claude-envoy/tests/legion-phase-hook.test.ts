@@ -165,6 +165,7 @@ async function harness(
     },
     sessionStateDirectory: () => stateDirectory,
     readOwed: (question, signal) => daemon.owed(question, { signal }),
+    reportNews: (input, signal) => daemon.waitNews(input, { signal }),
     // Through the daemon client, as the channel server sends it, so the signal the bound aborts
     // reaches the stand-in daemon's request.
     reportActivity: async (input, signal) => {
@@ -302,6 +303,28 @@ test("a turn the daemon says owes nothing is blocked by nothing, from the Stop o
     })
   } finally {
     await close()
+  }
+})
+
+test("a retired claim's owed answer writes no warning, unlike a live claim's 403", async () => {
+  for (const [status, body, wantWarning] of [
+    [200, { owes: false, work: "" }, false],
+    [403, { error: "Invalid session secret" }, true],
+  ] as const) {
+    const { endpoint, lines, close } = await harness({
+      record: recorded("active", 0),
+      claim: implementer,
+      owed: () => Response.json(body, { status }),
+    })
+    try {
+      await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
+      const warned = lines.some((line) =>
+        line.includes("the daemon did not say what this claim owes"),
+      )
+      expect(warned).toBe(wantWarning)
+    } finally {
+      await close()
+    }
   }
 })
 
@@ -489,6 +512,30 @@ test("a relaunch whose record holds the background work of the launch before it 
   }
 })
 
+test("a restored declared wait reports the launch's background work at boot without a reminder wake", async () => {
+  const waitId = "wait-restored"
+  const { reports, inbox, boot, close } = await harness({
+    record: recorded("active", 0, { ...backgroundReading(true, false), waitId }),
+    claim: implementer,
+    owed: () => Response.json({ owes: true, work: WORK, wait: { id: waitId } }),
+  })
+  try {
+    boot()
+    await waitFor(async () => {
+      expect(inbox).toEqual([])
+      return reports.length === 1
+    }, "the restored wait's boot activity report with no reminder")
+    expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
+    expect(reports[0]?.activity.backgroundWork).toEqual({
+      running: true,
+      kinds: ["claude-background-task"],
+    })
+    expect(inbox).toEqual([])
+  } finally {
+    await close()
+  }
+})
+
 test("a timer that clears the wake after a Stop repeats the background work that Stop saw", async () => {
   const { endpoint, record, reports, close } = await harness({
     record: recorded("active", 0),
@@ -602,6 +649,24 @@ test("the Stop hook reports what this session is doing to the daemon", async () 
       Date.parse(String(reports[1]?.activity.phase.nextReminderAt)),
       "the second settle's reminder is armed on a timer, and the report says when",
     ).not.toBeNaN()
+  } finally {
+    await close()
+  }
+})
+
+test("a Stop report for a retired claim writes no warning", async () => {
+  const { endpoint, reports, lines, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    activity: () =>
+      Response.json({ code: "CLAIM_RETIRED", error: "the claim is retired" }, { status: 409 }),
+  })
+  try {
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
+    expect(reports).toHaveLength(1)
+    expect(
+      lines.filter((line) => line.includes("activity report did not reach the daemon")),
+    ).toEqual([])
   } finally {
     await close()
   }
@@ -846,8 +911,9 @@ test("a stop answered nothing to stop, or one that did not take, changes nothing
   }
 })
 
-// The daemon failing this role's claim is its word that this session is finished, and the daemon
-// answers that the failed claim owes nothing.
+// The daemon failing this role's claim is its word that this session is finished. The daemon
+// answers that the failed claim owes nothing, so the owed check drops the reminder: nothing is
+// written into a session nobody can act on, and the reminding ends.
 // It is what ends the reminding here, since this host sees a refused turn only as the
 // `StopFailure` of the turn it refused: the timer that turn arms asks the daemon, and reminds
 // nothing.

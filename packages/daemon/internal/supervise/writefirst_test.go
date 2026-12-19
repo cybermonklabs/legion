@@ -394,10 +394,15 @@ func (h *harness) fireNow(kind TimerKind) error {
 }
 
 func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range daemonDecisions() {
 		t.Run(tc.name, func(t *testing.T) {
 			r := recordFirstHarness(t, tc.claim())
 			tc.before(r)
+			// This case checks the refused record and its actions, with no background loss.
+			if r.claim().Locator != nil {
+				r.reportActivity()
+			}
 			r.s.failWith(checkRefusal())
 			before, memory, row := r.acted(), r.state(), r.store.load(r.token).State
 			r.s.refuseWhere(tc.record)
@@ -454,6 +459,7 @@ func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {
 }
 
 func TestADaemonDecisionWhoseRecordIsOwedActsAndTheRepairWritesIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range daemonDecisions() {
 		t.Run(tc.name, func(t *testing.T) {
 			r := recordFirstHarness(t, tc.claim())
@@ -494,6 +500,7 @@ func TestADaemonDecisionWhoseRecordIsOwedActsAndTheRepairWritesIt(t *testing.T) 
 }
 
 func TestARelaunchingDecisionActsOnlyOnceItsLaunchingWriteLands(t *testing.T) {
+	t.Parallel()
 	for _, tc := range daemonDecisions() {
 		if tc.landed == (acted{}) {
 			continue
@@ -532,6 +539,7 @@ func TestARelaunchingDecisionActsOnlyOnceItsLaunchingWriteLands(t *testing.T) {
 }
 
 func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
 	h.launch()
@@ -542,6 +550,7 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 	h.must(StreamTurnStart{Claim: h.token})
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
+	h.reportActivity()
 	if h.claim().Enrollment == nil {
 		t.Fatal("control: the idle claim holds no enrollment")
 	}
@@ -582,6 +591,7 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 }
 
 func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
+	t.Parallel()
 	stopped := func(t *testing.T, fail error) (*harness, *fakeEnroller, Delivery, error) {
 		t.Helper()
 		h := updateHarness(t, PodUpdateContract)
@@ -594,6 +604,7 @@ func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 		}
 		h.openUpdate(testRound, testReasons)
 		ask := h.unsentAsk(testRound)
+		h.reportActivity()
 		h.store.fail("RetireDelivery", fail)
 		err := h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator})
 		return h, broker, ask, err
@@ -657,6 +668,7 @@ func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 }
 
 func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *testing.T) {
+	t.Parallel()
 	inTheWindow := func(t *testing.T) *recordFirst {
 		t.Helper()
 		r := recordFirstHarness(t, queuedClaim())
@@ -775,6 +787,7 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 // makes no claim write for it and logs no write made good, whose line an operator reads only as the
 // close of a write that did not take.
 func TestAWriteTheWindowHeldWithNothingToActOnOwesNothing(t *testing.T) {
+	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
 	h.reach(StateReady)
 	s.refuseCalls("PutClaim")

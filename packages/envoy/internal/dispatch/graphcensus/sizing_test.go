@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,10 +17,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -30,15 +29,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// TestMain runs the package's tests through the Dispatch harness's Main inside cmdtest.Run, which
-// makes the directory the dispatch-seed binary store_drives_test.go builds is written into and
-// removes it once the tests end.
-func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return storetest.Main(m) })) }
 
 // sizingCensus runs the store census with its growth pass over database, as
 // `envoy-dispatch census --store --sizing` runs it, and returns everything it printed.
@@ -150,6 +143,90 @@ func TestTheSizingPrintsNoDateWhereNothingIsOwed(t *testing.T) {
 		if !strings.Contains(printed, want) {
 			t.Errorf("the sizing of an empty database prints no line\n\t%s\ngot\n%s", want, printed)
 		}
+	}
+}
+
+// readBacklog reads the block-index backlog of database as the sizing reads it
+// (readBlockIndexBacklog), in a transaction it rolls back.
+func readBacklog(t *testing.T, database *store.Store) BlockIndexBacklog {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the backlog: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	backlog, err := readBlockIndexBacklog(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the block-index backlog: %v", err)
+	}
+	return backlog
+}
+
+// The sizing reads the block-index backlog in each of the four states a database can hold of the
+// mark's rule (store_owed_rule, migration 20261120122600) and artifact_retirements (migration
+// 20261117002045), through the text of that state (refs.OwedBlockIndexDebtsOver), with no error in
+// any of them. Each state is a database of its own, migrated and then stripped of what the state
+// lacks, holding the same four documents, each owed through its version 1 and dated an hour apart:
+// the oldest is retired and holds a null version, the next holds an indexed version and the
+// census's mark, and the two newest hold a null version. With the mark's rule and
+// artifact_retirements the sizing counts the mark and the two null versions and leaves the retired
+// document out; with the mark's rule alone it counts every null version and the mark; with
+// artifact_retirements alone it counts the two null versions of the documents that are not retired
+// and no mark; with neither it counts every null version.
+func TestTheSizingReadsTheBacklogInEachStateOfTheMarkAndTheRetirements(t *testing.T) {
+	clock := time.Now().UTC().Truncate(time.Microsecond)
+	// The retired document, the marked one and the two others, oldest first.
+	ages := []time.Duration{4 * time.Hour, 3 * time.Hour, 2 * time.Hour, time.Hour}
+	const (
+		dropTheRule        = `alter table document_block_versions drop column store_owed_rule cascade`
+		dropTheRetirements = `drop table artifact_retirements cascade`
+	)
+	for _, state := range []struct {
+		name  string
+		drops []string
+		// owed is each document the sizing counts, by its index in ages.
+		owed []int
+	}{
+		{"the mark's rule and artifact_retirements", nil, []int{1, 2, 3}},
+		{"the mark's rule and no artifact_retirements", []string{dropTheRetirements}, []int{0, 1, 2, 3}},
+		{"artifact_retirements and no mark's rule", []string{dropTheRule}, []int{2, 3}},
+		{"neither the mark's rule nor artifact_retirements", []string{dropTheRule, dropTheRetirements}, []int{0, 2, 3}},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := context.Background()
+			seedOwedDocuments(t, database, clock, ages)
+			if _, err := database.Pool.Exec(ctx, `
+				insert into artifact_retirements (artifact_id) select id from artifacts where slug = 'spec-0'
+			`); err != nil {
+				t.Fatalf("retire the oldest document: %v", err)
+			}
+			var marked string
+			if err := database.Pool.QueryRow(ctx, `
+				update document_block_versions b set version = 1
+				from artifacts a where a.id = b.artifact_id and a.slug = 'spec-1'
+				returning b.artifact_id::text
+			`).Scan(&marked); err != nil {
+				t.Fatalf("index the second document's version 1 as the block index records it: %v", err)
+			}
+			if _, err := database.Pool.Exec(ctx, BlockBatchMarkStatement, []string{marked}, refs.BlockIndexMarkingRule); err != nil {
+				t.Fatalf("mark the second document owed a block index as the census's batch marks it: %v", err)
+			}
+			for _, drop := range state.drops {
+				if _, err := database.Pool.Exec(ctx, drop); err != nil {
+					t.Fatalf("take what the state lacks out of the database (%s): %v", drop, err)
+				}
+			}
+
+			backlog := readBacklog(t, database)
+
+			oldest := clock.Add(-ages[state.owed[0]])
+			if backlog.Documents != int64(len(state.owed)) || !backlog.OldestOwedAt.Equal(oldest) {
+				t.Errorf("with %s the sizing reads %d owed document(s), the oldest owed at %s, want %d, the oldest owed at %s",
+					state.name, backlog.Documents, refs.OwedTimeText(backlog.OldestOwedAt), len(state.owed), refs.OwedTimeText(oldest))
+			}
+		})
 	}
 }
 
@@ -408,11 +485,16 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 			('CORE-1', 6, 'ask.asked_of', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), false, now()),
 			('CORE-1', 7, 'ask.follower_added', '{"kind":"session","id":"ses_sized"}',
 			 jsonb_build_object('ask_id', $2::text, 'session_id', 'ses_sized'), false, now()),
-			-- The removal of an untouched scratch document, which states its node gone.
+			-- The removal of an untouched scratch document by a release before this one, whose row
+			-- went with it and whose node the release or the orphan sweep states gone.
 			('CORE-1', 8, 'artifact.removed', '{"kind":"user","id":"alice"}',
 			 jsonb_build_object('artifact', jsonb_build_object('id', $3::text)), false, now()),
+			-- An artifact.removed of the document as this build's delete appends one, whose row
+			-- stays: nothing states its node gone, and the term artifact_removed does not count it.
+			('CORE-1', 9, 'artifact.removed', '{"kind":"user","id":"alice"}',
+			 jsonb_build_object('artifact', jsonb_build_object('id', $4::text)), false, now()),
 			-- A settlement's flag of a block of the spec that fails the strict read.
-			('CORE-1', 9, 'block.invalid', '{"kind":"user","id":"alice"}',
+			('CORE-1', 10, 'block.invalid', '{"kind":"user","id":"alice"}',
 			 jsonb_build_object('artifact_id', $4::text, 'block_id', 'box'), false, now())
 	`, message, "6a0e5d4c-3b2a-4f19-8e7d-6c5b4a392817", "7b1f6e5d-4c3b-4a20-9f8e-7d6c5b4a3928", document); err != nil {
 		t.Fatalf("write the events: %v", err)
@@ -623,8 +705,8 @@ func compareWritten(a, b writtenKind) int {
 }
 
 // The drives of the store's writers over the history seedSizedHistory wrote, each named by the
-// site of the register of the store's writers it drives (lockstep.StoreWriteCallSites), and by
-// what it drives that site over where the test drives one site twice.
+// site of the register of the store's writers it drives (graphstoretest.StoreWriteCallSites), and
+// by what it drives that site over where the test drives one site twice.
 const (
 	archiveIndexDrive  = "refs/blocks.go#Queue, over the archive's three versions"
 	blockBatchDrive    = "graphcensus/backfill_blocks.go#writeBlockBatch"
@@ -792,8 +874,8 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeProject}: {"comment"}},
 	}, {
 		// The block-index tick's sweep of a document a build before this one removed, stating
-		// nothing: the node it leaves standing behind no row, stated gone as this build's removal
-		// states it, which the term artifact_removed counts.
+		// nothing: the node it leaves standing behind no row, stated gone as a release whose
+		// removal states the node gone states it, which the term artifact_removed counts.
 		Name: orphanSweepDrive, Sites: []string{"graphcensus/orphans.go#StateOrphanedGone"},
 		Database: database,
 		Ready: func(t *testing.T) {
@@ -910,7 +992,7 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 			wrote[drive.Name] = strings.Join(kinds, ", ")
 		}
 	}
-	for _, site := range slices.Sorted(maps.Keys(lockstep.StoreWriteCallSites())) {
+	for _, site := range slices.Sorted(maps.Keys(graphstoretest.StoreWriteCallSites())) {
 		for _, drive := range drives {
 			if slices.Contains(drive.Sites, site) {
 				t.Logf("store writer %s, run by the drive %s, which appended %s", site, drive.Name, wrote[drive.Name])

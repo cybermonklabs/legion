@@ -19,6 +19,7 @@ const evictedPodEnd = "Evicted: The node was low on resource: ephemeral-storage.
 // before it — and the end that runs the budget out is the one the failed claim keeps, in the
 // store, which is what a restarted daemon replays the failure from.
 func TestAFailedClaimKeepsThePodEndThatRanItsBudgetOut(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
@@ -62,6 +63,7 @@ func TestAFailedClaimKeepsThePodEndThatRanItsBudgetOut(t *testing.T) {
 // clears the first one's end in any case (launchTries); a second report with no launch between is
 // TestASecondReportOfOneDeathReplacesThePodEndTheFirstWrote's.
 func TestAClaimsPodEndIsTheEndThatLastKilledIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
@@ -91,6 +93,7 @@ func TestAClaimsPodEndIsTheEndThatLastKilledIt(t *testing.T) {
 // what the first wrote. The negative control is died keeping an earlier pod end: both rows then
 // read the first report's eviction.
 func TestASecondReportOfOneDeathReplacesThePodEndTheFirstWrote(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct{ name, second string }{
 		{"a second report that reads no pod end", ""},
 		{"a second report that reads another pod end", "Evicted: The node was low on resource: memory."},
@@ -131,6 +134,7 @@ func TestASecondReportOfOneDeathReplacesThePodEndTheFirstWrote(t *testing.T) {
 // failure's fact the workflow writes from the claim in memory names what a restart reads back. A
 // refused relaunch keeps the claim over its dead process, as above, so no launch clears the end.
 func TestAPodEndWithNULAndAQueryTokenIsHeldAsTheStoreKeepsIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})

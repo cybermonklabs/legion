@@ -26,7 +26,7 @@
 # other write a row's page tries is stopped and fails that row by name (e2e/visual-guard.ts).
 #
 # WHY THE SEED RUNS ON THE HOST AND THE SHOTS IN THE CONTAINER. `e2e/psql.ts` spawns the `psql`
-# binary, and both `resetDatabase()` (e2e/seed.ts) and the delivery fixtures
+# binary, and both `resetDatabase()` (e2e/reset.ts) and the delivery fixtures
 # (e2e/delivery-seed.ts) reach it; the pinned Playwright image carries no `psql`. The stack this
 # script starts below also binds 127.0.0.1, and a page in a bridge-networked container would
 # reach it over some other address and so be no secure context - a different configuration of
@@ -64,6 +64,24 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 package=$(CDPATH='' cd -- "$here/.." && pwd)
 root=$(CDPATH='' cd -- "$package/../.." && pwd)
 cd "$package"
+
+# Bazel's web directory can be outside the checkout mount. Resolve its runfile link on the host
+# and mount the real directory at the same path, so the browser process can read the same dist.
+dist_mount=$root
+dist_mode=
+if [ -n "${DISPATCH_E2E_WEB_DIST:-}" ]; then
+  case "$DISPATCH_E2E_WEB_DIST" in
+    /*) dist_path=$DISPATCH_E2E_WEB_DIST ;;
+    *) dist_path="$root/packages/envoy/$DISPATCH_E2E_WEB_DIST" ;;
+  esac
+  dist_mount=$(realpath -e -- "$dist_path") || {
+    echo "visual-run: cannot resolve web dist $dist_path" >&2
+    exit 1
+  }
+  [ -d "$dist_mount" ] || { echo "visual-run: web dist is not a directory: $dist_mount" >&2; exit 1; }
+  export DISPATCH_E2E_WEB_DIST="$dist_mount"
+  dist_mode=:ro
+fi
 
 # WHY ONE STACK IS ENOUGH, AND WHY NO SECOND ONE CAN ARISE. The seed below runs on the host,
 # outside any Playwright worker, so `TEST_PARALLEL_INDEX` is unset and `e2e/visual-seed.ts`
@@ -160,11 +178,16 @@ for name in $(env | sed -n 's/^\(DISPATCH_E2E_[A-Za-z0-9_]*\)=.*/\1/p'); do
   fi
 done
 # The listeners whose names carry no `DISPATCH_E2E_` prefix (e2e/harness-ports.ts), the base URL
-# a deployed run targets, and CI, which the config reads for its retry count.
+# a deployed run targets, CI (the config reads it for retry count), and the module-timing identity.
 for name in DEV_OIDC_ISSUER_PORT FAKE_BROKER_PORT FAKE_EMBEDDER_PORT FAKE_ENVOY_PORT \
-  FAKE_GITHUB_PORT FAKE_MODEL_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT PLAYWRIGHT_BASE_URL CI; do
+  FAKE_GITHUB_PORT FAKE_MODEL_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT PLAYWRIGHT_BASE_URL CI \
+  GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB RUNNER_NAME GITHUB_SHA; do
   forward="$forward -e $name"
 done
+# GITHUB_ACTIONS also changes Playwright's metadata and color handling. Enable only timing.
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  forward="$forward -e DISPATCH_E2E_MODULE_TIMING=1 -e DISPATCH_E2E_MODULE_TIMING_CI=1"
+fi
 
 # `$forward` is a list of flags and must split into words, which is what the disable is for.
 # The limits are docs/testing.md's rule for a container a test starts ("In a script, `docker
@@ -179,13 +202,14 @@ status=0
 docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   --cpus 2 --memory 4g \
   -v "$root:$root" \
+  -v "$dist_mount:$dist_mount$dist_mode" \
   -v "$seed_json:$seed_in_container:ro" \
   -w "$root/packages/dispatch" \
   -e HOME=/tmp \
   $forward \
   -e "DISPATCH_E2E_VISUAL_SEED=$seed_in_container" \
   ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f \
-  node node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
+  node --require ./e2e/tools/module-timing-preload.cjs node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
   --project=visual --project=visual-phone "$@" || status=$?
 
 # A failed run says where a failed row's shots go, as what holds if a row ran and failed: the

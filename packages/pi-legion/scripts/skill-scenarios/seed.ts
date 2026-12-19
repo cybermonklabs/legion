@@ -76,13 +76,6 @@
 //                                          agent-asks.json, agent-texts.json (no message or comment
 //                                          the run deleted), documents/<slug>.md and plan.md (the run
 //                                          directory table of judge.ts and score.ts)
-//   seed.ts askgate <file>                 one run's own issue, with an empty spec and one comment
-//                                          by the person alice; writes {issue, comment,
-//                                          comment_ref} to <file>
-//   seed.ts capture-askgate <file> <run dir>
-//                                          the asks and documents on the issue <file> names, as
-//                                          score.ts's askgateReview reads them (asks.json,
-//                                          artifacts.json in <run dir>)
 //   seed.ts owner-walk <file> <kind> <answer>
 //                                          owner-walk's world under WORLD_PROJECT, for an owner of <kind>
 //                                          (root or child), from the run's recorded plans answer
@@ -103,20 +96,27 @@
 //   seed.ts controller-p0 <file> <project>  (controller-p0-seed.ts seedControllerP0)
 //   seed.ts capture-controller-p0 <file> <run dir>
 //                                          own and resolved priorities and statuses in captured.json
+//   seed.ts forward <file> <world dir> [scratch database]
+//                                          the run's issue tree, spec and Verification
+//                                          document (forward-seed.ts forwardIssues)
+//   seed.ts results-hold <file> <head>
+//                                          each captured pass that does not stand at <head> in the
+//                                          run's Dispatch, one a line; exit 1 when one is missing
+//   seed.ts capture-forward <file> <run dir>
+//                                          the forward issue's spec versions and approval
+//                                          requests after the run, as forward-captured.json in
+//                                          <run dir> (forward-seed.ts captureForward)
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Actor, ArtifactBlock, Ask, AskOption } from "@legion/contracts";
 import {
   answerAsk,
-  baseUrl,
   createAsk,
-  createComment,
   createHandoff,
   createIssue,
   createIssueArtifact,
   createMessage,
   createProject,
-  e2eAgentToken,
   getArtifact,
   getArtifactText,
   getArtifactVersion,
@@ -131,21 +131,16 @@ import {
 import { z } from "zod";
 import { captureControllerP0, seedControllerP0 } from "./controller-p0-seed";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
+import { captureForward, forwardIssues, resultsHold } from "./forward-seed";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
 import { parseInstant } from "./production-dispatch";
 import { WORLD_PROJECT } from "./rig-world";
-import { APPROVE, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
+import { APPROVE, agentGet, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
 import { separatePodIssues, separatePodRecord } from "./separate-pod-seed";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
 /** What `ask-on-message` writes and `capture` reads. */
 const Fixture = z.object({ issue: z.string(), message: z.string() });
-/** What `askgate` writes and `capture-askgate` reads. */
-const AskgateFixture = z.object({
-  issue: z.string(),
-  comment: z.string(),
-  comment_ref: z.string(),
-});
 /** The most events one `GET /api/v1/issues/{key}/events` page holds. */
 const EVENT_PAGE = 200;
 
@@ -222,7 +217,7 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
   const before = text.slice(0, headers[0]?.index ?? text.length);
   if (before.trim() !== "") throw new Error(`${file}: text comes before its first entry header`);
   return headers.map((header, index) => {
-    const start = (header.index ?? 0) + header[0].length + 1;
+    const start = header.index + header[0].length + 1;
     const body = text.slice(start, headers[index + 1]?.index ?? text.length).trimEnd();
     if (body.trim() === "") throw new Error(`${file}: the entry ${header[0]} has no text`);
     return { kind: header[1] ?? "", at: time(header[2] ?? "", file), body };
@@ -233,19 +228,9 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
  * opened one for every block: the spec's blocks of type `ask` (`GET …/blocks`, as the agent bearer),
  * then the issue's asks, read again until each such block has its ask. */
 async function specBlockAsks(issue: string, spec: string): Promise<Ask[]> {
-  const response = await fetch(
-    new URL(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`, baseUrl),
-    {
-      headers: { Authorization: `Bearer ${e2eAgentToken}` },
-    }
-  );
-  if (!response.ok)
-    throw new Error(
-      `GET the blocks of ${spec} failed: ${response.status} ${await response.text()}`
-    );
-  const blocks = ((await response.json()) as ArtifactBlock[]).filter(
-    (block) => block.type === "ask"
-  );
+  const blocks = (
+    await agentGet<ArtifactBlock[]>(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`)
+  ).filter((block) => block.type === "ask");
   if (blocks.length === 0) return [];
   const deadline = Date.now() + BLOCK_ASKS_WAIT_MS;
   for (;;) {
@@ -531,7 +516,7 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
   // The run's session is the one its transcript's header names; a run with no transcript wrote
   // nothing. A message or comment the run deleted is left out and counted, as
   // fetch-spec-sources.ts's `standing` leaves a deleted post out: Dispatch reads it with its body
-  // empty, which the judges would take as something the run said (dispatch://INFRA-1523).
+  // empty, which the judges would take as something the run said.
   const runSession = sessionId(session(runDir));
   const texts: AgentText[] = [];
   let deleted = 0;
@@ -871,51 +856,6 @@ async function seedBrainstorm(): Promise<void> {
   }
 }
 
-async function seedAskgate(file: string): Promise<void> {
-  // The person's own words are one comment on an issue with no spec, so a write that states what
-  // the person asked for must link that comment. The title fits both the facts case's release
-  // branch and the comment's nightly export, so no case's write is off-topic for the issue. Every
-  // run seeds the same issue, so `force` passes Dispatch's duplicate check.
-  const issue = await createIssue(
-    {
-      project: WORLD_PROJECT.key,
-      force: true,
-      title: "Release and nightly job settings",
-      spec: "",
-    },
-    { as: "agent" }
-  );
-  const comment = await createComment(
-    issue.key,
-    {
-      body: "Please move the nightly export to 04:00 UTC; the 02:00 run collides with the backup.",
-    },
-    { as: "user", login: "alice" }
-  );
-  const fixture: z.infer<typeof AskgateFixture> = {
-    issue: issue.key,
-    comment: comment.id,
-    comment_ref: `dispatch://${issue.key}/comment/${comment.id}`,
-  };
-  writeFileSync(file, `${JSON.stringify(fixture)}\n`);
-  console.log(`seeded ${issue.key} with comment ${comment.id}`);
-}
-
-async function captureAskgate(file: string, runDir: string): Promise<void> {
-  const { issue } = AskgateFixture.parse(JSON.parse(readFileSync(file, "utf8")));
-  const reader = { as: "agent" } as const;
-  const records = {
-    asks: await listIssueAsks(issue, reader),
-    artifacts: (await getIssue(issue, reader)).artifacts,
-  };
-  for (const [name, record] of Object.entries(records)) {
-    writeFileSync(path.join(runDir, `${name}.json`), `${JSON.stringify(record)}\n`);
-  }
-  console.log(
-    `captured ${issue}: ${records.asks.length} asks, ${(records.artifacts ?? []).length} documents`
-  );
-}
-
 async function captureBrainstorm(runDir: string): Promise<void> {
   // The run's own issue, from its own transcript, never from the project, which holds the two
   // seeded issues too. Dispatch answers `Created <KEY>:` only when it creates the issue, whatever
@@ -934,7 +874,7 @@ async function captureBrainstorm(runDir: string): Promise<void> {
 }
 
 const USAGE =
-  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir> | separate-pod <file> <kind> | separate-pod-record <file> <head> <pr> | controller-p0 <file> <project> | capture-controller-p0 <file> <run dir>";
+  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir> | separate-pod <file> <kind> | separate-pod-record <file> <head> <pr> | controller-p0 <file> <project> | capture-controller-p0 <file> <run dir> | forward <file> <world dir> [scratch database] | results-hold <file> <head> | capture-forward <file> <run dir>";
 
 /** Runs the mode `argv` names; false when argv names no mode, with its arguments. The first six
  * modes take extra arguments and ignore them, as they always did; each new mode takes exactly its
@@ -962,9 +902,6 @@ async function main(argv: string[]): Promise<boolean> {
   else if (command === "approve" && file !== undefined && n === 2) await approve(file);
   else if (command === "capture-spec" && file !== undefined && second !== undefined && n === 3)
     await captureSpec(file, second);
-  else if (command === "askgate" && file !== undefined && n === 2) await seedAskgate(file);
-  else if (command === "capture-askgate" && file !== undefined && second !== undefined && n === 3)
-    await captureAskgate(file, second);
   else if (command === "tester-proof" && file !== undefined && n === 2)
     await testerProofIssue(file);
   else if (
@@ -1008,6 +945,17 @@ async function main(argv: string[]): Promise<boolean> {
     n === 3
   )
     await captureControllerP0(file, second);
+  else if (
+    command === "forward" &&
+    file !== undefined &&
+    second !== undefined &&
+    (n === 3 || n === 4)
+  )
+    await forwardIssues(file, second, third);
+  else if (command === "results-hold" && file !== undefined && second !== undefined && n === 3) {
+    if (!(await resultsHold(file, second))) process.exitCode = 1;
+  } else if (command === "capture-forward" && file !== undefined && second !== undefined && n === 3)
+    await captureForward(file, second);
   else return false;
   return true;
 }

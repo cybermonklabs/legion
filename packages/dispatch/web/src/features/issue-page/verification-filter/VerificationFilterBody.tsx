@@ -151,7 +151,7 @@ export function queryTyped(query: string): boolean {
  * - **One commit, drawn once.** The summary names the commit the issue's results are read
  *   against; no result draws a commit of its own, on its line or in its opened facts, and a
  *   result recorded against another commit says so in its check's word, "Out of date".
- * - **Seven states, each a word and a shape.** A check's state is the page's own
+ * - **Each state has a word and a shape.** A check's state is the page's own
  *   (`NODE_STATE_WORDS.check`), drawn with the shape its token carries (`NodeGlyph`), so no
  *   state is told from another by colour alone.
  * - **Covered, never proven.** The summary counts the statements that carry a check as
@@ -188,10 +188,10 @@ export function VerificationFilterBody({
   view,
   whole,
 }: {
-  /** The reader's acts since they followed the address: a controller their first act aborts,
-   *  which the stage starts once for each following (`StageSlot`'s `ReaderActsWatch`) and the
-   *  landing reads, as the Spec view's does (`SpecFilterBody`'s `addressActs`). None where the
-   *  body is drawn without the stage, which then lands as where the reader made no act. */
+  /** The original following's shared watch, started above the issue read by
+   *  `FollowingReaderActsProvider` and passed through the stage. Its keyed watcher lays out
+   *  before the page and views; see the module doc of `components/focus-place.ts`.
+   *  Absent when this body is mounted without the page host. */
   addressActs?: RefObject<AbortController | undefined>;
   /** The node the address names (`named`, its id) and the call told whether the body draws a row
    *  of it with the reader's chip applied (`tell`), before the browser paints and again as what
@@ -338,22 +338,10 @@ export function VerificationFilterBody({
   // issue's row as above. With no address naming a row the stop is as it was.
   const [rovingId, setRovingId] = useState(view.id);
   if (rovingId !== view.id && !rows.includes(rovingId)) setRovingId(view.id);
-  // The address's row is the stop from the render that lands on it: the stage gives a focus that
-  // rests on nothing to the tab-stop row as that render is drawn (`slots/stage.tsx`), before the
-  // landing's frame, and a landing whose row lost the focus to another row by then leaves the
-  // focus there (`landOnRow`). So the stop is given in this render, as the line above hands it
-  // back, under the key the landing takes (the following and the row, `stopGiven`), and not
-  // again in that following. It is given only where the reader has not acted since the
-  // following, which this one render reads (`addressActs`): for a reader who acted the landing
-  // does nothing, but the stage still gives a focus they left on nothing - a turn of the wheel,
-  // or a key pressed on the page, before any row was drawn - to the tab-stop row as the rows
-  // come, where the address's row would take it off screen; the issue's row, at the view's top,
-  // takes it instead. An act draws nothing, so a stop that read it at every render would move
-  // at whatever render came next; it is read in this one alone. A key that moved the stop in
-  // this following is an act the body holds in its state too (`keyMovedIn`), the one a body
-  // drawn without the stage knows of: the row the reader moved to keeps the stop, as it keeps
-  // the focus, as the Spec view keeps the row the reader moved to first (`SpecFilterBody`'s
-  // `stop`).
+  // Before the landing's frame, the addressed row gets the stop once per following and row
+  // (`stopGiven`) if the reader has not acted; see `components/focus-place.ts`'s module doc.
+  // Capturing that act once keeps later renders from moving the stop, while `keyMovedIn` keeps
+  // the stop the reader's key chose even when this body is drawn without the stage.
   const { acted, following } = useAddressActed(addressActs);
   const addressRow =
     readsSettled && reveal !== undefined && rows.includes(reveal) ? reveal : undefined;
@@ -780,7 +768,7 @@ const UNREADABLE_LINES: Readonly<Record<VerificationRead, string>> = {
   results: STATE_LINES.results_unreadable,
 };
 
-/** The seven states a check can be in, in the order the page declares them. */
+/** The states a check can be in, in the order the page declares them. */
 const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 /** A column heading, in the prototype's `.cap`. */
 export const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
@@ -907,7 +895,7 @@ const STATEMENT_FILLS: Readonly<Record<StatementState, string>> = {
 };
 
 /** How a check's state is coloured: the passed green and the failed red the page already draws
- *  a check in, and the quiet grey for the five that are neither. */
+ *  a check in, and the quiet grey for the states that are neither. */
 function checkTone(state: CheckState): string {
   if (state === "passed") return pageStateText.passed;
   return state === "failed" ? pageStateText.failed : pageStateText.quiet;
@@ -917,7 +905,7 @@ function checkTone(state: CheckState): string {
  * How the issue stands, in one card over the table (the prototype's `.vsum`): how many
  * statements carry a check, the bar of how they stand, the count in each state, the one commit
  * the page names for the issue's results, drawn here and nowhere else, and how many of the
- * issue's checks stand in each of the seven states a check can be in, each by its word and its
+ * issue's checks stand in each state a check can be in, each by its word and its
  * shape, so the shapes the table draws are named once over it. It is the issue's whatever a
  * words query left of it.
  */
@@ -1525,7 +1513,7 @@ function LatestResult({
  *  (`agent-role.ts`), never an identifier, and the page's own words where the model holds none.
  *  An agent's whole title is drawn nowhere in the view, which opens no body that would give it. */
 function Author({ actor }: { actor: Actor | undefined }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(actor);
   const kind = authorKind(actor);
   const name = agentText.author(actor);
   return (

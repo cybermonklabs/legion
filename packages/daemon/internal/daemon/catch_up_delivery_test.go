@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -256,7 +257,7 @@ func TestACatchUpWhoseRootAdvancedAGenerationBeforeItsDeliveryIsStillSuperseded(
 			return err
 		}
 		stored.Generation = 2
-		return d.records.PutIssue(ctx, tx, *stored)
+		return recordtest.WriteIssue(ctx, tx, d.records, *stored)
 	})
 
 	queued, published := d.deliver(t)
@@ -360,9 +361,9 @@ const (
 	fillWindowAsk      = "dispatch://LEGION-1/ask/ask-named"
 )
 
-// fillWindowAsks is the request of approval of version that the sentence makes.
+// fillWindowAsks is the version the queued approval task asks the architect to address.
 func fillWindowAsks(version int) string {
-	return fmt.Sprintf("is now at version %d. Request approval of version %d,", version, version)
+	return fmt.Sprintf("version %d", version)
 }
 
 // fillWindow is a catch-up of LEGION-1 that waits for its delivery in a fill window. It is queued

@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -158,7 +157,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err := pool.QueryRow(ctx, issueBlocksStatement, issue.Key).Scan(&blocks); err != nil {
 		t.Fatalf("read the issues it blocks: %v", err)
 	}
-	artifacts, err := served.loadArtifacts(ctx, pool, issue.Key)
+	artifacts, err := served.loadArtifacts(ctx, pool, issue.Key, false)
 	if err != nil {
 		t.Fatalf("load the artifacts: %v", err)
 	}
@@ -422,13 +421,16 @@ func countedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 }
 
 // roundTrips counts what a traced pool sends to Postgres for a counted request: one for each
-// statement run on its own and one for each batch, whatever that batch holds. Beside that count it
-// keeps the SQL of each statement of a counted batch, as pgx reads the batch's results
-// (TraceBatchQuery), so a test can say which statements a batch held.
+// statement run on its own and one for each batch, whatever that batch holds. It also keeps each
+// batched statement's SQL and counts, apart, the settings a batch executed as pgx reads the
+// results: queueLocalSetting's statement (localSettingSQL), and a SET command tag, the `set local`
+// the helper replaced, which no batch on the pool should send.
 type roundTrips struct {
-	mu         sync.Mutex
-	statements []string
-	batched    []string
+	mu            sync.Mutex
+	statements    []string
+	batched       []string
+	localSettings int
+	setTags       int
 }
 
 // take returns the statements counted since the last take, a batch as one "batch" entry.
@@ -445,6 +447,16 @@ func (r *roundTrips) takeBatched() (trips, batched []string) {
 	trips, batched = r.statements, r.batched
 	r.statements, r.batched = nil, nil
 	return trips, batched
+}
+
+// takeSettings returns the number of queueLocalSetting statements and of SET command tags batches
+// executed since its last call.
+func (r *roundTrips) takeSettings() (local, set int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	local, set = r.localSettings, r.setTags
+	r.localSettings, r.setTags = 0, 0
+	return local, set
 }
 
 func (r *roundTrips) record(ctx context.Context, statement string) {
@@ -477,6 +489,13 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.batched = append(r.batched, data.SQL)
+	switch {
+	case data.Err != nil:
+	case data.SQL == localSettingSQL:
+		r.localSettings++
+	case data.CommandTag.String() == "SET":
+		r.setTags++
+	}
 }
 
 func (r *roundTrips) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}

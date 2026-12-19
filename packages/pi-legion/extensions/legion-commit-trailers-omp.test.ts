@@ -21,6 +21,7 @@ import {
   toolResultsIn,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { observeAction } from "@legion/test-fixtures/action-observation";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -45,7 +46,7 @@ import { until } from "@legion/test-fixtures/wait";
 // overlay there. It has no LEGION_ISSUE_TRAILER, so the overlay has no `Dispatch:` line.
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in
 // legion-background-subagent-omp.test.ts. A run without both skips, except on GitHub Actions,
-// where the pi-legion job supplies both (`ompNatsGuard`).
+// where ci.yaml's test-x86_64 leg supplies both (`ompNatsGuard`).
 const { skip, setup } = ompNatsGuard();
 
 /** The roles whose subagents the case runs. */
@@ -443,8 +444,8 @@ async function observeSubagentCommit(run: OmpNatsRun, role: Role): Promise<Subag
   // Then it prints the description of the commit and the three variables of `PRINTED`.
   const first = await pane.next("the subagent's first model request");
   const command = [
-    `jj git init '${repo}'`,
-    `cd '${repo}'`,
+    `jj git init ${shellQuote(repo)}`,
+    `cd ${shellQuote(repo)}`,
     "printf 'probe\\n' > probe.txt",
     `jj commit -m '${COMMIT_MESSAGE}'`,
     "jj --no-pager --color=never log -r @- --no-graph -T description",

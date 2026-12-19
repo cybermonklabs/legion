@@ -4,13 +4,43 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import sessionGrantFixture from "../../contracts/fixtures/session-grant.json";
 
 /**
- * The NATS server image the tests run. The envoy-client and claude-envoy jobs pull it before their
- * tests; the pi-envoy job pulls none, so there the start's `docker run` pulls it, within the
- * start's deadline.
+ * The NATS server image the tests run. A test-arm64 leg of ci.yaml pulls it before its tests (its
+ * step "Pull the test container images" names it); where nothing pulled it, the start's
+ * `docker create` pulls it, within the start's deadline.
  * ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml).
  */
-const NATS_IMAGE =
+const NATS_IMAGE_DIGEST =
   "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f";
+
+/**
+ * The tag a requires-docker Bazel target's Docker holds the image under: a loaded tarball records
+ * no registry digest, so {@link NATS_IMAGE_DIGEST} would make that Docker pull, which it cannot.
+ */
+const NATS_IMAGE_ENV = "LEGION_TEST_NATS_IMAGE";
+
+/**
+ * `start` copies the configuration in with `docker cp` rather than a bind mount: the daemon
+ * resolves a mount's source on its own host, where a sandboxed test's TMPDIR is not.
+ */
+const NATS_CONFIG_PATH = "/legion-test.conf";
+
+/**
+ * A loaded tag ends in the first eight hex of its row's digest (bazel/images/tags.bzl). One that
+ * does not end in {@link NATS_IMAGE_DIGEST}'s means the target loads another image than the digest,
+ * so its cached pass says nothing of the image the other packages' runs of this helper start.
+ */
+function natsImage(): string {
+  const loaded = process.env[NATS_IMAGE_ENV];
+  if (!loaded) return NATS_IMAGE_DIGEST;
+  const digest = NATS_IMAGE_DIGEST.slice(NATS_IMAGE_DIGEST.lastIndexOf(":") + 1);
+  const want = `-${digest.slice(0, 8)}`;
+  if (!loaded.endsWith(want)) {
+    throw new Error(
+      `${NATS_IMAGE_ENV} is ${loaded}, which does not end in ${want}, the start of NATS_IMAGE_DIGEST's digest: the target loads another image than ${NATS_IMAGE_DIGEST}`
+    );
+  }
+  return loaded;
+}
 
 /**
  * How long the test server waits for a client's authentication, in seconds: a hang guard, which
@@ -187,7 +217,7 @@ function reason(error: unknown): string {
  * evaluates an imported module once per process, so a hook here would take the scope of
  * whichever test file imported this one first. Module scope rather than the `describe` body
  * that starts the servers, because Bun runs a scope's `afterAll` hooks in the order they were
- * registered, and the configuration a container reads is mounted into it until `stop`.
+ * registered, and each server keeps its configuration file there until its `stop` removes it.
  */
 export function useNatsServerDirectory(): string {
   return temporaryDirectory("nats-server");
@@ -310,12 +340,12 @@ export function natsServerWithConfig(directory: string, configuration: string): 
     async start(deadline) {
       writeFileSync(config, configuration, { mode: 0o644 });
       // Each step's failure names the container and the step; the error it wraps says whether
-      // the step's docker call failed or the start's time ran out.
+      // the step's docker call failed or the start's time ran out. A container a later step
+      // fails on is left for `stop`, whose removal takes a created container too.
       await docker(
         deadline,
         "the start's",
-        "run",
-        "-d",
+        "create",
         // A container that dies on its own is gone with it, so the readiness loop's `docker logs`
         // fails at once instead of spinning to its deadline (docs/testing.md).
         "--rm",
@@ -331,16 +361,24 @@ export function natsServerWithConfig(directory: string, configuration: string): 
         "127.0.0.1::4222",
         "-p",
         "127.0.0.1::8222",
-        "-v",
-        `${config}:/etc/nats/test.conf:ro`,
-        NATS_IMAGE,
+        natsImage(),
         "-c",
-        "/etc/nats/test.conf",
+        NATS_CONFIG_PATH,
         // The monitoring endpoint on 8222, whatever the configuration says, for `stop`'s read.
         "-m",
         "8222"
       ).catch((error: unknown) => {
-        throw new Error(`NATS container ${name}: its docker run failed: ${reason(error)}`);
+        throw new Error(`NATS container ${name}: its docker create failed: ${reason(error)}`);
+      });
+      await docker(deadline, "the start's", "cp", config, `${name}:${NATS_CONFIG_PATH}`).catch(
+        (error: unknown) => {
+          throw new Error(
+            `NATS container ${name}: its docker cp of the configuration failed: ${reason(error)}`
+          );
+        }
+      );
+      await docker(deadline, "the start's", "start", name).catch((error: unknown) => {
+        throw new Error(`NATS container ${name}: its docker start failed: ${reason(error)}`);
       });
       // nats-server logs to stderr.
       for (let logs = 1; ; logs += 1) {

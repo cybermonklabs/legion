@@ -207,9 +207,11 @@ type separateBoot struct {
 	err     error
 }
 
-// startBoot runs a daemon of cfg until the test stops it (stop), or the test ends.
+// startBoot runs a daemon of cfg until the test stops it (stop), or the test ends. A tmux daemon
+// is given the boot environment it needs where the test set none (bootEnviron).
 func startBoot(t *testing.T, cfg config.Config, o overrides, log *slog.Logger) *separateBoot {
 	t.Helper()
+	o = bootEnviron(cfg, o)
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &separateBoot{cancel: cancel, answers: make(chan error, 2), done: make(chan struct{})}
 	held := o.beforeServingLatched
@@ -278,7 +280,7 @@ func TestASecondDaemonOfAProjectIsRefusedNamingTheLiveOne(t *testing.T) {
 		name      string
 		config    func(t *testing.T) config.Config
 		overrides func(t *testing.T) overrides
-		// migrationHeld has a foreign session hold the migration lock (store's migrateLock) once
+		// migrationHeld has a foreign session hold the migration lock (pg.KeyMigrate) once
 		// the live daemon serves.
 		migrationHeld bool
 	}{
@@ -448,7 +450,7 @@ func TestEveryReturnOfABootLetsItsProjectGo(t *testing.T) {
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.listen = nil
 			address := net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port))
-			if err := run(context.Background(), cfg, log, o); err == nil || !strings.Contains(err.Error(), address) {
+			if err := run(context.Background(), cfg, log, bootEnviron(cfg, o)); err == nil || !strings.Contains(err.Error(), address) {
 				t.Fatalf("run = %v, want the refusal of %s", err, address)
 			}
 		}},

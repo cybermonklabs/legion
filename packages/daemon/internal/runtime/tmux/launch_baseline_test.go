@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // updateGolden rewrites the goldens this package pins, as the sandbox runtime's -update does.
@@ -120,6 +122,7 @@ func pairValue(variables []string, name string) (string, bool) {
 // word is read from the command the Oh My Pi launcher gives the shim (ompLauncher.Launch,
 // innerCommand). Nothing here starts tmux, so the capture runs on a host that has no tmux binary.
 func TestLaunchBaselineOfADeploymentWithNoExperiment(t *testing.T) {
+	t.Parallel()
 	launcher := NewOmpLauncher(nil, baselineInvocation)
 	baseline := map[string]launchBaseline{}
 	for _, role := range baselineRoles() {
@@ -150,7 +153,7 @@ func TestLaunchBaselineOfADeploymentWithNoExperiment(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the %s's system prompt: %v", role, err)
 		}
-		promptFile, err := runtime.WriteSystemPrompt(stateDir, string(spec.Claim), prompt)
+		promptFile, err := runtime.WriteSystemPrompt(stateDir, string(spec.Claim), prompt, paneuser.Modes{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -162,7 +165,10 @@ func TestLaunchBaselineOfADeploymentWithNoExperiment(t *testing.T) {
 		if !ok || word == "" {
 			t.Fatalf("the %s's pane command names no --append-system-prompt word:\n%s", role, inner)
 		}
-		baseline[string(role)] = launchBaseline{PiConfigFiles: told, AppendSystemPrompt: strings.Replace(word, stateDir, baselineStateDir, 1)}
+		// The word is the prompt file in the pane shell's quoting (shellprefix.Word); the golden
+		// holds the word written for a state directory of /state.
+		atState := shellprefix.Word(strings.Replace(promptFile, stateDir, baselineStateDir, 1))
+		baseline[string(role)] = launchBaseline{PiConfigFiles: told, AppendSystemPrompt: strings.Replace(word, shellprefix.Word(promptFile), atState, 1)}
 	}
 	if len(baseline) != len(baselineRoles()) {
 		t.Fatalf("the baseline holds %d roles, want %d", len(baseline), len(baselineRoles()))

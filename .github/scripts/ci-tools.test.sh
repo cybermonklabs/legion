@@ -28,8 +28,8 @@
 # package, and `url/…` for a second source the row writes a whole address for. The case points
 # the helper's five base seams (CI_TOOLS_MANIFEST, CI_TOOLS_GITHUB_BASE, CI_TOOLS_GHCR_BASE,
 # CI_TOOLS_NPM_BASE, CI_TOOLS_URL_BASE) at that origin and at a fixture manifest of ten rows:
-# a ghcr-mirror row with a primary, a ghcr-mirror row without one (jj's shape, where mise fetches
-# the primary bytes), an npm row (Bun's shape), a row whose `primary:` the manifest leaves null,
+# a ghcr-mirror row with a primary, a ghcr-mirror row without one, whose primary bytes a third
+# party fetches, an npm row (Bun's shape), a row whose `primary:` the manifest leaves null,
 # a row whose `second_source` is a word this repository does not write, a row whose
 # `primary_source` is a word no primary is read with, a pypi row whose primary serves an archive
 # with a digest of its own (uv's shape), a pulumi-releases row its second source serves whole
@@ -67,7 +67,7 @@
 # in that case and in every other, is the real mktemp.
 #
 # Run from anywhere: .github/scripts/ci-tools.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:ci_tools_test, in a test leg of ci.yaml.
 set -euo pipefail
 # Each digest and each payload below is read inside a command substitution, and bash does not
 # carry errexit into one on its own: without this, a value that failed to build would be written
@@ -461,7 +461,7 @@ tools:
     # own value, which is what shows the bound follows the row and is no constant.
     max_time: 11
   # A row whose second source serves a .tar.gz it names a member of, which is the member rule on
-  # an archive that is no wheel. A third party fetches its primary bytes, as jj's does.
+  # an archive that is no wheel. A third party fetches its primary bytes, as Bun's does.
   - name: tarmembered
     version: 9.0.0
     digest: $JJLIKE
@@ -1037,8 +1037,8 @@ check "and no write error of this run was claimed" \
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
 echo "case: ghcr-mirror — a row whose primary bytes a third party fetches"
-# jj's shape: mise fetches the primary bytes, so there is no primary here to try. Either entry
-# goes straight to the copy, and neither reads a release asset.
+# A third party fetches the primary bytes, so there is no primary here to try. Either entry goes
+# straight to the copy, and neither reads a release asset.
 origin third-party-primary
 dest="$work/dest/third-party-primary"
 run ci_tools_fetch_fallback jjlike "$dest"
@@ -1145,9 +1145,9 @@ check "and the blob the digest names was" \
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
 echo "case: ci_tools_source_name"
-# The one reader of a source word: .github/actions/install-jj and .github/actions/setup-bun take
-# both of theirs from here, so a row that moved to another second source cannot leave an action
-# naming a service that served no byte of what it installed.
+# The one reader of a source word: .github/actions/setup-bun takes both of its words from here, so
+# a row that moved to another second source cannot leave that action naming a service that served
+# no byte of what it installed.
 # These cases read the manifest and no source, so the base is a port nothing listens on.
 base="http://127.0.0.1:1"
 run ci_tools_source_name tarred primary

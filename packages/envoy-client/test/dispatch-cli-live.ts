@@ -8,11 +8,13 @@ import { type DispatchStack, useDispatchStackDirectory } from "./dispatch-stack"
 // Dispatch server of this checkout, and the writes over the server's own routes that make what a
 // row writes about. The files are design-gate-advice.live.test.ts and
 // moved-approval-advice.live.test.ts, on a document write's advice, comment-mention.live.test.ts,
-// on a comment's --mention, result-role.live.test.ts, on the role a recorded result stores,
-// typed-block-insert.live.test.ts, on where a document insert lands, and
-// retired-document-read.live.test.ts, on the reads of a retired document; each keeps the
-// constants, the writes and the sentences that are its own, and reads the harness they share
-// from here.
+// on a comment's --mention, followers.live.test.ts, on who follows a comment thread and who
+// subscribes to an issue, result-role.live.test.ts, on the role a recorded result stores,
+// typed-block-insert.live.test.ts, on where a document insert lands,
+// retired-document-read.live.test.ts, on the reads of a retired document, and
+// issue-blocker.live.test.ts, on the links `dispatch issue blocker add` and `remove` change; each
+// keeps the constants, the writes and the sentences that are its own, and reads the harness they
+// share from here.
 
 const { PATH: SHELL_PATH, DISPATCH_CLI_ENTRY } = process.env;
 
@@ -54,9 +56,9 @@ export interface DispatchCliDirectories {
  * Every live file calls this once, at its own module scope, as
  * `const directories = useDispatchCliDirectories()`. The call cannot live in this module's body:
  * `useDispatchStackDirectory` and `temporaryDirectory` each register the `beforeAll` that makes a
- * directory and the `afterAll` that removes it (the stack's through a removal it does not wait
- * for) where they are called, and `bun:test` takes the scope of a hook from the point of the call,
- * so a call made here would reserve one pair for whichever file loaded this module first.
+ * directory and the `afterAll` that removes it where they are called, and `bun:test` takes the
+ * scope of a hook from the point of the call, so a call made here would reserve one pair for
+ * whichever file loaded this module first.
  */
 export function useDispatchCliDirectories(): DispatchCliDirectories {
   return {

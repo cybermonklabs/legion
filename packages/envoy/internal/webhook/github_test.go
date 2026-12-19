@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"log"
@@ -421,7 +422,7 @@ func TestGitHubHandler(t *testing.T) {
 // may on a redelivery. An envelope refused as too large never will, so it is logged as a refusal
 // and pages no one, while a publish that failed still logs the failure.
 func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
-	var logged bytes.Buffer
+	var logged capturedLog
 	previous := log.Writer()
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(previous) })
@@ -455,7 +456,7 @@ func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
 // `redelivery <delivery>: …`, which no alarm counts, while the answer stays the same. Another
 // delivery that fails the same way logs the counted line again.
 func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
-	var logged bytes.Buffer
+	var logged capturedLog
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(log.LstdFlags)
@@ -497,6 +498,7 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 			}
 			// The alarms' filters read the words after the line's date and time.
 			var counted, repeated []string
+			identities := map[string]int{}
 			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 				words := strings.SplitN(line, " ", 3)
 				if len(words) < 3 {
@@ -507,6 +509,10 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 					counted = append(counted, rest)
 				case strings.HasPrefix(rest, "redelivery d-again: "+tc.line+": "):
 					repeated = append(repeated, rest)
+				case strings.HasPrefix(rest, `github delivery identity delivery="d-again" `):
+					identities["d-again"]++
+				case strings.HasPrefix(rest, `github delivery identity delivery="d-other" `):
+					identities["d-other"]++
 				default:
 					t.Fatalf("unexpected log line %q", line)
 				}
@@ -514,6 +520,9 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 			if len(counted) != 2 || len(repeated) != 1 {
 				t.Fatalf("log = %q, want %q logged for d-again's first failure and d-other's, and its redelivery's logged once as `redelivery d-again: …`",
 					logged.String(), tc.line)
+			}
+			if identities["d-again"] != 2 || identities["d-other"] != 1 {
+				t.Fatalf("identity lines = %v, want one per delivery", identities)
 			}
 		})
 	}
@@ -574,7 +583,7 @@ func TestAnOverLongGitHubDeliveryIsNeverRememberedAsAFailure(t *testing.T) {
 	})
 
 	t.Run("the handler answers it as today and counts both failures", func(t *testing.T) {
-		var logged bytes.Buffer
+		var logged logtest.Buffer
 		previous, flags := log.Writer(), log.Flags()
 		log.SetOutput(&logged)
 		log.SetFlags(log.LstdFlags)
@@ -594,19 +603,26 @@ func TestAnOverLongGitHubDeliveryIsNeverRememberedAsAFailure(t *testing.T) {
 			}
 		}
 		// The alarms' filters read the words after the line's date and time.
-		var counted int
+		var counted, identities int
 		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 			words := strings.SplitN(line, " ", 3)
 			if len(words) < 3 {
 				t.Fatalf("log line %q has no date and time", line)
 			}
-			if !strings.HasPrefix(words[2], "github publish refused: ") {
-				t.Fatalf("log line %q is not the counted line: nothing of an over-long delivery is remembered, so each of its failures logs that line", line)
+			switch {
+			case strings.HasPrefix(words[2], "github publish refused: "):
+				counted++
+			case strings.HasPrefix(words[2], fmt.Sprintf("github delivery identity delivery=%q ", delivery)):
+				identities++
+			default:
+				t.Fatalf("unexpected log line %q", line)
 			}
-			counted++
 		}
 		if counted != 2 {
 			t.Fatalf("log = %q, want both failures logged `github publish refused: …`", logged.String())
+		}
+		if identities != 2 {
+			t.Fatalf("identity lines = %d, want one per delivery", identities)
 		}
 	})
 }
@@ -626,7 +642,7 @@ func TestADeliveryToAFullStreamIsAnswered503(t *testing.T) {
 		t.Fatalf("read the full stream: %v", err)
 	}
 
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	previous := log.Writer()
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(previous) })
@@ -691,7 +707,7 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 
 	bustest.FillStream(t, client)
 
-	var logged bytes.Buffer
+	var logged capturedLog
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(log.LstdFlags)
@@ -710,6 +726,7 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
 		var lines []string
+		identities, outcomes := 0, 0
 		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 			if line == "" {
 				continue
@@ -718,7 +735,28 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 			if len(words) < 3 {
 				t.Fatalf("log line %q has no date and time", line)
 			}
-			lines = append(lines, words[2])
+			switch {
+			case strings.HasPrefix(words[2], fmt.Sprintf("github delivery identity delivery=%q ", guid)):
+				identities++
+			case strings.HasPrefix(words[2], fmt.Sprintf("github delivery outcome delivery=%q ", guid)):
+				outcomes++
+			case strings.HasPrefix(words[2], "github publish failed: "),
+				strings.HasPrefix(words[2], "redelivery "+guid+": github publish failed: "),
+				strings.HasPrefix(words[2], "github published "):
+				lines = append(lines, words[2])
+			default:
+				t.Fatalf("unexpected log line %q", line)
+			}
+		}
+		if identities != 1 {
+			t.Fatalf("delivery %s logged %d identity lines, want one", guid, identities)
+		}
+		wantOutcomes := 0
+		if rr.Code == http.StatusOK {
+			wantOutcomes = 1
+		}
+		if outcomes != wantOutcomes {
+			t.Fatalf("delivery %s logged %d outcome lines, want %d", guid, outcomes, wantOutcomes)
 		}
 		return rr.Code, lines
 	}

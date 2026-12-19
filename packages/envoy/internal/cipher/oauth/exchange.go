@@ -1218,10 +1218,12 @@ func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 // narrowed trade and for exchange.ProjectScopeNone, the read entry's decision;
 // oauthwire.ScopePerson beside read for a narrowed person-scoped token that names its person, the
 // one kind of token that acts for that person; oauthwire.ScopeResults for
-// exchange.ProjectScopeResults, the result entry's decision; and oauthwire.ScopeLegionStatus for a
+// exchange.ProjectScopeResults, the result entry's decision; oauthwire.ScopeLegionStatus for a
 // named token that is not narrowed and whose claims.LegionStatus is set, the decision of a Legion
-// daemon's own entry (kubernetes's isLegionDaemon). A Dispatch sign-in's token is granted the
-// scopes its person approved (below), and every other token no scope.
+// daemon's own entry (kubernetes's isLegionDaemon); and oauthwire.ScopeIssueCreate for a named
+// single-project person-backed token that is not narrowed and whose claims.IssueCreate is set,
+// the decision of an account entry marked by BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS. A Dispatch
+// sign-in's token is granted the scopes its person approved (below), and every other token no scope.
 // exchange.ProjectScopePublic, a job entry's decision, is written as oauthwire.ProjectScopePublic
 // with the entry's whole list, no legacy claim, which holds a named token's one project alone,
 // and no scope, since oauthwire.ScopeRead is a read entry's and a narrowed trade's, and a job's
@@ -1237,16 +1239,17 @@ func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 //
 // The request's own scope parameter decides only whether the trade is narrowed: the exchange client
 // is registered for oauthwire.Scope and oauthwire.ScopeRead (oauthstore.Store.exchangeClient), the
-// library refuses any other scope invalid_scope before decide runs, oauthwire.ScopeResults and
-// oauthwire.ScopeLegionStatus among them, and it validates a requested scope without granting it.
-// So a request naming oauthwire.Scope is granted nothing for it: under a read entry it is granted
-// read and nothing else, under a result entry results and nothing else, under a Legion daemon's own
-// entry legion-status and nothing else, and under any other entry nothing at all. The result entry
-// decides its scope, and no results token is narrowed, so a trade under a result entry that asks
-// for read is refused invalid_scope. A Legion daemon's trade that asks for read is narrowed and is
-// granted no legion-status: a token narrowed to reading writes nothing, and a verifier takes a
-// narrowed token that holds any word beside read and person for no session's (ciphertoken's
-// shapeOf).
+// library refuses any other scope invalid_scope before decide runs, oauthwire.ScopeResults,
+// oauthwire.ScopeLegionStatus and oauthwire.ScopeIssueCreate among them, and it validates a
+// requested scope without granting it. So a request naming oauthwire.Scope is granted nothing for
+// it: under a read entry it is granted read and nothing else, under a result entry results and
+// nothing else, under a Legion daemon's own entry legion-status and nothing else, under an entry
+// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks issue-create and nothing else, and under any other
+// entry nothing at all. The result entry decides its scope, and no results token is narrowed, so
+// a trade under a result entry that asks for read is refused invalid_scope. A Legion daemon's
+// trade that asks for read is narrowed and is granted no legion-status: a token narrowed to
+// reading writes nothing, and a verifier takes a narrowed token that holds any word beside read
+// and person for no session's (ciphertoken's shapeOf).
 //
 // claims.LegionStatus beside any project scope but exchange.ProjectScopeNamed is a server error
 // that names it, and nothing is written or granted. The kubernetes provider sets it for a Legion
@@ -1254,6 +1257,11 @@ func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 // is always named, so it beside another scope is a
 // decision this broker never makes, and the refusal keeps such a Claims from minting a token that
 // holds the scope.
+//
+// claims.IssueCreate requires exchange.ProjectScopeNamed with exactly one project, a non-empty
+// Person, no Consented sign-in scopes and no LegionStatus; any other shape is a server error that
+// names it, and nothing is written or granted. When narrowed to reading, it is granted read alone
+// and never oauthwire.ScopeIssueCreate.
 //
 // Any other value, exchange.ProjectScopeUnset included, is a server error that names it, and
 // nothing is written or granted: every exchange constructor sets the scope, so an unset one is a
@@ -1271,6 +1279,10 @@ func writeProjectScope(request oauth2.Requester, session *oauthstore.ExchangeSes
 		return oauth2.ErrServerError.WithDebugf("the exchange decided project scope %d (%s) with a run (%t), and a run goes beside the results scope alone", int(claims.Scope), claims.Scope, claims.CI != nil)
 	}
 	delete(session.Extra, oauthwire.ClaimCI)
+	if claims.IssueCreate && (claims.Consented != nil || claims.Scope != exchange.ProjectScopeNamed || len(claims.Projects) != 1 || claims.Person == "" || claims.LegionStatus) {
+		return oauth2.ErrServerError.WithDebugf("the exchange decided %s beside project scope %d (%s), %d projects, person %t, consented %t, %s %t for %s, and this broker grants %s to a named single-project person-backed token without %s alone",
+			oauthwire.ScopeIssueCreate, int(claims.Scope), claims.Scope, len(claims.Projects), claims.Person != "", claims.Consented != nil, oauthwire.ScopeLegionStatus, claims.LegionStatus, claims.Principal, oauthwire.ScopeIssueCreate, oauthwire.ScopeLegionStatus)
+	}
 	if claims.Consented != nil {
 		if claims.Scope != exchange.ProjectScopePerson || claims.Person == "" {
 			return oauth2.ErrServerError.WithDebugf("a Dispatch sign-in claim is not person scoped for %s", claims.Principal)
@@ -1324,6 +1336,9 @@ func writeProjectScope(request oauth2.Requester, session *oauthstore.ExchangeSes
 	}
 	if claims.LegionStatus && !read {
 		request.GrantScope(oauthwire.ScopeLegionStatus)
+	}
+	if claims.IssueCreate && !read {
+		request.GrantScope(oauthwire.ScopeIssueCreate)
 	}
 	session.Extra[ClaimProjects] = oauthwire.JoinProjects(claims.Projects)
 	// A named token naming one project also stores it under the claim a broker before the list
@@ -1604,8 +1619,8 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 				"session", name, "declared_from", refused.From, "holder", refused.Holder, "to", session.Principal, "registrar", session.Registrar)
 		}
 		if errors.Is(err, oauthstore.ErrSessionHeld) {
-			return take, false, oauth2.ErrInvalidGrant.WithHintf("The session name '%s' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last %d days. Ask under a name of your own.",
-				name, int(oauthstore.SessionRetention/(24*time.Hour))).WithWrap(err).WithDebugError(err)
+			return take, false, refusedGrant(causeSessionHeld, oauth2.ErrInvalidGrant.WithHintf("The session name '%s' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last %d days. Ask under a name of your own.",
+				name, int(oauthstore.SessionRetention/(24*time.Hour))).WithWrap(err).WithDebugError(err))
 		}
 		return take, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
@@ -1627,7 +1642,7 @@ func (p *Provider) liveCredential(ctx context.Context, subjectToken map[string]a
 	credential, _ := subjectToken[oauthwire.ExtraCredentialID].(string)
 	err := oauthstore.LockCredential(ctx, credential)
 	if errors.Is(err, oauthstore.ErrCredentialEnded) {
-		return oauth2.ErrInvalidGrant.WithHint("The machine login the subject token belongs to has ended.").WithWrap(err).WithDebugError(err)
+		return refusedGrant(causeMachineLoginEnded, oauth2.ErrInvalidGrant.WithHint("The machine login the subject token belongs to has ended.").WithWrap(err).WithDebugError(err))
 	}
 	if err != nil {
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
@@ -1768,10 +1783,10 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, subje
 	id, err := p.exchange.MachineCredentials(ctx, cred)
 	if err != nil {
 		if errors.Is(err, ErrMachineKeyTaken) {
-			return "", MachineCredential{}, oauth2.ErrInvalidGrant.WithHint("Another live machine login holds the key this proof was signed with. A machine makes a key of its own.").WithWrap(err).WithDebugError(err)
+			return "", MachineCredential{}, refusedGrant(causeMachineKeyTaken, oauth2.ErrInvalidGrant.WithHint("Another live machine login holds the key this proof was signed with. A machine makes a key of its own.").WithWrap(err).WithDebugError(err))
 		}
 		if errors.Is(err, ErrMachineKeyBindsReadToken) {
-			return "", MachineCredential{}, oauth2.ErrInvalidGrant.WithHint(keyBindsReadTokenHint).WithWrap(err).WithDebugError(err)
+			return "", MachineCredential{}, refusedGrant(causeKeyBindsReadToken, oauth2.ErrInvalidGrant.WithHint(keyBindsReadTokenHint).WithWrap(err).WithDebugError(err))
 		}
 		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
@@ -1845,17 +1860,17 @@ func (p *Provider) personSignIn(ctx context.Context, subjectTokenType string, se
 	})
 	switch {
 	case errors.Is(err, ErrApproveNeedsNewSignIn):
-		return SignInState{}, oauth2.ErrInvalidGrant.
+		return SignInState{}, refusedGrant(causeApproveNeedsSignIn, oauth2.ErrInvalidGrant.
 			WithHint("A sign-in made without --approve never asks for approve. Run `agent-secrets login --approve` to sign in with a new box key.").
-			WithWrap(err).WithDebugError(err)
+			WithWrap(err).WithDebugError(err))
 	case errors.Is(err, ErrSignInSubjectReplaced):
-		return SignInState{}, oauth2.ErrInvalidGrant.WithHintf("The Google account this token was minted for no longer holds %s: another account holds that address now, and the broker takes no sign-in of the account it replaced.", person).WithWrap(err).WithDebugError(err)
+		return SignInState{}, refusedGrant(causeSignInReplaced, oauth2.ErrInvalidGrant.WithHintf("The Google account this token was minted for no longer holds %s: another account holds that address now, and the broker takes no sign-in of the account it replaced.", person).WithWrap(err).WithDebugError(err))
 	case errors.Is(err, ErrSignInRevoked):
-		return SignInState{}, oauth2.ErrInvalidGrant.WithHintf("%s revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
+		return SignInState{}, refusedGrant(causeSignInRevoked, oauth2.ErrInvalidGrant.WithHintf("%s revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err))
 	case errors.Is(err, ErrSignInMachineChanged):
-		return SignInState{}, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
+		return SignInState{}, refusedGrant(causeSignInMachineChanged, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err))
 	case errors.Is(err, ErrSignInSubjectChanged):
-		return SignInState{}, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err)
+		return SignInState{}, refusedGrant(causeSignInSubjectChanged, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err))
 	}
 	if err != nil {
 		return SignInState{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
@@ -1898,9 +1913,9 @@ func (p *Provider) signInCredential(ctx context.Context, subjectTokenType string
 	id, err := oauthstore.LockHeldCredential(ctx, subject)
 	switch {
 	case errors.Is(err, oauthstore.ErrNoCredentialHeld):
-		return oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this machine holds no launcher credential yet, and a read trade makes none. Sign in with `agent-secrets login` first.", person).WithWrap(err).WithDebugError(err)
+		return refusedGrant(causeNoCredentialHeld, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this machine holds no launcher credential yet, and a read trade makes none. Sign in with `agent-secrets login` first.", person).WithWrap(err).WithDebugError(err))
 	case errors.Is(err, oauthstore.ErrCredentialEnded):
-		return oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this machine holds a launcher credential that has lapsed, and a read trade renews none. One ordinary trade of the sign-in renews it, as `agent-secrets` makes; then trade for read again.", person).WithWrap(err).WithDebugError(err)
+		return refusedGrant(causeCredentialLapsed, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this machine holds a launcher credential that has lapsed, and a read trade renews none. One ordinary trade of the sign-in renews it, as `agent-secrets` makes; then trade for read again.", person).WithWrap(err).WithDebugError(err))
 	case err != nil:
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
@@ -1962,10 +1977,10 @@ func (p *Provider) personCredential(ctx context.Context, r *http.Request, subjec
 	id, err := p.exchange.MachineCredentials(ctx, cred)
 	if err != nil {
 		if errors.Is(err, ErrMachineKeyTaken) {
-			return "", MachineCredential{}, oauth2.ErrInvalidGrant.WithHint("Another live machine login holds the key this proof was signed with. A sign-in makes a box key of its own.").WithWrap(err).WithDebugError(err)
+			return "", MachineCredential{}, refusedGrant(causeMachineKeyTaken, oauth2.ErrInvalidGrant.WithHint("Another live machine login holds the key this proof was signed with. A sign-in makes a box key of its own.").WithWrap(err).WithDebugError(err))
 		}
 		if errors.Is(err, ErrMachineKeyBindsReadToken) {
-			return "", MachineCredential{}, oauth2.ErrInvalidGrant.WithHint(keyBindsReadTokenHint).WithWrap(err).WithDebugError(err)
+			return "", MachineCredential{}, refusedGrant(causeKeyBindsReadToken, oauth2.ErrInvalidGrant.WithHint(keyBindsReadTokenHint).WithWrap(err).WithDebugError(err))
 		}
 		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
@@ -2132,30 +2147,30 @@ func (p *Provider) registeredPodSession(ctx context.Context, session *oauthstore
 	case errors.As(err, &released):
 		slog.Warn("broker: the token exchange refused a pod's trade under a registration its registrar released",
 			"principal", session.Principal, "pod", session.Instance, "session", name, "registrar", released.Registrar)
-		return oauth2.ErrInvalidGrant.WithHintf("Refused: this pod's registration for session '%s' was released; a pod trades only under a registration its registrar has not released.", name)
+		return refusedGrant(causePodReleased, oauth2.ErrInvalidGrant.WithHintf("Refused: this pod's registration for session '%s' was released; a pod trades only under a registration its registrar has not released.", name))
 	case errors.As(err, &notThisRegistrars):
 		refused := oauth2.ErrInvalidGrant.WithDescription(oauthwire.SessionNameNotThisRegistrars + ":")
 		if notThisRegistrars.Holder == "" {
 			slog.Warn("broker: the token exchange refused a pod's trade under a session name bound to no daemon",
 				"principal", session.Principal, "pod", session.Instance, "session", name,
 				"registrar", notThisRegistrars.Registrar)
-			return refused.WithHintf("The session name '%s' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds.", name)
+			return refusedGrant(causeSessionNoDaemon, refused.WithHintf("The session name '%s' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds.", name))
 		}
 		slog.Warn("broker: the token exchange refused a pod's trade under a session name another daemon holds",
 			"principal", session.Principal, "pod", session.Instance, "session", name,
 			"registrar", notThisRegistrars.Registrar, "holder", notThisRegistrars.Holder)
-		return refused.WithHintf("The session name '%s' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds.", name)
+		return refusedGrant(causeSessionOtherDaemon, refused.WithHintf("The session name '%s' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds.", name))
 	case errors.As(err, &bound):
 		slog.Warn("broker: the token exchange refused a pod's trade proved with a key other than the one its registration for the session is bound to",
 			"principal", session.Principal, "pod", session.Instance, "session", name,
 			"bound_thumbprint", bound.Bound, "presented_thumbprint", presented)
-		return oauth2.ErrInvalidGrant.WithHintf("Refused: this pod's registration for session '%s' is bound to another key; a role trades only for its own session.", name)
+		return refusedGrant(causePodKeyBound, oauth2.ErrInvalidGrant.WithHintf("Refused: this pod's registration for session '%s' is bound to another key; a role trades only for its own session.", name))
 	case err != nil:
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	if registered == "" {
-		return oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered+":").
-			WithHintf("No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", name)
+		return refusedGrant(causePodNotRegistered, oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered+":").
+			WithHintf("No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", name))
 	}
 	session.Registrar = registered
 	return nil

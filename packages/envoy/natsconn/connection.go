@@ -6,6 +6,10 @@
 // client, so a binary that checks a URL and dials no NATS server (agent-secrets, through the
 // broker's issuer rule) links none. Like natsurl and natsversion, it is a door for the daemon's
 // module, which Go's internal rule keeps out of the envoy module's internal packages.
+//
+// ReconnectErrorInterval is in this public package, not in internal/bus, because the depguard rule
+// dispatch-reaches-envoy-through-public-packages (.golangci-boundaries.yml at the module root)
+// keeps Dispatch out of internal/bus.
 package natsconn
 
 import (
@@ -21,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
@@ -150,7 +155,12 @@ func relayed(err error) bool {
 // compares the host and the port alone, and a URL that names no port by its host, since the client
 // adds a default port to one; a blank entry, which the client drops, is no server; and a server
 // urls does not hold is one the cluster advertised, which the client adds to the servers it dials.
+// A blank connected, which the client returns whenever the connection is not connected (it has
+// dropped, drains, or is closed), names no server, so the position is unknown.
 func ServerPosition(urls []string, connected string) string {
+	if strings.TrimSpace(connected) == "" {
+		return "unknown: the client no longer reports it"
+	}
 	if reached, err := url.Parse(connected); err == nil && reached.Host != "" {
 		for index, raw := range urls {
 			if sameServer(strings.TrimSpace(raw), reached) {
@@ -272,3 +282,9 @@ var natsErrors = []error{
 	nats.ErrServerNotInPool, nats.ErrMixingWebsocketSchemes, nats.ErrSlowConsumer,
 	nats.ErrBadHeaderMsg, nats.ErrConsumerNotActive, nats.ErrNoResponders,
 }
+
+// ReconnectErrorInterval is how often one connection of the bus (internal/bus) reports a failed
+// reconnect attempt. The bus has nats.go retry about once a second forever (ReconnectWait,
+// MaxReconnect -1), so an outage of an hour would be thousands of identical lines; one a minute
+// still names the outage in every log window that matters.
+const ReconnectErrorInterval = time.Minute

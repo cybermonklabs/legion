@@ -71,8 +71,8 @@ import (
 // asks, added, edited or removed, are no change to anything its reviewer approved (readingCase):
 // the version a session writes when it adds its reading of a person's decision still reads
 // approved, at the version it wrote. The server-owned ask attributes are R10's
-// (attributeRemovalCase). An edit that only adds a check's marks, subject or program, where the
-// approved block held neither does not reword the check (checkMarksCase). The answered asks the
+// (attributeRemovalCase). An edit that only adds a check's marks, subject or program, that the
+// approved block lacked does not reword the check (checkMarksCase). The answered asks the
 // restore returns to the spec's `## Decisions` part, in place of the part's pointer line, are R7's
 // (restoreCase): the restore changes where an ask's block stands and not its words. The decisions
 // the conversion of an issue's decisions document writes into that part, and the links it gives
@@ -721,18 +721,9 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 // transaction whose writes are queued runs it in its read phase, and that parse and render hold
 // no transaction id.
 func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
-	var stored *string
-	var stamp *int
-	err := tx.QueryRow(ctx, `
-		select case when octet_length(markdown) = $3 or renderer_version is distinct from $4 then markdown end, renderer_version
-		from artifact_versions
-		where artifact_id = $1 and number = $2 and markdown is not null
-	`, artifactID, earlier, len(markdown), pmdoc.RendererVersion).Scan(&stored, &stamp)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
+	stored, stamp, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
 	if err != nil {
-		return false, fmt.Errorf("read document version %d: %w", earlier, err)
+		return false, err
 	}
 	return stored != nil && holdsRendering(*stored, stamp, markdown), nil
 }

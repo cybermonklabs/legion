@@ -274,7 +274,7 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	// Not parallel: it writes the package variable coldReadTimeout (letTheColdFoldFinish).
 	// It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse
 	// without the race detector; the detector multiplies that, and beside the package's other
-	// tests that would take the binary toward the step's RACE_MEM_LIMIT_KB.
+	// tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	versioned := NewPgVersioned(database)

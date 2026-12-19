@@ -14,9 +14,10 @@
  * The repair runs after a local edit, a paste, a local undo and a redo, and skips a load and
  * another writer's change, so a table another writer sent waits for this reader's first edit of
  * it, as a table does after an open, and that edit changes the table in any case. A load is not
- * an edit: `setMarkdown` and `setDocumentJSON` (./lib.ts) mark the transaction that loads their
- * document with `DOCUMENT_LOAD_META`, and so does the live document's first sync on each batch
- * that builds it (./progressive-build.ts, `place`). Nor is another writer's change an edit of this
+ * an edit: `loadDocument` (./document-load.ts), which `setMarkdown` and `setDocumentJSON`
+ * load through, marks the transaction that loads their document with `DOCUMENT_LOAD_META`,
+ * and so does the live document's first sync on each batch that builds it
+ * (./progressive-build.ts, `place`). Nor is another writer's change an edit of this
  * reader's: y-prosemirror marks each change it applies from the Yjs document with
  * `ySyncPluginKey`'s `isChangeOrigin` (`sync-plugin.js`, `_typeChanged`), and the progressive
  * build marks another person's change it applies before the binding exists the same way
@@ -102,9 +103,9 @@ import { Mapping } from "@milkdown/prose/transform";
 import type { EditorView } from "@milkdown/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 
-/** The meta `setMarkdown` and `setDocumentJSON` (./lib.ts) set on the transaction that loads
- *  their document, and the live build (./progressive-build.ts) on each batch of the live
- *  document's first sync. It is not the `"document-load"` meta that
+/** The meta `loadDocument` (./document-load.ts) sets on the transaction that loads a document for
+ *  `setMarkdown` and `setDocumentJSON`, and the live build (./progressive-build.ts) on each batch
+ *  of the live document's first sync. It is not the `"document-load"` meta that
  *  ./editor/schema/block-ids-plugin.ts reads (`tr.getMeta("document-load")`), on which the
  *  block-id plugin stamps nothing, so the blocks `setMarkdown` and `setDocumentJSON` load still
  *  get their ids. */
@@ -175,10 +176,11 @@ function eachTableOfChangedDescendants(
   return true;
 }
 
-/** The set of each `before`'s tables that `eachChangedTable` has made. Two plugins read each change
- *  of another writer against the same `before` (`proofTableEditingPlugin` and ./table-repair.ts,
- *  `changedTables`), so they share one set. ProseMirror nodes are immutable, so the set for a
- *  `before` never changes, and the map frees it with the old document. */
+/** The set of each `before`'s tables that `tablesOf` has made. `proofTableEditingPlugin` and
+ *  ./table-repair.ts's `changedTables` read another writer's change against the same `before`, and
+ *  ./table-cell-alignment.ts's `noneInHeaderCells` reads every change, so they share one set.
+ *  ProseMirror nodes are immutable, so the set for a `before` never changes, and the map frees it
+ *  with the old document. */
 const tablesOfBefore = new WeakMap<ProseMirrorNode, Set<ProseMirrorNode>>();
 
 /** Calls `visit` with each table `doc` changed against `before`, and the table's position, until
@@ -189,25 +191,28 @@ const tablesOfBefore = new WeakMap<ProseMirrorNode, Set<ProseMirrorNode>>();
  *  range, since the walk looks for a block's node in `before` no more than two blocks past the
  *  block's index in `doc`. With the identity check the walk decides no visit: it only skips the
  *  blocks it finds unchanged, so the set of `before`'s tables is made only when the walk first
- *  reaches a table, once per `before` (`tablesOfBefore`). */
+ *  reaches a table, once per `before` (`tablesOf`). */
 export function eachChangedTable(
   before: ProseMirrorNode,
   doc: ProseMirrorNode,
   visit: (table: ProseMirrorNode, pos: number) => boolean
 ): boolean {
-  let kept = tablesOfBefore.get(before);
   return eachTableOfChangedDescendants(before, doc, 0, (table, pos) => {
-    if (kept === undefined) {
-      const tables = new Set<ProseMirrorNode>();
-      eachTable(before, -1, (old) => {
-        tables.add(old);
-        return true;
-      });
-      tablesOfBefore.set(before, tables);
-      kept = tables;
-    }
-    return kept.has(table) || visit(table, pos);
+    return tablesOf(before).has(table) || visit(table, pos);
   });
+}
+
+/** Each table of `before`, made once for each `before` (`tablesOfBefore`). */
+export function tablesOf(before: ProseMirrorNode): Set<ProseMirrorNode> {
+  const known = tablesOfBefore.get(before);
+  if (known !== undefined) return known;
+  const tables = new Set<ProseMirrorNode>();
+  eachTable(before, -1, (old) => {
+    tables.add(old);
+    return true;
+  });
+  tablesOfBefore.set(before, tables);
+  return tables;
 }
 
 /** Whether each table that `doc` changed against `before` (`eachChangedTable`) lacks nothing but

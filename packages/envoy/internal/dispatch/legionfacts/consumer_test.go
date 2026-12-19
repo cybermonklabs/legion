@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
@@ -50,21 +49,23 @@ func newConsumer(t *testing.T, trees int) *consumer {
 	return startConsumer(seeded, testBuild, seeded.now)
 }
 
-// startConsumer is a loop of build over the history, with a horizon of its own, whose process
-// started at the moment given, the moment its first pass runs at: the process newConsumer starts,
-// and the second process of a roll, which shares the first one's database (roll_test.go).
+// startConsumer is a loop of build over the history, with a horizon of its own and inputs it keeps
+// of its own (keptInputs), whose process started at the moment given, the moment its first pass
+// runs at: the process newConsumer starts, and the second process of a roll, which shares the
+// first one's database (roll_test.go).
 func startConsumer(seeded history, build string, at time.Time) *consumer {
 	run := &consumer{history: seeded, at: at}
-	run.deps = Deps{Pool: seeded.database.Pool, Build: build, Horizon: events.NewHorizon(seeded.database.Pool)}
+	run.deps = Deps{Pool: seeded.database.Pool, Build: build, Horizon: events.NewHorizon(seeded.database.Pool), kept: newKeptInputs()}
 	run.sched = schedule{page: feedPage, now: func() time.Time { return run.at }, started: at}
 	return run
 }
 
 // restart is the loop's process starting again at the consumer's clock, under the same build:
 // what a second process of one release is, which judges every record of a whole read against its
-// own start (legionProjects).
+// own start (legionProjects) and holds no input of any issue (keptInputs).
 func (c *consumer) restart() {
 	c.deps.Horizon = events.NewHorizon(c.database.Pool)
+	c.deps.kept = newKeptInputs()
 	c.sched.started = c.at
 }
 
@@ -750,7 +751,7 @@ func TestAFailedPassAsksForAnotherARetryOn(t *testing.T) {
 	}
 
 	asked := time.Now()
-	due := runPass(t.Context(), run.deps, run.sched, &duty.Backoff{First: horizonRetry, Max: PassRetry}, clock.Real())
+	due := runPass(t.Context(), run.deps, run.sched, heldBackoff(), clock.Real())
 	answered := time.Now()
 	if due.Before(asked.Add(PassRetry)) || due.After(answered.Add(PassRetry)) {
 		t.Errorf("the loop's pass over a table that refuses every write asks for its next %s after it was asked for, want PassRetry (%s) after it answered",
@@ -835,7 +836,7 @@ func TestAPassBelowAnOpenWriteWaitsForNothingAndAsksForAnotherSoon(t *testing.T)
 	if !heldBack {
 		t.Errorf("the pass that left event %d above its safe horizon says its horizon held none back", event)
 	}
-	retry := &duty.Backoff{First: horizonRetry, Max: PassRetry}
+	retry := heldBackoff()
 	waits := []time.Duration{}
 	for i, want := range []time.Duration{horizonRetry, 2 * horizonRetry} {
 		within, cancel := bounded()

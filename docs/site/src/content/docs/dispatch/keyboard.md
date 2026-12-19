@@ -70,6 +70,9 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `Shift+X` | Tick or untick every row from the last row you ticked or unticked without the shift key to the selected row, as a shift-click on its checkbox does |
 | `Shift+J` / `Shift+K` | Next / previous row, with that range carried to it; with no row to run from, they only move |
 | `h` | Snooze the selected ask, or every ticked ask; below 1280 px, on a focused row, open it at its **Snooze** |
+| `e` | Dismiss the selected thread row; in **Done**, move it back to the Inbox |
+| `a` | In **Done**, press **Agree** on the selected answered ask, or take the mark off |
+| `r` | In **Done**, press **Change answer** on the selected answered ask, which opens its card in the change form |
 | `f` | Move the focus to the **Search asks** box above the list |
 | `n` | Write a message to one or more agents (the **New message** dialog); in a text field it types the letter |
 | `Escape` | From the search box, to the selected row, or the first row where none is selected; from the right column, back to the row `l` was pressed on, else the row it is showing; then back to the row, then off it; below 1280 px, from an open row - its **Snooze** and **Priority** included - back to the list (from inside its question, first out of the question; in a text field, Escape is the field's); from the bulk snooze menu, back to the list; with no row focused, drop every tick |
@@ -86,21 +89,21 @@ does nothing on one either.
 
 These act on the ask card in hand: the card that holds the focus, or the card of the row the Inbox has selected.
 `?` lists them first, under **Ask card**.
-Inside the card's answer box only the last two work, so the other letters type text.
+Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other letters type text.
 
 | Keys | Action |
 | --- | --- |
 | `1` – `9` | Pick option 1–9 |
 | `Enter` | Put the cursor in the answer box |
 | `r` | Rewrite the question |
-| `b` | Ask back |
+| `b` | Send what the answer box holds as a question back |
 | `a` | Hand this question to… |
 | `n` | Decline to answer |
 | `d` | Define the words selected in the question |
 | `q` | Quote the words selected in the question in your answer |
 | `w` | Show or hide the original wording of a rewritten question |
 | `Ctrl+Enter` | Send the answer, or the question back |
-| `Escape` | Close a definition, or stop asking back |
+| `Escape` | Close a definition |
 
 `r` and `n` do nothing on an approval request, which is not rewritten and cannot be declined.
 

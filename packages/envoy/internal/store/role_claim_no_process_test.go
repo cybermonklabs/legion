@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -118,7 +117,7 @@ func assertClaimFreed(t *testing.T, reg *Registry, role string) {
 // alone, and wins's own writes are not hooked again).
 func raceFirstMarkWith(reg *Registry, wins func()) *racingUpdateKeyValue {
 	racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy(), beforeFirstUpdate: wins}
-	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(racing, reg.roleKV)
 	return racing
 }
 
@@ -207,7 +206,7 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						seeded := storedRoleClaim(t, reg, role)
 						advance(beat)
 						racing := raceFirstMarkWith(reg, func() {
-							if _, err := reg.renewRoleClaim(context.Background(), role, holder, ""); err != nil {
+							if _, err := reg.renewRoleClaim(context.Background(), role, holder, "", 0); err != nil {
 								t.Errorf("the holder's renewal that wins the race: %v", err)
 							}
 						})
@@ -228,7 +227,7 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						seeded := storedRoleClaim(t, reg, role)
 						advance(beat)
 						racing := raceFirstMarkWith(reg, func() {
-							if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance); err != nil {
+							if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0); err != nil {
 								t.Errorf("the first heartbeat that adopts the claim: %v", err)
 							}
 						})

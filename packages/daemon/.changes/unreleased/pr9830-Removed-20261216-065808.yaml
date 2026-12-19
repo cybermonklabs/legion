@@ -1,0 +1,15 @@
+kind: Removed
+body: >-
+  `legion project save-workspaces` is gone, with its guide and its `--work-dir`, `--date` and
+  `--kube-context` flags. It pushed the commits a paused project's issue pods held and GitHub
+  lacked before the project moved to a fresh database or another release. A release migrates a
+  project's database in place, so no project moves onto a fresh database. A new image replaces no
+  issue pod: the pod keeps its image until its idle release, which reads its working copies first
+  and keeps a pod that holds work, or until an update round opened for another reason replaces it.
+  A release whose daemon can no longer serve an older pod raises the floor, and that round
+  replaces each pod below it at its bound; before such a release, carry the work no role pushed
+  out of each issue pod by hand, the issue's working copy and each task's, as
+  `docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md` says.
+time: 2026-12-16T06:58:08Z
+custom:
+    Issue: pr9830

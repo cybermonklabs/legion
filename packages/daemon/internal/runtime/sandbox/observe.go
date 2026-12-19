@@ -10,11 +10,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -169,7 +169,7 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 // readSandbox is the Sandbox named name as the API server holds it now, or nil when it holds none.
 func (r *Runtime) readSandbox(ctx context.Context, name string) (*sandbox, error) {
 	u, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 		return nil, nil
 	}
 	if err != nil {
@@ -292,7 +292,10 @@ func displaced(v view, loc runtime.Locator, obs observation) bool {
 // A role running its recorded generation whose Sandbox records it was started with other
 // addresses than a generation started now in its pod is handed (movedEnvironment, which reads the
 // pod for the one thing that pod decides, whether the generation holds the secrets broker) is
-// StaleAddress too. Either names each moved address, never its credentials.
+// StaleAddress too. Either names each moved address, never its credentials. Where the role
+// profile is all of the generation's addresses that moved (waitsForTurn), the verdict says so
+// (runtime.Observation.AfterTurn), and the supervisor relaunches the controller once its turn is
+// over rather than in the middle of it.
 func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) observation {
 	observe := func(kind runtime.ObservationKind, format string, args ...any) observation {
 		return observation{Observation: runtime.Observation{Locator: loc, Kind: kind, At: r.now(), Detail: fmt.Sprintf(format, args...)}}
@@ -365,6 +368,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		case len(moved) > 0:
 			obs = observe(runtime.StaleAddress, "pod %s (uid %s) role %s runs generation %d, started with addresses a generation started now is not handed: %s",
 				name, pod.UID, role, state.Child.Generation, describeMoved(moved))
+			obs.AfterTurn = waitsForTurn(moved)
 		default:
 			obs = observe(runtime.Alive, "pod %s (uid %s) role %s runs generation %d", name, pod.UID, role, state.Child.Generation)
 		}

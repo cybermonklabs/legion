@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // Reader is the database one write reads every text of its source through, over the pool or
@@ -18,7 +19,7 @@ import (
 // caller builds it, reads every text of that source through it - a comment's body, an ask's
 // question and each of its parts - and drops it, so the database answers once per kind for a
 // write however many texts it holds, and what it answered is the one transaction's view. It is
-// the text.Resolver every write of a text reads that text through (Mentions) before it plans what
+// the mentions.Resolver every write of a text reads that text through (Mentions) before it plans what
 // to index (PlanReplace, PlanItemIndex, PlanAskParts), so a write that holds two texts of one
 // source - an ask's question and its parts - reads both through one.
 //
@@ -26,12 +27,12 @@ import (
 // for that kind, and no call site handles one: the swallow lives in this one place because the
 // rule is the Reader's own ("A write must never fail because of what its body cites", refs.go,
 // CountedChanges), because answering per kind leaves the other kinds of one body resolved where a
-// call site could only drop them all, and because it leaves text.Resolver's error return for a
+// call site could only drop them all, and because it leaves mentions.Resolver's error return for a
 // reader that has a reason to fail a write. A prefix that names nothing and one two items or
 // more carry are no failures at all: the mention stays as the text wrote it, which is what
-// text.Mentions does with an answer that leaves it out.
+// mentions.Mentions does with an answer that leaves it out.
 type Reader struct {
-	// ctx is the write's context, held because text.Resolver's methods take none: the reader
+	// ctx is the write's context, held because mentions.Resolver's methods take none: the reader
 	// lives for one write and is never stored.
 	ctx      context.Context
 	q        store.Queryer
@@ -133,7 +134,7 @@ func writerOf(raw []byte) (model.Actor, error) {
 	return writer, nil
 }
 
-// Mentions is the references body writes, read with the whole grammar (text.Mentions): the
+// Mentions is the references body writes, read with the whole grammar (mentions.Mentions): the
 // `dispatch://` and dashboard addresses it spells out, the issue keys it writes bare, the
 // `#id`s naming the question blocks of the document the reader's source belongs to, and the
 // ask, comment, message and block ids it writes short, each resolved to the whole id through
@@ -149,7 +150,7 @@ func writerOf(raw []byte) (model.Actor, error) {
 // the write's own transaction aborts that transaction, so the write fails at its next statement
 // whatever this answers.
 func (r *Reader) Mentions(body string) []text.Located {
-	located, err := text.Mentions(body, r.origins, r)
+	located, err := mentions.Mentions(body, r.origins, r)
 	if err != nil {
 		// Unreachable: r answers every failure as nothing resolved and returns none. A build
 		// that gives it a reason to fail must still not fail the write, so the text is indexed
@@ -196,7 +197,7 @@ func (r *Reader) Issues(keys []string) (map[string]bool, error) {
 
 // Questions is the question map of the document the source's text belongs to (the scope, then
 // QuestionMap), loaded at most once for the readers of the write's source (sourceReads) and not
-// at all unless a body holds a `#` candidate, which is when text.Mentions asks. A source that
+// at all unless a body holds a `#` candidate, which is when mentions.Mentions asks. A source that
 // belongs to no document - a direct message, a reply whose thread names none - has no question,
 // and a text on an issue but on no document resolves against the issue's spec, which the scope
 // answers with. Both are read for no person (scopeOf, questionMap): the index answers no reader,
@@ -242,13 +243,14 @@ func (r *Reader) scope() (string, error) {
 
 // Items is the whole id of each short id the text writes, resolved within the owner the reference
 // itself names and not across the whole kind, among the items the reader's writer may see
-// (resolveItem, which reads them as ResolvePrefix does, for the writer and as the zero Viewer: the
-// index writes the graph every authenticated caller reads, so it reads no direct message's first
-// line). An item the writer may not see is no candidate, so a prefix it alone carries names
-// nothing and one it shares with a visible item names that item, as ResolvePrefix answers the
-// writer. A prefix that names nothing, one two items or more carry, and one whose owner no Scope
-// holds are all left out of the answer, which leaves the mention as the text wrote it.
-func (r *Reader) Items(prefixes []text.Prefix) (map[int]string, error) {
+// (resolveItem, which reads them as ResolvePrefix does, for the writer and as a Viewer that is no
+// person and no session and reads every project: the index writes the graph every authenticated
+// caller reads, so it reads no direct message's first line). An item the writer may not see is no
+// candidate, so a prefix it alone carries names nothing and one it shares with a visible item
+// names that item, as ResolvePrefix answers the writer. A prefix that names nothing, one two items
+// or more carry, and one whose owner no Scope holds are all left out of the answer, which leaves
+// the mention as the text wrote it.
+func (r *Reader) Items(prefixes []mentions.Prefix) (map[int]string, error) {
 	resolved := make(map[int]string, len(prefixes))
 	for index, prefix := range prefixes {
 		kind, scope, id, ok := PrefixScope(prefix)
@@ -281,7 +283,7 @@ func (r *Reader) Items(prefixes []text.Prefix) (map[int]string, error) {
 // one error is a candidate reader's failure reaching the database, and no refusal that quotes the
 // prefix a body wrote is built on the way to the log (Reader.failed).
 func (r *Reader) resolveItem(key prefixKey) (string, error) {
-	found, err := readPrefixCandidates(r.ctx, r.q, r.writer, key.kind, key.scope, key.prefix, Viewer{})
+	found, err := readPrefixCandidates(r.ctx, r.q, r.writer, key.kind, key.scope, key.prefix, Viewer{Projects: *model.ServerViewer})
 	if err != nil {
 		return "", err
 	}
@@ -305,7 +307,7 @@ func (r *Reader) resolveItem(key prefixKey) (string, error) {
 // ok is false for a reference whose owner no Scope holds, which is then left as the text wrote
 // it: an item of no owner at all, and a block of an ask, a comment or a message, whose blocks
 // are numbered (`b2`) and are no id a prefix can shorten.
-func PrefixScope(prefix text.Prefix) (kind string, scope Scope, id string, ok bool) {
+func PrefixScope(prefix mentions.Prefix) (kind string, scope Scope, id string, ok bool) {
 	ref := prefix.Ref
 	if prefix.Block {
 		if ref.Item != "" {

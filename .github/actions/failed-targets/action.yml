@@ -1,0 +1,41 @@
+name: Keep the failed targets
+description: >-
+  After a test leg's verdict step failed on a merge group (or on the merge bot's staging run),
+  writes the leg's failed-target file (`.github/scripts/ci-leg.sh failed-targets`, which runs
+  `leg-failed-targets.sh` and `merge-bot-check failed-targets`) and uploads it alone as
+  `bazel-failed-<check run id>`, the artifact ci-ok (`merge-bot-check untouched`) and the merge
+  bot read to tell whether the group's change reaches a failed target
+  (packages/envoy/internal/dispatch/mergebot/cause.go). Only a merge group lands on that: the bot
+  still splits a staging group whose run concluded failure. The zip holds the one file
+  `failed-targets.json`, as the readers require. If the file cannot be written or uploaded, the
+  step fails, the leg has a second failed step, and neither reader admits it. The file names
+  target labels and repository paths only.
+
+inputs:
+  job:
+    description: The test job, `github.job`.
+    required: true
+  leg:
+    description: The leg, `matrix.leg`.
+    required: true
+  check-run-id:
+    description: "`job.check_run_id` of the calling job, which names the artifact."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Write each failed target and the files it reads
+      shell: bash
+      env:
+        JOB: ${{ inputs.job }}
+        LEG: ${{ inputs.leg }}
+      run: bash .github/scripts/ci-leg.sh failed-targets "$JOB" "$LEG"
+    - name: Upload the failed targets
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: bazel-failed-${{ inputs.check-run-id }}
+        path: ${{ runner.temp }}/leg-failed/failed-targets.json
+        if-no-files-found: error
+        retention-days: 7
+        overwrite: true

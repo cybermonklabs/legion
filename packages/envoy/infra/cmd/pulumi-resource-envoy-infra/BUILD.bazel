@@ -4,7 +4,8 @@ go_library(
     name = "pulumi-resource-envoy-infra_lib",
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra",
-    visibility = ["//visibility:private"],
+    # //packages/envoy/infra:pulumi-resource-envoy-infra_stamped links it as the release stamps it.
+    visibility = ["//packages/envoy/infra:__pkg__"],  # keep
     deps = [
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/provider",

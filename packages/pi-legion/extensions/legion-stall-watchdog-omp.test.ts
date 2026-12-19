@@ -25,6 +25,7 @@ import {
   gone,
   ISSUE,
   kernelOf,
+  NO_ABORT_STEP_MS,
   ofKind,
   QUIET_MS,
   ROLE,
@@ -76,12 +77,11 @@ import {
 //     `python3` on the pane's PATH that sleeps two seconds before running the real one — the
 //     first step's outcome became "ended 3 processes of the call" (the shim, the interpreter and
 //     the child), the host answered the cell with "Kernel died", and the ladder took no further
-//     step, because a call that ends closes its own record. That is what CI's `pi-legion` lane
-//     reports as "ended 2 processes of the call" on a machine of its own speed. Every case whose
-//     kernel must outlive the call it wedges therefore warms the kernel with a cell of its own
-//     first (`warmedWedge`): a kernel started by a turn that has already ended is older than the
-//     call being judged by the whole of that turn — 1.4 s here — and the slower the host, the
-//     older it is.
+//     step, because a call that ends closes its own record. That is what CI reported as "ended 2
+//     processes of the call" on a machine of its own speed. Every case whose kernel must outlive
+//     the call it wedges therefore warms the kernel with a cell of its own first (`warmedWedge`):
+//     a kernel started by a turn that has already ended is older than the call being judged by
+//     the whole of that turn — 1.4 s here — and the slower the host, the older it is.
 //  3. **`ctx.abort()` ends every wedged call this file could build, and resolves only once that
 //     call has ended.** Five shapes were tried against the pin: an `eval` cell looping in
 //     `time.sleep`; one ignoring SIGINT; one ignoring SIGINT, SIGTERM and SIGHUP, which the host
@@ -196,6 +196,7 @@ async function observeChildEnds(state: string, pidFile: string): Promise<ChildEn
   const pane = await startPane({
     name: "stall-child",
     stateDir: state,
+    gate: pidFile,
     reply: warmedWedge(pidFile, { goOn: false }, "The call came back."),
   });
   const child = await childOf(pane, pidFile);
@@ -353,6 +354,7 @@ async function observeAbortTurn(state: string, pidFile: string): Promise<AbortTu
   const pane = await startPane({
     name: "stall-abort",
     stateDir: state,
+    gate: pidFile,
     reply: warmedWedge(pidFile, { goOn: true }, "Noted; I will do something else."),
   });
   const child = await childOf(pane, pidFile);
@@ -498,12 +500,14 @@ async function observeExitCap(
   state: string,
   pidFiles: readonly [string, string, string]
 ): Promise<ExitCap> {
-  /** One launch of the same claim on that state directory, whose host has no `abort()`. */
+  /** One launch of the same claim on that state directory, whose host has no `abort()` and so
+   * steps on that host's own gap (`NO_ABORT_STEP_MS`). */
   const launch = async (name: string, pidFile: string): Promise<StallPane> => {
     const pane = await startPane({
       name,
       stateDir: state,
       denyAbort: true,
+      gate: pidFile,
       // Warmed, as every case whose cell must outlive the first step is: a kernel this call
       // started itself would go with the child, and a call that ends takes the ladder's
       // remaining steps with it (measurement 2).
@@ -543,9 +547,10 @@ async function observeExitCap(
     third.publishes().find((publish) => String(publish.message).includes("cannot recover"))
   );
   // The process is what the cap protects, and an exit the ladder did not take emits no signal:
-  // no record, no request, and the stopped ladder's later sweeps write nothing either.
+  // no record, no request, and the stopped ladder's later sweeps write nothing either. The span
+  // is two of this pane's own step gaps.
   await span(
-    2 * STEP_MS,
+    2 * NO_ABORT_STEP_MS,
     "an exit the ladder did not take writes no record and makes no request, so neither a read of the pane's state nor a later action's effect shows it was spared: two step gaps pass the moment the next step would have run"
   );
   const thirdRunning = third.running();
@@ -656,6 +661,7 @@ async function observeUnreadableCounter(
     name: "stall-unreadable",
     stateDir: state,
     denyAbort: true,
+    gate: pidFile,
     reply: warmedWedge(pidFile, { goOn: true }, "Noted."),
   });
   await childOf(pane, pidFile);
@@ -666,9 +672,10 @@ async function observeUnreadableCounter(
   const told = await pane.until("the notice that the ladder stopped short", () =>
     pane.publishes().find((publish) => String(publish.message).includes("cannot recover"))
   );
-  // As above: the proposition is a process that is still there.
+  // As above: the proposition is a process that is still there, for two of this pane's step
+  // gaps.
   await span(
-    2 * STEP_MS,
+    2 * NO_ABORT_STEP_MS,
     "an exit the ladder did not take writes no record and makes no request, so neither a read of the pane's state nor a later action's effect shows it was spared: two step gaps pass the moment the next step would have run"
   );
   return { stopped, told, running: pane.running() };
@@ -806,7 +813,10 @@ test.skipIf(skip)(
  * evidence names none (`kernelOf` throws) the action ends there with that error, which the case
  * throws where it reads the runner.
  */
-type RunnerEnds =
+type RunnerEnds = {
+  /** The evidence the watch wrote for the stuck call. */
+  readonly evidence: StallEvidenceRecord;
+} & (
   | {
       /** The error `kernelOf` threw on the evidence. */
       readonly runnerMissing: unknown;
@@ -822,7 +832,8 @@ type RunnerEnds =
       readonly records: PaneRead<readonly StallWatchRecord[]>;
       /** Whether omp still ran, read right after. */
       readonly running: boolean;
-    };
+    }
+);
 
 /**
  * The whole action of the case below: starts the pane, whose second cell forks nothing on a
@@ -859,7 +870,7 @@ async function observeRunnerEnds(state: string): Promise<RunnerEnds> {
   try {
     runner = kernelOf(evidence);
   } catch (error) {
-    return { runnerMissing: error };
+    return { evidence, runnerMissing: error };
   }
 
   const ended = await pane.until("the first step of the ladder", async () =>
@@ -874,7 +885,7 @@ async function observeRunnerEnds(state: string): Promise<RunnerEnds> {
   );
   await pane.settled();
   const records = await paneRead(() => pane.records());
-  return { runner, ended, after, records, running: pane.running() };
+  return { evidence, runner, ended, after, records, running: pane.running() };
 }
 
 test.skipIf(skip)(
@@ -890,6 +901,9 @@ test.skipIf(skip)(
       () => observeRunnerEnds(state)
     );
 
+    // The evidence is the wedging cell's, not the warming cell's: a warming cell slow enough to
+    // outlast the bound would be judged first, and its runner is the same kernel.
+    expect(observed.evidence.arguments).toContain("while True");
     // The runner as this host really writes it: a directory named for the user, holding a file
     // named for the kernel. The pattern that identified a runner stopped at the first path
     // separator, so it matched nothing here and this step ended nothing — which is what this case
@@ -940,6 +954,7 @@ async function observeSteerKeepsBook(state: string, pidFile: string): Promise<St
     // The delivery lands as the wedging cell begins, which is where a message from this
     // worker's architect lands while its turn is parked in a call (steerExtension).
     steer: { text: STEER_TEXT, when: "legion-watch-steer-pid" },
+    gate: pidFile,
     reply: warmedWedge(pidFile, { goOn: true }, "Noted."),
   });
   const child = await childOf(pane, pidFile);
@@ -1089,8 +1104,9 @@ async function observeBackgroundedShell(
   //
   // The wait is what makes the emptiness mean something: the call declared its own deadline,
   // so a record still open would be overdue a grace later and written up by the next sweep
-  // (`SWEEP_MS`). This waits past that moment and several sweeps beyond it. Driven: with
-  // every close of the entry cut — `executionEnded`, `resultDelivered` and the `turnEnded`
+  // (`SWEEP_MS`). This waits past that moment and several sweeps beyond it, by `main`'s span:
+  // the deadline and `QUIET_MS`, 9.5 s past the moment the record would come due. Driven:
+  // with every close of the entry cut — `executionEnded`, `resultDelivered` and the `turnEnded`
   // of both `turn_end` and `agent_end` — this case is red, the sweep writing the evidence
   // and the ladder's steps for the backgrounded `bash` call. Cutting the two closing by id
   // alone leaves it green, and that is the system rather than the case: the host ends the
@@ -1098,7 +1114,7 @@ async function observeBackgroundedShell(
   // either way. No live case can hold one of these four alone.
   await span(
     SHELL_DEADLINE_MS + QUIET_MS,
-    "a closed record is judged by no sweep and so writes nothing, which neither a read of the pane's state nor a later action's effect can show: the span is the call's own deadline, the grace and two sweeps"
+    "a closed record is judged by no sweep and so writes nothing, which neither a read of the pane's state nor a later action's effect can show: the span is the call's own deadline, the grace and several sweeps"
   );
   await pane.settled();
   const records = await paneRead(() => pane.records());
@@ -1125,7 +1141,7 @@ test.skipIf(skip)(
     expect(end.result).toMatchObject({ details: { async: { state: "running" } } });
     expect(shellRuns).toBe(true);
 
-    // The closed record was judged by no sweep, past its deadline, the grace and two sweeps.
+    // The closed record was judged by no sweep, past its deadline, the grace and several sweeps.
     expect(readValue(records)).toEqual([]);
     expect(publishes).toEqual([]);
     expect(running).toBe(true);

@@ -2,10 +2,11 @@
 
 // The live proof's driver for INFRA-5602 (A1 and A2): when an issue Legion started closes and its
 // last run had no retro, Legion runs that retro after the close, in the way it runs a production
-// check after a merge, and the retro of an open issue whose pull request merged sends its findings
-// to the tree's root architect the same way. Each retro's agent gets one task after the close,
-// whose text says the issue is closed, that the retro moves it nowhere and that the retro skill's
-// steps that move work back do not apply, and where a finding goes; it completes with a plan
+// check after a merge. The retro task of an open issue whose pull request merged names
+// report_defect for an unmet requirement and omits the root architect's role topic.
+// After the close, each retro's agent gets one task. The task says that the issue is closed,
+// that the retro moves it nowhere, that the retro skill's steps that move work back do not apply,
+// and where a finding goes. The retro completes with a plan
 // rating, which the daemon takes and the Dispatch stand-in records beside the retro's row; the
 // issue's status stays as the close left it; and an issue whose last run had its retro, or that
 // Legion never started, gets none. scripts/e2e/retro-after-close.sh builds this driver with
@@ -76,6 +77,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -102,12 +104,7 @@ const (
 	retroLinger = 72 * time.Hour
 )
 
-// The clauses R2 says a retro task after a close holds, in the words the daemon's task gives them
-// (workflow's retroAfterCloseTask and findingsClause): the issue is closed (retroClosedClause,
-// retro_task_text_test.go, beside the words of the retro beside the merge), the retro moves it
-// nowhere and the retro skill's steps that move work back do not apply, a requirement the retro
-// finds unmet goes to the tree's root architect, and a requirement another open child of the same
-// parent carries is pending and goes to no one.
+// Clauses checked by the retro-after-close cases.
 const (
 	retroNowhereClause = "the retro moves it nowhere"
 	retroSkillClause   = "steps that move work back do not apply"
@@ -264,7 +261,7 @@ func (r *retroLive) seedRoot(key, rank string) {
 	r.board.show(key, "in_progress")
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
 			Title: key, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: rank,
 			LastDispatchSeq: 1, HandedOver: true,
@@ -562,10 +559,10 @@ func (r *retroLive) closedInRetro() {
 	r.note("read back: no second retro task came, the retro row ended passed with the plan rating, and %s stays done", c)
 }
 
-// merged-early: a seventh child's pull request merges before its merging phase. Its retro task,
-// while the issue is open, names the test root's architect as where a requirement it finds unmet
-// goes and says that one another open child carries is pending; the retro completes; the child
-// reaches merging with its merge made, closes on its checks, and no retro task follows that close.
+// merged-early: a seventh child's pull request merges before its merging phase. While the issue
+// is open, its retro task names report_defect and omits the root architect's role topic. The retro
+// completes, the child reaches merging with its merge made, closes on its checks, and no retro
+// task follows that close.
 func (r *retroLive) mergedEarly() {
 	c := r.todoChild(r.tree)
 	r.walkTo(c, phase.Accepting)
@@ -577,11 +574,14 @@ func (r *retroLive) mergedEarly() {
 	implementer := r.agents[r.token(c, claim.RoleImplementer)]
 	retro := implementer.next()
 	topic := notify.RoleTopicPrefix + string(r.token(r.tree, claim.RoleArchitect))
-	r.requireTaskHolds(c, retro.Message, "the root architect's role topic "+topic, topic, retroFindingClause, retroPendingClause)
+	r.requireTaskHolds(c, retro.Message, "report_defect", "report_defect")
+	if strings.Contains(retro.Message, topic) {
+		r.fail("%s's open retro task names the root architect's role topic %s: %s", c, topic, firstLine(retro.Message))
+	}
 	if strings.Contains(retro.Message, retroClosedClause) {
 		r.fail("the retro task of the open issue %s says %q: %s", c, retroClosedClause, firstLine(retro.Message))
 	}
-	r.note("read back: %s's retro task, while it is open, names %s and says one another open child carries is pending", c, topic)
+	r.note("read back: %s's open retro task names report_defect and omits the root architect's role topic", c)
 	implementer.completeRetroInPhase(4)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
 	r.waitPhase(c, phase.Done)
@@ -620,7 +620,8 @@ func (r *retroLive) sentBackThenClosed() {
 }
 
 // todo-ends-retro: another child is closed: one task after the close and its retro row's start.
-// The retro is left open, and the child is set back to todo while T is in the workflow: the row ends
+// The retro is left open, and a person confirms in Dispatch that the child's work never merged, a
+// backlog and then a todo (backlogThenTodo), while T is in the workflow: the row ends
 // stopped with no rating. The re-entered child, held before its second run's first phase, is closed
 // again: no retro task follows, since a retro row of its first run began before it.
 func (r *retroLive) todoEndsRetro() {
@@ -633,8 +634,8 @@ func (r *retroLive) todoEndsRetro() {
 	r.note("a person closed %s: one retro task went to %s (%s), and its retro row started", c, agent.token, firstLine(task.Message))
 	blocker := r.newKey()
 	r.waitProcessedAny(r.publishIssue(userActor, blocker, "in_progress", "", nil, false))
-	r.waitProcessedAny(r.publishIssue(userActor, c, "todo", r.tree, []string{blocker}, false))
-	r.note("a person set %s back to todo under %s, blocked_by %s: an issue.updated envelope", c, r.tree, blocker)
+	r.backlogThenTodo(c, r.tree, []string{blocker}, false)
+	r.note("a person set %s to backlog and then back to todo under %s, blocked_by %s: two issue.updated envelopes", c, r.tree, blocker)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
 	r.waitIssue(c+" re-entered at admitted, held by "+blocker, c, func(i api.Issue) bool { return i.Phase == phase.Admitted && i.Status == "todo" })
 	rows := len(r.retroRows(c))
@@ -697,8 +698,9 @@ func (r *retroLive) retroTaskHeldAtClose() {
 
 // todo-drops-held-task (step 19): another child runs into implementing, and its implementer, idle
 // since its task, starts a turn of its own (it reports streaming). A person closes the child, so the
-// task of its retro after the close waits on that claim behind the turn, unsent; a person then sets
-// the child back to todo under T, held at admitted by a blocked_by link to an open issue, which ends
+// task of its retro after the close waits on that claim behind the turn, unsent; a person then
+// confirms that the child's work never merged, a backlog and then a todo (backlogThenTodo) under T,
+// held at admitted by a blocked_by link to an open issue, which ends
 // that retro stopped. Once the agent's own turn ends, no retro task reaches it: the todo dropped the
 // task the claim held. The child is closed again at the end, so that T's own first phase can start
 // before step 11.
@@ -733,9 +735,9 @@ func (r *retroLive) todoDropsHeldTask() {
 		c, held.ID, "Phase: retro.", retroClosedClause, firstLine(held.Task))
 	blocker := r.newKey()
 	r.waitProcessedAny(r.publishIssue(userActor, blocker, "in_progress", "", nil, false))
-	r.waitProcessedAny(r.publishIssue(userActor, c, "todo", r.tree, []string{blocker}, false))
+	r.backlogThenTodo(c, r.tree, []string{blocker}, false)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
-	r.note("a person set %s back to todo under %s, blocked_by %s; read back: its retro row ended stopped; the claim's pending task now %s", c, r.tree, blocker, pending())
+	r.note("a person set %s to backlog and then back to todo under %s, blocked_by %s; read back: its retro row ended stopped; the claim's pending task now %s", c, r.tree, blocker, pending())
 	implementer.endOwnTurn()
 	time.Sleep(liveSettle)
 	got := r.retroTasksSince(c, claim.RoleImplementer, mark, false)
@@ -857,8 +859,9 @@ func (r *retroLive) memberOpenAtRootClose() {
 // todo-ends-lingering-trees-last-retro (step 21): after T's close, T's own retro (step 11) and
 // step 3's (step 10) have ended, so step 20's child holds the last open retro after a close of T's
 // lingering tree; T's architect, woken for the finding in step 11, ends its turn. A person labels
-// that child and sets it back to todo: T lingers, so admission takes the child as an orphan and
-// re-admits it into a tree of its own, which ends that retro stopped. That end stops T's architect
+// that child and confirms that its work never merged, a backlog and then a todo (backlogThenTodo):
+// T lingers, so admission takes the child as an orphan and re-admits it into a tree of its own,
+// which ends that retro stopped. That end stops T's architect
 // as a report of the tree's last retro would: the daemon suspends it, and queues the stop for the
 // hour after the end (a linger_close row of T carrying retrosEnded).
 func (r *retroLive) todoEndsLingeringTreesLastRetro() {
@@ -879,9 +882,9 @@ func (r *retroLive) todoEndsLingeringTreesLastRetro() {
 	}
 	r.note("T's architect %s ended its turn and stands idle; read back: %s's retro after its close is the tree's last open one; %d linger_close row(s) with retrosEnded of %s",
 		token, c, before, r.tree)
-	r.person(c, "todo", r.tree, true)
+	r.backlogThenTodo(c, r.tree, r.links.of(c), true)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
-	r.note("a person labelled %s and set it back to todo; read back: its retro row ended stopped; it stands %s in tree %s", c, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
+	r.note("a person labelled %s, set it to backlog and then back to todo; read back: its retro row ended stopped; it stands %s in tree %s", c, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
 	stopped := testwait.Holds(retroWait*3, retroPoll, func() bool { return r.d.claim(token).State == string(supervise.StateSuspended) })
 	held := r.d.claim(token)
 	after := r.retrosEndedRows(r.tree)
@@ -968,7 +971,8 @@ func (r *retroLive) expiredRootClosed() {
 // person then closes R4 after its first phase, and R4's own retro completes, so the child's is the
 // last open retro after a close of R4's tree. The driver brings R4's linger end forward (endLinger,
 // as step 13 does R3's), which retires R4's claims but leaves the child's and reserves no cleanup
-// while that retro is open. A person labels the child and sets it back to todo: admission
+// while that retro is open. A person labels the child and confirms that its work never merged, a
+// backlog and then a todo (backlogThenTodo): admission
 // re-admits it into a tree of its own, which ends R4's last open retro and queues the close owed
 // the hour after that end (a linger_close row of R4 carrying retrosEnded). The driver makes that
 // hour pass (passHourAfterRetros), and once the row comes due R4's tree cleanup is reserved
@@ -1001,9 +1005,9 @@ func (r *retroLive) pastLingerTodoReservesCleanup() {
 	}
 	r.note("read back: %s's linger ended early with %s's retro after its close open: %s's architect retired; %s's lifecycle epoch %d, cleanup_started %v; %s's implementer stands %s",
 		root, c, root, root, epoch, started, c, r.d.claim(r.token(c, claim.RoleImplementer)).State)
-	r.person(c, "todo", root, true)
+	r.backlogThenTodo(c, root, r.links.of(c), true)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
-	r.note("a person labelled %s and set it back to todo; read back: its retro row ended stopped; it stands %s in tree %s", c, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
+	r.note("a person labelled %s, set it to backlog and then back to todo; read back: its retro row ended stopped; it stands %s in tree %s", c, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
 	var rows int
 	r.until("a linger_close row of "+root+" carrying retrosEnded", retroWait, func() bool {
 		rows = r.retrosEndedRows(root)
@@ -1603,6 +1607,23 @@ func (r *retroLive) person(key, status, parent string, handed bool) {
 	r.publishIssue(userActor, key, status, parent, r.links.of(key), handed)
 }
 
+// backlogThenTodo is a person's confirmation in Dispatch that the work of a closed issue never
+// merged, and the todo that follows it: the one path that brings such an issue back when the
+// daemon's records hold no merge of it. Without the backlog first, that todo starts nothing and
+// clears nothing: it waits for the read of the merge, so the issue's retro after its close stays
+// open. Each move is a person's own Dispatch event, and the daemon takes both before the step reads
+// anything back. The retro after the close is still open over liveSettle once the backlog is taken,
+// so a late end the backlog caused is caught there: the todo, not the backlog, is what ends it.
+func (r *retroLive) backlogThenTodo(key, parent string, blockers []string, handed bool) {
+	r.t.Helper()
+	r.waitProcessedAny(r.publishIssue(userActor, key, "backlog", parent, blockers, handed))
+	time.Sleep(liveSettle)
+	if rows := r.retroRows(key); len(rows) == 0 || rows[len(rows)-1]["started_at"] == nil || rows[len(rows)-1]["ended_at"] != nil {
+		r.fail("%s's retro after its close is not open %s after a person's backlog is taken, want it open until the todo; the rows: %v", key, liveSettle, rows)
+	}
+	r.waitProcessedAny(r.publishIssue(userActor, key, "todo", parent, blockers, handed))
+}
+
 // sessionWrite is by's own write of status on key in Dispatch, as Dispatch delivers it: the issue
 // as the board holds it, with by's session as its actor. An architect writes a status in Dispatch
 // itself with `dispatch issue-update`, and the daemon reads that write only from this event.
@@ -1732,7 +1753,16 @@ func (r *retroLive) walkTo(key string, to phase.Phase) {
 			r.complete(key, tree, claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead})
 		}},
 		{phase.Testing, phase.Reviewing, func() {
-			r.complete(key, tree, claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass"})
+			answer, _ := r.github.pullRequest(r.pullRequestOf(key))
+			var pull struct {
+				Head struct {
+					SHA string `json:"sha"`
+				} `json:"head"`
+			}
+			if err := json.Unmarshal([]byte(answer), &pull); err != nil {
+				r.fail("decode the pull request head the tester reads for %s: %v", key, err)
+			}
+			r.complete(key, tree, claim.RoleTester, "test", testCompletion(pull.Head.SHA))
 		}},
 		{phase.Reviewing, phase.Accepting, func() {
 			reviewer := r.registerTask(key, tree, claim.RoleReviewer)
@@ -1832,7 +1862,7 @@ func (r *retroLive) publishReviewBy(number int, author, footer string) {
 	if err != nil {
 		r.fail("encode the review: %v", err)
 	}
-	r.publish(fmt.Sprintf("notifications.github.%s.pr.%d.review", r.subjectRepo(), number), "github", fmt.Sprintf("review-%d-%d", number, round), string(payload))
+	r.publish(fmt.Sprintf("%s.pr.%d.review", r.githubSubjectPrefix(), number), "github", fmt.Sprintf("review-%d-%d", number, round), string(payload))
 }
 
 // signOff is the test root's architect answering in a turn of its own and signing off issue, a

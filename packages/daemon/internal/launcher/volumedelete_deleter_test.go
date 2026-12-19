@@ -586,6 +586,9 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
 		return err == nil && len(names) >= 100
 	})
 
+	// The hang guard is read before the removal's descriptor and goroutine exist: beforeDeadline
+	// fails the case when no time is left, and a failure there leaves neither behind.
+	guard := beforeDeadline(t)
 	fd, err := unix.Dup(int(held.Fd()))
 	if err != nil {
 		t.Fatalf("a descriptor of the removal's own on the entry's directory: %v", err)
@@ -607,7 +610,6 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
 			return "had not answered when the case gave up on it, at cleanupBeforeDeadline"
 		}
 	}
-	guard := beforeDeadline(t)
 	select {
 	case removal := <-answered:
 		stopWriter()
@@ -984,6 +986,10 @@ func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The remover is closed once: by the case below, whose close is the wait it reads, or by the
+	// cleanup on a way out before it, so no deleter outlives the case and the guard forgets it.
+	closeRemover := sync.OnceFunc(remover.close)
+	t.Cleanup(closeRemover)
 	pid := remover.process()
 	// The end of the requests, which the deleter answers by exiting: it then waits, a zombie,
 	// for whoever reaps it.
@@ -1001,7 +1007,7 @@ func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	cancel()
 	<-done
 
-	remover.close()
+	closeRemover()
 	if state := remover.cmd.ProcessState; state == nil || state.ExitCode() != 0 {
 		t.Errorf("the remover's close read %v for the deleter, want its own exit 0: the reaper took the exit before the remover's wait", state)
 	}
@@ -1062,6 +1068,7 @@ func TestTheDeleterAnswersARemovalItCannotMakeAsARefusal(t *testing.T) {
 	// Not parallel: it writes the package variable trimDeleteLaunch (useContainedDeleter), which
 	// parallel tests read.
 	requireRoleNamespaces(t)
+	requireLongNameRefusal(t)
 	useContainedDeleter(t)
 	dir := t.TempDir()
 	handle, err := openVolumeDir(dir)
@@ -1099,6 +1106,27 @@ func TestTheDeleterAnswersARemovalItCannotMakeAsARefusal(t *testing.T) {
 	}
 	if _, err := os.Lstat(entry); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the entry the deleter answered removed is still there: %v", err)
+	}
+}
+
+// requireLongNameRefusal ends t, by skipOutsideCI, where this kernel answers the unlink of a name
+// longer than NAME_MAX, made through a directory's descriptor as the deleter makes it, with an
+// answer the deleter reads as an entry already gone (nil or ENOENT, treeRemoval.remove): a build
+// pod's gVisor answers ENOENT, so no refusal of such a name can be shown there. Any answer but
+// those and ENAMETOOLONG fails the test.
+func requireLongNameRefusal(t *testing.T) {
+	t.Helper()
+	dir, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	switch err = unix.Unlinkat(int(dir.Fd()), strings.Repeat("x", 256), 0); {
+	case errors.Is(err, syscall.ENAMETOOLONG):
+	case err == nil, errors.Is(err, syscall.ENOENT):
+		skipOutsideCI(t, "this kernel answers the unlink of a name longer than NAME_MAX with %v, not ENAMETOOLONG, so the deleter reads it as an entry already gone and no refusal of such a name can be shown; run it on a native Linux kernel", err)
+	default:
+		t.Fatalf("the unlink of a name longer than NAME_MAX answered %v, neither ENAMETOOLONG nor an answer the deleter reads as gone", err)
 	}
 }
 

@@ -18,6 +18,7 @@ import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answ
 import { api } from "../../api/client";
 import type { Artifact, Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import * as typedBlockDrawing from "./typed-block-drawing";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -188,6 +189,69 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
   }
 });
 
+// A document can hold many decision blocks, and the editor draws a block's view anew whenever it
+// redraws that block: a reference's title in it is drawn, a diagram above it settles. A card holds
+// a question, its options and its thread, so a redraw of another block's view draws no card again.
+test("a decision block's card draws nothing again when another block's view is drawn", async () => {
+  const second: Ask = { ...blockAsk, block_id: "b-2", id: "ask-2" };
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["asks", "CORE-1"], [blockAsk, second]);
+  issueAskRows = [blockAsk, second].map((ask) => ({ ...ask, last_reply: null }));
+  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) => ({
+    answers: [],
+    ask: id === second.id ? second : blockAsk,
+    claimant: null,
+    edits: [],
+    followers: [],
+    replies: [],
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  }));
+  // Each render of a card reads its block's facts with the ask the server holds for it.
+  const facts = spyOn(typedBlockDrawing, "askBlockFacts");
+  const { editors, sync, view } = renderProofDocument({ queryClient });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const editor = editors[0];
+    if (editor === undefined) throw new Error("editor missing");
+    const nodeViews = editor.viewProps.nodeViews as Record<
+      string,
+      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
+    >;
+    const construct = nodeViews.ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    const first = askNode({ urgency: "high" });
+    act(() => {
+      editor.root.append(construct(first).dom);
+    });
+    const firstBlock = within(
+      editor.root.querySelector<HTMLElement>("section[data-dispatch-ask-block]") ?? editor.root
+    );
+    await firstBlock.findByText("Architect for CORE-1");
+    await waitFor(() => expect(getAsk).toHaveBeenCalledWith(blockAsk.id));
+    const drawsOfFirst = () => facts.mock.calls.filter(([node]) => node === first).length;
+    // The first card has drawn what its reads hold, and nothing draws it again by itself.
+    const settled = drawsOfFirst();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(drawsOfFirst()).toBe(settled);
+
+    act(() => {
+      editor.root.append(construct(askNode({ blockId: "b-2", urgency: "high" })).dom);
+    });
+    await waitFor(() => expect(getAsk).toHaveBeenCalledWith(second.id));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(drawsOfFirst()).toBe(settled);
+  } finally {
+    facts.mockRestore();
+    getAsk.mockRestore();
+    view.unmount();
+  }
+});
+
 test("after Ask back on a decision block, the hosted card's turn label follows the refetched issue asks to the agent's turn", async () => {
   const user = userEvent.setup();
   const openAsk: Ask = { ...blockAsk, waiting_on: "human" };
@@ -254,11 +318,9 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     // The reader's own question names no turn: it is waiting on them wherever it is drawn.
     await block.findByRole("radio", { name: "Ship Release it" });
     expect(block.queryByTestId("turn-ask-1")).toBeNull();
-    // Ask back is the card's menu's; it puts the answer box to asking back, which the action
-    // then sends.
-    await user.click(block.getByRole("button", { name: "More actions" }));
-    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
-    await user.click(block.getByLabelText("Your answer"));
+    // The decision offers options and none is picked, so the card's action asks back: one press
+    // sends the box as a question back.
+    await user.click(block.getByLabelText("Ask a question back"));
     await user.paste("Ship where?");
     await user.click(block.getByRole("button", { name: "Ask back" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));

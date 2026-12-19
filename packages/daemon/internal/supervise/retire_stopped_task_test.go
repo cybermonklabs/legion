@@ -3,11 +3,13 @@ package supervise
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // The task of a phase the workflow stopped under its worker (a parent moved into
@@ -17,6 +19,7 @@ import (
 // task of another phase, another run or a later entry is not this phase's work and stays; the
 // return's own start, on an entry of its own, is delivered as any start is.
 func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
+	t.Parallel()
 	restored := fixture(StateReady)
 	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
 	h := newHarnessOf(t, restored)
@@ -25,7 +28,7 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 	}
 	// The issue stands in implementing again, as it does after the return: the fence that drops a
 	// task of a phase the issue has left holds this one.
-	h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
+	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
 	// No agent is connected yet, so nothing is sent while the claim is built.
 	h.start(restored)
 
@@ -66,6 +69,54 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 	}
 }
 
+// A task the daemon holds for its pod (Deps.DeliveryWaits) is held under the machine's one hold
+// source, and its retirement ends that same hold (Deps.DeliveryHoldEnds), though a take-back took
+// the task back while it was held (takeBackPending): the hold lasts the task's life, so the
+// daemon's record of what waits keeps no hold the machine no longer has. The take-back keeps the
+// task's id (Delivery), so the hold's source never followed the id.
+//
+// The fault it guards: the machine named its hold by the task's id, so a take-back that gave the
+// task a new id while it was held left a hold under the old id that no retirement ended, and it
+// dated the claim's later held messages from the old task's moment.
+func TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack(t *testing.T) {
+	t.Parallel()
+	restored := fixture(StateReady)
+	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
+	h := newHarnessOf(t, restored)
+	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
+		t.Fatalf("seed the restored delivery: %v", err)
+	}
+	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
+	var held, ended []string
+	h.deps.DeliveryWaits = func(_ Claim, _ bool, source string) error {
+		held = append(held, source)
+		return wait.Errorf("the pod lacks the recorded review commits")
+	}
+	h.deps.DeliveryHoldEnds = func(_ Claim, source string) { ended = append(ended, source) }
+	h.start(restored)
+	h.conns.Register(testToken, h.conn)
+	h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})
+	h.wantPrompts(0)
+	if len(held) == 0 {
+		t.Fatal("the ready claim's task was never asked whether it waits for its pod")
+	}
+
+	before := h.m.Claim().Pending.ID
+	h.m.mu.Lock()
+	err := h.m.takeBackPending(h.ctx, taskRead)
+	h.m.mu.Unlock()
+	if after := h.m.Claim().Pending.ID; err != nil || after != before {
+		t.Fatalf("the take-back = %v and left the task as %s, want it under its own id %s", err, after, before)
+	}
+	retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, restored.Generation, 3)
+	if err != nil || !retired {
+		t.Fatalf("the retirement of the held task = %t, %v; want it retired", retired, err)
+	}
+	if len(ended) != 1 || !slices.Contains(held, ended[0]) {
+		t.Fatalf("the retirement ended the holds %q, want one, of a source the task was held under (%q)", ended, held)
+	}
+}
+
 // The retirement of a stopped phase's task holds to the rules a busy answer, a late turn and a
 // relaunch's record keep (dispatch://INFRA-3276 R3 and R4), in each state those rules leave the
 // task in. A task whose prompt is still leaving waits for the send (ErrTaskSending) and goes once
@@ -78,6 +129,7 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 // have carried in front of itself, is sent alone, as at every drop of sendPending's; the return's
 // own start then reaches the worker with nothing in front of it.
 func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing.T) {
+	t.Parallel()
 	const run, stoppedEntry = 5, 3
 	stopped := RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:3",
 		Phase: phase.Implementing, Generation: run, Entry: stoppedEntry}

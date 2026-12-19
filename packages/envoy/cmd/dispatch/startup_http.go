@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -36,12 +37,17 @@ func (state *startupState) prepareServer() {
 	// (joinRegistry, registry.go). A process without NATS announces into the database and leaves
 	// the publish to a process whose bus answers. It announces only the commit it registers under,
 	// with the relation kinds this build writes as tuples, the list graph_edges' tuple arm renders.
+	// In the transaction of a pass that finds every live process serving this build's own stamped
+	// commit, it makes the delivery-rank cutover (api.DeliveryRankCutover) the first time, so the
+	// cutover waits for the last live process of the release before, and commits with that
+	// agreement; every later agreement finds it made.
 	var announcements startup.Publisher
 	if natsClient != nil {
 		announcements = natsClient
 	}
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
+		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
 	})
 
 	routesHandler, background := routes.New(appCtx)
@@ -71,7 +77,7 @@ func (state *startupState) prepareServer() {
 	// releases its hold through the pool, before the pool closes. DISPATCH_SEARCH_FILL=off starts
 	// no fill at all: the process says so once, with whether each table the fill writes holds a row
 	// (searchFillTableRows), and fillStopped is closed from the start, so nothing waits for it.
-	serving := make(chan struct{})
+	serving := state.serving
 	fillStopped := make(chan struct{})
 	if boot.SearchFillOff {
 		close(fillStopped)
@@ -82,6 +88,7 @@ func (state *startupState) prepareServer() {
 		slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
 			searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
 	} else {
+		// Held duty.
 		go func() {
 			defer close(fillStopped)
 			if err := textversions.Run(ctx, textversions.Config{
@@ -126,6 +133,7 @@ func (state *startupState) prepareServer() {
 		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
 	}
 	countsStopped := make(chan struct{})
+	// Timer that stays.
 	go func() {
 		defer close(countsStopped)
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
@@ -150,7 +158,6 @@ func (state *startupState) prepareServer() {
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
 	state.exitAfterIntakes = exitAfterIntakes
-	state.serving = serving
 }
 
 func (state *startupState) serve() {
@@ -181,7 +188,7 @@ func (state *startupState) serve() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
+	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
@@ -210,14 +217,17 @@ func (state *startupState) serve() {
 	if embedder != nil {
 		embedderIdentity = embedder.Identity()
 	}
+	// joinRegistry starts this process's heartbeat, prune loop and startup announcer;
+	// registry.go classifies each start.
 	registration, err := joinRegistry(ctx, database, processes.Instance{
-		Commit:           buildCommit,
-		DashboardBuild:   dashboardBuild.Build,
-		SigningKeys:      signingKey.Fingerprints(),
-		SchemaVersion:    pmdoc.SchemaVersion(),
-		SchemaCreatable:  pmdoc.SchemaCreatable(),
-		EmbedderIdentity: embedderIdentity,
-		FileStore:        fileStore != nil,
+		Commit:             buildCommit,
+		DashboardBuild:     dashboardBuild.Build,
+		SigningKeys:        signingKey.Fingerprints(),
+		SchemaVersion:      pmdoc.SchemaVersion(),
+		SchemaCreatable:    pmdoc.SchemaCreatable(),
+		EmbedderIdentity:   embedderIdentity,
+		FileStore:          fileStore != nil,
+		MergeableReadSince: state.mergeableReadSince,
 	}, registryPruneLeases, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
@@ -254,20 +264,7 @@ func (state *startupState) serve() {
 	// admission is missed: the rows those writes made pending stay so until a queue's scan claims
 	// them, and a notification that arrived meanwhile waits in the wake's buffer of one
 	// (pglisten.Hub.Wake).
-	//
-	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so serve always starts it here: the
-	// server's embedding queue keeps coverage itself, so a later deploy that gives meaning search a
-	// place to embed needs no other wiring change and no person-run step to cover existing content.
-	// It gets a rate-limited wrapper around the same client api.Deps holds unwrapped (embedder, the
-	// Embedder option configureRuntime gives BuildAppContext): pacing only the queue's calls -
-	// never a live search request's own query embedding, which always goes straight through the
-	// unwrapped client - is what keeps saturating background work from taking live search down
-	// with it (embed.RateLimitedEmbedder's own doc comment has the AIMD mechanism and the headroom
-	// this leaves). Deps.Paced makes the wrapper and keeps it as the queue's pace, so the pace's
-	// wait renews the queue's claim on the rows it waits to embed, and a canary that meets an
-	// outage backs the pace off. A nil embedder (meaning search off) stays nil rather than becoming
-	// a non-nil wrapper around nothing, which embedqueue.Run's own nil check depends on.
-	go embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Wake: state.wakes.embeddings}.Paced())
+	state.startEmbeddingQueue()
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
@@ -292,6 +289,29 @@ func (state *startupState) serve() {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}
+}
+
+// startEmbeddingQueue logs a configured embedder's launch on the boot goroutine, so its order
+// against registration does not depend on when the queue goroutine runs.
+//
+// embedqueue.Run no-ops when its own Deps.Embedder is nil, so startEmbeddingQueue always starts
+// it: the server's embedding queue keeps coverage itself, so a later deploy that gives meaning
+// search a place to embed needs no other wiring change and no person-run step to cover existing
+// content. It gets a rate-limited wrapper around the same client api.Deps holds unwrapped
+// (embedder, the Embedder option configureRuntime gives BuildAppContext): pacing only the queue's
+// calls - never a live search request's own query embedding, which always goes straight through
+// the unwrapped client - is what keeps saturating background work from taking live search down
+// with it (embed.RateLimitedEmbedder's own doc comment has the AIMD mechanism and the headroom
+// this leaves). Deps.Paced makes the wrapper and keeps it as the queue's pace, so the pace's
+// wait renews the queue's claim on the rows it waits to embed, and a canary that meets an
+// outage backs the pace off. A nil embedder (meaning search off) stays nil rather than becoming
+// a non-nil wrapper around nothing, which embedqueue.Run's own nil check depends on.
+func (state *startupState) startEmbeddingQueue() {
+	if state.embedder != nil {
+		slog.Info("dispatch: starting embedding queue")
+	}
+	// Woken loop with a boot coverage pass, after registry admission.
+	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
 }
 
 const (

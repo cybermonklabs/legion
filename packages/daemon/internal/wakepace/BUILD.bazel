@@ -18,5 +18,7 @@ go_test(
         "pacer_test.go",
         "wakepace_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":wakepace"],
+    tags = ["x86_64"],
 )

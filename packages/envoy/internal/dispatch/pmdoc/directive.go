@@ -42,7 +42,10 @@ type typedDirective struct {
 	// block's lines, as off a fenced code block's, so a typed block nested inside it, and every
 	// other block, is read from there.
 	indent int
-	values Attrs
+	// written is whether the parse reads markdown a caller writes (writtenTextKey), whose typed
+	// block's attributes typedDirectiveRefusal reads as a write takes them.
+	written bool
+	values  Attrs
 }
 
 func (n *typedDirective) Dump(source []byte, level int) {
@@ -98,6 +101,7 @@ func (p *typedDirectiveParser) Open(_ ast.Node, reader gmtext.Reader, pc parser.
 	return &typedDirective{
 		Name: name, Attrs: attrs, fence: colonRun(line[offset:]), indent: indent,
 		opener: segment.Start + offset - segment.Padding, end: lineEnd(reader.Source(), segment),
+		written: pc.Get(writtenTextKey) != nil,
 	}, parser.HasChildren
 }
 
@@ -285,17 +289,20 @@ func (p *unsupportedDirectiveParser) CanAcceptIndentedLine() bool {
 // ParseTypedDirectiveOpen reads one line as the opening line of a typed block: its name and its
 // attributes, with the block's id under BlockIDAttr whichever way the line writes it (`#id` or
 // `id="…"`, TypedBlockIDAttribute). ok is false for a line that opens none, the whole line
-// refused where its attributes are, since the browser editor's parser refuses it too. The line
-// is passed past its indentation and its containers' markers and without its line ending, as
-// the parser passes it (typedDirectiveParser.Open), and this is the one reader of the grammar:
-// a caller outside the document parser - QuestionBlocks, which scans a stored version's
-// lines for its question blocks - reads a line with it rather than with a grammar of its own.
+// refused where its attributes are, since the browser editor's parser refuses it too. Spaces and
+// tabs after the attributes' closing brace end the line as nothing at all, as the browser editor's
+// directive tokenizer reads them (directive-container.ts, afterAttributes), so the writer, which
+// writes none, writes the same block back. The line is passed past its indentation and its
+// containers' markers and without its line ending, as the parser passes it
+// (typedDirectiveParser.Open), and this is the one reader of the grammar: a caller outside the
+// document parser - QuestionBlocks, which scans a stored version's lines for its question blocks -
+// reads a line with it rather than with a grammar of its own.
 func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
 	colons := colonRun(line)
 	if colons < 3 {
 		return "", nil, false
 	}
-	rest := line[colons:]
+	rest := strings.TrimRight(line[colons:], " \t")
 	nameEnd := 0
 	for nameEnd < len(rest) && directiveNameByte(rest[nameEnd]) {
 		nameEnd++
@@ -314,6 +321,10 @@ func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
 // storedOpeningKey marks the parse of a stored version's own bytes (storedVersionReader), whose
 // directive parsers read an opening line with parseStoredDirectiveOpen.
 var storedOpeningKey = parser.NewContextKey()
+
+// writtenTextKey marks the parse of markdown a caller writes (writtenReader), whose typed blocks'
+// attributes are read as a write takes them (typedDirective.written).
+var writtenTextKey = parser.NewContextKey()
 
 // parseStoredDirectiveOpen is ParseTypedDirectiveOpen of an opening line a stored version holds,
 // which also reads a bare opening line (storedBareOpener) as that typed block holding no
@@ -522,16 +533,19 @@ func directiveNameByte(char byte) bool {
 // ways, and the first reading that refuses it decides:
 //
 //   - As it is written, past its containers' prefixes, with the spaces and tabs of its indentation
-//     trimmed: a three-colon typed block opening (`:::name{…}`) on a line after the paragraph's
-//     first is refused, by its number. A typed block opens only on a line of its own less than four
-//     columns past its container's lines, and this one continues the paragraph instead, four or
-//     more columns past its containers' prefixes, or in inline markdown, which holds no block, so
-//     goldmark reads it as the paragraph's text. Its author wrote a block, and storing the line as
-//     text would drop the block without a word - an ask that asks nobody (LEGION-416). A line that
-//     escapes the opening (`\:::`) or writes it in code is text on purpose and never matches; the
-//     paragraph's first line is the typed block itself wherever a block can open, and in inline
-//     markdown the text a replace writes on purpose. A line opening with another space character -
-//     a no-break space a rendering can carry raw - is text.
+//     and those that end it trimmed: a three-colon typed block opening (`:::name{…}`) on a line
+//     after the paragraph's first is refused, by its number, quoting the line without those spaces
+//     and tabs. goldmark keeps the spaces and tabs that end every line of a paragraph but its
+//     last, and they end an opening as nothing at all (ParseTypedDirectiveOpen), so a line with
+//     them is refused as the same line without them is. A typed block opens only on a line of its
+//     own less than four columns past its container's lines, and this one continues the paragraph
+//     instead, four or more columns past its containers' prefixes, or in inline markdown, which
+//     holds no block, so goldmark reads it as the paragraph's text. Its author wrote a block, and
+//     storing the line as text would drop the block without a word - an ask that asks nobody. A
+//     line that escapes the opening (`\:::`) or writes it in code is text on purpose and never
+//     matches; the paragraph's first line is the typed block itself wherever a block can open, and
+//     in inline markdown the text a replace writes on purpose. A line opening with another space
+//     character - a no-break space a rendering can carry raw - is text.
 //   - As the browser editor's parser reads it: that parser takes the paragraph's source from where
 //     its text starts to where it ends, and each line of it with the whitespace it opens with
 //     trimmed, so a line continuing the paragraph refuses it however far in it stands, while a
@@ -542,7 +556,7 @@ func directiveNameByte(char byte) bool {
 func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine int) (string, bool) {
 	for index := range lines.Len() {
 		segment := lines.At(index)
-		written := bytes.TrimRight(bytes.TrimLeft(segment.Value(source), " \t"), "\n")
+		written := bytes.TrimRight(bytes.TrimLeft(segment.Value(source), " \t"), " \t\n")
 		if index > 0 && paragraphTypedOpening.Match(written) {
 			number := firstLine + bytes.Count(source[:segment.Start], []byte("\n"))
 			return fmt.Sprintf("line %d, %q, continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it, and inline text holds no block; put it in code to write it as text", number, written), true

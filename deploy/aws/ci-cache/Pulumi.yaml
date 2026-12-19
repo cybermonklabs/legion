@@ -1,10 +1,10 @@
-# The S3 bucket behind Legion CI's Bazel remote cache, its access-log bucket, the cost allocation
-# tag that names both on the bill, the roles that GitHub Actions jobs and Legion's check pods
-# assume to reach them, and the four Actions secrets that name them.
+# An S3 bucket that no CI job uses (CI's Bazel remote cache is R2, deploy/cloudflare/ci-cache), its
+# access-log bucket, the cost allocation tag that names both on the bill, and the roles that GitHub
+# Actions jobs and Legion's check pods may assume to reach them.
 # README.md in this directory says how to run it.
 name: legion-ci-cache
 runtime: yaml
-description: Legion CI's Bazel remote cache bucket, its IAM roles and its Actions secrets.
+description: An S3 bucket for Legion CI's Bazel remote cache that no job uses, and its IAM roles.
 
 # State lives in an S3 bucket of the owner's AWS account, named by PULUMI_BACKEND_URL (README.md,
 # "State and secrets"), so this public file names no bucket of that account.
@@ -26,7 +26,6 @@ config:
 
 variables:
   region: us-east-1
-  repository: legion
   # GitHub's OIDC subject for this repository: it holds the owner's and the repository's numeric
   # ids, since the repository sets use_immutable_subject
   # (GET /repos/cybermonklabs/legion/actions/oidc/customization/sub).
@@ -50,13 +49,6 @@ resources:
           managed-by: pulumi/legion-ci-cache
     options:
       version: 7.55.0
-
-  github:
-    type: pulumi:providers:github
-    properties:
-      owner: cybermonklabs
-    options:
-      version: 6.15.1
 
   # The bucket. Versioning stays off and it has no bucket policy: each reader and writer gets in
   # through a role below.
@@ -213,53 +205,20 @@ resources:
     options:
       provider: ${aws}
 
-  # A rule deletes an object only when the upload job tagged it legion-expire=yes, so no rule
-  # deletes a failure entry or its index row. Days count from an object's creation.
+  # No job reads the bucket, and S3 bills each GB it holds, so every object expires one day after
+  # its creation, whatever its prefix or tags, and an upload left incomplete is aborted after one
+  # day.
   cache-lifecycle:
     type: aws:s3:BucketLifecycleConfiguration
     properties:
       bucket: ${cache.id}
       rules:
-        - id: expire-ac-pass
-          status: Enabled
-          filter:
-            and:
-              prefix: ac/
-              tags:
-                legion-expire: "yes"
-          expiration:
-            days: 30
-        - id: expire-cas
-          status: Enabled
-          filter:
-            and:
-              prefix: cas/
-              tags:
-                legion-expire: "yes"
-          expiration:
-            days: 31
-        - id: expire-index-pass
-          status: Enabled
-          filter:
-            and:
-              prefix: index/
-              tags:
-                legion-expire: "yes"
-          expiration:
-            days: 45
-        - id: expire-scratch
-          status: Enabled
-          filter:
-            and:
-              prefix: scratch/
-              tags:
-                legion-expire: "yes"
-          expiration:
-            days: 7
-        - id: abort-multipart
+        - id: expire-all
           status: Enabled
           filter:
             prefix: ""
+          expiration:
+            days: 1
           abortIncompleteMultipartUpload:
             daysAfterInitiation: 1
     options:
@@ -274,8 +233,11 @@ resources:
     options:
       provider: ${aws}
 
-  # Only the upload workflow at main can write. AWS cannot test event_name, so cache-upload.yaml
-  # keeps only the workflow_run and workflow_dispatch triggers.
+  # The role that may read and write the bucket. This stack writes no Actions secret, so no workflow
+  # holds its ARN and no job assumes it. A branch whose setup-bazel reads only the S3 secrets finds
+  # them empty and starts no remote cache. The trust admits ci.yaml, docs-site.yaml,
+  # dispatch-browser.yaml, worker-image.yaml and cache-upload.yaml at main. A fork's run gets no
+  # OIDC token.
   writer:
     type: aws:iam:Role
     properties:
@@ -292,11 +254,16 @@ resources:
               Condition:
                 StringEquals:
                   "token.actions.githubusercontent.com:aud": sts.amazonaws.com
-                  "token.actions.githubusercontent.com:sub": ${subjectPrefix}:ref:refs/heads/main
                   "token.actions.githubusercontent.com:repository_id": ${repositoryId}
                   "token.actions.githubusercontent.com:repository_owner_id": ${ownerId}
-                  "token.actions.githubusercontent.com:ref": refs/heads/main
-                  "token.actions.githubusercontent.com:job_workflow_ref": cybermonklabs/legion/.github/workflows/cache-upload.yaml@refs/heads/main
+                StringLike:
+                  "token.actions.githubusercontent.com:sub": "${subjectPrefix}:*"
+                  "token.actions.githubusercontent.com:job_workflow_ref":
+                    - cybermonklabs/legion/.github/workflows/ci.yaml@*
+                    - cybermonklabs/legion/.github/workflows/docs-site.yaml@*
+                    - cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@*
+                    - cybermonklabs/legion/.github/workflows/worker-image.yaml@*
+                    - cybermonklabs/legion/.github/workflows/cache-upload.yaml@refs/heads/main
     options:
       provider: ${aws}
 
@@ -323,16 +290,14 @@ resources:
     options:
       provider: ${aws}
 
-  # The jobs of ci.yaml, and of the ci-job-*.yaml workflows it calls, read on this repository's pull
-  # requests, merge groups, main, scratch/ branches and the merge bot's automation/merge-bot/
-  # staging branches. A job inside a called workflow carries the called file's job_workflow_ref,
-  # and ci.yaml keeps its shards in called files to stay under GitHub's size limit for a workflow
-  # file. A fork's run gets no OIDC token.
+  # A read-only role. No workflow holds its ARN, so no job assumes it. Its trust admits the same CI
+  # workflows as the writer's, without cache-upload.yaml, on this repository's pull requests, merge
+  # groups, main, scratch/ branches and the merge bot's automation/merge-bot/ staging branches.
   reader:
     type: aws:iam:Role
     properties:
       name: ${unpublished.readerRole}
-      maxSessionDuration: 4560
+      maxSessionDuration: 3600
       assumeRolePolicy:
         fn::toJSON:
           Version: "2012-10-17"
@@ -355,7 +320,9 @@ resources:
                     - ${subjectPrefix}:ref:refs/heads/automation/merge-bot/*
                   "token.actions.githubusercontent.com:job_workflow_ref":
                     - cybermonklabs/legion/.github/workflows/ci.yaml@*
-                    - cybermonklabs/legion/.github/workflows/ci-job-*.yaml@*
+                    - cybermonklabs/legion/.github/workflows/docs-site.yaml@*
+                    - cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@*
+                    - cybermonklabs/legion/.github/workflows/worker-image.yaml@*
     options:
       provider: ${aws}
 
@@ -471,45 +438,6 @@ resources:
               Resource: "*"
     options:
       provider: ${aws}
-
-  # The Actions secrets that ci.yaml and cache-upload.yaml read. They are secrets, not variables:
-  # GitHub masks a secret's value in this public repository's run logs and prints a variable's in
-  # plain text, and these values name the account, the bucket and the roles.
-  secret-bucket:
-    type: github:ActionsSecret
-    properties:
-      repository: ${repository}
-      secretName: LEGION_CACHE_BUCKET
-      value: ${cache.bucket}
-    options:
-      provider: ${github}
-
-  secret-region:
-    type: github:ActionsSecret
-    properties:
-      repository: ${repository}
-      secretName: LEGION_CACHE_REGION
-      value: ${region}
-    options:
-      provider: ${github}
-
-  secret-reader-role:
-    type: github:ActionsSecret
-    properties:
-      repository: ${repository}
-      secretName: LEGION_CACHE_READER_ROLE
-      value: ${reader.arn}
-    options:
-      provider: ${github}
-
-  secret-writer-role:
-    type: github:ActionsSecret
-    properties:
-      repository: ${repository}
-      secretName: LEGION_CACHE_WRITER_ROLE
-      value: ${writer.arn}
-    options:
-      provider: ${github}
 
 outputs:
   bucket: ${cache.bucket}

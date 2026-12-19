@@ -21,15 +21,15 @@ import (
 func seedBeneath(t *testing.T, pool *pgxpool.Pool, key, tree, parent string, at phase.Phase, status string) {
 	t.Helper()
 	above := parent
-	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: tree, Project: "LEGION", Title: key, Parent: &above, Phase: at, Generation: 1, Status: status, Rank: key})
+	seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: tree, Project: "LEGION", Title: key, Parent: &above, Phase: at, Generation: 1, Status: status, Rank: key}, at)
 }
 
 // signOffNow applies the architect's sign_off of key and answers what the daemon made of it.
 func signOffNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Result {
 	t.Helper()
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	result, err := intake.ApplyFact(context.Background(), pool, "api", id, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}
@@ -271,8 +271,8 @@ func TestAChildHeldUnderAnAcceptedAncestorDoesNotRefuseThatAncestorsSignOff(t *t
 	// The root stands in merging, a phase the daemon has accepted (record.AcceptedPhase).
 	// LEGION-209 is in accepting beneath it, and LEGION-300, a person's todo under LEGION-209,
 	// stands at admitted held by the root above it.
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "needs_review", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Merging)
 	seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Accepting, "needs_review")
 	seedBeneath(t, pool, "LEGION-300", "LEGION-208", "LEGION-209", phase.Admitted, "todo")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43,
@@ -324,7 +324,7 @@ func TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
 
 	closeNow := func(id string) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(context.Background(), pool, "api", id, intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"},
+		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 		if err != nil {
 			t.Fatalf("apply %s: %v", id, err)
@@ -356,7 +356,7 @@ func TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying(t *testing.T) {
 	t.Parallel()
 	closeNow := func(t *testing.T, pool *pgxpool.Pool, id string) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(context.Background(), pool, "api", id, intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"},
+		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 		if err != nil {
 			t.Fatalf("apply %s: %v", id, err)
@@ -413,8 +413,8 @@ func TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying(t *testing.T) {
 func TestAPersonsTodoUnderAnAcceptedAncestorIsHeldAtAdmitted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "needs_review", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Merging)
 	seedTreeLifecycle(t, pool, "LEGION-208")
 	seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Done, "done")
 
@@ -454,20 +454,23 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 		name  string
 		steps []string
 	}{
-		{"an ancestor with no plan rows, which walks today's steps", nil},
+		{"an ancestor on today's steps", nil},
 		{"an ancestor whose plan has no reviewer step", []string{"implementer", "tester"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U"})
-			seedTreeLifecycle(t, pool, "LEGION-208")
+			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U"}
 			if tc.steps != nil {
+				seedIssue(t, pool, root)
 				seedStepsPlan(t, pool, "LEGION-208", 1, tc.steps...)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+					records := record.NewStore()
+					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
 				})
 			}
+			seedAt(t, pool, root, phase.Merging)
+			seedTreeLifecycle(t, pool, "LEGION-208")
 
 			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
 				intake.DispatchIssue{Key: "LEGION-300", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated",
@@ -485,17 +488,8 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 	}
 }
 
-// The texts the daemon sends an architect about children still in the workflow tell it how a child
-// leaves: by the architect's own status write in Dispatch (record.EndChildRule), and never by an
-// operation the daemon no longer serves or by the old word for the move (dispatch://INFRA-3178 R6).
-// The sign_off and close_root refusals, the pr-merged notice of a merge into another base and the
-// retro-held notice of a parent held before its retro for the issues beneath it also say that a
-// status the architect wrote counts only once the daemon has taken it, because the Dispatch event
-// that carries it can reach the daemon after the architect calls again. The children-first notice
-// ends a child, released or not,
-// by the same write. The why the daemon posts beside a person's todo on a held parent is for that
-// person, and carries none of this (heldParentWait's reason, held in restart_task_test.go). Each
-// row holds only that much of the wording.
+// Notices and refusals over children include the rule for ending a child (record.EndChildRule);
+// all but the children-first notice also include record.StatusNotTakenYet.
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -518,7 +512,7 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
 			seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Planning, "in_progress")
-			result, err := intake.ApplyFact(context.Background(), pool, "api", "close-held", intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"},
+			result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "close-held", intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 			if err != nil || result.Refusal == nil || result.Refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" {
 				t.Fatalf("close_root with an issue beneath = %+v, %v; want SIGNOFF_CHILD_IN_WORKFLOW", result.Refusal, err)
@@ -541,14 +535,11 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := tc.text(t)
-			if !strings.Contains(text, "dispatch issue-update") || !strings.Contains(text, "--status done") {
-				t.Errorf("the %s text %q does not name the architect's status write (dispatch issue-update … --status done)", tc.name, text)
+			if !strings.Contains(text, record.EndChildRule) {
+				t.Errorf("the %s text does not include the child ending clause: %q", tc.name, text)
 			}
-			if strings.Contains(strings.ToLower(text), "park") {
-				t.Errorf("the %s text %q names a removed operation or the old word for the move", tc.name, text)
-			}
-			if tc.lag && (!strings.Contains(text, "has not taken yet") || !strings.Contains(text, "read_record")) {
-				t.Errorf("the %s text %q does not say that a status the daemon has not taken yet counts only once read_record shows it", tc.name, text)
+			if got := strings.Contains(text, record.StatusNotTakenYet); got != tc.lag {
+				t.Errorf("the %s text includes the status lag clause: %t, want %t: %q", tc.name, got, tc.lag, text)
 			}
 		})
 	}

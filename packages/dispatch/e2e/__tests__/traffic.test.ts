@@ -118,6 +118,44 @@ test("a request that a navigation leaves with no answer does not keep the page f
   expect(quiet).toEqual(watchers.map(([watcher]) => ({ loaded: true, loading: false, watcher })));
 });
 
+// Playwright throws for `request.frame()` of a navigation request whose frame does not exist yet,
+// and of a service worker's request, so a watcher reads a request's frame through `frameOf` and
+// counts such a request until its own end. Neither it, nor a navigation of a frame inside the
+// page, nor a request that is no navigation, ends the count of a read still in flight.
+test("a sub-frame's navigation, a frame not yet created and a request that is no navigation drop nothing", () => {
+  const quiet = watchers.map(([watcher, watch]) => {
+    const { emit, page } = eventPage();
+    const traffic = watch(page);
+    const pending = request("http://127.0.0.1/api/v1/issues/LAY-3");
+    emit("request", pending);
+    // The frame inside the page that the embedded document loads into, which commits it.
+    const subFrame = { url: () => "http://127.0.0.1/embedded" };
+    const embedded = {
+      ...request("http://127.0.0.1/embedded", true),
+      frame: () => subFrame,
+    } as unknown as Request;
+    const unborn = request("http://127.0.0.1/new-frame", true);
+    for (const other of [
+      embedded,
+      {
+        ...unborn,
+        frame: () => {
+          throw new Error("Frame for this navigation request is not available");
+        },
+      } as unknown as Request,
+      request("http://127.0.0.1/assets/index.js"),
+    ]) {
+      emit("request", other);
+      if (other === embedded) emit("framenavigated", subFrame as unknown as Frame);
+      emit("requestfinished", other);
+    }
+    const kept = traffic.quietFor(0);
+    emit("requestfinished", pending);
+    return { ended: traffic.quietFor(0), kept, watcher };
+  });
+  expect(quiet).toEqual(watchers.map(([watcher]) => ({ ended: true, kept: false, watcher })));
+});
+
 // `e2e/refetch-budget.e2e.ts` keeps a watcher of its own, which this file does not drive, and
 // leaves the socket out through this same predicate, so the predicate is held here directly: a
 // path under `/ws/` is the socket, and a path that holds `ws` anywhere else is a read like any

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { WriteRecipients } from "./dispatch-api.generated";
 import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-constants";
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { GATED_STEPS } from "./legion-roles";
@@ -7,6 +8,15 @@ import { GATED_STEPS } from "./legion-roles";
  * Who writes, what a write points at, and the records a project is made of: the shapes every
  * other area of the Dispatch API is built from.
  */
+
+/** A write's audience is not a member of the row returned by a read. */
+export type WithWriteRecipients<Row> = Row & { readonly write_recipients?: WriteRecipients };
+
+/** Negotiated for a write whose older answer is an array or has no body. */
+export type WriteValue<Row> = {
+  readonly value: Row;
+  readonly write_recipients?: WriteRecipients;
+};
 
 /**
  * A stored text read as the ProseMirror document a reader is shown (`pmdoc.ReadForDisplay`),
@@ -53,7 +63,7 @@ export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
  *  proved, and the personal token presented, by id and name. It is absent wherever the person
  *  acted themselves, which is every act made at a browser.
  *
- *  `scopes` is the set of `DISPATCH_SCOPES` (`person`, `approve`, `p0`) that credential held at
+ *  `scopes` is the set of `DISPATCH_SCOPES` that credential held at
  *  the act (a Legion daemon's `legion-status` and `read` are never recorded), recorded with it and
  *  never read back from the token. A person who narrows a token afterwards narrows what it may do
  *  next, and does not undo what it did while it held `approve` or `p0`. `p0` lets a credential
@@ -253,13 +263,14 @@ export const ProjectSchema = z
      *  `PUT /api/v1/projects/{key}/default-repository` sets and clears it. Absent when the
      *  project has none, and from a Dispatch older than the field. */
     default_repo: z.string().optional(),
-    /** Whether the project needs a credential that proves the session: when it is on, an
-     *  architect's write of an issue's spec or Verification document passes only on a credential
-     *  that proves the architect's session, and a role-holder publication only on one that proves
+    /** Whether the project needs a credential that proves the session: when it is on, a
+     *  role-holder publication passes only on a credential that proves
      *  `legion-daemon:<project>`. Off by default. Dispatch always answers it. */
     proven_sessions: z.boolean(),
-    /** The project's delivery-rank setting. Older events and servers omit it. */
-    rank_order: z.enum(["priority_first", "board_rank_alone"]).optional(),
+    /** The project's delivery-rank revision, which a change of its visibility, or of the rank
+     *  setting the delivery-rank cutover stores, advances: 0 for a project whose setting and
+     *  visibility never changed. Older events and servers omit it. */
+    rank_revision: z.number().int().nonnegative().optional(),
     created_at: z.string(),
   })
   .readonly();
@@ -404,9 +415,9 @@ export const PriorityUpdatedEventPayloadSchema = z
 export type PriorityUpdatedEventPayload = z.output<typeof PriorityUpdatedEventPayloadSchema>;
 
 /** `project.access_changed`: one write of a project's owner, visibility, access list or Slack
- *  channels committed. It names the project and which change it was, and nothing else: no email,
- *  group name or channel id, since every reader of the project's events reads it. It is owned by
- *  the project and wakes nobody. */
+ *  channels committed. It names the project, which change it was and the project's delivery-rank
+ *  revision, and nothing else: no email, group name or channel id, since every reader of the
+ *  project's events reads it. It is owned by the project and wakes nobody. */
 export const ProjectAccessChangedEventPayloadSchema = z
   .strictObject({
     project: z.string(),
@@ -419,6 +430,8 @@ export const ProjectAccessChangedEventPayloadSchema = z
       "group_removed",
       "slack_channels",
     ]),
+    /** The project's delivery-rank revision after the change; absent from an older Dispatch. */
+    rank_revision: z.number().int().nonnegative().optional(),
   })
   .readonly();
 

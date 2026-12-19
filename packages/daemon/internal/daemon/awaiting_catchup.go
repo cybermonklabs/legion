@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -55,9 +56,10 @@ type catchUpRoot struct {
 	mirrored map[string]bool
 }
 
-// catchUpAttempts is how many times the boot's catch-up of one root reads Dispatch again when
-// Dispatch answers it with an error it may stop giving (a 5xx, 408 or 429) before it skips that
-// root; catchUpRetryDelay is the wait between two attempts.
+// catchUpAttempts is how many times a boot catch-up of one issue — a root's (catchUpAwaiting), or
+// an issue's check states (catchUpCheckStates) — reads Dispatch again when Dispatch answers it
+// with an error it may stop giving (a 5xx, 408 or 429) before it skips that issue
+// (readWithRetries); catchUpRetryDelay is the wait between two attempts.
 const (
 	catchUpAttempts   = 3
 	catchUpRetryDelay = 2 * time.Second
@@ -151,14 +153,12 @@ func caughtUpKey(issue record.Issue) string {
 // (applyCatchUp); otherwise, for a fact the live path prepares, it is read back and finds the
 // mirror row as fresh as itself.
 //
-// Each root gets a deadline of its own (bootTimeout), so the catch-up of many roots never has to
-// fit one boot attempt, and a root it finished — caught up, or skipped — is remembered across the
-// boot's retries (caughtUp), so a retry resumes after it. A root whose own deadline passes, or one
-// Dispatch does not answer for at all (dispatch.TransientError), makes the attempt transient: the
-// boot's readiness retry waits it out and starts at that root again, still held. A TLS failure of
-// Dispatch's transport (dispatch.TransportRefusal) stops the start, even beside a read of the root
-// Dispatch did not answer, as it does at every other boot probe of Dispatch, with the root still
-// held. A root Dispatch answers with an error, or one the catch-up cannot read for another reason,
+// Each root gets a deadline of its own (bootTimeout), and a root it finished — caught up, or
+// skipped — is remembered across the boot's retries (caughtUp), so a retry resumes after it.
+// A root whose own deadline passes, or one Dispatch does not answer at all
+// (dispatch.TransientError), makes the attempt transient: the readiness retry resumes at that
+// root, held until it finishes. catchUpAttempt classifies the attempt's own bound.
+// A root Dispatch answers with an error, or one the catch-up cannot read for another reason,
 // is logged and skipped, after catchUpAttempts reads for an error Dispatch may stop giving (a 5xx,
 // 408, 429) and at once for a credential refusal (401, 403) or anything else: its hold is released
 // and admission decides it on the record as it stands, and its live events still reach it. A root
@@ -168,7 +168,7 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 		return nil
 	}
 	var roots []catchUpRoot
-	listing, cancel := context.WithTimeout(ctx, bootTimeout)
+	listing, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
 	err := store.TransactWith(listing, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issues, err := w.records.Issues(ctx, tx)
 		if err != nil {
@@ -244,17 +244,63 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 	return nil
 }
 
-// catchUpWithRetries catches up one root, reading Dispatch again for an error it may stop giving
-// on its own, an outage (httpoutage.Is: a 5xx, a 408 or a 429), and returns only what makes the
-// boot's attempt fail: the boot's own end, Dispatch not answering at all, which the boot waits
-// out, or a TLS failure of Dispatch's transport (dispatch.TransportRefusal), which stops the
-// start, even beside a read of the root Dispatch did not answer, as it does at every other boot
-// probe of Dispatch. Every other error is logged, and the root is released as it stands: a
-// credential refusal (401, 403) waits on an operator, and a coded 4xx on nothing at all.
+// catchUpAttempt is the attempt of the boot's catch-up of the roots that run or wait on a person
+// (catchUpAwaiting), its own bound classified by catchUpAttemptOf, so readiness resumes after the
+// roots it finished.
+func (w *workflowRuntime) catchUpAttempt(parent context.Context) func(context.Context) error {
+	return catchUpAttemptOf(parent, w.catchUpAwaiting)
+}
+
+// checkStatesAttempt is the attempt of the boot's catch-up of check states (catchUpCheckStates),
+// its own bound classified by catchUpAttemptOf, so readiness reads on after the last event it
+// handled (checkStatesRead).
+func (w *workflowRuntime) checkStatesAttempt(parent context.Context) func(context.Context) error {
+	return catchUpAttemptOf(parent, w.catchUpCheckStates)
+}
+
+// catchUpAttemptOf runs catchUp, one of the boot's catch-ups, as its readiness probe's attempt, and
+// makes the attempt's own bound transient while the daemon runs (parent), so readiness runs it
+// again and the retry resumes after what the attempt finished. A stop ends the boot; a transport
+// refusal, even joined with the deadline, is returned unchanged.
+func catchUpAttemptOf(parent context.Context, catchUp func(context.Context) error) func(context.Context) error {
+	return func(attempt context.Context) error {
+		err := catchUp(attempt)
+		if err != nil && parent.Err() == nil &&
+			errors.Is(attempt.Err(), context.DeadlineExceeded) &&
+			errors.Is(err, context.DeadlineExceeded) && !dispatch.TransportRefusal(err) {
+			return &dispatch.TransientError{Err: fmt.Errorf("the catch-up attempt reached its own bound while the daemon runs: %w", err)}
+		}
+		return err
+	}
+}
+
+// catchUpWithRetries catches up one root under the retry rule of every boot catch-up
+// (readWithRetries), and returns only what makes the boot's attempt fail. A root that rule passes
+// over is released as it stands. catchUpAttempt classifies the attempt's own bound.
 func (w *workflowRuntime) catchUpWithRetries(ctx context.Context, root catchUpRoot) error {
+	skipped, err := w.readWithRetries(ctx, root.issue.Key, "a root", func(attempt context.Context) error { return w.catchUpRoot(attempt, root) })
+	if !skipped {
+		return err
+	}
+	return w.finishCatchUp(ctx, root, 0)
+}
+
+// readWithRetries runs read, a boot catch-up of the one issue key or of one page of its event log,
+// under a deadline of its own for each attempt (catchUpRootTimeout, bootTimeout when unset),
+// reading Dispatch again for an error it may stop giving, and says whether the catch-up passes
+// over that issue. It returns only what makes the boot's attempt fail: its context's end,
+// Dispatch not answering at all, which the boot waits out, or a TLS failure of Dispatch's
+// transport (dispatch.TransportRefusal), which stops the start, even beside a read of the issue
+// Dispatch did not answer, as it does at every other boot probe of Dispatch. A transport refusal
+// after its context's end is returned joined with that end. Every other error is logged, naming
+// the issue as what (`a root`), and passes over the issue: after catchUpAttempts reads for an
+// error Dispatch may stop giving on its own, an outage (httpoutage.Is: a 5xx, a 408 or a 429),
+// and at once for a credential refusal (401, 403), which waits on an operator, or a coded 4xx,
+// which waits on nothing at all.
+func (w *workflowRuntime) readWithRetries(ctx context.Context, key, what string, read func(context.Context) error) (bool, error) {
 	bound := w.catchUpRootTimeout
 	if bound == 0 {
-		bound = bootTimeout
+		bound = programbound.Of(&bootTimeout)
 	}
 	delay := w.catchUpRetryDelay
 	if delay == 0 {
@@ -262,35 +308,38 @@ func (w *workflowRuntime) catchUpWithRetries(ctx context.Context, root catchUpRo
 	}
 	for attempt := 1; ; attempt++ {
 		attemptCtx, cancel := context.WithTimeout(ctx, bound)
-		err := w.catchUpRoot(attemptCtx, root)
+		err := read(attemptCtx)
 		cancel()
 		refusal, answered := dispatchAnswered(err)
 		switch {
 		case ctx.Err() != nil:
-			return ctx.Err()
+			if dispatch.TransportRefusal(err) {
+				return false, errors.Join(ctx.Err(), err)
+			}
+			return false, ctx.Err()
 		case err == nil:
-			return nil
+			return false, nil
 		case dispatch.TransportRefusal(err):
-			return err
+			return false, err
 		case answered && httpoutage.Is(refusal.Status) && attempt < catchUpAttempts:
-			w.log.Warn("boot catch-up reads a root again after Dispatch refused it", "issue", root.issue.Key, "attempt", attempt, "error", err)
+			w.log.Warn("boot catch-up reads "+what+" again after Dispatch refused it", "issue", key, "attempt", attempt, "error", err)
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return false, ctx.Err()
 			case <-time.After(delay):
 			}
 			continue
 		case answered:
-			w.log.Error("boot catch-up skipped a root Dispatch keeps refusing; its live events still reach it", "issue", root.issue.Key,
+			w.log.Error("boot catch-up skipped "+what+" Dispatch keeps refusing; its live events still reach it", "issue", key,
 				"status", refusal.Status, "attempts", attempt, "error", err)
-			return w.finishCatchUp(ctx, root, 0)
+			return true, nil
 		case dispatch.Unreachable(err):
-			return err
+			return false, err
 		case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
-			return &dispatch.TransientError{Err: fmt.Errorf("catch up %s: %w", root.issue.Key, err)}
+			return false, &dispatch.TransientError{Err: fmt.Errorf("catch up %s: %w", key, err)}
 		}
-		w.log.Warn("boot catch-up skipped a root it could not read; its live events still reach it", "issue", root.issue.Key, "error", err)
-		return w.finishCatchUp(ctx, root, 0)
+		w.log.Warn("boot catch-up skipped "+what+" it could not read; its live events still reach it", "issue", key, "error", err)
+		return true, nil
 	}
 }
 

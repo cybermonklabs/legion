@@ -27,12 +27,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -48,11 +51,11 @@ const pushedSHA = "b0de0000000000000000000000000000000000ee"
 // token, minted for which owner, reached GitHub.
 type handoffTokens struct{}
 
-func (handoffTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (handoffTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return appauth.Lease{Token: string(role) + "-token-for-" + owner, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (t handoffTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (t handoffTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	lease := appauth.Lease{Token: string(role) + "-token-for-" + owner + "-read", ExpiresAt: time.Now().Add(time.Hour)}
 	return lease, nil
 }
@@ -165,19 +168,30 @@ func (g *handoffGitHub) serves() []string {
 // The issue's repository is acme/widgets, so a read minted for anyone but acme shows.
 func newHandoffHarness(t *testing.T, github *handoffGitHub, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder) {
 	t.Helper()
+	return newHandoffHarnessWith(t, github, grants, refusal, nil)
+}
+
+// newHandoffHarnessWith is newHandoffHarness with adjust, where it is not nil, changing the
+// server's Options before the server is built.
+func newHandoffHarnessWith(t *testing.T, github *handoffGitHub, grants *credential.Grants, refusal *intake.Refusal, adjust func(*Options)) (*harness, *factRecorder) {
+	t.Helper()
 	h := newHarness(t)
 	if grants == nil {
 		grants = credential.New(nil)
 	}
 	facts := &factRecorder{refusal: refusal}
 	h.handoffs = &statusRecorder{}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	opts := Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: grants, Pool: h.store.Pool(), Record: record.NewStore(),
 		Handlers: []intake.Handler{facts}, Dispatch: h.handoffs, PluginRelaunchable: true,
 		Tokens: handoffTokens{}, GitHubAPI: github.url, HandoffCompleted: facts.completed,
-	}).Handler
+	}
+	if adjust != nil {
+		adjust(&opts)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
 	return h, facts
 }
 
@@ -232,17 +246,13 @@ func seedIssueAt(t *testing.T, h *harness, key string, at phase.Phase) {
 	seedIssueOn(t, h, key, at, "acme/widgets")
 }
 
-// seedIssueOn records key as a root at the given phase on repo, the repository its record names.
+// seedIssueOn records key as a root at the given phase on repo, the repository its record names
+// (recordtest.SeedAt).
 func seedIssueOn(t *testing.T, h *harness, key string, at phase.Phase, repo string) {
 	t.Helper()
-	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
-			Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: testProject, Title: key, Phase: at, Generation: 1, Status: "in_progress",
-		})
-	})
-	if err != nil {
-		t.Fatalf("seed %s at %s: %v", key, at, err)
-	}
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
+		Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: testProject, Title: key, Generation: 1, Status: "in_progress",
+	}, at)
 }
 
 // seedPullRequest records acme/widgets#42 as key's open pull request at head.
@@ -362,7 +372,7 @@ func handoffRecord(t *testing.T, h *harness, key string) (phase.Phase, *record.P
 			return err
 		}
 		at = issue.Phase
-		pr, err = records.PullRequest(context.Background(), tx, key)
+		pr, err = records.PullRequestOnBranch(context.Background(), tx, key, claim.IssueBranch(key))
 		return err
 	}); err != nil {
 		t.Fatalf("read the records of %s: %v", key, err)
@@ -924,6 +934,10 @@ func TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft(t *testi
 			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 			seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 			seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
+			// The reviewer's run of reviewing, step 4 of the default plan, which its request for
+			// changes ended when it moved the task back to its implementer's step: the run the
+			// late completion is of (record.Run.Phase).
+			ranStep(t, h, "LEGION-208", plan.DefaultTask, 4, freshSessionToken(t, "LEGION-208", claim.RoleReviewer), false)
 			reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 			named := tc.record(h, reviewer)
 			recorder := h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", HandoffID: named, HandoffVersion: 1})
@@ -965,12 +979,11 @@ func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAcceptin
 	assertIssuePhase(t, h, phase.Accepting)
 }
 
-// markPhaseStarted adds the durable start without replacing a fixture's review decision.
+// markPhaseStarted adds the durable start without replacing a fixture's review decision: role's
+// entry 1 on the run of its step (seedEntryRun), which leaves its phases row as it stands.
 func markPhaseStarted(t *testing.T, h *harness, issue string, role claim.Role) {
 	t.Helper()
-	if _, err := h.store.Pool().Exec(t.Context(), "update phases set entry = 1, entry_task = 'review this change' where issue = $1 and role = $2", issue, string(role)); err != nil {
-		t.Fatal(err)
-	}
+	seedEntryRun(t, h, issue, role, record.RunEntry{Entry: 1, Task: "review this change"})
 }
 
 // A completion of a phase its role has left that names no record — its commit alone, as the
@@ -1215,7 +1228,9 @@ func lastCheckReport(t *testing.T, facts *factRecorder) intake.CheckReport {
 // report records: the look the id names, the check's current one. The look pushed nothing, so it
 // carries no commit, and it names one of the three verdicts. No phase run or GitHub read chooses
 // the report kind. A repeated report of the same look and verdict is answered as already
-// received.
+// received. The fail, which closes the check on a result its agent recorded, carries the position
+// the issue's Dispatch event log had reached (intake.CheckReport.ResultFloor); the pending and the
+// pass carry none.
 func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testing.T) {
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
@@ -1223,12 +1238,16 @@ func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testin
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
 	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 	token := implementer.token
+	h.handoffs.issues = map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "done", LastSeq: 29}}
 
 	for _, verdict := range []string{"pending", "fail", "pass"} {
 		report := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked: " + verdict, Verdict: verdict, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}
 		want := intake.CheckReport{Issue: "LEGION-208", Claim: token, Look: 2, OpenedAt: checkOpenedAt, Verdict: verdict, Summary: "looked: " + verdict}
 		if verdict == "pending" {
 			report.WakeAt, want.WakeAt = &checkWakeAt, &checkWakeAt
+		}
+		if verdict == "fail" {
+			want.ResultFloor = 29
 		}
 		completion(t, h.complete(report))
 		if got := lastCheckReport(t, facts); !sameCheckReport(got, want) {
@@ -1492,7 +1511,7 @@ func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *t
 // The commit is a phase completion's field, read once the grant is redeemed and the record says
 // the call is one: an expired grant is refused before the missing commit is, a phase completion
 // without a commit is still refused for it, and an implementer's verdict on a phase completion is
-// still a tester's field.
+// still a field of the tester's and of a role of the deployment's alone.
 func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *testing.T) {
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), credential.New(func() time.Time { return now }), nil)
@@ -1556,10 +1575,7 @@ func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefuse
 	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 is lingering after it left the workflow"})
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	// A worker's task carries its issue's run, and a claim serving no run is refused before the
-	// workflow sees the completion, so the tree is at a run of its own.
-	for _, key := range []string{"LEGION-208", "LEGION-209"} {
-		setIssue(t, h, key, func(issue *record.Issue) { issue.Generation = 1 })
-	}
+	// workflow sees the completion, so the tree is at a run of its own (treeGeneration).
 	planner := newLiveClaim(t, h, "LEGION-209", claim.RolePlanner)
 	request := HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned", HandoffID: planner.writeHandoff("plan", 1), HandoffVersion: 1}
 	refused(t, h.complete(request), http.StatusConflict, "TREE_LINGERING")
@@ -1908,21 +1924,19 @@ func (c *turnClock) fire(after time.Duration) int {
 // it is handoff_complete, is accepted. The tester served an entry of its phase before this one, so
 // the completion is the new task's only once the turn confirms that task. The task's prompt is
 // acknowledged, Oh My Pi's pre-turn work outlasts the daemon's five-second wait, which takes the
-// task back under a new id, and the turn starts late; a busy re-send of the task lands while it
-// runs. Before, the late start confirmed nothing and every completion was refused as the earlier
-// task's (HANDOFF_STALE_ASSIGNMENT when the case was measured, HANDOFF_STALE_ENTRY since) until a
-// relaunch. Now the start is matched to the first prompt, still
-// outstanding (supervise's Machine.outstanding), and the re-send's busy answer takes back nothing
-// of that turn, in both orders the harness can give one event at a time: the re-send refused at
-// its send after the turn's start, and the re-send acknowledged and then answered busy, by a late
-// refusal or by its result.
+// task back under its id, and the turn starts late; a re-send of the task lands while it runs.
+// Before, the late start confirmed nothing and every completion was refused as the earlier task's
+// (HANDOFF_STALE_ASSIGNMENT when the case was measured, HANDOFF_STALE_ENTRY since) until a
+// relaunch. Now the start is matched to the first prompt, still outstanding (supervise's
+// Machine.outstanding), and the re-send takes back nothing of that turn, whether the shim answers
+// it from its record of the first prompt or the agent refuses it busy at its send.
 func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 	// Oh My Pi's busy answer as the stream hands it on: its words for the log, and the outcome the
 	// stream minted from its code, which is all the daemon decides by.
 	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 	for _, tc := range []struct {
 		name string
-		// resend is the busy re-send of the task under id, landing in the late turn.
+		// resend is the re-send of the task under its id, landing in the late turn.
 		resend func(t *testing.T, machine *supervise.Machine, token claim.Token, id string)
 	}{
 		{name: "the re-send refused at its send, after the turn's start", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
@@ -1932,22 +1946,10 @@ func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 				t.Fatalf("refuse the re-send: %v", err)
 			}
 		}},
-		{name: "the re-send acknowledged, then refused late", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
+		{name: "the re-send answered from the shim's record, after the turn's start", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
 			t.Helper()
 			if err := machine.Handle(context.Background(), supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
 				t.Fatalf("acknowledge the re-send: %v", err)
-			}
-			if err := machine.Handle(context.Background(), supervise.StreamLateRefusal{Claim: token, DeliveryID: id, Error: busy, Outcome: runtime.OutcomeAgentBusy}); err != nil {
-				t.Fatalf("refuse the re-send late: %v", err)
-			}
-		}},
-		{name: "the re-send acknowledged, then answered busy by its result", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
-			t.Helper()
-			if err := machine.Handle(context.Background(), supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
-				t.Fatalf("acknowledge the re-send: %v", err)
-			}
-			if err := machine.Handle(context.Background(), supervise.StreamPromptResult{Claim: token, DeliveryID: id, Error: busy, Outcome: runtime.OutcomeAgentBusy}); err != nil {
-				t.Fatalf("answer the re-send busy: %v", err)
 			}
 		}},
 	} {
@@ -1980,8 +1982,8 @@ func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
 				t.Fatalf("fired %d waits for the prompt's turn, want the one its acknowledgement armed", fired)
 			}
 			resend := machine.Claim().Pending.ID
-			if resend == first {
-				t.Fatalf("pending after the wait ran out is still %s, want the task taken back under an id of its own", first)
+			if resend != first {
+				t.Fatalf("pending after the wait ran out is %s, want the task waiting under its id %s", resend, first)
 			}
 
 			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
@@ -2235,7 +2237,7 @@ func holdingTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDe
 	if held.Pending == nil || !held.Pending.DeliveredAt.IsZero() || !held.Pending.ConfirmedAt.IsZero() {
 		t.Fatalf("the pending task = %+v, want it held unacknowledged and unconfirmed", held.Pending)
 	}
-	if run, entry := held.ServingRun(), held.ServingEntry(); run != task.Generation || entry != task.Entry {
+	if run, entry := held.ServingRun(), held.ServingEntry(held.Role); run != task.Generation || entry != task.Entry {
 		t.Fatalf("the claim serves run %d and entry %d, want the held task's %d and %d", run, entry, task.Generation, task.Entry)
 	}
 }
@@ -2266,11 +2268,12 @@ func TestHandoffCompleteAdoptsTheRunOfTheTaskTheClaimIsHolding(t *testing.T) {
 }
 
 // The fallback is only as wide as the state it was written for: the task the claim holds has to
-// be the issue's own current generation and its own current phase. A claim holding no task, one
-// of a run the issue has left, or one of another phase is still refused HANDOFF_NO_RUN with
+// be the issue's own current generation and its own current phase, and at step the role of the
+// selected task's current place. A claim holding no task, one of a run the issue has left, one of
+// another phase, or one of a step its role does not run is still refused HANDOFF_NO_RUN with
 // nothing recorded, and the refusal says what the claim holds — naming the run or the phase of
-// the task when it holds one — that nothing was recorded, and what the worker does next, which is
-// what skills/legion-worker/SKILL.md tells it for this code: never the work again, never a second
+// the task when it holds one — that nothing was recorded, and what the worker does next, as the
+// HANDOFF_NO_RUN refusal itself tells it (noRunCompletion): never the work again, never a second
 // handoff.
 func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *testing.T) {
 	for _, tc := range []struct {
@@ -2495,5 +2498,82 @@ func TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn(t *testing.T) {
 	}
 	if got := completionWho(keyed); got != "tester@implementer" {
 		t.Fatalf("key a's agent completes as %q, want tester@implementer", got)
+	}
+}
+
+func TestTheCompletionLineNamesTookAndTheStartedRole(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		at      phase.Phase
+		role    claim.Role
+		word    string
+		started claim.Role
+		child   bool
+		refused bool
+	}{
+		{name: "the planner queues the implementer", at: phase.Planning, role: claim.RolePlanner, word: "plan", started: claim.RoleImplementer},
+		{name: "a refusal", at: phase.Planning, role: claim.RolePlanner, word: "plan", refused: true},
+		{name: "a review round still waits", at: phase.Reviewing, role: claim.RoleReviewer, word: "review"},
+		{name: "a child's architect revives", at: phase.Reviewing, role: claim.RoleReviewer, word: "review", child: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs testlog.Buffer
+			h := newHarness(t)
+			h.handoffs = &statusRecorder{}
+			h.handler = NewServer("127.0.0.1", 8437, Options{
+				Steps: config.DesignGateRootIssues.Steps(), Supervisor: h.supervisor, BootTokens: h.tokens,
+				Project: testProject, OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil),
+				Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{handoffEngine()}, Dispatch: h.handoffs,
+				Log: slog.New(slog.NewJSONHandler(&logs, nil)),
+			}).Handler
+			const key = "LEGION-208"
+			seedIssueAt(t, h, key, tc.at)
+			if tc.at == phase.Reviewing {
+				seedPullRequest(t, h, key, headSHA)
+			}
+			if tc.child {
+				seedIssueAt(t, h, "LEGION-ROOT", phase.Implementing)
+				if _, err := h.store.Pool().Exec(t.Context(), "update issues set tree = 'LEGION-ROOT', parent = 'LEGION-ROOT' where key = $1", key); err != nil {
+					t.Fatal(err)
+				}
+				architect := newLiveClaim(t, h, key, claim.RoleArchitect)
+				if _, err := h.store.Pool().Exec(t.Context(), "update claims set state = 'failed' where token = $1", string(architect.token)); err != nil {
+					t.Fatal(err)
+				}
+				seedApproval(t, h, key, headSHA)
+			}
+			worker := newLiveClaim(t, h, key, tc.role)
+			req := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "completed", HandoffID: worker.writeHandoff(tc.word, 1), HandoffVersion: 1}
+			if tc.refused {
+				req.Ready = new(true)
+			}
+			began := time.Now()
+			answer := h.complete(req)
+			elapsed := time.Since(began)
+			if tc.refused {
+				refused(t, answer, http.StatusBadRequest, "READY_RETIRED")
+			} else {
+				body := answer.Body.String()
+				completion(t, answer)
+				if strings.TrimSpace(body) != "{}" {
+					t.Fatalf("completion body changed: %s", body)
+				}
+			}
+			var line map[string]any
+			for _, raw := range strings.Split(logs.String(), "\n") {
+				var candidate map[string]any
+				if json.Unmarshal([]byte(raw), &candidate) == nil && candidate["msg"] == "api: handoff completion answered" {
+					if line != nil {
+						t.Fatal("more than one completion answer line")
+					}
+					line = candidate
+				}
+			}
+			took, hasTook := line["took"].(float64)
+			started, hasStarted := line["started"].(string)
+			if !hasTook || took <= 0 || took > float64(elapsed) || !hasStarted || started != string(tc.started) {
+				t.Fatalf("completion line = %v, want took in (0, %d] nanoseconds and started %q", line, elapsed, tc.started)
+			}
+		})
 	}
 }

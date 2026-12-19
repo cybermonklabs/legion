@@ -3,19 +3,28 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { useNamedScrollers } from "../../components/scroll-box-names";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
+import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";
+import { drawnTree, type TaskCommentScope } from "./task-comments";
 import type { TextSource } from "./text-references";
 import { UnfurlRead } from "./Unfurl";
-import { ATTACH_BATCH, type PaintMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
+import {
+  ATTACH_BATCH,
+  type BeforeMarkdownAttach,
+  type PaintMarkdown,
+  useRenderedMarkdown,
+} from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
-/** Draw task checkboxes and unwrap tight list paragraphs, on either paint path. */
-function finishBlock(element: HTMLElement): void {
+/** Draw task checkboxes and unwrap tight list paragraphs, on either paint path; the snippet
+ *  pass's test draws its lists through it too (`github-snippets.test.ts`). */
+export function finishBlock(element: HTMLElement): void {
   drawTaskCheckboxes(element);
   for (const item of element.querySelectorAll("li[data-spread='false']")) {
     const paragraph = item.firstElementChild;
@@ -33,8 +42,12 @@ function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
   }
 }
 
-const paintBlock: PaintMarkdown = (element, parsed, serializer) => {
-  element.replaceChildren(serializer.serializeFragment(parsed.content));
+/** The body whole. A task form's comment draws as nothing: the tree serialized is the one
+ *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. */
+const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments, beforeAttach) => {
+  const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
+  beforeAttach?.(fragment);
+  element.replaceChildren(fragment);
   finishBlock(element);
   markFirstTextBlock(element, element.getAttribute("elementtiming"));
 };
@@ -88,14 +101,18 @@ function* appendNode(
   }
 }
 
-/** Builds the same body as `paintBlock` off-page, yielding between serialized pieces. */
+/** Builds the same body as `paintBlock` off-page, yielding between serialized pieces, from the
+ *  same tree it serializes (`drawnTree`), so a piece serialized apart from its item draws the
+ *  task form's paragraph as the whole body does. */
 function* buildBlockInSlices(
   parsed: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownEngine,
+  taskComments: TaskCommentScope
 ): Generator<undefined, HTMLElement> {
   const element = document.createElement("div");
-  for (let block = 0; block < parsed.childCount; block += 1) {
-    yield* appendNode(element, parsed.child(block), engine);
+  const drawn = drawnTree(parsed, taskComments);
+  for (let block = 0; block < drawn.childCount; block += 1) {
+    yield* appendNode(element, drawn.child(block), engine);
   }
   finishBlock(element);
   return element;
@@ -133,9 +150,12 @@ function* attachNode(parent: Node, node: Node, batch: { left: number }): Generat
 function* replaceBlockInSlices(
   element: HTMLElement,
   parsed: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownEngine,
+  taskComments: TaskCommentScope,
+  beforeAttach?: BeforeMarkdownAttach
 ): Generator<SliceYield> {
-  const built = yield* buildBlockInSlices(parsed, engine);
+  const built = yield* buildBlockInSlices(parsed, engine, taskComments);
+  beforeAttach?.(built);
   markFirstTextBlock(built, element.getAttribute("elementtiming"));
   yield;
   const held = document.createDocumentFragment();
@@ -167,6 +187,11 @@ interface MarkdownBodyProps {
    *  block of a longer text passes that block's text here, or the fallback writes the whole
    *  field once for every block of it. */
   markdown: string;
+  /** Whether the body names its own overflowing code blocks, tables and Mermaid previews
+   *  (`useNamedScrollers`), as it does by default. False where the box around it already watches
+   *  the same scrollers, as a row's words do (`RowText.tsx`'s `useOutOfTabOrder`): a second
+   *  watcher there would only churn. */
+  namesScrollers?: boolean;
   onRendered?: () => void;
   /** Retains painted block nodes on repaint for the agent live view. Other bodies replace them. */
   preservePaintedNodes?: boolean;
@@ -177,6 +202,8 @@ interface MarkdownBodyProps {
    *  and each is read for its own thing. Defaults to `markdown`, which is every caller drawing
    *  a whole field. */
   referenceText?: string;
+  /** False for a mutable stream frame: format it without linking or reading Dispatch targets. */
+  resolveReferences?: boolean;
   /** What a single newline inside a paragraph becomes: `"space"` for a document (hard-wrapped
    *  Markdown is one paragraph), `"line"` for text whose author meant its lines as lines, such
    *  as a model's streamed turn (`SoftBreaks`). Read only for a text with no `tree`: a stored
@@ -189,6 +216,10 @@ interface MarkdownBodyProps {
    *  draws nothing from it: it names the surface a mount draws, which is how the list's unit
    *  test ties each mount to its row (`surface-lists.test.ts`). */
   surface?: DispatchReadingSurface;
+  /** Which `<!-- -->` nodes of `tree` are the task form's comment, which the body draws as
+   *  nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the producer's
+   *  cut scope for a tree or text cut out of one. */
+  taskComments: TaskCommentScope;
   /** The reading Go made of this stored text, which the body draws rather than parsing the
    *  markdown again. Absent for the three texts Dispatch does not store - a live agent turn, a
    *  GitHub body in a link preview, and a write the server has not stored yet - and for a stored
@@ -197,6 +228,12 @@ interface MarkdownBodyProps {
    *  for a stored text: that fallback is the two-builds case, not a defect. */
   tree?: DisplayTree;
   variant?: "block" | "inline";
+  /** Whether the text this body's references are read from (`referenceText`) is a whole stored
+   *  text read from its start (`TextExtent.wholeText`) - a record's own body or field, a draft, a
+   *  live turn - read past the one byte order mark it may start with, as the server reads it and
+   *  as the parse that draws it drops it. Left out for a piece of a text - an excerpt, a quoted
+   *  block, a heading cut from a decision - in which a leading U+FEFF is its first character. */
+  wholeText?: boolean;
 }
 
 /**
@@ -237,7 +274,7 @@ interface MarkdownBodyProps {
  * record this text is in `source`, and the server says which document its `#id`s resolve
  * against; text that is no record's passes nothing and gets no `#id` links, which is right.
  * The text those references are read from is `markdown`, unless the caller names another in
- * `referenceText`.
+ * `referenceText`; a caller whose text is a whole stored text says so (`wholeText`).
  *
  * A body that is one reference and nothing else draws its card under itself (`Unfurl`); a body
  * of two or more references draws each inline and no card. One renderer draws the record and
@@ -269,13 +306,17 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
 function PaintedBody({
   elementTiming,
   markdown,
+  namesScrollers = true,
   onRendered,
   preservePaintedNodes = false,
   referenceText = markdown,
+  resolveReferences = true,
   softBreaks = "space",
   source,
+  taskComments,
   tree,
   variant = "block",
+  wholeText = false,
 }: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
   // One ref per tag, since a `<div>` and a `<span>` type their refs differently.
@@ -293,8 +334,19 @@ function PaintedBody({
     : preservePaintedNodes
       ? { buildInSlices: buildBlockInSlices }
       : { paintInSlices: replaceBlockInSlices };
-  const references = useTextReferences(referenceText, source);
-  const { isFallback, isPending, portals } = useRenderedMarkdown(
+  const reading = useTextReferences(
+    resolveReferences ? referenceText : "",
+    resolveReferences ? source : undefined,
+    { wholeText }
+  );
+  const references = resolveReferences ? reading : undefined;
+  // A link's title is read by the `RefLink` its portal mounts, so on a page that gathers its
+  // reads the page's reads wait until this body has drawn the links of its current references -
+  // however long its engine, its worker or its slices take - and the titles those links read
+  // join the page's last request, which this held back (`useHoldReadsTogether`). Only such a page
+  // tracks what each paint drew; elsewhere the hold does nothing and a paint sets no state for it.
+  const gathered = useReadsTogether() !== undefined;
+  const { drawnReferences, isFallback, isPending, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
@@ -307,8 +359,16 @@ function PaintedBody({
       rawHtml: "text",
       references,
       softBreaks,
+      tracksDrawnReferences: gathered,
+      taskComments,
+      // wholeText describes referenceText, while the literal paint draws markdown.
+      wholeText: wholeText && referenceText === markdown,
     }
   );
+  useHoldReadsTogether(drawnReferences !== references);
+  // Name every overflowing code block, table and Mermaid preview drawn in a block body, without
+  // writing any tabindex; yields to an enclosing `useOutOfTabOrder` where one manages the subtree.
+  useNamedScrollers(blockRoot, { enabled: namesScrollers && !inline });
   // Each reference drawn in the body reads its role by the issue the record is on, and by no
   // issue for a text that is no record's (`RecordIssue`).
   const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;
@@ -344,7 +404,7 @@ function PaintedBody({
           those readings are of `referenceText`, so a caller drawing one block of a longer field
           draws no cards: the references are the field's, and the body that holds it whole is
           where its cards belong. */}
-      {hostLinksReferences(host) && referenceText === markdown ? (
+      {references !== undefined && hostLinksReferences(host) && referenceText === markdown ? (
         <UnfurlRead
           body={referenceText}
           reading={references.reading}

@@ -36,7 +36,13 @@ type reasoningRig struct {
 
 func newReasoningRig(t *testing.T) reasoningRig {
 	t.Helper()
-	handler, database := newTestHandlerWithStore(t)
+	return newReasoningRigOn(t, testServerOptions{})
+}
+
+// newReasoningRigOn is newReasoningRig on a server built with options.
+func newReasoningRigOn(t *testing.T, options testServerOptions) reasoningRig {
+	t.Helper()
+	handler, database, _ := newTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "RSN", "Reasoned work",
 		"An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n")
 	rig := reasoningRig{t: t, handler: handler, database: database, issue: issue.Key}
@@ -109,7 +115,7 @@ func (r reasoningRig) current(fromKind, fromID, kind string) []string {
 // requireRefusedNaming fails unless response is status with code, its message naming each of
 // names as words of its own (graphstoretest.NamesAsAWord): what the route's refusal names - an
 // address, an id, a kind, a state, a field - and never its sentence, which a rewording changes
-// with no change in behaviour. requireRefused (legion_status_scope_test.go) holds a refusal to its
+// with no change in behaviour. requireRefused (legion_rig_test.go) holds a refusal to its
 // status and code alone.
 func requireRefusedNaming(t *testing.T, name string, response *httptest.ResponseRecorder, status int, code string, names ...string) refusalAnswer {
 	t.Helper()

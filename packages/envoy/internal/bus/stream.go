@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const Stream = "ENVOY_NOTIFICATIONS"
@@ -58,8 +60,10 @@ const (
 	// cmd/listener/role_holder.go) and the reapers each ask the session store, whose records
 	// end when the session is gone.
 	KnownSessionBucket = "envoy_known_sessions"
-	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore).
-	CIStateBucket = "envoy_ci_state"
+	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore). Its
+	// name is the CI evidence contract's (cievidence.BucketName), which Dispatch's senders of a
+	// read request open it by.
+	CIStateBucket = cievidence.BucketName
 	// LegionAgentBucket holds the Legion agent registry: each Legion session the daemon ran, under
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
 	// (role.<role_token>.<id>), never deleted (internal/legionagents).
@@ -82,7 +86,7 @@ const (
 	// dispatch://INFRA-557 and dispatch://INFRA-6344 will, so that every listener pod of a machine
 	// shares that state. Like LastSeenBucket it is in no ListenerBuckets list: its grant is
 	// narrower than KVWrite (natsgrant.ListenerState).
-	ListenerStateBucket = "envoy_listener"
+	ListenerStateBucket = topology.ListenerStateBucket
 	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
 	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
 	// that every listener pod of the fleet gives one last_seen for a lapsed session. It is a bucket
@@ -114,6 +118,49 @@ const (
 // Each call returns a fresh slice, so no caller changes another's list.
 func ListenerBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, DPoPProofBucket}
+}
+
+// CopiedBuckets are the buckets a listener keeps a watcher-fed copy of (internal/kvwatch): the
+// interest and role-claim buckets (internal/store), the session registry and the known-session
+// store (internal/session), and the CI state bucket (internal/cistore). No program of a
+// deployment creates one (EnsureKeyValue, CreateCopiedBucketsOn): a write one of them acknowledged
+// is lost when it is deleted and created again, and its writer was told it landed, so the operator
+// alone creates them, with `envoy-infra buckets create`, while writers run, since that creates
+// only a bucket the server reports missing (CreateMissingCopiedBucket), which loses nothing to a
+// create. `recreate`, which would delete a bucket, refuses until a `recreate` that runs inside
+// the writer hold, `envoy-infra hold`, replaces the refusal. Each call returns a fresh slice.
+func CopiedBuckets() []string {
+	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, CIStateBucket}
+}
+
+// The ages the copied buckets are created with: the session registry's record lifetime, which
+// ENVOY_SESSION_MAX_AGE changes on a running bucket (session.BucketMaxAge: session.GoneHorizon, an
+// hour, plus an hour, written out here since this package cannot import that one); a known
+// session's 30-day record (session.KnownSessionRetention); and a pull request commit's CI record, a
+// week. The interest and role-claim buckets keep their records until they are deleted.
+const (
+	SessionBucketMaxAge      = 2 * time.Hour
+	KnownSessionBucketMaxAge = 30 * 24 * time.Hour
+	CIStateBucketMaxAge      = 7 * 24 * time.Hour
+)
+
+// CopiedBucketConfig is the configuration a copied bucket (CopiedBuckets) is created with, at
+// replicas copies: file storage, and the age above where it has one. It answers false for any
+// other bucket.
+func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool) {
+	config := nats.KeyValueConfig{Bucket: bucket, Replicas: replicas, Storage: nats.FileStorage}
+	switch bucket {
+	case InterestBucket, RoleClaimBucket:
+	case SessionBucket:
+		config.TTL = SessionBucketMaxAge
+	case KnownSessionBucket:
+		config.TTL = KnownSessionBucketMaxAge
+	case CIStateBucket:
+		config.TTL = CIStateBucketMaxAge
+	default:
+		return nats.KeyValueConfig{}, false
+	}
+	return config, true
 }
 
 // LastSeenPrefix begins each session's last-seen record in LastSeenBucket. The listener's grant
@@ -212,14 +259,33 @@ const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 // the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
-// LegionWakeTopic is the one topic the listener reports a wake of a released Legion issue pod
+// LegionWakeTopic is the shared topic the listener reports a wake of a released Legion issue pod
 // on: a message published to a role topic with no live holder, a message sent to the agent
 // subject of a session that is gone, a message published on a topic a gone session follows, and
-// the listener's own `listener_ready`. It is a new leaf under notifications.legion.>, which the
-// stream already carries, so it is retained with no stream change and no new grant. Only the
-// listener sees these, and it does not know which daemon owns a session: every Legion daemon
-// consumes the topic on a durable of its own and acts only on a released claim of its own project.
+// the listener's own `listener_ready`. A report of a known project goes on that project's wake
+// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject). Each is a leaf
+// under notifications.legion.>, which the stream already carries, so it is retained with no stream
+// change and no new grant. Only the listener sees these, and it does not know which daemon owns a
+// session: every Legion daemon consumes the topic on a durable of its own and acts only on a
+// released claim of its own project. The listener's publish route refuses each wake subject to its
+// callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
+
+// IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
+// notifications.legion.<token>.wake for exactly one token, which is not empty, whatever the token,
+// a wildcard included: a message stored on notifications.legion.*.wake reaches each consumer that
+// filters that place with a wildcard, as a daemon reading every project's wakes would. A Legion
+// daemon acts on a report it reads on either, waking the pod it names, so the listener's publish
+// route refuses each to every caller. A topic with a token after the wake
+// (notifications.legion.wake.more) is another subject.
+func IsLegionWakeSubject(topic string) bool {
+	if topic == LegionWakeTopic {
+		return true
+	}
+	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
+	token, wake := strings.CutSuffix(rest, ".wake")
+	return legion && wake && token != "" && !strings.Contains(token, ".")
+}
 
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
 // every GitHub notification (internal/dispatch/delivery): the family table's
@@ -235,6 +301,13 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // over every Legion daemon's state lane, notifications.legion.*.state
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
+
+// ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda
+// Connect, reads (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
+// (ClickHouseDurableConfig). The reader binds only a durable that exists, and its grant creates
+// none, so the listener whose user holds the session consumers' calls creates it at its start when
+// it is absent (EnsureClickHouseDurable), and never updates it.
+const ClickHouseDurable = "clickhouse-notifications"
 
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID
 // binds: the family table's prefix (consumernames.ListenerDurablePrefix, listener-), the one the
@@ -848,8 +921,8 @@ const streamGenerationKey = "dispatch.stream-generation"
 // that is refused its own (`maximum consumers limit reached`, code 10026) and falls back to core
 // delivery. Before 2.15 a stream with no cap has no limit at all: v2.10.29 normalises a deployed
 // 0 to -1 (server/stream.go:1227) and checks the cap only while it is positive
-// (server/consumer.go around 808). The hubs run 2.15 (the VM hub 2.15.1, the clustered hub
-// 2.15.3), where the default of 1000 is the failure this cap answers.
+// (server/consumer.go around 808). The clustered hub runs 2.15 (2.15.4), where the default of
+// 1000 is the failure this cap answers.
 //
 // That 1000 is what the version gate stands for: serverDefaultsAnUnsetCap reads "nats-server 2.15
 // or later" and this binary takes it to mean "a stream with no cap is capped at 1000". An
@@ -881,14 +954,16 @@ const streamGenerationKey = "dispatch.stream-generation"
 // 668 live. That population was live + 72 x rate: 4,551 to 5,206 by the first reading and 6,068
 // to 6,447 by the second.
 //
-// What bounds the population today is not that threshold but two deletes it only backs up
+// What bounds the population today is not that threshold but the deletes it only backs up
 // (SessionConsumerInactiveThreshold): a deregistration deletes the session's consumer
-// (cmd/listener/api.go) and the sweep deletes the consumer of every session the registry judges
-// gone, at most 256 a pass (cmd/listener/session_consumer_sweep.go), so the population is the
-// live sessions, plus the sessions that ended without deregistering, which keep their consumers
-// about the gone horizon plus one ENVOY_SESSION_REAP_INTERVAL plus one sweep interval after
-// their last registration - about 60 to 85 at the rates above - plus the consumers a hub still
-// holds from before the sweep existed.
+// (cmd/listener/api.go), a reaped session's record deletes its consumer, and a shared listener's
+// sweep deletes the consumer of every session the registry judges gone, at most 256 a pass, on a
+// pass that a cause arms: a record that lapsed with no delete, or a pass that could not finish
+// (cmd/listener/session_consumer_sweep.go); a delete that failed is tried again by name at the
+// next sweep interval. So the population is the live sessions, plus the sessions that ended
+// without deregistering, which keep their consumers about the gone horizon plus one
+// ENVOY_SESSION_REAP_INTERVAL plus one sweep interval after their last registration - about 60 to
+// 85 at the rates above - plus the consumers a hub still holds from before the sweep existed.
 //
 // The stream's capacity gate asks for at least twice the larger of the stream's consumer count and
 // that measured population, so the gate's own number is 9,102 to 12,894 across the two readings.
@@ -1130,11 +1205,10 @@ func tokensOverlap(aTokens, bTokens []string) bool {
 
 // streamReconciliation is the subject list the stream carries once this build has ensured it, and
 // what that did to the deployed list: the list is the deployed one, then each of this build's
-// subjects the deployed list lacks. Every process of the listener and of Dispatch's server ensures
-// this one stream (bus.ConnectOwningStream), on each connect, and they deploy separately: during a
-// release two builds of each run at once. So a deployed subject this build does not know may be one
-// another live process still needs; the ensure keeps it and names it in foreign. Two kinds of
-// deployed subject go:
+// subjects the deployed list lacks. Each shared listener ensures this stream with
+// ConnectOwningStream, on each connect. During a listener release two builds may run at once, so
+// a deployed subject this build does not know may be one another live process still needs.
+// The ensure keeps it and names it in foreign. Two kinds of deployed subject go:
 //   - one that captures the role lanes, which travel over core NATS and must never be retained
 //     (migrateRoleLanesOffStream);
 //   - one that overlaps a subject of this build's (a widened, narrowed or split subject), because
@@ -1631,7 +1705,11 @@ type streamUpdate struct {
 // unanswered, each send up to its read limit, for as long as ctx lasts (readAgain): an update
 // sent while the stream's group elects a leader can draw no answer, and a read sent then can be
 // lost too, so a read sent once could leave a raise that landed reported as one that failed. The
-// lines of those reads sent again go to logger.
+// lines of those reads sent again go to logger. After an update lost with its connection
+// (ErrRequestLostWithConnection) the read waits first for that connection to be back, at most
+// RequestTimeout and no longer than ctx (awaitReconnect), as sentAgain waits before it sends
+// again: the update may have landed, and a read made while nats.go reconnects is refused at once
+// (ErrReconnecting), which would end the step on it.
 func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
 	result := streamUpdate{from: info}
@@ -1651,7 +1729,10 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		case !unanswered(err):
 			return result, err
 		}
-		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
+		// An update lost with its connection is read back once that connection is back.
+		limit := readLimitOf(ctx)
+		awaitReconnect(ctx, limit.clock, err)
+		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
 		switch {
 		case readErr == nil && holds(again):
 			return result, nil

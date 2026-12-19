@@ -4,12 +4,14 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
+	least, fallback, most := searchRecordsList.limits()
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-records", Auth: authAny,
 		// Reads the records, their opened hits, the nodes they name and the projects the caller sees.
@@ -18,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
 			"or answerer); a record is kept 90 days after its search. from and to are required and at most " +
-			strconv.Itoa(int(searchRecordsWindowMax.Hours())) + " hours apart: a request without both, or with a wider window, is 400 " +
+			strconv.Itoa(wholeDurationUnits(searchRecordsWindowMax, time.Hour)) + " hours apart: a request without both, or with a wider window, is 400 " +
 			apicode.SearchRecordsWindowOver24Hours.Name() + ". Each item names the search's id (the " +
 			"search_id its answer carried), searched_at, source, the caller as the request's access-log line names " +
 			"it (caller_kind and caller_id), its client (the User-Agent, and for an answerer search the asking " +
@@ -30,8 +32,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
 			"whether that read found hits or none; null where its meaning half did not fall back), the vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
-			"back), each step that ran in order {name, us, outcome}, total_us, embed_us (its query embedding's step, " +
-			"null where none ran), less_embed_us (total_us less embed_us), status (ok, failed, timed_out or " +
+			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
+			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
+			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, or narrow, " +
+			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
+			"kind is missing; absent where the read failed before it " +
+			"chose one, and in a record an older build stored), total_us, embed_us (the time " +
+			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
+			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +
+			"is how long it then waited for the embedding), " +
+			"less_embed_us (total_us less the time it waited for its embedding: its embed_wait step where it has " +
+			"one, embed_us otherwise), status (ok, failed, timed_out or " +
 			"canceled), http_status (the status the route answered, 499 where the request's access-log line names " +
 			"499, a failure that was its client's own close, null for an answerer search), pipeline_version, " +
 			"real_caller, its results by rank (each result's 1-based place " +
@@ -54,11 +65,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"searched after that item, oldest first, and before those searched before it, newest first where " +
 			"no after is given; with neither, the records come oldest first. An after or a before that is no " +
 			"time and id, and an after above the newest record the caller may see, are 400 POSITION_INVALID naming the parameter " +
-			"and searched_at,id (400 INVALID_QUERY at /api/v1). limit 1 to 500 (default 100) and offset; total " +
+			"and searched_at,id (400 INVALID_QUERY at /api/v1). limit " + strconv.Itoa(least) + " to " + strconv.Itoa(most) +
+			" (default " + strconv.Itoa(fallback) + ") and offset; total " +
 			"the exact count of the records the window and the filters keep, whatever the position. searched_at " +
 			"is when the search began, and its record is stored once it has answered, up to " +
 			searchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
-			"should end that window at least the search's own time plus that long before now.",
+			"should end that window at least the search's own time plus that long before now." +
+			" The response is {items, total, limit, offset}. A read-only token with a cut gets 403 " +
+			contracts.DispatchAsOfTokenNotServed + ".",
 		Handler:  s.listSearchRecords,
 		Resource: "search-records", Kind: kindLog, Key: "{id}", Position: searchedAtPosition,
 		TimeFields: []string{"searched_at"},

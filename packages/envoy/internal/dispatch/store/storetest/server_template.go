@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testservicetiming"
 )
 
 // scheme names one family of server templates: the names its templates and their builds take, the
@@ -65,11 +66,22 @@ var openSet = struct {
 
 // templateForm names each step storetest adds to Open's template outside the migrations, one a
 // line, in the order it runs them: JIT off on the build (testdb.WithoutJIT, with the build's name
-// written <template>), then each of templateSteps. A change to one of them moves the template's
+// written <template>), then each of templateSteps, then the statement of each search index
+// migrateWithThisTree builds (store.SearchIndexes). A change to one of them moves the template's
 // name (templateDigest) as a change to a migration file does, so a server never hands a binary a
-// template built with other steps. A statement storetest runs on the template after the
-// migrations is added to templateSteps, which both runs it and names it here.
-var templateForm = strings.Join(append([]string{testdb.WithoutJIT("<template>")}, templateSteps...), "\n")
+// template built with other steps or other search indexes. A statement storetest runs on the
+// template after the migrations is added to templateSteps, which both runs it and names it here.
+var templateForm = strings.Join(append(append([]string{testdb.WithoutJIT("<template>")}, templateSteps...), searchIndexStatements()...), "\n")
+
+// searchIndexStatements is the statement of each index store.Store.BuildSearchIndexes builds, in
+// its order.
+func searchIndexStatements() []string {
+	var statements []string
+	for _, index := range store.SearchIndexes() {
+		statements = append(statements, index.Statement)
+	}
+	return statements
+}
 
 // templateDigest is the digest that names Open's template in production: the SHA-256, in hex, of
 // the embedded migrations' digest (store.MigrationsDigest), a zero byte and templateForm. It covers
@@ -551,11 +563,21 @@ var openConn struct {
 // Filled template's copy (makeFilled) again where the template was gone. It writes one line to
 // stderr, naming the server by the host and port of the URL alone: `storetest: Open's template
 // <name> on <host:port> found in <d>`, `… made in <d>`, or `storetest: Open's template on
-// <host:port> could not be made after <d>: <error>`.
+// <host:port> could not be made after <d>: <error>`. After a successful make it appends the
+// template's timing line (testservicetiming.Template), with the time it took, and answers why it
+// could not. A template it found has no timing line: another resolve paid for its making.
 func resolveOpen(end time.Time, bounded bool) (string, error) {
+	return resolveOpenTiming(end, bounded, true)
+}
+
+// resolveOpenTiming does resolveOpen's work. record is false for a template's retry inside
+// makeTemplate, whose timing already includes this resolve: the human line and every error stay
+// the same, but no separate timing line counts that nested make again.
+func resolveOpenTiming(end time.Time, bounded, record bool) (string, error) {
 	began := time.Now()
 	name, made, host, err := findOrMakeOpen(end, bounded)
-	took := time.Since(began).Round(time.Millisecond)
+	elapsed := time.Since(began)
+	took := elapsed.Round(time.Millisecond)
 	switch {
 	case err != nil:
 		fmt.Fprintf(os.Stderr, "storetest: Open's template on %s could not be made after %s: %v\n", host, took, err)
@@ -563,6 +585,10 @@ func resolveOpen(end time.Time, bounded bool) (string, error) {
 		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s made in %s\n", name, host, took)
 	default:
 		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s found in %s\n", name, host, took)
+	}
+	if record && made && err == nil {
+		// One that cannot be written fails each test that asks, as makeTemplate's does.
+		err = testservicetiming.Template(elapsed, testdb.Endpoint(os.Getenv(serverVariable())))
 	}
 	return name, err
 }

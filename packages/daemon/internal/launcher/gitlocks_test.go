@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -264,6 +265,16 @@ func writeProcFiles(t *testing.T, process string, files map[string]string) {
 // second gate's rendezvous says the first read has seen every process, and the first gate holds
 // the second read before it sees them again, so whatever the row does in between is what the
 // second read finds and the first could not have.
+//
+// Each fifo serves one rendezvous, and through puts a new one at the path after it (renew). A
+// fifo's open for writing returns once any read end of it is open, whoever holds it, and the
+// pass's read end of the first read is not only the pass's: the package's other tests fork from
+// this process all the time, and a child forked while the pass holds a gate open keeps a copy of
+// that descriptor until its exec closes it, which a loaded machine can delay by milliseconds. With
+// one fifo for both reads, the second read's writer could open against that copy and return, and
+// the pass's own open of that gate would then wait for a writer that has already been: the pass
+// never returns. A copy of a read end held past its read is of a fifo no longer at the path, and
+// the new fifo's only reader is the pass's next read.
 type gatedProc struct {
 	dir string
 	// gates are the two comm fifos, in the order one holder read opens them.
@@ -389,6 +400,23 @@ func (g *gatedProc) through(t *testing.T, which string) {
 		case <-time.After(bound):
 			t.Fatalf("the sweep's %s holder read never reached %s in %s, to 30 s before the test binary's deadline", which, gate, bound.Round(time.Second))
 		}
+		g.renew(t, gate)
+	}
+}
+
+// renew puts a new fifo at gate once the pass has opened the old one there: a pass already
+// parked in the old fifo's open would meet no writer of the new one. The pass takes the two gates
+// in turn, so it opens this gate again only after a rendezvous at the other gate, and through
+// opens that gate's writer only after this rename (gatedProc says why each fifo serves one
+// rendezvous).
+func (g *gatedProc) renew(t *testing.T, gate string) {
+	t.Helper()
+	next := gate + ".next"
+	if err := syscall.Mkfifo(next, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, gate); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -543,7 +571,7 @@ func roleNamespaceHolder(t *testing.T, dir, lock string) int {
 		FixedRoot: filepath.Join(dir, "fixed"),
 		// The shell's own open of the lock, which its exec of sleep keeps: one process of the
 		// role's namespaces holds the lock open, and it says so once it does.
-		Argv: []string{"/bin/sh", "-c", "exec 9<'" + lock + "'; echo holding; exec sleep 300"},
+		Argv: []string{"/bin/sh", "-c", "exec 9<" + shellprefix.Literal(lock) + "; echo holding; exec sleep 300"},
 	}
 	// The layout role-init binds back at the fixed paths, as the probe's is built
 	// (CheckRoleNamespaces): this role's own directories and nothing of any other role.
@@ -1271,8 +1299,21 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 		// the sweep its usual millisecond would read the same keep line whichever of the two
 		// reads wrote it, under any -timeout.
 		s.recheck = time.Hour
+		// The pass runs under a context of its own, which the row's end cancels before it waits for
+		// the pass, as startPass's cleanup waits: a row that fails while the pass still runs, in its
+		// recheck among it, leaves no pass behind. startPass is in gitpack_test.go, which builds on
+		// Linux alone, and this file builds on every platform.
+		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
-		go func() { defer close(done); s.pass(context.Background(), false) }()
+		go func() { defer close(done); s.pass(ctx, false) }()
+		t.Cleanup(func() {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(cleanupBeforeDeadline(t)):
+				t.Errorf("the sweep's pass did not return after the row cancelled it, by the teardown's bound")
+			}
+		})
 		awaitPass(t, done, log)
 		requireKept(t, log, held, "a process of the container holds it open")
 	})
@@ -1293,6 +1334,31 @@ func TestAClockPassKeepsALockAProcessHoldsOpen(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer file.Close()
+		proc.through(t, "second")
+		awaitPass(t, done, log)
+		requireKept(t, log, taken, "a process of the container holds it open")
+	})
+
+	// The writer of the row above writes into the lock between the reads and still holds it:
+	// the file is the same and its mtime moved, and the line names the holder.
+	t.Run("a writer takes it between the two reads and writes into it", func(t *testing.T) {
+		c := newLockClone(t)
+		taken := c.lock("index.lock", "free at the first read", time.Hour)
+		log := &lockedBuffer{}
+		proc := newGatedProc(t, os.Getpid())
+		s := c.sweep(log, proc.dir)
+		done := make(chan struct{})
+		go func() { defer close(done); s.pass(context.Background(), false) }()
+		proc.through(t, "first")
+		file, err := os.OpenFile(taken, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = file.Close() })
+		written := time.Now().Add(-30 * time.Minute)
+		if err := os.Chtimes(taken, written, written); err != nil {
+			t.Fatal(err)
+		}
 		proc.through(t, "second")
 		awaitPass(t, done, log)
 		requireKept(t, log, taken, "a process of the container holds it open")
@@ -1511,6 +1577,63 @@ func TestAClockPassKeepsALockThatChangedBetweenTheTwoReads(t *testing.T) {
 		awaitPass(t, done, log)
 		requireKept(t, log, path, "it changed between the two reads")
 	})
+
+	// A descriptor of the container's that matches the first read's device and inode holds the
+	// first file, which another writer's file replaced at the path (here kept open after its
+	// removal; on a busy machine, any file that took its freed inode number): the lock at the
+	// path changed, and nothing holds it.
+	t.Run("another file took its place while the first stays open", func(t *testing.T) {
+		c := newLockClone(t)
+		path := c.lock("index.lock", "stale at the first read", time.Hour)
+		log := &lockedBuffer{}
+		proc := newGatedProc(t, os.Getpid())
+		s := c.sweep(log, proc.dir)
+		done := make(chan struct{})
+		go func() { defer close(done); s.pass(context.Background(), false) }()
+		proc.through(t, "first")
+		first, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = first.Close() })
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		c.plant(path, "a second writer's", time.Hour)
+		proc.through(t, "second")
+		awaitPass(t, done, log)
+		requireKept(t, log, path, "it changed between the two reads")
+	})
+}
+
+// A second read that fails, with anything but the lock being gone, shows no change: the pass keeps
+// the lock and names the failure. Here a file takes the place of the lock's directory between the
+// reads, so the lock's path reads as no directory.
+func TestAClockPassKeepsALockWhoseSecondReadFails(t *testing.T) {
+	t.Parallel()
+	c := newLockClone(t)
+	path := c.lock("refs/heads/legion.lock", "stale at the first read", time.Hour)
+	log := &lockedBuffer{}
+	proc := newGatedProc(t, os.Getpid())
+	s := c.sweep(log, proc.dir)
+	done := make(chan struct{})
+	go func() { defer close(done); s.pass(context.Background(), false) }()
+	proc.through(t, "first")
+	heads := filepath.Dir(path)
+	if err := os.Rename(heads, heads+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	c.write(heads, "no directory")
+	proc.through(t, "second")
+	awaitPass(t, done, log)
+	_, read := os.Lstat(path)
+	if read == nil {
+		t.Fatalf("the lock's path still reads after its directory became a file: %s", path)
+	}
+	if !strings.Contains(log.String(), "kept the git lock "+strconv.Quote(path)+",") ||
+		!strings.Contains(log.String(), fmt.Sprintf(": its second read failed (%q)", read)) {
+		t.Fatalf("the log holds no line keeping %s for its failed second read (%v); it holds:\n%s", path, read, log.String())
+	}
 }
 
 // The sweep waits for no quiet container: a git or jj of the issue that holds no descriptor of

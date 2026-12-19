@@ -8,22 +8,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testdoc"
 )
 
-// What an operator does when an issue pod goes away is decided by what docs/kubernetes.md says,
-// and that is where the operator reads it: which pods carry the extended-run-time annotation, what
-// ended a pod and the line the daemon writes for that end, and which pod ends are continued
-// uncharged. A document that still states the annotation as unconditional sends the operator to
-// look for a node of its own that no longer exists, one that does not name the line leaves the
-// operator to search the logs for words they do not know, and one that does not say which ends
-// are charged leaves the operator to guess why a claim failed.
+// What an operator does when an issue pod goes away is decided by what the docs/kubernetes/*.md
+// pages say, and that is where the operator reads it: which pods carry the extended-run-time
+// annotation, what ended a pod and the line the daemon writes for that end, and which pod ends are
+// continued uncharged. A document that still states the annotation as unconditional sends the
+// operator to look for a node of its own that no longer exists, one that does not name the line
+// leaves the operator to search the logs for words they do not know, and one that does not say
+// which ends are charged leaves the operator to guess why a claim failed.
 //
-// These checks do not read the guide. They read eviction_doc_extract.txt, this package's own copy
-// of the regions in the guide's bytes, which internal/textcheck's
-// TestTheKubernetesDocExtractsAreTheGuidesOwnLines holds to the guide's lines between the same
-// markers. The copy names each region by the two markers below, and internal/testdoc fails a
-// check whose markers name no region of it, so a reworded
-// paragraph is its markers changed here, in the copy and in the guide in one commit. The AWS
-// paragraph's start marker is built from doNotDisruptAnnotation, so a changed annotation key is
-// such a change too.
+// These checks do not read the guide. They read eviction_doc_extract.txt, this package's copy
+// of its regions. The copy names each region by the two markers below, and internal/testdoc
+// fails a check whose markers name no region of it. Update the markers here, in the copy and
+// in the guide together when a region is reworded. The AWS paragraph's start marker is built
+// from doNotDisruptAnnotation, so a changed annotation key needs those edits too.
 //
 // Each check reads one region, bounded by its first and last words, and fails by naming the
 // marker it could not find. That bound is the whole structure. The reclaim paragraph's own checks
@@ -74,7 +71,7 @@ const (
 // an operator reads that rule and what a Burstable issue pod gives up for it.
 func TestKubernetesDocStatesWhichPodsCarryTheExtendedRunTimeAnnotation(t *testing.T) {
 	t.Parallel()
-	const what = `docs/kubernetes.md's annotation bullet of "Anatomy of a Sandbox pod"`
+	const what = `docs/kubernetes/anatomy-of-a-sandbox-pod.md's annotation bullet of "Anatomy of a Sandbox pod"`
 	_, region := testdoc.Region(t, evictionDocExtract, what, annotationRuleStart, annotationRuleEnd)
 	testdoc.RequireDocFacts(t, what, region, []testdoc.Fact{
 		{Fact: "the annotation the rule is about", Phrase: safeToEvictAnnotation},
@@ -113,7 +110,7 @@ func TestKubernetesDocStatesTheSafeToEvictRuleWhereverElseItNamesIt(t *testing.T
 		facts      []testdoc.Fact
 	}{
 		{
-			name: "the microVM issue pod", what: `docs/kubernetes.md's stop-eviction annotations of "Pods in microVMs"`,
+			name: "the microVM issue pod", what: `docs/kubernetes/pods-in-microvms.md's stop-eviction annotations of "Pods in microVMs"`,
 			start: microVMAnnotationsStart, end: microVMAnnotationsEnd,
 			facts: []testdoc.Fact{
 				{Fact: "that a microVM issue pod takes a gVisor issue pod's rule", Phrase: "by the same rule"},
@@ -125,7 +122,7 @@ func TestKubernetesDocStatesTheSafeToEvictRuleWhereverElseItNamesIt(t *testing.T
 			},
 		},
 		{
-			name: "the burst paragraph", what: `docs/kubernetes.md's burst paragraph of "Issue sizing: one reservation per pod"`,
+			name: "the burst paragraph", what: `docs/kubernetes/issue-sizing-one-reservation-per-pod.md's burst paragraph of "Issue sizing: one reservation per pod"`,
 			start: burstAnnotationStart, end: burstAnnotationEnd,
 			facts: []testdoc.Fact{
 				{Fact: "the rule for the annotation the paragraph is about", Phrase: safeToEvict + " " + rule},
@@ -135,7 +132,7 @@ func TestKubernetesDocStatesTheSafeToEvictRuleWhereverElseItNamesIt(t *testing.T
 			},
 		},
 		{
-			name: "the controller's pod", what: `docs/kubernetes.md's paragraph of the controller's pod in "Daemon-launched controller"`,
+			name: "the controller's pod", what: `docs/kubernetes/daemon-launched-controller.md's paragraph of the controller's pod in "Daemon-launched controller"`,
 			start: controllerAnnotationsStart, end: controllerAnnotationsEnd,
 			facts: []testdoc.Fact{
 				{Fact: "the two annotations the controller's pod carries whatever its reservation",
@@ -160,7 +157,7 @@ func TestKubernetesDocStatesTheSafeToEvictRuleWhereverElseItNamesIt(t *testing.T
 // TestKubernetesDocStatesWhichPodEndsAreContinuedUnchargedAndWhichIsCharged's.
 func TestKubernetesDocStatesWhatEndedAPod(t *testing.T) {
 	t.Parallel()
-	const what = `docs/kubernetes.md's "What ended the pod." section of "The disk dies with its pod"`
+	const what = `docs/kubernetes/the-disk-dies-with-its-pod.md's "What ended the pod." section of "The disk dies with its pod"`
 	lines, region := testdoc.Region(t, evictionDocExtract, what, endReadingsStart, endReadingsEnd)
 	testdoc.RequireDocFacts(t, what, region, []testdoc.Fact{
 		{Fact: "the line one pod end writes", Phrase: endReadingLine},
@@ -232,7 +229,7 @@ func TestKubernetesDocStatesWhatEndedAPod(t *testing.T) {
 // and the daemon's own end whatever the kubelet wrote.
 func TestKubernetesDocStatesWhichPodEndsAreContinuedUnchargedAndWhichIsCharged(t *testing.T) {
 	t.Parallel()
-	const what = `docs/kubernetes.md's "What ended the pod." section of "The disk dies with its pod"`
+	const what = `docs/kubernetes/the-disk-dies-with-its-pod.md's "What ended the pod." section of "The disk dies with its pod"`
 	lines, region := testdoc.Region(t, evictionDocExtract, what, endReadingsStart, endReadingsEnd)
 	testdoc.RequireDocFacts(t, what, region, []testdoc.Fact{
 		{Fact: "the line one pod end writes", Phrase: endReadingLine},
@@ -303,7 +300,7 @@ func TestKubernetesDocStatesWhichPodEndsAreContinuedUnchargedAndWhichIsCharged(t
 // it gains the uncharged continue and pays no repacking for it.
 func TestKubernetesDocStatesKarpentersAnnotationStaysOnEveryPod(t *testing.T) {
 	t.Parallel()
-	const what = `docs/kubernetes.md's AWS paragraph of "Issue sizing: one reservation per pod"`
+	const what = `docs/kubernetes/issue-sizing-one-reservation-per-pod.md's AWS paragraph of "Issue sizing: one reservation per pod"`
 	_, region := testdoc.Region(t, evictionDocExtract, what, karpenterStart, karpenterEnd)
 	testdoc.RequireDocFacts(t, what, region, []testdoc.Fact{
 		{Fact: "the annotation that stays", Phrase: doNotDisruptAnnotation},

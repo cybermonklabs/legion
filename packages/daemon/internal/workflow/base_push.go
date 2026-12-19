@@ -7,8 +7,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // PullRequestKey names one pull request by its repository, as the record's row spells it, and its
@@ -27,8 +27,10 @@ func keyOf(pr record.PullRequest) PullRequestKey {
 	return PullRequestKey{Repo: pr.Repo, Number: pr.Number}
 }
 
-// basePush records that a pull request's base branch moved (intake.BasePush): the push Envoy
-// publishes for a branch that is no issue's, which is the shape of a branch pull requests sit on.
+// basePush records that a pull request's base branch moved. Two facts are such a push: the push
+// Envoy publishes for a branch that is no issue's, which is the shape of a branch pull requests sit
+// on (intake.BasePush), and a push on an issue's or a task's branch (intake.Push), on which the pull
+// request of a task that needs that task is based, walked here after the push's own handling.
 // GitHub recomputes whether each head on that base still merges into it, and sends no event for the
 // pull request itself while it does, so a head the record holds as clean can already be behind or
 // dirty with nothing in the record saying so. Recording the commit the push left the base at says
@@ -60,7 +62,13 @@ func keyOf(pr record.PullRequest) PullRequestKey {
 // Only the walk still has the previous base commit that distinguishes a new push from a
 // redelivery. It collects all the reads and queues them after the transaction commits so the
 // daemon reads the pull requests in GraphQL batches instead of one REST call per pull request.
+//
+// Every push it applies is told to Config.BasePushed on the commit, before the lookup, so a push to
+// a branch no pull request is on is told as well.
 func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) (intake.Result, error) {
+	if e.cfg.BasePushed != nil {
+		pg.OnCommit(ctx, func() { e.cfg.BasePushed(fact.Repo, fact.Branch, fact.Before, fact.After) })
+	}
 	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
@@ -90,10 +98,10 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		}
 		// A base that moved is what takes a head from clean to behind, which holds an approved
 		// issue in reviewing, or to conflicting, which needs a merge forward once the issue's
-		// review is over (dispatch://INFRA-4374 R0) and leaves a record in testing or reviewing
-		// reading a state GitHub no longer answers (R4). So every pull request this push moved is
-		// read for an active issue with an open pull request. An issue in merging is read once
-		// rather than by a ladder (classify.MergeStateReadOnce).
+		// review is over (dispatch://INFRA-4374 R0) and leaves a record in testing, reviewing or
+		// step reading a state GitHub no longer answers (R4). So every pull request this push
+		// moved is read for an active issue with an open pull request. An issue in merging is
+		// read once rather than by a ladder (classify.MergeStateReadOnce).
 		// Apply does not schedule a second read: the write
 		// above has just overwritten what tells a redelivery from a first delivery: a second walk
 		// after the handler would find every pull request on the base recorded at this push's
@@ -111,7 +119,7 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 	}
 	if len(owed) > 0 {
 		repo, base := fact.Repo, fact.Branch
-		store.OnCommit(ctx, func() { e.cfg.ReadBaseMergeStates(repo, base, owed) })
+		pg.OnCommit(ctx, func() { e.cfg.ReadBaseMergeStates(repo, base, owed) })
 	}
 	return intake.Result{}, nil
 }

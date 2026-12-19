@@ -5,14 +5,14 @@ import { fileURLToPath } from "node:url";
 import {
   type Block,
   type Cleanup,
-  call,
+  deliveryFor,
   isSelfCheck,
   messageStream,
+  newestMessage,
   ompRoot,
   type Request,
   serveStandin,
   spawnRpc,
-  toolResultsIn,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { observeAction } from "@legion/test-fixtures/action-observation";
@@ -26,34 +26,8 @@ import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import dashboardPages from "../../contracts/src/dashboard-pages.json" with { type: "json" };
-import askgateRequest from "../../pi-envoy/extensions/askgate/askgate-request.md" with {
-  type: "text",
-};
-import askgateSystem from "../../pi-envoy/extensions/askgate/askgate-system.md" with {
-  type: "text",
-};
-import askgateUpload from "../../pi-envoy/extensions/askgate/askgate-upload.md" with {
-  type: "text",
-};
-import ruleCheck from "../../pi-envoy/extensions/askgate/rule-check.md" with { type: "text" };
-import ruleCheckRequest from "../../pi-envoy/extensions/askgate/rule-check-request.md" with {
-  type: "text",
-};
-import ruleCheckSystem from "../../pi-envoy/extensions/askgate/rule-check-system.md" with {
-  type: "text",
-};
-import askgateRules from "../../pi-envoy/extensions/askgate/rules.md" with { type: "text" };
-import {
-  BRIEF,
-  BRIEF_MARKDOWN,
-  CHECKOUT_ROOT,
-  ISSUE,
-  RETYPED_BLOCK,
-  RETYPED_TEXT,
-  type RecordedRequest,
-  serveAssetPane,
-  writeDispatchShim,
-} from "../test/asset-pane-standin";
+import envoyPackage from "../../pi-envoy/package.json" with { type: "json" };
+import roleSkillsTable from "../../pi-shared/src/role-skills.json" with { type: "json" };
 import {
   buildOneModuleCopy,
   compareCopyImports,
@@ -77,7 +51,6 @@ import {
   parseEvaluationFrame,
   writeCountReport,
 } from "../test/one-module-counter";
-import { transcriptEntries } from "../test/transcript-entries";
 
 // One extension load evaluates each source file once, on the real Oh My Pi. Its legacy loader
 // imports each entry with `?mtime=<tag>`, a tag of that load, and rewrites each graph file's
@@ -801,63 +774,57 @@ test("the frame parser classifies record keys and marks unknown or missing frame
   });
 });
 
-// A Legion pane reads the text and JSON assets its graph owns as data, on the real Oh My Pi:
-// AskGate's seven Markdown frames and rules (`with { type: "text" }`, packages/pi-envoy/extensions/
-// askgate) reach the model requests it sends, and the dashboard's pages file
-// (packages/contracts/src/dashboard-pages.json, `with { type: "json" }`) is what AskGate, inside
-// the pane's own process, reads a dashboard URL by before it reads the document a retype names.
-// The pane loads both source entries from the checkout and runs the real `dispatch` CLI from
-// source, against a stand-in that is its model, its Envoy listener and a Dispatch holding DSP-1
-// (test/asset-pane-standin.ts). One session makes four public calls: a gated `dispatch ask`, a
-// gated upload of a Markdown brief by `--content-file`, a `dispatch read --ref` of the reference
-// that upload printed, and a gated `dispatch doc-edit` that retypes the brief's second block into
-// an ask, named by its dashboard URL. The assets are imported here only to read the lines each
-// request must carry; nothing here copies them or reaches a private export. The model is a
-// stand-in that allows every call and matches no rule, so nothing here is evidence about a real
-// model's judgement.
+// A Legion pane reads the JSON assets its graph owns as data (`with { type: "json" }`), inside its
+// own process, on the real Oh My Pi. The pane's graph imports no text asset, so this row reads its
+// JSON assets; text-asset parity is proven by the fork's loader rows. Each asset shows in what the
+// pane sends its stand-in:
+// - packages/pi-shared/src/role-skills.json: of the skills this plugin's rows name, the first model
+//   request's system prompt lists the Legion skills every row names and no community skill, which
+//   is what a session outside a Legion pane is given (`sessionSkills`, src/role-skills.ts);
+// - packages/contracts/src/dashboard-pages.json: the turn-end stale-ask reminder prints an old
+//   ask's dashboard page, under a document segment the pages file names, as that ask's
+//   `dispatch://` reference, since the session's link base is no plain URL (`linkFor`,
+//   packages/envoy-client/src/dispatch-commands/links.ts);
+// - packages/pi-envoy/package.json: every Dispatch request the pane's Envoy extension makes on its
+//   own names the release that file holds (`PI_ENVOY_USER_AGENT`, extensions/envoy.ts).
+// The pane loads both source entries from the checkout, against a stand-in that is its model, its
+// Envoy listener and its Dispatch. The assets are imported here only to read what each request
+// must carry; nothing here copies them or reaches a private export.
 
-/** The question of the scripted `dispatch ask`. */
-const SOAK_QUESTION = "Should the release wait for a longer soak?";
-/** The retype the scripted `dispatch doc-edit` sends. */
-const RETYPE = [{ op: "retype", block: RETYPED_BLOCK, type: "ask" }];
-/** The reference `dispatch artifact` prints for the brief it stored on DSP-1, and its slug. */
-const UPLOADED_REFERENCE = new RegExp(`dispatch://${ISSUE}/artifact/([^\\s;)]+)`);
+/** The checkout this file is in, whose two entries the pane loads. */
+const CHECKOUT_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
 const MESSAGES = "/anthropic/v1/messages";
+const OPEN_ASKS = "/api/v1/asks/open";
+/** The issue, document and id of the one old ask the stand-in's Dispatch holds for the session. */
+const ISSUE = "DSP-1";
+const DOCUMENT_SLUG = "brief-md";
+const ASK_ID = "00000000-0000-4000-8000-0000000000b1";
+/** The open-asks snapshot's moment, and when the ask was opened: 25 hours before it, past the
+ *  stale-ask check's 24-hour threshold. */
+const AS_OF = "2026-12-01T12:00:00.000Z";
+const OPENED_AT = "2026-11-30T11:00:00.000Z";
+/** The stale-ask reminder's first sentence (`headerText`, packages/envoy-client/src/stale-asks.ts). */
+const REMINDER_HEAD = "Before you end this turn, check the old asks you have open in Dispatch.";
+/** A Dispatch link base that is no plain http(s) URL, since it carries a query: each link the
+ *  session prints is then a `dispatch://` reference. */
+const UNCLEAN_PUBLIC_URL = "http://dispatch.invalid/?links=references";
 
-/** `text` as a request's JSON body writes it inside a string. */
-function inJson(text: string): string {
-  return JSON.stringify(text).slice(1, -1);
-}
+/** Every row of the role skill table, its comment aside. */
+const ROLE_SKILL_ROWS = Object.entries(roleSkillsTable).flatMap(([key, row]) =>
+  key === "//" || typeof row !== "object" ? [] : [row as Record<string, readonly string[]>]
+);
+/** Every skill a row names, of every source. */
+const ROW_SKILLS = new Set(ROLE_SKILL_ROWS.flatMap((row) => Object.values(row).flat()));
+/** The Legion skills the rows name, each once, in order. */
+const LEGION_ROW_SKILLS = [...new Set(ROLE_SKILL_ROWS.flatMap((row) => row.legion ?? []))].sort();
 
-/** A charter request: its system prompt opens with askgate-system.md's own first line. */
-const isGateRequest = (request: Request): boolean =>
-  JSON.stringify(request.body.system ?? "").includes(inJson(firstLine(askgateSystem)));
-/** A rules request: its system prompt opens with rule-check-system.md's own first line. */
-const isRuleRequest = (request: Request): boolean =>
-  JSON.stringify(request.body.system ?? "").includes(inJson(firstLine(ruleCheckSystem)));
-
-function firstLine(asset: string): string {
-  const line = asset.trimStart().split("\n")[0] ?? "";
-  if (line === "") throw new Error("an asset opens with no line");
-  return line;
-}
-
-/** The lines of `asset` that reach a request as written: every line holding text and no template
- *  placeholder (`{{name}}`). An asset with none throws, so no check of it passes empty. */
-function writtenAssetLines(asset: string): string[] {
-  const lines = asset
-    .trim()
-    .split("\n")
-    .filter((line) => line.trim() !== "" && !line.includes("{{"));
-  if (lines.length === 0) throw new Error(`an asset holds no line written as-is: ${asset}`);
-  return lines;
-}
-
-/** The written lines of `asset` that `request`'s body does not carry: none, for a request built
- *  from it. */
-function assetLinesMissing(request: Request, asset: string): string[] {
-  const body = JSON.stringify(request.body);
-  return writtenAssetLines(asset).filter((line) => !body.includes(inJson(line)));
+/** One request the stand-in took: `seq` is its place in the order the server took them. */
+interface RecordedRequest extends Request {
+  readonly seq: number;
+  readonly method: string;
+  /** The query as the URL carried it, `?` included, or "" for none. */
+  readonly query: string;
+  readonly userAgent: string | null;
 }
 
 /** A Messages stream of one scripted reply. */
@@ -867,88 +834,135 @@ function reply(blocks: readonly Block[], id: string): Response {
   });
 }
 
+/** A turn of the conversation: a Messages request with a system prompt and tools that is no
+ *  self-check. The host's auxiliary requests carry neither, and a self-check names `<btw>`. */
+const isTurn = (request: Request): boolean =>
+  request.path === MESSAGES &&
+  request.body.system !== undefined &&
+  Array.isArray(request.body.tools) &&
+  !isSelfCheck(request);
+
+/** The skills a request's system prompt lists, by name: the `- <name>: <description>` lines of
+ *  its `<skills>` block, in order. */
+function listedSkills(request: Request): string[] {
+  const system = request.body.system;
+  const text = Array.isArray(system)
+    ? system
+        .map((block: unknown) =>
+          typeof block === "object" &&
+          block !== null &&
+          "text" in block &&
+          typeof block.text === "string"
+            ? block.text
+            : ""
+        )
+        .join("\n")
+    : String(system);
+  const block = /<skills>\n([\s\S]*?)\n<\/skills>/.exec(text);
+  if (block === null) return [];
+  return (block[1] ?? "")
+    .split("\n")
+    .flatMap((line) => /^- ([^:\s]+):/.exec(line)?.[1] ?? [])
+    .sort();
+}
+
+/** Dispatch's open asks of `session`: one question on DSP-1's document, opened 25 hours before
+ *  the snapshot, whose page is `page`. */
+function openAsks(session: string, page: string): Record<string, unknown> {
+  return {
+    session_id: session,
+    as_of: AS_OF,
+    opened_since: false,
+    count: 1,
+    waiting_on_human: 1,
+    waiting_on_agent: 0,
+    asks: [
+      {
+        id: ASK_ID,
+        ref: page,
+        question: "Should the release wait for a longer soak?",
+        kind: "question",
+        urgency: "med",
+        created_at: OPENED_AT,
+        age_seconds: (Date.parse(AS_OF) - Date.parse(OPENED_AT)) / 1000,
+        priority: null,
+        priority_from: null,
+        resolved_priority: null,
+        owner: { issue: { key: ISSUE, title: "The release", assignee: null } },
+        human_replied: false,
+        last_reply: null,
+        waiting_on: "human",
+        waiting_on_person: "person@example.org",
+      },
+    ],
+  };
+}
+
 /** What the asset row's pane left, read once its omp had ended: what the row asserts on, and all
  * it asserts on. */
 interface AssetPane {
-  /** The stand-in's base URL. */
-  readonly base: string;
-  /** The segment the dashboard opens an issue's document under, read from the pages file. */
-  readonly segment: string;
-  /** What turn 2's upload printed, as turn 3's script read it. */
-  readonly uploadPrinted: string | undefined;
-  /** The reference turns 3 and 4 named the brief by, as turn 3's script took it from that. */
-  readonly reference: string | undefined;
-  /** The dashboard URL turn 4 named the brief by. */
-  readonly dashboardUrl: string | undefined;
+  /** The dashboard page of the stand-in's one open ask, under the pages file's first document
+   *  segment. */
+  readonly askPage: string;
   /** Every request the stand-in took, in order, copied once omp had ended. */
   readonly requests: readonly RecordedRequest[];
+  /** The open-asks reads the stand-in answered with the old ask, by their place in `requests`. */
+  readonly snapshotReads: readonly number[];
   /** Those requests, one line each, for every failure message. */
   readonly seen: string;
-  /** The data of the transcript's advisor-gate entries, read right after, or the error that read
-   * threw. */
-  readonly gate: { readonly value: readonly unknown[] } | { readonly error: unknown };
 }
 
 /**
- * The whole action of the row below: makes the pane's scratch root, its `dispatch` shim, the
- * brief and its Envoy configuration, serves the stand-in whose scripted turns make the four calls,
- * starts the pane of the checkout's two entries, sends the prompt, waits for its run to end, ends
- * omp, and reads the requests and the transcript's advisor-gate entries. It asserts nothing.
+ * The whole action of the row below: makes the pane's scratch root and its Envoy configuration,
+ * serves the stand-in, starts the pane of the checkout's two entries with skills on and a link
+ * base that is no plain URL, sends the prompt, waits for its run to end, ends omp, and copies the
+ * requests. The stand-in answers the turn-end open-asks read with the one old ask, and every other
+ * open-asks read 503: the arming read before the first turn and the self-check's (`since`) start
+ * no side turn then. It asserts nothing.
  */
 async function observeAssetPane(binary: string): Promise<AssetPane> {
   const { root, home, workspace, sessions } = await ompRoot(binary, "legion-asset-pane-", cleanup);
-  const dispatch = await writeDispatchShim(root);
-  const briefFile = path.join(root, BRIEF.name);
-  await writeFile(briefFile, BRIEF_MARKDOWN);
   await writeFile(path.join(root, "envoy.json"), "{}\n");
-  // The segment the dashboard opens an issue's document under, read from the pages file.
   const [segment] = dashboardPages.document_segments;
   if (segment === undefined) throw new Error("dashboard-pages.json names no document segment");
+  const askPage = `/issues/${ISSUE}/${segment}/${DOCUMENT_SLUG}?ask=${ASK_ID}`;
 
-  // The scripted turns, each chosen by how many calls the conversation already holds, so a
-  // request the host sends again gets the same answer. Turns 3 and 4 name the document by the
-  // reference turn 2's upload printed, never by a slug written here.
-  let uploadPrinted: string | undefined;
-  let reference: string | undefined;
-  let dashboardUrl: string | undefined;
-  const { base, requests } = serveAssetPane(cleanup, {
-    workspace,
-    model: (request) => {
-      if (isRuleRequest(request))
-        return reply([{ type: "text", text: '{"matches": [], "reason": ""}' }], "rules");
-      if (isGateRequest(request))
-        return reply([{ type: "text", text: '{"decision":"allow"}' }], "gate");
-      if (isSelfCheck(request)) return reply([{ type: "text", text: "Nothing is open." }], "btw");
-      const done = toolResultsIn(request);
-      const id = `turn_${done.length + 1}`;
-      const bash = (command: string) => reply([call("bash", { command })], id);
-      switch (done.length) {
-        case 0:
-          return bash(`${dispatch} ask --issue ${ISSUE} --question '${SOAK_QUESTION}'`);
-        case 1:
-          return bash(
-            `${dispatch} artifact --issue ${ISSUE} --name ${BRIEF.name} --content-file '${briefFile}' --force`
-          );
-        case 2: {
-          uploadPrinted = done.at(-1)?.text ?? "";
-          reference = UPLOADED_REFERENCE.exec(uploadPrinted)?.[0];
-          if (reference === undefined)
-            return reply([{ type: "text", text: "The upload printed no reference." }], id);
-          return bash(`${dispatch} read --ref ${reference}`);
-        }
-        case 3: {
-          const slug = UPLOADED_REFERENCE.exec(reference ?? "")?.[1];
-          if (slug === undefined)
-            return reply([{ type: "text", text: "There is no document to edit." }], id);
-          dashboardUrl = `${base}/issues/${ISSUE}/${segment}/${slug}`;
-          return bash(
-            `${dispatch} doc-edit --ref ${dashboardUrl} --ops-json '${JSON.stringify(RETYPE)}'`
-          );
-        }
-        default:
-          return reply([{ type: "text", text: "Retyped the brief's block into an ask." }], id);
-      }
-    },
+  const requests: RecordedRequest[] = [];
+  const snapshotReads: number[] = [];
+  const { base } = serveStandin(cleanup, (url, body, request) => {
+    const recorded: RecordedRequest = {
+      seq: requests.length,
+      method: request.method,
+      path: url.pathname,
+      query: url.search,
+      body,
+      userAgent: request.headers.get("user-agent"),
+    };
+    requests.push(recorded);
+    if (url.pathname === MESSAGES) {
+      if (isSelfCheck(recorded)) return reply([{ type: "text", text: "Nothing is open." }], "btw");
+      if (!isTurn(recorded)) return reply([{ type: "text", text: "Routing hint." }], "aux");
+      return newestMessage(body).includes(REMINDER_HEAD)
+        ? reply([{ type: "text", text: "The ask stays open; its facts hold." }], "reminded")
+        : reply([{ type: "text", text: "Done." }], "done");
+    }
+    if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
+    if (url.pathname === OPEN_ASKS) {
+      if (url.searchParams.has("since") || !requests.some(isTurn))
+        return new Response("unavailable", { status: 503 });
+      snapshotReads.push(recorded.seq);
+      return Response.json(openAsks(url.searchParams.get("session") ?? "", askPage));
+    }
+    // The Envoy listener: any request answers with an interest, and a registration with the
+    // consumer the listener gave the session (`deliveryFor`).
+    const id = typeof body.session_id === "string" ? body.session_id : "";
+    return Response.json({
+      session_id: id,
+      machine_id: "asset-pane-machine",
+      dir: workspace,
+      topics: [],
+      ...deliveryFor(url.pathname, body, id),
+    });
   });
   await writeStandinProfile(home, base);
 
@@ -960,9 +974,11 @@ async function observeAssetPane(binary: string): Promise<AssetPane> {
       home,
       workspace,
       sessions,
+      skills: true,
       env: {
         ENVOY_URL: base,
         DISPATCH_URL: base,
+        DISPATCH_PUBLIC_URL: UNCLEAN_PUBLIC_URL,
         DISPATCH_TOKEN: fixtureSecret("dsp"),
         ENVOY_CONFIG_FILE: path.join(root, "envoy.json"),
       },
@@ -970,7 +986,8 @@ async function observeAssetPane(binary: string): Promise<AssetPane> {
         if (
           "type" in frame &&
           frame.type === "agent_end" &&
-          !("isTerminal" in frame && frame.isTerminal === false)
+          !("isTerminal" in frame && frame.isTerminal === false) &&
+          requests.some(isTurn)
         )
           runEnded.resolve();
       },
@@ -981,256 +998,76 @@ async function observeAssetPane(binary: string): Promise<AssetPane> {
   const trace = () =>
     requests
       .map((request) => {
-        const role =
+        const kind =
           request.path !== MESSAGES
             ? ""
-            : isGateRequest(request)
-              ? " charter"
-              : isRuleRequest(request)
-                ? " rules"
-                : isSelfCheck(request)
-                  ? " self-check"
-                  : ` turn ${toolResultsIn(request).length + 1}`;
-        return `${request.seq} ${request.method} ${request.path}${request.query}${role} (${request.userAgent})`;
+            : isSelfCheck(request)
+              ? " self-check"
+              : isTurn(request)
+                ? " turn"
+                : " auxiliary";
+        return `${request.seq} ${request.method} ${request.path}${request.query}${kind} (${request.userAgent})`;
       })
       .join("\n");
-  rpc.send({
-    type: "prompt",
-    message: "Ask about the soak, upload the brief, read it back and make its block an ask.",
-  });
+  rpc.send({ type: "prompt", message: "Say that you are done." });
   await settled("the prompt's run to end", Promise.race([runEnded.promise, rpc.closed])).catch(
     (error: unknown) => {
       throw new Error(`${error}\nthe stand-in's requests:\n${trace()}`);
     }
   );
   await rpc.end();
-  const seen = `the stand-in's requests:\n${trace()}`;
-  // The advisor-gate entries of the session's transcript, which omp, having ended, no longer
-  // writes to: a defect a read finds there is named where the row asserts on these entries.
-  const gate = await transcriptEntries(sessions, "advisor-gate", "gone").then(
-    (entries) => ({ value: entries.map((entry) => entry.data) }),
-    (error: unknown) => ({ error })
-  );
   return {
-    base,
-    segment,
-    uploadPrinted,
-    reference,
-    dashboardUrl,
+    askPage,
     requests: [...requests],
-    seen,
-    gate,
+    snapshotReads: [...snapshotReads],
+    seen: `the stand-in's requests:\n${trace()}`,
   };
 }
 
 test.skipIf(omp === undefined && !onActions)(
-  "a Legion pane reads its graph-owned text and JSON assets as native data",
+  "a Legion pane reads its graph-owned JSON assets as native data",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
-    const {
-      base,
-      segment,
-      uploadPrinted,
-      reference,
-      dashboardUrl,
-      requests,
-      seen,
-      gate: gateRead,
-    } = await observeAction(
+    const { askPage, requests, snapshotReads, seen } = await observeAction(
       {
         file: THIS_FILE,
-        name: "a Legion pane reads its graph-owned text and JSON assets as native data",
+        name: "a Legion pane reads its graph-owned JSON assets as native data",
       },
       () => observeAssetPane(omp)
     );
-    // The reference turns 3 and 4 named the brief by: the one turn 2's upload printed, which is
-    // the dispatch:// reference of the document the stand-in's Dispatch stored.
-    const storedReference = `dispatch://${ISSUE}/artifact/${BRIEF.slug}`;
-    expect(reference, `the reference the upload printed:\n${uploadPrinted}\n${seen}`).toBe(
-      storedReference
-    );
 
-    // 1. Five turns, each opened by the first Messages request that holds the results of the
-    //    calls before it. Every other request belongs to the turn whose window it fell in.
-    const turns = requests.filter(
-      (request) =>
-        request.path === MESSAGES &&
-        !isGateRequest(request) &&
-        !isRuleRequest(request) &&
-        !isSelfCheck(request)
-    );
-    const starts = [0, 1, 2, 3, 4].map((calls) => {
-      const start = turns.find((request) => toolResultsIn(request).length === calls);
-      if (start === undefined) throw new Error(`no turn held ${calls} call results\n${seen}`);
-      return start;
-    });
-    const turnOf = (request: RecordedRequest) =>
-      starts.filter((start) => start.seq < request.seq).length;
-    const results = toolResultsIn(starts[4] as RecordedRequest);
+    // Two turns: the prompt's, and the one the stale-ask reminder continued it with.
+    const turns = requests.filter(isTurn);
+    expect(turns.length, `the conversation's turns\n${seen}`).toBe(2);
+    const [first, continued] = turns as [RecordedRequest, RecordedRequest];
+
+    // 1. role-skills.json: of the rows' skills, the session lists the Legion skills every row
+    //    names, and no community skill.
     expect(
-      results.map((result) => result.is_error),
-      `each call's result is no error:\n${results.map((result) => result.text).join("\n---\n")}`
-    ).toEqual([false, false, false, false]);
-    const [askResult, uploadResult, readResult, editResult] = results.map((result) => result.text);
+      listedSkills(first).filter((name) => ROW_SKILLS.has(name)),
+      `the rows' skills the first request lists\n${seen}`
+    ).toEqual(LEGION_ROW_SKILLS);
 
-    // 2. The Markdown assets, rendered into the model requests the pane's AskGate sent: a charter
-    //    request for each gated write, and a rules request for each write that opens an ask.
-    const messages = requests.filter((request) => request.path === MESSAGES);
-    const charters = messages.filter(isGateRequest);
-    const ruleChecks = messages.filter(isRuleRequest);
-    expect(charters.map(turnOf), `the charter requests' turns\n${seen}`).toEqual([1, 2, 4]);
-    expect(ruleChecks.map(turnOf), `the rules requests' turns\n${seen}`).toEqual([1, 4]);
-    const [askCharter, uploadCharter, editCharter] = charters as [
-      RecordedRequest,
-      RecordedRequest,
-      RecordedRequest,
-    ];
-    const [askRules, editRules] = ruleChecks as [RecordedRequest, RecordedRequest];
-    for (const charter of charters) {
-      for (const [name, asset] of [
-        ["askgate-system.md", askgateSystem],
-        ["rules.md", askgateRules],
-        ["askgate-request.md", askgateRequest],
-      ] as const)
-        expect(
-          assetLinesMissing(charter, asset),
-          `${name}'s lines the charter request ${charter.seq} does not carry`
-        ).toEqual([]);
-    }
-    // askgate-upload.md is the upload's alone: the Markdown upload's charter request carries it,
-    // and the ask's and the retype's carry none of it.
+    // 2. dashboard-pages.json: the turn-end read the stand-in answered with the old ask came
+    //    between the two turns, and the reminder names the ask by its dispatch:// reference, read
+    //    off its page under the pages file's document segment, never by the page itself.
+    const [snapshotRead] = snapshotReads;
+    if (snapshotRead === undefined) throw new Error(`no open-asks read got the ask\n${seen}`);
+    expect(snapshotRead).toBeGreaterThan(first.seq);
+    expect(snapshotRead).toBeLessThan(continued.seq);
+    const reminder = newestMessage(continued.body);
+    expect(reminder, `the continued turn's newest message\n${seen}`).toContain(REMINDER_HEAD);
+    expect(reminder).toContain(`dispatch://${ISSUE}/ask/${ASK_ID}`);
+    expect(reminder).not.toContain(askPage);
+
+    // 3. pi-envoy's package.json: every open-asks read, each the pane's own extension's, names
+    //    the release that file holds.
+    const reads = requests.filter((request) => request.path === OPEN_ASKS);
     expect(
-      assetLinesMissing(uploadCharter, askgateUpload),
-      "askgate-upload.md's lines the upload's charter request does not carry"
-    ).toEqual([]);
-    for (const charter of [askCharter, editCharter])
-      expect(
-        assetLinesMissing(charter, askgateUpload),
-        `askgate-upload.md's lines the charter request ${charter.seq} does not carry`
-      ).toEqual(writtenAssetLines(askgateUpload));
-    for (const rules of ruleChecks) {
-      for (const [name, asset] of [
-        ["rule-check-system.md", ruleCheckSystem],
-        ["rule-check.md", ruleCheck],
-        ["rule-check-request.md", ruleCheckRequest],
-      ] as const)
-        expect(
-          assetLinesMissing(rules, asset),
-          `${name}'s lines the rules request ${rules.seq} does not carry`
-        ).toEqual([]);
-    }
-    expect(JSON.stringify(askCharter.body.messages)).toContain(SOAK_QUESTION);
-    expect(JSON.stringify(askRules.body.messages)).toContain(
-      inJson(`<ask n="1" kind="ask">\n${SOAK_QUESTION}\n</ask>`)
-    );
-
-    // 3. The ask, and the upload's public output: the CLI posted each write once, after its
-    //    review, and the upload printed the brief's dispatch:// reference, not a dashboard URL.
-    const written = (method: string, route: string) =>
-      requests.filter((request) => request.method === method && request.path === route);
-    const asks = written("POST", `/api/v1/issues/${ISSUE}/asks`);
-    expect(asks.map(turnOf), `the ask's posts\n${seen}`).toEqual([1]);
-    expect(asks[0]?.body.question).toBe(SOAK_QUESTION);
-    expect(asks[0]?.seq).toBeGreaterThan(Math.max(askCharter.seq, askRules.seq));
-    expect(askResult).toContain(`Asked ask-1 on ${ISSUE}`);
-    const uploads = written("POST", `/api/v1/issues/${ISSUE}/artifacts`);
-    expect(uploads.map(turnOf), `the brief's uploads\n${seen}`).toEqual([2]);
-    const [upload] = uploads as [RecordedRequest];
-    expect(upload.body).toMatchObject({ name: BRIEF.name, content: BRIEF_MARKDOWN });
-    expect(upload.seq).toBeGreaterThan(uploadCharter.seq);
-    const uploadLine = uploadResult?.split("\n").find((line) => line.includes(storedReference));
-    expect(uploadLine, `the upload's result:\n${uploadResult}`).toContain(
-      `Uploaded ${BRIEF.name} as version 1`
-    );
-    expect(uploadLine).not.toContain(base);
-    // Every write and read the CLI sends names it by one User-Agent, the upload's.
-    const cliAgent = upload.userAgent;
-    expect(cliAgent, "the CLI's User-Agent").not.toBeNull();
-
-    // 4. `dispatch read --ref` of that reference read the brief from the issue that holds it, and
-    //    the graph around it, and printed the document.
-    const readTurn = requests.filter((request) => turnOf(request) === 3);
-    const readIssues = readTurn.filter(
-      (request) => request.method === "GET" && request.path === `/api/v1/issues/${ISSUE}`
-    );
-    expect(
-      readIssues.map((request) => request.userAgent),
-      `the read's issue reads\n${seen}`
-    ).toEqual([cliAgent]);
-    const graphReads = readTurn
-      .filter((request) => request.method === "GET" && request.path === "/api/v1/references")
-      .map((request) => {
-        const query = new URLSearchParams(request.query);
-        return query.has("to") ? `to ${query.get("to")}` : `from ${query.get("from")}`;
-      })
-      .sort();
-    expect(graphReads, `the read's graph reads\n${seen}`).toEqual([
-      `from ${storedReference}`,
-      `to ${storedReference}`,
-    ]);
-    expect(readResult).toContain(`Document: ${ISSUE} / ${BRIEF.name}`);
-    expect(readResult).toContain(`Reference: ${storedReference}`);
-
-    // 5. The pages file, read inside the pane: AskGate reviewed the retype with the dashboard URL
-    //    as the agent wrote it, read the issue and then the document's blocks from it, under
-    //    another client than the CLI's, all before its rules request went out, and that request
-    //    lists the retyped block with the stored document's own words.
-    const segmentUrl = `${base}/issues/${ISSUE}/${segment}/${BRIEF.slug}`;
-    expect(dashboardUrl, `the dashboard URL of turn 4\n${seen}`).toBe(segmentUrl);
-    expect(JSON.stringify(editCharter.body.messages)).toContain(segmentUrl);
-    const editStart = starts[3] as RecordedRequest;
-    const paneReads = requests.filter(
-      (request) =>
-        request.method === "GET" && request.seq > editStart.seq && request.seq < editRules.seq
-    );
-    const paneIssueReads = paneReads.filter(
-      (request) => request.path === `/api/v1/issues/${ISSUE}`
-    );
-    const paneBlockReads = paneReads.filter(
-      (request) =>
-        request.path === `/api/v1/artifacts/${BRIEF.id}/text` &&
-        new URLSearchParams(request.query).get("blocks") === "true"
-    );
-    expect(
-      paneIssueReads,
-      `the pane's reads of ${ISSUE} before its rules request\n${seen}`
-    ).toHaveLength(1);
-    expect(
-      paneBlockReads,
-      `the pane's reads of the brief's blocks before its rules request\n${seen}`
-    ).toHaveLength(1);
-    const [paneIssueRead] = paneIssueReads as [RecordedRequest];
-    const [paneBlockRead] = paneBlockReads as [RecordedRequest];
-    expect(paneIssueRead.seq).toBeLessThan(paneBlockRead.seq);
-    for (const read of [paneIssueRead, paneBlockRead]) {
-      expect(read.userAgent, `the User-Agent of the pane's read ${read.seq}`).not.toBeNull();
-      expect(read.userAgent, `the User-Agent of the pane's read ${read.seq}`).not.toBe(cliAgent);
-    }
-    expect(JSON.stringify(editRules.body.messages)).toContain(
-      inJson(`<ask n="1" kind="retype" id="${RETYPED_BLOCK}">\n${RETYPED_TEXT}\n</ask>`)
-    );
-
-    // 6. The CLI's write of the retype reached Dispatch once, after both of its checks.
-    const edits = written("POST", `/api/v1/artifacts/${BRIEF.id}/edits`);
-    expect(edits.map(turnOf), `the retype's writes\n${seen}`).toEqual([4]);
-    const [edit] = edits as [RecordedRequest];
-    expect(edit.body.ops).toEqual(RETYPE);
-    expect(edit.seq).toBeGreaterThan(Math.max(editCharter.seq, editRules.seq));
-    expect(edit.userAgent).toBe(cliAgent);
-    expect(editResult).toContain("Applied 1 ops; retyped 1 block (version 2)");
-
-    // 7. One allowed advisor-gate entry for each gated write, on a verdict of both checks where
-    //    the write opens an ask; the retype judged with its block's text.
-    if ("error" in gateRead) throw gateRead.error;
-    const gate = gateRead.value;
-    expect(gate).toMatchObject([
-      { tool: "dispatch_ask", outcome: "verdict", decision: "allow", ruleOutcome: "none" },
-      { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
-      { tool: "dispatch_doc_edit", outcome: "verdict", decision: "allow", ruleOutcome: "none" },
-    ]);
-    expect(gate[1]).not.toHaveProperty("ruleOutcome");
-    expect(gate[2]).not.toHaveProperty("ruleTextMissing");
+      reads.map((request) => request.userAgent),
+      `the open-asks reads' User-Agents\n${seen}`
+    ).toEqual(reads.map(() => `pi-envoy/${envoyPackage.version}`));
   },
   COLD_PANE_GUARD_MS
 );

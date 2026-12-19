@@ -32,6 +32,7 @@ func ghAnswers(reads string, exit int, lines ...string) string {
 // whose budget every reader of GitHub from the address shares (readUnservedOwner). The fixture
 // rule file is named (withRules): with no rule file the guard reads no destination's visibility.
 func TestTheVisibilityOfAnOwnerLegionGhDoesNotServeIsReadWithNoCredential(t *testing.T) {
+	t.Parallel()
 	// owners is the bundle LEGION_GH_OWNERS_DIR names. Nothing reads it: Guard.unservedOwner
 	// compares that name, as text, with the one in `legion gh`'s refusal.
 	const owners = "/var/run/invented/gh"
@@ -130,6 +131,7 @@ func TestTheVisibilityOfAnOwnerLegionGhDoesNotServeIsReadWithNoCredential(t *tes
 // bundle at all, each of these the setup failure it was; and GitHub's own 404 through gh, which
 // the refusal tells as GitHub's answer for the repository.
 func TestOnlyLegionGhsRefusalOfTheOwnerIsReadWithNoCredential(t *testing.T) {
+	t.Parallel()
 	const owners = "/var/run/invented/gh"
 	theRefusal := ownerNotServedLine("invented-org", owners)
 	renameRefusal := "legion gh: the configured rename invented-org/invented-repo -> moved-org/invented-repo serves invented-org/invented-repo " +
@@ -220,6 +222,7 @@ func TestOnlyLegionGhsRefusalOfTheOwnerIsReadWithNoCredential(t *testing.T) {
 // it with the repository's token, its public is scanned and its private is not, and git never runs.
 // The fixture rule file is named (withRules), so that the guard reads the destination's visibility.
 func TestTheVisibilityOfAnOwnerLegionGhServesIsReadAsBefore(t *testing.T) {
+	t.Parallel()
 	for _, visibility := range []Visibility{Public, Private} {
 		t.Run(string(visibility), func(t *testing.T) {
 			bin, records := t.TempDir(), t.TempDir()

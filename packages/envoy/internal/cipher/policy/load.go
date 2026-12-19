@@ -123,6 +123,11 @@ const (
 	// name is uppercase, a stored secret's or a profile's of the profiles file, in a deployment
 	// that has turned the uppercase names off (Loader.UppercaseNamesOff).
 	ReasonNameMalformed = "name-malformed"
+	// ReasonNameDuplicated: more than one secret of the store holds the name
+	// (secretstore.Listing.Duplicates), as two active items of one title can in a 1Password vault,
+	// so no one of them is the secret a session asks for. It is refused before any tag is weighed,
+	// and its detail names each secret's source, so the owner can archive all but one.
+	ReasonNameDuplicated = "name-duplicated"
 	// ReasonOwnerTagMissing: the secret has no owner tag.
 	ReasonOwnerTagMissing = "owner-tag-missing"
 	// ReasonOwnerTagMalformed: the owner tag is not shared, a lowercase email, a group as
@@ -167,13 +172,13 @@ const (
 	// ReasonMaxGrantMalformed: max-grant is not a Go duration of at least one second
 	// (ParseMaxGrant).
 	ReasonMaxGrantMalformed = "max-grant-malformed"
-	// ReasonGitHubOwnersMissing: a github-app or github-installations secret has no github-owners
-	// tag, or one that names no account (ParseGitHubOwners). A public App can be installed on any
-	// account, so the broker hands over tokens only for the accounts the deployment lists.
+	// ReasonGitHubOwnersMissing: a secret released as GitHub installation tokens
+	// (ServesGitHubTokens) has no github-owners tag, or one that names no account
+	// (ParseGitHubOwners). A public App can be installed on any account, so the broker hands over
+	// tokens only for the accounts the deployment lists.
 	ReasonGitHubOwnersMissing = "github-owners-missing"
-	// ReasonGitHubOwnersMalformed: a github-app or github-installations secret's github-owners
-	// tag holds a comma, its logins being separated by spaces, or an entry that is not a GitHub
-	// login (ParseGitHubOwners).
+	// ReasonGitHubOwnersMalformed: such a secret's github-owners tag holds a comma, its logins being
+	// separated by spaces, or an entry that is not a GitHub login (ParseGitHubOwners).
 	ReasonGitHubOwnersMalformed = "github-owners-malformed"
 	// ReasonDefaultGrantMalformed: default-grant is set to anything but "session".
 	ReasonDefaultGrantMalformed = "default-grant-malformed"
@@ -220,8 +225,9 @@ const (
 	// holds an entry that is no scope name — a whole https://www.googleapis.com/auth/… URL
 	// included (ParseScopes).
 	ReasonScopesMalformed = "scopes-malformed"
-	// ReasonScopesType: a secret that is not a google-service-account one carries a scopes tag
-	// (TagRules). No other minter reads it, so the tag would narrow nothing while saying it had.
+	// ReasonScopesType: a secret carries a scopes tag and is neither a google-service-account one
+	// nor a google-login one a person owns (TagRules). No minter reads the tag there, so it would
+	// narrow nothing while saying it had.
 	ReasonScopesType = "scopes-type"
 	// ReasonProjectMalformed: the dispatch-project tag is not one Dispatch project key
 	// (ParseProject): another case, white space, an empty value or the word none. A tag the
@@ -262,9 +268,10 @@ const (
 	// profile holds is never released as a stored value.
 	ReasonProfileNameTaken = "profile-name-taken"
 	// ReasonProfileBlockMismatch: a profile's github or google block does not fit its source's
-	// type and tags: a github block on a source that is no github-app or github-installations
-	// secret (ServesGitHubTokens), or naming an account the source's github-owners does not; such a
-	// source's profile with no github block; or a google block on a source that is no
+	// type and tags: a github block on a source that is not released as GitHub installation tokens
+	// (ServesGitHubTokens), or naming an account the source's github-owners does not; a github
+	// block whose value is app on a source that is no github-app secret (blockTypeMismatch); such
+	// a source's profile with no github block; or a google block on a source that is no
 	// google-service-account secret, or naming a scope the source's scopes tag does not. Its detail
 	// says which.
 	ReasonProfileBlockMismatch = "profile-block-mismatch"
@@ -401,6 +408,16 @@ type Loader struct {
 	// one (Profiles.apply), ReasonNameMalformed, so the broker serves dotted names alone. A Loader
 	// that sets nothing serves both forms, as a deployment does while its names move.
 	UppercaseNamesOff bool
+	// CheckValue, where it is set, checks a type secret's value against its upstream once the value
+	// decodes, for each version and type Current reads (readValues): the broker's GitHub App minter
+	// (secrets.GitHubApp.CheckValue), which refuses a github-app-kms value the deployment does not
+	// bind its secret to, and for a bound one has Cloud KMS sign the App's JSON Web Token and
+	// GitHub's GET /app answer the App the value names, at the pod's first load and at each new
+	// binding after it. An error wrapping secrets.ErrMintStoredValue or secrets.ErrMintNotBound
+	// refuses the value as a decode does; any other is a read that failed, and the next load or
+	// reread checks again. name is the secret's policy name. Nil checks each value by its decode
+	// alone, as agent-secrets and every Loader a test builds that is not about the check do.
+	CheckValue func(ctx context.Context, name, secretType, value string) error
 	// now is the clock the loader weighs a secret waiting for its value by (pendingAt): Current's
 	// own, which NewCurrent sets, and time.Now while it is nil, for a Loader no Current holds.
 	now func() time.Time
@@ -459,10 +476,13 @@ func (l Loader) Load(ctx context.Context) (*Set, error) {
 }
 
 // refusalOf is the Refusal of the secret ls lists for reason, with detail: its owner tag as the
-// store holds it, or "" for the two reasons that tag is itself the fault, missing or malformed, and
-// its superseded-by tag as written.
+// store holds it, or "" for the two reasons that tag is itself the fault, missing or malformed;
+// its superseded-by tag as written; and, for ReasonNameDuplicated, a detail of its own naming the
+// source of each secret that holds the name.
 func refusalOf(ls secretstore.Listing, reason, detail string) Refusal {
 	switch reason {
+	case ReasonNameDuplicated:
+		return Refusal{Reason: reason, Owner: ls.Tags[TagOwner], Detail: "items " + strings.Join(ls.Duplicates, ", ") + " hold this name", SupersededBy: ls.Tags[TagSupersededBy]}
 	case ReasonOwnerTagMissing, ReasonOwnerTagMalformed:
 		return Refusal{Reason: reason, Detail: detail, SupersededBy: ls.Tags[TagSupersededBy]}
 	}
@@ -536,12 +556,17 @@ func (l Loader) secretName(name string) (slug, id string, err error) {
 // it writes no line but LegacyTypeTagMessage. A name no secret can carry (secretName) is
 // ErrNameInvalid, with no call made; a failed store call is an error.
 func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
+	return l.loadOne(ctx, name, secretstore.ReadOptions{})
+}
+
+// loadOne is LoadOne, its Describe asked with opts (Current.RefreshUnserved sets FromLastList).
+func (l Loader) loadOne(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
 	slug, id, err := l.secretName(name)
 	if err != nil {
 		return Lookup{}, err
 	}
 	l.StoreReads.Inc(readDescribe)
-	ls, err := l.Store.Describe(ctx, id, secretstore.ReadOptions{})
+	ls, err := l.Store.Describe(ctx, id, opts)
 	switch {
 	case errors.Is(err, secretstore.ErrNotFound):
 		return Lookup{Reason: ReasonAbsent}, nil
@@ -571,8 +596,12 @@ func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 // and that refusal's detail where it has one: the namespace rule's (namespaceFault), or a proxy
 // tag's or the kind rule's (proxyTags). It asks the store whether the secret is on the
 // agent-secrets key only after every tag check, so a secret refused for its name or tags costs no
-// key lookup; a failed lookup is an error.
+// key lookup; a failed lookup is an error. A name more than one secret holds is refused before
+// any of that (ReasonNameDuplicated), since the store cannot say which secret the name means.
 func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing, now time.Time) (Secret, string, string, error) {
+	if len(ls.Duplicates) > 1 {
+		return Secret{}, ReasonNameDuplicated, "", nil
+	}
 	s, reason, detail, err := l.storedSecret(ctx, slug, ls)
 	if err != nil || reason != "" {
 		return Secret{}, reason, detail, err

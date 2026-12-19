@@ -9,6 +9,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../api/client";
+import type { Body, Result } from "../api/paths";
 import type {
   AnswerAskInput,
   ArtifactReview,
@@ -21,6 +22,8 @@ import type {
   InboxDismissResponse,
   InboxReadRequest,
   InboxReadResponse,
+  InboxTypedDismissRequest,
+  InboxTypedReadRequest,
   Issue,
   Message,
   PatchPriorityInput,
@@ -215,6 +218,22 @@ export const answerInboxDismisses = () =>
     "/api/v1/me/inbox/dismiss"
   );
 
+/** `POST /api/v1/me/inbox/read-by-type` (`markInboxReadByTypeRequest`): Mark all read under a
+ *  Type filter that narrows the threads, called with the body and the bounds. */
+export const answerInboxReadsByType = () =>
+  answerRoute<(body: InboxTypedReadRequest, bounds: WriteBounds) => Promise<InboxReadResponse>>(
+    "POST",
+    "/api/v1/me/inbox/read-by-type"
+  );
+
+/** `POST /api/v1/me/inbox/dismiss-by-type` (`inboxDismissByTypeRequest`): the dismissal and the
+ *  Move to Inbox under the list's narrowing, where its Type filter narrows the threads, called with
+ *  the body and the bounds. */
+export const answerInboxDismissesByType = () =>
+  answerRoute<
+    (body: InboxTypedDismissRequest, bounds: WriteBounds) => Promise<InboxDismissResponse>
+  >("POST", "/api/v1/me/inbox/dismiss-by-type");
+
 /** `POST /api/v1/asks/{id}/answer` (`answerAskRequest`). */
 export const answerAskAnswers = () =>
   answerRoute<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>(
@@ -240,6 +259,17 @@ export const answerAskSnoozes = () =>
   answerRoute<
     (id: string, body: { snoozed_until: string }, bounds: WriteBounds) => Promise<AskSnooze>
   >("PUT", "/api/v1/me/asks/*/snooze");
+
+/** `PUT /api/v1/asks/{id}/agreement` (`agreementRequest`): Done's Agree, called with the ask's
+ *  id, the body naming the answer's event id, and the bounds. */
+export const answerAgreements = () =>
+  answerRoute<
+    (
+      id: string,
+      body: Body<"/api/v1/asks/{id}/agreement", "put">,
+      bounds: WriteBounds
+    ) => Promise<Result<"/api/v1/asks/{id}/agreement", "put">>
+  >("PUT", "/api/v1/asks/*/agreement");
 
 /** `DELETE /api/v1/me/asks/{id}/snooze` (`askUnsnoozeRequest`): called with the ask's id, no body
  *  and the bounds. */

@@ -222,9 +222,9 @@ func TestADeliveryRewriteDoesNotTakeARowAnotherTreeHolds(t *testing.T) {
 		t.Fatalf("queue the new tree's task: %v", err)
 	}
 
-	// The old tree's task is taken back under a new id after its process died.
+	// The old tree's task is taken back under its id after its process died.
 	takenBack := oldTask
-	takenBack.ID = "outbox:1-interrupted"
+	takenBack.Interrupted = true
 	if err := r.store.PutDelivery(r.ctx, oldArchitect.Token, takenBack); err != nil {
 		t.Fatalf("take the old task back: %v", err)
 	}
@@ -418,8 +418,8 @@ func TestTwoComposersNeverBothNameOneKeptDecision(t *testing.T) {
 // internal/supervise/delivery.go:289,308-311). What the row holds is the store's own answer to
 // any writer.
 //
-// This test drives no goroutine, so it needs no race detector: internal/store runs in CI's plain
-// test step, not its race step (.github/workflows/ci.yaml).
+// This test drives no goroutine, so it needs no race detector: CI runs internal/store without it,
+// as //packages/daemon/internal/store:store_test, which sets no race, in a test leg of ci.yaml.
 func TestADeliveryWrittenOverNoConfirmationDoesNotPutBackADecisionAnotherRowTold(t *testing.T) {
 	t.Parallel()
 	r := newKeptRig(t)

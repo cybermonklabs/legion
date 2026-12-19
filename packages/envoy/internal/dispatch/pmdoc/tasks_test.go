@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -153,8 +154,58 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 			t.Fatalf("CountTasksMarkdown(%q) = %+v, CountTasks = %+v", markdown, fromMarkdown, fromTree)
 		}
 	}
+	for _, fx := range taskFormCorpus(t) {
+		t.Run(fx.Name, func(t *testing.T) {
+			doc, err := ParseRendering(fx.Markdown)
+			if err != nil {
+				t.Fatalf("ParseRendering: %v", err)
+			}
+			fromMarkdown, err := CountTasksMarkdown(fx.Markdown)
+			if err != nil {
+				t.Fatalf("CountTasksMarkdown: %v", err)
+			}
+			fromTree := CountTasks(doc)
+			if fromMarkdown != fromTree {
+				t.Errorf("CountTasksMarkdown = %+v, CountTasks = %+v", fromMarkdown, fromTree)
+			}
+			if slices.Contains(taskHeadingBoxFixtures, fx.Name) {
+				if fromMarkdown != (TaskProgress{}) || fromTree != (TaskProgress{}) {
+					t.Errorf("heading boxes counted as tasks: markdown %+v, tree %+v; want 0/0", fromMarkdown, fromTree)
+				}
+			}
+		})
+	}
 	if _, err := CountTasksMarkdown(strings.Repeat("> ", 200) + "- [x] deep\n"); err == nil {
 		t.Fatal("CountTasksMarkdown read markdown nested past the reader's bound")
+	}
+}
+
+// A stored version that starts with a byte order mark has its task items counted as Parse counts
+// them, past the mark: `\ufeff- [x] x` holds one task, done, and front matter behind the mark is
+// front matter, so the count is that of the version without the mark. A second mark is the first
+// character of a paragraph, which holds no task, to both reads.
+func TestCountTasksMarkdownDropsOneLeadingByteOrderMark(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		markdown string
+		want     TaskProgress
+	}{
+		{"- [x] x", TaskProgress{Done: 1, Total: 1}},
+		{"---\ntitle: Spec\n---\n\n- [x] after front matter\n- [ ] two\n", TaskProgress{Done: 1, Total: 2}},
+		{"\ufeff- [x] x", TaskProgress{}},
+	} {
+		markdown := "\ufeff" + test.markdown
+		got, err := CountTasksMarkdown(markdown)
+		if err != nil || got != test.want {
+			t.Errorf("CountTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, test.want)
+		}
+		doc, err := Parse(markdown)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", markdown, err)
+		}
+		if fromTree := CountTasks(doc); fromTree != got {
+			t.Errorf("CountTasksMarkdown(%q) = %+v, CountTasks of Parse's tree = %+v", markdown, got, fromTree)
+		}
 	}
 }
 

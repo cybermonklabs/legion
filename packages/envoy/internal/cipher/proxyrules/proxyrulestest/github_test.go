@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -23,8 +24,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -67,7 +68,7 @@ func TestTheGitHubStandAnswersTheInstallationsItWasGiven(t *testing.T) {
 // answers for, and a key of this row's own, which is what the minter signs its App JWT with.
 func gitHubAppValue(t *testing.T) string {
 	t.Helper()
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	value, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
 	if err != nil {
 		t.Fatal(err)
@@ -727,8 +728,12 @@ func appJWT(t *testing.T, key *rsa.PrivateKey, iat, exp time.Time) string {
 // eleven minutes, an installation token the stand minted, none at all, and any token at a stand
 // given no key. It records every call either way, so a check reads what reached it.
 func TestTheGitHubStandAnswersTheAppOnlyToItsKey(t *testing.T) {
-	appKey, _ := githubapptest.Key(t)
-	otherKey, _ := githubapptest.Key(t)
+	appKey, _ := githubtest.Key(t)
+	// githubtest.Key answers one key for each test binary, so the other key is made here.
+	otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
 	keyed := newService(t, ServiceOptions{Plain: true})
 	keyed.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}, AppKey: &appKey.PublicKey}).Answer)
 	keyless := newService(t, ServiceOptions{Plain: true})
@@ -865,5 +870,60 @@ func TestTheGitHubStandListsATokensRepositories(t *testing.T) {
 	}
 	if status, body := call(t, http.MethodGet, "/installation/repositories", "ghs_minted_by_nobody", ""); status != http.StatusUnauthorized {
 		t.Errorf("a credential the stand never minted read the listing: %d %s; want 401", status, body)
+	}
+}
+
+// TestTheGitHubStandRevalidatesCommitsOnlyUnderTheTokenItGaveTheETag: GET
+// /repos/{owner}/{repo}/commits answers the commits with an ETag, and 304 and no body to the next
+// read under the same token that names that ETag in If-None-Match. A read under another token of
+// the same scope that names it is answered the commits again, under a new ETag, as GitHub answers
+// a validator another credential was given; a token the stand never minted is refused 401.
+func TestTheGitHubStandRevalidatesCommitsOnlyUnderTheTokenItGaveTheETag(t *testing.T) {
+	service := newService(t, ServiceOptions{Plain: true})
+	service.AnswerWith(NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true}).Answer)
+	scope := acmeScope("widgets")
+	scope.Value = githubname.ValueToken
+	mint := func() string {
+		t.Helper()
+		minted, err := secrets.GitHubApp{Base: service.URL()}.Mint(t.Context(), secrets.MintRequest{Value: gitHubAppValue(t), GitHub: scope})
+		if err != nil || minted.Value == "" {
+			t.Fatalf("mint a token of acme-org/widgets: %q, %v", minted.Value, err)
+		}
+		return minted.Value
+	}
+	first, second := mint(), mint()
+	read := func(token, etag string) (int, string, string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+"/repos/acme-org/widgets/commits", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		if etag != "" {
+			request.Header.Set("If-None-Match", etag)
+		}
+		answer, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("read the commits: %v", err)
+		}
+		defer answer.Body.Close()
+		body := new(strings.Builder)
+		if _, err := io.Copy(body, answer.Body); err != nil {
+			t.Fatalf("read the answer: %v", err)
+		}
+		return answer.StatusCode, answer.Header.Get("ETag"), body.String()
+	}
+	status, etag, body := read(first, "")
+	if status != http.StatusOK || etag == "" || !strings.Contains(body, GitHubCommitSHA) {
+		t.Fatalf("the first read = %d, ETag %q, %s; want 200, an ETag and the commits", status, etag, body)
+	}
+	if status, again, body := read(first, etag); status != http.StatusNotModified || again != etag || body != "" {
+		t.Errorf("the same token's revalidation = %d, ETag %q, %q; want 304, the same ETag and no body", status, again, body)
+	}
+	if status, other, body := read(second, etag); status != http.StatusOK || other == "" || other == etag || !strings.Contains(body, GitHubCommitSHA) {
+		t.Errorf("another token's revalidation of that ETag = %d, ETag %q, %s; want 200, a new ETag and the commits", status, other, body)
+	}
+	if status, _, body := read("ghs_minted_by_nobody", etag); status != http.StatusUnauthorized {
+		t.Errorf("a credential the stand never minted read the commits: %d %s; want 401", status, body)
 	}
 }

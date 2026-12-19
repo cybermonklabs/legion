@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  The CI reconcile pass's listing of CI-results runs no longer stops at a run GitHub left queued
+  with no job. Such a run held the listing's watermark and every daily sweep's position at its
+  creation, so a sweep never finished and each pass listed the same runs again until its 5-minute
+  bound, about 3,400 GitHub calls an hour. A run whose latest attempt has been `queued` for more
+  than a day (`cireconcile.CIResultsQueueLimit`, a margin the pass chooses, since GitHub documents
+  no time within which it gives a queued run its jobs) now counts as finished when GitHub lists no
+  job of that attempt, or answers 404 for its jobs. The pass lists that attempt's jobs once in the
+  process's life when GitHub answers with them or a 404 (a listing that fails otherwise is asked
+  again at the next pass and holds the listing meanwhile), reads nothing else of the run, logs it
+  once at WARN (`ci reconcile skips a
+  CI-results run GitHub left queued for more than a day`, with `reason` `no_job` or
+  `run_not_found`, `repository`, `run_id`, `attempt`, `created_at` and `queued_since`), and counts
+  it on its line as `ci_results_runs_abandoned` (no job) or `ci_results_runs_not_found` (404). A
+  younger queued run, one GitHub lists a job of, and one in any other status that has not
+  completed still hold the listing.
+time: 2026-12-15T21:54:38Z
+custom:
+    Issue: ci-results-sweep-abandoned-runs

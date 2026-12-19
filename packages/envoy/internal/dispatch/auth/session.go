@@ -18,9 +18,11 @@ import (
 	"time"
 )
 
+// SessionMaxAgeSeconds is the lifetime in seconds of a newly issued session cookie.
+const SessionMaxAgeSeconds = 30 * 24 * 60 * 60
+
 const (
-	sessionMaxAgeSeconds = 30 * 24 * 60 * 60
-	sessionCookieName    = "dsession"
+	sessionCookieName = "dsession"
 	// sessionFormat leads every signed payload. The person's email is base64url-encoded so its
 	// dots cannot be read as the payload's separators; a cookie of the earlier shape, a bare
 	// GitHub login with three fields after it, has a part count of its own and never verifies.
@@ -153,8 +155,13 @@ func (k SigningKeys) VerifyFor(purpose, payload, signature string) bool {
 }
 
 // anyKeySigned reports whether signature is the lowercase hex of macOf(key) for any key of the
-// set; a signature that is not hex is no key's.
+// set. Any other spelling is no key's: a signature that is not hex, and one in uppercase or mixed
+// case although it decodes to a key's MAC (hex.DecodeString reads either case). One signed value
+// thus has one accepted spelling, the lowercase every signer writes (hex.EncodeToString).
 func (k SigningKeys) anyKeySigned(signature string, macOf func(key string) []byte) bool {
+	if strings.ContainsFunc(signature, isNotLowercaseHex) {
+		return false
+	}
 	sigBytes, err := hex.DecodeString(signature)
 	if err != nil {
 		return false
@@ -166,6 +173,11 @@ func (k SigningKeys) anyKeySigned(signature string, macOf func(key string) []byt
 		matched = hmac.Equal(sigBytes, macOf(key)) || matched
 	}
 	return matched
+}
+
+// isNotLowercaseHex reports whether r is outside the digits hex.EncodeToString writes: 0-9 and a-f.
+func isNotLowercaseHex(r rune) bool {
+	return (r < '0' || r > '9') && (r < 'a' || r > 'f')
 }
 
 // purposeMAC is payload's HMAC-SHA256 under the key deriveKey derives from the signing key key
@@ -180,20 +192,21 @@ func purposeMAC(purpose, payload, key string) []byte {
 // by email, signed with keys' current key, Secure when secure is true (cmd/dispatch:
 // DISPATCH_INSECURE_COOKIE unset). keys must not be empty.
 func IssueSessionCookie(email string, generation int64, keys SigningKeys, secure bool) string {
-	expiry := time.Now().Add(time.Duration(sessionMaxAgeSeconds) * time.Second).UnixMilli()
+	return sessionCookieHeader(sessionCookieValue(email, generation, keys), secure)
+}
+
+// sessionCookieValue is the value of a 30-day session cookie of email at generation, signed with
+// keys' current key: the same v2 shape every build reads, which a principal cookie binds by its
+// exact bytes (IssuePrincipalSession).
+func sessionCookieValue(email string, generation int64, keys SigningKeys) string {
+	expiry := time.Now().Add(time.Duration(SessionMaxAgeSeconds) * time.Second).UnixMilli()
 	payload := sessionPayload(base64.RawURLEncoding.EncodeToString([]byte(email)), strconv.FormatInt(generation, 10), strconv.FormatInt(expiry, 10))
-	value := fmt.Sprintf("%s.%s", payload, hex.EncodeToString(mac(payload, keys.keys[0])))
-	attrs := []string{
-		fmt.Sprintf("%s=%s", sessionCookieName, value),
-		"HttpOnly",
-		"Path=/",
-		"SameSite=Strict",
-		fmt.Sprintf("Max-Age=%d", sessionMaxAgeSeconds),
-	}
-	if secure {
-		attrs = append(attrs, "Secure")
-	}
-	return strings.Join(attrs, "; ")
+	return fmt.Sprintf("%s.%s", payload, hex.EncodeToString(mac(payload, keys.keys[0])))
+}
+
+// sessionCookieHeader is the Set-Cookie header value that sets the session cookie to value.
+func sessionCookieHeader(value string, secure bool) string {
+	return cookieHeader(sessionCookieName, value, SessionMaxAgeSeconds, secure)
 }
 
 func sessionPayload(encodedEmail, generation, expiry string) string {
@@ -203,17 +216,7 @@ func sessionPayload(encodedEmail, generation, expiry string) string {
 // ClearSessionCookie returns a Set-Cookie header value that immediately
 // invalidates the dsession cookie, Secure when secure is true.
 func ClearSessionCookie(secure bool) string {
-	attrs := []string{
-		fmt.Sprintf("%s=", sessionCookieName),
-		"HttpOnly",
-		"Path=/",
-		"SameSite=Strict",
-		"Max-Age=0",
-	}
-	if secure {
-		attrs = append(attrs, "Secure")
-	}
-	return strings.Join(attrs, "; ")
+	return cookieHeader(sessionCookieName, "", 0, secure)
 }
 
 // Session is the signed browser session identity, the person's email, and its server-revocable

@@ -42,7 +42,9 @@ func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 	var held []record.HeldIssue
 	var blocked []record.BlockedIssue
 	inTx(t, pool, func(tx pgx.Tx) {
-		reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
+		reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
+			return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
+		})
 		if err != nil {
 			t.Fatalf("read the tick's rows: %v", err)
 		}
@@ -57,12 +59,12 @@ func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 	}
 }
 
-// The repair of a role behind the entry its phases row names (owedEntryRoles, which the entry
+// The repair of a role behind the entry it stands on (owedEntryRoles, which the entry
 // sweep and every admission pass send through resumeSlottedWorkers) starts no role of a parent
 // waiting in awaiting_children (dispatch://INFRA-3320 R11): that phase has no worker
 // (workflow.OpenStepsOf), so the selection passes over it. The parent here even holds a slot
 // row, which puts it among the repair's candidates, and its implementer's claim stands behind the
-// entry its phases row names. The control is the same record in implementing, whose implementer
+// entry its run stands on. The control is the same record in implementing, whose implementer
 // the sweep sends that entry's work.
 func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
 	t.Parallel()
@@ -86,8 +88,8 @@ func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
 			})
 			token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
 			markGivenEntry(t, pool, token, seededEntry-1)
-			spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token, Entry: seededEntry,
-				EntryTask: seededEntryTask(spParent), EntryRaisedAt: fixedNow.Add(-time.Hour)})
+			seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token},
+				seededEntry, seededEntryTask(spParent), fixedNow.Add(-time.Hour))
 
 			var owes bool
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -203,9 +205,9 @@ func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
 }
 
 // R11's root that the controller moved to the backlog while it waited on its children: the
-// controller sets it back to todo once an open child stands under it, which is the controller
-// skill's rule (skills/legion-controller), outside this package. From that todo the daemon's half
-// follows: the root waits in the admission line at todo for a slot, as any re-admitted root does,
+// controller sets it back to todo once an open child stands under it, an action outside this
+// package. From that todo the daemon's half follows: the root waits in the admission line at todo
+// for a slot, as any re-admitted root does,
 // and holds that slot only until its design gate opens and its first phase waits on its open
 // child. The cap's one slot is another tree's issue's when the todo is applied, so the re-admitted
 // root stands in the line holding none; once that issue leaves the workflow the next pass admits
@@ -299,8 +301,7 @@ func TestARestartBetweenTheMoveAndTheReturnChangesNothing(t *testing.T) {
 	given := "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
 	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 3,
-		EntryTask: given, EntryRaisedAt: fixedNow.Add(-time.Hour)})
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
 	spPass(t, pool, quiet(t, 2))

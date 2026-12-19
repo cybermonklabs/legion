@@ -31,6 +31,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -39,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -97,8 +99,8 @@ type fleetRig struct {
 	t *testing.T
 	// ctx is the rig's own calls' context — its sweeps, ticks and reads — with a
 	// hold mark of its own, as the orphan sweep's goroutine has in production
-	// (store.ForConcurrentWorker(s.supervisor.ctx)), so the pool refuses one of those calls a
-	// second connection while another holds one (store.ErrNestedAcquire). It is the mark of one
+	// (pg.Worker(s.supervisor.ctx, pg.ClassSupervise)), so the pool refuses one of those calls a
+	// second connection while another holds one (poolguard.ErrNestedAcquire). It is the mark of one
 	// sequential flow: a goroutine a test starts beside it takes worker() instead. On an unmarked
 	// context the pool refuses nothing, and a rig built on one passes whatever its calls do
 	// (TestTheFleetRigsGuardRefusesASecondConnectionOfItsOwnContext).
@@ -132,11 +134,11 @@ type fleetRig struct {
 type fleetWiring func(sup *supervisor)
 
 // adoptingWithNoBackgroundRead wires two of the three dependencies the daemon gives its supervisor
-// for the working copy an issue's roles share (daemon.go): an App identity per role, under which a
-// phase task's send adopts that working copy first (supervise's adopts), and the daemon's own
-// answer to which claim of an issue is in a turn (claimInTurn), which holds such a send while
-// another role works there. The identity stands in for the one adoptIdentity mints, named for the
-// role's App, as newIssueRig's is.
+// for the working copy an issue's roles share (daemon_supervision.go): an App identity per role,
+// under which a phase task's send adopts that working copy first (supervise's adopts), and the
+// daemon's own answer to which claim of an issue is in a turn (claimInTurn), which holds such a
+// send while another role works there. The identity stands in for the one adoptIdentity mints,
+// named for the role's App, as newIssueRig's is.
 //
 // It leaves out the third, the background read (claimBackgroundWork), for a rig whose agents send
 // no activity report (adoption_builders_test.go's adoptionRig): there a claim whose turn has just
@@ -149,10 +151,11 @@ func adoptingWithNoBackgroundRead(sup *supervisor) {
 	sup.deps.IssueInTurn = sup.claimInTurn
 }
 
-// adoptingAsTheDaemonDoes wires all three as daemon.go does: adoptingWithNoBackgroundRead's two,
-// and the background read (claimBackgroundWork) over each launch's report in the store the
-// supervisor was built over (Deps.ClaimActivity, store.Store.ClaimActivity). A restart's wiring
-// reads the store of the supervisor that restart builds.
+// adoptingAsTheDaemonDoes wires all three as daemon_supervision.go does:
+// adoptingWithNoBackgroundRead's two, and the background read (claimBackgroundWork) over each
+// launch's report in the store the supervisor was built over (Deps.ClaimActivity,
+// store.Store.ClaimActivity). A restart's wiring reads the store of the supervisor that restart
+// builds.
 func adoptingAsTheDaemonDoes(sup *supervisor) {
 	adoptingWithNoBackgroundRead(sup)
 	sup.deps.ClaimActivity = sup.store.ClaimActivity
@@ -211,7 +214,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 	rt := fake.NewRuntime()
 	rt.Now = clock.Now
 	conns := fake.NewConns()
-	sup := newSupervisor(ctx, st, podUpdateProject, t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, podUpdateProject, "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -219,10 +222,10 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
 		// Each goroutine a machine starts — a timer's firing, a prompt's send — takes a mark of its
-		// own, as the daemon gives it (daemon.go's supervise.Deps). A restart copies these Deps
-		// onto a supervisor built on the rig's own mark (restart), where a machine without it would
-		// share that mark (Machine.worker) and collide with the rig's own reads.
-		Worker: store.ForConcurrentWorker,
+		// own, as the daemon gives it (daemon_supervision.go's supervise.Deps). A restart copies
+		// these Deps onto a supervisor built on the rig's own mark (restart), where a machine
+		// without it would share that mark (Machine.worker) and collide with the rig's own reads.
+		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	if wire != nil {
 		wire(sup)
@@ -241,7 +244,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		conns.Register(token, workers[token])
 	}
 	records := record.NewStore()
-	rig := &fleetRig{t: t, ctx: store.ForConcurrentWorker(ctx), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
+	rig := &fleetRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
 		grants: credential.New(nil), handoffs: &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}},
 		tokens: tokens, workers: workers, pods: pods, noPod: map[string]bool{}, wire: wire}
 	rig.s = &supervision{
@@ -299,11 +302,11 @@ func (r *fleetRig) tick() {
 
 // worker is the context of a goroutine a test starts beside the rig's own calls — a machine's
 // Handle while the runtime holds its Resume — with a hold mark of its own
-// (store.ForConcurrentWorker), as each of production's goroutines takes. On r.ctx the two would
+// (pg.Worker), as each of production's goroutines takes. On r.ctx the two would
 // share one mark: the goroutine's transaction would set it, and the pool would refuse the rig's
-// next read a connection the read does not hold (store.ErrNestedAcquire).
+// next read a connection the read does not hold (poolguard.ErrNestedAcquire).
 func (r *fleetRig) worker() context.Context {
-	return store.ForConcurrentWorker(r.ctx)
+	return pg.Worker(r.ctx, pg.ClassSupervise)
 }
 
 // The fleet rig's own context carries a hold mark, so the pool refuses a second connection to a
@@ -336,9 +339,9 @@ func TestTheFleetRigsGuardRefusesASecondConnectionOfItsOwnContext(t *testing.T) 
 		what string
 		ctx  context.Context
 	}{{"the rig's own read", rig.ctx}, {"a read on the restarted supervisor's context, a machine goroutine's with no Deps.Worker", rig.sup.ctx}} {
-		if _, err := rig.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, store.ErrNestedAcquire) {
+		if _, err := rig.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Fatalf("%s while the planted holder holds a connection = %v, want %v: that context carries no hold mark, so no test of this rig can catch a goroutine that shares it",
-				shared.what, err, store.ErrNestedAcquire)
+				shared.what, err, poolguard.ErrNestedAcquire)
 		}
 	}
 	if rig.sup.deps.Worker == nil {
@@ -377,7 +380,7 @@ func (r *fleetRig) restart() *fleetRig {
 	rt := fake.NewRuntime()
 	rt.Now = r.clock.Now
 	conns := fake.NewConns()
-	sup := newSupervisor(r.ctx, st, podUpdateProject, r.t.TempDir(), quietLogger())
+	sup := newSupervisor(r.ctx, st, podUpdateProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = r.sup.deps
 	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = rt, conns, st
 	// The copy carries the first supervisor's wiring, whose answers read that supervisor's
@@ -547,6 +550,9 @@ func (d *fleetHandoffs) ListChildren(context.Context, string) ([]dispatch.IssueS
 func (d *fleetHandoffs) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
+func (d *fleetHandoffs) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
 func (d *fleetHandoffs) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
@@ -558,7 +564,7 @@ func (d *fleetHandoffs) SetStatusMarked(ctx context.Context, issue dispatch.Issu
 }
 func (d *fleetHandoffs) HandOver(context.Context, dispatch.Issue, string) error    { return nil }
 func (d *fleetHandoffs) ReleaseClaim(context.Context, string) error                { return nil }
-func (d *fleetHandoffs) PostMessage(context.Context, string, string) error         { return nil }
+func (d *fleetHandoffs) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *fleetHandoffs) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
 func (d *fleetHandoffs) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
@@ -579,7 +585,7 @@ func (d *fleetHandoffs) PutStepExperiment(context.Context, string, string, dispa
 func (d *fleetHandoffs) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (d *fleetHandoffs) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *fleetHandoffs) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 func (d *fleetHandoffs) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {

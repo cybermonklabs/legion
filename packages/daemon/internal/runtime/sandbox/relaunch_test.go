@@ -73,73 +73,96 @@ func expectSteps(t *testing.T, got []string, want ...string) {
 }
 
 // A first launch creates the issue Sandbox Suspended, writes the init-only and every role-private
-// Secret — each role's holding its launcher token and the two gh files of its own App's token,
-// hosts.yml parsing back to that token — then sets it Running. The returned locator addresses only
-// the requested role process in the shared pod.
+// Secret — each role's holding its launcher token, the two gh files of its own App's token,
+// hosts.yml parsing back to that token, and the deployment's trusted list as the push step reads
+// it, one URL a line, the empty list too — then sets it Running. The returned locator addresses
+// only the requested role process in the shared pod.
 func TestSpawnCreatesTheIssueSandboxAndRoleLocator(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil)
-	spec := workerSpec(t)
-	loc := g.spawn(spec)
-	name := SandboxName(workerToken)
-	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "run", "record addresses")
-	for _, w := range g.writes() {
-		if w.verb == "create" && w.resource == "sandboxes" {
-			if mode, _, _ := unstructured.NestedString(w.object.(*unstructured.Unstructured).Object, "spec", "operatingMode"); mode != modeSuspended {
-				t.Fatalf("created the sandbox %s, want Suspended", mode)
+	for _, tc := range []struct {
+		name string
+		list []string
+		want string
+	}{
+		{"a deployment trusting no repository", []string{}, ""},
+		{"a deployment trusting two", []string{"https://github.com/cybermonklabs/legion.git", "git@git.example.test:acme/widgets.git"},
+			"https://github.com/cybermonklabs/legion.git\ngit@git.example.test:acme/widgets.git\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(func(o *Options) { o.PrepushRepositories = tc.list }))
+			spec := workerSpec(t)
+			loc := g.spawn(spec)
+			name := SandboxName(workerToken)
+			expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "run", "record addresses")
+			for _, w := range g.writes() {
+				if w.verb == "create" && w.resource == "sandboxes" {
+					if mode, _, _ := unstructured.NestedString(w.object.(*unstructured.Unstructured).Object, "spec", "operatingMode"); mode != modeSuspended {
+						t.Fatalf("created the sandbox %s, want Suspended", mode)
+					}
+				}
 			}
-		}
-	}
-	pod := g.pod(name)
-	if err := loc.Validate(); err != nil || loc.Sandbox.PodUID != string(pod.UID) || loc.Runtime != runtime.RuntimeSandbox ||
-		loc.Sandbox.Name != name || loc.Sandbox.Container != workerContainer || loc.Sandbox.Generation != spec.Generation ||
-		loc.Incarnation != runtime.SandboxIncarnation(string(pod.UID), spec.Generation) || loc.Claim != workerToken {
-		t.Fatalf("locator %+v (%v), want the tester process in issue pod uid %s", loc, err, pod.UID)
-	}
-	provision := g.secret(secretName(name))
-	if string(provision.Data[provisionTokenKey]) != "ghs_provision_sjawhar" {
-		t.Fatalf("provision secret data %v", provision.Data)
-	}
-	secret := g.secret(roleSecretName(name, spec.Role))
-	wantKeys := []string{LauncherTokenFile, GitHubConfigKey("acme"), GitHubConfigKey("sjawhar"), GitHubDefaultKey,
-		GitHubHostsKey("acme"), GitHubHostsKey("sjawhar"), GitHubPairsKey}
-	slices.Sort(wantKeys)
-	if keys := slices.Sorted(maps.Keys(secret.Data)); !slices.Equal(keys, wantKeys) || len(secret.Data[LauncherTokenFile]) == 0 ||
-		string(secret.Data[GitHubConfigKey("sjawhar")]) != ghconfig.Config || string(secret.Data[GitHubDefaultKey]) != "sjawhar" ||
-		len(secret.Data[GitHubPairsKey]) != 0 {
-		t.Fatalf("role secret keys %v, want the launcher token, the default owner sjawhar, each owner's two gh files and an empty renames file %v", keys, wantKeys)
-	}
-	for owner, want := range map[string]string{"sjawhar": staticCredentialToken(spec.Role), "acme": staticOwnerToken(spec.Role, "acme")} {
-		if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != want {
-			t.Fatalf("the tester's %s hosts.yml holds token %q (%v), want %q", owner, token, err, want)
-		}
-	}
-	var start shimwire.LauncherStart
-	for _, frame := range g.sent(workerToken) {
-		if s, ok := frame.(shimwire.LauncherStart); ok {
-			start = s
-		}
-	}
-	if start.Files["ENVOY_TOKEN"] != "envoy-bearer" || start.Files[bootTokenKey] != spec.BootToken {
-		t.Fatalf("the tester's start command carries files %v", slices.Sorted(maps.Keys(start.Files)))
-	}
-	if owner := secret.OwnerReferences; len(owner) != 1 || owner[0].UID != g.sandbox(name).UID || owner[0].Kind != "Sandbox" {
-		t.Fatalf("secret owners %+v, want the issue sandbox", owner)
+			pod := g.pod(name)
+			if err := loc.Validate(); err != nil || loc.Sandbox.PodUID != string(pod.UID) || loc.Runtime != runtime.RuntimeSandbox ||
+				loc.Sandbox.Name != name || loc.Sandbox.Container != workerContainer || loc.Sandbox.Generation != spec.Generation ||
+				loc.Incarnation != runtime.SandboxIncarnation(string(pod.UID), spec.Generation) || loc.Claim != workerToken {
+				t.Fatalf("locator %+v (%v), want the tester process in issue pod uid %s", loc, err, pod.UID)
+			}
+			provision := g.secret(secretName(name))
+			if string(provision.Data[provisionTokenKey]) != "ghs_provision_sjawhar" {
+				t.Fatalf("provision secret data %v", provision.Data)
+			}
+			for _, role := range podKindFor(spec.Role).roles(g.r.issueRoles) {
+				secret := g.secret(roleSecretName(name, role))
+				wantKeys := []string{LauncherTokenFile, GitHubConfigKey("acme"), GitHubConfigKey("sjawhar"), GitHubDefaultKey,
+					GitHubHostsKey("acme"), GitHubHostsKey("sjawhar"), GitHubPairsKey, PrepushRepositoriesKey}
+				slices.Sort(wantKeys)
+				if keys := slices.Sorted(maps.Keys(secret.Data)); !slices.Equal(keys, wantKeys) || len(secret.Data[LauncherTokenFile]) == 0 ||
+					string(secret.Data[GitHubConfigKey("sjawhar")]) != ghconfig.Config || string(secret.Data[GitHubDefaultKey]) != "sjawhar" ||
+					len(secret.Data[GitHubPairsKey]) != 0 {
+					t.Fatalf("%s's role secret keys %v, want the launcher token, the default owner sjawhar, each owner's two gh files, an empty renames file and the trusted list %v", role, keys, wantKeys)
+				}
+				if got := string(secret.Data[PrepushRepositoriesKey]); got != tc.want {
+					t.Errorf("%s's Secret holds the trusted list %q, want %q: the deployment's list, one URL a line", role, got, tc.want)
+				}
+			}
+			secret := g.secret(roleSecretName(name, spec.Role))
+			for owner, want := range map[string]string{"sjawhar": staticCredentialToken(spec.Role), "acme": staticOwnerToken(spec.Role, "acme")} {
+				if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != want {
+					t.Fatalf("the tester's %s hosts.yml holds token %q (%v), want %q", owner, token, err, want)
+				}
+			}
+			var start shimwire.LauncherStart
+			for _, frame := range g.sent(workerToken) {
+				if s, ok := frame.(shimwire.LauncherStart); ok {
+					start = s
+				}
+			}
+			if start.Files["ENVOY_TOKEN"] != "envoy-bearer" || start.Files[bootTokenKey] != spec.BootToken {
+				t.Fatalf("the tester's start command carries files %v", slices.Sorted(maps.Keys(start.Files)))
+			}
+			if owner := secret.OwnerReferences; len(owner) != 1 || owner[0].UID != g.sandbox(name).UID || owner[0].Kind != "Sandbox" {
+				t.Fatalf("secret owners %+v, want the issue sandbox", owner)
+			}
+		})
 	}
 }
 
 // The controller's one Secret holds the review App's gh bundle beside its launcher token: the
 // controller acts as the review App (appauth.AppRoleFor), so its launch mints a credential and its
-// pod projects it at a gh volume like a workflow role's.
+// pod projects it at a gh volume like a workflow role's, the trusted list among it.
 func TestTheControllersSecretHoldsTheReviewAppsGhFilesBesideTheLauncherToken(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	g.spawn(controllerSpec(t))
 	name := SandboxName(controllerToken)
 	secret := g.secret(roleSecretName(name, claim.RoleController))
-	if secret == nil || len(secret.Data) != 7 || len(secret.Data[LauncherTokenFile]) == 0 || string(secret.Data[GitHubDefaultKey]) != "sjawhar" ||
+	if secret == nil || len(secret.Data) != 8 || len(secret.Data[LauncherTokenFile]) == 0 || string(secret.Data[GitHubDefaultKey]) != "sjawhar" ||
 		len(secret.Data[GitHubHostsKey("sjawhar")]) == 0 || len(secret.Data[GitHubConfigKey("acme")]) == 0 {
-		t.Fatalf("the controller's Secret holds %v, want the launcher token, the default, the bundle's renames and the review App's gh files of each owner", secret)
+		t.Fatalf("the controller's Secret holds %v, want the launcher token, the default, the bundle's renames, the trusted list and the review App's gh files of each owner", secret)
+	}
+	if _, listed := secret.Data[PrepushRepositoriesKey]; !listed {
+		t.Errorf("the controller's Secret holds no %s, want the trusted list beside the renames", PrepushRepositoriesKey)
 	}
 	found := false
 	for _, volume := range g.pod(name).Spec.Volumes {
@@ -1342,15 +1365,31 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 
 // A launch that fails after setting its Sandbox Running sets it Suspended again before returning:
 // the claim is a launch failure now, and a pod the controller created later would run a valid
-// token for a claim nothing supervises.
+// token for a claim nothing supervises. The launch's waits run on the rig's fake clock, moved past
+// the boot timeout only once the wait for the new pod is armed, so the failure is that wait's: on
+// the real clock a loaded runner could run out an earlier wait of the launch first, the wait for
+// its previous pod or for the repository cache, within the same 300ms.
 func TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended(t *testing.T) {
 	t.Parallel()
+	fc := clocktest.New(rigNow)
 	g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = 300 * time.Millisecond }))
+	g.r.clock = fc
 	g.setHold(true)
-	if _, err := g.r.Spawn(g.ctx, workerSpec(t)); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
+	result := make(chan error, 1)
+	go func() { _, err := g.r.Spawn(g.ctx, workerSpec(t)); result <- err }()
+	name := SandboxName(workerToken)
+	// The launch writes its Running patch only once every earlier wait of the launch has ended, and
+	// arms the wait for its new pod after it, so once the store holds the Running Sandbox the one
+	// deadline at the boot timeout still to come is that wait's.
+	g.eventually("the store to hold the Running Sandbox", func() bool {
+		s, err := g.r.storedSandbox(name)
+		return err == nil && s != nil && s.mode() == modeRunning
+	})
+	awaitArmedAt(t, fc, "the launch's wait for its new pod", fc.Now().Add(g.r.bootTimeout), nil)
+	fc.Advance(g.r.bootTimeout)
+	if err := testwait.Receive(t, "the launch", result); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
 		t.Fatalf("Spawn: %v, want the new pod's timeout", err)
 	}
-	name := SandboxName(workerToken)
 	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "run", "suspend")
 	if mode := g.sandbox(name).mode(); mode != modeSuspended {
 		t.Fatalf("the failed launch left its sandbox %s", mode)
@@ -1509,11 +1548,11 @@ func TestAFailedStepOfAnIssuePodsProvisioningReleasesThePodsTurn(t *testing.T) {
 		},
 		"a role's github credential mint": {
 			fail: func(t *testing.T, failed *atomic.Bool) (rigOption, func(g *rig) runtime.SpawnSpec) {
-				credential := func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+				credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 					if failed.CompareAndSwap(false, true) {
 						return ghconfig.Bundle{}, errors.New("no installation token: GitHub is down")
 					}
-					return staticCredential(ctx, role, repo)
+					return staticCredential(ctx, issue, role, repo)
 				}
 				return withOptions(func(o *Options) { o.GitHubBundles = appauth.BundlesOf(credential) }), func(*rig) runtime.SpawnSpec { return rootSpec(t) }
 			},
@@ -2295,7 +2334,30 @@ func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim
 
 func (*supervisedSandboxStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
+func (s *supervisedSandboxStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+	c := &s.claim
+	if c.Token != token || !hold.Matches(c.Locator) ||
+		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
+		(c.PodReplacement != (supervise.PodReplacementHold{}) && c.PodReplacement != hold) {
+		return false, nil
+	}
+	c.PodReplacement = hold
+	return true, nil
+}
+
+func (s *supervisedSandboxStore) ReleasePodReplacement(_ context.Context, token claim.Token, hold supervise.PodReplacementHold) error {
+	if c := &s.claim; c.Token == token && c.PodReplacement == hold && hold.Matches(c.Locator) {
+		c.PodReplacement = supervise.PodReplacementHold{}
+	}
+	return nil
+}
+
 func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) error {
+	held := s.claim.PodReplacement
+	c.PodReplacement = supervise.PodReplacementHold{}
+	if held.Matches(c.Locator) {
+		c.PodReplacement = held
+	}
 	s.claim = c
 	return nil
 }
@@ -2309,13 +2371,11 @@ func (*supervisedSandboxStore) PutDelivery(context.Context, claim.Token, supervi
 }
 
 func (s *supervisedSandboxStore) PutClaimAndDelivery(_ context.Context, c supervise.Claim, _ supervise.Delivery) error {
-	s.claim = c
-	return nil
+	return s.PutClaim(context.Background(), c)
 }
 
 func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.Claim, _ string) error {
-	s.claim = c
-	return nil
+	return s.PutClaim(context.Background(), c)
 }
 
 // MarkDeliveryRan marks nothing: this store keeps no delivery.

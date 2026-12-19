@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -167,8 +169,8 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 // A plan document can define a role with a plan_role block, and a version read lists it beside the
 // plan's tasks: the role's name as the block's id, its type and model as its attributes, and a
 // byte range whose markdown holds its body, the role's prompt, headings and lists included. This
-// build, at block schema version 15, reads plan_role from version 13 and creates it only from
-// version 16 (pmdoc/schema/blocks.json), so the upload is first refused as this release refuses it:
+// build reads plan_role from version 13 and creates it only from the version after its own
+// (pmdoc/schema/blocks.json), so the upload is first refused as this release refuses it:
 // 400 INVALID_MARKDOWN, saying this build reads the block but cannot write it yet. The same server
 // then takes the upload once the process creates what its manifest stages for the next version
 // (pmdoc.CreateStagedForTest), as the release that creates plan_role would, and the read is proved
@@ -440,8 +442,8 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 	newerContent := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT", "parent")
 
-	requireVersionBlocksFixture(t, "plan-with-parent.json", read.Body.Bytes(), sameVersionRead)
-	requireVersionBlocksFixture(t, "older-build-newer-content.json", newerContent.Body.Bytes(), func(fixture, answer []byte) bool {
+	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-parent.json", read.Body.Bytes(), sameVersionRead)
+	requireCommittedFixture(t, versionBlocksFixtures, "older-build-newer-content.json", newerContent.Body.Bytes(), func(fixture, answer []byte) bool {
 		var held, served any
 		return json.Unmarshal(fixture, &held) == nil && json.Unmarshal(answer, &served) == nil && reflect.DeepEqual(held, served)
 	})
@@ -535,7 +537,7 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	newerContent := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT", "owner")
 
-	requireVersionBlocksFixture(t, "plan-with-owner.json", read.Body.Bytes(), sameVersionRead)
+	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-owner.json", read.Body.Bytes(), sameVersionRead)
 }
 
 // versionBlocksProcess is one Dispatch process on database, with a document service of its own,
@@ -619,21 +621,22 @@ func sameVersionRead(fixture, answer []byte) bool {
 	return held.Markdown == served.Markdown && reflect.DeepEqual(blocksBesideTheirTokens(*held.Blocks), blocksBesideTheirTokens(*served.Blocks))
 }
 
-// requireVersionBlocksFixture writes answer to the fixture name under -update (updateFixtures),
-// indented and ending in one line feed, and otherwise requires the committed fixture and answer
-// to be the same answer by same. The answer's own trailing white space, the line feed a JSON
-// encoder ends a body with, is dropped before the indent, which would keep it.
-func requireVersionBlocksFixture(t *testing.T, name string, answer []byte, same func(fixture, answer []byte) bool) {
+// requireCommittedFixture writes answer, a JSON value, to the fixture name in dir under -update
+// (updateFixtures), indented and ending in one line feed, and otherwise requires the committed
+// fixture and that written form to be the same answer by same. The answer's own trailing white
+// space, the line feed a JSON encoder ends a body with, is dropped before the indent, which would
+// keep it.
+func requireCommittedFixture(t *testing.T, dir, name string, answer []byte, same func(fixture, answer []byte) bool) {
 	t.Helper()
-	path := filepath.Join(versionBlocksFixtures, name)
+	path := filepath.Join(dir, name)
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, bytes.TrimSpace(answer), "", "  "); err != nil {
+		t.Fatalf("indent the answer for %s: %v", name, err)
+	}
+	indented.WriteByte('\n')
 	if *updateFixtures {
-		var indented bytes.Buffer
-		if err := json.Indent(&indented, bytes.TrimSpace(answer), "", "  "); err != nil {
-			t.Fatalf("indent the answer for %s: %v", name, err)
-		}
-		indented.WriteByte('\n')
-		if err := os.MkdirAll(versionBlocksFixtures, 0o755); err != nil {
-			t.Fatalf("make the fixture directory: %v", err)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("make the fixture directory %s: %v", dir, err)
 		}
 		if err := os.WriteFile(path, indented.Bytes(), 0o644); err != nil {
 			t.Fatalf("write %s: %v", path, err)
@@ -645,7 +648,147 @@ func requireVersionBlocksFixture(t *testing.T, name string, answer []byte, same 
 	if err != nil {
 		t.Fatalf("read %s, which -update writes: %v", path, err)
 	}
-	if !same(fixture, answer) {
-		t.Fatalf("%s is not what this build answers. Write it again with -update.\nfixture: %s\nanswer:  %s", path, fixture, answer)
+	if !same(fixture, indented.Bytes()) {
+		t.Fatalf("%s is not what this build answers. Write it again with -update.\nfixture: %s\nanswer:  %s", path, fixture, indented.Bytes())
 	}
+}
+
+// sizedPlanLists is the skills and docs attributes of the task of each plan sizedPlanText writes.
+const sizedPlanLists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\""
+
+// sizedPlanText is a plan.md whose one task, task, holds size and sizedPlanLists.
+func sizedPlanText(size string) string {
+	return ":::plan_task{#task size=\"" + size + "\"" + sizedPlanLists + "}\nBody.\n:::\n"
+}
+
+// Each read that lists a typed block's attributes gives a task's size as the JSON number of whole
+// minutes the plan document spells (size="90"), and every other attribute as a JSON string: GET
+// /api/v1/artifacts/{id}/blocks, GET /api/v1/artifacts/{id}/versions/{n}?blocks=true, and /api/v2's
+// version and document reads with include=blocks. This build, at block schema version 18, reads
+// size from version 16 and creates it in the integer form only from 19 (pmdoc/schema/blocks.json),
+// so it takes an upload of a size as the version-16 build of the release before does, 1h30m among
+// them, and writes it as that build does (size="90m"). The same server, once the process creates
+// what its manifest stages (pmdoc.CreateStagedForTest), as the build that creates size would,
+// refuses a size that is no whole number of minutes from 1 to contracts.MinutesAttributeMax, the
+// unit form among them, and writes the plain integer.
+func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
+	// Not parallel: the hook that lets the second upload create size is process-wide.
+	handler := newTestHandler(t)
+	issue := createArtifactIssue(t, handler)
+	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+	before := createIssueDocument(t, handler, issue.Key, "plan-before-the-raise.md", sizedPlanText("1h30m"))
+	if live, _ := documentTexts(t, handler, before.ID); !strings.Contains(live, ` size="90m" `) {
+		t.Errorf("the text read of the plan uploaded with size=\"1h30m\" answers:\n%s\nwant the size written as size=\"90m\"", live)
+	}
+	for _, target := range []string{
+		"/api/v1/artifacts/" + before.ID + "/blocks",
+		"/api/v1/artifacts/" + before.ID + "/versions/1?blocks=true",
+	} {
+		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+			t.Errorf("GET %s lists the task's attributes %v, want %v", target, got, want)
+		}
+	}
+	testcleanup.Add(t, pmdoc.CreateStagedForTest())
+	for _, size := range []string{"90m", "1h30m", "30s", "1.5", "-1", "+5", "0", fmt.Sprint(contracts.MinutesAttributeMax + 1)} {
+		refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText(size)})
+		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax))
+	}
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md", sizedPlanText("90"))
+	for _, target := range []string{
+		"/api/v1/artifacts/" + plan.ID + "/blocks",
+		"/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true",
+		"/api/v2/artifacts/" + plan.ID + "/versions/1?include=blocks",
+		"/api/v2/artifacts/" + plan.ID + "?include=blocks",
+	} {
+		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+			t.Errorf("GET %s lists the task's attributes %v, want %v", target, got, want)
+		}
+	}
+}
+
+// A plan a build of block schema version 16 of the release before stored, at renderer version 9,
+// holds its task's size as the total minutes followed by one `m` (size="90m"), any whole count
+// (pmdoc's parseStoredTypedAttributeValue). Each read of that version lists the size as the JSON
+// number of the count it spells, a count outside 1 to contracts.MinutesAttributeMax among them: GET
+// /api/v1/artifacts/{id}/versions/{n}?blocks=true and /api/v2's version read with include=blocks.
+// This build cannot create size yet, so it writes a size the document holds back in that stored
+// form, and the document's text read spells it so, whether it serves the stored text or renders
+// the document.
+func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
+	// Not parallel: the hook that lets the upload create size is process-wide.
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createArtifactIssue(t, handler)
+	stamp := pmdoc.RendererVersion
+	for _, count := range []string{"90", "0", "12000"} {
+		// Only a build that creates size writes one; the reads below are this build's.
+		restore := pmdoc.CreateStagedForTest()
+		testcleanup.Add(t, restore)
+		plan := createIssueDocument(t, handler, issue.Key, "plan-"+count+".md", sizedPlanText("90"))
+		restore()
+		written := versionText(t, database, plan.ID, 1)
+		stored := strings.Replace(written, `size="90"`, `size="`+count+`m"`, 1)
+		if stored == written {
+			t.Fatalf("version 1 of the plan holds no size=\"90\" to store in the unit form:\n%s", written)
+		}
+		storeVersionAs(t, database, plan.ID, 1, stored, &stamp)
+		want := map[string]string{"size": count, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+		for _, target := range []string{
+			"/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true",
+			"/api/v2/artifacts/" + plan.ID + "/versions/1?include=blocks",
+		} {
+			if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+				t.Errorf("GET %s of the version stored with size=\"%sm\" lists the task's attributes %v, want %v", target, count, got, want)
+			}
+		}
+		if count != "90" {
+			continue
+		}
+		if live, _ := documentTexts(t, handler, plan.ID); !strings.Contains(live, ` size="90m" `) {
+			t.Errorf("the text read of the plan stored with size=\"90m\" answers:\n%s\nwant the size written back as size=\"90m\"", live)
+		}
+	}
+}
+
+// servedTaskAttributes is each attribute of the one plan_task block the answer to GET target
+// lists, by its name, as the raw JSON of its value. The answer is a list of blocks, or an object
+// whose blocks member is one.
+func servedTaskAttributes(t *testing.T, handler http.Handler, target string) map[string]string {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	type servedBlock struct {
+		Type       string `json:"type"`
+		Attributes []struct {
+			Name  string          `json:"name"`
+			Value json.RawMessage `json:"value"`
+		} `json:"attributes"`
+	}
+	body := response.Body.Bytes()
+	var blocks []servedBlock
+	if err := json.Unmarshal(body, &blocks); err != nil {
+		var wrapped struct {
+			Blocks *[]servedBlock `json:"blocks"`
+		}
+		if err := json.Unmarshal(body, &wrapped); err != nil || wrapped.Blocks == nil {
+			t.Fatalf("GET %s answers %s, which lists no blocks: %v", target, body, err)
+		}
+		blocks = *wrapped.Blocks
+	}
+	attributes := map[string]string{}
+	tasks := 0
+	for _, block := range blocks {
+		if block.Type != "plan_task" {
+			continue
+		}
+		tasks++
+		for _, attribute := range block.Attributes {
+			attributes[attribute.Name] = string(attribute.Value)
+		}
+	}
+	if tasks != 1 {
+		t.Fatalf("GET %s lists %d plan_task blocks, want one: %s", target, tasks, body)
+	}
+	return attributes
 }

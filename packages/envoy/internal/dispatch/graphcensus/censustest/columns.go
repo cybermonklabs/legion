@@ -1,11 +1,13 @@
 // Package censustest holds the columns of each table that projects the node and tuple store that
-// the store states (ProjectedColumns). Two tests read it: api's scan of the projected tables'
-// writers (TestNoProjectionRowIsWrittenWithoutTheStore) holds every write that makes or unmakes a
-// row of one of those tables or sets one of those columns to the store writer's call path, and
-// graphcensus's own test (TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds) holds the
-// list to the census, so a column the census compares cannot be left out of it. It is an ordinary
-// package rather than a _test.go file because Go cannot share test-only code across packages, and
-// it imports nothing of graphcensus, so graphcensus's own tests can import it.
+// the store states (ProjectedColumns). Three readers read it: the code-rule analyzer
+// projectionwrites (internal/lint/projectionwrites) holds every write of the module's Go code
+// that makes or unmakes a row of one of those tables or sets one of those columns to the store
+// writer's call path, api's TestNoProjectionRowIsWrittenWithoutTheStore holds the migrations and
+// the schema's stored functions and triggers to write no such row or column, and graphcensus's
+// own test (TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds) holds the list to the
+// census, so a column the census compares cannot be left out of it. It is an ordinary package
+// rather than a _test.go file because Go cannot share test-only code across packages, and it
+// imports nothing of graphcensus, so graphcensus's own tests can import it.
 package censustest
 
 // ProjectedColumns are the columns of each projected table that the store states, each with
@@ -90,10 +92,9 @@ var ProjectedColumns = map[string]map[string]string{
 		"to_kind":     "the link's tuple, as its far end",
 		"to_id":       "the link's tuple, as its far end",
 		"created_at":  "the link's tuple, as its time",
-		// A block_refs row's source_seq is the event that stamped it, which the backfill reads as
-		// the cause of the row's tuple and as that tuple's legacy_source_seq (graphcensus's
-		// backfillBlockRefs), and which a pass's own tuple takes from its cause where the row is
-		// stamped in the same transaction (graphstore.UncausedTuple's LegacyFromCause).
+		// source_seq is the mention's publication position, which its tuple carries as
+		// legacy_source_seq. A late index's publication event is independent of the version
+		// event the tuple keeps as its cause.
 		"source_seq": "the link's tuple, as its legacy_source_seq",
 	},
 }

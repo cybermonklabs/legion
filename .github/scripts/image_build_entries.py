@@ -46,8 +46,9 @@ PI_LEGION_BUILDS = [
 ]
 
 # `bun scripts/build.ts --out` runs the script itself, its bundles (BUNDLE_ENTRYPOINTS, through
-# buildBundles) and the Legion plugin it stages (buildLegionPlugin, which reads the skills and the
-# agents as files). Both functions return what they read: tests/build-inputs.test.ts reads them
+# buildBundles) and the Legion plugins it generates for each role (buildLegionPlugin, which reads
+# the skills and the agents as files, and reports the lockfile and manifest that pin the community
+# skills it copies). Both functions return what they read: tests/build-inputs.test.ts reads them
 # the same way.
 CLAUDE_ENVOY_BUILDS = [
     ("bundle", "packages/claude-envoy", "scripts/build.ts", ["--target", "bun"]),
@@ -70,7 +71,12 @@ WEB_BUILDS = [
     ("bundle", "packages/dispatch", "web/vite.config.ts", ["--target", "bun", "--packages", "external"]),
 ]
 
+# gen-api's bundle follows imports; buildApi runs the generator into scratch and reports the
+# committed OpenAPI entries it opens while assembling both versions.
 STAGES = [
+    ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "bun packages/contracts/scripts/gen-api.ts",
+     [("bundle", "packages/contracts", "scripts/gen-api.ts", ["--target", "bun"]),
+      ("reported", "packages/contracts", "scripts/gen-api.ts", ["buildApi"])]),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/envoy.js", PI_ENVOY_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "dist/legion.js", PI_LEGION_BUILDS),
     ("packages/daemon/docker/worker.Dockerfile", "plugin", "/repo", "scripts/build.ts --out", CLAUDE_ENVOY_BUILDS),
