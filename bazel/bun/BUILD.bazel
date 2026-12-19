@@ -4,6 +4,7 @@ exports_files(
     [
         "build.sh",
         "finalize-cyclic-bins.mjs",
+        "install-key.ts",
         "output.sh",
         "runner.sh",
     ],
@@ -100,6 +101,17 @@ bun_script_test(
     deadline = 120,
     directory = ".",
     git_index = True,
+)
+
+# The install key //:bun_install_key writes (install-key.test.ts says what each row holds): a
+# manifest edit the install does not read leaves it as it was, each input the install reads changes
+# it, and a read of an undeclared file fails.
+bun_test(
+    name = "install_key_test",
+    srcs = ["install-key.test.ts"],
+    data = ["install-key.ts"],
+    install = False,
+    script = None,
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

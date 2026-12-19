@@ -8,7 +8,7 @@ import (
 )
 
 // A layer of a GitHub stack enters the merge queue only once every layer below it has landed:
-// GitHub refuses enqueuePullRequest for a pull request in a stack, and the merger lands a stack
+// GitHub's merge queue admits no pull request in a stack, and the merger lands a stack
 // bottom first, taking it apart once no layer below its own is open
 // (packages/daemon/internal/prompts/roles/merger.md, step 1). A ready upper layer lends its
 // rank to the layers below it, so a two-layer stack's layers stand at one effective rank. With
