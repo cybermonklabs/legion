@@ -551,10 +551,12 @@ def doneImpl : Task :=
   { (default : Task) with id := "a", line := [implStep], «at» := 1, state := TaskDone, passedHead := "h1", joinedHead := "h1" }
 
 /-- Task `w` implements nothing; it needs `a` and waits for its attestation at its test, place 1, whose row is not
-written. -/
+written. It joined once, on `a` at `h1` (its joined head `h1`): the settle's rejoin before a first join (LEGION
+2026-12-19 11:30:16Z, `SettleAttest.RejoinsUnjoined`) takes only a task with no joined head. -/
 def unstoodWait : Task :=
   { (default : Task) with
-    id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"] }
+    id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
+    joinedHead := "h1", joinedInputs := [{ key := "a", head := "h1" }], joinAttempt := 1 }
 
 def workUnstood : State :=
   { (default : State) with attests := true, tasks := [doneImpl, unstoodWait], runningAgentsKnown := true }
@@ -565,11 +567,12 @@ def unstoodRank (x : String) : Nat := if x = "w" then 1 else 0
 /-- **Stall: a wait for attestation whose work does not stand** (`WorkNotStanding`, its non-implementing, off-main
 part; the classification's row "Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)";
 after-cutover PR: the review handler as an engine write, `infra-6532/review-handler`). Task `w` implements nothing, is
-not on main, and waits for its attestation at its test, its input `a` done, while its row there is not completed and
-holds no approval (the engine's review handler writes a decision on a row no report completed). The close changes
-nothing: #10082's settle skips a wait whose work does not stand (`Step.lean:493-494`). No run of `w` stands, so no
-read is due, and it waits for no task. With the unstood rejoin (`ProgressCloseCx.workUnstood_control` on b66fed97) the
-settle rejoins it (M5). -/
+not on main, has joined once, and waits for its attestation at its test, its input `a` done, while its row there is not
+completed and holds no approval (the engine's review handler writes a decision on a row no report completed). The close
+changes nothing: #10082's settle skips a wait whose work does not stand (`Step.lean`'s `settleAttestations`) unless it
+waits before its first join (`workNotStanding_unjoined_rejoins`). No run of `w` stands, so no read is due, and it
+waits for no task. With the unstood rejoin (`ProgressCloseCx.workUnstood_control` on b66fed97) the settle rejoins it
+(M5). -/
 theorem workNotStanding_stalls :
     Stalls workUnstood [] 300 [] [] unstoodWait ∧ factOf step workUnstood [] 300 [] [] = workUnstood ∧
       Kept workUnstood ∧ Close.WorkNotStanding workUnstood ∧ implements unstoodWait = false ∧
@@ -578,6 +581,24 @@ theorem workNotStanding_stalls :
   exact ⟨stalls_static hc (by inv_dec unstoodRank) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+/-- The control as 124b950f stated it: `w` before its first join, its joined head "". -/
+def unjoinedWait : Task := { unstoodWait with joinedHead := "", joinedInputs := [], joinAttempt := 0 }
+
+def workUnjoined : State :=
+  { (default : State) with attests := true, tasks := [doneImpl, unjoinedWait], runningAgentsKnown := true }
+
+/-- **124b950f's control is the ruled case** (LEGION 2026-12-19 11:30:16Z, option (a), `FirstJoinRules`): with no joined
+head, `w` waits for attestation before its first join (`SettleAttest.RejoinsUnjoined`), so the close's settle rejoins it
+at its test, waiting for its join at the next attempt with its pass counted: no stall. -/
+theorem workNotStanding_unjoined_rejoins :
+    SettleAttest.RejoinsUnjoined workUnjoined unjoinedWait ∧ Close.WorkNotStanding workUnjoined ∧
+      ((step workUnjoined (NewSettle 300)).1.tasks.getD 1 default).«at» = 1 ∧
+      ((step workUnjoined (NewSettle 300)).1.tasks.getD 1 default).state = TaskRunning ∧
+      ((step workUnjoined (NewSettle 300)).1.tasks.getD 1 default).wait = WaitJoin ∧
+      ((step workUnjoined (NewSettle 300)).1.tasks.getD 1 default).joinAttempt = 1 ∧
+      ((step workUnjoined (NewSettle 300)).1.tasks.getD 1 default).pass = 1 := by
+  decide +kernel
 
 /-! ## A pass at no head (row: Review handler, HANDOFF_HEAD_REQUIRED) -/
 
@@ -944,6 +965,10 @@ info: 'Workflow.Progress.Stalls.mergeMissingHead_stalls' depends on axioms: [pro
 info: 'Workflow.Progress.Stalls.workNotStanding_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms workNotStanding_stalls
+/--
+info: 'Workflow.Progress.Stalls.workNotStanding_unjoined_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms workNotStanding_unjoined_rejoins
 /--
 info: 'Workflow.Progress.Stalls.headsUnrecorded_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

@@ -608,7 +608,8 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     ((Z.s.tasks.getD j default).state = TaskPassed →
         ¬ SettleAttest.AttestationComplete Z.s (Z.s.tasks.getD j default)) ∧
       ((SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD j default) ∨
-          SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD j default)) →
+          SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD j default) ∨
+          SettleAttest.RejoinsUnjoined Z.s (Z.s.tasks.getD j default)) →
         (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = false) ∧
       (SettleAttest.MovesOn Z.s (Z.s.tasks.getD j default) →
         SettleAttest.GateRead (Z.s.tasks.getD j default) ∧
@@ -619,7 +620,8 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
   -- no task the rule rejoins at its first attesting place
   have noRej : ∀ k, k < Z.s.tasks.length →
       (SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD k default) ∨
-        SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD k default)) →
+        SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD k default) ∨
+        SettleAttest.RejoinsUnjoined Z.s (Z.s.tasks.getD k default)) →
       (stepAt (Z.s.tasks.getD k default) (firstAttesting (Z.s.tasks.getD k default))).2 = false := by
     intro k hk hr
     cases hok : (stepAt (Z.s.tasks.getD k default) (firstAttesting (Z.s.tasks.getD k default))).2
@@ -675,7 +677,8 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
         rw [← ih (by omega)]
         obtain ⟨hs1, -, hs3⟩ := hS
         by_cases hr : SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD k default) ∨
-            SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD k default)
+            SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD k default) ∨
+            SettleAttest.RejoinsUnjoined Z.s (Z.s.tasks.getD k default)
         · exact (hs1 hr).2 (noRej k (by omega) hr)
         · by_cases hm : SettleAttest.MovesOn Z.s (Z.s.tasks.getD k default)
           · exfalso
