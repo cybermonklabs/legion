@@ -220,8 +220,8 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	s.noteBootRounds(claims)
 	sweep := s.beginPodUpdateSweep(now, byIssue)
 	s.forgetLaunchRounds(byIssue)
-	// A review role's hold is kept for the claims of the sweep's groups alone, so a claim that failed
-	// or retired holds nothing (reviewRolePods.keepOnly).
+	// A review role's hold is kept for the claims of the sweep's groups that run something, so a
+	// claim that is over, queued or failed holds nothing (reviewRolePods.keepOnly).
 	s.reviewRolePods.keepOnly(byIssue)
 	s.forgetBootRounds(byIssue)
 	var replacements []podReplacement
@@ -4720,15 +4720,29 @@ func inRoundPod(c supervise.Claim, round string) bool {
 }
 
 // openPodRound is the pod round open over the group, and "" when none is. Every claim the sweep
-// groups is live (podUpdateGroups drops the claims that are over), so the round read here is one a
-// claim of this issue is still in.
+// groups is not over (podUpdateGroups drops the claims that are over). A round a claim records
+// that the round does not pass over (supervise's Claim.PassedOverByRound) is open. A round that
+// only claims the round passes over record, claims queued after a launch whose sessions ended, is
+// open while no claim of the issue runs a process in another pod: a podless round, which the
+// sweep carries by issue (podlessRound). Where a claim runs in another pod, that round names a pod
+// the passed-over claim's session ended in and the live claims left, and it is no round of theirs:
+// read as open, it would end as a round whose pod went at every sweep and tell the issue that
+// work was lost.
 func openPodRound(group []supervise.Claim) string {
+	passedOver := ""
 	for _, c := range group {
-		if c.InPodRound() {
+		switch {
+		case !c.InPodRound():
+		case !c.PassedOverByRound():
 			return c.UpdateRound
+		case passedOver == "":
+			passedOver = c.UpdateRound
 		}
 	}
-	return ""
+	if passedOver == "" || slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.Locator != nil && !inRoundPod(c, passedOver) }) {
+		return ""
+	}
+	return passedOver
 }
 
 // podOwnership is how the walk owns the pod of an issue, or that it does not (walkOwnsPod): the

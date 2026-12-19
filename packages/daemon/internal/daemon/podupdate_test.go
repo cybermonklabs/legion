@@ -1936,49 +1936,79 @@ func promptsOf(conn *fake.Conn, deliveryID string) []fake.Prompt {
 	return of
 }
 
-// A claim that retired while a round was open — or one an earlier release retired before a
-// retirement cleared the round at all — holds a round naming a pod that is long gone. The sweep
-// reads no round from it: the live claims' own round is the issue's, it opens, completes and
-// replaces the pod, and nothing is ever written on the issue. Read against the pod the live
-// claims run in, that leftover round would say "the pod is gone, work is lost" at every tick for
-// the rest of the tree's life.
-func TestPodUpdateIgnoresARetiredClaimsLeftoverRound(t *testing.T) {
+// A claim queued after a launch — its session ended while a round was open, or an earlier release
+// retired it, which the claim words queued with the round it recorded — can hold a round naming a
+// pod that is long gone. The round passes over such a claim (supervise's Claim.PassedOverByRound),
+// and while a live claim of the issue runs in another pod the sweep reads no open round from it
+// either (openPodRound): the live claims' own round is the issue's, it opens, completes and
+// replaces the pod, and nothing is ever written on the issue. Read against the pod the live claims
+// run in, that leftover round would say "the pod is gone, work is lost" at every tick for the rest
+// of the tree's life. A round only passed-over claims record while no claim runs in any pod is
+// still open, and the sweep carries it by issue (podupdate_podless_test.go).
+//
+// A live claim's round over the gone pod is the issue's open round all the same, and the end of a
+// round whose pod went names each member that had not answered it (lostClaims), the claim queued
+// after a launch among them: its session ended in that round's pod before it answered, so what it
+// had not pushed went with the disk.
+//
+// The control is openPodRound without its live-claim condition, reading the round of a claim the
+// round passes over whatever pod the live claims run in: the first case then writes on the issue
+// at its first tick and opens no round of the live claims.
+func TestPodUpdateIgnoresTheLeftoverRoundOfAClaimTheRoundPassesOver(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t,
-		readyWorker(claim.RoleImplementer),
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true,
-			contract: api.DaemonAPIVersion(), round: supervise.PodRound(podUpdatePreviousPod), reasons: podUpdateDrift},
-	)
-	rig.drifts(podUpdateDrift)
+	queued := podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true,
+		contract: api.DaemonAPIVersion(), round: supervise.PodRound(podUpdatePreviousPod), reasons: podUpdateDrift}
 
-	rig.tick()
+	t.Run("the round over the gone pod is the queued claim's alone", func(t *testing.T) {
+		t.Parallel()
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queued)
+		if !rig.claimOf(claim.RoleTester).PassedOverByRound() {
+			t.Fatalf("premise: the tester is %+v, want a claim the round passes over", rig.claimOf(claim.RoleTester))
+		}
+		rig.drifts(podUpdateDrift)
 
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written on %d times for a retired claim's leftover round: %q", len(messages), messages)
-	}
+		rig.tick()
+		if messages := rig.messages(); len(messages) != 0 {
+			t.Fatalf("the issue was written on %d times for the leftover round of a claim queued after a launch: %q", len(messages), messages)
+		}
+		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.tick()
+		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.tick()
 
-	rig.awaitReplacement(1, "once the live worker answered")
-	rig.awaitClaim(claim.RoleImplementer, "its round to end with the replacement", func(c supervise.Claim) bool {
-		return c.UpdateRound == ""
+		rig.awaitReplacement(1, "once the live worker answered")
+		rig.awaitClaim(claim.RoleImplementer, "its round to end with the replacement", func(c supervise.Claim) bool {
+			return c.UpdateRound == ""
+		})
+
+		for range 3 {
+			rig.clock.advance(podUpdateGrace)
+			rig.tick()
+		}
+
+		if messages := rig.messages(); len(messages) != 0 {
+			t.Fatalf("the issue was written on %d times over four ticks: %q", len(messages), messages)
+		}
+		if notices := rig.notices(); len(notices) != 0 {
+			t.Fatalf("the controller was told %d times about the leftover round of a claim queued after a launch", len(notices))
+		}
 	})
 
-	// The leftover round is still on the retired claim, and every later tick reads it the same
-	// way: not at all.
-	for range 3 {
-		rig.clock.advance(podUpdateGrace)
-		rig.tick()
-	}
+	t.Run("a live claim records the round too", func(t *testing.T) {
+		t.Parallel()
+		live := readyWorker(claim.RoleImplementer)
+		live.round, live.reasons = supervise.PodRound(podUpdatePreviousPod), podUpdateDrift
+		rig := newPodUpdateRig(t, live, queued)
+		rig.drifts(podUpdateDrift)
 
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written on %d times over four ticks: %q", len(messages), messages)
-	}
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("the controller was told %d times about a retired claim's leftover round", len(notices))
-	}
+		rig.tick()
+		messages := rig.messages()
+		if len(messages) != 1 || !strings.Contains(messages[0], "These roles did not answer the update round before the pod went:") ||
+			!strings.Contains(messages[0], "implementer (") || !strings.Contains(messages[0], "tester (queued)") {
+			t.Fatalf("the issue was written on %q, want the end of the live claim's round whose pod went, naming the implementer and the queued tester as not having answered",
+				messages)
+		}
+	})
 }
 
 // A claim still launching has no process to judge: the contract it records is the one its last
