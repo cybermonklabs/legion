@@ -40,7 +40,7 @@ const eventModelPackage = "github.com/sjawhar/envoy/internal/dispatch/model"
 //   - a variable or a struct field, through every value the source stores in it: an assignment, a
 //     declaration, a key of a struct literal, or a range over a literal;
 //   - a parameter of a declared function or method, through the argument of each call of it, a call
-//     of an interface method the method implements included;
+//     of an interface method the copy-lock graph resolves to it (lockGraph.funcTargets) included;
 //   - the result of a call of a declared function, through each value it returns;
 //   - a conversion, through its operand, and a concatenation, through both of its operands.
 //
@@ -619,17 +619,19 @@ func (tr *typeTracer) followObject(object types.Object, at string, into *traced)
 }
 
 // followArguments follows the argument each call passes to a parameter: a call of its function,
-// and, for a method, a call of each interface method it implements.
+// and, for a method, a call of each interface method the copy-lock graph resolves to it.
 func (tr *typeTracer) followArguments(place paramPlace, at string, into *traced) {
 	fn := place.fn
 	if tr.asValues[fn] {
 		into.fault(at, "a parameter of "+functionName(fn)+", which the source also uses as a value, whose calls are not followed")
 	}
 	calls := slices.Clone(tr.calls[fn])
-	if receiver := fn.Signature().Recv(); receiver != nil {
+	// A call of an interface method reaches fn where the graph resolves that method to fn's body
+	// (lockGraph.funcTargets), a method an implementing type promotes from an embedded one included.
+	if fn.Signature().Recv() != nil {
+		body := tr.graph.declared[fn]
 		for _, call := range tr.interfaceCalls[fn.Name()] {
-			iface, _ := call.callee.Signature().Recv().Type().Underlying().(*types.Interface)
-			if iface != nil && (types.Implements(receiver.Type(), iface) || types.Implements(types.NewPointer(receiver.Type()), iface)) {
+			if slices.Contains(tr.graph.funcTargets(call.callee), body) {
 				calls = append(calls, call)
 			}
 		}
