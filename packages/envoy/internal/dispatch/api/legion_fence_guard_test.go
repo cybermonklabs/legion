@@ -184,9 +184,9 @@ var fenceGuardAllowed = map[string]string{
 	// The mention sender, which delivers the mention attempts a fenced transaction committed (a
 	// comment's, or a retry's on POST /comments/{id}/deliveries): each lane's transactions run on
 	// the sender's own context (mentionSender.serve hands m.ctx to its send, sendCommentMention),
-	// and enqueue, after that commit, gives back the claim of a send the sender refused (it has
-	// stopped, or the queue is full) through its release (releaseMentionClaims). A raise after
-	// that commit leaves the attempt, which is still owed.
+	// and enqueue, after that commit, gives back the claim of a send the sender refused through
+	// its release (releaseMentionClaims). A raise after that commit leaves the attempt, which is
+	// still owed.
 	"api.mentionSender.serve":         "the lane's context, delivering mention attempts a fenced write committed",
 	"api.server.releaseMentionClaims": "delivery bookkeeping: the give-back of a refused send's claim on a committed attempt",
 	// The keyed layer's own record of a request's key, a layer inside the fence's check: claimed
@@ -231,24 +231,37 @@ func daemonWriteRoutes(routes []apiRoute) map[string]bool {
 // fenceGuardAllowed name with their reasons. It must see each route's handler and the writes
 // behind them, or it would pass by seeing nothing.
 //
-// Its known limits, through none of which anyone has shown a write: a function a call returns
-// that is handed straight to another call is no callee of that call (keyedWriteGuard.callees), so
-// of a Replay built that way, such as replayKeptOrRecovered(s, s.replayUpload(...)), the walk
-// reaches replayKeptOrRecovered but not what replayUpload returns; such a function is followed
-// only where the called function stores the parameter in a struct field (addHanded), and such a
-// parameter handed a variable or a field that holds a function fills nothing, since
-// functionValue counts no variable; addHanded follows only a declared function called by name,
-// not one called through a function value, and for an interface method it reads the
-// interface's own parameters, not an implementation's; a call through a variable that a field or
-// another variable fills (refs' load := registry[kind].load) is not followed; a function returned
-// more than three calls deep (lockGraph.returnedBy); a field written from another field, or from
-// a variable that is no parameter of a declared function; for a field, the context rule reads
-// only the writers the walk reached, so an unreached function that fills it from another context
-// goes unseen; a root that fenceGuardAllowed does not name, behind an allowed root the context
-// rule finds first among a field's writers, a call's bodies or a variable's assignments (a
-// request context gives none and never ends that search); a transaction or batch begun through
-// an interface rather than store.Pool or pgx's BeginFunc and BeginTxFunc; and SQL read as a
-// write by writeStatement's pattern, which a write hidden from it passes.
+// Its known limits, through none of which anyone has shown a write:
+//
+//   - A function a call returns that is handed straight to another call is no callee of that call
+//     (keyedWriteGuard.callees): of a Replay built that way, such as
+//     replayKeptOrRecovered(s, s.replayUpload(...)), the walk reaches replayKeptOrRecovered but not
+//     what replayUpload returns. Such a function is followed only where the called function, or
+//     one it hands the parameter on to, stores it in a struct field (addHanded).
+//   - A function held in a variable or a field is lost: a call through, or a call handed, a
+//     variable that a field or another variable fills is not followed (refs' load :=
+//     registry[kind].load; in f := m.release; run(f) the walk reaches run but not what f holds); a
+//     field written from another field, or from a variable that is no parameter of a declared
+//     function, holds nothing; and a parameter handed a field, or a variable that is no parameter
+//     of a declared function, fills nothing in addHanded.
+//   - addHanded follows only a declared function called by name, not one called through a
+//     function value, and for an interface method it reads the interface's own parameters, not an
+//     implementation's.
+//   - A function returned more than three calls deep (lockGraph.returnedBy).
+//   - Each route's Replay is walked, but not its Reread.
+//   - For a field, the context rule reads only the writers the walk reached, so an unreached
+//     function that fills it from another context goes unseen.
+//   - The graph's type information holds no type of an expression that is not a name or a
+//     selector, so the context rule cannot tell a context handed as an index, a type assertion, a
+//     dereference or a call through a function value, and such an argument leaves the parameter
+//     counted as the request's; and of a call to a function with no body in the module it reads
+//     only the first context argument.
+//   - A root that fenceGuardAllowed does not name, behind an allowed root the context rule finds
+//     first among a field's writers, a call's bodies or a variable's assignments (a request context
+//     gives none and never ends that search).
+//   - A transaction or batch begun through an interface rather than store.Pool or pgx's BeginFunc
+//     and BeginTxFunc.
+//   - SQL that writeStatement's pattern does not read as a write.
 func TestNoDaemonRouteWritesOutsideAFencedTransaction(t *testing.T) {
 	t.Parallel()
 	routes := (&server{deps: Deps{}}).routes()
