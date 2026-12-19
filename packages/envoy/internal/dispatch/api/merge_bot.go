@@ -81,8 +81,8 @@ type mergeBotMemberV2 struct {
 
 // mergeBotRankV2 is a member's delivery rank (mergewindow.DeliveryRank): known is false where its
 // issue could not be read, and unread then says what was not read; has_issue is false for a pull
-// request with no Dispatch issue; resolved_priority is the priority the issue resolves to, which
-// the rank orders by, null for none.
+// request with no Dispatch issue; resolved_priority and board_rank retain recorded issue metadata,
+// not ordering inputs.
 type mergeBotRankV2 struct {
 	Known            bool   `json:"known"`
 	Unread           string `json:"unread"`
