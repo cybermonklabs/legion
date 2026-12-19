@@ -230,6 +230,14 @@ test("an element in view at completion with no entering-view record gets no cred
   ).toEqual({ missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.paintedOutOfView }] });
 });
 
+test("an element whose entering-view record comes before any frame the watcher sampled gets no credit", () => {
+  expect(
+    endWithMoves([OUT_OF_VIEW, paint("inserted", 260, { paintTime: 245 })], ["moved"], {
+      entered: { moved: [250] },
+    })
+  ).toEqual({ missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.paintedOutOfView }] });
+});
+
 test("a move into view in a frame that painted no entry leaves the element missing as moved unpainted", () => {
   expect(endWithMoves([OUT_OF_VIEW, paint("root", 240)], ["root", "moved"])).toEqual({
     missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.movedUnpainted }],
