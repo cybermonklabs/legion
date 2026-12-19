@@ -21,7 +21,9 @@ import (
 // row) first holds one, and its append then waits for the lock with the row held. The lock's
 // holder then writes what the write would have taken first, as an issue create writes the
 // project's row after its lock: row first, that is a deadlock Postgres breaks by aborting one of
-// the two. Once the holder commits, the write must commit.
+// the two. Once the holder commits, the write must commit. The wait watches the write's own
+// backend queue behind the holder (storetest.WaitForQueuedBehind), and reads whether that backend
+// holds a transaction id (storetest.HoldsTransactionID).
 func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 	by := model.Actor{Kind: "user", ID: olga}
 	writeProjectRow := func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error {
@@ -83,13 +85,14 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 				t.Fatalf("take %s's owner lock: %v", write.project, err)
 			}
 
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin %s: %v", write.name, err)
+			}
+			writePID := tx.Conn().PgConn().PID()
 			done := make(chan error, 1)
 			go func() {
 				done <- func() error {
-					tx, err := database.Pool.Begin(context.Background())
-					if err != nil {
-						return err
-					}
 					defer tx.Rollback(context.Background())
 					if err := write.run(context.Background(), tx, broker); err != nil {
 						return err
@@ -97,11 +100,14 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 					return tx.Commit(context.Background())
 				}()
 			}()
-			early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, write.name, done)
-			if answered {
+			if early, answered := storetest.WaitForQueuedBehind(t, holder, writePID, done); answered {
 				t.Fatalf("%s finished (%v) while another transaction held %s's owner lock; want it to wait for the lock", write.name, early, write.project)
 			}
-			if holdingXid != 0 {
+			holdingXid, err := storetest.HoldsTransactionID(ctx, database, writePID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if holdingXid {
 				t.Fatalf("%s waits on %s's owner lock holding a transaction id: it wrote before it took the lock", write.name, write.project)
 			}
 

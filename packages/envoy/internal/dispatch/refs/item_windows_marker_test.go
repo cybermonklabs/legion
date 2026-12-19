@@ -144,7 +144,9 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 // LockItemOwner), the lock every writer of the item's text holds from before its first read, so
 // it reads the text its windows are cut from as that writer left it. It appends no event, so that
 // lock is the only one it takes: the test holds it and requires the arm to wait for it having
-// written nothing, and to write the windows once it is given back.
+// written nothing, and to write the windows once it is given back. The wait watches the arm's own
+// backend queue behind the holder (storetest.WaitForQueuedBehind) and reads whether that backend
+// holds a transaction id (storetest.HoldsTransactionID).
 func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -172,13 +174,14 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 	if err := store.LockOwner(ctx, holder, store.IssueOwner("CORE-1")); err != nil {
 		t.Fatalf("hold the comment's owner lock: %v", err)
 	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the window arm's transaction: %v", err)
+	}
+	armPID := tx.Conn().PgConn().PID()
 	windowed := make(chan error, 1)
 	go func() {
 		windowed <- func() error {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				return err
-			}
 			defer tx.Rollback(ctx)
 			if _, err := WriteItemWindows(ctx, tx, ItemComment, id); err != nil {
 				return err
@@ -186,11 +189,16 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 			return tx.Commit(ctx)
 		}()
 	}()
-	if err, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the window arm", windowed); early {
+	if err, early := storetest.WaitForQueuedBehind(t, holder, armPID, windowed); early {
 		t.Fatalf("the window arm answered (%v) while this test held the comment's owner lock: it wrote the windows "+
 			"under no owner lock", err)
-	} else if holdingXid != 0 {
-		t.Fatalf("%d backends wait on the owner lock holding a transaction id, want none", holdingXid)
+	}
+	holdingXid, err := storetest.HoldsTransactionID(ctx, database, armPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holdingXid {
+		t.Fatal("the window arm waits on the owner lock holding a transaction id, want none")
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release the owner lock: %v", err)

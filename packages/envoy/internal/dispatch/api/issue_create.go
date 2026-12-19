@@ -91,6 +91,19 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	s.createIssueFrom(w, r, input)
 }
 
+// IssueNumberStatement is the statement an issue create takes its project's next number with, the
+// first of its write phase, exported so a test can find a session waiting on it in
+// pg_stat_activity (cmd/dispatch/shutdown_test.go).
+const IssueNumberStatement = `
+		update projects
+		set next_number = next_number + 1
+		where key = $1
+		-- default_assignee as it stands: the column names a person and refuses nothing
+		-- (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so the
+		-- chain's last step always lands and this statement reads no other table for it.
+		returning next_number - 1, default_assignee
+	`
+
 // createIssueFrom is the create both versions of POST issues make of the body each has read.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput) {
 	// The caller's credential rides with the actor the create records, which carries none
@@ -512,15 +525,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// The write phase: the statements from here on run back to back.
 	var written int
 	var projectDefaultAssignee string
-	if err := tx.QueryRow(r.Context(), `
-		update projects
-		set next_number = next_number + 1
-		where key = $1
-		-- default_assignee as it stands: the column names a person and refuses nothing
-		-- (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so the
-		-- chain's last step always lands and this statement reads no other table for it.
-		returning next_number - 1, default_assignee
-	`, input.Project).Scan(&written, &projectDefaultAssignee); err != nil {
+	if err := tx.QueryRow(r.Context(), IssueNumberStatement, input.Project).Scan(&written, &projectDefaultAssignee); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
