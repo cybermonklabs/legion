@@ -271,7 +271,7 @@ const CIPHERTEXT = /^gAAAA[A-Za-z0-9_-]+=*$/
  * The words of the `message` of the call `name` with the arguments `args`, or none where Codex
  * marks that field encrypted and the value is ciphertext. Codex 0.171.0 marks it on multi-agent
  * V2's `send_message`, `followup_task` and `spawn_agent` (core/src/tools/handlers/
- * multi_agents_spec.rs:213-218, :246-251, :648-655), whose V2 form requires a `task_name` (:157)
+ * multi_agents_spec.rs:213-218, :246-251, :650-656), whose V2 form requires a `task_name` (:157)
  * that V1's does not have. The mark says where the Responses API may encrypt a value, not that it
  * did: a provider that encrypts nothing returns the words, so the value's own form tells which.
  */
