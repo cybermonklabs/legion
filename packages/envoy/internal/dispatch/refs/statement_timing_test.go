@@ -91,10 +91,15 @@ import (
 //     side.
 //   - The four loaders an earlier change keyed and this change rewrites again, loadCommentNodes,
 //     loadAskNodes, loadMessageNodes and loadBlockNodes, are bounded pairs (PairWithin): main's
-//     statement, held in graph_test.go letter for letter, against the head's, recorded as the
-//     loader sent it for the same ids (timedLoader.statement). They are bounded although this
-//     change rewrites them, because their gain is no constant of the statement: it grows with the
-//     list, from nothing at 1 id to the store's probes of every node at 10,581, and at a few ids
+//     statement at this branch's merge base, 18d523222b3c, held in graph_test.go letter for letter
+//     and bound as that build binds it (mainLoaderArgs), against the head's, recorded as the
+//     loader sent it for the same ids (timedLoader.statement). Their before text is current
+//     main's, and not the b459fa923705 text the edges pairs measure against, because that build's
+//     loaders read no row of graph_nodes: a pair against them charged this build the visibility
+//     every build has read since, and the block loader at 256 ids failed on it. They are bounded
+//     although this change rewrites them, because their gain is no constant of the statement: it
+//     grows with the list, from nothing at 1 id to the store's probes of every node at 10,581,
+//     and at a few ids
 //     it is within the spread, so a strict pair could fail on a correct head; a slower head is a
 //     regression at every size, which the bound holds. The bound is main's median times
 //     1.10 plus 0.505 ms (benchtime's withinBound): the absolute term is the largest spread of a
@@ -664,7 +669,7 @@ func (list loaderList) pair(t *testing.T, runner *benchtime.Runner, what string,
 	}
 	head := list.loader.statement(t, runner, ids)
 	runner.PairWithin(t, name,
-		[]benchtime.Statement{{SQL: list.loader.main, Args: []any{ids}}},
+		[]benchtime.Statement{{SQL: list.loader.main, Args: mainLoaderArgs(list.loader.kind, ids)}},
 		[]benchtime.Statement{{SQL: head.sql, Args: head.args}})
 }
 
