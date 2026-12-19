@@ -92,7 +92,9 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	if s.closeStaleRoom(room, s.instanceOf(st.doc), deletes) {
 		return settleDone, st.endOnRefusedUpdate()
 	}
-	head := stored.head
+	// The stored history's generation, kept apart from st.generation, the room's in-process
+	// generation (roomGeneration) the settlement started at, which the reload below is handed.
+	head, historyGeneration := stored.head, stored.generation
 	st.readHead = head
 	// The gate, before this settlement reads the document or writes anything. The room it holds
 	// must stand at that head: with two envoy-dispatch processes on one Postgres, an update the
@@ -135,7 +137,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 			// close flushes the room's persistence, whose appends take that lock.
 			_ = tx.Rollback(ctx)
 			refusal := fmt.Errorf("%w: room %s holds the document through update %d of history generation %d, and the stored history was replaced under it (head %d, generation %d)",
-				ErrRoomBehindHead, room, st.cursor.heldThrough(), st.cursor.historyGeneration(), head, stored.generation)
+				ErrRoomBehindHead, room, st.cursor.heldThrough(), st.cursor.historyGeneration(), head, historyGeneration)
 			if parent.Err() != nil {
 				return settleDone, st.stoppedShort(refusal)
 			}
@@ -144,7 +146,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 		}
 		if stand := st.cursor.stand(); roomOffHistory(stand, stored) {
 			return settleDone, st.stoppedShort(fmt.Errorf("%w: room %s holds the document through update %d of history generation %d after its catch-up, the stored document stands at %d, generation %d",
-				ErrRoomBehindHead, room, stand.through, stand.generation, head, stored.generation))
+				ErrRoomBehindHead, room, stand.through, stand.generation, head, historyGeneration))
 		}
 	}
 	// The settlement reads the document three times, and each read has its own name: read is this

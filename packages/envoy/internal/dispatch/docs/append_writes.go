@@ -339,12 +339,14 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	// ledger announces once at its commit, with the last version the transaction appended since
 	// it last replaced the document's history (Ledger.replacedHistory), and writes each
 	// document's room state row there (Ledger.announceAppends). Its statement reads the id, the
-	// rows and that one flag, and nothing else.
-	if ledger := ledgerFrom(ctx); ledger != nil && ledger.tx != nil {
+	// rows and that one flag, and nothing else. The version is deferred to the commit only once
+	// the plan below is complete, so a plan that fails leaves the ledger nothing to announce.
+	ledger := ledgerFrom(ctx)
+	joined := ledger != nil && ledger.tx != nil
+	if joined {
 		insert.sql = appendUpdatesJoinedStatement
 		insert.args = []any{room, versions, contents, classes, folds}
 		insert.what = "append document update"
-		ledger.deferAnnouncement(room, persistence.Version(last))
 	}
 	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last)}
 	// A guarded part's markers are stored with its row. A landing moves the bytes it landed out of
@@ -366,24 +368,26 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	for _, rewrite := range rewrites {
 		plan.add(rewrite)
 	}
-	if !owes {
-		return plan, nil
+	if owes {
+		owedStatement, err := updateOwedStatement(room, owed)
+		if err != nil {
+			return appendPlan{}, err
+		}
+		plan.add(owedStatement)
+		// The pending authors and the authors of the ask blocks this run's renders first showed go
+		// through the one helper per table that queues the statement and records what it will leave
+		// on the ledger (queuePendingAuthors, queueAskAuthors), so no writer can do one without the
+		// other. The ask blocks are recorded with the updates whether or not their credit was
+		// consumed: a version lists authors, not ask blocks.
+		if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
+			return appendPlan{}, err
+		}
+		if err := queueAskAuthors(ctx, tx, &plan, room, askAuthors); err != nil {
+			return appendPlan{}, err
+		}
 	}
-	owedStatement, err := updateOwedStatement(room, owed)
-	if err != nil {
-		return appendPlan{}, err
-	}
-	plan.add(owedStatement)
-	// The pending authors and the authors of the ask blocks this run's renders first showed go
-	// through the one helper per table that queues the statement and records what it will leave
-	// on the ledger (queuePendingAuthors, queueAskAuthors), so no writer can do one without the
-	// other. The ask blocks are recorded with the updates whether or not their credit was
-	// consumed: a version lists authors, not ask blocks.
-	if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
-		return appendPlan{}, err
-	}
-	if err := queueAskAuthors(ctx, tx, &plan, room, askAuthors); err != nil {
-		return appendPlan{}, err
+	if joined {
+		ledger.deferAnnouncement(room, persistence.Version(last))
 	}
 	return plan, nil
 }

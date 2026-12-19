@@ -201,9 +201,11 @@ type Deps struct {
 // (flushThrough). Document writes that join an API transaction use AppendUpdateTx, classifying
 // the update the way the room's update observer classifies a live one. RebuildTx replaces an
 // unreadable history inside the rebuild's transaction, through the same persistence boundary as
-// its preflight load, and only while its head is still the one that load read. Load, ygo's, is a
-// room's load. Head is the version Load would fold up to now, which says whether a state loaded
-// earlier is still the stored one. DocumentStamp names the stored state a read of the document
+// its preflight load, and only while its head and its history generation are still the ones that
+// load read. LoadRoom (below) is a room's load. Load, ygo's, is LoadRoom without the generation,
+// read where nothing builds a room from what it loads and no generation is compared (rebuildFork,
+// coldFork, lostAtStoredHead). Head is the version Load would fold up to now, which only the
+// package's tests read. DocumentStamp names the stored state a read of the document
 // meets now, and LoadDocument is that state decoded once with the stamp it was read under, which
 // a read of a document no room holds caches its rendering by (coldRead). compactRoom is the
 // compaction every path Dispatch compacts a document on runs (a room's close, the compaction
@@ -2661,22 +2663,6 @@ func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt
 	return closed, closeErr
 }
 
-// currentUpdateCursor is the version q sees the document's stored history standing at: the head
-// an append no room's cursor gates goes after (appendUpdateTxClass). It reads it inside its own
-// transaction, under the document's advisory lock, so no append can land between it and what it
-// writes. A decision that compares a room's cursor with the head reads the history generation
-// beside it, in the same statement (currentHistoryHead), and a read without the document's lock
-// reads the document's count of deletes beside it (currentHeadAndDeletes).
-func currentUpdateCursor(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
-	var cursor int64
-	if err := q.QueryRow(ctx, `
-		select coalesce(max(version), 0) from doc_updates where artifact_id = $1
-	`, artifactID).Scan(&cursor); err != nil {
-		return 0, fmt.Errorf("read document update cursor: %w", err)
-	}
-	return cursor, nil
-}
-
 // historyHead is a document's stored history as one read of it saw it: head, the version it
 // stands at, and generation, the history generation its room state row holds (0 where no row
 // stands). Every decision taken under the document's advisory lock that compares a room's cursor
@@ -2689,9 +2675,10 @@ type historyHead struct {
 	generation int64
 }
 
-// currentHistoryHead is the head currentUpdateCursor reads, the document's history generation and
-// its count of deletes (artifact_deletions.delete_count, 0 for a document with no row there and
-// for a row that has gone), read through q in one statement, so the three are of one snapshot:
+// currentHistoryHead is the head of the document's stored history (its greatest stored version),
+// its history generation and its count of deletes (artifact_deletions.delete_count, 0 for a
+// document with no row there and for a row that has gone), read through q in one statement, so
+// the three are of one snapshot:
 // the read a decision taken under the document's advisory lock makes of the stored history when
 // it holds no append gate's read of it (readLocked, transactionHistoryHead). The count tells a
 // room instance that was loaded before a delete the document has had since from one that was not
@@ -2708,7 +2695,7 @@ func currentHistoryHead(ctx context.Context, q store.Queryer, artifactID string)
 	return stored, deletes, nil
 }
 
-// currentHeadAndDeletes is currentUpdateCursor with the document's count of deletes
+// currentHeadAndDeletes is the head of the document's stored history with its count of deletes
 // (artifact_deletions.delete_count) read in the same statement, 0 for a document with no row there
 // and for a row that has gone: what a read that takes no lock compares a resident room with and
 // judges its instance by (readStoredHeadAndDeletes, residentRoomAt). A decision taken under the
@@ -2723,20 +2710,14 @@ func currentHeadAndDeletes(ctx context.Context, q store.Queryer, artifactID stri
 	return head, deletes, nil
 }
 
-// transactionHead is the version artifactID's stored history stands at for tx (currentUpdateCursor),
-// counting the writes tx's ledger has queued to it and not yet run: a transaction that queued one
-// holds the document's lock and knows the head they leave (pendingRoom), and reads nothing.
-func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, error) {
-	if pending := pendingRoomOf(ctx, tx, artifactID); pending != nil {
-		return pending.head, nil
-	}
-	return currentUpdateCursor(ctx, tx, artifactID)
-}
-
-// transactionHistoryHead is transactionHead with the history generation beside it
-// (currentHistoryHead): the pair a transaction that holds the document's lock hands a rebuild of
-// the history it read (rebuildUpload), counting the writes its ledger has queued, whose generation
-// a queued rebuild carries (pendingRoom).
+// transactionHistoryHead is the head artifactID's stored history stands at for tx, the greatest
+// stored version, and its history generation (currentHistoryHead), counting the writes tx's
+// ledger has queued to it and not yet run: a transaction that queued one holds the document's
+// lock and knows the pair they leave (pendingRoom), a queued rebuild's generation included, and
+// reads nothing. It is the head a transaction that holds the document's lock records or rebuilds
+// on: a version's doc_update_version (captureLiveTextAndAuthors, queueVersionInsert), a
+// settlement's (commitRepairs), and the pair a rebuild of the history it read is handed
+// (rebuildUpload).
 func transactionHistoryHead(ctx context.Context, tx pgx.Tx, artifactID string) (historyHead, error) {
 	if pending := pendingRoomOf(ctx, tx, artifactID); pending != nil {
 		return pending.historyHead(), nil

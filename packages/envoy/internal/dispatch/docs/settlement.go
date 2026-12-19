@@ -747,18 +747,18 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	}
 	// The version's authors, taken once the room's updates it holds are stored, and the head it
 	// records (doc_update_version), through which every one of them is stored. The head counts
-	// what this transaction has queued and not yet written (transactionHead): the settlement's
-	// appends are among them.
+	// what this transaction has queued and not yet written (transactionHistoryHead): the
+	// settlement's appends are among them.
 	credit, err := settlementCredit(ctx, tx, st.state, room, versionRead)
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
 	st.credit = credit
-	snapshotCursor, err := transactionHead(ctx, tx, room)
+	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	st.snapshotCursor = snapshotCursor
+	st.snapshotCursor = stored.head
 	if len(st.slots) > 0 && s.afterSettleVersionRead != nil {
 		s.afterSettleVersionRead(room)
 	}

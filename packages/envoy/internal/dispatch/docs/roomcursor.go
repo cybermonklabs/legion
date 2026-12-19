@@ -676,8 +676,7 @@ func resolveInFlightRuns(runs []inFlightRun, stored bool) {
 // commit that makes such a run durable, so the writer queued on it can take the lock while the
 // run's versions are still in flight: an unresolved version is no proof that the room holds the
 // update the store holds at that number, and a reader that trusted one could version a document
-// missing another process's edit. The wait ends with the commit's round trip, as the wait on the
-// session lock the writers held before this build did.
+// missing another process's edit. The wait ends with the commit's round trip.
 //
 // It holds the cursor's mu only to read the in-flight versions and to take a place in the queue,
 // never while it waits, and the owner of those versions needs no lock a waiter holds to land or

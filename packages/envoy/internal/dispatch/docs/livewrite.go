@@ -497,7 +497,7 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 // what this transaction stored of the room itself is folded in (roomBehindHead,
 // transactionCursor). The lock assigns the transaction no transaction id (pg_advisory_xact_lock),
 // and the head counts the appends the transaction has queued for its write phase, which the table
-// does not hold yet (transactionHead). Only the room's own durable writers wait for the lock -
+// does not hold yet (pendingRoom). Only the room's own durable writers wait for the lock -
 // its persistence, a settlement - never a browser's keystroke, which the room applies without it.
 //
 // A document no room holds is forked from the store (coldFork). So is one whose room stands behind

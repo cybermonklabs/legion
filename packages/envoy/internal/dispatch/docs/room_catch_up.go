@@ -534,16 +534,16 @@ func (c *roomCatchUps) request(room string, cause catchUpCause) {
 //
 //   - a generation above it: a catch-up, whatever the head, for a prune, a rebuild or a delete
 //     replaced the history and its head can stand at or below the room's cursor;
-//   - the room's own generation: the head decides, as it did before this build - at or below the
-//     cursor the room holds it and nothing is asked for, past the cursor a catch-up is;
+//   - the room's own generation: the head decides - at or below the cursor the room holds it and
+//     nothing is asked for, past the cursor a catch-up is;
 //   - a generation below it: nothing. The room stands on a history later than the one the payload
 //     announces, and a head of that older history says nothing about the one the room holds; the
 //     commit that replaced it announced itself, and this process's own reads of the store decide
 //     the rest.
 //
 // A payload with no generation is one of the builds before this one, which announce none, and is
-// judged by its head alone, as it was before this build. So is one for a document this process
-// holds no room of, which has nothing to compare and asks for the catch-up that finds no room.
+// judged by its head alone. So is one for a document this process holds no room of, which has
+// nothing to compare and asks for the catch-up that finds no room.
 func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
 	var head documentHead
 	if err := json.Unmarshal([]byte(payload), &head); err != nil || head.R == "" {

@@ -809,7 +809,11 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 // deleted. So a prune alone among the room writers takes the session-level lock, and it takes it
 // on a connection of its own rather than on one of a pool, where the next caller of that
 // connection would inherit what the session holds (holdPruneRoom). Any error ends that
-// connection, and Postgres drops the lock with the session.
+// connection, and Postgres drops the lock with the session. Once both transactions have committed
+// it gives the lock back itself: the connection's close frees it only when the server ends the
+// session, after the client has gone, and the room's next writer would wait on that. An unlock
+// that fails there is logged and the prune answers nil, since both of its commits stand and the
+// close frees the lock anyway.
 func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persistence.Version, rolledBack []byte) error {
 	conn, release, err := p.holdPruneRoom(ctx, room)
 	if err != nil {
@@ -823,7 +827,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		return err
 	}
 	if _, err := conn.Exec(ctx, unlockRoomSessionStatement, room); err != nil {
-		return fmt.Errorf("free the document room lock: %w", err)
+		p.log().Warn("dispatch: free the document prune's room lock; the close of its connection frees it instead", "room", room, "error", err)
 	}
 	return nil
 }
@@ -1025,13 +1029,14 @@ func (p *PgVersioned) head(ctx context.Context, q store.Queryer, room string) (p
 }
 
 // historyGenerationSQL is the SQL expression for the history generation of the room $1 names: its
-// room state row's generation, 0 where no row stands - a document whose history nothing has
-// changed since this build began writing the row, which a room loads as generation 0 and whose
-// first replacement writes 1 (announceDocumentReplacementStatement). Every statement that reads a
-// room's generation reads it with this expression, in the same statement as the head it is
-// compared beside, so the pair is of one snapshot (readStoredLog, appendGateStatement,
-// catchUpStatement, historyReplacedUnderLock, headAfterPrune, currentHistoryHead,
-// readHistoryHead).
+// room state row's generation, 0 where no row stands - a document whose history no transaction of
+// this build has changed, which a room loads as generation 0 and whose first replacement writes 1
+// (announceDocumentReplacementStatement). The statements that read a room's generation beside the
+// stored history's head read it with this expression, in that one statement, so the pair is of
+// one snapshot (readStoredLog, appendGateStatement, catchUpStatement, historyReplacedUnderLock,
+// headAfterPrune, currentHistoryHead, readHistoryHead), all but readRoomHeadStatement, which reads
+// the whole row through a join of its own, since it answers whether the row stands and the row's
+// own head beside its generation.
 const historyGenerationSQL = `coalesce((select generation from doc_room_state where artifact_id = $1), 0)`
 
 // readHistoryHead is the head as head reads it (headVersion) and the document's history

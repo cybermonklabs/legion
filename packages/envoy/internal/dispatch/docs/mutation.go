@@ -2873,8 +2873,8 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 // authors it reads stay where it read them until the version's transaction ends. It reads the room
 // at an exact commit position (readPoint) and stores every update of the room through it that no
 // writer has stored yet before the version (Ledger.flushThrough), then takes the head those
-// appends leave (transactionHead), which the version records as its doc_update_version, so that
-// cursor holds every update the version's text does.
+// appends leave (transactionHistoryHead), which the version records as its doc_update_version,
+// so that cursor holds every update the version's text does.
 // It lists the pending authors it reads after those appends, which wrote the authors of the
 // updates they stored, and the in-flight credits observed before its read: a credit observed
 // after, for a change the version does not hold, stays pending for the next version.
@@ -3009,7 +3009,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	// The head the version records, read past the appends above so the cursor it keeps holds every
 	// update its text does. The version takes it from here (renderedTree.head) rather than reading
 	// the head again where it is written (queueVersionInsert).
-	stored, err := transactionHead(ctx, tx, room)
+	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -3027,7 +3027,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored}, capture, nil
+	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored.head}, capture, nil
 }
 
 // storableVersionTree is tree, the document artifactID a version write takes without settling it
@@ -3422,12 +3422,12 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 // queueVersionInsert is how every document version is written: it numbers and dates the next
 // version of artifactID (versionSlot), records the update cursor the version is written against -
 // docUpdateVersion when the caller names one, else the head this transaction's queued writes leave
-// the document's stored history at (transactionHead), which every caller that names none reads
-// under the document's advisory lock it holds to the end, so it is the head the insert meets -
-// and queues the insert in tx's write phase (write). The ledger that queues tx's writes records
-// the version as it will stand, so the reads that follow in this transaction take it from there
-// rather than from a table that holds the row only once the write phase has run (latestVersion,
-// PendingVersionMarkdown).
+// the document's stored history at (transactionHistoryHead), which every caller that names none
+// reads under the document's advisory lock it holds to the end, so it is the head the insert
+// meets - and queues the insert in tx's write phase (write). The ledger that queues tx's writes
+// records the version as it will stand, so the reads that follow in this transaction take it from
+// there rather than from a table that holds the row only once the write phase has run
+// (latestVersion, PendingVersionMarkdown).
 func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp) (model.Version, error) {
 	number, createdAt, err := versionSlot(ctx, tx, artifactID)
 	if err != nil {
@@ -3436,8 +3436,12 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	var cursor int64
 	if docUpdateVersion != nil {
 		cursor = *docUpdateVersion
-	} else if cursor, err = transactionHead(ctx, tx, artifactID); err != nil {
-		return model.Version{}, err
+	} else {
+		stored, err := transactionHistoryHead(ctx, tx, artifactID)
+		if err != nil {
+			return model.Version{}, err
+		}
+		cursor = stored.head
 	}
 	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp)
 	if err != nil {

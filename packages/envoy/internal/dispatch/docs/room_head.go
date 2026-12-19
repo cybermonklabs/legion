@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The room head contract: where a document's stored history stands, for a reader that writes
-// nothing and holds no lock. There are two reads of it, and the package's own documentation
-// (api.go) states what each answers and what a reader may rest on: ReadRoomHead, one statement
-// through the caller's transaction or pool, and Service.ResidentRoomHead, the value a resident
-// room keeps, which makes no statement at all.
-
 // RoomHead is where a document's stored history stands as one read of it saw it.
 //
 // Generation is the history generation the document's room state row holds (doc_room_state), 0
@@ -24,9 +18,9 @@ import (
 // Recorded says the row records the history this read saw: its head is the head the stored
 // history stands at (headVersion), so Generation and Head are the row's own pair, written by the
 // transaction that left the history there. It is false where the two disagree and where no row
-// stands at all, which is what a build before this one leaves behind - it appends, prunes and
-// deletes without writing the row - and then Head is the head the stored history stands at now
-// and Generation is the generation the row holds, which that build never raised.
+// stands at all, which is what a build before this one leaves behind - it appends, prunes,
+// rebuilds and deletes without writing the row - and then Head is the head the stored history
+// stands at now and Generation is the generation the row holds, which that build never raised.
 type RoomHead struct {
 	Generation int64
 	Head       int64
@@ -50,21 +44,10 @@ const readRoomHeadStatement = `
 	from (values (1)) as asked(one)
 	left join doc_room_state as state on state.artifact_id = $1`
 
-// ReadRoomHead is the contract's one read through the database: what artifactID's stored history
-// is, as q sees it, in one statement (readRoomHeadStatement). Through a transaction it sees that
-// transaction's own writes, so a caller that has appended reads the head it is leaving; through a
-// pool it sees what is committed. It takes no lock and loads no room.
-//
-// The four states it answers, which package docs' documentation states for its readers:
-//
-//   - a row that records the history, with the artifact present: the row's generation and head,
-//     Recorded true;
-//   - a row whose head is not the head the stored history stands at: the row's generation and the
-//     stored history's head, Recorded false;
-//   - no row, with the artifact present: generation 0 and the stored history's head, Recorded
-//     false;
-//   - a row that records a removal, or no artifact row at all, with or without a room state row:
-//     Removed true.
+// ReadRoomHead is the room head contract's read through the database, whose four answers the
+// package documentation states (api.go): artifactID's artifact row, its room state row and the
+// head its stored history stands at, as q sees them, read in one statement and so of one snapshot
+// (readRoomHeadStatement).
 func ReadRoomHead(ctx context.Context, q store.Queryer, artifactID string) (RoomHead, error) {
 	var present, stands, removed bool
 	var generation, rowHead, storedHead int64
