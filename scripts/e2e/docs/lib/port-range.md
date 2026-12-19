@@ -14,7 +14,10 @@ Linux's default is 32768–60999.
 
 `ports_below_ephemeral_range LABEL PORT...` reads the range from `/proc/sys/net/ipv4/ip_local_port_range` (`E2E_EPHEMERAL_RANGE_FILE` names another file, for the library's test) and:
 
-- succeeds when every PORT lies below it;
+- succeeds when no PORT lies inside it (a port above the range is as safe as one below);
+
 - fails with 1 when any lies inside, naming LABEL, those ports, the range and the file on stderr;
+
 - fails with 2 on a word that is no port;
+
 - says on stderr that nothing was checked, and succeeds, when it cannot read the range or the file holds no two numbers, so a run on a machine without that file goes on and never reads as checked.

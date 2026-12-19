@@ -6,7 +6,7 @@
 # already in use". A gVisor pod's range is 16000-65535; Linux's default is 32768-60999. Sourced,
 # never run: it defines ports_below_ephemeral_range and needs nothing of its caller's.
 
-# ports_below_ephemeral_range LABEL PORT... succeeds when every PORT lies below the ephemeral range
+# ports_below_ephemeral_range LABEL PORT... succeeds when no PORT lies inside the ephemeral range
 # this machine reads from E2E_EPHEMERAL_RANGE_FILE (default /proc/sys/net/ipv4/ip_local_port_range;
 # the variable is for this library's test). A PORT inside the range fails it with 1, naming LABEL,
 # the port, the range and the file it came from on stderr. A word that is no port fails it with 2.

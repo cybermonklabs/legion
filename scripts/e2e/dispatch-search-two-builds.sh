@@ -265,7 +265,9 @@ begin fake-envoy
 two_builds_fake_envoy
 pass
 
+begin identity
 two_builds_identity
+pass
 
 begin base-build
 # DISPATCH_DEV_EMBEDDER is what the sibling proof does not need: it embeds in this process,

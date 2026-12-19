@@ -100,13 +100,14 @@ Every process the run started is stopped on any exit.
 Built from the pull request's base commit, `81a3b5ef7b47`, which has no claimant route, the same run must fail the three cases the claimant route adds and `mention-failed-claimant`, and pass the rest.
 `mention-failed-follower` passes there by design: the base always sent the follower its copy, mentioned or not, and the case proves that behaviour is kept.
 A binary built from the pull request's earlier head `15e414ed9b6b`, which skipped a mentioned session's copy as soon as the mention resolved, fails both `mention-failed-claimant` and `mention-failed-follower`.
-Neither serves `route_holder`, printed `absent` there:
+Neither serves `route_holder`, printed `absent` there.
+Both predate `DISPATCH_LISTEN_FD` (legion-envoy-v18.5.0), so each binds its port itself and would fail at the `dispatch` check with "address already in use" on a held port; the control gives the server a set port below the ephemeral range, `CLAIMANT_E2E_DISPATCH_PORT=15300` here, so the run reaches the cases:
 
 ```sh
 mkdir -p "$TMPDIR/base-src"
 git --git-dir=<the checkout's git directory> archive <base commit> packages/envoy | tar -x -C "$TMPDIR/base-src"
 go -C "$TMPDIR/base-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
-DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" bash scripts/e2e/dispatch-claimant-delivery.sh
+DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" CLAIMANT_E2E_DISPATCH_PORT=15300 bash scripts/e2e/dispatch-claimant-delivery.sh
 # → FAIL case3-ask-answer (agent.C alone), FAIL case2-thread-reply, FAIL untargeted-message and
 #   FAIL mention-failed-claimant (no agent topic), ok for the other five, exit 1
 # Built the same way from 15e414ed9b6b:

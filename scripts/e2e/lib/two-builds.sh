@@ -309,11 +309,12 @@ two_builds_fake_envoy() {
 # for the whole run, and start_server hands each server NAME starts on that port a copy of it, so
 # no client socket can take the port and a restart serves the same one. Between two servers the
 # port still listens and nothing answers: every poll of it carries a timeout (curl --max-time), as
-# await_start's do. cleanup stops the keeper.
+# await_start's do. cleanup stops the keeper. The keeper is NAME_k, short because its unix socket
+# lives at $work/NAME_k.sock and a unix socket's path holds at most 107 bytes.
 two_builds_hold() {
-  keep_port "${1}_port_keeper" "$2"
-  local pid_var=${1}_port_keeper_pid
-  two_builds_kept[${!2}]=${1}_port_keeper
+  keep_port "${1}_k" "$2"
+  local pid_var=${1}_k_pid
+  two_builds_kept[${!2}]=${1}_k
   two_builds_keeper_pids+=("${!pid_var}")
 }
 
@@ -342,7 +343,7 @@ two_builds_identity() {
 # On a port two_builds_hold holds, the server serves on a copy of the keeper's socket
 # (DISPATCH_LISTEN_FD, start_kept) and binds nothing; DISPATCH_PORT and DISPATCH_LISTEN_HOST name
 # that socket's address, as the server requires. A build that predates DISPATCH_LISTEN_FD
-# (legion-envoy-v30.11.0 adopted it) binds the port itself instead and fails with "address already
+# (legion-envoy-v18.5.0 adopted it) binds the port itself instead and fails with "address already
 # in use": give such a --base-commit a set port. On any other port the server binds it itself.
 start_server() {
   local name=$1 binary=$2 port=$3

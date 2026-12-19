@@ -124,7 +124,9 @@ begin fake-envoy
 two_builds_fake_envoy
 pass
 
+begin identity
 two_builds_identity
+pass
 
 begin base-build
 start_server base "$work/bin/dispatch-base" "$base_port"

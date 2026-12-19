@@ -108,8 +108,9 @@ fake_envoy_pid=''
 fake_github_pid=''
 dispatch_pid=''
 dispatch_proxy_pid=''
-# The keeper of the server's port (keep_port), when the run holds it; cleanup stops it last.
-dispatch_port_keeper_pid=''
+# The keeper of the server's port (keep_port), when the run holds it; cleanup stops it last. Its
+# name is short because its unix socket lives at $work/dispatch_k.sock (107 bytes at most).
+dispatch_k_pid=''
 dispatch_kept=''
 
 # stop_stack stops one cell's processes, the proxy first and NATS last, and drops what a cold
@@ -139,7 +140,7 @@ cleanup() {
   trap - EXIT INT TERM
   set +e
   stop_stack
-  stop_pid "$dispatch_port_keeper_pid"
+  stop_pid "$dispatch_k_pid"
   if run_passed "$rc"; then
     [ -z "$cell_db" ] || admin_sql "drop database if exists $cell_db with (force)"
     [ -z "$seed_db" ] || admin_sql "drop database if exists $seed_db with (force)"
@@ -277,6 +278,7 @@ cp "$work/provenance.json" "$evidence_root/provenance.json"
 note "the runner has $(nproc) CPUs"
 pass
 
+begin identity
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 # The server's port is one for the whole run, so every stack's server, the seed's and each cell's,
@@ -285,10 +287,12 @@ app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throw
 if [ -z "$dispatch_port" ]; then
   mkdir -p "$work/logs"
   evidence=$work
-  keep_port dispatch_port_keeper dispatch_port
+  keep_port dispatch_k dispatch_port
   dispatch_kept=yes
 fi
 dispatch_url=http://127.0.0.1:$dispatch_port
+note "every stack's server serves $dispatch_url"
+pass
 
 # start_stack DIR SERVER DATABASE starts one cold stack whose logs, exchanges and stack.json go
 # under DIR: natsd, the fake Envoy, the fake GitHub (seeded with the case once the seed wrote it),
@@ -368,7 +372,7 @@ start_stack() {
   )
   if [ -n "$dispatch_kept" ]; then
     setting_flags "${settings[@]}"
-    start_kept dispatch dispatch_port_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$server"
+    start_kept dispatch dispatch_k DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$server"
   else
     start_with_settings dispatch "${settings[@]}" -- "$server"
   fi

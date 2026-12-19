@@ -43,7 +43,7 @@ Each item below names a function, then what it does.
 
   starts one build with the run's own settings as its environment and nothing else of the caller's, so the database password and the agent token are in no process's arguments, taking any extra variable the proof needs — which is how only the search proof passes `DISPATCH_DEV_EMBEDDER=1`.
   On a port `two_builds_hold` holds, it starts the build through [`lib/rig.sh`](./rig.md#librigsh)'s `start_kept` on a copy of the keeper's socket (`DISPATCH_LISTEN_FD`), and the build binds nothing; otherwise through `start_with_settings`, and the build binds the port itself.
-  A build older than `DISPATCH_LISTEN_FD` (legion-envoy-v30.11.0 adopted it) binds a held port itself and fails with "address already in use": give such a `--base-commit` a set port.
+  A build older than `DISPATCH_LISTEN_FD` (legion-envoy-v18.5.0 adopted it) binds a held port itself and fails with "address already in use": give such a `--base-commit` a set port.
   Each build presents `packages/dispatch/e2e/fake-listener-account-token` as its identity at the fake listener, which checks no bearer, as `packages/dispatch/e2e/run-server.sh` does, since a Dispatch with no identity refuses every send before it calls the listener
 
 - `call METHOD PATH [BODY]`, `json_field FIELD`, `cleanup RC`
