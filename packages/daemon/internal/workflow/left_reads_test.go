@@ -165,6 +165,10 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindPlanRecord:            keptByLeave,
 	record.OutboxKindAgentMessage:          keptByLeave,
 	record.OutboxKindGatewayClass:          keptByLeave,
+	// The workflow core's composed obligations end at the core, not at the leave: an outage join or
+	// end still owes Dispatch its write, and a point whose obligation has ended runs to nothing.
+	record.OutboxKindCoreOutage: keptByLeave,
+	record.OutboxKindCorePoint:  keptByLeave,
 }
 
 // projectKeyedKinds are the kinds whose issue column holds the bare project key, so no row of them
@@ -271,6 +275,9 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 			Tasks: []record.PlanRecordTask{{ID: "t1", Steps: []string{string(claim.RoleImplementer)}}}},
 		record.AgentMessage{Role: claim.RoleImplementer, Session: "ses_released", Text: "A message for the released implementer."},
 		record.GatewayClass{Issue: waitRoot},
+		record.CoreOutage{Project: "LEGION", Action: "end", Item: 1, Effect: 1},
+		record.CorePoint{Core: "workflow", Project: "LEGION", ID: 2, Due: now.UnixMilli(), Point: "work",
+			Obligation: record.ObligationRef{Kind: "step", Subject: waitRoot + "/t1/1/implementer/1", Episode: 2}},
 	}
 	byKind := make(map[record.OutboxKind]record.OutboxPayload, len(payloads))
 	for _, payload := range payloads {
