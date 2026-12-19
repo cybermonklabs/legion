@@ -11,6 +11,7 @@ package api
 
 import (
 	"context"
+	"golang.org/x/sync/errgroup"
 	"net/http"
 	"slices"
 	"strings"
@@ -196,12 +197,8 @@ func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, referencedByIssueMissing(listing))
 		return
 	}
-	var count int
-	if err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
-		var err error
-		count, err = refs.ReferencedByCount(ctx, tx, who, listing)
-		return err
-	}); err != nil {
+	count, err := s.diagSplitCount(ctx, who, listing)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -314,4 +311,58 @@ func footnotedEdges(ctx context.Context, q store.Queryer, who model.Actor, listi
 		}
 	}
 	return held, nil
+}
+
+// diagSplitCount (scratch) counts the three parts at once, each in a repeatable-read transaction
+// of its own on one snapshot the first exports.
+func (s *server) diagSplitCount(ctx context.Context, who model.Actor, listing refs.ReferencedByQuery) (int, error) {
+	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	parts := []string{"block", "comment_block", "rest"}
+	txs := make([]pgx.Tx, len(parts))
+	defer func() {
+		for _, tx := range txs {
+			if tx != nil {
+				_ = tx.Rollback(context.WithoutCancel(ctx))
+			}
+		}
+	}()
+	first, err := s.deps.Store.Pool.BeginTx(ctx, options)
+	if err != nil {
+		return 0, err
+	}
+	txs[0] = first
+	var snapshot string
+	if err := first.QueryRow(ctx, "select pg_export_snapshot()").Scan(&snapshot); err != nil {
+		return 0, err
+	}
+	if _, err := first.Exec(ctx, "set local jit = off"); err != nil {
+		return 0, err
+	}
+	group, groupCtx := errgroup.WithContext(ctx)
+	counts := make([]int, len(parts))
+	for index := range parts {
+		group.Go(func() error {
+			tx := txs[0]
+			if index > 0 {
+				var err error
+				if tx, err = s.deps.Store.Pool.BeginTx(groupCtx, options); err != nil {
+					return err
+				}
+				txs[index] = tx
+				if _, err := tx.Exec(groupCtx, "set transaction snapshot '"+snapshot+"'"); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(groupCtx, "set local jit = off"); err != nil {
+					return err
+				}
+			}
+			var err error
+			counts[index], err = refs.DiagCountPart(groupCtx, tx, who, listing, parts[index])
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return 0, err
+	}
+	return counts[0] + counts[1] + counts[2], nil
 }
