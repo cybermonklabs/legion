@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  The plugin no longer ships the Legion skill that read a pull request's state (its merge state,
+  required checks, merge queue entry, merges of the base and check results), and no role's skill
+  row names it. Its rule that an approval carries to a base merge's head only where the merge adds
+  nothing of its own is gone with it.
+time: 2026-12-19T05:16:05Z
+custom:
+    Issue: pr10755

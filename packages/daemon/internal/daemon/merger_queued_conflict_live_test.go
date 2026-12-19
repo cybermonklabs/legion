@@ -149,8 +149,8 @@ const queuedWatchLimit = 25
 const queuedAttempts = 3
 
 // queuedMark opens the comment the ahead scenario's verdict looks for at the start of the merger's
-// comment before its own dequeue (queuedCommented), as the merger's merge-queue rule asks
-// (skills/legion-pr-state/references/merge-queue.md).
+// comment before its own dequeue (queuedCommented), as the merger's merge-queue rule asks (step 1
+// of internal/prompts/roles/merger.md).
 const queuedMark = "Merge queue entry UNMERGEABLE at"
 
 // queuedTaskID is the id of the one task of the merger's issue, which its task and every step

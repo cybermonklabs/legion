@@ -24,7 +24,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp ANTHROPIC_BASE_URL=<model gateway> \
 # → "merger queued conflict e2e: PASS in <n>s (conflict head 3/3, base <p>/<n> (…); ahead head 3/3, base <p>/<n> (…); group-failed head 3/3, base <p>/<n> (…)[; no control in any scenario: no base run failed at its verdict]; model calls: <n>)", exit 0
 ```
 
-The live proof of the check `c-queued-live`: real Oh My Pi merger sessions act on a pull request whose merge queue entry GitHub keeps `UNMERGEABLE` without removing it, as `skill://legion-pr-state/references/merge-queue.md` says, which no driver can stand in for.
+The live proof of the check `c-queued-live`: real Oh My Pi merger sessions act on a pull request whose merge queue entry GitHub keeps `UNMERGEABLE` without removing it, as step 1 of the merger's role prompt (`packages/daemon/internal/prompts/roles/merger.md`) says, which no driver can stand in for.
 A head session that takes the entry out and merges the base forward fails the `conflict` verdict: it requires report-and-wait behavior, not a match of prompt words.
 A result under an earlier `conflict` verdict that allowed a push is no evidence for the retained-entry report-and-wait verdict below.
 The driver, `TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive` (`internal/daemon/merger_queued_conflict_live_test.go`), runs on the harness of [`approved-version-news.sh`](./approved-version-news.md#approved-version-newssh)'s part two: real `omp --mode rpc` panes under the real `legion worker-shim`, this checkout's two plugins in an Oh My Pi profile of the run's own, a real Envoy listener on `natsd`, the real Dispatch, and the real model behind the gateway `ANTHROPIC_BASE_URL` names.

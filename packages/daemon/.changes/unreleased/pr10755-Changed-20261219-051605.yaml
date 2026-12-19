@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The role prompts no longer send a role to the Legion skill that read a pull request's state,
+  which the Legion plugins no longer ship. The facts a role still needs from it are in the prompts:
+  the pod part says how to read CI, the base's rules and check results, how to record a carry, and
+  to pass `-f owner=<owner>` on each `gh api graphql` call; the common part names the triggers for
+  a merge of the base and how to make and check one; the merger's steps hold its merge queue cases,
+  its reading of an entry that left the queue and of a failed merge group; the tester's and the
+  reviewer's craft parts hold their neutral-cleanup procedure; the tester's production check and
+  the architect's live checks hold the rules for a live result.
+time: 2026-12-19T05:16:05Z
+custom:
+    Issue: pr10755

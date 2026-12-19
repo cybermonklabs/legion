@@ -84,8 +84,7 @@ func (p MergeQueueRemoval) RepoOf(issueRepo string) string { return repoOrIssues
 // record holds the pull request under (PullRequest.Repo): it starts with the issue key, as a merge
 // forward's message does, names the pull request as `owner/name#n` and the head, and says that it
 // gives no reason for the removal, so the merger reads the reason on GitHub as its role text says:
-// step 1 of the merger (internal/prompts/roles/merger.md), through
-// skills/legion-pr-state/references/merge-queue.md.
+// step 1 of the merger (internal/prompts/roles/merger.md).
 // With Unread it also says that the daemon could not read the pull request, so the merger does not
 // take the message to mean that GitHub did not merge it. The sentences are short and plain, one
 // instruction to a sentence, because an agent reads them (ASD-STE100).

@@ -47,8 +47,8 @@
 # The base is 372cd0be293af95ee147ef4533df6d842b5b2cd7 (base_sha below), the first parent of
 # 576300b51a6d1d2a0c66bbc145e2493e1d2ab559 (base_rule below), the first commit whose
 # packages/daemon/internal/prompts/roles/merger.md carries the rule's opening, `Merge queue entry
-# UNMERGEABLE at`: `git log -S'Merge queue entry UNMERGEABLE at' --
-# packages/daemon/internal/prompts/roles/merger.md` names base_rule alone. queued_base checks that
+# UNMERGEABLE at`: the oldest commit that `git log -S'Merge queue entry UNMERGEABLE at' --
+# packages/daemon/internal/prompts/roles/merger.md` names. queued_base checks that
 # the clone holds base_sha, an immutable historical fixture, without reading production prompt words.
 # The base is a fixed commit rather than the merge base with origin/main, which moves: from
 # base_rule on, that merge base carries the rule, and the base arm would run on the prompt it is
