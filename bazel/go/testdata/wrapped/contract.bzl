@@ -420,10 +420,12 @@ def shared_contract():
         _require([label for label in data if label.endswith("//bazel/tools:with-tools.sh")], "%s runs %s without with-tools.sh, so the tools it names reach no run; its data: %r" % (part, test, data))
         _require([label for label in data if label.endswith(":%s_inner" % base)], "%s does not run %s_inner, the binary it shares" % (part, base))
         _require(not native.existing_rule(part + "_inner"), part + " compiles a binary of its own")
+        _require("deadline:65" in native.existing_rule(part)["tags"], "%s runs %s_inner outside a deadline of its own, got %r" % (part, base, native.existing_rule(part)["tags"]))
         public = native.existing_rule(part)
         if services:
-            # A part takes its base's tags, its deadline:<seconds> among them, so only the owner's
-            # kind shows a deadline of its own: timed_service_test runs it under deadline.sh.
+            # A part takes its base's tags, its deadline:<seconds> among them, so the tag row above
+            # holds only what it inherits: the owner's kind shows a deadline of its own, as
+            # timed_service_test runs it under deadline.sh.
             _require(public["kind"] == "timed_service_test", "%s runs %s_inner outside a deadline of its own: it is a %s" % (part, base, public["kind"]))
         else:
             _require(str(public["srcs"][0]).endswith("//bazel/sh:deadline.sh") and public["args"][0] == "65", "%s runs %s_inner outside a deadline of its own, got %r" % (part, base, public["args"]))
