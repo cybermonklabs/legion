@@ -599,15 +599,15 @@ var RefsDecisionsFormsSeedOwed = OwedQueue{table: "refs_decisions_forms_seed_owe
 
 // RefsOneSourceSeedOwed is the bootstrap half of RefsOneSourceOwed (migration 20261219031705,
 // refs_one_source_seed_owed): the sources already stored when this release was deployed whose
-// edges its rule can change, which the seed (migration 20261219031707) owes an index by that rule:
-// every ask a document block holds, every document whose latest version holds an old ask opener's
-// answer, and every text holding a code marker. Nothing else inserts into it, and the relay
-// inserts nowhere else: the seed holds a row for every text it owes uncommitted until it commits,
-// so a seed into the live queue would make every writer of the release before wait for it, as
-// RefsDecisionsFormsSeedOwed says. A source in both queues is indexed once, and a complete index
-// clears its row of each (settleRelayedFormsStatement). It has no trigger, so no delete from it
-// relays anything. It is drained by the same duty, one pass, and a drain that finds it empty
-// never reads it again.
+// edges its rule can change, which the forms duty's seed owes an index by that rule, in batches by
+// primary key (SeedOneSourceBatch, its cursor migration 20261219031707): every ask a document
+// block holds, every document whose latest version holds an old ask opener's answer, and every
+// text holding a code marker. Nothing else inserts into it, and the relay inserts nowhere else, so
+// no writer of either build waits for a seed batch's uncommitted rows. A source in both queues is
+// indexed once, and a complete index clears its row of each (settleRelayedFormsStatement). It has
+// no trigger, so no delete from it relays anything. It is drained by the same duty, after the
+// seed in each pass, and once the seed is finished a drain that finds it empty never reads it
+// again.
 // kept for one release: one-source-ref-repair
 var RefsOneSourceSeedOwed = OwedQueue{table: "refs_one_source_seed_owed"}
 

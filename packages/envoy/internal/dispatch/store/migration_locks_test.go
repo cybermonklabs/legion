@@ -146,13 +146,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261211023100_refs_forms_result_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
-		// The seed reads comments, asks, messages and artifact_versions under ACCESS SHARE and
-		// writes only its own new table, so it holds no lock above ACCESS SHARE on an existing one.
 		"20261219031705_refs_one_source_owed": {},
 		"20261219031706_refs_forms_one_source_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
-		"20261219031707_refs_one_source_seed": {},
+		// The seed's cursor: one new table and its four rows. It reads no source table; the forms
+		// duty seeds in batches of its own (refs.SeedOneSourceBatch).
+		"20261219031707_refs_one_source_seed_cursor": {},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},
 		},

@@ -12,9 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// oneSourceSeedMigration is the seed that owes the bootstrap queue of the one source rule each
-// text stored before it whose edges that rule can change (20261219031707_refs_one_source_seed).
-const oneSourceSeedMigration = 20261219031707
+// storedBeforeTheRelease puts the one source seed's cursor back at the start of every kind, as the
+// migration leaves it on a database whose texts were stored before the release: a tick of this
+// build's duty, which the fixture runs to index its texts, has seeded and finished it.
+const storedBeforeTheRelease = `update refs_one_source_seed_cursor set after_id = null, done_at = null`
 
 // oneSourceOwedRows is every row of the one source rule's live queue as "kind id", with its
 // enqueued_at.
@@ -119,6 +120,7 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	if counts := issueBacklinks(t, database, "CORE-2", "CORE-3"); counts["CORE-2"] != 2 || counts["CORE-3"] != 2 {
 		t.Fatalf("the backlinks before the release are %v, want CORE-2 cited twice (the document's block and the ask's part) and CORE-3 twice (the paragraph and the comment's block)", counts)
 	}
+	exec("put the seed's cursor back at the start", storedBeforeTheRelease)
 	return stored
 }
 
@@ -180,26 +182,30 @@ func citingRows(t *testing.T, database *store.Store, key string) []string {
 }
 
 // Edges stored by the rule before converge to the one source rule with no command run (INFRA-7366
-// R2): the seed migration owes the bootstrap queue the text stored before the release, the relay
-// owes the live queue a message the release before writes and settles during the roll, and one
-// tick of the forms duty indexes each again. After it the key a block ask's question cites has one
-// edge and one backlink, from the document; the key written bare in a code span has no edge in the
-// document, the comment or the message; the address written in a fenced block keeps its edges; the
-// comment with no code marker was owed nothing and keeps its edge; and every queue is empty.
+// R2): the forms duty's seed owes the bootstrap queue the text stored before the release, in
+// batches by primary key (seedOneSource), the relay owes the live queue a message the release
+// before writes and settles during the roll, and one tick of the forms duty indexes each again.
+// After it the key a block ask's question cites has one edge and one backlink, from the document;
+// the key written bare in a code span has no edge in the document, the comment or the message; the
+// address written in a fenced block keeps its edges; the comment with no code marker was owed
+// nothing and keeps its edge; and every queue is empty. In the first row the seed runs to its end
+// before the message is written, so the message is owed by the relay alone; in the last the tick
+// seeds by itself, the message among the texts it reads.
 //
-// The controls take one way of owing away. Without the seed, the text stored before the release is
-// owed nothing and keeps every edge of the rule before, while the relayed message converges.
-// Without the relay, as a database that never ran its migration, the message keeps its code key's
-// edge, while the seeded text converges.
+// The controls take one way of owing away. Without the seed, its cursor marked finished, the text
+// stored before the release is owed nothing and keeps every edge of the rule before, while the
+// relayed message converges. Without the relay, as a database that never ran its migration, the
+// message keeps its code key's edge, while the seeded text converges.
 func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name        string
-		seed, relay bool
+		name                   string
+		seed, seedFirst, relay bool
 	}{
-		{"the seed and the relay", true, true},
-		{"control without the seed", false, true},
-		{"control without the relay", true, false},
+		{"the seed and the relay", true, true, true},
+		{"control without the seed", false, false, true},
+		{"control without the relay", true, true, false},
+		{"the tick seeds", true, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -211,13 +217,15 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 					t.Fatalf("take the relay away: %v", err)
 				}
 			}
-			if row.seed {
-				seed, err := store.MigrationText(oneSourceSeedMigration)
-				if err != nil {
-					t.Fatalf("read the seed migration: %v", err)
+			if !row.seed {
+				if _, err := database.Pool.Exec(ctx, `update refs_one_source_seed_cursor set done_at = now()`); err != nil {
+					t.Fatalf("take the seed away: %v", err)
 				}
-				if _, err := database.Pool.Exec(ctx, seed); err != nil {
-					t.Fatalf("run the seed migration: %v", err)
+			}
+			if row.seedFirst {
+				seeder := newOneSourceSeeder()
+				if _, err := service.seedOneSource(ctx, seeder, 0); err != nil || !seeder.done {
+					t.Fatalf("run the seed to its end: done %t, %v", seeder.done, err)
 				}
 				seeded := oneSourceSeedOwedRows(t, database)
 				want := []string{"artifact " + stored.notes, "ask " + stored.ask, "comment " + stored.comment}

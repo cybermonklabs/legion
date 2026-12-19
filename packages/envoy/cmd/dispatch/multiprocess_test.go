@@ -4566,7 +4566,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "document-compaction")
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
-		{"refs-forms-one-source", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed, refs_result_forms_owed and refs_one_source_owed and one count of each, with one such pass of each bootstrap queue, refs_decisions_forms_seed_owed and refs_one_source_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
+		{"refs-forms-one-source", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed, refs_result_forms_owed and refs_one_source_owed and one count of each, with one such pass of each bootstrap queue, refs_decisions_forms_seed_owed and refs_one_source_seed_owed, the second after the seed's batches finish, which the duty then stops reading, so whether the two processes' passes meet is luck"},
 		{"issue-ask-repair", "its first leased pass is one IssueAskRepairInterval (10 min) after each process started"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},

@@ -2,11 +2,12 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 )
 
-// beforeRefsOneSource is the schema the seed's test stores its text at: the last migration before
-// 20261219031705_refs_one_source_owed, which the queues, their relay and the seed follow.
+// beforeRefsOneSource is a schema before 20261219031705_refs_one_source_owed, which the queues,
+// their relay and the seed's cursor follow, for a test that stores its text before them.
 const beforeRefsOneSource = 20261217112821
 
 // Every delete from refs_forms_owed relays what it removes into refs_one_source_owed, whoever
@@ -85,83 +86,56 @@ func TestTheRefsFormsDeleteRelaysToTheOneSourceQueue(t *testing.T) {
 		owedSource{"message", fixture.message})
 }
 
-// The seed owes the bootstrap queue each text stored before the release whose edges the one source
-// rule can change, with no edit and no command run: every ask a document block holds; every
-// document whose latest version holds `:::` and an `answer=` or a `selected=`; and every comment,
-// ask, issue message and document whose text holds a code marker - a backtick, `~~~`, four spaces
-// in a row (indented code inside a block quote among them) or a tab, an ask's options and answer
-// read as the JSON their columns hold. Each kind has a text the seed must pass over beside it: the
-// fixture's own texts, which hold no marker, a direct message holding code, which no index reads,
-// an image, and a document whose earlier version holds code where its latest does not, since the
-// drain indexes the latest. The live queue, which only the relay writes, holds nothing the seed
-// wrote.
-func TestTheRefsOneSourceSeedOwesTheTextWhoseEdgesItsRuleCanChange(t *testing.T) {
+// The migrations owe nothing at migrate time: on a database holding text the one source rule can
+// change, a comment writing a key in a code span and an ask a document block holds, migrating
+// leaves the bootstrap queue and the live queue empty, and creates the seed's cursor at the start
+// of every kind, in the order the forms duty seeds them (refs.SeedOneSourceBatch): ask, comment,
+// message, artifact, each with no key read and not finished. The duty seeds in batches of its own
+// (INFRA-4847's ruling on #10408); a scan of the source tables here would hold the deploy's
+// migrate step for a time that grows with the data.
+func TestTheRefsOneSourceMigrationsOweNothingAndStartTheSeedsCursor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeRefsOneSource)
 	seedCoreWithADefaultAssignee(t, store)
 	writeRefsGrammarFixture(t, store)
-	write := func(what, query string, args ...any) {
-		t.Helper()
-		if _, err := store.Pool.Exec(ctx, query, args...); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
-	document := func(slug string, versions ...string) string {
-		t.Helper()
-		id := insertReturningID(t, store, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-			values ('CORE-1', 'CORE', $1, $1 || '.md', 'doc', '{"kind":"user","id":"alice"}')
-			returning id::text`, slug)
-		for number, markdown := range versions {
-			write("write version of "+slug, `insert into artifact_versions (artifact_id, number, markdown) values ($1, $2, $3)`, id, number+1, markdown)
-		}
-		return id
-	}
-	answered := document("answered", "Plain.",
-		":::ask{#q1 state=\"answered\" answer=\"Take CORE-1.\"}\nWhich way?\n:::\n")
-	spanned := document("spanned", "Run `CORE-1` first.")
-	quoted := document("quoted", "> Quoted.\n>\n>     CORE-1\n")
-	document("fixed-since", "Run `CORE-1` first.", "Run CORE-1 first.")
-	held := insertReturningID(t, store, `
-		insert into asks (issue_key, author, question, block_id, block_artifact_id)
-		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way for CORE-1?', 'q1', $1)
-		returning id::text`, answered)
-	codeQuestion := insertReturningID(t, store, `
-		insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Run `+"`CORE-1`"+`?')
+	insertReturningID(t, store, `
+		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Run `+"`CORE-1`"+` first.')
 		returning id::text`)
-	codeOption := insertReturningID(t, store, `
-		insert into asks (issue_key, author, question, options)
-		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which?', jsonb_build_array(jsonb_build_object('label', E'Go\n\n\tCORE-1')))
-		returning id::text`)
-	fenced := insertReturningID(t, store, `
-		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', E'~~~\nCORE-1\n~~~\n')
-		returning id::text`)
-	tabbed := insertReturningID(t, store, `
-		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', E'Prose.\n\n\tCORE-1\n')
-		returning id::text`)
-	spannedMessage := insertReturningID(t, store, `
-		insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', 'See `+"`CORE-1`"+`.')
+	document := insertReturningID(t, store, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('CORE-1', 'CORE', 'answered', 'answered.md', 'doc', '{"kind":"user","id":"alice"}')
 		returning id::text`)
 	insertReturningID(t, store, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'See `+"`CORE-1`"+`.', 'session:s1')
-		returning id::text`)
+		insert into asks (issue_key, author, question, block_id, block_artifact_id)
+		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way for CORE-1?', 'q1', $1)
+		returning id::text`, document)
 
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	assertOwedIn(t, store, "refs_one_source_seed_owed",
-		owedSource{"artifact", answered},
-		owedSource{"artifact", spanned},
-		owedSource{"artifact", quoted},
-		owedSource{"ask", held},
-		owedSource{"ask", codeQuestion},
-		owedSource{"ask", codeOption},
-		owedSource{"comment", fenced},
-		owedSource{"comment", tabbed},
-		owedSource{"message", spannedMessage})
+	assertOwedIn(t, store, "refs_one_source_seed_owed")
 	assertOwedIn(t, store, "refs_one_source_owed")
+	rows, err := store.Pool.Query(ctx, `
+		select kind || ' ' || position || ' ' || coalesce(after_id::text, 'start') || ' ' || coalesce(done_at::text, 'open')
+		from refs_one_source_seed_cursor order by position`)
+	if err != nil {
+		t.Fatalf("read the seed's cursor: %v", err)
+	}
+	defer rows.Close()
+	var cursor []string
+	for rows.Next() {
+		var row string
+		if err := rows.Scan(&row); err != nil {
+			t.Fatalf("scan the seed's cursor: %v", err)
+		}
+		cursor = append(cursor, row)
+	}
+	want := []string{"ask 1 start open", "comment 2 start open", "message 3 start open", "artifact 4 start open"}
+	if !slices.Equal(cursor, want) {
+		t.Fatalf("the seed's cursor is %v, want %v", cursor, want)
+	}
 }
 
 // The drain's reads of both queues, exactly as refs.ListOwedAfter runs them, go through each

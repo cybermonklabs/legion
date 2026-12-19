@@ -2,16 +2,20 @@ kind: Fixed
 body: |-
   The server brings the reference edges stored before this release to the rule that gives each
   mention one source by itself, with no command run: a mention inside an ask block keeps one edge,
-  the document's, and a key or `#id` written bare in code loses its edge. Migration
-  `20261219031707_refs_one_source_seed` owes `refs_one_source_seed_owed` every ask a document
-  block holds, every document whose latest version holds an ask opener's `selected=` or `answer=`,
-  and every comment, ask, issue message and document whose text holds a code marker (a backtick,
-  `~~~`, four spaces in a row or a tab). Migration `20261219031706_refs_forms_one_source_relay_trigger`
-  owes `refs_one_source_owed` (migration `20261219031705_refs_one_source_owed`) each text the
-  release before indexes and settles during the roll. The reference forms drain indexes both
-  queues again under its new lease, `refs-forms-one-source`, which no earlier build takes, and stops
-  reading the bootstrap queue once it is empty. A complete index, the orphan sweep and a document's
-  removal clear both queues.
+  the document's, and a key or `#id` written bare in code loses its edge. The reference forms
+  drain seeds `refs_one_source_seed_owed` itself, in batches of one short transaction each by
+  primary key (cursor table `refs_one_source_seed_cursor`, migration
+  `20261219031707_refs_one_source_seed_cursor`), each sized to hold about 250 ms: every ask a
+  document block holds, every document whose latest version holds an ask opener's `selected=` or
+  `answer=`, and every comment, ask, issue message and document whose text holds a code marker (a
+  backtick, `~~~`, four spaces in a row or a tab). No migration scans the stored text. Migration
+  `20261219031706_refs_forms_one_source_relay_trigger` owes `refs_one_source_owed` (migration
+  `20261219031705_refs_one_source_owed`) each text the release before indexes and settles during
+  the roll. The reference forms drain indexes both queues again under its new lease,
+  `refs-forms-one-source`, which no earlier build takes, each pass of either queue held to a
+  quarter of its 2 s interval, and stops reading the bootstrap queue once the seed is finished and
+  the queue is empty. A complete index, the orphan sweep and a document's removal clear both
+  queues.
 time: 2026-12-19T03:54:49Z
 custom:
     Issue: INFRA-7366
