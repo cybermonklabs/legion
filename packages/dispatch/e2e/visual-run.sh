@@ -360,6 +360,26 @@ set -- --require ./e2e/tools/module-timing-preload.cjs node_modules/@playwright/
 # no home for, a writable one. `DISPATCH_E2E_BROWSER_NETWORK=host`, after the sweep so it wins
 # over a host value, starts the container's Chromium as it is: it already has a namespace of its
 # own, the container's, and the config makes none inside it (e2e/browser-namespace.ts).
+# The control seam of INFRA-8090's rows-md 216, on its two control commits alone: under
+# VISUAL_RUN_PROBE, the review's own `docker run` below runs that node script in Playwright's
+# place, every argument before Playwright's CLI unchanged, and this script ends with its status.
+if [ -n "${VISUAL_RUN_PROBE:-}" ]; then
+  docker() {
+    probe_kept=""
+    for probe_arg in "$@"; do
+      shift
+      [ -z "$probe_kept" ] || continue
+      if [ "$probe_arg" = node_modules/@playwright/test/cli.js ]; then
+        probe_kept=1
+        set -- "$@" "$VISUAL_RUN_PROBE"
+      else
+        set -- "$@" "$probe_arg"
+      fi
+    done
+    command docker "$@"
+    exit "$?"
+  }
+fi
 status=0
 # shellcheck disable=SC2086
 docker run --rm --network none --ipc=host --user "$(id -u):$(id -g)" \
