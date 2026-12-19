@@ -4950,12 +4950,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		return nil
 	case "issue_close":
-		// A child's close as done: the claim's session is ended as a tree close ends it, the session
-		// kept and the claim queued and over (claims.over), since the issue is finished and its next
-		// run, should a person set it todo again, resumes that session on a pod and a disk of its own
-		// (a new one once supervise's Machine.forgetSession has dropped it). It is fenced as an
-		// end_session is, not as a tree close: no linger is involved, and a newer start means a
-		// person set the child todo again, whose run the close must not end.
+		// An issue close ends the claim's session as a tree close does, keeping the session and
+		// leaving the claim queued. The store derives whether it is over (claims.over) from its
+		// issue's current status: done, triage or icebox. A production check can close while its issue verifies.
+		// A later start resumes the kept session on a pod and disk of its own, unless the session
+		// was forgotten (supervise.Machine.forgetSession). The close is fenced as an end_session,
+		// not as a tree close: no linger is involved, and a newer start must not be ended.
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
 		}

@@ -995,8 +995,9 @@ func InWorkflow(issue record.Issue) bool {
 	return issue.Standing().InWorkflow(record.OutOfWorkflow)
 }
 
-// beginLinger ends each session of the root's tree and arms its linger deadline, ending the root's hold
-// if it has one, as a child's leave does, and its task with the state its leave at status gives it
+// beginLinger queues the end of each unspared session in the root's tree and arms its linger
+// deadline, ending the root's hold if it has one, as a child's leave does, and its task with the
+// state its leave at status gives it
 // (leaveState). Its one caller (leave) calls it once per close: a root that already lingers leaves
 // no second time. The end spares the agent of every retro of no phase open in the tree: a
 // retro after a close, or a retro beside the merge of a member in merging. It spares too the agent

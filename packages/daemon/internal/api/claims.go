@@ -807,11 +807,11 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 // of those claims for its contract: the stale-plugin lane posts them nothing and their stale
 // registrations are accepted and charged nothing (internal/daemon's refreshStalePlugins,
 // supervise's staleRegistration), so this refusal's own sentence would be false of them and no
-// sweep would ever make it true. Only a new image moves such a worker's plugin, and the issue's
-// next pod — made after a backlog and todo, a pod loss, or an update round that breaking drift
-// opens — is what brings one: a pod on an older image opens no update round and keeps working
-// (dispatch://INFRA-4754), so a refusal here would hold the worker's grants, its handoff_complete
-// and its ready for as long as its pod runs. The round term is
+// sweep would ever make it true. Only a new image moves such a worker's plugin. A pod on an older
+// image keeps working until it is replaced at a quiet moment, or until another event makes the
+// issue's next pod, such as a backlog and todo, a pod loss, or a breaking-drift update round.
+// Refusing the claim here would hold its grants, handoff_complete and ready for as long as its
+// pod keeps running. The round term is
 // there for the same reason read the other way: the round's whole point is that the worker
 // pushes its work before its process is replaced, and it cannot push without the daemon it
 // already speaks to, so while the round is open the daemon serves the claim on its previous

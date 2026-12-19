@@ -1677,8 +1677,8 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // owed, settleChildArchitectOpenings); that gate's hold of a merger's start reaches the child's
 // merger once it holds merging.
 //
-// Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of it has
-// its session ended there, so a gate that moves then tells nobody, as a CI settlement tells nobody.
+// Linger holds a member of a closed tree where it stood (record.TreeLingers), so a gate that
+// moves then tells nobody, as a CI settlement tells nobody. Open checks and retros can still run.
 //
 // The closed message is sent to each of them, with the ending of its recipient
 // (gateClosedSentence): a merger at work is told that its phase goes on, and every other holder

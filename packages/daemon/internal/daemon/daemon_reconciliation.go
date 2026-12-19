@@ -101,10 +101,10 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // registration is the second relaunch in a row — which staleRegistration would charge, until the
 // launch budget fails the claim. The contract decides nothing: a claim at this release's own
 // contract is as unreachable by an install as one below it, and the next bump would walk exactly
-// that claim to failed. Nothing here can move such a worker's plugin; a new image can, which the
-// issue's next pod carries (made after a backlog and todo, a pod loss, or an update round that
-// breaking drift opens): a pod on an older image opens no update round
-// and keeps working. So it is left running, and where a round over its pod
+// that claim to failed. Nothing here can move such a worker's plugin; a new image can. A pod on
+// an older image keeps working until its quiet replacement or another event makes the issue's
+// next pod, such as a backlog and todo, a pod loss, or a breaking-drift update round. Where a
+// round over its pod
 // does open, for drift that breaks the pod, it is asked that round like any other worker, on its
 // role's own Envoy topic (supervision.openPodUpdate). staleRegistration
 // accepts such a registration and charges it nothing, for the same reason

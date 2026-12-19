@@ -179,11 +179,10 @@ type startMarks struct {
 	// (sendOwedEntry). An owed run with no stored task composes its own round from its entry and
 	// step row. NamesTheRound limits the mark to roles whose tasks can carry these sentences.
 	roundNamed bool
-	// ruleResume says the start is the boot's start of a claim whose session the daemon itself ended, so the
-	// outbox finishes the row rather than retrying the claim it resumed when that claim spends its
-	// launch budget (record.SuperviseRequest.RuleResume). The boot sets it on its resume by rule
-	// (booted), whether it sends the work of the entry or the phase's resume task
-	// (startQueuedOwner).
+	// ruleResume marks a start of a queued owner by the boot or a project's resume, so the
+	// outbox finishes the row rather than retrying the claim when it spends its launch budget
+	// (record.SuperviseRequest.RuleResume). Both set it whether the start sends the work of the
+	// entry or the phase's resume task (startQueuedOwner).
 	ruleResume bool
 	// freshSession says the start must not resume the session the claim records but begin one of
 	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry

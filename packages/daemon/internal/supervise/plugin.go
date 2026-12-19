@@ -444,10 +444,10 @@ func (m *Machine) refreshOverturned() bool {
 // unreachable by an install as one below it, and the next bump would walk exactly that claim to
 // failed — so the rule is the install alone.
 //
-// What replaces such a claim's plugin is a new image, which the issue's next pod carries (made
-// after a backlog and todo, a pod loss, or an update round that breaking drift opens): a pod on an
-// older image opens no update round and keeps working, so the claim is served on the contract it
-// speaks until then (internal/daemon's refreshStalePlugins, which posts
+// What replaces such a claim's plugin is a new image. A pod on an older image keeps working until
+// its quiet replacement or another event makes the issue's next pod, such as a backlog and todo,
+// a pod loss, or a breaking-drift update round. The claim is served on the contract it speaks
+// until then (internal/daemon's refreshStalePlugins, which posts
 // no relaunch for it either, and api's staleClaim).
 //
 // A read of whether the claim's launch installs a plugin that fails decides nothing here: the
