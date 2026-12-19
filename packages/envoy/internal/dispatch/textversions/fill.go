@@ -61,25 +61,22 @@ const (
 	// version that counts more is a batch alone.
 	batchEvents = 500
 	batchBytes  = 2 << 20
-	// batchEntries is the largest count of a batch of production's text, rounded up to the next
-	// 10,000: no batch of it closes on its entries, and a batch of text whose words do not repeat
-	// counts no more than that. It was measured on 300 issues drawn from all 25 projects on
-	// 2026-12-07 with their comments and asks, 7,640 texts and 16.2 MB, cut in time order into
-	// batches of 2 MB as the fill counts them, each payload with the least overhead of
-	// production's payloads of its type (testdata/payloads): over the 9 full batches the count is
-	// 106,560 at the median and 126,395 at the 90th and the 99th percentile and at the most, and
-	// Postgres's lexemes are 85,462 at the median and 99,329 at the most. The count is 1.28 times
-	// Postgres's over the comments, 1.25 over the asks and 1.05 over the issues, and below it for
-	// none of the texts; over words that do not repeat it is nearly exact, so a batch of them
-	// writes up to 130,000 entries, 1.3 times the lexemes of the largest batch of production's
-	// text. The work is what the bound holds, and it is the same: the random four-letter words of
-	// TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent count 5,956 in a
-	// version of 30,000 bytes (Postgres: 5,954), and 21 of them, 125,154 by the count, took about
-	// 0.33 s of index work (the insert less the vectors alone) on an idle server, as the largest
-	// batch of production's text did, and 0.45 to 0.51 s in all, where that batch took 0.63 to
-	// 0.66 s. A batch of 2 MB of them, 68 versions, counts 405,355: its insert took 1.5 to 1.7 s
-	// on an idle server, and can run past its 12 s statement_timeout on a loaded one.
-	batchEntries = 130_000
+	// batchEntries holds a batch's insert to at most half of the smallest statement bound
+	// (batchStatementBase, 10 s) on a loaded runner: 5,000 ms over the slowest cost of an entry
+	// seen there, rounded down to a round number. The slowest seen is at least 0.0876 ms, at a
+	// load of 42 on 4 CPUs: a batch of about 125,500 entries of
+	// TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent ran past its 11 s
+	// bound with 30 µs added to each entry's write, so 5,000 ms holds about 57,000. At a load of
+	// 11.5 the slowest of 450 batches of that test, with the same 30 µs, cost 0.0509 ms an entry
+	// (125,177 in 6,375 ms), which would allow 98,000; the bound takes the slower figure.
+	//
+	// Production's text counts more: over 300 issues drawn from all 25 projects on 2026-12-07,
+	// 7,640 texts and 16.2 MB cut into batches of 2 MB as the fill counts them, a full batch counts
+	// 106,560 entries at the median and 126,395 at the most (the count is 1.05 to 1.28 times
+	// Postgres's lexemes, and nearly exact over words that do not repeat). So a full batch of
+	// production's text closes on its entries, at about half its bytes, and the fill takes about
+	// twice its batches for it. A batch of 2 MB of the test's random words counts 405,355.
+	batchEntries = 50_000
 	// batchStatementBase and batchStatementPerMB bound each statement of a batch: 10 s, and 1 s
 	// more for each MB of text the batch holds.
 	batchStatementBase  = 10 * time.Second
