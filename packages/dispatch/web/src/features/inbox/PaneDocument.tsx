@@ -11,7 +11,7 @@
  */
 
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   createContext,
   memo,
@@ -28,8 +28,8 @@ import {
 import { createPortal } from "react-dom";
 
 import { api } from "../../api/client";
-import { askThreadQuery, issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, Ask, AskRead, AskWithTrees, AuthenticatedUser } from "../../api/types";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
+import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
@@ -45,13 +45,7 @@ import {
 import { markdownText } from "../ask-body/ask-text";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskBlockFooter, AskBlockHeaderContent } from "../doc/AskBlockFooter";
-import {
-  askBlockFooterChoice,
-  askBlockHeaderChoice,
-  askRowAsNew,
-  type PlacedAskBlock,
-  samePlacedBlock,
-} from "../doc/ask-block-footer";
+import { askBlockFooterChoice, askBlockHeaderChoice, askRowAsNew } from "../doc/ask-block-footer";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
   liveTextQueryOptions,
@@ -60,24 +54,23 @@ import {
 } from "../doc/ProofDocument";
 import { moveTheBox, placeInView, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
-import type { DocumentOwner as ProjectDocument } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
 import { AskFactsUnknown } from "./AskCard";
-import { hasPendingAskThreadInvalidation } from "./ask-thread-freshness";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { decisionReadinessQuery, readinessNode, retirementOf } from "./decision-readiness";
+import { readinessNode } from "./decision-readiness";
 import {
   type DocumentThreadPlacement,
   DocumentThreadPlacementContext,
 } from "./document-thread-placement";
 import {
   BlockContent,
-  createDecisionFooter,
-  type DecisionFooter,
   DecisionFooterPortal,
-  earlyDecisionOf,
+  type PaneDecision,
   RetiredContext,
-  useSupersededAnswer,
+  useDecisionFooters,
+  useEarlyDecisionReads,
+  useEarlyForm,
+  useFooterOnPlaced,
 } from "./early-decision";
 import {
   type EarlyThread,
@@ -90,7 +83,7 @@ import {
   turnAt,
   turnInView,
 } from "./early-thread";
-import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
+import { InboxOpenContext, useInboxOpenResult } from "./inbox-open-timing";
 import {
   blockElement,
   boxOf,
@@ -114,7 +107,7 @@ export const EARLY_READ_GRACE_MS = 200;
 /** The longest an item's document build waits for its early stage's first content to draw: past
  *  it the document is built whatever that content does, so a body that never settles cannot keep
  *  its document out of the column. */
-const FIRST_DRAW_WAIT_MS = 15_000;
+export const FIRST_DRAW_WAIT_MS = 15_000;
 
 /** The document the column shows, under the document page's own key. */
 export const artifactQueryOptions = (artifactId: string) =>
@@ -735,20 +728,6 @@ export interface PaneThread {
   readonly markId: string | null;
 }
 
-/** A question written as a decision block: drawn at its press from the block's readiness
- *  (`decisionReadinessQuery`), and its footer moved into the block once the editor draws it. */
-interface PaneDecision {
-  readonly ask: Ask & Pick<AskWithTrees, "question_tree">;
-  /** The Inbox's own read of the ask's thread, which the card under the block is seeded from;
-   *  undefined where the column's own read of it already holds it. */
-  readonly initialThread: AskRead | undefined;
-  /** The open this question's press timed, whose result the early form is once its readiness is
-   *  in; undefined where the row's own flow watches for the result. */
-  readonly open: InboxOpenTiming | undefined;
-  /** The project document holding the block, for an ask on no issue. */
-  readonly owner: ProjectDocument | undefined;
-}
-
 export interface DocumentPaneProps {
   /** What the column draws under the document, or under what it falls back to: Done's record
    *  of the reader's answers and replies on the ask the document holds (`DonePane.tsx`). */
@@ -912,34 +891,8 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // a form drawn on an earlier visit went when the column left the item.
   const [visit, setVisit] = useState({ drawn: false, item });
   if (visit.item !== item) setVisit({ drawn: false, item });
-  const [placedBlock, setPlacedBlock] = useState<
-    { readonly block: PlacedAskBlock; readonly item: string } | undefined
-  >(undefined);
-  // The selected decision's footer until its block receives it, and the footers the blocks of the
-  // built document received, by ask id, which go with their blocks or with the document.
-  const [earlyFooter, setEarlyFooter] = useState<
-    { readonly footer: DecisionFooter; readonly item: string } | undefined
-  >(undefined);
-  const [kept, setKept] = useState<{
-    readonly artifactId: string | undefined;
-    readonly footers: ReadonlyMap<string, DecisionFooter>;
-  }>({ artifactId: undefined, footers: new Map() });
-  const releaseFooter = useCallback((askId: string, footer: DecisionFooter) => {
-    setKept((current) => {
-      if (current.footers.get(askId) !== footer) return current;
-      const footers = new Map(current.footers);
-      footers.delete(askId);
-      return { artifactId: current.artifactId, footers };
-    });
-  }, []);
-  const keptFooter = decision === undefined ? undefined : kept.footers.get(item);
-  if (decision !== undefined && keptFooter === undefined && earlyFooter?.item !== item) {
-    setEarlyFooter({ footer: createDecisionFooter(item, blockId, releaseFooter), item });
-  }
-  const currentFooter =
-    decision === undefined
-      ? undefined
-      : (keptFooter ?? (earlyFooter?.item === item ? earlyFooter.footer : undefined));
+  const footers = useDecisionFooters(decision, item, blockId);
+  const { currentFooter, kept, keptFooter, placedBlock, setKept } = footers;
   // The element the item's own content is drawn in: the thread's, or the decision's footer's.
   const host = currentFooter?.element ?? threadHost;
   const itemRef = useRef(item);
@@ -998,82 +951,16 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     fallenOutside.current = false;
     startedFor.current = item;
   }, [item]);
-  const readiness = useQuery({
-    ...decisionReadinessQuery(artifactId, blockId),
-    enabled: decision !== undefined,
-  });
-  // The ask as the Inbox's own read of its thread holds it, which the card's answer and reply
-  // writes update, over the row it was opened from: older data never replaces an early answer.
-  // The key is shared, so this observer keeps the read's own function and sends it only for an
-  // early form that waits on its newer answer (below): a `skipToken` here would replace the
-  // function every other reader's refresh runs.
-  const askThread = useQuery({
-    ...askThreadQuery(decision?.ask.id ?? item),
-    enabled: false,
-    initialData: decision?.initialThread,
-  });
-  const decisionAsk = decision === undefined ? undefined : (askThread.data?.ask ?? decision.ask);
-  // The early form draws the block's facts from its readiness and the ask's record from that read
-  // of the ask, and an event can change either. An answer of either composed before such a change
-  // is read again: until the item's early form has drawn on this visit, the column takes the
-  // decision as still out, so no footer is chosen and no result is completed from facts already
-  // gone. A form already drawn stays until the newer answer lands. An ask event that came while
-  // the Inbox's list read was out, before the ask's thread was cached, marked nothing on it but
-  // the feed's record (`hasPendingAskThreadInvalidation`), so the ask seeded from that list counts
-  // as superseded until a read of it lands on this visit. An ask whose read failed on this visit
-  // holds nothing, since no newer answer of it is coming, and the form cannot be stranded; one
-  // that failed on an earlier visit is read again. The observer's key is the item's, so the reads
-  // since it moved to the ask (`isFetchedAfterMount`) are this visit's.
-  const readinessSuperseded = useSupersededAnswer(
-    decisionReadinessQuery(artifactId, blockId).queryKey
-  );
-  const askSuperseded = useSupersededAnswer(askThreadQuery(decision?.ask.id ?? item).queryKey);
-  const queryClient = useQueryClient();
-  const askPending =
-    decision !== undefined &&
-    !askThread.isFetchedAfterMount &&
-    hasPendingAskThreadInvalidation(queryClient, decision.ask);
   const formUndrawn =
     decision !== undefined && !(visit.item === item && visit.drawn) && keptFooter === undefined;
-  const readinessHeld = formUndrawn && readinessSuperseded;
-  const askHeld =
-    formUndrawn &&
-    (askSuperseded || askPending) &&
-    !(askThread.isError && askThread.isFetchedAfterMount);
-  const readinessAnswer = readinessHeld || askHeld ? undefined : readiness.data;
-  // An early form waiting on a newer answer reads it itself, at once, rather than when the second
-  // the scheduler holds its own read to ends: a read begun after the change settles the change's
-  // debt as it lands (`owesRefresh`). Each read is sent only while its own answer is superseded: a
-  // current one would land no newer, and the form, still waiting on the other, would send it
-  // again as each landed. Not once the readiness read has failed, which ends the early stage
-  // instead, nor where the block drew its own card first.
-  const readsAgain =
-    readinessHeld &&
-    readiness.data !== undefined &&
-    !readiness.isError &&
-    readiness.fetchStatus === "idle" &&
-    lateItem !== item;
-  const { refetch } = readiness;
-  useEffect(() => {
-    if (readsAgain) void refetch({ cancelRefetch: false });
-  }, [readsAgain, refetch]);
-  const asksAgain =
-    askHeld &&
-    askThread.data !== undefined &&
-    askThread.fetchStatus === "idle" &&
-    lateItem !== item;
-  const { refetch: readAskAgain } = askThread;
-  useEffect(() => {
-    if (asksAgain) void readAskAgain({ cancelRefetch: false });
-  }, [asksAgain, readAskAgain]);
-  // A retired document whose disposition and block the readiness gives is drawn with no room,
-  // so nothing it draws waits for the settle that keeps a held key from opening rooms.
-  const roomFree =
-    decision !== undefined &&
-    readinessAnswer !== undefined &&
-    (retirementOf(readinessAnswer) === "writable" ||
-      retirementOf(readinessAnswer) === "read_only") &&
-    readinessNode(readinessAnswer) !== undefined;
+  const { decisionAsk, readiness, readinessAnswer, roomFree } = useEarlyDecisionReads({
+    artifactId,
+    blockDrewFirst: lateItem === item,
+    blockId,
+    decision,
+    formUndrawn,
+    item,
+  });
   const document = useDocumentAtBlock({
     artifactId,
     blockId,
@@ -1092,31 +979,16 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     roomFree,
   });
   const { artifact, blockFound, failed, user } = document;
-  // Where the readiness read fails, the document's present read says whether it is retired: the
-  // server's own fact, with no room. A refusal of that read says nothing of retirement.
-  const retirementRead = useQuery({
-    enabled: decision !== undefined && readiness.isError,
-    queryFn: ({ signal }) => api.artifactRetired(artifactId, signal),
-    queryKey: ["artifact", artifactId, "retired"],
+  const earlyForm = useEarlyForm({
+    artifactId,
+    ask: decisionAsk,
+    blockId,
+    decided: decision !== undefined,
+    isClosed: document.isClosed,
+    ownerRead: document.ownerRead,
+    readinessAnswer,
+    readinessFailed: readiness.isError,
   });
-  const retiredOnFailure = !readiness.isError
-    ? undefined
-    : retirementRead.isSuccess
-      ? retirementRead.data
-      : retirementRead.isError
-        ? false
-        : undefined;
-  const earlyForm =
-    decisionAsk === undefined
-      ? undefined
-      : earlyDecisionOf(
-          readinessAnswer,
-          readiness.isError,
-          retiredOnFailure,
-          document.ownerRead,
-          document.isClosed,
-          { artifactId, ask: decisionAsk, blockId }
-        );
   // A malformed block's early form draws the block's own content, every paragraph and list of it,
   // as the base's placed block does above its malformed footer; a well-formed one draws its
   // question alone, its options being the footer's.
@@ -1408,31 +1280,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       host.removeAttribute(PLACED_TEST_HOOK);
     };
   }, [fallsBack, host, item, placed]);
-  // The selected decision's block tells what it reads, and hands over the footer it would draw
-  // itself, which the footer draws once another item is selected; the block has then received
-  // the footer, which stays its block's.
-  const onPlaced = useMemo(
-    () =>
-      currentFooter === undefined
-        ? undefined
-        : (block: PlacedAskBlock, own: ReactNode) => {
-            currentFooter.report(own);
-            setPlacedBlock((current) =>
-              current?.item === item && samePlacedBlock(current.block, block)
-                ? current
-                : { block, item }
-            );
-            setKept((current) =>
-              current.footers.get(item) === currentFooter
-                ? current
-                : {
-                    artifactId: current.artifactId,
-                    footers: new Map(current.footers).set(item, currentFooter),
-                  }
-            );
-          },
-    [currentFooter, item]
-  );
+  const onPlaced = useFooterOnPlaced(footers, item);
 
   const underBlock = placed && !fallsBack;
   // A footer its block holds stands there from the commit that selects its decision again.

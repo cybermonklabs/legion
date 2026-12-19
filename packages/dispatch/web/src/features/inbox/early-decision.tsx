@@ -1,8 +1,8 @@
 /**
  * The early form of a question written as a decision block, which the reading column draws at its
- * press before its document places it (`DocumentPane`): what it draws from, whether an answer it
- * would draw from is superseded, a malformed block's own content, a retired document's current
- * text, and the footer element each decision's footer is drawn into.
+ * press before its document places it (`DocumentPane`): the reads it draws from and whether an
+ * answer of theirs is superseded, the form itself, a malformed block's own content, a retired
+ * document's current text, and the decision's footers and the elements each is drawn into.
  */
 
 import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
@@ -14,7 +14,11 @@ import {
 } from "@legion/proof-editor/display";
 import { hashKey, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
+  useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -24,18 +28,40 @@ import {
 import { createPortal } from "react-dom";
 
 import { api } from "../../api/client";
+import { askThreadQuery } from "../../api/queries";
 import { owesRefresh, subscribeHeardRefreshes } from "../../api/query-refresh";
-import type { Ask } from "../../api/types";
+import type { Ask, AskRead, AskWithTrees } from "../../api/types";
 import { InboxOpenPaintScope, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { dangerText } from "../../theme/shell-classes";
-import type { AskBlockFooterHost, PlacedAskBlock } from "../doc/ask-block-footer";
+import {
+  type AskBlockFooterHost,
+  type PlacedAskBlock,
+  samePlacedBlock,
+} from "../doc/ask-block-footer";
 import { askBlockFacts, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { tagHolders } from "../refs/MarkdownBody";
 import { loadedEngine } from "../refs/markdown-engine";
-import { readinessNode, retirementOf } from "./decision-readiness";
+import type { DocumentOwner as ProjectDocument } from "../refs/routes";
+import { hasPendingAskThreadInvalidation } from "./ask-thread-freshness";
+import { decisionReadinessQuery, readinessNode, retirementOf } from "./decision-readiness";
 import { footerReleases, moveThreadHost, ThreadHost } from "./early-thread";
+import type { InboxOpenTiming } from "./inbox-open-timing";
 import { blockElement, sectionHeadingId } from "./pane-geometry";
+
+/** A question written as a decision block: drawn at its press from the block's readiness
+ *  (`decisionReadinessQuery`), and its footer moved into the block once the editor draws it. */
+export interface PaneDecision {
+  readonly ask: Ask & Pick<AskWithTrees, "question_tree">;
+  /** The Inbox's own read of the ask's thread, which the card under the block is seeded from;
+   *  undefined where the column's own read of it already holds it. */
+  readonly initialThread: AskRead | undefined;
+  /** The open this question's press timed, whose result the early form is once its readiness is
+   *  in; undefined where the row's own flow watches for the result. */
+  readonly open: InboxOpenTiming | undefined;
+  /** The project document holding the block, for an ask on no issue. */
+  readonly owner: ProjectDocument | undefined;
+}
 
 /** What the early form of a decision draws from, once every fact it needs has answered; `ended`
  *  where one never will, which leaves the question to the column's path with no early form, and
@@ -47,7 +73,7 @@ type EarlyDecision =
   | { readonly kind: "waiting" }
   | ({ readonly kind: "ready"; readonly retired: boolean } & PlacedAskBlock);
 
-export function earlyDecisionOf(
+function earlyDecisionOf(
   readiness: BlockReadiness | undefined,
   failed: boolean,
   /** Whether the document's present read says it is retired, read only once the readiness read
@@ -96,7 +122,7 @@ export function earlyDecisionOf(
  * the event's debt; a read that fails leaves the query marked (TanStack marks a failed fetch
  * invalidated).
  */
-export function useSupersededAnswer(queryKey: QueryKey): boolean {
+function useSupersededAnswer(queryKey: QueryKey): boolean {
   const client = useQueryClient();
   const hash = hashKey(queryKey);
   const store = useMemo(() => {
@@ -424,4 +450,229 @@ export function DecisionFooterPortal({
     </InboxOpenPaintScope>,
     footer.element
   );
+}
+
+/** The footers the blocks of the built document received, by ask id, and that document. */
+interface KeptFooters {
+  readonly artifactId: string | undefined;
+  readonly footers: ReadonlyMap<string, DecisionFooter>;
+}
+
+/** The block the selected decision's footer was last placed in, and that decision. */
+interface PlacedFooterBlock {
+  readonly block: PlacedAskBlock;
+  readonly item: string;
+}
+
+/** The decision's footers as the pane keeps them (`useDecisionFooters`). */
+export interface DecisionFooters {
+  /** The selected decision's footer: the one its block holds, or else its early one. */
+  readonly currentFooter: DecisionFooter | undefined;
+  readonly kept: KeptFooters;
+  /** The selected decision's footer its block holds. */
+  readonly keptFooter: DecisionFooter | undefined;
+  readonly placedBlock: PlacedFooterBlock | undefined;
+  readonly setKept: Dispatch<SetStateAction<KeptFooters>>;
+  readonly setPlacedBlock: Dispatch<SetStateAction<PlacedFooterBlock | undefined>>;
+}
+
+/** The decision's footers as the pane keeps them: the selected decision's footer until its block
+ *  receives it, made for each item it is not yet kept for, the footers the blocks of the built
+ *  document received, and the block the selected decision's footer was last placed in. */
+export function useDecisionFooters(
+  decision: PaneDecision | undefined,
+  item: string,
+  blockId: string
+): DecisionFooters {
+  const [placedBlock, setPlacedBlock] = useState<PlacedFooterBlock | undefined>(undefined);
+  // The selected decision's footer until its block receives it, and the footers the blocks of the
+  // built document received, by ask id, which go with their blocks or with the document.
+  const [earlyFooter, setEarlyFooter] = useState<
+    { readonly footer: DecisionFooter; readonly item: string } | undefined
+  >(undefined);
+  const [kept, setKept] = useState<KeptFooters>({ artifactId: undefined, footers: new Map() });
+  const releaseFooter = useCallback((askId: string, footer: DecisionFooter) => {
+    setKept((current) => {
+      if (current.footers.get(askId) !== footer) return current;
+      const footers = new Map(current.footers);
+      footers.delete(askId);
+      return { artifactId: current.artifactId, footers };
+    });
+  }, []);
+  const keptFooter = decision === undefined ? undefined : kept.footers.get(item);
+  if (decision !== undefined && keptFooter === undefined && earlyFooter?.item !== item) {
+    setEarlyFooter({ footer: createDecisionFooter(item, blockId, releaseFooter), item });
+  }
+  const currentFooter =
+    decision === undefined
+      ? undefined
+      : (keptFooter ?? (earlyFooter?.item === item ? earlyFooter.footer : undefined));
+  return { currentFooter, kept, keptFooter, placedBlock, setKept, setPlacedBlock };
+}
+
+/** The decision's early reads (`useEarlyDecisionReads`): its block's readiness and the ask its
+ *  early form draws, each held back while an event has superseded its answer and the item's early
+ *  form has not drawn on this visit (`formUndrawn`), and read again then unless the block drew
+ *  its own card first (`blockDrewFirst`). */
+export function useEarlyDecisionReads({
+  artifactId,
+  blockDrewFirst,
+  blockId,
+  decision,
+  formUndrawn,
+  item,
+}: {
+  artifactId: string;
+  blockDrewFirst: boolean;
+  blockId: string;
+  decision: PaneDecision | undefined;
+  formUndrawn: boolean;
+  item: string;
+}) {
+  const readiness = useQuery({
+    ...decisionReadinessQuery(artifactId, blockId),
+    enabled: decision !== undefined,
+  });
+  // The ask as the Inbox's own read of its thread holds it, which the card's answer and reply
+  // writes update, over the row it was opened from: older data never replaces an early answer.
+  // The key is shared, so this observer keeps the read's own function and sends it only for an
+  // early form that waits on its newer answer (below): a `skipToken` here would replace the
+  // function every other reader's refresh runs.
+  const askThread = useQuery({
+    ...askThreadQuery(decision?.ask.id ?? item),
+    enabled: false,
+    initialData: decision?.initialThread,
+  });
+  const decisionAsk = decision === undefined ? undefined : (askThread.data?.ask ?? decision.ask);
+  // The early form draws the block's facts from its readiness and the ask's record from that read
+  // of the ask, and an event can change either. An answer of either composed before such a change
+  // is read again: until the item's early form has drawn on this visit, the column takes the
+  // decision as still out, so no footer is chosen and no result is completed from facts already
+  // gone. A form already drawn stays until the newer answer lands. An ask event that came while
+  // the Inbox's list read was out, before the ask's thread was cached, marked nothing on it but
+  // the feed's record (`hasPendingAskThreadInvalidation`), so the ask seeded from that list counts
+  // as superseded until a read of it lands on this visit. An ask whose read failed on this visit
+  // holds nothing, since no newer answer of it is coming, and the form cannot be stranded; one
+  // that failed on an earlier visit is read again. The observer's key is the item's, so the reads
+  // since it moved to the ask (`isFetchedAfterMount`) are this visit's.
+  const readinessSuperseded = useSupersededAnswer(
+    decisionReadinessQuery(artifactId, blockId).queryKey
+  );
+  const askSuperseded = useSupersededAnswer(askThreadQuery(decision?.ask.id ?? item).queryKey);
+  const queryClient = useQueryClient();
+  const askPending =
+    decision !== undefined &&
+    !askThread.isFetchedAfterMount &&
+    hasPendingAskThreadInvalidation(queryClient, decision.ask);
+  const readinessHeld = formUndrawn && readinessSuperseded;
+  const askHeld =
+    formUndrawn &&
+    (askSuperseded || askPending) &&
+    !(askThread.isError && askThread.isFetchedAfterMount);
+  const readinessAnswer = readinessHeld || askHeld ? undefined : readiness.data;
+  // An early form waiting on a newer answer reads it itself, at once, rather than when the second
+  // the scheduler holds its own read to ends: a read begun after the change settles the change's
+  // debt as it lands (`owesRefresh`). Each read is sent only while its own answer is superseded: a
+  // current one would land no newer, and the form, still waiting on the other, would send it
+  // again as each landed. Not once the readiness read has failed, which ends the early stage
+  // instead, nor where the block drew its own card first.
+  const readsAgain =
+    readinessHeld &&
+    readiness.data !== undefined &&
+    !readiness.isError &&
+    readiness.fetchStatus === "idle" &&
+    !blockDrewFirst;
+  const { refetch } = readiness;
+  useEffect(() => {
+    if (readsAgain) void refetch({ cancelRefetch: false });
+  }, [readsAgain, refetch]);
+  const asksAgain =
+    askHeld && askThread.data !== undefined && askThread.fetchStatus === "idle" && !blockDrewFirst;
+  const { refetch: readAskAgain } = askThread;
+  useEffect(() => {
+    if (asksAgain) void readAskAgain({ cancelRefetch: false });
+  }, [asksAgain, readAskAgain]);
+  // A retired document whose disposition and block the readiness gives is drawn with no room,
+  // so nothing it draws waits for the settle that keeps a held key from opening rooms.
+  const roomFree =
+    decision !== undefined &&
+    readinessAnswer !== undefined &&
+    (retirementOf(readinessAnswer) === "writable" ||
+      retirementOf(readinessAnswer) === "read_only") &&
+    readinessNode(readinessAnswer) !== undefined;
+  return { decisionAsk, readiness, readinessAnswer, roomFree };
+}
+
+/** The decision's early form, from its reads and its owner's closed state (`earlyDecisionOf`). */
+export function useEarlyForm({
+  artifactId,
+  ask,
+  blockId,
+  decided,
+  isClosed,
+  ownerRead,
+  readinessAnswer,
+  readinessFailed,
+}: {
+  artifactId: string;
+  ask: Ask | undefined;
+  blockId: string;
+  decided: boolean;
+  isClosed: boolean;
+  ownerRead: boolean;
+  readinessAnswer: BlockReadiness | undefined;
+  readinessFailed: boolean;
+}): EarlyDecision | undefined {
+  // Where the readiness read fails, the document's present read says whether it is retired: the
+  // server's own fact, with no room. A refusal of that read says nothing of retirement.
+  const retirementRead = useQuery({
+    enabled: decided && readinessFailed,
+    queryFn: ({ signal }) => api.artifactRetired(artifactId, signal),
+    queryKey: ["artifact", artifactId, "retired"],
+  });
+  const retiredOnFailure = !readinessFailed
+    ? undefined
+    : retirementRead.isSuccess
+      ? retirementRead.data
+      : retirementRead.isError
+        ? false
+        : undefined;
+  return ask === undefined
+    ? undefined
+    : earlyDecisionOf(readinessAnswer, readinessFailed, retiredOnFailure, ownerRead, isClosed, {
+        artifactId,
+        ask,
+        blockId,
+      });
+}
+
+/** The selected decision's footer as its block takes it (`AskBlockFooterHost.onPlaced`). */
+export function useFooterOnPlaced(footers: DecisionFooters, item: string) {
+  const { currentFooter, setKept, setPlacedBlock } = footers;
+  // The selected decision's block tells what it reads, and hands over the footer it would draw
+  // itself, which the footer draws once another item is selected; the block has then received
+  // the footer, which stays its block's.
+  const onPlaced = useMemo(
+    () =>
+      currentFooter === undefined
+        ? undefined
+        : (block: PlacedAskBlock, own: ReactNode) => {
+            currentFooter.report(own);
+            setPlacedBlock((current) =>
+              current?.item === item && samePlacedBlock(current.block, block)
+                ? current
+                : { block, item }
+            );
+            setKept((current) =>
+              current.footers.get(item) === currentFooter
+                ? current
+                : {
+                    artifactId: current.artifactId,
+                    footers: new Map(current.footers).set(item, currentFooter),
+                  }
+            );
+          },
+    [currentFooter, item, setKept, setPlacedBlock]
+  );
+  return onPlaced;
 }

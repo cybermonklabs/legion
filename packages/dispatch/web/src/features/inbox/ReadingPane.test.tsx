@@ -54,7 +54,7 @@ import type {
 } from "../../api/types";
 import { beginNamedPress, identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
 import { INBOX_OPEN_PAINTED_HOLDERS, inboxOpenPrefix } from "../../lib/inbox-open-end";
-import { INBOX_OPEN_NAMING_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
+import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
@@ -74,7 +74,7 @@ import { mockMissingCommentReads } from "./inbox-page-fixture";
 import { startInboxRowRead } from "./inbox-row-reads";
 import type { InboxListRow } from "./list-row";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
-import { EARLY_READ_GRACE_MS } from "./PaneDocument";
+import { EARLY_READ_GRACE_MS, FIRST_DRAW_WAIT_MS } from "./PaneDocument";
 import { PLACED_TEST_HOOK } from "./placed-test-hook";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -4400,10 +4400,11 @@ async function earlyDecisionOnRealTurns(container: HTMLElement): Promise<HTMLEle
   return drawn;
 }
 
-/** Runs the fake clock past the open's bound, by which the column has built its document whatever
- *  its early stage did, and finds no room built: none for a retired document. */
+/** Runs the fake clock past the build's wait (`FIRST_DRAW_WAIT_MS`), by which the column has built
+ *  its document whatever its early stage did, and finds no room built: none for a retired
+ *  document. */
 async function settleWithNoRoom(runtime: { connections: unknown[]; editors: unknown[] }) {
-  await tick(PRESS_LIMIT_MS + DOCUMENT_SETTLE_MS);
+  await tick(FIRST_DRAW_WAIT_MS + DOCUMENT_SETTLE_MS);
   expect(runtime.connections).toHaveLength(0);
   expect(runtime.editors).toHaveLength(0);
 }
@@ -5441,9 +5442,9 @@ test("a decision whose document is retired after its live editor drew the block 
     },
   });
   try {
-    // The open's bound passes with the readiness read still out, so the document is built and
+    // The build's wait passes with the readiness read still out, so the document is built and
     // its editor draws the block's own card.
-    await tick(PRESS_LIMIT_MS + DOCUMENT_SETTLE_MS);
+    await tick(FIRST_DRAW_WAIT_MS + DOCUMENT_SETTLE_MS);
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
     await tick(100);
@@ -7093,8 +7094,8 @@ test("a decision whose readiness answers after its document drew the block keeps
     },
   });
   try {
-    // The open's bound passes with the readiness read still out, so the document is built.
-    await tick(PRESS_LIMIT_MS + DOCUMENT_SETTLE_MS);
+    // The build's wait passes with the readiness read still out, so the document is built.
+    await tick(FIRST_DRAW_WAIT_MS + DOCUMENT_SETTLE_MS);
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
     await tick(100);
