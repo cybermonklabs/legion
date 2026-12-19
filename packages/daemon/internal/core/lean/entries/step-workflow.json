@@ -7786,9 +7786,9 @@
       "test": "TestLean_Progress_Stalls_reviewRound_stalls"
     },
     {
-      "name": "Workflow.Progress.Stalls.settleFixpoint_stalls",
+      "name": "Workflow.Progress.Stalls.settleFixpoint_onePass",
       "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_settleFixpoint_stalls"
+      "test": "TestLean_Progress_Stalls_settleFixpoint_onePass"
     },
     {
       "name": "Workflow.Progress.Stalls.readmit_stalls",

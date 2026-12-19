@@ -17,8 +17,8 @@ type-check only because the predicates are the registered statements word for wo
 but at `bad`, where it gives `out`; where `AttestationsRepeated bad out` holds (the first pass of `settle_passes`),
 `settle` with that first pass satisfies `settle_passes`' statement for every input.
 
-Restated for INFRA-6532 on 2026-12-18: the copy's settle of the attestations was one pass, and `patched` stood for both.
-It now repeats the pass, so `patched` is the planted pass and `patchedSettle` the planted settle.
+The copy's settle of the attestations repeats its pass, so `patched` is the planted pass and `patchedSettle` the planted
+settle.
 -/
 
 namespace Workflow.Acceptance.Settle

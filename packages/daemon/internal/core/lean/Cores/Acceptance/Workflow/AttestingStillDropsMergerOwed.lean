@@ -75,7 +75,7 @@ theorem rejoinAttester_no_wait (st : Stepping) (ti : Nat) (h : ∀ u ∈ st.s.ta
   dsimp only [Id.run, pure, bind]
   split
   · exact h
-  · simp only [emit_eq, mootOwed_eq, putTask]
+  · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq, putTask]
     intro u hu
     rcases List.mem_or_eq_of_mem_set hu with hu | rfl
     · exact h u hu

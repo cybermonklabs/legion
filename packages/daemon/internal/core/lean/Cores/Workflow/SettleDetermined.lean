@@ -12,9 +12,8 @@ statement word for word). `settle_passes` reads each pass of its first pass as `
 Each relation fixes its output: two outputs of one input are one (`settle_moves_determines`, `settled_determines`).
 Where the tasks' ids are distinct, the contract `settle_moves` takes, the copy's `settlePass` meets both, so each holds
 of the copy's output and of nothing else (`settle_moves_is_the_copy`, `settled_is_the_copy`, `settle_moves_iff`).
-Restated for INFRA-6532 on 2026-12-18: these read `settleAttestations`, which was one pass; they read the pass now, and
-`ReportRuleSettle.settleRepeatsTo_iff` fixes the repeat. Where the plan does not attest or the tree lingers, the
-relation names its output, the input.
+These read the settle's pass; `ReportRuleSettle.settleRepeatsTo_iff` fixes the repeat. Where the plan does not attest
+or the tree lingers, the relation names its output, the input.
 Elsewhere the chain of the pass's steps (`SettleAttest.SettleChain`) names it, each part whole: it starts from the
 rounds whole (`RoundsWrite`, which the copy's finish is, `finishAttested_eq`); a rejoin is `rejoinedFrom`; a move
 starts from the pass recorded (`passedFrom`) and leaves its whole output at the input's time (`MovesFrom`: past the

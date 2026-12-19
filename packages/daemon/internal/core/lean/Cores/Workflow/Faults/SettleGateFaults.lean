@@ -79,8 +79,8 @@ def ignoresGate (st : Stepping) (ti : Nat) (_ : Task) (carried : Handoff) (ended
 def endsInPlace (st : Stepping) (_ : Nat) (_ : Task) (_ : Handoff) (_ : Notice) (worked : StepRecord) : Stepping :=
   (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
 
-/-- `settle_rule`'s conclusion for the settle's pass `settle`. Restated for INFRA-6532 on 2026-12-18: the copy's settle
-was one pass; it now repeats the pass, and the rule states each pass, so `copy_settles` reads the pass. -/
+/-- `settle_rule`'s conclusion for the settle's pass `settle`: the copy's settle repeats the pass, and the rule states
+each pass, so `copy_settles` reads the pass. -/
 def Settles (settle : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
     ∃ m, (settle st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →

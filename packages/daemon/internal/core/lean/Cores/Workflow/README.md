@@ -169,8 +169,7 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | ProgressFinal `fact_keeps_progress_step` | `¬ AtWrites NoHolds`: a hold at the fact's first state or after one of its writes | p-core-holds (no obsolete hold, guarantee 5) / p-core-holds | `Holds.holds_stalls` (ProgressHolds) |
 | same | `¬ AtWrites OwesApart`: an owe beside an open run of its task, role and entry at another place or generation | Re-admission carrying open runs (OwesApart) / p-after-cutover's "OwesApart's owed half", with PR-9 | `ProgressEventsFindings.apart_stalls` |
 | same | `Writes.ReadmitStalls` at the fact's first state | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_start_stalls` |
-| ProgressCloseWhole `closeProgress_step` | `SettleUnfixed`: one more attestation settle pass would change a task | Settle fixpoint / settle fixpoint | `Stalls.settleFixpoint_stalls` |
-| same | `MergeAtClosedPull`: a merge task idle, its own pull request not held, report taken | classification-2026-12-18 row "Merger report with no pull request" (SHARED, after the cutover: infra-6532/merger-no-pull-refused 1921529e, infra-6532/merge-closed-pull 990193e6) | `Stalls.mergeAtClosedPull_stalls` |
+| ProgressCloseWhole `closeProgress_step` | `MergeAtClosedPull`: a merge task idle, its own pull request not held, report taken | classification-2026-12-18 row "Merger report with no pull request" (SHARED, after the cutover: infra-6532/merger-no-pull-refused 1921529e, infra-6532/merge-closed-pull 990193e6) | `Stalls.mergeAtClosedPull_stalls` |
 | same | `ReviewRoundOpen`: idle at its review, report taken (the runner drops `round`) | Review round / the round's runner effect | `Stalls.reviewRound_stalls` |
 | same | `StaleOwnEvidence` | Stale-evidence rerun… / stale evidence | `Stalls.staleEvidence_stalls` |
 | same | `FinishedAttesterUncovered` | same row / stale evidence's done-attester rerun (reach-rules) | `Stalls.finishedAttester_stalls` |

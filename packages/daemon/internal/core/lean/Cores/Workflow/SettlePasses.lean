@@ -15,8 +15,7 @@ runs and the settings, repeated until a pass changes nothing), `RunsEnded`, `Hel
 enters the task's place as a move enters it (`Entry` of Proofs.lean), and a hold that still holds the task is told as
 a move tells it.
 
-Restated for INFRA-6532 on 2026-12-18: the first pass was `AttestationsSettled`, which was the copy's settle; the
-settle now repeats that pass, so the first pass is `AttestationsRepeated`, the chain of `AttestationsSettled` passes.
+The settle repeats its pass, so the first pass is `AttestationsRepeated`, the chain of `AttestationsSettled` passes.
 -/
 
 namespace Workflow
@@ -782,8 +781,7 @@ open SettlePasses
 /-- `AttestationsSettled` holds `settle_moves`' relation. -/
 theorem moves_of_settled {st A : Stepping} (h : AttestationsSettled st A) : MovesBody st A := h.2
 
-/-- One pass of the copy's settle of the attestations meets `AttestationsSettled`. Restated for INFRA-6532 on
-2026-12-18: the copy's settle was one pass; it now repeats the pass, and `AttestationsSettled` states one pass. -/
+/-- One pass of the copy's settle of the attestations (`settlePass`) meets `AttestationsSettled`. -/
 theorem copy_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     AttestationsSettled st (settlePass st) :=
   SettlePasses.pass_settled st hN

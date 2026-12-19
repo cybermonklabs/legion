@@ -24,9 +24,8 @@ relation, the settle is the copy's settle wherever its input's tasks' ids are di
 differ only at a settle whose input repeats a task's id, where `SettlesRule` states nothing of `out`, as `settle_moves`
 takes distinct ids as its contract.
 
-Restated for INFRA-6532 on 2026-12-18: `SettlesRule` read one pass (`SettleMovesTo st A`), which was the copy's settle;
-the settle is now that pass repeated, so `SettlesRule` reads the repeat (`SettleRepeatsTo`), and the statement stays equal
-to the copy's (`settlesRule_iff`).
+The copy's settle is its pass repeated, so `SettlesRule` reads the repeat (`SettleRepeatsTo`), and the statement stays
+equal to the copy's (`settlesRule_iff`).
 -/
 
 namespace Workflow

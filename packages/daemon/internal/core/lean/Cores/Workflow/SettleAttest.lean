@@ -2828,8 +2828,7 @@ The chain of the pass's steps (`SettleChain`) states each step whole, so this re
 (`SettleDetermined.settle_moves_determines`): it holds of the copy's pass and of nothing else
 (`SettleDetermined.settle_moves_is_the_copy`).
 
-Restated for INFRA-6532 on 2026-12-18: the statement read `settleAttestations st`, which was one pass; the settle is
-now that pass repeated, so this statement reads the pass, and `settle_repeats` the settle.
+The settle is this pass repeated, so this statement reads the pass, and `settle_repeats` the settle.
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves_frame` takes it.
 -/

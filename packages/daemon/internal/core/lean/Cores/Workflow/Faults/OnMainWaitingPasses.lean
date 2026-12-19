@@ -154,30 +154,30 @@ theorem facts :
     | (unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel)
     | decide +kernel
 
-/-- **Controls.** The copy rejoins `m` on main: running at its test, waiting for its join, at pass 1, its join asked at
-attempt 2, its merged work kept; the whole `Settle` also returns `a` to its implementation (running at 1, pass 2). With
-`m`'s own pull request open, the copy and the plant leave the same state and the same effects, and both rejoin `m`. At
-`implState` the copy and the plant leave the same state and the same effects, and `x`, which implements, is not
-rejoined. -/
+/-- **Controls.** The copy's pass rejoins `m` on main: running at its test, waiting for its join, at pass 1, its join
+asked at attempt 2, its merged work kept; the whole `Settle` also returns `a` to its implementation (running at 1, pass
+2). With `m`'s own pull request open, the copy's pass and the plant leave the same state and the same effects, and both
+rejoin `m`. At `implState` the copy's pass and the plant leave the same state and the same effects, and `x`, which
+implements, is not rejoined. -/
 theorem controls :
-    ((settleAttestations (waitB PullRequestMerged)).s.tasks.getD 1 default).state = TaskRunning ∧
-      ((settleAttestations (waitB PullRequestMerged)).s.tasks.getD 1 default).wait = WaitJoin ∧
-      ((settleAttestations (waitB PullRequestMerged)).s.tasks.getD 1 default).pass = 1 ∧
-      ((settleAttestations (waitB PullRequestMerged)).s.tasks.getD 1 default).joinAttempt = 2 ∧
-      (settleAttestations (waitB PullRequestMerged)).effects.any (fun f => f.kind == EffectJoin &&
+    ((settlePass (waitB PullRequestMerged)).s.tasks.getD 1 default).state = TaskRunning ∧
+      ((settlePass (waitB PullRequestMerged)).s.tasks.getD 1 default).wait = WaitJoin ∧
+      ((settlePass (waitB PullRequestMerged)).s.tasks.getD 1 default).pass = 1 ∧
+      ((settlePass (waitB PullRequestMerged)).s.tasks.getD 1 default).joinAttempt = 2 ∧
+      (settlePass (waitB PullRequestMerged)).effects.any (fun f => f.kind == EffectJoin &&
         f.join.task == "m" && f.join.attempt == 2) = true ∧
-      KeepsMergedWork (mTask PullRequestMerged) ((settleAttestations (waitB PullRequestMerged)).s.tasks.getD 1 default) ∧
+      KeepsMergedWork (mTask PullRequestMerged) ((settlePass (waitB PullRequestMerged)).s.tasks.getD 1 default) ∧
       ((step (waitState PullRequestMerged) (NewSettle 300)).1.tasks.getD 1 default).wait = WaitJoin ∧
       ((step (waitState PullRequestMerged) (NewSettle 300)).1.tasks.getD 1 default).pass = 1 ∧
       ((step (waitState PullRequestMerged) (NewSettle 300)).1.tasks.getD 0 default).state = TaskRunning ∧
       ((step (waitState PullRequestMerged) (NewSettle 300)).1.tasks.getD 0 default).pass = 2 ∧
-      (guardSettle (waitB PullRequestOpen)).s = (settleAttestations (waitB PullRequestOpen)).s ∧
-      (guardSettle (waitB PullRequestOpen)).effects = (settleAttestations (waitB PullRequestOpen)).effects ∧
-      (settleAttestations (waitB PullRequestOpen)).s.tasks = [aTask, Rejoined (mTask PullRequestOpen)] ∧
-      (guardSettle implB).s = (settleAttestations implB).s ∧
-      (guardSettle implB).effects = (settleAttestations implB).effects ∧
-      ((settleAttestations implB).s.tasks.getD 0 default).wait ≠ WaitJoin ∧
-      ((settleAttestations implB).s.tasks.getD 0 default).pass = 0 := by
+      (guardSettle (waitB PullRequestOpen)).s = (settlePass (waitB PullRequestOpen)).s ∧
+      (guardSettle (waitB PullRequestOpen)).effects = (settlePass (waitB PullRequestOpen)).effects ∧
+      (settlePass (waitB PullRequestOpen)).s.tasks = [aTask, Rejoined (mTask PullRequestOpen)] ∧
+      (guardSettle implB).s = (settlePass implB).s ∧
+      (guardSettle implB).effects = (settlePass implB).effects ∧
+      ((settlePass implB).s.tasks.getD 0 default).wait ≠ WaitJoin ∧
+      ((settlePass implB).s.tasks.getD 0 default).pass = 0 := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- The plant's settle leaves `m` passed, at passed head "". -/
