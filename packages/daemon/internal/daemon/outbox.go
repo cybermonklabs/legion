@@ -3406,9 +3406,9 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 // when the round replaces the pod. It rides the role-message lane (record.LaneRoleMessage), so it
 // waits behind no architect notice of its issue.
 //
-// It wakes nothing. A row the sweep queued before a claim was suspended can still run, so the
-// machine refuses the ask of a suspended claim before any publish
-// (supervise.Machine.PublishUpdateAsk answers UpdateAskSuspended), and the row finishes with one
+// It wakes nothing. A row the sweep queued before a claim's session ended can still run, so the
+// machine refuses the ask of a claim whose session ended before any publish
+// (supervise.Machine.PublishUpdateAsk answers UpdateAskSessionEnded), and the row finishes with one
 // line of its own.
 //
 // An outbox row cannot be withdrawn, and the round it names can end while the row waits. So the
@@ -3429,8 +3429,8 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 // row of one round asks no role twice. A claim that holds an answer of the round is published
 // nothing either (supervise.Machine.PublishUpdateAsk answers UpdateAskAnswered), and the row
 // finishes with one line of its own: the sweep read the claim before the row ran, and the role
-// answered in between. A claim the daemon suspended after it answered ends there too, on that
-// line, rather than at UpdateAskSuspended.
+// answered in between. A claim whose session ended after it answered ends there too, on that
+// line, rather than at UpdateAskSessionEnded.
 //
 // A topic with no live holder (notify.ErrNoHolder) is logged on one line and ends the row with
 // nothing marked: the ask is lost, not given, and the sweep's next reading of the round asks the
@@ -3483,8 +3483,8 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		r.log.Info("outbox update ask finished without a publish: an earlier ask of its round reached the role", fields...)
 	case supervise.UpdateAskOutOfRound:
 		r.updateAskLeftRound(row, payload, token, machine.View().UpdateRound)
-	case supervise.UpdateAskSuspended:
-		r.log.Info("outbox update ask finished without a publish: the daemon suspended the claim", fields...)
+	case supervise.UpdateAskSessionEnded:
+		r.log.Info("outbox update ask finished without a publish: the claim's session has ended", fields...)
 	case supervise.UpdateAskAnswered:
 		r.log.Info("outbox update ask finished without a publish: the role has answered its round", fields...)
 	}
@@ -6779,7 +6779,7 @@ func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold 
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
 	then := "Then the daemon reads the workspace again before it releases the pod. " +
-		fmt.Sprintf("If no role of %s runs, start one in this pod, for example with `legion claims deliver`, which starts a suspended role, or `legion claims retry` for a failed or stopped one.", issue)
+		fmt.Sprintf("If no role of %s runs, start one in this pod, for example with `legion claims deliver`, which starts a role whose session ended, or `legion claims retry` for a failed or stopped one.", issue)
 	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
 		found = "The last read of its workspace failed."
 		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)

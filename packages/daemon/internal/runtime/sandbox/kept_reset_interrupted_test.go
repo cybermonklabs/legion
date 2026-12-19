@@ -25,7 +25,7 @@ func TestAKeptVolumeIsResetAfterALaunchThatStoppedBeforeTheReset(t *testing.T) {
 	name := SandboxName(workerToken)
 	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withTestBootTimeout())
 	old := g.spawn(workerSpec(t))
-	if err := g.r.Suspend(g.ctx, old); err != nil {
+	if err := g.r.Stop(g.ctx, old); err != nil {
 		t.Fatal(err)
 	}
 	edit := func(p *corev1.Pod) {
@@ -71,7 +71,7 @@ func TestAKeptVolumeIsResetAfterALaunchThatStoppedBeforeTheReset(t *testing.T) {
 	t.Run("the launch stopped at its first write after its suspension", func(t *testing.T) {
 		g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
 		old := g.spawn(workerSpec(t))
-		if err := g.r.Suspend(g.ctx, old); err != nil {
+		if err := g.r.Stop(g.ctx, old); err != nil {
 			t.Fatal(err)
 		}
 		g.editPod(name, "the pod store to see the failed workspace-init", edit)
@@ -125,7 +125,7 @@ func TestAKeptVolumeIsResetAfterALaunchThatStoppedBeforeTheReset(t *testing.T) {
 	t.Run("the launch into a Sandbox already Suspended stopped at its delete", func(t *testing.T) {
 		first := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
 		old := first.spawn(workerSpec(t))
-		if err := first.r.Suspend(first.ctx, old); err != nil {
+		if err := first.r.Stop(first.ctx, old); err != nil {
 			t.Fatal(err)
 		}
 		first.editPod(name, "the pod store to see the failed workspace-init", edit)

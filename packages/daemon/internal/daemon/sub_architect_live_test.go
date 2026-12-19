@@ -520,7 +520,7 @@ func (r *subArchitectLive) rerunStep() {
 	}
 	stops := 0
 	for _, call := range r.rt.Calls()[mark:] {
-		if call.Method == "Suspend" && call.Locator.Claim == architect {
+		if call.Method == "Stop" && call.Locator.Claim == architect {
 			stops++
 		}
 	}

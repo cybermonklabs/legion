@@ -190,9 +190,9 @@ func TestTheLingersEndWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 		t.Fatalf("run the linger's end: %v", err)
 	}
 	time.Sleep(3 * sup.deps.Timeouts.Stop)
-	if got := machine.Claim().State; got != supervise.StateWorking || len(rt.CallsOf("Suspend")) != 0 || outboxRows(t, pool) != 1 {
+	if got := machine.Claim().State; got != supervise.StateWorking || len(rt.CallsOf("Stop")) != 0 || outboxRows(t, pool) != 1 {
 		t.Fatalf("three stop timeouts into the turn the architect is %s after %d stops with %d rows queued, want its turn still running and the end's row waiting",
-			got, len(rt.CallsOf("Suspend")), outboxRows(t, pool))
+			got, len(rt.CallsOf("Stop")), outboxRows(t, pool))
 	}
 	endTurn(ctx, t, machine, architect)
 	if _, err := pool.Exec(ctx, `update outbox set next_at = now()`); err != nil {
@@ -202,9 +202,9 @@ func TestTheLingersEndWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 		t.Fatalf("run the linger's end again after the turn: %v", err)
 	}
 	machine.Wait()
-	if got := machine.Claim().State; got != supervise.StateQueued || len(rt.CallsOf("Suspend")) != 1 || outboxRows(t, pool) != 0 {
+	if got := machine.Claim().State; got != supervise.StateQueued || len(rt.CallsOf("Stop")) != 1 || outboxRows(t, pool) != 0 {
 		t.Fatalf("after its turn the architect is %s after %d stops with %d rows queued, want its session ended once and the row finished",
-			got, len(rt.CallsOf("Suspend")), outboxRows(t, pool))
+			got, len(rt.CallsOf("Stop")), outboxRows(t, pool))
 	}
 }
 

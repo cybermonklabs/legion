@@ -277,7 +277,7 @@ func (row relaunchRecordRow) run(t *testing.T) {
 	c := row.state.setup(t, row.state.kinds...)
 	h := c.h
 	letGo, process, from := h.generation(), h.locator(), len(h.prompts())
-	suspends := len(h.calls("Suspend"))
+	suspends := len(h.calls("Stop"))
 
 	row.kind.drive(c)
 	at := h.clock.Now()
@@ -287,8 +287,8 @@ func (row relaunchRecordRow) run(t *testing.T) {
 		if got := h.claim().Locator; got == nil || *got != process {
 			t.Errorf("the claim records the process %+v, want the one it ran, %+v, kept", got, process)
 		}
-		if got := len(h.calls("Suspend")); got != suspends {
-			t.Errorf("Suspend calls = %d, want %d: nothing stopped the process", got, suspends)
+		if got := len(h.calls("Stop")); got != suspends {
+			t.Errorf("Stop calls = %d, want %d: nothing stopped the process", got, suspends)
 		}
 		h.wantOnlyTheOlderRecord()
 		c.endCompaction(nil)

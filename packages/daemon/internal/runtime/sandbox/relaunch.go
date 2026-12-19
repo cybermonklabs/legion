@@ -1863,7 +1863,7 @@ func suspensionObserved(s *unstructured.Unstructured, generation int64) bool {
 // and is not being deleted: the pod the Running patch made. s is the Sandbox as that patch left
 // it, and the wait also holds until the Sandbox store has reached its generation (the API server
 // bumps it on every spec write) and shows it Running, so nothing that reads the stores right
-// after the launch — a Probe, a Suspend — sees its pod and not its Sandbox, or any copy from before
+// after the launch — a Probe, a Stop — sees its pod and not its Sandbox, or any copy from before
 // the patch: the Suspended one it was created as, or, for a relaunch over a Running Sandbox, the
 // Running one from before the relaunch. The store can still hold a pod that the API server has
 // deleted or is deleting. So the wait reads the pod from the API server once before it takes it,

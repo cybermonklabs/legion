@@ -535,7 +535,7 @@ func (r *retroLive) closedInRetro() {
 	}
 	for _, call := range r.rt.Calls()[calls:answered] {
 		switch call.Method {
-		case "Suspend", "Release":
+		case "Stop", "Release":
 			if call.Locator.Claim == implementer.token || call.Released.Claim == implementer.token {
 				r.fail("the close stopped the retro's turn: the runtime was asked for a %s of %s before the report", call.Method, implementer.token)
 			}

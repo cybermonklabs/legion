@@ -324,7 +324,7 @@ func TestControllerReapRefusalLeavesTheControllerRecoverable(t *testing.T) {
 		}
 	}
 
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatalf("suspend the refused controller: %v", err)
 	}
 	g.store.claims[0].Session, g.store.claims[0].SessionFile = "", ""

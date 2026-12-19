@@ -2787,9 +2787,9 @@ func TestAStepStopEndsTheClaimsSessionAndKeepsIt(t *testing.T) {
 				t.Fatalf("run the %s row: %v", op, err)
 			}
 			if got := machine.Claim(); got.State != supervise.StateQueued ||
-				got.Session != "ses-test" || got.SessionFile != "/tmp/test.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
+				got.Session != "ses-test" || got.SessionFile != "/tmp/test.jsonl" || len(rt.CallsOf("Stop")) != 1 {
 				t.Fatalf("after the %s row the tester is %s on %q (%q) after %d stops, want its session ended once and kept",
-					op, got.State, got.Session, got.SessionFile, len(rt.CallsOf("Suspend")))
+					op, got.State, got.Session, got.SessionFile, len(rt.CallsOf("Stop")))
 			}
 		})
 	}
@@ -3387,7 +3387,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 		}
 		return n
 	}
-	launches, suspends := implementerLaunches(), len(rt.CallsOf("Suspend"))
+	launches, suspends := implementerLaunches(), len(rt.CallsOf("Stop"))
 	prompts := len(conn.Prompts())
 
 	// The transition's effects run first — the tester is started, and the implementer stays live —
@@ -3405,7 +3405,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	}
 
 	got := machine.Claim()
-	stopped := len(rt.CallsOf("Suspend")) - suspends
+	stopped := len(rt.CallsOf("Stop")) - suspends
 	if relaunched := implementerLaunches() - launches; relaunched != 0 || got.State != supervise.StateIdle || stopped != 0 {
 		t.Fatalf("after its phase ended the implementer was launched %d more times, suspended %d times, and is %s, want no launch, no stop, and idle",
 			relaunched, stopped, got.State)
@@ -3561,9 +3561,9 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			apply("handoff:implementer:implementing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleImplementer, Claim: implementer, Commit: "impl-round-2", HandoffRecord: "implement-round-2", HandoffVersion: 2})
 			due("the move to testing")
 			endTurn(ctx, t, machine, implementer)
-			if got := machine.Claim(); got.State != supervise.StateIdle || got.Pending != nil || len(rt.CallsOf("Suspend")) != 0 {
+			if got := machine.Claim(); got.State != supervise.StateIdle || got.Pending != nil || len(rt.CallsOf("Stop")) != 0 {
 				t.Fatalf("after round 2's turn the implementer is %s holding %+v with %d suspensions, want idle, holding nothing, never stopped",
-					got.State, got.Pending, len(rt.CallsOf("Suspend")))
+					got.State, got.Pending, len(rt.CallsOf("Stop")))
 			}
 
 			// The tester passes, and the reviewer decides.

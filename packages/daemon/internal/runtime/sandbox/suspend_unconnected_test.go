@@ -37,7 +37,7 @@ var failedInitStatuses = map[string]corev1.ContainerStatus{
 
 // A pod still in, or failed in, an init container has not started the container its roles'
 // launchers run in since those init containers last ran, so no launcher of it connected and no
-// role process runs there. A stop of a role recorded in such a pod has nothing to stop: Suspend
+// role process runs there. A stop of a role recorded in such a pod has nothing to stop: Stop
 // answers nil at once, sends nothing and takes the claim out of the watch, so the claim is
 // suspended and the issue's suspension row deletes the Sandbox on its next pass. It used to wait
 // the boot timeout and the termination grace for a launcher that could not come and then fail
@@ -47,7 +47,7 @@ func TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce(t *testing.T) {
 	t.Parallel()
 	for name, status := range failedInitStatuses {
 		t.Run(name, func(t *testing.T) {
-			// BootTimeout is this row's measured bound: Suspend's init-container branch makes no
+			// BootTimeout is this row's measured bound: Stop's init-container branch makes no
 			// wait at all, while the former wrong path waited a boot timeout. A minute leaves room
 			// a loaded runner cannot eat, and Bounded keeps this test's failure before its binary
 			// deadline on an explicitly short invocation.
@@ -58,22 +58,22 @@ func TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, ok := g.r.recorded(workerToken); !ok {
-				t.Fatal("the tester is not in the watch before its Suspend")
+				t.Fatal("the tester is not in the watch before its Stop")
 			}
 			began := time.Now()
-			err := g.r.Suspend(g.ctx, loc)
+			err := g.r.Stop(g.ctx, loc)
 			took := time.Since(began)
 			if err != nil {
-				t.Fatalf("Suspend of a role whose launcher never connected = %v after %s, want nil at once", err, took)
+				t.Fatalf("Stop of a role whose launcher never connected = %v after %s, want nil at once", err, took)
 			}
 			if took >= g.opts.BootTimeout {
-				t.Fatalf("Suspend of a role whose launcher never connected took %s, want an answer before the boot timeout %s", took, g.opts.BootTimeout)
+				t.Fatalf("Stop of a role whose launcher never connected took %s, want an answer before the boot timeout %s", took, g.opts.BootTimeout)
 			}
 			if _, ok := g.r.recorded(workerToken); ok {
-				t.Fatal("Suspend returned with the tester still in the watch")
+				t.Fatal("Stop returned with the tester still in the watch")
 			}
 			if frames := g.sent(workerToken); len(frames) != 0 {
-				t.Fatalf("Suspend sent %v, want nothing: no launcher connected", frames)
+				t.Fatalf("Stop sent %v, want nothing: no launcher connected", frames)
 			}
 		})
 	}
@@ -81,7 +81,7 @@ func TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce(t *testing.T) {
 
 // A pod whose launcher dials a stream this daemon has moved from runs a launcher that never
 // reaches this daemon, and a launcher whose connection is gone keeps its child, so the role's
-// process may still run and no stop can reach it. Suspend refuses that stop at once, with an error
+// process may still run and no stop can reach it. Stop refuses that stop at once, with an error
 // that names the moved stream, sends nothing and keeps the claim in the watch, so the pause's hold
 // of a try, a held suspension's stop and the operator's stop each hold the process as running
 // still, and a relaunch goes on to its Resume, which replaces the pod
@@ -90,12 +90,12 @@ func TestSuspendOfAPodWhoseLauncherDialsAMovedStreamIsRefusedAtOnce(t *testing.T
 	t.Parallel()
 	g, loc := movedStreamRig(t)
 	began := time.Now()
-	err := g.r.Suspend(g.ctx, loc)
-	wantMovedStreamRefusal(t, g, loc, "Suspend", err, time.Since(began))
+	err := g.r.Stop(g.ctx, loc)
+	wantMovedStreamRefusal(t, g, loc, "Stop", err, time.Since(began))
 }
 
 // Release stops the recorded role process before it forgets the claim, so the release of a role
-// whose launcher dials a moved stream, the operator's close of it, is refused as Suspend's stop is:
+// whose launcher dials a moved stream, the operator's close of it, is refused as Stop's stop is:
 // at once, naming the moved stream, with nothing sent and the claim kept in the watch rather than
 // forgotten while its process may still run.
 func TestReleaseOfAPodWhoseLauncherDialsAMovedStreamIsRefusedAtOnce(t *testing.T) {
@@ -149,7 +149,7 @@ func wantMovedStreamRefusal(t *testing.T, g *rig, loc runtime.Locator, call stri
 	}
 }
 
-// A stop of a role whose launcher connected keeps its wait: Suspend sends the launcher one stop of
+// A stop of a role whose launcher connected keeps its wait: Stop sends the launcher one stop of
 // the recorded generation and returns only once the launcher has answered it, here held until the
 // test lets it go. That holds in a running pod, in one whose status reads back in workspace-init
 // while its launcher's connection still stands, as the kubelet's restart of the pod's sandbox
@@ -195,15 +195,15 @@ func TestSuspendOfAConnectedLauncherStillWaitsForTheStop(t *testing.T) {
 				edit(g, loc)
 			}
 			answered := make(chan error, 1)
-			go func() { answered <- g.r.Suspend(context.WithoutCancel(g.ctx), loc) }()
+			go func() { answered <- g.r.Stop(context.WithoutCancel(g.ctx), loc) }()
 			g.eventually("the stop to reach the launcher", func() bool { return stopsSent(g, workerToken) == 1 })
-			// The launcher holds its answer; Suspend must hold too, for as long as it does.
+			// The launcher holds its answer; Stop must hold too, for as long as it does.
 			if testwait.Holds(testwait.Bounded(t, 300*time.Millisecond, time.Second), testwait.Poll, func() bool { return len(answered) > 0 }) {
-				t.Fatalf("Suspend returned %v before the launcher answered its stop", <-answered)
+				t.Fatalf("Stop returned %v before the launcher answered its stop", <-answered)
 			}
 			release()
-			if err := testwait.Receive(t, "Suspend's answer once the launcher answered its stop", answered); err != nil {
-				t.Fatalf("Suspend after the launcher answered = %v", err)
+			if err := testwait.Receive(t, "Stop's answer once the launcher answered its stop", answered); err != nil {
+				t.Fatalf("Stop after the launcher answered = %v", err)
 			}
 			if got := stopsSent(g, workerToken); got != 1 {
 				t.Fatalf("%d stops sent, want the one", got)

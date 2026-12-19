@@ -139,7 +139,7 @@ func (r *recordFirst) wantMemoryIsTheRow() {
 
 func (r *recordFirst) acted() acted {
 	_, stopped := r.registrar.counts()
-	return acted{suspends: len(r.rt.CallsOf("Suspend")), releases: len(r.rt.CallsOf("Release")),
+	return acted{suspends: len(r.rt.CallsOf("Stop")), releases: len(r.rt.CallsOf("Release")),
 		revocations: len(r.broker.revocations()), registrationStops: stopped, cleanStops: r.cleanStops.told()}
 }
 
@@ -195,7 +195,7 @@ func daemonDecisions() []daemonDecision {
 	// A relaunch whose launching write fails owed stops the process it let go once more, since no
 	// start is coming to wait it out (writeTry).
 	relaunchOwed := acted{suspends: 2, revocations: 1, registrationStops: 1}
-	refuseSuspend := func(h *harness, err error) { h.rt.FailSuspend(err) }
+	refuseSuspend := func(h *harness, err error) { h.rt.FailStop(err) }
 	refuseRelease := func(h *harness, err error) { h.rt.FailRelease(err) }
 	return []daemonDecision{
 		{

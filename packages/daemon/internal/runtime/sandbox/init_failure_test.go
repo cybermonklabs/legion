@@ -62,7 +62,7 @@ func TestRelaunchReplacesAPodWhoseInitKeepsFailing(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	old := g.spawn(workerSpec(t))
-	if err := g.r.Suspend(g.ctx, old); err != nil {
+	if err := g.r.Stop(g.ctx, old); err != nil {
 		t.Fatal(err)
 	}
 	g.update(g.pod(old.Sandbox.Name), func(p *corev1.Pod) {
@@ -106,7 +106,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		t.Helper()
 		g := newRig(t, nil, withOptions(config), withLog(log))
 		old := g.spawn(workerSpec(t))
-		if err := g.r.Suspend(g.ctx, old); err != nil {
+		if err := g.r.Stop(g.ctx, old); err != nil {
 			t.Fatal(err)
 		}
 		return g, old, g.sandbox(name)

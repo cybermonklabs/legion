@@ -1040,7 +1040,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 		t.Fatalf("the implementer after the close is %s, want still working the turn the close found it in", held.State)
 	}
 	for _, call := range rt.Calls() {
-		if (call.Method == "Suspend" || call.Method == "Release") && call.Locator.Claim == implementer {
+		if (call.Method == "Stop" || call.Method == "Release") && call.Locator.Claim == implementer {
 			t.Fatalf("the close stopped the implementer (%s), want it kept for the retro", call.Method)
 		}
 	}

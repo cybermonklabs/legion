@@ -158,7 +158,7 @@ func TestTheBackstopLeavesAClaimWhoseRecordMovedInsideItsBound(t *testing.T) {
 
 	h.wantState(StateWorking)
 	h.wantCalls("Resume", 0)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantBudgets(Budgets{})
 	if p := h.pending(); p.Interrupted {
 		t.Fatalf("pending after a record that moved = %+v, want the turn untouched", p)
@@ -549,7 +549,7 @@ func TestTheBackstopTellsTheOwnerOfAReplacementWaitingForItsIssuePod(t *testing.
 		t.Fatalf("starts waiting for the pod = %v, want the replacement's alone", waiting)
 	}
 	h.wantStarts(h.token, 1)
-	if stopped := h.wantCalls("Suspend", 1)[0]; stopped.Locator != stalledLoc {
+	if stopped := h.wantCalls("Stop", 1)[0]; stopped.Locator != stalledLoc {
 		t.Fatalf("stopped %+v, want the stalled process %+v, stopped where the replacement parked", stopped.Locator, stalledLoc)
 	}
 
@@ -807,7 +807,7 @@ func TestTheBackstopReportsAStopTheRuntimeRefusedWithTheLaunchWrite(t *testing.T
 	t.Parallel()
 	h, stops := backstopReports(t)
 	last, swept := stalledSweep(h)
-	h.rt.FailSuspend(errors.New("the pod would not stop"))
+	h.rt.FailStop(errors.New("the pod would not stop"))
 	h.store.fail("PutClaim", errBoom)
 
 	if err := h.handle(h.backstop(last)); !errors.Is(err, errBoom) {
@@ -831,7 +831,7 @@ func TestTheBackstopReportsNoUnconfirmedStopOnceTheReplacementStarted(t *testing
 	t.Parallel()
 	h, stops := backstopReports(t)
 	last, swept := stalledSweep(h)
-	h.rt.FailSuspend(errors.New("the pod would not stop"))
+	h.rt.FailStop(errors.New("the pod would not stop"))
 	h.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
 
 	h.must(h.backstop(last))
@@ -894,8 +894,8 @@ type refusingTheFirstStop struct {
 	answers []error
 }
 
-func (r *refusingTheFirstStop) Suspend(ctx context.Context, loc runtime.Locator) error {
-	err := r.Runtime.Suspend(ctx, loc)
+func (r *refusingTheFirstStop) Stop(ctx context.Context, loc runtime.Locator) error {
+	err := r.Runtime.Stop(ctx, loc)
 	if err == nil && len(r.answers) == 0 {
 		err = r.refusal
 	}
@@ -962,7 +962,7 @@ type cancelInsideStop struct {
 	cancel context.CancelFunc
 }
 
-func (r *cancelInsideStop) Suspend(ctx context.Context, _ runtime.Locator) error {
+func (r *cancelInsideStop) Stop(ctx context.Context, _ runtime.Locator) error {
 	r.cancel()
 	return ctx.Err()
 }

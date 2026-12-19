@@ -99,7 +99,7 @@ func keepOnce(t *testing.T, k *controllerKeeper) {
 // resumed, and the session it recorded still recorded.
 func wantUntouched(t *testing.T, sup *supervisor, rt *fake.Runtime, state supervise.ClaimState, session string) {
 	t.Helper()
-	for _, method := range []string{"Suspend", "Spawn", "Resume"} {
+	for _, method := range []string{"Stop", "Spawn", "Resume"} {
 		if calls := rt.CallsOf(method); len(calls) != 0 {
 			t.Fatalf("the runtime was asked %d times to %s, want never", len(calls), method)
 		}

@@ -21,7 +21,7 @@ func TestAReleaseEndsAPodWhoseInitFailedOnItsKeptVolumeAsTheDaemonsOwn(t *testin
 	name := SandboxName(workerToken)
 	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
 	old := g.spawn(workerSpec(t))
-	if err := g.r.Suspend(g.ctx, old); err != nil {
+	if err := g.r.Stop(g.ctx, old); err != nil {
 		t.Fatal(err)
 	}
 	g.editPod(name, "the pod store to see the failed init container", func(p *corev1.Pod) {

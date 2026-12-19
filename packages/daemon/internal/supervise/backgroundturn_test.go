@@ -238,7 +238,7 @@ func TestABusyResultOfAnAcknowledgedPromptIsChargedNothingAndItsTurnsEndSendsThe
 			Outcome: runtime.OutcomeAgentBusy})
 
 		h.wantBudgets(Budgets{})
-		h.wantCalls("Suspend", 0)
+		h.wantCalls("Stop", 0)
 		h.wantCalls("Resume", 0)
 		if p := h.pending(); !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
 			t.Fatalf("after busy result %d the task is %+v, want it waiting unread and unconfirmed", sent, p)
@@ -263,7 +263,7 @@ func TestABusyResultOfAnAcknowledgedPromptIsChargedNothingAndItsTurnsEndSendsThe
 		t.Fatalf("after the task's turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 	h.wantBudgets(Budgets{})
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 }
 
 // The control: an agent that answers nothing at all is still retired. Its results run no turn
@@ -284,12 +284,12 @@ func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsStillRetired(t *test
 			Error: "No API key found for provider anthropic", Outcome: runtime.OutcomeNoTurnRun})
 		if sent < 3 {
 			h.wantBudgets(Budgets{PromptFailures: sent})
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 			h.observe(runtime.Alive) // the sweep re-sends it
 		}
 	}
 
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != unresponsive {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != unresponsive {
 		t.Errorf("suspended %+v, want the unresponsive process", suspend.Locator)
 	}
 	h.wantCalls("Resume", 1)

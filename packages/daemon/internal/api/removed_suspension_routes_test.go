@@ -41,7 +41,7 @@ func TestTheRemovedSuspensionRoutesAnswerRouteRemoved(t *testing.T) {
 			if got := h.stored(token); got.State != supervise.StateReady || got.Session != "ses_implementer" {
 				t.Fatalf("after the refusal the claim is %s on session %q, want it ready on ses_implementer as before", got.State, got.Session)
 			}
-			if stops := h.runtime.CallsOf("Suspend"); len(stops) != 0 {
+			if stops := h.runtime.CallsOf("Stop"); len(stops) != 0 {
 				t.Fatalf("the refusal stopped the agent's process %d times, want none", len(stops))
 			}
 		})

@@ -54,10 +54,10 @@ func TestAStalePluginRelaunchesTheClaimChargingNothing(t *testing.T) {
 			if resume.Previous == nil || *resume.Previous != stale || resume.Spec.ResumeSessionFile != sessionFile || resume.Spec.Generation != 2 {
 				t.Fatalf("resumed %+v from %+v, want the recorded session after the stale incarnation, at generation 2", resume.Spec, resume.Previous)
 			}
-			if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != stale {
+			if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != stale {
 				t.Fatalf("suspended %+v, want the stale process %+v", suspend.Locator, stale)
 			}
-			if methods := h.rt.Methods(); slices.Index(methods, "Suspend") > slices.Index(methods, "Resume") {
+			if methods := h.rt.Methods(); slices.Index(methods, "Stop") > slices.Index(methods, "Resume") {
 				t.Fatalf("the runtime saw %v, want the stale process suspended before the resume", methods)
 			}
 		})
@@ -286,7 +286,7 @@ func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t
 	h.m.deps.PluginRelaunchable = true
 	registered := h.locator()
 	stops := make(chan runtime.Locator, 1)
-	h.rt.HoldSuspend(func(loc runtime.Locator) { stops <- loc })
+	h.rt.HoldStop(func(loc runtime.Locator) { stops <- loc })
 
 	answered, written, done := h.m.HandleAnswering(h.ctx, RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,

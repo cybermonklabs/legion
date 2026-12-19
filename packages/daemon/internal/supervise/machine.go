@@ -3170,11 +3170,11 @@ const (
 	UpdateAskAlreadyDelivered
 	// UpdateAskOutOfRound is an ask of a round the claim is not in: nothing is published.
 	UpdateAskOutOfRound
-	// UpdateAskSuspended is an ask of a claim R1 passes over, one the daemon suspended
+	// UpdateAskSessionEnded is an ask of a claim R1 passes over, one whose session ended
 	// (Claim.PassedOverByRound): nothing is published and nothing is marked. The sweep asks no
-	// suspended claim (internal/daemon's askRound asks a claim only once its agent is ready), so
-	// the row was enqueued before the suspension.
-	UpdateAskSuspended
+	// claim whose session ended (internal/daemon's askRound asks a claim only once its agent is
+	// ready), so the row was enqueued before the end of the session.
+	UpdateAskSessionEnded
 	// UpdateAskAnswered is an ask of a round the claim has already answered (UpdateSignalledAt):
 	// nothing is published and nothing is marked. The sweep reads the claims before the ask is
 	// published, so a role that answers in between was read as unanswered; under the claim's own
@@ -3212,10 +3212,11 @@ const (
 //     round (UpdateSignalledAt) is published nothing, and the call answers UpdateAskAnswered: the
 //     sweep reads the claims before the row runs, so a role can answer in between, and its agent
 //     is not asked what it has done. That check comes before the next one, so a claim that
-//     answered and was then suspended answers UpdateAskAnswered too. A claim the daemon suspended
-//     (PassedOverByRound) is published nothing either, and the call answers UpdateAskSuspended:
-//     the round does not ask such a claim (dispatch://INFRA-4109 R1). The sweep can enqueue a
-//     row before the suspension and the row can run after it. Its publish would then go to a role
+//     answered and whose session then ended answers UpdateAskAnswered too. A claim whose session
+//     ended (PassedOverByRound) is published nothing either, and the call answers
+//     UpdateAskSessionEnded: the round does not ask such a claim (dispatch://INFRA-4109 R1). The
+//     sweep can enqueue a row before the end of the session and the row can run after it. Its
+//     publish would then go to a role
 //     with no holder, and the Envoy listener raises a role wake for such a publish
 //     (packages/envoy/cmd/listener/confirmed.go, roleSend.noHolder).
 //  3. The publish runs under the lock, so nothing else of this claim reads or writes the mark
@@ -3277,7 +3278,7 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish fu
 	case m.claim.UpdateSignalledAt != nil:
 		return UpdateAskAnswered, nil
 	case m.claim.PassedOverByRound():
-		return UpdateAskSuspended, nil
+		return UpdateAskSessionEnded, nil
 	}
 	delivered, err := publish(ctx)
 	if err != nil {
@@ -5953,7 +5954,7 @@ func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 // (stopLetGo) — and before the start of a launch whose let-go left that process running
 // (launchTry.stopFirst): the claim no longer records it, so nothing else ends it.
 // Machine owns it whichever step failed (persisting the launch, building its spec, Spawn, Resume);
-// a runtime stops only a process it started itself (runtime.Runtime's Spawn and Resume). Suspend
+// a runtime stops only a process it started itself (runtime.Runtime's Spawn and Resume). Stop
 // stops that one process alone, and does nothing for one already gone or replaced; previous is
 // kept, for the next launch to wait out.
 //
@@ -5972,7 +5973,7 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 	if m.previous == nil {
 		return nil
 	}
-	if err := m.deps.Runtime.Suspend(ctx, *m.previous); err != nil {
+	if err := m.deps.Runtime.Stop(ctx, *m.previous); err != nil {
 		m.stopUnconfirmed = true
 		return fmt.Errorf("stop the process %s let go before its relaunch: %w", m.previous.Incarnation, err)
 	}
@@ -6622,12 +6623,12 @@ func (m *Machine) release(ctx context.Context) error {
 	return nil
 }
 
-// suspendProcess asks the runtime to stop the claim's process and keep its session, and lets the
+// stopProcess asks the runtime to stop the claim's process and keep its session, and lets the
 // stopped process go, for the next launch of the same session to wait out, recording what it
 // ended under cause (letGo). It is the stop of a decision that replaces the process in the same
 // decision — the registration deadline's and a prompt retirement's whose budget is not spent —
 // whose record is the relaunch's own claim write. The runtime's stop comes first, as it always
-// has: a suspension that fails is the decision's refusal, so the claim keeps its process and
+// has: a stop that fails is the decision's refusal, so the claim keeps its process and
 // nothing is let go or written. What the let-go ends outside the machine — the revocation of the
 // process's enrollment and the stop of its session's registration — waits for that record, as a
 // launch's own let-go does (awaitRecord, launchNow): it is made once the write lands or fails
@@ -6643,8 +6644,8 @@ func (m *Machine) release(ctx context.Context) error {
 // whose stop is best effort writes before it stops (ended, fail), and an end of a live
 // process and a stop or a close stop first, a refusal of that stop being the decision's, and
 // write after (endNow, end).
-func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
-	if err := m.deps.Runtime.Suspend(ctx, *m.claim.Locator); err != nil {
+func (m *Machine) stopProcess(ctx context.Context, cause string) error {
+	if err := m.deps.Runtime.Stop(ctx, *m.claim.Locator); err != nil {
 		return err
 	}
 	m.awaitRecord(m.letGo(ctx, cause))
@@ -6730,7 +6731,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 // a record the store refuses leaves the capability and the registration standing for the process
 // the row the machine is built again over still records; a launch's let-go acts on it once the
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
-// relaunch's write (suspendProcess).
+// relaunch's write (stopProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	// Only the controller's or operator's stop keeps a waiting launch's position here; a fresh
 	// session kept its own before this let-go (freshSessionOf). Other ends leave an

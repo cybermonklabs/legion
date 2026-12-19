@@ -691,7 +691,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			if tc.before != nil {
 				conn = tc.before(h)
 			}
-			suspends := len(h.rt.CallsOf("Suspend"))
+			suspends := len(h.rt.CallsOf("Stop"))
 			process := h.claim().Locator
 			mark := s.mark()
 			s.refuseWhere(tc.refuse)
@@ -706,7 +706,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 				h.m.mu.Lock()
 				previous := h.m.previous
 				h.m.mu.Unlock()
-				stopped := h.rt.CallsOf("Suspend")[suspends:]
+				stopped := h.rt.CallsOf("Stop")[suspends:]
 				switch {
 				case process == nil && previous == nil && h.claim().Generation == 1 && len(stopped) == 0 && len(h.rt.CallsOf("Spawn")) == 0:
 				case previous != nil && len(stopped) == 1 && stopped[0].Locator == *previous && previous.Claim == h.token:

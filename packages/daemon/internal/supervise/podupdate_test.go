@@ -597,8 +597,8 @@ func TestPublishUpdateAskPublishesNothingToAnEndedClaim(t *testing.T) {
 			h.wantRound(testRound)
 
 			reached := &askPublisher{delivered: true}
-			if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskSuspended {
-				t.Fatalf("the ask to an ended claim = %v, %v; want UpdateAskSuspended", outcome, err)
+			if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskSessionEnded {
+				t.Fatalf("the ask to an ended claim = %v, %v; want UpdateAskSessionEnded", outcome, err)
 			}
 			if reached.calls != 0 {
 				t.Fatalf("the ask to an ended claim was published %d times, want none", reached.calls)

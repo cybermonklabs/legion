@@ -28,7 +28,7 @@ func TestTheDaemonsEndKeepsTheSessionAndLeavesTheClaimQueued(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
-	stops := len(h.calls("Suspend"))
+	stops := len(h.calls("Stop"))
 
 	h.must(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"})
 
@@ -40,7 +40,7 @@ func TestTheDaemonsEndKeepsTheSessionAndLeavesTheClaimQueued(t *testing.T) {
 	if stored := h.store.load(h.token); stored.State != StateQueued || stored.Session != session {
 		t.Fatalf("the store holds %s with session %q, want queued with the session kept", stored.State, stored.Session)
 	}
-	h.wantCalls("Suspend", stops+1)
+	h.wantCalls("Stop", stops+1)
 
 	resumes := len(h.calls("Resume"))
 	h.must(RequestSpawn{Claim: h.token})
@@ -93,7 +93,7 @@ func TestTheDaemonsEndOfAClaimInATurnChangesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
-	stops := len(h.calls("Suspend"))
+	stops := len(h.calls("Stop"))
 
 	err := h.handle(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"})
 
@@ -101,14 +101,14 @@ func TestTheDaemonsEndOfAClaimInATurnChangesNothing(t *testing.T) {
 		t.Fatalf("the end of a claim in a turn = %v, want ErrInTurn", err)
 	}
 	h.wantState(StateWorking)
-	h.wantCalls("Suspend", stops)
+	h.wantCalls("Stop", stops)
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
-	h.wantCalls("Suspend", stops)
+	h.wantCalls("Stop", stops)
 
 	h.must(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"})
 	h.wantState(StateQueued)
-	h.wantCalls("Suspend", stops+1)
+	h.wantCalls("Stop", stops+1)
 }
 
 // A backlog move freezes every writer of its issue within seconds (row 30 of the 2026-12-15
@@ -123,7 +123,7 @@ func TestABacklogsEndCutsTheRunningTurnOff(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
 			h.reach(StateWorking)
-			stops := len(h.calls("Suspend"))
+			stops := len(h.calls("Stop"))
 
 			err := h.handle(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog", CutsTurn: cuts})
 
@@ -132,14 +132,14 @@ func TestABacklogsEndCutsTheRunningTurnOff(t *testing.T) {
 					t.Fatalf("an end that keeps the turn = %v, want ErrInTurn", err)
 				}
 				h.wantState(StateWorking)
-				h.wantCalls("Suspend", stops)
+				h.wantCalls("Stop", stops)
 				return
 			}
 			if err != nil {
 				t.Fatalf("a backlog's end of a claim in a turn = %v, want the session ended now", err)
 			}
 			h.wantState(StateQueued)
-			h.wantCalls("Suspend", stops+1)
+			h.wantCalls("Stop", stops+1)
 			got := h.claim()
 			if got.Session != session || got.Locator != nil {
 				t.Fatalf("the ended claim records session %q and process %+v, want the session kept and no process", got.Session, got.Locator)
@@ -164,7 +164,7 @@ func TestAnEndOfALaunchWhoseAgentIsNotReadyLandsAtOnce(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t)
 			h.reach(state)
-			stops := len(h.calls("Suspend"))
+			stops := len(h.calls("Stop"))
 
 			if err := h.handle(RequestEnd{Claim: h.token, Reason: "the issue moved to backlog"}); err != nil {
 				t.Fatalf("the end of a launch in %s = %v, want it ended now", state, err)
@@ -173,7 +173,7 @@ func TestAnEndOfALaunchWhoseAgentIsNotReadyLandsAtOnce(t *testing.T) {
 			if got := h.claim(); got.State != StateQueued || got.Locator != nil {
 				t.Fatalf("the claim is %s with process %+v, want queued with no process", got.State, got.Locator)
 			}
-			h.wantCalls("Suspend", stops+1)
+			h.wantCalls("Stop", stops+1)
 		})
 	}
 }
@@ -183,10 +183,10 @@ func TestTheDaemonsEndOfAClaimThatRunsNothingIsNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	endedSession(h)
-	stops := len(h.calls("Suspend"))
+	stops := len(h.calls("Stop"))
 	h.must(RequestEnd{Claim: h.token, Reason: "asked again"})
 	h.wantState(StateQueued)
-	h.wantCalls("Suspend", stops)
+	h.wantCalls("Stop", stops)
 }
 
 // The tree root's exit ends its session: the claim is queued with its session kept and its process
@@ -195,7 +195,7 @@ func TestARootsExitEndsItsSessionAndLeavesItQueued(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateIdle)
-	stops, releases := len(h.calls("Suspend")), len(h.calls("Release"))
+	stops, releases := len(h.calls("Stop")), len(h.calls("Release"))
 
 	h.exit()
 
@@ -204,7 +204,7 @@ func TestARootsExitEndsItsSessionAndLeavesItQueued(t *testing.T) {
 			got.State, got.Locator, got.Session)
 	}
 	h.m.Wait()
-	h.wantCalls("Suspend", stops)
+	h.wantCalls("Stop", stops)
 	h.wantCalls("Release", releases+1)
 }
 

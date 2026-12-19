@@ -168,7 +168,7 @@ func TestAClaimWhoseIdIsHeldTwiceFailsAtBoot(t *testing.T) {
 		}
 	}
 	stops := map[claim.Token]int{}
-	for _, call := range rt.CallsOf("Suspend") {
+	for _, call := range rt.CallsOf("Stop") {
 		stops[call.Locator.Claim]++
 	}
 	if stops[first] != 1 || stops[second] != 1 || stops[busy] != 1 || stops[own] != 0 {
@@ -337,7 +337,7 @@ func TestABootThatCannotStopAClaimStillServes(t *testing.T) {
 	}, `($1, 'session', $2, '')`, project, twice)
 
 	rt := fake.NewRuntime()
-	rt.FailSuspend(errors.New("the pod's container cannot be reached"))
+	rt.FailStop(errors.New("the pod's container cannot be reached"))
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
 
@@ -463,8 +463,8 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 		t.Fatalf("no statement of the boot waited on the held row within a minute (the last probe's error: %v), so the test could not see whether a restored timer runs before the backfill", w.probe)
 	}
 	whileWaiting := w.fired
-	t.Logf("deadlines armed while the backfill waited: %d, of which fired: %d; the runtime was asked Suspend %d, Resume %d and Spawn %d times; %s is %s",
-		w.armed, whileWaiting, len(rt.CallsOf("Suspend")), len(rt.CallsOf("Resume")), len(rt.CallsOf("Spawn")), registered, d.claim(registered).State)
+	t.Logf("deadlines armed while the backfill waited: %d, of which fired: %d; the runtime was asked Stop %d, Resume %d and Spawn %d times; %s is %s",
+		w.armed, whileWaiting, len(rt.CallsOf("Stop")), len(rt.CallsOf("Resume")), len(rt.CallsOf("Spawn")), registered, d.claim(registered).State)
 	if w.armed != 0 {
 		t.Errorf("%d registration deadlines were armed while the backfill waited on its first name, want none: no machine may exist before the recorded names are held", w.armed)
 	}

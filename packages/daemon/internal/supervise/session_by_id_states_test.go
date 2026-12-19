@@ -217,7 +217,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 
 		r.advance(deadline)
 
-		if suspends := r.wantCalls("Suspend", 1); suspends[0].Locator != alive {
+		if suspends := r.wantCalls("Stop", 1); suspends[0].Locator != alive {
 			t.Errorf("suspended %+v; want the process that never registered, %+v", suspends[0].Locator, alive)
 		}
 		r.wantUnchargedEnd(g, seeded, slept)

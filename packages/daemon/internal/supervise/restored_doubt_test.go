@@ -1886,7 +1886,7 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		// The pause's end in the turn changed nothing, so the turn's end leaves the claim idle.
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 		h.wantState(StateIdle)
-		h.wantCalls("Suspend", 0)
+		h.wantCalls("Stop", 0)
 		wantStillInDoubt(h, doubt, "the turn's end under the pause")
 
 		// At the bound the task is taken back and the resend line logged; nothing is sent while

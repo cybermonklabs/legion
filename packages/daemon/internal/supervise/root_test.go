@@ -24,7 +24,7 @@ func TestTheRegistrationDeadlineRetiresARootThroughSuspendNeverRelease(t *testin
 
 	h.advance(deadline)
 
-	if suspends := h.wantCalls("Suspend", 1); suspends[0].Locator != alive {
+	if suspends := h.wantCalls("Stop", 1); suspends[0].Locator != alive {
 		t.Errorf("suspended %+v, want the root's live process", suspends[0].Locator)
 	}
 	h.wantCalls("Release", 0)
@@ -71,7 +71,7 @@ func TestARootClaimsExitReleasesItAndKeepsItsSession(t *testing.T) {
 			h.must(RequestExit{Claim: rootToken, Generation: h.generation(), Session: session, Reason: "tree waiting"})
 
 			wantReleasedAt(t, h, rootToken, loc)
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 			h.wantState(StateQueued)
 			c := h.claim()
 			if c.Locator != nil || c.Session != session || c.SessionFile != sessionFile || h.clock.Live() != 0 {
@@ -223,7 +223,7 @@ func TestTreeCloseReleasesALiveRoot(t *testing.T) {
 	}
 }
 
-// Suspend is what stops the root's process short of its tree's close, so it is accepted as soon as
+// An end of its session is what stops the root's process short of its tree's close, so it is accepted as soon as
 // the agent has registered: a registered agent holds a capability that mints grants and no timer
 // runs on it, so a claim that could be neither stopped nor suspended there would keep that
 // capability until its process died. The suspension revokes it and keeps the session to resume.
@@ -235,7 +235,7 @@ func TestARegisteredRootCanBeSuspendedAndResumed(t *testing.T) {
 
 	h.must(RequestEnd{Claim: rootToken})
 
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != loc {
 		t.Errorf("suspended %+v, want the registered process %+v", suspend.Locator, loc)
 	}
 	h.wantState(StateQueued)

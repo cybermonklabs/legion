@@ -110,7 +110,7 @@ func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t
 			stopped, resumed, resumes := -1, -1, 0
 			for i, call := range calls {
 				switch call.Method {
-				case "Suspend":
+				case "Stop":
 					if stopped < 0 && call.Locator == running {
 						stopped = i
 					}
@@ -140,7 +140,7 @@ func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart
 	h.reach(StateIdle)
 	running := h.locator()
 	refused := errors.New("its launcher is not connected and dials a stream this daemon has moved from")
-	h.rt.FailSuspend(refused)
+	h.rt.FailStop(refused)
 	before := len(h.rt.Calls())
 
 	h.observe(runtime.StaleAddress)
@@ -150,7 +150,7 @@ func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart
 	var stops, resumes []fake.Call
 	for _, call := range h.rt.Calls()[before:] {
 		switch call.Method {
-		case "Suspend":
+		case "Stop":
 			stops = append(stops, call)
 		case "Resume":
 			if len(stops) == 0 {
@@ -273,7 +273,7 @@ func TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds(t *testing.T) {
 
 	h.wantState(StateWorking)
 	h.wantCalls("Resume", 0)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	if p := h.pending(); p.Interrupted || p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending while the turn runs = %+v, want the task the turn confirmed, untouched", p)
 	}

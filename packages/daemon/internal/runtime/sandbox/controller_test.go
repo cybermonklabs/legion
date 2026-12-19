@@ -826,7 +826,7 @@ func TestTheOrphanSweepKeepsAKnownControllersSandboxAndDeletesAnUnknownOnes(t *t
 	if g.sandbox(name) == nil {
 		t.Fatal("the sweep deleted the Sandbox of a running controller")
 	}
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: controllerToken}, {Claim: workerToken, Locator: &worker}}, 0); err != nil {

@@ -191,7 +191,7 @@ func TestACommittedRetirementKeepsOwedActionsAndTheNextEvent(t *testing.T) {
 	}
 	h.m.mu.Unlock()
 	h.must(StreamTurnEnd{Claim: h.token})
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	if got := broker.revocations(); !slices.Equal(got, []string{"owed-enrollment"}) {
 		t.Fatalf("revocations = %v, want the owed enrollment revoked", got)
 	}

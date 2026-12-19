@@ -69,7 +69,7 @@ func (a afterRecord) empty() bool {
 }
 
 // processStop is one process a decision ended, as its record leaves it to the acts that follow
-// (afterRecord.stops): a Runtime.Suspend of loc, or an exit's Runtime.Release of the claim and loc
+// (afterRecord.stops): a Runtime.Stop of loc, or an exit's Runtime.Release of the claim and loc
 // (release), made once the record is written, best effort (stopRecorded) — or, where made is set, a
 // process whose clean stop waits for no act of the runtime's, which leaves only that clean stop to
 // follow the record: one the decision itself stopped or released before the record (endNow, end),
@@ -214,7 +214,7 @@ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 	if s.release {
 		err = m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: cloneLocator(s.loc)})
 	} else {
-		err = m.deps.Runtime.Suspend(ctx, *s.loc)
+		err = m.deps.Runtime.Stop(ctx, *s.loc)
 	}
 	if err != nil {
 		return err

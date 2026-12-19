@@ -34,7 +34,7 @@ func TestAQuietPodOfAnAdmittedIssueKeepsItsWorkerAndItsPod(t *testing.T) {
 	if state != string(supervise.StateIdle) {
 		t.Fatalf("the store holds the implementer %s, want idle", state)
 	}
-	if stops := rig.rt.CallsOf("Suspend"); len(stops) != 0 {
+	if stops := rig.rt.CallsOf("Stop"); len(stops) != 0 {
 		t.Fatalf("the runtime was asked to stop %d processes, want none: %+v", len(stops), stops)
 	}
 	if teardowns := rig.rt.teardownsAsked(); len(teardowns) != 0 {

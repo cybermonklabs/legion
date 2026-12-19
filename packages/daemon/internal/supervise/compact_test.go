@@ -1256,12 +1256,12 @@ func TestTheDaemonsEndOfAClaimInACompactionCutsNothingOff(t *testing.T) {
 	compacted := make(chan error, 1)
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
-	stops := len(h.calls("Suspend"))
+	stops := len(h.calls("Stop"))
 
 	if err := h.handle(RequestEnd{Claim: h.token, Reason: "the tree lingers"}); !errors.Is(err, ErrInTurn) {
 		t.Fatalf("the end of a claim in a compaction answered %v, want ErrInTurn", err)
 	}
-	h.wantCalls("Suspend", stops)
+	h.wantCalls("Stop", stops)
 	release()
 
 	if err := <-compacted; err != nil {
@@ -1271,11 +1271,11 @@ func TestTheDaemonsEndOfAClaimInACompactionCutsNothingOff(t *testing.T) {
 	if got := h.claim(); got.State == StateQueued || got.Locator == nil {
 		t.Fatalf("the claim is %s with process %+v after its compaction, want it running", got.State, got.Locator)
 	}
-	h.wantCalls("Suspend", stops)
+	h.wantCalls("Stop", stops)
 
 	h.must(RequestEnd{Claim: h.token, Reason: "the tree lingers"})
 	h.wantState(StateQueued)
-	h.wantCalls("Suspend", stops+1)
+	h.wantCalls("Stop", stops+1)
 }
 
 // restartedMidCompaction is the daemon that stopped while one of its claims was being compacted,

@@ -811,10 +811,10 @@ func (m *Machine) mayForget(ctx context.Context, request string) error {
 	var held *heldElsewhereError
 	if errors.As(err, &held) && held.holder != "" && held.hold == (Hold{Kind: HoldSessionID, Name: session}) {
 		whose = fmt.Sprintf("the claim that holds it, %s", held.holder)
-		// A holder that is suspended, queued or failed runs no process under the session, so
+		// A holder that is queued or failed runs no process under the session, so
 		// its stop changes nothing: the process under it may be this claim's own, which only
 		// the wait ends (review round 16 of #4220, #61).
-		stop = fmt.Sprintf("first stop %s's process, through the daemon, if it runs (the operator's `legion claims stop --claim %s`, or the `stop` of the controller's `legion` tool; a tree's root claim refuses that stop, so for a root move its issue to backlog in Dispatch; a pod or pane stopped by hand is relaunched under the same id); if %s is suspended, queued or failed, no process of it runs under %s, and the process under it may be this claim's own, which the wait below ends", held.holder, held.holder, held.holder, session)
+		stop = fmt.Sprintf("first stop %s's process, through the daemon, if it runs (the operator's `legion claims stop --claim %s`, or the `stop` of the controller's `legion` tool; a tree's root claim refuses that stop, so for a root move its issue to backlog in Dispatch; a pod or pane stopped by hand is relaunched under the same id); if %s is queued or failed, no process of it runs under %s, and the process under it may be this claim's own, which the wait below ends", held.holder, held.holder, held.holder, session)
 	}
 	return &RefusedError{State: m.claim.State, Request: request, Err: forgetWait{fmt.Errorf(
 		"%s records session %s, which it does not hold (%v), and the Envoy listener names %s (%s) as the holder of its role, so with the session cleared the role's messages would reach %s: %s; then ask again once GET /v1/roles/%s answers 404 with no holder (reason unclaimed) or names another session, at most %s after that process's last registration (ten minutes with the defaults, about 65 minutes where the session bucket keeps records past the gone horizon), longer across a listener restart or a reaper read that fails",

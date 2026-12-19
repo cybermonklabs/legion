@@ -711,7 +711,7 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 	case noReaderUnasked:
 		steps = append([]string{
 			"Ask no person yet.",
-			fmt.Sprintf("Start one suspended role of %s, other than the reviewer, with its fresh_session.", issue),
+			fmt.Sprintf("Start one role of %s whose session ended, other than the reviewer, with its fresh_session.", issue),
 			"The read that the start causes sends no notice.",
 			"Once the turn of that role ends and the pod is idle, read " + observation + ".",
 			"If the pod went, or a later read found work, ask nobody.",
@@ -1042,7 +1042,7 @@ func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.Works
 		"The launcher could not read the workspace",
 		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
 			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
-		fmt.Sprintf("To keep the work, start a role of %s in this pod, for example with `legion claims deliver`, which starts a suspended role, or `legion claims retry` for a failed or stopped one, and push the work to legion/%s. "+
+		fmt.Sprintf("To keep the work, start a role of %s in this pod, for example with `legion claims deliver`, which starts a role whose session ended, or `legion claims retry` for a failed or stopped one, and push the work to legion/%s. "+
 			"You are told this once for this pod.", issue, issue))
 }
 

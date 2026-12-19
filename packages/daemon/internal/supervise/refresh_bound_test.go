@@ -1166,12 +1166,12 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		waiting := wantWaitingKind(t, u, WakePluginRefresh, "A09 initial park")
 		r.wantEveryWaitingRefreshCredited("road A9 after admission")
 
-		// Pause before u's turn and fail Suspend so that the immediate TimerPause fired at the
+		// Pause before u's turn and fail Stop so that the immediate TimerPause fired at the
 		// same moment leaves the wake held in pauseGate until ResumePause runs it.
 		r.pause.set(7)
-		r.h.rt.FailSuspend(errBoom)
+		r.h.rt.FailStop(errBoom)
 		r.advance(waiting.At.Sub(r.h.clock.Now()))
-		r.h.rt.FailSuspend(nil)
+		r.h.rt.FailStop(nil)
 
 		ws := readWake(u)
 		if !ws.held || ws.kind != WakePluginRefresh || ws.pause != 7 {
@@ -1231,9 +1231,9 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 			t.Fatalf("setup: A11 wake = %+v, want WakePluginRefresh held for pause 7", ws)
 		}
 
-		// Refuse Suspend at the immediate pauseStopDue so the wake stays held and TimerPause is
+		// Refuse Stop at the immediate pauseStopDue so the wake stays held and TimerPause is
 		// armed again at testProbe.
-		r.h.rt.FailSuspend(errBoom)
+		r.h.rt.FailStop(errBoom)
 		r.advance(0)
 		ws = readWake(u)
 		if !ws.held || ws.kind != WakePluginRefresh || ws.pause != 7 || !timerArmed(u, TimerPause) {
@@ -1245,7 +1245,7 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 		}
 
 		// Pause ends and runtime accepts stops again; pauseStopDue finds no pause and lets the wake out.
-		r.h.rt.FailSuspend(nil)
+		r.h.rt.FailStop(nil)
 		r.pause.set(0)
 		r.advance(testProbe)
 		if lines := r.h.logs.lines("the pause the gate held this claim's launch for has ended; the launch goes to the wake pacing",

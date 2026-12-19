@@ -431,7 +431,7 @@ func keepsWakePlace(cause string) bool {
 // a pane nobody told to exit and then refuses the start, which the launch would charge as a launch
 // failure. A process found gone (died, displaced, endedFromOutside) has nothing to stop, and a
 // prompt retirement and a registration deadline stop their process before they relaunch
-// (suspendProcess), so neither kind is here.
+// (stopProcess), so neither kind is here.
 func stopsFirst(cause string) bool {
 	switch cause {
 	case endStalePlugin, endRepointed, endReviewHead, endReviewTurn:

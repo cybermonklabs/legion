@@ -48,7 +48,7 @@ func TestAReplacedWorkerWhoseTaskIsCompleteWorksAgainInTheReplacementPod(t *test
 		t.Fatalf("after the quiet period the worker is %s at %+v, want it ready in the replacement pod %s",
 			c.State, c.Locator, podUpdateReplacementPod)
 	}
-	if teardowns := rig.rt.CallsOf("Suspend"); len(teardowns) != 0 {
+	if teardowns := rig.rt.CallsOf("Stop"); len(teardowns) != 0 {
 		t.Fatalf("the runtime was asked to stop %d processes, want none: %+v", len(teardowns), teardowns)
 	}
 	rig.handle(worker, supervise.StreamTurnStart{Claim: token})

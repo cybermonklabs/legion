@@ -97,13 +97,13 @@ func (r *stallingRuntime) Resume(ctx context.Context, prev *runtime.Locator, spe
 	return r.Runtime.Resume(ctx, prev, spec)
 }
 
-func (r *stallingRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *stallingRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
 	if r.stallsSuspend.Load() {
 		if err := r.stall(ctx, "suspend", loc.Claim); err != nil {
 			return err
 		}
 	}
-	return r.Runtime.Suspend(ctx, loc)
+	return r.Runtime.Stop(ctx, loc)
 }
 
 // stall is one call waiting in the runtime: it says which claim's call waits on entered, then waits

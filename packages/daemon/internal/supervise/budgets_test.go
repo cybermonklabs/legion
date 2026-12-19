@@ -461,7 +461,7 @@ func TestAFailedClaimSuspendsTheProcessItStillRecords(t *testing.T) {
 	}
 
 	h.wantState(StateFailed)
-	if suspends := h.wantCalls("Suspend", 1); suspends[0].Locator != dead {
+	if suspends := h.wantCalls("Stop", 1); suspends[0].Locator != dead {
 		t.Errorf("suspended %+v, want the process the claim failed on %+v", suspends[0].Locator, dead)
 	}
 	h.wantCalls("Release", 0)
@@ -473,7 +473,7 @@ func TestAFailedClaimWhoseSuspendFailsStillFails(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.rt.FailSuspend(errBoom)
+	h.rt.FailStop(errBoom)
 	for range 3 {
 		h.observe(runtime.Gone)
 	}
@@ -569,7 +569,7 @@ func TestSpawnsTheRuntimeKeepsRefusingEndInFailed(t *testing.T) {
 	h.wantState(StateFailed)
 	h.wantBudgets(Budgets{LaunchFailures: 3})
 	h.wantCalls("Spawn", 3)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 }
 
 // testLaunchBackoff is the first wait before a launch tried again after a charged launch failure
@@ -718,7 +718,7 @@ func TestPromptFailuresRetireAndRelaunchThenFail(t *testing.T) {
 
 	h.advance(testRPC)
 
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != retiring {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != retiring {
 		t.Errorf("suspended %+v, want the pane that took the prompts", suspend.Locator)
 	}
 	resume := h.wantCalls("Resume", 1)[0]
@@ -744,7 +744,7 @@ func TestPromptFailuresRetireAndRelaunchThenFail(t *testing.T) {
 
 	h.wantState(StateFailed)
 	h.wantBudgets(Budgets{PromptFailures: 3, PromptRetires: 2})
-	h.wantCalls("Suspend", 2)
+	h.wantCalls("Stop", 2)
 	h.wantCalls("Resume", 1)
 	if h.pending().Task != "the task" {
 		t.Errorf("pending %+v, want the undelivered task kept on the failed claim", h.pending())
@@ -757,7 +757,7 @@ func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.rt.FailSuspend(errBoom)
+	h.rt.FailStop(errBoom)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.advance(testRPC)
 	h.observe(runtime.Alive)
@@ -766,7 +766,7 @@ func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 
 	h.advance(testRPC)
 
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantBudgets(Budgets{PromptFailures: 2})
 	h.wantState(StateReady)
 	if lines := h.logs.lines("suspend"); len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), errBoom.Error()) {
@@ -775,9 +775,9 @@ func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 	h.observe(runtime.Alive)
 	h.wantPrompts(4)
 
-	h.rt.FailSuspend(nil)
+	h.rt.FailStop(nil)
 	h.advance(testRPC)
-	h.wantCalls("Suspend", 2)
+	h.wantCalls("Stop", 2)
 	h.wantBudgets(Budgets{PromptRetires: 1})
 	h.wantState(StateLaunching)
 }
@@ -823,7 +823,7 @@ func TestEveryLimitAndTimeoutIsAConstructorParameter(t *testing.T) {
 
 	h.wantState(StateFailed)
 	h.wantBudgets(Budgets{PromptFailures: 1, PromptRetires: 1})
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 }
 
 func TestAMachineRefusesLimitsOrTimeoutsThatCannotWork(t *testing.T) {
@@ -963,7 +963,7 @@ func TestRetryWaitsOutTheProcessTheClaimLastRan(t *testing.T) {
 	t.Run("failed with its suspension refused", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)
-		h.rt.FailSuspend(errBoom)
+		h.rt.FailStop(errBoom)
 		h.observe(runtime.Gone)
 		h.observe(runtime.Gone)
 		last := h.locator()

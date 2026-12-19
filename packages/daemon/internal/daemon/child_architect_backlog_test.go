@@ -62,7 +62,7 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 	}
 	stops := 0
 	for _, call := range rig.rt.Calls() {
-		if call.Method == "Suspend" && call.Locator.Claim == token {
+		if call.Method == "Stop" && call.Locator.Claim == token {
 			stops++
 		}
 	}

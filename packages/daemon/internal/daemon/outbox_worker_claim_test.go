@@ -27,7 +27,7 @@ import (
 // reaches the tester's own token (record.ClaimOrOwn): a fresh tester an earlier version of the plan
 // started still holds its claim in the pod, and its ask must not reach key a's agent, which the
 // round asks on its own row. The asks run while key a's agent is ready, before the step's stop: a
-// claim the daemon suspended is published no ask (supervise's UpdateAskSuspended).
+// claim whose session ended is published no ask (supervise's UpdateAskSessionEnded).
 func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

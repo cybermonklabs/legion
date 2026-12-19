@@ -26,8 +26,8 @@ func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
 		if err := h.m.Handle(ctx, RequestEnd{Claim: testToken}); !errors.Is(err, ErrStepLeft) {
 			t.Fatalf("the suspension = %v, want ErrStepLeft", err)
 		}
-		if got := h.claim().State; got != StateReady || len(h.calls("Suspend")) != 0 {
-			t.Fatalf("the claim is %s with %d stops, want it ready and nothing stopped", got, len(h.calls("Suspend")))
+		if got := h.claim().State; got != StateReady || len(h.calls("Stop")) != 0 {
+			t.Fatalf("the claim is %s with %d stops, want it ready and nothing stopped", got, len(h.calls("Stop")))
 		}
 	})
 	t.Run("a standing that holds at the first act", func(t *testing.T) {

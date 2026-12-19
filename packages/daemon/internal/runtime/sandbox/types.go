@@ -423,7 +423,7 @@ type Options struct {
 	// sent again, doubled for each such answer after it up to 32 times (resend, backoff.Wait), which
 	// BootTimeout bounds.
 	BusyBackoff time.Duration
-	// TerminationGrace is the pods' terminationGracePeriodSeconds, and how long Suspend and Release
+	// TerminationGrace is the pods' terminationGracePeriodSeconds, and how long Stop and Release
 	// wait for a process to end itself after its shutdown frame (worker_stop_timeout_seconds).
 	TerminationGrace time.Duration
 	// ProbeInterval is how often every watched claim is evaluated again, beyond the evaluation
@@ -482,7 +482,7 @@ type Options struct {
 	// rewritten by each refresh that finds it stale, and its gh volume projects it read-only as
 	// ghconfig.PrepushRepositoriesFile. Empty trusts none: the key holds an empty file.
 	PrepushRepositories []string
-	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and the
+	// Conns is the worker stream listener: Stop's and Release's shutdown frames, and the
 	// workspace read through a role's shim, go through it.
 	Conns runtime.Conns
 	// RepositoryCache is how the runtime makes each repository's cache (runtime.kubernetes

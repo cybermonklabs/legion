@@ -3411,7 +3411,7 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 // check, relaunchAfterFailure's, that failed would leave the claim live over its process, past its
 // deadline, with no deadline armed (relaunchRefused keeps a claim that still records its process as
 // it is). A deadline that relaunches stops the process first and relaunches it in the same
-// decision, the relaunch's claim write being its record, whichever write that is (suspendProcess):
+// decision, the relaunch's claim write being its record, whichever write that is (stopProcess):
 // the revocation of the process's capability and the stop of its session's registration follow that
 // write once it lands or fails owed, and a write the store refuses makes neither.
 //
@@ -3436,7 +3436,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
 		fails := m.relaunchSpends(o)
 		if !fails {
-			if err := m.suspendProcess(ctx, endNeverReady(never)); err != nil {
+			if err := m.stopProcess(ctx, endNeverReady(never)); err != nil {
 				m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
 				return fmt.Errorf("retire %s, whose agent %s: suspend: %w", m.claim.Token, never, err)
 			}

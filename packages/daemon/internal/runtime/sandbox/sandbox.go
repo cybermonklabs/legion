@@ -7,7 +7,7 @@
 // alone. The two are the runtime's two kinds of pod (podKind): one supervision path runs both, and
 // each kind builds the facets of its pod the other does not.
 //
-// Process Suspend leaves the shared Sandbox running, and so does Release of a claim on an issue.
+// Process Stop leaves the shared Sandbox running, and so does Release of a claim on an issue.
 // The durable issue close first stops every stored role, then sets its Sandbox Suspended, waits
 // for the pod to disappear, and deletes the Sandbox with the role Secrets it owns (SuspendIssue):
 // the issue's disk was its pod's own generic ephemeral volume and went with the pod, and no
@@ -247,7 +247,7 @@ type Runtime struct {
 	changed chan struct{}
 	// watch is every claim's recorded incarnation (the watch of the interfaces block): filled by
 	// Spawn's and Resume's results and by ReconcileOrphans' located claims; an entry leaves on
-	// Suspend, on Release, and once a Gone or NotRecordedProcess for it is delivered.
+	// Stop, on Release, and once a Gone or NotRecordedProcess for it is delivered.
 	watch map[claim.Token]runtime.Locator
 	// observer is the running Observe, nil when none runs.
 	observer *observer
@@ -1127,7 +1127,7 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 // (keptVolume), which the issue's Sandbox owns and which outlives the pod.
 func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 
-// Suspend ends only the recorded role process. It never changes the issue Sandbox operating mode:
+// Stop ends only the recorded role process. It never changes the issue Sandbox operating mode:
 // every other resident role shares that pod and stays reachable until its own explicit stop or
 // issue-level lifecycle effect. A recorded process its pod or launcher shows already ended — the
 // pod replaced or gone, or the launcher running no child or another generation — is stopped
@@ -1144,7 +1144,7 @@ func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 // Resume, which replaces the pod (movedInPod, relaunch). Only a stop a launcher can answer is
 // waited on: a connected launcher's, and the reconnect of one of a pod past its init containers
 // that dials this daemon's stream.
-func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	if err := r.checkLocator(loc); err != nil {
 		return err
 	}
@@ -1274,7 +1274,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 		return err
 	}
 	if k.Locator != nil {
-		if err := r.Suspend(ctx, *k.Locator); err != nil {
+		if err := r.Stop(ctx, *k.Locator); err != nil {
 			return err
 		}
 	}
