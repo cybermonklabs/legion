@@ -7,24 +7,22 @@
 #
 # It verifies offline. The targets job holds no token (#10104's ci-route test refuses GH_TOKEN in
 # any step of it), and an anonymous API read from CI is held to 60 requests an hour per address,
-# which shared runners exhaust; so the attestation bundles of each pinned archive, and the trusted
-# root gh holds them to, are committed beside the pin, and gh reads neither the API nor a TUF
-# repository: a Sigstore outage cannot fail a valid pin change, nor a warm cache pass one.
+# which shared runners exhaust; so the attestation bundles of each pinned archive are committed
+# beside the pin, and gh holds them to the trusted root committed beside them, reading neither the
+# API nor a TUF repository, so a Sigstore outage cannot fail a valid pin change. The root is read
+# from the base commit, not the change: a change that committed its own root, with bundles signed
+# under it, would otherwise verify with no field a reviewer checks changed. So a root lands in a
+# change of its own, whose reviewer compares it with what `gh attestation trusted-root` writes. It
+# holds the keys Sigstore and GitHub published on the day it was written, and changes only when it
+# is written again.
 # --cert-identity holds the certificate's whole SubjectAlternativeName, the workflow and its ref,
 # where gh 2.98.0's --signer-workflow accepts any workflow whose path begins with the one named
-# (dispatch://INFRA-8091/comment/70aab49c-fe9d-48df-b757-1f1e81ef02bb). gh answers an attestation
-# another workflow made in the words it answers one that does not verify, so a failure is read
-# once more, held to the repository and the ref alone, to name its cause.
-#
-# The base is the commit the run is measured against, the targets job's base.txt
-# (.github/ci-notes/ci-job-targets.md#the-comparison-base). The checkout holds the base's commit
-# and HEAD's files (fetch-main-history.sh), so where the base's manifest differs from HEAD's,
-# reading it fetches it from origin; that read's text stays inside a stop-commands block (guarded),
-# so a line the server sent is never a workflow command.
+# (dispatch://INFRA-8091/comment/70aab49c-fe9d-48df-b757-1f1e81ef02bb).
 # .github/scripts/testdata/jj-pin-attestation holds what gh answered for each shape this reads, with
 # the command that captured it, and .github/scripts/jj-pin-attestation.test.sh is its harness.
 #
-# Usage: .github/scripts/jj-pin-attestation.sh <base commit>
+# Usage: .github/scripts/jj-pin-attestation.sh <base commit>, the commit the run is measured
+# against (the targets job's base.txt, .github/ci-notes/ci-job-targets.md#the-comparison-base).
 # CI runs it in ci.yaml's targets job.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -142,10 +140,13 @@ for row in "${changed[@]}"; do
   fi
 done
 [ "$missing" -eq 0 ] || exit 1
-if [ ! -s "$trusted_root" ]; then
-  echo "::error::jj-pin-attestation: no trusted root is committed at $trusted_root, which gh verifies the committed attestations against with no network read: commit it, written by: gh attestation trusted-root > $trusted_root" >&2
+# The trusted root is the base's, read as the base's manifest is (the header says why).
+root=$scratch/trusted-root.jsonl
+if ! git rev-parse --verify --quiet "$base:$trusted_root" > /dev/null; then
+  echo "::error::jj-pin-attestation: the base commit $base holds no trusted root at $trusted_root, which gh verifies the committed attestations against with no network read: commit it in a change of its own, written by: gh attestation trusted-root > $trusted_root" >&2
   exit 1
 fi
+guarded git show "$base:$trusted_root" > "$root"
 
 failed=0
 for row in "${changed[@]}"; do
@@ -173,7 +174,7 @@ for row in "${changed[@]}"; do
     continue
   fi
   verify_status=0
-  answer=$(gh attestation verify "$archive" --bundle "$bundle" --custom-trusted-root "$trusted_root" --repo "$repo" --cert-identity "$identity" --source-ref "$ref" --deny-self-hosted-runners 2>&1) || verify_status=$?
+  answer=$(gh attestation verify "$archive" --bundle "$bundle" --custom-trusted-root "$root" --repo "$repo" --cert-identity "$identity" --source-ref "$ref" --deny-self-hosted-runners 2>&1) || verify_status=$?
   if [ "$verify_status" -eq 0 ]; then
     echo "jj-pin-attestation: $row: the attestation of $asset (sha256 $sha256) in $bundle verifies for $repo, made by $identity on $ref"
     continue
@@ -183,7 +184,7 @@ for row in "${changed[@]}"; do
   # verify, so a second read of the same bundle, held to the repository and the ref alone, tells
   # them apart.
   second_status=0
-  found=$(gh attestation verify "$archive" --bundle "$bundle" --custom-trusted-root "$trusted_root" --repo "$repo" --source-ref "$ref" --deny-self-hosted-runners --format json 2> "$scratch/second.err") || second_status=$?
+  found=$(gh attestation verify "$archive" --bundle "$bundle" --custom-trusted-root "$root" --repo "$repo" --source-ref "$ref" --deny-self-hosted-runners --format json 2> "$scratch/second.err") || second_status=$?
   second=$(cat "$scratch/second.err")
   made_by=''
   if [ "$second_status" -eq 0 ]; then

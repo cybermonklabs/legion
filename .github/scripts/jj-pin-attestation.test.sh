@@ -2,9 +2,9 @@
 # Tests for `jj-pin-attestation.sh`, the step of ci.yaml's targets job that proves a changed jj pin's
 # archive with its attestation: a pin that did not change from the base reads nothing, and a
 # changed one is fetched by its release download address, held to its row and verified offline
-# against the bundle and the trusted root committed beside the pin with `gh attestation verify
-# <archive> --bundle .github/ci-tools-attestations/sha256-<its sha256>.jsonl --custom-trusted-root
-# .github/ci-tools-attestations/trusted-root.jsonl --repo <owner>/<repo> --cert-identity
+# against the bundle committed beside the pin and the trusted root the base commit holds beside it,
+# with `gh attestation verify <archive> --bundle .github/ci-tools-attestations/sha256-<its
+# sha256>.jsonl --custom-trusted-root <the base's root> --repo <owner>/<repo> --cert-identity
 # https://github.com/<owner>/<repo>/<signer_workflow>@<source_ref> --source-ref <source_ref>
 # --deny-self-hosted-runners`, the workflow and the ref its row names.
 #
@@ -20,9 +20,10 @@
 # A stand-in `gh` first on PATH answers `gh attestation verify --bundle --custom-trusted-root` as gh
 # 2.98.0 answers it for the attestation the case gives the archives, with the captured shape that
 # answer is, kept in testdata/jj-pin-attestation (its README gives the command that captured each
-# one). Each case's head commits the trusted root, and each whose head moves the pin a bundle for
-# each of its archives, named by the archive's sha256, as a change that moves a pin does; the
-# stand-in reads neither file's content, but refuses a call whose bundle or root is not that file:
+# one). Each case's base commits the trusted root, and each case whose head moves the pin commits
+# a bundle for each of its archives, named by the archive's sha256, as a change that moves a pin
+# does; the stand-in reads no bundle's content, but refuses a call whose bundle is not that file or
+# whose root is not the base's:
 #   - `genuine`: the attestation of cli/cli's release archive, whose identity and source ref are
 #     those verified-json.out holds. gh compares the identity first, while it verifies the bundle:
 #     a --cert-identity that is not that identity whole, or a --signer-workflow that is not a
@@ -35,7 +36,7 @@
 # It records each call it gets, with the sha256 of the archive the call names, so a case reads which
 # archive was verified, how, and for which repository.
 #
-# The nine cases, each beside the control (.github/ci-notes/ci-job-targets.md#a-jj-pin-change-proves-its-archives-provenance)
+# The ten cases, each beside the control (.github/ci-notes/ci-job-targets.md#a-jj-pin-change-proves-its-archives-provenance)
 # that it fails under:
 #   1. an unchanged jj pin makes no attestation read and passes: the head's rows name the workflow
 #      and the ref of the release the base already pinned, as the rows did not before;
@@ -54,8 +55,10 @@
 #      v0.46.0-sami.20261128-120945, and the head commits no bundle;
 #   8. an archive replaced under the same release and binary is a changed pin and is verified: the
 #      head's rows hold the release's archives packed again, the same ./jj in each;
-#   9. a changed pin with no trusted root committed fails before gh is asked and names the command
-#      that writes it.
+#   9. a changed pin whose base commits no trusted root fails before gh is asked and names the
+#      command that writes it;
+#  10. a change that moves the pin and commits a trusted root of its own is held to the base's: the
+#      stand-in gh refuses any other root.
 # Every case runs under `timeout`, so a script that waits for ever fails its case.
 #
 # NO CASE REACHES THE NETWORK: every case is the fixture origin, the captured files, the stand-in
@@ -97,8 +100,8 @@ mkdir -p "$work/bin" "$work/stage" "$work/origin"
 # answered as gh 2.98.0 answers it for that attestation and these flags (the harness's header says
 # how); planted answers what a case wrote to <work>/stage/planted.{out,err,status}, an answer no
 # capture holds. It refuses a call with no --bundle or no --custom-trusted-root, or one whose bundle
-# is not the committed .github/ci-tools-attestations/sha256-<the archive's sha256>.jsonl or whose
-# root is not the committed .github/ci-tools-attestations/trusted-root.jsonl, run from the checkout.
+# is not the committed .github/ci-tools-attestations/sha256-<the archive's sha256>.jsonl, run from
+# the checkout, or whose root is not the one the case's base commits (<work>/stage/root).
 set -euo pipefail
 refuse() {
   printf 'unexpected: %s\n' "$*" >> "$work/gh-calls"
@@ -133,7 +136,7 @@ done
 # committed bundle of the archive it names, or a root that is not the committed one, is no call the
 # step makes.
 [ "$bundle" = ".github/ci-tools-attestations/sha256-$digest.jsonl" ] && [ -s "$bundle" ] || refuse "${call[@]}"
-[ "$root" = .github/ci-tools-attestations/trusted-root.jsonl ] && [ -s "$root" ] || refuse "${call[@]}"
+[ -s "$root" ] && cmp -s -- "$root" "$work/stage/root" || refuse "${call[@]}"
 answer() {
   cat "$fixtures/$1.out"
   cat "$fixtures/$1.err" >&2
@@ -234,9 +237,9 @@ ROW
 }
 
 # run_case <name> <attestation> <base rows: repo version shape workflow ref> <head rows: repo
-# version shape workflow ref>: the origin's base and head commits, the head with the trusted root
-# committed unless no_root=1, and a bundle committed for each of its archives unless the
-# attestation is `none`, the checkout of the head with their whole history and no blobs, and one
+# version shape workflow ref>: the origin's base and head commits, the base with the trusted root
+# committed unless no_root=1, the head with a root of its own where head_root names one, and a bundle
+# committed for each of its archives unless the attestation is `none`, the checkout of the head with their whole history and no blobs, and one
 # run of the script there with the base's sha, the stand-in gh answering for the attestation given.
 # Sets `out`, `status`, `gh_calls` and `curl_calls`.
 run_case() {
@@ -251,16 +254,22 @@ run_case() {
   git_fixture init -q "$work/$name/author"
   mkdir -p "$work/$name/author/.github"
   rows "$1" "$2" "$3" "$4" "$5" > "$work/$name/author/.github/ci-tools.yaml"
-  git_fixture -C "$work/$name/author" add .github/ci-tools.yaml
+  # The base commits the trusted root gh holds the bundles to (a root lands in a change of its own);
+  # a case that sets no_root=1 commits none. The stand-in gh compares the root it is handed with it.
+  mkdir -p "$work/$name/author/.github/ci-tools-attestations"
+  printf '{"stand-in trusted root":true}\n' > "$work/stage/root"
+  if [ "${no_root:-0}" != 1 ]; then
+    cp "$work/stage/root" "$work/$name/author/.github/ci-tools-attestations/trusted-root.jsonl"
+  fi
+  git_fixture -C "$work/$name/author" add -A .github
   git_fixture -C "$work/$name/author" commit -q -m base
   base=$(git_fixture -C "$work/$name/author" rev-parse HEAD)
   rows "$6" "$7" "$8" "$9" "${10}" > "$work/$name/author/.github/ci-tools.yaml"
-  # A change that moves the pin commits a bundle for each new archive, named by its sha256, beside
-  # the trusted root gh verifies them against; the stand-in gh reads neither file's content. A case
-  # whose attestation is `none` commits no bundle, and one that sets no_root=1 commits no root.
-  mkdir -p "$work/$name/author/.github/ci-tools-attestations"
-  if [ "${no_root:-0}" != 1 ]; then
-    printf '{"stand-in trusted root":true}\n' > "$work/$name/author/.github/ci-tools-attestations/trusted-root.jsonl"
+  # A change that moves the pin commits a bundle for each new archive, named by its sha256; the
+  # stand-in gh reads no bundle's content. A case whose attestation is `none` commits no bundle. A
+  # case that sets head_root commits that root over the base's.
+  if [ -n "${head_root:-}" ]; then
+    printf '%s\n' "$head_root" > "$work/$name/author/.github/ci-tools-attestations/trusted-root.jsonl"
   fi
   if [ "$attestation" != none ]; then
     local arch digest
@@ -334,8 +343,8 @@ check "fetches each new archive by its release download address" \
   "$(is "$curl_calls" "file://$work/origin/cli/cli/releases/download/v2.98.0/jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz
 file://$work/origin/cli/cli/releases/download/v2.98.0/jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz")"
 check "and asks gh once for each archive its row's primary_digest holds, against the bundle committed for it and the committed trusted root, for the repository, the whole identity and the ref the row names" \
-  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | \1 |' <<<"$gh_calls")" "attestation verify jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz --bundle .github/ci-tools-attestations/sha256-$x86.jsonl --custom-trusted-root .github/ci-tools-attestations/trusted-root.jsonl --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners | $x86
-attestation verify jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz --bundle .github/ci-tools-attestations/sha256-$arm.jsonl --custom-trusted-root .github/ci-tools-attestations/trusted-root.jsonl --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners | $arm")"
+  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | \1 |; s|--custom-trusted-root [^ ]*|--custom-trusted-root <the base'"'"'s root>|' <<<"$gh_calls")" "attestation verify jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz --bundle .github/ci-tools-attestations/sha256-$x86.jsonl --custom-trusted-root <the base's root> --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners | $x86
+attestation verify jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz --bundle .github/ci-tools-attestations/sha256-$arm.jsonl --custom-trusted-root <the base's root> --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners | $arm")"
 check "and says each attestation verifies, made by that workflow on that ref" \
   "$(contains "$out" "^jj-pin-attestation: jj-aarch64: the attestation of jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz (sha256 $arm) in .github/ci-tools-attestations/sha256-$arm.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
 check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
@@ -345,8 +354,8 @@ echo "case: a changed pin whose attestation does not verify fails and says it do
 run_case does-not-verify altered "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
 check "exits 1" "$(is "$status" 1)"
 check "after it asked gh to verify each archive against its bundle, held to the row's identity and ref and then to the ref alone" \
-  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | <archive> |; s|--bundle [^ ]*|--bundle <bundle>|; s/ \| [0-9a-f]{64}$//' <<<"$gh_calls" | sort | uniq -c | sed 's/^ *//')" "2 attestation verify <archive> --bundle <bundle> --custom-trusted-root .github/ci-tools-attestations/trusted-root.jsonl --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners
-2 attestation verify <archive> --bundle <bundle> --custom-trusted-root .github/ci-tools-attestations/trusted-root.jsonl --repo cli/cli --source-ref refs/heads/trunk --deny-self-hosted-runners --format json")"
+  "$(is "$(sed -E 's| [^ ]*/(jj-v[^ ]*) | <archive> |; s|--bundle [^ ]*|--bundle <bundle>|; s|--custom-trusted-root [^ ]*|--custom-trusted-root <root>|; s/ \| [0-9a-f]{64}$//' <<<"$gh_calls" | sort | uniq -c | sed 's/^ *//')" "2 attestation verify <archive> --bundle <bundle> --custom-trusted-root <root> --repo cli/cli --cert-identity $cli_identity --source-ref refs/heads/trunk --deny-self-hosted-runners
+2 attestation verify <archive> --bundle <bundle> --custom-trusted-root <root> --repo cli/cli --source-ref refs/heads/trunk --deny-self-hosted-runners --format json")"
 check "says the attestation does not verify, naming the row, the archive, the repository and gh's words" \
   "$(contains "$out" "^::error::jj-pin-attestation: jj: the attestation of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz (sha256 $x86) in .github/ci-tools-attestations/sha256-$x86.jsonl does not verify for cli/cli: gh attestation verify exited 1: Error: verifying with issuer \"sigstore.dev\"$")"
 check "and names no other cause" \
@@ -425,13 +434,23 @@ check "and asked gh to verify each, against the bundle committed for it" \
 check "and says the replaced archive's attestation verifies" \
   "$(contains "$out" "^jj-pin-attestation: jj: the attestation of jj-v2.97.0-x86_64-unknown-linux-musl.tar.gz (sha256 $repacked_x86) in .github/ci-tools-attestations/sha256-$repacked_x86.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
 
-echo "case: a changed pin with no trusted root committed fails before gh is asked and names the command that writes it"
-# Its control: an overlay that verifies without the committed trusted root, so gh would read the
-# TUF repositories over the network, fails it.
+echo "case: a changed pin whose base commits no trusted root fails before gh is asked and names the command that writes it"
+# Its control: an overlay that verifies without the base's trusted root, so gh would read the TUF
+# repositories over the network, fails it.
 no_root=1 run_case no-root genuine "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
 check "exits 1" "$(is "$status" 1)"
 check "and asked gh nothing" "$(is "$gh_calls" "")"
-check "names the trusted root the change must commit and the command that writes it" \
-  "$(contains "$out" "^::error::jj-pin-attestation: no trusted root is committed at .github/ci-tools-attestations/trusted-root.jsonl, which gh verifies the committed attestations against with no network read: commit it, written by: gh attestation trusted-root > .github/ci-tools-attestations/trusted-root.jsonl$")"
+check "names the trusted root a change of its own must commit and the command that writes it" \
+  "$(contains "$out" "^::error::jj-pin-attestation: the base commit [0-9a-f]\{40\} holds no trusted root at .github/ci-tools-attestations/trusted-root.jsonl, which gh verifies the committed attestations against with no network read: commit it in a change of its own, written by: gh attestation trusted-root > .github/ci-tools-attestations/trusted-root.jsonl$")"
 
-summary "jj-pin-attestation.sh reads nothing for an unchanged jj pin, passes an attestation its release workflow made on its ref, verifies a replaced archive of the same release, and fails apart on one that does not verify, on another workflow or ref, on a row that names neither, on an archive with no bundle committed and with no trusted root committed, quoting gh's words on its own line"
+echo "case: a change that commits its own trusted root is held to the base's"
+# A change that moves the pin and commits a root of its own, with bundles signed under it, would
+# verify with no field a reviewer checks changed. Its control: an overlay that reads the head's
+# root instead of the base's fails it (the stand-in gh refuses a root that is not the base's).
+head_root='{"a root the change committed":true}' run_case own-root genuine "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
+check "exits 0" "$(is "$status" 0)"
+check "and asked gh twice, each time with the base's root" "$(is "$(grep -c -- '--custom-trusted-root ' <<<"$gh_calls")" 2)"
+check "and refuses nothing" "$(is "$(contains "$out" '::error::\|^unexpected')" false)"
+check "and the stand-in gh was asked no call it refuses" "$(is "$(grep -c '^unexpected:' <<<"$gh_calls" || true)" 0)"
+
+summary "jj-pin-attestation.sh reads nothing for an unchanged jj pin, passes an attestation its release workflow made on its ref, verifies a replaced archive of the same release, holds every attestation to the base's trusted root and not a root the change commits, and fails apart on one that does not verify, on another workflow or ref, on a row that names neither, on an archive with no bundle committed and on a base with no trusted root, quoting gh's words on its own line"
