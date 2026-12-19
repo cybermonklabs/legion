@@ -38,6 +38,17 @@ takenSt (anchor_takenSt, AnchorOut). Event level: TaskOut / JHOut / AnchorOut; j
 step_joinedHeadKept. settlePass moves only implementing or joinedCurrent tasks (hasHead_of_current,
 joinInputs_heads, RefJH).
 
+## State at 2026-12-19 19:05Z (date -u); e-wip 5583ba2c
+- Go tests removed from e and pushed (494d0498; they live on progress-contract-tests 85cf6333).
+- CarriedJ dropped: the 8th conjunct is `RerunSafe s` (out ∨ Heads.EndedState ∨ DoneNoRun), defined in
+  ProgressJoinedHead. m6.log: ProgressJoinedHead, ProgressRelease, Faults.ProgressVersionOverEnded (v2c: m needs a)
+  and the walk's imports built, 96/96 jobs, 0 errors.
+- The walk was edited after its last compile. Errors of the compile started ~19:00Z (older text): jh/w-1904.log.
+  Known fixes: `MergedNeverBack.firstAttesting_of_line` does not exist (prove firstAttesting depends on the line
+  alone); the `keepGen` call at ~1066 has a wrong arity; `attested_ok` unknown (engineReturnAttested); startsJH_of_kept's
+  passedHead case; the heartbeat timeout at ~2554 (afterTaken_ow's repeat-first chain).
+- writes.lean not yet ported to PassedJ/RerunSafe: each write needs its output's RerunSafe and PassedJ.
+
 ## State at 2026-12-19 ~18:50Z (merge of 05e22ad4 resolved in e's tree, UNCOMMITTED; UU entries need `git add`)
 Decisions (ProgressProof yes): (i) RunJ reads runs at or before the place; (ii) JGt attestation disjunct carries
 `firstAttesting u ≤ u.at`; (iii) PassedJ; (iv) CarriedJ (carried unmerged, no head -> no run); step_joinedHeadKept takes
