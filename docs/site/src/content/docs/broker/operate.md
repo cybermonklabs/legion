@@ -265,6 +265,36 @@ An inactive answer remains `{"active":false}`, and an unavailable hold check rem
 The old response members and token lifetimes do not change, so deployed readers can still read the answer.
 This producer addition does not itself change any reader's admission or cache policy.
 
+`BROKER_EXCHANGE_INTROSPECTORS` binds an exchange entry's tokens to the listed callers that alone
+read them back, as whitespace-separated `<account>=<API account>[,<API account>…]` entries, each
+account written as `BROKER_API_ACCOUNTS` writes one: first the account of a
+`BROKER_EXCHANGE_ACCOUNTS`, `BROKER_EXCHANGE_READ_ACCOUNTS`, `BROKER_EXCHANGE_JOB_ACCOUNTS`,
+`BROKER_VM_EXCHANGE_ACCOUNTS` or `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` entry, then the listed accounts,
+for example:
+
+```sh
+BROKER_API_ACCOUNTS=dispatch=system:serviceaccount:example-ns:example-dispatch listener=system:serviceaccount:example-ns:example-listener listener=system:serviceaccount:test-ns:test-dispatch listener=system:serviceaccount:test-ns:test-listener
+BROKER_EXCHANGE_INTROSPECTORS=system:serviceaccount:test-ns:test-worker=system:serviceaccount:test-ns:test-dispatch,system:serviceaccount:test-ns:test-listener
+```
+
+A token of a bound entry reads back live to the accounts its entry names alone. To every other
+listed caller its introspection answers `{"active":false}`, as a token the broker never issued
+does, and the broker logs `broker: introspection answered a token bound to other accounts as not
+live` at WARN, naming the caller's account, the accounts the token is bound to and its session,
+never the token. That is how two Dispatches that share one broker each read back only their own
+deployment's tokens: nothing else in a token names which Dispatch may take it, and its holder
+signs the URL its DPoP proof names. Name every resource server that reads the entry's tokens, since
+a Dispatch and the Envoy listener its sessions call each introspect them. An entry the setting does
+not name mints tokens every listed caller reads back, as before, and the NATS auth service, which
+reads a token inside the broker, is held to no binding. A token records its binding when it is
+minted, so a change reaches the tokens minted after it, and a broker of an earlier build neither
+records nor checks one: the binding holds once every replica runs this release. The boot logs
+`introspection bindings` with the number of bound entries, and one `introspection binding` line
+for each. It refuses to start, naming the entry, on an entry of another form, an account no
+exchange entry lists, an API account `BROKER_API_ACCOUNTS` does not list or lists as
+`access-review`, which reads no token back, an account bound twice, and an API account named twice
+for one account.
+
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
 broker knows it by its `BROKER_NATS_SERVICES` entry of kind `edge-listener`, not by
@@ -2913,6 +2943,8 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: the token exchange took a session name from the account paired with its own session=<session> from=<principal> to=<principal>` | At WARN, once the exchange has committed: the same take, made by a pod's token exchange rather than its enrollment. The pod's next enrollment under the name takes what the holder's enrollments of it hold that a login of the same account enrolled, and nothing where another daemon's login enrols it. |
 | `broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares session=<session> from=<principal> to=<principal> registrar=<account>` | At INFO, only after the exchange commits a declared handover of a retained name. `from` is the replaced holder, `to` is the destination principal, and `registrar` is the ServiceAccount subject whose registration the exchange proved. Only the name claim changes. No grant, request, login or withheld name moves, and later trades by the same account write no second handover line. |
 | `broker: the token exchange refused a declared session handover: the name's holder is not the one BROKER_SESSION_HANDOVERS declares session=<session> declared_from=<principal> holder=<principal> to=<principal> registrar=<account>` | At WARN, when the destination and proved registrar match a declaration but the locked name claim refuses the take because its holder is not `from`. `declared_from` is the configured holder and `holder` is the actual holder read under the row lock. These principals stay in the operator log. The caller gets the ordinary held-name `invalid_grant` response, with neither holder disclosed, and no name or token changes. |
+| `broker: the token exchange wrote under a session name with the key of its holder's own enrollment of it session=<session> holder=<principal> principal=<principal> enrollment=<id>` | At INFO, once for each such trade after it commits: a machine's own trade whose token names no person and no project, with a DPoP proof signed with the key of `holder`'s own live session enrollment `enrollment` of the name, was answered a token under it, though `holder` holds the name and the trade decided `principal`. A person's agent box trading its machine's identity under its session's name writes this line at each renewal of its token. The name stays `holder`'s, and the token names `principal` and its fleet, and is held to `holder`'s Dispatch hold at every introspection ([Concepts](/legion/broker/concepts/#requests-and-grants)). The key alone is the credential: `principal` may be any listed machine whose entry names no person, so a line whose `principal` is not the box's own machine names a key used from elsewhere. |
+| `broker: the token exchange offered no enrolled key's write under a session name whose holder Dispatch holds session=<session> holder=<principal> principal=<principal> enrollment=<id>` | At WARN: a machine's trade proved with the key of `holder`'s live session enrollment `enrollment` of the name asked to write under it while Dispatch holds `holder`, a person. The rule was not offered, so the trade met the ordinary claim, which refuses a live name with the held-name `invalid_grant` naming no holder. A trade without that key asks Dispatch nothing and writes no line. It stops once Dispatch serves the person again, or once the box stops trading. |
 | `broker: the assignee of a Legion pod's issue could not be read; its request is listed for everyone issue=… enrollment=… error=… bound_reached=…` | At WARN, once for a Legion worker pod's request for a shared secret whose issue's assignee the broker could not read: Dispatch refused the read or answered nothing it could decode, the read ran past its three seconds (`bound_reached=true`), or the broker could not read the pod's own requester first. `issue` is the issue the pod's claim names and `enrollment` the pod's enrollment. The request is listed in every person's Inbox, as when the issue has no assignee, which logs nothing ([Concepts](/legion/broker/concepts/#approvals)). A line on every such request means that step is off: check the token file `BROKER_JUDGE_DISPATCH_TOKEN_FILE` names and that `BROKER_JUDGE_DISPATCH_URL` answers. The error names no token. |
 | `an approver's list leaves out a row whose project Dispatch could not be asked about; it is listed again once Dispatch answers list=<pending or grants> record=… grant=… error=…` | At WARN: a reader's own Inbox or Settings list left out a row of a private project, or one whose reason names an issue, because Dispatch did not answer whether the reader may see it (`grant` appears on the grants list only), or because the broker's own read of it panicked (the ERROR line below). The row is listed again once Dispatch answers. Written at most once every 30 seconds for each row, however often the list is read. |
 | `requests: a read of whose request this is panicked, and the row it was read for fails closed error=… stack=…` | At ERROR: a read of whether a person may see a request or a grant panicked, a defect in the broker. The read's row fails closed: a list leaves it out, with the WARN line above, or the one below for a request whose responsible person is someone else, and goes on; a decision or a record's page answers as though Dispatch could not be asked. `stack` is the stack of the goroutine that panicked; report the line with it. |
@@ -3083,6 +3115,13 @@ Its fields:
   Cloud Logging refuses an entry over 256 KiB.
 - `secrets_count`: how many secret names the request named, the ones `secrets` left out included.
 - `secrets_omitted`: how many names `secrets` left out, and only when it left any out.
+- `hint`: on `POST /v1/oauth/device_authorization` and `POST /v1/oauth/token`, why the request
+  was refused, as the OAuth hint the caller's `error_description` ends with, at most its first
+  256 bytes, and only when the refusal has one.
+  The OAuth library answers `invalid_request` to every malformed request and to every token
+  exchange the broker refuses on policy, so the code alone does not say which: a missing form
+  parameter (`Mandatory parameter 'subject_token_type' is missing.`), a session name the exchange
+  does not give, a project the person cannot see and dozens more each have their own hint.
 - `correlation_id`: the request's `X-Correlation-Id`, at most 256 bytes of its printable ASCII,
   and only when the request sent one. On the airlock's proxy port a placeholder in it is written
   as `[placeholder]`, as it is in every other field of that port's lines (below).
@@ -3367,8 +3406,8 @@ asked for lists every name in it, so the `error` of `airlock proxy: upstream`, t
 reason, line and answer of an Azure exchange whose token endpoint's certificate names other hosts
 write `tls: the service's certificate is not valid for this host; the names it holds are not shown`
 in its place. The API port's refusal line takes its `correlation_id` from the caller's
-`X-Correlation-Id` too; its line names the code, and holds no message text but the `reason` of a
-token route's `invalid_grant`. Each
+`X-Correlation-Id` too; its line names the code, and holds no message text but the refusal's
+OAuth hint (`hint`) on the two OAuth routes and the `reason` of a token route's `invalid_grant`. Each
 answer, a refusal or not, also counts in `broker_answers_total` ([Metrics](#metrics)), which is
 the one record of the API port's and the edge's `429` and of a device grant's poll answers.
 

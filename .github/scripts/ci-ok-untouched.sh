@@ -48,7 +48,12 @@ if ! [[ $base =~ ^[0-9a-f]{40}$ ]]; then
   note "ci-ok untouched: UNKNOWN: ci-targets' base.txt holds \"$base\", not a commit id"
   finish
 fi
-if ! git cat-file -e "$base^{commit}" 2> /dev/null && ! git fetch --no-tags --depth=1 origin "$base"; then
+# One commit deep into a shallow checkout, as actions/checkout leaves the runner's; with its history
+# into a whole one, which a depth would make shallow, cutting the history every worktree of a
+# shared clone reads (INFRA-2257).
+depth=()
+[ "$(git rev-parse --is-shallow-repository 2> /dev/null)" != true ] || depth=(--depth=1)
+if ! git cat-file -e "$base^{commit}" 2> /dev/null && ! git fetch --no-tags "${depth[@]}" origin "$base"; then
   note "ci-ok untouched: UNKNOWN: the base $base could not be fetched"
   finish
 fi

@@ -557,9 +557,12 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a send that already landed -
  * in the same mode, or in any mode at all for a mention - therefore repeats that frame's dedupe
  * key, and only that: the listener mints a new
- * `event_id` for every send. Two things recognise the repeat inside this window, both only for a
- * key that names its event (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key
- * does), and a recipient is protected by whichever of them sits between it and the bus:
+ * `event_id` for every send. Two things recognise the repeat inside this window. The notification
+ * stream recognises a repeat of every send or publish that names its `idempotency_key` on the
+ * listener's routes, whatever the key's form, and of every key that names its event
+ * (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key does). Each host recognises
+ * only a key that names its event. A recipient is protected by whichever of them sits between it
+ * and the bus:
  *
  * - The notification stream stores such a frame under a MsgId of its dedupe key and topic, so it
  *   keeps one copy and answers the repeat as a duplicate, which the attempt records as
@@ -593,11 +596,12 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * one window when it was set, so a host reaches it only once traffic grows past that or a
  * producer floods a topic it follows.
  *
- * Past the window neither remembers the key, and a same-mode retry is a second delivery, so the
- * dashboard makes the promise only inside it, and names the restart
- * (`packages/dispatch/web/src/features/conversation/delivery.ts`). `scripts/gen-go.ts` emits this
- * as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go` uses for both the stream's
- * duplicate window and its retention.
+ * Past the window neither remembers the key, and a same-mode retry is a second delivery. A repeat
+ * under a key of the caller's own form is recognised by the stream alone, so after this window it
+ * is stored and delivered again. The dashboard makes the promise only inside the window, and names
+ * the restart (`packages/dispatch/web/src/features/conversation/delivery.ts`).
+ * `scripts/gen-go.ts` emits this as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go`
+ * uses for both the stream's duplicate window and its retention.
  *
  * It also bounds webhook redelivery dedupe: a GitHub or Slack envelope is stored under a MsgId
  * of its delivery id, and GitHub redelivers deliveries up to three days old, so a window shorter
@@ -711,6 +715,15 @@ export const SEARCH_OPERATORS = [
   SEARCH_OPERATOR_OR,
   SEARCH_OPERATOR_EXCLUDE,
 ] as const;
+
+/** The line a client shows beside the hits of an answer `GET /api/v1/search` broadened
+ *  (`query.broadened`): no item met the phrase, the `-word` or the `OR` the query writes, so the
+ *  search dropped those conditions and read its words as plain words. It says what was dropped,
+ *  not what each hit holds: a keyword hit holds one of the words, possibly the excluded one or the
+ *  phrase's words apart, and a meaning hit of the same answer may hold none of them. The dashboard,
+ *  the `dispatch search` command and the `dispatch_search` tool's description word it once, here. */
+export const SEARCH_BROADENED_NOTICE =
+  "No item met the phrase, -word or OR as written, so those conditions were dropped.";
 
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
  *  `session` is among them because `openapi.go` declares it on every operation of every build
@@ -828,12 +841,13 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
  * admission held against has joined or rolled away, so that page may no longer write
  * (`RunSchemaAdmission`). The close carries this code and
  * `DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON`; what that close waits for, and what a peer too slow
- * to take it reads instead, are in `packages/envoy/cmd/dispatch/README.md`, "Two builds at once",
- * which is the one statement of that rule. The pinned `@hocuspocus/provider` (2.15) stops
- * reconnecting only on 4401, 4403 and 1009 (`HocuspocusProviderWebsocket.ts` `onClose`), so the
- * page reconnects on this code, presents its numbers again and is admitted again: read-only,
- * unless a live process admits it. 412 is HTTP's "Precondition Failed", which the admission the
- * fleet withdrew is. The socket closes with it too once the Identity-Aware Proxy assertion its
+ * to take it reads instead, are in `docs/site/src/content/docs/dispatch/server/processes.md`,
+ * "Stored documents: the document socket, and ygo's encoding" under "Two builds at once".
+ * The pinned `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
+ * (`HocuspocusProviderWebsocket.ts` `onClose`), so the page reconnects on this code, presents
+ * its numbers again and is admitted again: read-only, unless a live process admits it.
+ * 412 is HTTP's "Precondition Failed", which the admission the fleet withdrew is.
+ * The socket closes with it too once the Identity-Aware Proxy assertion its
  * upgrade carried expires (`DISPATCH_IDENTITY=iap`): the reconnect carries a fresh assertion, which
  * is judged again. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
  */
@@ -853,10 +867,11 @@ export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
 export const ID_AMBIGUOUS = "ID_AMBIGUOUS";
 
 /** The close code Dispatch ends a live socket with once the socket reaches its age, a random point
- *  in [LIVE_SOCKET_MIN_AGE_MS, LIVE_SOCKET_MAX_AGE_MS), or once the Identity-Aware Proxy assertion
- *  its upgrade carried expires (`DISPATCH_IDENTITY=iap`). It is in the private 4000-4999 range,
- *  apart from the 4000 a page closes a silent socket with: the page reopens at once and resumes
- *  every subscription, showing no pill and refreshing nothing. */
+ *  in [LIVE_SOCKET_MIN_AGE_MS, LIVE_SOCKET_MAX_AGE_MS), once the Identity-Aware Proxy assertion
+ *  its upgrade carried expires (`DISPATCH_IDENTITY=iap`), or once a broker-issued token's check
+ *  has no answer from the broker one check past the verifier's kept answer. It is in the private
+ *  4000-4999 range, apart from the 4000 a page closes a silent socket with: the page reopens at
+ *  once and resumes every subscription, showing no pill and refreshing nothing. */
 export const LIVE_SOCKET_MAX_AGE_CLOSE = 4001;
 
 /** How a verified service token's subject reads wherever an actor is shown.

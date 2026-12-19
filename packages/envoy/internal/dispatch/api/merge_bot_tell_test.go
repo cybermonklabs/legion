@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -54,7 +56,7 @@ func newTellerCase(t *testing.T, mode string) (*MergeBotTeller, *store.Store, me
 	}
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	return NewMergeBotTeller(Deps{Store: database, Docs: documents, Events: broker}), database, left
 }
 
@@ -202,7 +204,7 @@ func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
 				t.Fatal(err)
 			}
-			if units := itemblocks.Units16(body); units > contracts.DispatchBlockUnits {
+			if units := text.Units16(body); units > contracts.DispatchBlockUnits {
 				t.Errorf("whole body = %d units; limit %d", units, contracts.DispatchBlockUnits)
 			}
 			if err := itemblocks.Check("body", body); err != nil {

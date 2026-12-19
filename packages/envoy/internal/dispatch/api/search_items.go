@@ -16,20 +16,23 @@ const searchItemsWorkerInterval = time.Second
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // every searchItemsWorkerInterval it drains the queue 20261201082432's triggers fill
-// (store.DrainSearchItemsQueue), and drains again at once while a batch comes back full, until ctx
-// ends. The boot starts it in every process (cmd/dispatch/startup_store_loops.go).
+// (store.TryDrainSearchItemsQueue), drains again at once while a batch comes back full, and once
+// more after its first batch that took rows and was not full, until ctx ends. The boot starts it
+// in every process (cmd/dispatch/startup_store_loops.go).
 //
 // It polls rather than waking on a notification because no trigger notifies: inside a person's
 // transaction the trigger writes at most one queue row and nothing else, so the poll is what finds
 // the row. An idle tick costs one short transaction that takes the queue's empty head.
 //
-// It takes no lease. Each batch takes, first in its own transaction, the one advisory lock every
-// writer of search_items takes, the fill's batches too (store's lockSearchItemsQuery), so two
-// processes' workers and the fill write the table one batch at a time, and each batch reads the
-// live tables only once it holds the lock.
+// It takes no lease of the lease pool: each batch tries for the worker key, a lease held for the
+// batch's transaction alone, and a tick that finds another process's batch holding it ends without
+// waiting (store.TryDrainSearchItemsQueue says why). Holding the key, the batch takes the one
+// advisory lock every writer of search_items takes before it reads, so it can still wait behind a
+// writer that takes that lock without the key: a fill batch, a search's own drain where no worker
+// runs, and a previous build's worker during a roll.
 //
-// A batch that fails is logged and its queue rows stay for the next tick, since they go only with
-// the batch's commit; ctx ending is how the loop stops and is no failure.
+// A failed batch is logged at ERROR; its rows are deleted only on commit, so they wait for the
+// next tick. Cancellation is not a failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 	tick := time.NewTicker(searchItemsWorkerInterval)
 	defer tick.Stop()
@@ -43,18 +46,33 @@ func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 	}
 }
 
-// drainSearchItemsQueue runs the worker's batches until one takes fewer than a full batch
-// (store.SearchItemsQueueBatch), fails, or ctx ends.
+// drainSearchItemsQueue runs the worker's batches: on while a batch comes back full
+// (store.SearchItemsQueueBatch), and one batch more after the first that took rows and was not
+// full. It ends after that one, on a batch that takes no row (a refused try for the worker key
+// among them), on a failure, or when ctx ends.
+//
+// Why the one batch more: rows a person commits while a batch runs are left for the next batch.
+// When two processes' ticks meet, the other process's try is refused while this batch runs, so
+// without it those rows would wait a whole tick more; it is the batch the other process's worker
+// sent after waiting, before the worker key. Why only one: each batch costs its statements
+// whatever it takes, and under a steady stream of writes a pass that drained on while any batch
+// took a row would never end, trading the lock wait, which costs the database no CPU, for
+// statements, which do.
 func drainSearchItemsQueue(ctx context.Context, database *store.Store) {
+	followedUp := false
 	for ctx.Err() == nil {
-		taken, err := database.DrainSearchItemsQueue(ctx)
+		taken, err := database.TryDrainSearchItemsQueue(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("dispatch: a search items worker batch failed; its queue rows wait for the next tick", "error", err)
 			}
 			return
 		}
-		if taken < store.SearchItemsQueueBatch {
+		switch {
+		case taken == store.SearchItemsQueueBatch:
+		case taken > 0 && !followedUp:
+			followedUp = true
+		default:
 			return
 		}
 	}
@@ -85,6 +103,10 @@ const searchItemsFillRetry = 5 * time.Minute
 // ending is no failure. The one failure it stops on for good is the fill's record not being there
 // to read (store.ErrSearchItemsFillGone, progressRowGone): waiting brings neither the row nor its
 // table back.
+//
+// store.Store.FillSearchItems resumes from its saved position under the worker's transaction
+// lock. It starts every pass and every kind at one item so a worker need not wait behind an
+// unmeasured batch.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
 }

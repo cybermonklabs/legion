@@ -4,6 +4,10 @@
       "format": "date-time",
       "type": "string"
     },
+    "expires_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "id": {
       "type": "string"
     },
@@ -61,6 +65,7 @@
     "created_at",
     "last_used_at",
     "revoked_at",
+    "expires_at",
     "token"
   ],
   "type": "object"
