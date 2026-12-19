@@ -92,8 +92,8 @@ func attemptsSettled(attempts []model.CommentDelivery) bool {
 }
 
 // waitForCommentDeliveries reads the comment's attempts, by target and attempt, until done accepts
-// them; want says what done waits for. The relay settles them, so the wait starts it beside the
-// server first where none runs (relayBesideOnce). A send the relay makes may wait a take-over
+// them; want says what done waits for. If the first read is not done, the wait starts the relay
+// beside the server where none runs (relayBesideOnce). A send the relay makes may wait a take-over
 // window out after the comment's response - a mention of an ended session does, under a server
 // running the production window (listenerTakeoverWindow) - before its attempt settles, so the wait
 // has no bound of its own: it ends on the attempts, and its one bound is the test binary's deadline
@@ -102,8 +102,7 @@ func waitForCommentDeliveries(
 	t *testing.T, database *store.Store, commentID, want string, done func([]model.CommentDelivery) bool,
 ) []model.CommentDelivery {
 	t.Helper()
-	relayBesideOnce(t, database)
-	return testwait.Until(t, fmt.Sprintf("comment %s's attempts to be %s", commentID, want), func() ([]model.CommentDelivery, bool) {
+	read := func() ([]model.CommentDelivery, bool) {
 		rows, err := database.Pool.Query(context.Background(), `
 			select `+commentDeliveryColumns+` from comment_deliveries where comment_id = $1 order by target, attempt
 		`, commentID)
@@ -117,7 +116,12 @@ func waitForCommentDeliveries(
 			t.Fatalf("read comment %s attempts: %v", commentID, err)
 		}
 		return attempts, done(attempts)
-	})
+	}
+	if attempts, ready := read(); ready {
+		return attempts
+	}
+	relayBesideOnce(t, database)
+	return testwait.Until(t, fmt.Sprintf("comment %s's attempts to be %s", commentID, want), read)
 }
 
 // A mention of a session the listener holds no record of fails its attempt, and the comment's

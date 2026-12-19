@@ -14,10 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -124,6 +122,23 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			requireTheWrittenOrderAdmits(t, writer)
 			requireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
+	}
+}
+
+// The lock-step rig settles its seed deliveries before measuring a writer. No relay may run beside
+// it afterwards: the test drives the relay's settle itself while holding each of its locks.
+func TestTheStoreWriterRigLeavesNoOutboxRunning(t *testing.T) {
+	t.Parallel()
+	rig := newStoreWriterRig(t)
+	name := rig.database.Pool.Config().ConnConfig.Database
+	servers := quietServersOn(name)
+	if len(servers) == 0 {
+		t.Fatal("the rig's server was not registered")
+	}
+	for _, server := range servers {
+		if server.relaying.Load() {
+			t.Fatal("an outbox runs beside the rig after it settled its seed deliveries")
+		}
 	}
 }
 
@@ -1738,8 +1753,8 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	rig.message = createIssueMessage(t, handler, rig.issue, map[string]any{
 		"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
 	}, "alice")
-	// Settle the setup mention and message through the relay, then stop the relay so no
-	// background outbox interferes with the lock-step subtests.
+	// Settle the setup mention and message on this goroutine, with no outbox beside the server,
+	// so no background relay interferes with the lock-step subtests.
 	rig.settleIntents(t, mentioned.ID, rig.message.ID)
 	settledCommentDeliveries(t, database, mentioned.ID)
 	rig.ask = decodeBody[model.Ask](t, created(t, "open the ask the follows follow", dispatchRequest(t, handler, http.MethodPost,
@@ -1749,24 +1764,11 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	return rig
 }
 
-// settleIntents runs a one-shot relay until every intent of posts has settled, then stops it so
-// no background outbox interferes with the lock-step subtests.
+// settleIntents settles the seeded intents on the test's goroutine through the relay's own code,
+// leaving no outbox beside the rig's server (relaySeededIntents).
 func (r *storeWriterRig) settleIntents(t *testing.T, posts ...string) {
 	t.Helper()
-	relayCtx, stopRelay := context.WithCancel(context.Background())
-	relayStopped := make(chan struct{})
-	go func() {
-		defer close(relayStopped)
-		outbox.New(outbox.Deps{
-			Store:   r.database,
-			Broker:  events.NewBroker(),
-			Listen:  r.database.Pool.Listener,
-			Intents: r.served.background().RelayIntent,
-		}).Run(relayCtx)
-	}()
-	awaitIntentsSettled(t, r.database, posts...)
-	stopRelay()
-	<-relayStopped
+	relaySeededIntents(t, r.served, r.database, posts...)
 }
 
 // fresh is a name no run has used.
