@@ -77,6 +77,7 @@ linters:
             - github.com/sjawhar/envoy/internal/cipher/ # Cipher, dispatch://INFRA-6724: not Envoy's
             - github.com/sjawhar/envoy/internal/ciphertoken$ # Cipher, dispatch://INFRA-6724: not Envoy's
             - github.com/sjawhar/envoy/internal/cipherclient$ # Cipher, dispatch://INFRA-6724: not Envoy's
+            - github.com/sjawhar/envoy/internal/cipherclient/accountsession$ # Cipher, dispatch://INFRA-6724: not Envoy's
             - github.com/sjawhar/envoy/internal/buildversion$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/nettimeout$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/clock$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
@@ -2862,7 +2863,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/store/storetest$
-            - pkg: github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest$
+            - pkg: github.com/sjawhar/envoy/internal/cipherclient/accountsession/accountsessiontest$
             - pkg: github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest$
             - pkg: github.com/sjawhar/envoy/internal/clock/clocktest$
             - pkg: github.com/sjawhar/envoy/internal/cmdtest$

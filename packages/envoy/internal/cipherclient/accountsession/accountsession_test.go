@@ -1,4 +1,4 @@
-package cipherclient
+package accountsession
 
 import (
 	"context"
@@ -9,7 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/accountsession/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -151,8 +152,8 @@ func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T
 
 // A call waits for the session, which another call holds through a trade, only while its own
 // context lives: once that ends it answers its context's error, holding nothing, long before the
-// holder's trade could give up (tradeTimeout), and the call that holds the session is released
-// once the broker answers its trade.
+// holder's trade could give up (cipherclient.TradeTimeout), and the call that holds the session is
+// released once the broker answers its trade.
 func TestAnAccountSessionWaiterGivesUpWithItsContext(t *testing.T) {
 	// Not parallel: t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
 	rig := accountsessiontest.NewRig(t, sessionAccount)
@@ -174,7 +175,7 @@ func TestAnAccountSessionWaiterGivesUpWithItsContext(t *testing.T) {
 		waiter <- err
 	}()
 	err := testwait.Receive(t, "the waiter's answer once its own context ended", waiter)
-	require.Less(t, time.Since(began), tradeTimeout/3, "the waiter answered at its own context's end, not once the holder's trade gave up")
+	require.Less(t, time.Since(began), cipherclient.TradeTimeout/3, "the waiter answered at its own context's end, not once the holder's trade gave up")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Empty(t, rig.Requests(), "the waiter asked for nothing")
 

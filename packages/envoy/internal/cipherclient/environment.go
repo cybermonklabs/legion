@@ -91,8 +91,9 @@ const (
 	identityDeviceLogin = "device-login"
 )
 
-// callTimeout bounds one call a client of this package makes to the broker, including the dial.
-const callTimeout = 30 * time.Second
+// CallTimeout bounds one call a client of the broker makes, including the dial: this package's and
+// an account session's (internal/cipherclient/accountsession).
+const CallTimeout = 30 * time.Second
 
 // clientTransport is the transport HTTPClient's clients send over (SetTransport), nil for
 // http.DefaultTransport.
@@ -116,7 +117,7 @@ func SetTransport(rt http.RoundTripper) {
 // HTTPClient is the client every caller of this package uses unless it has one of its own: a
 // timeout on each call, and the transport SetTransport set, else the default transport.
 func HTTPClient() *http.Client {
-	client := &http.Client{Timeout: callTimeout}
+	client := &http.Client{Timeout: CallTimeout}
 	if rt := clientTransport.Load(); rt != nil {
 		client.Transport = *rt
 	}

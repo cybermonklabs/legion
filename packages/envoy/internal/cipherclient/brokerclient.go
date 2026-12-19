@@ -105,8 +105,8 @@ const (
 	// unregisteredLogEvery is how often the renewal loop says again that the broker has no
 	// registration for this pod's session yet, after saying so at the first such refusal.
 	unregisteredLogEvery = 30 * time.Minute
-	// tradeTimeout bounds one trade, the token endpoint being one request.
-	tradeTimeout = 30 * time.Second
+	// TradeTimeout bounds one trade, the token endpoint being one request.
+	TradeTimeout = 30 * time.Second
 	// maxRetryAfter caps the wait a 503's Retry-After asks for (UnavailableError.RetryAfter), as
 	// agent-secrets-helper caps a 429's (internal/cipher/helper, maxRetryAfter), so no answer's
 	// large value, the broker's or a proxy's before it, holds a trade back for longer than a
@@ -1011,7 +1011,7 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	if _, outage := c.outageLeft(c.now()); outage != nil {
 		return nil, shown, outage
 	}
-	ctx, cancel := context.WithTimeout(ctx, tradeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, TradeTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
