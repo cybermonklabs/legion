@@ -425,9 +425,12 @@ func seedWorkflowTreeIn(t *testing.T, st *store.Store, project string, root reco
 	}
 }
 
-// A daemon that boots with a suspended claim owning its issue's current phase resumes it: nothing
-// else will, since the phase's start already ran before the restart. The resumed worker relaunches
-// its own session and is told to carry its phase on.
+// A daemon that boots with a queued claim that keeps its session and owns its issue's current
+// phase resumes it: nothing else will, since the phase's start already ran before the restart. The
+// resumed worker relaunches its own session and is told to carry its phase on. The runtime
+// provisions each claim's workspace itself (fake.Runtime's InPod), so the boot's start of the
+// implementer, which provisions the workspace of a claim that ran before, reaches the fake's resume
+// without the daemon fetching acme/widgets from github.com, which the tmux answer would have it do.
 func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -447,8 +450,8 @@ func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 		supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer, Generation: 1,
 			State: supervise.StateQueued, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl")})
 	writePrompt(t, cfg, implementer)
-	hostWorkspace(t, cfg.StateDir, "acme/widgets", root)
 	rt := fake.NewRuntime()
+	rt.InPod = true
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 
