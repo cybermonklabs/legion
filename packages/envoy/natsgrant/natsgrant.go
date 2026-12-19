@@ -110,7 +110,12 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 // which a listener of an earlier release subscribes in, and in the queue group every listener
 // shares (bus.RoleLaneQueue). Every user built on this grant runs a listener that subscribes a
 // role lane, Dispatch's user included (the envoy-listener beside envoy-dispatch), so each holds
-// both groups.
+// both groups. The subscribe deny names the CI lane (ciLane): no program reads the lane but
+// through JetStream (the webhook listener publishes it, and its readers pull a durable of the CI
+// events stream), and nats-server delivers a push consumer's messages on its deliver subject only
+// while a client holds a subscription to that very subject, which the deny refuses to every user
+// built on this grant, ListenerHost's notifications.> subscribe among them. So a user that aims a
+// push consumer at the lane finds no subscriber for it.
 func listenerGrant(machineID string) Permissions {
 	durable := bus.ListenerDurable(machineID)
 	publish := []string{
@@ -142,7 +147,8 @@ func listenerGrant(machineID string) Permissions {
 			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
 			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
 		},
-		PublishDeny: []string{dispatchLane, githubLane, ciLane},
+		PublishDeny:   []string{dispatchLane, githubLane, ciLane},
+		SubscribeDeny: []string{ciLane},
 	}
 }
 
@@ -707,9 +713,10 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{
-		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
-		PublishDeny: append(listener.PublishDeny, resumeLane),
+		Publish:       publish,
+		Subscribe:     append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		PublishDeny:   append(listener.PublishDeny, resumeLane),
+		SubscribeDeny: listener.SubscribeDeny,
 	}
 }
 
@@ -843,11 +850,7 @@ func Daemon() Permissions {
 // shares takes ListenerHost instead, which holds those calls beside the same notifications.>
 // subscribe. The publish direction keeps the listener grant's deny too, joined with the session's
 // as the allows are, so no session on a host and no listener connecting as a host user may publish
-// directly on Dispatch's lane, GitHub's or the CI lane. A session on a host can still have a
-// message stored under each of them: this set keeps the notification stream's update, and an
-// update that adds a subject transform stores its publish under Dispatch's lane or GitHub's, and
-// one that adds a republish into notifications.ci. has the CI events stream store the republished
-// message. The comment on dispatchLane says which grants hold that update and what closes the gap.
+// directly on Dispatch's lane, GitHub's or the CI lane.
 //
 // That subscribe is this set's own, not one it takes from the session's: SessionPattern holds it
 // no longer. It is the reach the sessions sharing a host user already have - one user is one
@@ -863,6 +866,16 @@ func Daemon() Permissions {
 // the webhook listener's CI publish with a forged acknowledgement that the webhook route reads as
 // stored. nats-server admits the subscription to notifications.> and withholds from it each
 // message under the deny.
+//
+// It holds no create or update of any stream (configuresStream), though the listener grant holds
+// those of the notification stream and of each of its buckets: either carries a whole
+// configuration of its sender's choosing, and the server acts on a subject transform or a
+// republish in it with no client, so through either a session on a host could have its publish
+// stored under Dispatch's lane or GitHub's, or republished into notifications.ci., where the CI
+// events stream stores it. So a listener connecting as a host user owns no stream: under
+// ENVOY_LISTENER_ROLE=host its start reads the notification stream (cmd/listener's
+// connectListenerBus) and opens only buckets it finds at the deployment's copies, and a listener
+// whose user no session shares creates and raises them.
 func Host(machineID string) Permissions {
 	listener, agent := listenerGrant(machineID), SessionPattern()
 	// notifications.> admits every notification subject the session's set names, its relay subject
@@ -874,11 +887,17 @@ func Host(machineID string) Permissions {
 		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
 	})
 	return Permissions{
-		Publish:       union(listener.Publish, agent.Publish),
+		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
 		Subscribe:     union(subscribe, outside),
 		PublishDeny:   union(listener.PublishDeny, agent.PublishDeny),
-		SubscribeDeny: []string{ciLane},
+		SubscribeDeny: listener.SubscribeDeny,
 	}
+}
+
+// configuresStream reports whether entry, a publish entry of this package's grants, is the create
+// or the update of a stream, each of which carries the stream's whole configuration.
+func configuresStream(entry string) bool {
+	return strings.HasPrefix(entry, jsAPI+"STREAM.CREATE.") || strings.HasPrefix(entry, jsAPI+"STREAM.UPDATE.")
 }
 
 // Measure is the grant of Envoy's measurement job, which the deployment repository deploys as a

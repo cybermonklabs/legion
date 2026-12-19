@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  `natsgrant.Host` and `core.HostPermissions`, the grant of the user a host's listener and every
+  session on the host share, hold no stream's create or update, so no session can give a stream a
+  republish into `notifications.ci.` or a subject transform into another lane. A host's listener
+  (`ENVOY_LISTENER_ROLE=host`) therefore owns no stream: its start reads `ENVOY_NOTIFICATIONS` and
+  ends naming it when the server holds none, and it opens only buckets it finds at
+  `ENVOY_NATS_REPLICAS` copies, so a listener of a user of its own must make them first. Every set
+  built on the listener grant but `Edge`, whose subscribe names only its own subjects (`Listener`,
+  `ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Dispatch`; `Host` had it), denies a
+  subscription to `notifications.ci.>`, so no user can give a
+  push consumer aimed at the CI lane a subscriber. Upgrading a VM hub with a `listener`,
+  `machineId`, `listenerMachineId` or `dispatchMachineId` user replaces its VM once; a clustered hub
+  reloads its users.
+time: 2026-12-19T09:47:39Z
+custom:
+  Issue: INFRA-3663
