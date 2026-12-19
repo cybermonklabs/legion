@@ -42,7 +42,7 @@ import (
 // it by no wall-clock window. That time is the hold's lapse (intakeHoldTTL) plus the standby's try:
 // two statements to take the hold, about ten Postgres statements and JetStream requests in turn to
 // take the durable over (attempt, takeOver, finishTakeOver), and the handling of the first message
-// up to its fetch. Unloaded it is 15.05 to 15.12 s. On a loaded CI leg the standby took the hold in
+// up to its fetch. Unloaded it is 15.04 to 15.12 s. On a loaded CI leg the standby took the hold in
 // the second the hold lapsed and bound the durable two or more seconds later, with no take-over step
 // failed or tried again (INFRA-6469: 17.106 s, 17.158 s and 17.602 s). That the standby tries at the
 // lapse rather than at its next poll is TestADeadHolderIsReplacedWithinTheStatedBoundAtTheWorstPhase's
@@ -53,8 +53,8 @@ import (
 // its floor, so pull request 3 reaches the standby again; withinStream(floor+2, ends) creates it
 // past pull request 4, which then never reaches the standby.
 func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testing.T) {
-	// Not parallel: it waits a fixed two seconds for a redelivery at or below the floor still on its
-	// way, which the load of the package's parallel tests could stretch past, hiding that redelivery.
+	// Not parallel: it gives a renewal of the holder's hold 2*intakeHoldRenew on the wall clock to land
+	// before it cuts the holder off, which the load of the package's parallel tests could delay.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
