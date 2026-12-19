@@ -659,7 +659,7 @@ func applyInRoom(service *Service, artifactID string, edit func(*pmdoc.Node) *pm
 func pingAnswered(t *testing.T, connection *gws.Conn, artifactID, what string) {
 	t.Helper()
 	writeHocuspocusFrame(t, connection, artifactID, hocuspocusPing, nil)
-	if err := connection.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	if err := connection.SetReadDeadline(socketDeadline(t)); err != nil {
 		t.Fatalf("set the read deadline: %v", err)
 	}
 	defer func() { _ = connection.SetReadDeadline(time.Time{}) }()

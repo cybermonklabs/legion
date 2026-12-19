@@ -641,7 +641,8 @@ type Service struct {
 	evictions duty.Work
 	// parkedAppends counts the rooms' appenders of parked bytes (handOffParked), which Shutdown
 	// waits for once ygo's Shutdown has ended the read loops that hand bytes off. It is never
-	// stopped: a read loop that hands bytes off while Shutdown runs is counted before that wait.
+	// stopped: an appender a read loop or a releaser of held messages (awaitQueuedParked) starts
+	// while that wait runs is counted, and the wait waits for it too.
 	parkedAppends duty.Work
 	// refusals counts the durable rewrites after a guarded landing refused page content
 	// (refuseGuardedLater). They run outside the document goroutine and every lock, and Shutdown
@@ -1758,8 +1759,10 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		return drainErr
 	}
 	err := s.srv.Shutdown(ctx)
-	// ygo's Shutdown has ended every read loop, so no hand-off starts an appender after this wait
-	// begins, and the appenders store what the read loops handed off before the store goes.
+	// ygo's Shutdown has ended every read loop, so no read loop hands bytes off after this wait
+	// begins. A releaser of held messages can still start an appender for bytes already queued
+	// (awaitQueuedParked); one that begins before the wait ends is waited for, so the appenders
+	// store what was handed off before the store goes.
 	if s.awaitingParkedAppends != nil {
 		s.awaitingParkedAppends()
 	}

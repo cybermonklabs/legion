@@ -22,7 +22,7 @@
       its path. Once the bundle runs, the failure is its recovery's to answer
       (`window.__dispatchChunkFailed`, which installChunkFailureRecovery in
       src/features/shell/DeploymentResilience.tsx sets): that recovery reloads only once the open
-      documents' input is a saved row, as every reload the page starts does, under the same
+      documents' input is a saved row, as every reload the page starts on its own does, under the same
       budget, so this script hands the failure over and reloads nothing itself. Before that, the
       budget is the lazy-chunk recovery's, kept by the same rule on the same sessionStorage key as
       spendChunkReload in that file: a JSON array of the times of this tab's recovery reloads, and

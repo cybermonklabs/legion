@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Production holds no switches (a nil *Switches), and every check of the safe delete runs there
@@ -160,26 +162,16 @@ func TestEachPauseHoldsTheNamedDocumentUntilASettingLetsItGo(t *testing.T) {
 				defer close(passed)
 				pause.await(switches, context.Background(), named)
 			}()
-			select {
-			case <-passed:
-				t.Fatalf("%s let the named document pass", pause.name)
-			case <-time.After(50 * time.Millisecond):
-			}
+			testwait.Quiet(t, pause.name+" holding the named document", passed, 50*time.Millisecond,
+				"a pause that lets the document pass ends its await, which closes passed at once; no later state shows a pass that has not happened")
 			// A setting that still names the document keeps it held.
 			again := pause.naming(named)
 			again.StoreDelayMS = 1
 			switches.Set(again)
-			select {
-			case <-passed:
-				t.Fatalf("a setting that names the document again in %s let it pass", pause.name)
-			case <-time.After(50 * time.Millisecond):
-			}
+			testwait.Quiet(t, pause.name+" holding the document a setting names again", passed, 50*time.Millisecond,
+				"a pause that lets the document pass ends its await, which closes passed at once; no later state shows a pass that has not happened")
 			switches.Set(Settings{})
-			select {
-			case <-passed:
-			case <-time.After(10 * time.Second):
-				t.Fatalf("a setting that leaves %s out did not let the document go", pause.name)
-			}
+			testwait.Receive(t, "a setting that leaves "+pause.name+" out letting the document go", passed)
 
 			switches.Set(pause.naming(named))
 			ctx, cancel := context.WithCancel(context.Background())
@@ -189,11 +181,7 @@ func TestEachPauseHoldsTheNamedDocumentUntilASettingLetsItGo(t *testing.T) {
 				pause.await(switches, ctx, named)
 			}()
 			cancel()
-			select {
-			case <-ended:
-			case <-time.After(10 * time.Second):
-				t.Fatalf("a document %s held did not end with its context", pause.name)
-			}
+			testwait.Receive(t, "a document "+pause.name+" held ending with its context", ended)
 		})
 	}
 	// Each pause names its own step: naming a document in one lets the other pass.
