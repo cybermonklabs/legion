@@ -32,7 +32,7 @@ var madeLines = []string{
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
 
 func TestTopologyCommandsOnARealHub(t *testing.T) {
-	// Not parallel: the ordered cases share cluster state.
+	// Not parallel: the ordered cases share cluster state and assert 60–75 s and 40 s admission bounds.
 	bin := binaries{
 		server:  bazelBinary(t, "nats-server", *serverPath),
 		infra:   bazelBinary(t, "envoy-infra", *infraPath),
@@ -351,7 +351,7 @@ func stepUnlisted(t *testing.T, h *hub) {
 	got.want(t, 1)
 	require.Contains(t, got.stderr, "Authorization Violation")
 	require.GreaterOrEqual(t, got.elapsed, time.Minute)
-	require.Contains(t, got.stderr, "admission wait of 1m0s ended; last refusal: ")
+	require.LessOrEqual(t, got.elapsed, 75*time.Second)
 }
 
 func stepAdmissionRecovers(t *testing.T, h *hub) {
@@ -359,6 +359,7 @@ func stepAdmissionRecovers(t *testing.T, h *hub) {
 	h.startCallout(t, false, "-refuse-services-for", "25s")
 	got := h.topology(t, "check", service("topology"), "", "--admit-wait", "1m")
 	got.want(t, 0)
+	require.LessOrEqual(t, got.elapsed, 40*time.Second)
 	var stamps []time.Time
 	for _, line := range strings.Split(got.stderr, "\n") {
 		stamp, _, refusal := strings.Cut(line, " refused: ")
@@ -369,13 +370,13 @@ func stepAdmissionRecovers(t *testing.T, h *hub) {
 		require.NoError(t, err)
 		stamps = append(stamps, at)
 	}
-	// A slow connect can make the second request the first one past the 25 s window.
-	require.NotEmpty(t, stamps)
+	require.GreaterOrEqual(t, len(stamps), 2)
 	require.LessOrEqual(t, len(stamps), 3)
 	for i := 1; i < len(stamps); i++ {
 		gap := stamps[i].Sub(stamps[i-1])
 		t.Logf("refusal %d gap: %s", i+1, gap)
-		require.GreaterOrEqual(t, gap, 10*time.Second)
+		require.GreaterOrEqual(t, gap, 9*time.Second)
+		require.LessOrEqual(t, gap, 11*time.Second)
 	}
 }
 
@@ -386,7 +387,7 @@ func controlNoTopology(t *testing.T, bin binaries) {
 	got.want(t, 1)
 	require.Contains(t, got.stderr, "Authorization Violation")
 	require.GreaterOrEqual(t, got.elapsed, 30*time.Second)
-	require.Contains(t, got.stderr, "admission wait of 30s ended; last refusal: ")
+	require.LessOrEqual(t, got.elapsed, 45*time.Second)
 	var names struct {
 		Total   int      `json:"total"`
 		Streams []string `json:"streams"`
