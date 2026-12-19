@@ -34,13 +34,10 @@ import (
 	"strings"
 )
 
-// receipt holds the fields of a current-build receipt that this reader checks.
 type receipt struct {
 	Schema          int     `json:"schema"`
 	Kind            string  `json:"kind"`
 	Component       string  `json:"component"`
-	Path            string  `json:"path"`
-	SHA256          string  `json:"sha256"`
 	Commit          *string `json:"commit"`
 	TreeStatusBytes *int    `json:"tree_status_bytes"`
 }
@@ -101,7 +98,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// check returns why the receipt at path is no evidence of commit, or "" when it is.
 func check(path, commit string) string {
 	content, err := os.ReadFile(path)
 	if err != nil {

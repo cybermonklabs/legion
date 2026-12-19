@@ -119,9 +119,6 @@ func rangeValue(name string) (string, error) {
 	return "", nil
 }
 
-// TestRangeValueReadsTheFileOrTheEnvironment: with the change-range file, each commit comes from
-// it; without it, from the environment; a commit in the environment beside the file fails, and so
-// does a file that cannot be read, rather than reading as no range.
 func TestRangeValueReadsTheFileOrTheEnvironment(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "change-range.env")
 	if err := os.WriteFile(file, []byte("REGISTRY_HEAD_SHA=head\nLEGION_BASE_SHA=base\nREGISTRY_BASE_SHA=base\n"), 0o600); err != nil {

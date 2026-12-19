@@ -189,11 +189,11 @@ class RuleGraph:
     timed_service_test are plain labels (bazel/go/defs.bzl, bazel/sh/defs.bzl).
 
     The query asks for ATTRIBUTES, every attribute a reader of the graph reads (the test inventory,
-    the graph-input audit and the Go name lists), so that one answer serves them all: load(saved)
-    reads the file `saved` names where it holds an answer, and otherwise asks Bazel and writes the
-    answer there for the next reader. graph-checks.sh hands each of the three checks it runs the
-    same new file (their --rules option), so one run enumerates the graph once; a check run by
-    itself asks Bazel, and no environment of a caller can hand it an old answer.
+    the graph-input audit, the Go name lists and the run-value audit), so that one answer serves
+    them all: load(saved) reads the file `saved` names where it holds an answer, and otherwise asks
+    Bazel and writes the answer there for the next reader. graph-checks.sh hands each check that
+    reads the graph the same new file (their --rules option), so one run enumerates the graph once;
+    a check run by itself asks Bazel, and no environment of a caller can hand it an old answer.
 
     Reading an attribute that is not in ATTRIBUTES raises ValueError, since the answer leaves it
     out of every rule and it would read as empty. `rules` is each rule by label; `dependencies` is

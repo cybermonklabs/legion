@@ -319,8 +319,6 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
-
-    # The public test's final tags: test_tags', then service_test_tags' for a service test.
     public_tags = test_tags(tags, cacheable = cacheable)
     if services:
         public_tags = service_test_tags(public_tags, job_services)

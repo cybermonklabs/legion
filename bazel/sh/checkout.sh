@@ -27,8 +27,10 @@
 # REGISTRY_BASE_SHA and REGISTRY_HEAD_SHA line of it sets that variable. A run names its range by
 # the file or by its environment, never both: with the file, a value of one of those variables in
 # the environment fails the run, so a --test_env=LEGION_BASE_SHA=<commit>, which a local run
-# without the file may pass, cannot reach CI, whose every leg passes the file. bazel/sh/defs.bzl
-# refuses to load a test that inherits one of them, or that inherits the file and is not external.
+# without the file may pass, cannot reach CI, whose every leg passes the file. bazel/sh/defs.bzl's
+# macros refuse to load a test that names one of them in its environment, or that inherits the
+# file and is not external; .github/scripts/run_values.py, which graph-checks.sh runs, holds every
+# test rule of the graph to the same two rules, a test of an upstream rule too.
 # The limit that keeps the file's readers external: the file is no declared input, so neither the
 # base nor the tested commit is in a reader's action key. A reader stays external until it declares
 # as data the base's bytes it compares (a change_base repository, bazel/change_base.bzl) and, where

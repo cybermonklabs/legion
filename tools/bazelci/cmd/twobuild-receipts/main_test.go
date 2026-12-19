@@ -13,8 +13,6 @@ const (
 	otherCommit = "2222222222222222222222222222222222222222"
 )
 
-// writeReceipt writes a current-build receipt as twobuild_consumption_test.go writes one, with
-// the commit and tree status given (the fields this reader checks), below dir.
 func writeReceipt(t *testing.T, dir, name, commitField, treeField string) {
 	t.Helper()
 	content := `{
@@ -57,8 +55,6 @@ func TestAReceiptOfTheRunsCommitIsBound(t *testing.T) {
 	}
 }
 
-// The two refusals the commit binding rests on: a receipt of another commit, which is also what a
-// result the cache served from a run at another commit holds, and a receipt that names none.
 func TestAReceiptOfAnotherCommitIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	writeReceipt(t, dir, "a", `"commit": "`+otherCommit+`",`, `"tree_status_bytes": 0`)

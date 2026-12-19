@@ -347,6 +347,12 @@ def _timed_service_impl(ctx):
     ctx.actions.symlink(output = ctx.outputs.executable, target_file = ctx.executable._deadline)
     service = ctx.attr.service
     env = service[RunEnvironmentInfo]
+
+    # The test takes its service's environment under its own tags, which service_deadline_test and
+    # a direct caller set, so no check of a macro saw the two together.
+    error = change_range_error("timed_service_test " + str(ctx.label), env.inherited_environment, env.environment, ctx.attr.tags)
+    if error:
+        fail(error)
     runfiles = ctx.runfiles(files = [ctx.executable.service]).merge(service[DefaultInfo].default_runfiles)
     runfiles = runfiles.merge(ctx.attr._deadline[DefaultInfo].default_runfiles)
     return [DefaultInfo(runfiles = runfiles), RunEnvironmentInfo(

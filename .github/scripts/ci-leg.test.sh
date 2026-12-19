@@ -1654,7 +1654,6 @@ check "the fresh run and the comparator ran" \
 
 smoke_test=//packages/envoy/internal/smoke:smoke_test
 held_port_test=//packages/envoy/infra/host:host_pulumilive_test
-# The stand-in image-input-tag.sh names each image target's inputs by the sha256 of its label.
 smoke_inputs=$(printf '%s' //packages/envoy:smoke_image | sha256sum)
 smoke_tag=legion-envoy-smoke:${smoke_inputs%% *}
 held_port_inputs=$(printf '%s' //packages/envoy/infra/host/heldportwrapper:heldport_image | sha256sum)

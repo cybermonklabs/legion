@@ -23,8 +23,9 @@ harness_test(
 )
 
 # checkout.sh's change-range file (LEGION_CHANGE_RANGE_FILE), from a scratch checkout: each
-# variable it names reaches the command and its ${NAME} arguments, the test's environment wins, and
-# a missing file or a line of another variable is refused by name.
+# variable it names reaches the command and its ${NAME} arguments; a range variable in the
+# environment is the command's only without the file, and beside it fails the run; a missing file
+# or a line of another variable is refused by name.
 harness_test(
     name = "checkout_test",
     src = "checkout.test.sh",

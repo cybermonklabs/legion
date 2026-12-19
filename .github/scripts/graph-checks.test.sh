@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Harness for .github/scripts/graph-checks.sh over a scratch checkout whose four checked programs
+# Harness for .github/scripts/graph-checks.sh over a scratch checkout whose five checked programs
 # are stand-ins: each records that it ran and its arguments, and exits with the status its case
 # gives it (a file named for it in the case's directory). A stand-in that exits 124 stands for a
 # check that `timeout` stopped at its ceiling, since that is the status timeout gives. A stand-in
 # Bazel answers `bazel run //tools/bazelci/cmd/ci-executed` with an ExecutedByCI JSON. Cases:
-#   all pass          exits 0, runs the three checks in order with their ceilings, hands the
+#   all pass          exits 0, runs the four checks in order with their ceilings, hands the
 #                     graph-input checker the --execution file, and hands every check that reads
 #                     the graph (all but the image check) one rule-graph file in --rules, a new
 #                     one for each run;
@@ -12,6 +12,7 @@
 #   past a ceiling    an image check stopped at its ceiling fails as incomplete, naming the bound;
 #   audit fails       a failed graph-input checker fails the audit, and the Go name lists do not run
 #                     after it in the same ceiling;
+#   run values fail   a failed run-value audit fails the command, naming it;
 #   no execution      with no --execution, the command asks Bazel for ExecutedByCI over the checkout
 #                     and hands the checker what it printed;
 #   usage             an unknown argument exits 2 and runs no check.
@@ -47,8 +48,8 @@ SH
 }
 stand_in .github/scripts/check-image-trigger-paths.sh
 stand_in bazel/test-inventory.sh
-# The two Python programs run as `python3 <path>`, so the stand-ins are Python that exec a stand-in shell.
-for program in graph_inputs.py go_name_lists.py; do
+# The Python programs run as `python3 <path>`, so the stand-ins are Python that exec a stand-in shell.
+for program in graph_inputs.py go_name_lists.py run_values.py; do
   stand_in ".github/scripts/$program.sh"
   printf 'import os, sys\nos.execv("%s", ["%s"] + sys.argv[1:])\n' \
     "$tree/.github/scripts/$program.sh" "$tree/.github/scripts/$program.sh" > "$tree/.github/scripts/$program"
@@ -77,16 +78,16 @@ echo '{}' > "$work/execution.json"
 echo "all pass"
 run pass --execution "$work/execution.json"
 check "it exits 0" "$(is "$(cat "$work/pass.status")" 0)"
-check "it runs the image check, the inventory, then the audit's two programs" \
-  "$(is "$(cut -d' ' -f1 "$work/pass/ran" | paste -sd ' ' -)" "check-image-trigger-paths.sh test-inventory.sh graph_inputs.py.sh go_name_lists.py.sh")"
+check "it runs the image check, the inventory, the audit's two programs, then the run-value audit" \
+  "$(is "$(cut -d' ' -f1 "$work/pass/ran" | paste -sd ' ' -)" "check-image-trigger-paths.sh test-inventory.sh graph_inputs.py.sh go_name_lists.py.sh run_values.py.sh")"
 check "it hands the checker the --execution file" \
   "$(contains "$(grep '^graph_inputs.py.sh' "$work/pass/ran")" "^graph_inputs.py.sh --execution $work/execution.json --rules ")"
 check "it prints each check's ceiling" \
-  "$(is "$(grep -o 'ceiling [0-9]* s' "$work/pass.out" | paste -sd ' ' -)" "ceiling 600 s ceiling 360 s ceiling 600 s")"
+  "$(is "$(grep -o 'ceiling [0-9]* s' "$work/pass.out" | paste -sd ' ' -)" "ceiling 600 s ceiling 360 s ceiling 600 s ceiling 300 s")"
 check "the image check gets no rule-graph file" "$(is "$(grep '^check-image' "$work/pass/rules" | cut -d' ' -f2)" none)"
 rules_file=$(grep -v '^check-image' "$work/pass/rules" | awk '{print $2}' | sort -u)
 check "every other check gets the same one" \
-  "$(is "$(grep -cv '^check-image' "$work/pass/rules") $(wc -l <<< "$rules_file") $(grep -c '^none$' <<< "$rules_file" || true)" "3 1 0")"
+  "$(is "$(grep -cv '^check-image' "$work/pass/rules") $(wc -l <<< "$rules_file") $(grep -c '^none$' <<< "$rules_file" || true)" "4 1 0")"
 run pass_again --execution "$work/execution.json"
 check "and the next run a new one" "$(is "$(awk '{print $2}' "$work/pass_again/rules" | sort -u | grep -cxF "$rules_file" || true)" 0)"
 
@@ -95,7 +96,7 @@ echo 1 > "$(case_dir inventory)/test-inventory.sh"
 run inventory --execution "$work/execution.json"
 check "it exits 1" "$(is "$(cat "$work/inventory.status")" 1)"
 check "it names the failed check" "$(contains "$(cat "$work/inventory.out")" '^::error::the test inventory failed (exit 1)')"
-check "the other checks still run" "$(is "$(wc -l < "$work/inventory/ran")" 4)"
+check "the other checks still run" "$(is "$(wc -l < "$work/inventory/ran")" 5)"
 
 echo "past a ceiling"
 echo 124 > "$(case_dir ceiling)/check-image-trigger-paths.sh"
@@ -111,6 +112,12 @@ check "it exits 1" "$(is "$(cat "$work/audit.status")" 1)"
 check "it names the audit" "$(contains "$(cat "$work/audit.out")" '^::error::the graph-input audit failed')"
 check "the Go name lists do not run after it" "$(is "$(grep -c '^go_name_lists' "$work/audit/ran" || true)" 0)"
 
+echo "run values fail"
+echo 1 > "$(case_dir values)/run_values.py.sh"
+run values --execution "$work/execution.json"
+check "it exits 1" "$(is "$(cat "$work/values.status")" 1)"
+check "it names the run-value audit" "$(contains "$(cat "$work/values.out")" '^::error::the run-value audit failed (exit 1)')"
+
 echo "no execution"
 run noexec
 check "it exits 0" "$(is "$(cat "$work/noexec.status")" 0)"
@@ -124,4 +131,4 @@ run usage --bogus
 check "it exits 2" "$(is "$(cat "$work/usage.status")" 2)"
 check "it runs no check" "$(is "$(wc -l < "$work/usage/ran")" 0)"
 
-summary "graph-checks.sh runs the image check, the inventory and the graph-input audit, each under its ceiling, and fails when any fails or runs past its bound"
+summary "graph-checks.sh runs the image check, the inventory, the graph-input audit and the run-value audit, each under its ceiling, and fails when any fails or runs past its bound"

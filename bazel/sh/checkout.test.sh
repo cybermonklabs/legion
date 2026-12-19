@@ -1,15 +1,7 @@
 #!/usr/bin/env bash
 # Harness for bazel/sh/checkout.sh's change-range file (LEGION_CHANGE_RANGE_FILE), which carries a
 # CI leg's change base and tested commit to a test when it runs, outside its action key. Each case
-# runs checkout.sh from a scratch checkout, as a step_test runs it:
-#   from the file   each variable the file names reaches the command, and a ${LEGION_BASE_SHA}
-#                   argument expands to the file's value;
-#   environment     without the file, a variable the test's environment holds (--test_env, a
-#                   local run) is the command's; beside the file, any of the range's variables in
-#                   the environment fails the run, naming it, so such a --test_env cannot reach CI;
-#   no variable     with no LEGION_CHANGE_RANGE_FILE nothing is set, and a ${LEGION_BASE_SHA}
-#                   argument fails, naming the variable;
-#   refused         a file that does not exist, and a line of another variable, fail by name.
+# runs checkout.sh from a scratch checkout, as a step_test runs it.
 #
 # Run from anywhere: bash bazel/sh/checkout.test.sh
 set -euo pipefail

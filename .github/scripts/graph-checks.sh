@@ -5,18 +5,21 @@
 # other legs. On release and other named routes, which admit no arm64 leg, targets runs the same
 # command instead. Every admitted route runs it exactly once; refused routes never run it.
 # Any other caller (a local pre-push route) runs this same command, with no list of its own.
-# It runs three checks, each under its own ceiling and to its end however the others end:
+# It runs four checks, each under its own ceiling and to its end however the others end:
 #   the image trigger check  .github/scripts/check-image-trigger-paths.sh, 600 s;
 #   the test inventory       bazel/test-inventory.sh, 360 s: every test file in a target, each
 #                            wrapper's inner, and the lock inputs of the Bun tests;
 #   the graph-input audit    .github/scripts/graph_inputs.py, then the Go name lists
-#                            (.github/scripts/go_name_lists.py), 600 s for both.
+#                            (.github/scripts/go_name_lists.py), 600 s for both;
+#   the run-value audit      .github/scripts/run_values.py, 300 s: no test names a CI run's commit
+#                            in its environment, and every reader of the change-range file is
+#                            external, a test of an upstream rule too.
 # A ceiling is the check's bound, not a measured time: a check that runs past it is stopped and
 # fails as incomplete, and the command prints each check's seconds, so a reading of them can tell
 # when a bound needs a faster check rather than more time.
 #
-# The inventory, graph_inputs.py and go_name_lists.py read one answer of `bazel query //...`
-# (bazel/bazel_patterns.py's RuleGraph): this command hands each of them the same new file in its
+# The inventory, graph_inputs.py, go_name_lists.py and run_values.py read one answer of `bazel query
+# //...` (bazel/bazel_patterns.py's RuleGraph): this command hands each of them the same new file in its
 # --rules option, the first of them to read the graph asks Bazel and writes its answer there, and
 # the others read it, so one run enumerates the graph once. A check whose query fails writes
 # nothing, and the next asks Bazel itself. Run by itself, a check asks Bazel.
@@ -71,4 +74,5 @@ export BAZEL=$bazel
 check "the image trigger check" 600 .github/scripts/check-image-trigger-paths.sh
 check "the test inventory" 360 bazel/test-inventory.sh --rules "$rules"
 check "the graph-input audit" 600 bash -c 'python3 .github/scripts/graph_inputs.py --execution "$1" --rules "$2" && python3 .github/scripts/go_name_lists.py --rules "$2"' graph-input-audit "$execution" "$rules"
+check "the run-value audit" 300 python3 .github/scripts/run_values.py --rules "$rules"
 exit "$failed"
