@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/bazelci/ciruns"
@@ -216,8 +217,9 @@ func isRunner(l string) bool {
 }
 
 // testOwn reads the test rules of the dump: each rule's own test files (an sh_test's script, a
-// go_test's _test.go srcs, the script a harness runs), the Go test files a harness runs with go test
-// from its data, and each step_test's command.
+// go_test's _test.go srcs, the script a harness runs, the program a Bun target's command runs, the
+// modules python-unittest.sh runs), the Go test files a harness runs with go test from its data,
+// and each step_test's command.
 type testOwn struct {
 	files     map[string]bool
 	goTests   map[string]bool
@@ -304,6 +306,22 @@ func (rg *ruleGraph) tests(g *ciruns.Graph) testOwn {
 			own.stepTests = append(own.stepTests, stepTest{label: name, dir: args[1], argv: argv, env: env})
 			return
 		}
+		switch fileOf(runner) {
+		case "bazel/bun/runner.sh":
+			// runner.sh <bun> <install, or -> <directory> [option...] -- <command...>
+			if at := slices.Index(args, "--"); at >= 3 {
+				if f := commandProgram(g, args[2], args[at+1:]); f != "" {
+					own.files[f] = true
+				}
+			}
+			return
+		case "bazel/sh/python-unittest.sh":
+			// python-unittest.sh <directory> <module>...
+			for _, m := range args[1:] {
+				own.files[path.Join(args[0], strings.ReplaceAll(m, ".", "/")+".py")] = true
+			}
+			return
+		}
 		first := args[0]
 		if path.Base(first) == "with-legion-base.sh" && len(args) >= 3 {
 			first = args[2]
@@ -327,6 +345,30 @@ func (rg *ruleGraph) tests(g *ciruns.Graph) testOwn {
 		}
 	}
 	return own
+}
+
+// commandProgram is the repository file a command run from dir runs as its program: its first word,
+// or the first operand of bash, sh, bun, node or python3, where that names a tracked file. "" for
+// anything else, such as `bun test` or `bun run <script>`.
+func commandProgram(g *ciruns.Graph, dir string, argv []string) string {
+	if len(argv) == 0 {
+		return ""
+	}
+	word := argv[0]
+	switch word {
+	case "bash", "sh", "bun", "node", "python3":
+		word = ""
+		for _, a := range argv[1:] {
+			if !strings.HasPrefix(a, "-") {
+				word = a
+				break
+			}
+		}
+	}
+	if f := path.Join(dir, word); word != "" && g.Tracked[f] {
+		return f
+	}
+	return ""
 }
 
 func pkgOf(l string) string {

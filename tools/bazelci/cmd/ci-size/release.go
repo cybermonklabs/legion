@@ -45,7 +45,8 @@ var thirdPartyOwners = map[string]struct {
 // sharedRunners are the scripts that the test macros give every test target: plumbing that counts
 // only where a step runs it.
 var sharedRunners = []string{"bazel/sh/harness.sh", "bazel/sh/checkout.sh", "bazel/sh/deadline.sh",
-	"bazel/tools/with-tools.sh", ".github/scripts/with-legion-base.sh"}
+	"bazel/tools/with-tools.sh", ".github/scripts/with-legion-base.sh", "bazel/bun/runner.sh",
+	"bazel/sh/python-unittest.sh"}
 
 var fullSHA = regexp.MustCompile(`@[0-9a-f]{40}$`)
 
