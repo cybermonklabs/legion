@@ -268,6 +268,10 @@ type takeoverFaultSet struct {
 	// relay's claim read and of its copy of a frame in place of either.
 	relayClaimRead func(role string) error
 	relayCopy      func(role string, frameSeq uint64) error
+	// beforeRelayRead runs before the session relay reads anything of the role message the stream
+	// stored at frameSeq for sessionID - its store time (withStoredAt), then its withdrawal
+	// (promptRelayWithdrawal and the reads after it) - so a test can hold the relay there.
+	beforeRelayRead func(sessionID string, frameSeq uint64)
 	// claimRecordWrite, when it returns an error, is the answer of the claim route's write of a
 	// takeover record in place of the write.
 	claimRecordWrite func(role, previous string) error
@@ -1446,6 +1450,9 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 			slog.Uint64("stream_seq", msg.StreamSeq),
 			slog.String("error", errors.Join(err, nakErr).Error()))
 		return true, false
+	}
+	if faults := m.cfg.takeoverFaults.faults(); faults.beforeRelayRead != nil {
+		faults.beforeRelayRead(sessionID, msg.StreamSeq)
 	}
 	stored := m.cfg.takeoverFaults.withStoredAt(bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Data: msg.Data,
 		Time: msg.StoredAt, MsgID: msg.Header.Get(nats.MsgIdHdr), Keep: bus.KeepOf(msg.Header)})

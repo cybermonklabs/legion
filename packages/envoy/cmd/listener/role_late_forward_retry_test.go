@@ -324,8 +324,13 @@ func TestAKeyReusedForAnotherRoleMeetsTheFirstRolesWithdrawnFrame(t *testing.T) 
 // counts each on the wire and logs the counts with their time. The holder's session relay reads
 // each frame's withdrawal before it sends it to a holder its claim names
 // (sessionRelays.takeOverFrame), which is no read of the publish route's: the row counts once the
-// relay has delivered the first publish's frame, and holds the late holder's relay until it has
-// counted.
+// relay has delivered the first publish's frame, and holds the late holder's relay before it reads
+// anything of the frame (beforeRelayRead) until it has counted. Released, that relay reads the
+// kept lane exactly once more: the forward past the withdrawn frame carries the frame's issued_at,
+// so it reads as late, and the relay reads its withdrawal mark (relayFrameWithdrawn) before it
+// sends it. The hold comes before the relay reads the frame's store time too: the rig records
+// that store time's offset (recordStore) once the forward's wait returns, which can be after the
+// relay received the frame, and the release comes after the retry's answer, so after that record.
 func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	t.Parallel()
 	const copies = 60
@@ -380,18 +385,38 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	withdrawn := withdrawLateForwardTo(t, rig, lateA, lateB, lateRole, lateMessage)
 	back := comeBack(t, rig, lateA, lateRole, lateMessage, withdrawn.seq, true)
 	rig.idle(rig.cfg(), lateRole)
+	relayMet, relayRelease := make(chan struct{}), make(chan struct{})
+	meet := sync.OnceFunc(func() { close(relayMet) })
+	releaseRelay := sync.OnceFunc(func() { close(relayRelease) })
+	t.Cleanup(releaseRelay)
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{beforeRelayRead: func(sessionID string, frameSeq uint64) {
+		if sessionID != lateA || frameSeq <= withdrawn.seq {
+			return
+		}
+		meet()
+		<-relayRelease
+	}})
 
 	late := watchSendCost(t, rig, lateRole, lateA)
 	started := time.Now()
 	answer := requireAnswered(t, "the retry of the withdrawn forward", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), lateA)
 	took := time.Since(started)
+	testwait.Receive(t, "the late holder's relay to meet the forward past the withdrawn frame", relayMet)
 	frameReads, laneReads, lanePublishes := late.counts(t, rig)
 	t.Logf("a duplicate of a frame stored late made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, answered in %s",
 		frameReads, laneReads, lanePublishes, took)
 	if frameReads != 1 || laneReads > 1 || lanePublishes != 1 {
 		t.Fatalf("the duplicate of a frame stored late made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, want 1, at most 1 and 1", frameReads, laneReads, lanePublishes)
 	}
+	releaseRelay()
 	heardOnce(t, back, lateA, lateMessage, answer.EventID)
+	relayedFrameReads, relayedLaneReads, relayedLanePublishes := late.counts(t, rig)
+	t.Logf("with the late holder's relay done, the duplicate and the relay made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it",
+		relayedFrameReads, relayedLaneReads, relayedLanePublishes)
+	if relayedFrameReads != frameReads || relayedLaneReads != laneReads+1 || relayedLanePublishes != lanePublishes {
+		t.Fatalf("the late holder's relay made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, want 0, 1 and 0: its one read of the forward's withdrawal mark",
+			relayedFrameReads-frameReads, relayedLaneReads-laneReads, relayedLanePublishes-lanePublishes)
+	}
 }
 
 // A late send that meets, as a duplicate, a frame another request stored in time withdraws
