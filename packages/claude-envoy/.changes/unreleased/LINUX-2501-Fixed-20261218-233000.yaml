@@ -19,14 +19,18 @@ body: |-
   child of an earlier session process that no record ended can now be dropped before a running one.
   A child it left out is counted once: neither its meta file nor its call's result brings it back,
   in a Claude Code session or, for a later record of its start, a Codex one. A background subagent
-  that stops with background work of its own still running, such as a `Monitor` watch, now reads
-  running, and its call in progress, until it stops with none left, where Claude Code's notification
-  that it completed, which comes at each such stop, and its meta file's `finished` drew it
-  "completed" and dropped it from the pinned bar; each such call of the subagent's own, and a
-  `Monitor` watch of the session's own, reads in progress until the notice that ends it. A subagent
-  the list leaves out while it runs is now counted as running beside the ones it lists, until its
-  task notification, or for one run in the foreground its meta file's `finished`, says it ended,
-  or the session's process ends; the pinned bar counted it as ended.
+  now ends only with Claude Code's task notification that says it finished, or failed: one that
+  stops with background work of its own still running, such as a `Monitor` watch or a `Bash`
+  command Claude Code moved to the background at its timeout, reads running, and its call in
+  progress, through each notification that says it waits, where that notification, its final
+  response and its meta file's `finished` drew it "completed" and dropped it from the pinned bar;
+  the work it does after a final response is drawn. A subagent run in the foreground ends with its
+  call's result. Each background call of a subagent's own, and a `Bash` or `Monitor` of the
+  session's own, reads in progress until the notice that ends it, a `TaskStop` call that names its
+  task, for which Claude Code writes no notice, or the end of the subagent that started it, where a
+  subagent's call could read running until the session ended. A subagent the list leaves out while
+  it runs is now counted as running beside the ones it lists, until a record of its end or the end
+  of the session's process; the pinned bar counted it as ended.
 time: 2026-12-18T23:30:00Z
 custom:
   Issue: LINUX-2501

@@ -1,8 +1,8 @@
 /**
  * The subagents a Claude Code session starts past the most a `subagents` frame lists: the records
  * let go of a child and count it once, and a child they let go of while it ran counts as running,
- * and holds its call in progress, until a record of its own end or the end of the session's
- * process. Driven through the records over constructed sessions.
+ * and holds its call in progress, until a record of its end or the end of the session's process.
+ * Driven through the records over constructed sessions.
  */
 import { expect, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
@@ -110,9 +110,11 @@ const launchOf = (index: number) => `toolu_left_out_${index}`
 
 /**
  * The records of a session, caught up on an empty transcript, that start one running subagent
- * more than a `subagents` frame lists, each in the background where `background`, each with its
- * call's result, in order: so the records let go of the oldest, child 0, while it runs. Each list
- * the publisher is handed, with its counts, and each result it is asked to draw again.
+ * more than a `subagents` frame lists, in order: so the records let go of the oldest, child 0,
+ * while it runs. Each runs in the background where `background`, and the result of its call
+ * launches it; else Claude Code runs each in the foreground, where its call's result is its end,
+ * so none has a result yet and each is found by its meta file. Each list the publisher is handed,
+ * with its counts, and each result it is asked to draw again after the records let go of child 0.
  */
 async function pastTheCap(background: boolean) {
   const configDir = temp()
@@ -172,20 +174,32 @@ async function pastTheCap(background: boolean) {
         type: "assistant",
       }),
     )
-    fed(
-      chainRow(`result-${index}`, `call-${index}`, index, {
-        message: {
-          content: [{ content: "Launched.", tool_use_id: launchOf(index), type: "tool_result" }],
-          role: "user",
-        },
-        toolUseResult: background
-          ? { agentId: childOf(index), isAsync: true, status: "async_launched" }
-          : { agentId: childOf(index), status: "completed" },
-        type: "user",
-      }),
-    )
+    if (background) {
+      fed(
+        chainRow(`result-${index}`, `call-${index}`, index, {
+          message: {
+            content: [{ content: "Launched.", tool_use_id: launchOf(index), type: "tool_result" }],
+            role: "user",
+          },
+          toolUseResult: { agentId: childOf(index), isAsync: true, status: "async_launched" },
+          type: "user",
+        }),
+      )
+    } else {
+      await writeFile(
+        join(subagents, `agent-${childOf(index)}.meta.json`),
+        JSON.stringify({ agentType: "general-purpose", toolUseId: launchOf(index) }),
+      )
+      // One meta file at a time, so the records find the children in the order of their calls.
+      await waitFor(
+        async () =>
+          lists.at(-1)?.ids.includes(childOf(index)) === true || lists.at(-1)?.omitted === 1,
+        `the meta file of child ${index}`,
+      )
+    }
   }
   await waitFor(async () => lists.at(-1)?.omitted === 1, "the oldest child left out")
+  redrawn.length = 0
   return { fed, lists, records, redrawn, subagents }
 }
 
@@ -258,22 +272,30 @@ test("a background subagent left out while it runs, and its call, read incomplet
   }
 })
 
-// Claude Code writes a foreground child's meta file's `finished` at its end, and the records go on
-// reading it for a child they let go of while it ran.
-test("a foreground subagent left out while it runs counts as running until its meta file says it finished", async () => {
-  const { lists, records, subagents } = await pastTheCap(false)
+// Claude Code writes a foreground child's call's result as the child returns, and the records read
+// it as that child's end also for a child they let go of while it ran.
+test("a foreground subagent left out while it runs counts as running until its call's result", async () => {
+  const { fed, lists, records } = await pastTheCap(false)
   try {
     expect(lists.at(-1)).toMatchObject({ omitted: 1, runningOmitted: 1 })
     expect(lists.at(-1)?.ids).not.toContain(childOf(0))
-    await writeFile(
-      join(subagents, `agent-${childOf(0)}.meta.json`),
-      JSON.stringify({ agentType: "general-purpose", finished: true, toolUseId: launchOf(0) }),
+    expect(records.resultStatus(launchOf(0))).toEqual({ status: "in_progress" })
+    fed(
+      chainRow("result-0", "call-0", 3_000, {
+        message: {
+          content: [{ content: "Done.", tool_use_id: launchOf(0), type: "tool_result" }],
+          role: "user",
+        },
+        toolUseResult: { agentId: childOf(0), status: "completed" },
+        type: "user",
+      }),
     )
-    await waitFor(
-      async () => lists.at(-1)?.runningOmitted === 0,
-      "the left-out child's meta file read",
-    )
+    await waitFor(async () => lists.at(-1)?.runningOmitted === 0, "the left-out child's end")
     expect(lists.at(-1)?.omitted).toBe(1)
+    expect(records.resultStatus(launchOf(0))).toEqual({
+      endedAt: Date.parse("2026-12-18T09:00:03.000Z"),
+      status: "completed",
+    })
   } finally {
     records.stop()
   }

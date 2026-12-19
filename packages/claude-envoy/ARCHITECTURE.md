@@ -29,6 +29,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Each record names only the first row it fits, so a later row that copies a recorded line's id or words is not named by it.
   A row no record names shows a stated unknown that lists every possible sender.
 
+- The live view's state of work is derived in pi-shared alone (`AgentWork`, `packages/pi-shared/ARCHITECTURE.md`): each runtime's adapter here only maps its records to the start, run, end or link of a subagent or a background job, and to the end of the session's process.
+  Which record means which event is the adapter's choice: for Claude Code, a background subagent ends only with Claude Code's task notification, read by its status and its summary's words, a foreground one with its call's result, and a job with its task notification, a `TaskStop` call that names its task, or its subagent's end (`src/claude-session-records.ts`, `src/claude-subagents.ts`).
+
 - The bridge's report crosses its inbox socket (`packages/daemon/internal/claudebridge/inbox.go`), a wire between the daemon and the plugin, which deploy apart.
   An older plugin never asks for the report and works as before, and a plugin beside a bridge that sends none names no pane row from it.
 

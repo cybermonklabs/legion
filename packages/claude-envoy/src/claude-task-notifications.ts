@@ -30,8 +30,8 @@ const TASK_NOTIFICATION_FIELD = /<(?:task-id|tool-use-id|output-file|status)>/
 const WAITING_SUMMARY_END = " is waiting on its own background work"
 
 /** The start of the `<event>` words of the notice Claude Code writes where it ends a `Monitor`'s
- *  watch itself, at the watch's deadline or for too much output, with no `<status>` and no notice
- *  after it (2.1.310). */
+ *  watch itself, at the watch's deadline or where it kills the watch, with no `<status>`
+ *  (2.1.310). */
 const WATCH_DEADLINE = /^\[Monitor (?:expired|timed out)\b/
 const WATCH_STOPPED = "[Monitor stopped"
 
@@ -115,9 +115,9 @@ export function taskNotificationWaits(text: string): boolean {
 }
 
 /** How the notice `text`, which holds no `<status>`, says Claude Code ended a `Monitor`'s watch
- *  itself: `completed` at the watch's deadline, `failed` where it stopped the watch for too much
- *  output. Undefined for any other such notice, an event of a watch that runs on: only the
- *  notice's words tell the two apart (`WATCH_DEADLINE`, `WATCH_STOPPED`). */
+ *  itself: `completed` at the watch's deadline, `failed` where it killed the watch. Undefined for
+ *  any other such notice, an event of a watch that runs on: only the notice's words tell the two
+ *  apart (`WATCH_DEADLINE`, `WATCH_STOPPED`). */
 export function taskNotificationWatchEnd(text: string): "completed" | "failed" | undefined {
   const event = taskNotificationField(text, "event")
   if (event === undefined) return undefined

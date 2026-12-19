@@ -20,6 +20,7 @@ import type {
   AgentStreamSubagent,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { firstLine } from "../src/claude-tool-kinds"
 import {
   blocks,
   finalResponse,
@@ -97,11 +98,6 @@ function stepTime(rows: readonly Row[], id: string): number {
   return rowTime(rows, (row) => (row["message"] as Row | undefined)?.["id"] === response)
 }
 
-/** The time of the last row of a subagent's final response. */
-function finalResponseTime(rows: readonly Row[]): number {
-  return Date.parse(String(rows.findLast(finalResponse)?.["timestamp"]))
-}
-
 function stateFrames<K extends "plan" | "subagents">(
   live: Running,
   kind: K,
@@ -153,7 +149,7 @@ test("a taken-up 2.1.310 session draws each call by its kind and pins its task s
     expect(child).toEqual({
       activity: "Done! Here's what I completed:",
       agent: "general-purpose",
-      endedAt: finalResponseTime(childRows),
+      endedAt: rowTime(rows, resultRow(AGENT_CALL)),
       id: AGENT,
       outcome: lastWords,
       recentCalls: [
@@ -302,7 +298,10 @@ test("a subagent's transcript cursor pages its own rows, and a forged cursor get
   }
 })
 
-test("a subagent runs from its meta file and its rows, reads running past its call's result, and ends with its final response", async () => {
+// Claude Code runs this subagent in the foreground: its call's result, which Claude Code writes as
+// the subagent returns, is its end, and neither its final response nor its meta file's `finished`
+// ends it.
+test("a subagent runs from its meta file and its rows, reads running past its final response, and ends with its call's result", async () => {
   const configDir = temp()
   const rows = await recordedRows(join(RECORDED, "projects", PROJECT, `${SESSION_ID}.jsonl`))
   const childRows = await recordedRows(
@@ -391,8 +390,21 @@ test("a subagent runs from its meta file and its rows, reads running past its ca
     })
     expect(lastSubagents(live)[0]?.state).toBe("running")
 
-    // The call's result says the subagent completed, and the session's next update is read past
-    // it, but the subagent's own records hold no end yet: it still runs.
+    // The subagent's final response does not end it. Claude Code then marks its meta file
+    // `finished` and writes its call's result.
+    await appendFile(subagentFile(configDir, ".jsonl"), jsonl(childRows.slice(childFinal)))
+    const lastWords = String(
+      blocks(childRows.at(-1) ?? {}).find((block) => block["type"] === "text")?.["text"],
+    )
+    await waitFor(
+      async () => lastSubagents(live)[0]?.activity === firstLine(lastWords),
+      "the subagent's final response",
+    )
+    expect(lastSubagents(live)[0]).toMatchObject({ state: "running", toolCount: 4 })
+    expect(lastSubagents(live)[0]?.endedAt).toBeUndefined()
+    expect(lastSubagents(live)[0]?.outcome).toBeUndefined()
+    await writeFile(subagentFile(configDir, ".meta.json"), JSON.stringify(meta))
+
     const agentResult = rows.find(resultRow(AGENT_CALL))?.["toolUseResult"] as Row | undefined
     expect(agentResult?.["status"]).toBe("completed")
     await appendFile(transcriptFile(configDir), jsonl(rows.slice(agentCall + 1, afterAgent + 1)))
@@ -400,23 +412,12 @@ test("a subagent runs from its meta file and its rows, reads running past its ca
       async () => stateFrames(live, "plan").at(-1)?.toolCallId === SECOND_STARTED,
       "the session's update after the call's result",
     )
-    expect(lastSubagents(live)[0]?.state).toBe("running")
-    expect(lastSubagents(live)[0]?.endedAt).toBeUndefined()
-    expect(lastSubagents(live)[0]?.outcome).toBeUndefined()
-
-    await appendFile(subagentFile(configDir, ".jsonl"), jsonl(childRows.slice(childFinal)))
-    await waitFor(
-      async () => lastSubagents(live)[0]?.state === "completed",
-      "the subagent's final response",
-    )
+    await waitFor(async () => lastSubagents(live)[0]?.state === "completed", "the call's result")
     expect(lastSubagents(live)[0]).toMatchObject({
-      endedAt: finalResponseTime(childRows),
-      outcome: String(
-        blocks(childRows.at(-1) ?? {}).find((block) => block["type"] === "text")?.["text"],
-      ),
+      endedAt: rowTime(rows, resultRow(AGENT_CALL)),
+      outcome: lastWords,
       toolCount: 4,
     })
-    await writeFile(subagentFile(configDir, ".meta.json"), JSON.stringify(meta))
 
     await appendFile(transcriptFile(configDir), jsonl(rows.slice(afterAgent + 1)))
     await waitFor(
@@ -425,7 +426,7 @@ test("a subagent runs from its meta file and its rows, reads running past its ca
     )
     expect(stateFrames(live, "plan").at(-1)?.plan).toEqual({ entries: stored })
     expect(lastSubagents(live)[0]).toMatchObject({
-      endedAt: finalResponseTime(childRows),
+      endedAt: rowTime(rows, resultRow(AGENT_CALL)),
       state: "completed",
     })
   } finally {
@@ -434,13 +435,16 @@ test("a subagent runs from its meta file and its rows, reads running past its ca
   }
 })
 
-test("a subagent of an earlier process whose own records hold no end reads incomplete, whatever its call's result says", async () => {
+// A session taken up after the process that ran it ended: its subagent's call has no result, and
+// its rows, its final response among them, and its meta file say nothing of an end Claude Code
+// recorded, so the subagent reads incomplete.
+test("a subagent of an earlier process that no record of Claude Code's ended reads incomplete, whatever its own rows say", async () => {
   const configDir = temp()
   await cp(RECORDED, configDir, { recursive: true })
-  const childRows = await recordedRows(subagentFile(configDir, ".jsonl"))
+  const rows = await recordedRows(transcriptFile(configDir))
   await writeFile(
-    subagentFile(configDir, ".jsonl"),
-    jsonl(childRows.slice(0, childRows.findIndex(finalResponse))),
+    transcriptFile(configDir),
+    jsonl(rows.slice(0, rows.findIndex(resultRow(AGENT_CALL)))),
   )
   const meta = JSON.parse(await readFile(subagentFile(configDir, ".meta.json"), "utf8")) as Row
   await writeFile(

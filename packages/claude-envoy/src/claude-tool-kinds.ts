@@ -387,8 +387,8 @@ export function imageSource(value: unknown): { data: string; mimeType: string } 
 
 /** What the table reads from the session's own records: the view a result row recorded, which a
  *  live result's message does not carry, the session's whole list after a to-do update, and the
- *  status and end of a call whose work runs on in the background, which its result's row does not
- *  say. */
+ *  status and end of a call that started work that can outlive it, a subagent or a background
+ *  job, as the session's work says them, which its result's row does not. */
 export interface ClaudeToolRecords {
   readonly resultView: (toolCallId: string) => AgentStreamToolResultView | undefined
   readonly planView: (toolCallId: string) => AgentStreamToolResultView | undefined
@@ -411,8 +411,8 @@ interface DescribedMessage {
  * The publisher's table of kinds for a Claude Code session (`AgentStreamToolDescriber`). A call is
  * `pending` while its step streams its arguments and `in_progress` once the step is done, from the
  * step's time; a result is `completed` or `failed` by its `is_error`, at its row's time, but for a
- * call whose work runs on in the background, which reads as the records say until that work ends
- * (`resultStatus`). Each image is listed where the session's transcript holds it, and the
+ * call that started work that can outlive it, which reads as the session's work says until that
+ * work ends (`resultStatus`). Each image is listed where the session's transcript holds it, and the
  * session's records read its bytes from there.
  */
 export function claudeToolDescriber(records: ClaudeToolRecords): AgentStreamToolDescriber {

@@ -5173,3 +5173,42 @@ test("a Monitor's watch reads in progress through the events it reports until th
     live.mod.close()
   }
 })
+
+// Claude Code 2.1.310 ends a watch itself with two more notices that hold no status: `[Monitor
+// timed out — re-arm if needed.]` at the watch's deadline, and `[Monitor stopped]` where it kills
+// the watch. Each ends the watch's result at the notice's time, completed or failed.
+test.each([
+  ["[Monitor timed out \u2014 re-arm if needed.]", "completed"],
+  ["[Monitor stopped]", "failed"],
+] as const)(
+  "a Monitor's watch reads in progress until Claude Code's notice %s ends it as %s",
+  async (event, status) => {
+    const { options, path } = await followedSession()
+    const live = running(undefined, SESSION, options)
+    const call = "toolu_watch_end"
+    const { lines, report } = monitorCall(call, "bw2", "ready")
+    try {
+      await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+      live.mod.push(report)
+      await appendFile(path, lines)
+      await waitFor(
+        async () => resultFrames(live.frames(SESSION), call).length > 0,
+        "the watch's result",
+      )
+      await appendFile(path, journalLine(SESSION, "ended", 5_000, watchNotice("bw2", event)))
+      await waitFor(
+        async () => resultFrames(live.frames(SESSION), call).at(-1)?.status === status,
+        "the result Claude Code's notice ends",
+      )
+      expect(
+        resultFrames(live.frames(SESSION), call).map(({ endedAt, status }) => [status, endedAt]),
+      ).toEqual([
+        ["in_progress", undefined],
+        [status, 5_000],
+      ])
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)

@@ -1,21 +1,22 @@
 // What a Claude Code session's own records say beyond its conversation's rows: the to-do list its
-// task tools keep, the subagents it starts (`claude-subagents.ts`), and the bytes of the images its
-// rows hold. Read from the session's transcript as the follower reads it, Claude Code's task store,
-// and each subagent's files beside the transcript.
+// task tools keep, the subagents it starts (`claude-subagents.ts`), the background work its calls
+// start and end, and the bytes of the images its rows hold. Read from the session's transcript as
+// the follower reads it, Claude Code's task store, and each subagent's files beside the transcript.
 import { open } from "node:fs/promises"
-import {
-  type AgentStreamHistoryPage,
-  type AgentStreamToolResultView,
-  type AgentStreamToolStatus,
-  agentStreamSubagentEnded,
+import type {
+  AgentStreamHistoryPage,
+  AgentStreamToolResultView,
+  AgentStreamToolStatus,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { AgentWork } from "@legion/pi-shared/agent-work"
 import { rememberBoundedEntry } from "./bounded-set"
 import {
   type CallRecord,
-  type ClaudeSubagentState,
+  type ClaudeChild,
   ClaudeSubagents,
+  dated,
   RECORDS_MAX,
   timeOf,
 } from "./claude-subagents"
@@ -48,38 +49,17 @@ export interface ClaudeRowAt {
   readonly length: number
 }
 
-/** How a call's work that runs on in the background ended, and when. */
-interface BackgroundEnd {
-  readonly status: "completed" | "failed" | "incomplete"
-  readonly at: number | undefined
-}
-
 /**
- * A call whose result says its work runs on in the background: a command's background task
- * (`toolUseResult.backgroundTaskId`) or a `Monitor`'s watch (`toolUseResult.taskId`), which its
- * task notification ends, or a subagent Claude Code launched to run on (`status:
- * "async_launched"`, `isAsync`), which ends as its child's own records say, also once the records
- * let go of the child (`ClaudeSubagents`' `callStatus`). A subagent's own call whose result says
- * its work runs on is one too (`ClaudeSubagents`' `runsOn`), which a notice among the subagent's
- * own rows ends. Its result reads `in_progress` until then.
+ * Background work that is no child, which a call started: a command's background task, a
+ * `Monitor`'s watch, or a subagent a child's own call launched to run on. The session's work keeps
+ * it as a job under the call's own id.
  */
-interface BackgroundCall {
-  /** The id the work's task notification names it by: the background task's, or the child's;
-   *  undefined for a subagent's call whose result's words named none. */
-  readonly task: string | undefined
-  readonly subagent: boolean
-  /** The subagent whose own call it is, among whose rows its notice comes; undefined for the
-   *  session's. */
-  readonly agent: string | undefined
+interface Job {
+  /** The child whose own call started it, whose end ends it too; undefined for the session's. */
+  readonly owner: string | undefined
   /** A `Monitor`'s watch, which Claude Code can end with a notice that holds no status
    *  (`taskNotificationWatchEnd`). */
   readonly watch: boolean
-  /** Its result was read while this process watched: the work of an earlier process that no
-   *  record ended reads `incomplete`. */
-  readonly live: boolean
-  end: BackgroundEnd | undefined
-  /** The status and end its result last went out with, so only a change of them draws it again. */
-  drawn: string | undefined
 }
 
 /** A result's status and end, as `ClaudeSessionRecords`' `resultStatus` gives them. */
@@ -102,11 +82,6 @@ export interface ClaudeSessionRecordsOptions {
    *  before a subagent's row is read before that row's task is looked up in the store. */
   readonly readThrough?: () => Promise<void> | undefined
   readonly pollMs?: number
-}
-
-/** What a background call's result reads, as `BackgroundCall`'s `drawn` keeps it. */
-function drawnStatus({ endedAt, status }: ClaudeResultStatus): string {
-  return `${status}:${endedAt ?? ""}`
 }
 
 /** Whether a row's content holds an image block, itself or inside a tool result. */
@@ -145,14 +120,20 @@ async function rowAt(path: string, at: ClaudeRowAt): Promise<Record<string, unkn
  * one Claude Code's task store gives the task it created. A taken-up session's list is the store's,
  * where Claude Code keeps one for it, and the fold's elsewhere (`TodoWrite`).
  *
- * Its subagents are `ClaudeSubagents`'.
- *
- * A call whose work runs on in the background (`BackgroundCall`) reads `in_progress` until the
- * record of that work's end, and its result is drawn again whenever what it reads changes.
+ * The session's work, its subagents (`ClaudeSubagents`) and its background jobs, is an
+ * `AgentWork`, which alone derives each child's state and the status of each call that started
+ * work. These records only map Claude Code's records onto its events. A job starts with the result
+ * of its call: in the session's rows the result's record names its task (`backgroundTaskId` for a
+ * `Bash`, `taskId` for a `Monitor`), and in a subagent's rows, which carry no record, the words of
+ * the result do (`ClaudeSubagents`' `jobStarted`). It ends with its task notification, with a
+ * `TaskStop` call that names its task and has a result that is no error, with the end of the child
+ * that started it, or with the end of the session's process. A call whose work moved is drawn
+ * again (`callsMoved`).
  */
 export class ClaudeSessionRecords {
   readonly #options: ClaudeSessionRecordsOptions
   readonly #calls = new Map<string, CallRecord>()
+  readonly #work: AgentWork<ClaudeChild>
   readonly #subagents: ClaudeSubagents
   readonly #resultViews = new Map<string, AgentStreamToolResultView>()
   readonly #imageRows = new Map<string, ClaudeRowAt>()
@@ -163,7 +144,10 @@ export class ClaudeSessionRecords {
   /** A subagent's creates whose subject a create of the session's own still waits for its result
    *  with, each read again once a result of the session's creates is read. */
   readonly #waitingCreates: (() => Promise<void>)[] = []
-  readonly #background = new Map<string, BackgroundCall>()
+  /** The jobs of the session's work, by the call that started each. */
+  readonly #jobs = new Map<string, Job>()
+  /** The call whose job each task's id names, for a record that names the task alone. */
+  readonly #taskCalls = new Map<string, string>()
   readonly #followed = Promise.withResolvers<void>()
   #transcript: string | undefined
   #caughtUp = false
@@ -171,30 +155,33 @@ export class ClaudeSessionRecords {
   #scheduled = false
   #planChanged = false
   #childrenChanged = false
-  #backgroundChanged = false
   /** How many times a live change has published the list, which a restore's store read that
    *  started before one of them must not undo. */
   #planPublished = 0
 
   constructor(options: ClaudeSessionRecordsOptions) {
     this.#options = options
+    this.#work = new AgentWork<ClaudeChild>({
+      callsMoved: (toolCallIds) => this.#callsMoved(toolCallIds),
+      forget: (_id, child) => this.#subagents.forget(child),
+    })
     this.#subagents = new ClaudeSubagents({
+      callResult: (call, toolCallId, failed, at, live) => {
+        this.#taskStopped(call, failed, at)
+        this.#taskResult(call, toolCallId, failed, at, undefined, live)
+      },
       changed: () => {
         this.#childrenChanged = true
         this.#schedule()
       },
-      forgot: (toolCallId, id, stood) => this.#forgot(toolCallId, id, stood),
-      ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
-      callStatus: (toolCallId) => this.resultStatus(toolCallId)?.status,
+      jobStarted: (agent, toolCallId, { task, watch }, at, live) =>
+        this.#jobStarted(toolCallId, { at, live, owner: agent, task, watch }),
       notice: (agent, text, at) => this.#notification(text, at, agent),
+      ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
       publisher: options.publisher,
-      runsOn: (agent, toolCallId, { task, watch }, live) =>
-        this.#runsOn(toolCallId, { agent, live, subagent: false, task, watch }),
       sessionId: options.sessionId,
-      taskResult: (call, toolCallId, failed, at, live) =>
-        this.#taskResult(call, toolCallId, failed, at, undefined, live),
       warn: options.warn,
-      working: (agent) => this.#working(agent),
+      work: this.#work,
     })
   }
 
@@ -264,18 +251,11 @@ export class ClaudeSessionRecords {
     this.#subagents.caughtUp()
   }
 
-  /** The session's process ended: a child or other background work with no end record reads
-   *  `incomplete`. */
+  /** The session's process ended: its work with no end reads `incomplete`. Claude Code records no
+   *  time for that end, and the records read nothing after it. */
   ended(): void {
     if (this.#stopped) return
-    if (this.#subagents.ended()) this.#childrenChanged = true
-    for (const call of this.#background.values()) {
-      if (call.end === undefined) {
-        call.end = { at: undefined, status: "incomplete" }
-        this.#backgroundChanged = true
-        if (call.agent !== undefined) this.#childrenChanged = true
-      }
-    }
+    if (this.#work.processGone()) this.#childrenChanged = true
     this.#flush()
   }
 
@@ -290,12 +270,14 @@ export class ClaudeSessionRecords {
     return this.#resultViews.get(toolCallId)
   }
 
-  /** The status of the result of the call `toolCallId` whose work runs on in the background
-   *  (`BackgroundCall`), and when that work ended; undefined for any other call, whose result's own
-   *  row says how it ended. */
+  /** The status of the result of the call `toolCallId` that started work, a subagent or a job, as
+   *  the session's work says it (`AgentWork`'s `callStatus`), and when that work ended; undefined
+   *  for any other call, whose result's own row says how it ended. */
   resultStatus(toolCallId: string): ClaudeResultStatus | undefined {
-    const call = this.#background.get(toolCallId)
-    return call === undefined ? undefined : this.#backgroundStatus(toolCallId, call)
+    const status = this.#work.callStatus(toolCallId)
+    if (status === undefined) return undefined
+    const endedAt = this.#work.state(this.#subagents.childOf(toolCallId) ?? toolCallId)?.endedAt
+    return endedAt === undefined ? { status } : { endedAt, status }
   }
 
   /** The session's whole list right after the update the call `toolCallId` made. */
@@ -359,131 +341,102 @@ export class ClaudeSessionRecords {
     const view = claudeResultView(call?.name, toolUseResult)
     if (view !== undefined) rememberBoundedEntry(this.#resultViews, toolCallId, view, RECORDS_MAX)
     if (call === undefined) return
-    const record = fieldsOf(toolUseResult)
-    if (!isClaudeSubagentTool(call.name)) {
-      const watch = call.name === CLAUDE_MONITOR_TOOL
-      const task = failed ? undefined : stringOf(record?.[watch ? "taskId" : "backgroundTaskId"])
-      if (task !== undefined) {
-        this.#runsOn(toolCallId, {
-          agent: undefined,
-          live: this.#caughtUp,
-          subagent: false,
-          task,
-          watch,
-        })
-      }
-      const created = taskId(fieldsOf(record?.["task"])?.["id"])
-      this.#taskResult(
-        call,
-        toolCallId,
-        failed || record?.["success"] === false,
-        at,
-        created,
-        this.#caughtUp,
-      )
-      if (call.name === "TaskCreate") {
-        for (const claim of this.#waitingCreates.splice(0)) this.#readStore(claim)
-      }
+    if (isClaudeSubagentTool(call.name)) {
+      this.#subagents.result(toolCallId, toolUseResult, failed, at)
       return
     }
-    const child = this.#subagents.result(toolCallId, record?.["agentId"])
-    if (
-      child !== undefined &&
-      !failed &&
-      (record?.["status"] === "async_launched" || record?.["isAsync"] === true)
-    ) {
-      this.#runsOn(toolCallId, {
-        agent: undefined,
-        live: this.#caughtUp,
-        subagent: true,
-        task: child,
-        watch: false,
-      })
+    const record = fieldsOf(toolUseResult)
+    const watch = call.name === CLAUDE_MONITOR_TOOL
+    const task = failed ? undefined : stringOf(record?.[watch ? "taskId" : "backgroundTaskId"])
+    if (task !== undefined) {
+      this.#jobStarted(toolCallId, { at, live: this.#caughtUp, owner: undefined, task, watch })
+    }
+    this.#taskStopped(call, failed, at)
+    const created = taskId(fieldsOf(record?.["task"])?.["id"])
+    this.#taskResult(
+      call,
+      toolCallId,
+      failed || record?.["success"] === false,
+      at,
+      created,
+      this.#caughtUp,
+    )
+    if (call.name === "TaskCreate") {
+      for (const claim of this.#waitingCreates.splice(0)) this.#readStore(claim)
     }
   }
 
-  /** Records that the work of the call `toolCallId` runs on in the background (`work`). Its
-   *  result goes out once this is known (`followClaudeTranscriptEvents`' `observe`), so it is
-   *  drawn again only once what it reads changes. */
-  #runsOn(
+  /** The call `toolCallId` started a job at `at`, the session's or the child `owner`'s, which its
+   *  `task` names where its result does. One whose result was read before this process watched
+   *  (`live`) is an earlier process's or this one's, and ends `incomplete` until a record of its
+   *  end is read. */
+  #jobStarted(
     toolCallId: string,
-    work: Pick<BackgroundCall, "agent" | "live" | "subagent" | "task" | "watch">,
+    start: Job & {
+      readonly at: number | undefined
+      readonly live: boolean
+      readonly task: string | undefined
+    },
   ): void {
-    const call: BackgroundCall = { ...work, drawn: undefined, end: undefined }
-    call.drawn = drawnStatus(this.#backgroundStatus(toolCallId, call))
-    rememberBoundedEntry(this.#background, toolCallId, call, RECORDS_MAX)
+    const { at, live, owner, task, watch } = start
+    rememberBoundedEntry(this.#jobs, toolCallId, { owner, watch }, RECORDS_MAX)
+    if (task !== undefined) rememberBoundedEntry(this.#taskCalls, task, toolCallId, RECORDS_MAX)
+    this.#work.jobStarted(toolCallId, toolCallId, {
+      ...dated(at),
+      ...(owner === undefined ? {} : { owner }),
+    })
+    if (!live) this.#work.ended(toolCallId, { state: "incomplete" })
   }
 
-  /** Whether background work of the subagent `agent`'s own runs on: a call of its own whose
-   *  result this process watched and whose end no record holds. */
-  #working(agent: string): boolean {
-    for (const call of this.#background.values()) {
-      if (call.agent === agent && call.live && call.end === undefined) return true
-    }
-    return false
-  }
-
-  /** What the result of the background call `toolCallId` reads now: a subagent's as its child's
-   *  own records say, or, once the records let go of the child, as the end they kept of it; other
-   *  work's as its end record says; and `in_progress` before one. */
-  #backgroundStatus(toolCallId: string, call: BackgroundCall): ClaudeResultStatus {
-    const status = call.subagent ? this.#subagents.callStatus(toolCallId) : undefined
-    if (status !== undefined) {
-      if (status === "in_progress") return { status }
-      const child = call.task === undefined ? undefined : this.#subagents.state(call.task)
-      const endedAt = child === undefined ? call.end?.at : child.endedAt
-      return endedAt === undefined ? { status } : { endedAt, status }
-    }
-    if (call.end === undefined) return { status: call.live ? "in_progress" : "incomplete" }
-    const { at, status: ended } = call.end
-    return at === undefined ? { status: ended } : { endedAt: at, status: ended }
-  }
-
-  /** The child `id` of the call `toolCallId` is let go of: its call's background result keeps the
-   *  end it had, whose time the records' `callStatus` does not say. */
-  #forgot(toolCallId: string, id: string, { endedAt, state }: ClaudeSubagentState): void {
-    const call = this.#background.get(toolCallId)
-    if (call === undefined || !call.subagent || call.task !== id || call.end !== undefined) return
-    if (agentStreamSubagentEnded(state)) call.end = { at: endedAt, status: state }
+  /** A `TaskStop` call's result, the session's or a subagent's: one that is no error ended the job
+   *  the call's own `task_id` names, at the result's time, since Claude Code writes no notice of a
+   *  stop a call asked for (2.1.310). The result's words never name the task here. */
+  #taskStopped(call: CallRecord, failed: boolean, at: number | undefined): void {
+    if (call.name !== "TaskStop" || failed) return
+    const task = stringOf(fieldsOf(call.input)?.["task_id"])
+    const job = task === undefined ? undefined : this.#taskCalls.get(task)
+    if (job !== undefined) this.#work.ended(job, { state: "completed", ...dated(at) })
   }
 
   /**
    * A task notification Claude Code delivered to the session, or, as a row of its own, to its
-   * subagent `agent`: the background work of that one's own it names, by its call
-   * (`<tool-use-id>`) or its task's id (`<task-id>`), ended as `<status>` says. A notice with no
-   * status is an event of work that runs on, but where it says Claude Code ended a watch itself
-   * (`taskNotificationWatchEnd`). A subagent's notification that it completed ends its child as
-   * `ClaudeSubagents`' `notified` says, and the call that started a child the records keep reads
-   * as that child; one whose child they let go of reads as the end they keep of it, at the time of
-   * the notification, where only its words say whether the child waits on work of its own
-   * (`taskNotificationWaits`).
+   * subagent `agent`. The session's tells how a child of its stopped (`ClaudeSubagents`'
+   * `notified`). Either ends a job it names by its call (`<tool-use-id>`) or its task
+   * (`<task-id>`) as its `<status>` says: `completed`, or `failed` for any other, such as a task
+   * another agent or a person stopped or killed. A notice with no status is an event of work that
+   * runs on, but where it says Claude Code ended a watch itself (`taskNotificationWatchEnd`).
    */
   #notification(text: string, at: number | undefined, agent?: string): void {
     const toolCallId = taskNotificationField(text, "tool-use-id")
     const task = taskNotificationField(text, "task-id")
     const status = taskNotificationField(text, "status")
     const ended = status === undefined ? undefined : status === "completed" ? "completed" : "failed"
-    const waits = taskNotificationWaits(text)
     if (agent === undefined && ended !== undefined) {
-      this.#subagents.notified(toolCallId, task, ended, at, waits)
+      this.#subagents.notified(toolCallId, task, ended, at, taskNotificationWaits(text))
     }
-    for (const [id, call] of this.#background) {
-      if (call.end !== undefined || call.agent !== agent) continue
-      if (id !== toolCallId && (task === undefined || call.task !== task)) continue
-      const end = ended ?? (call.watch ? taskNotificationWatchEnd(text) : undefined)
-      if (end === undefined) continue
-      if (
-        call.subagent &&
-        ((call.task !== undefined && this.#subagents.state(call.task) !== undefined) ||
-          (end === "completed" && waits))
-      ) {
-        continue
-      }
-      call.end = { at, status: end }
-      this.#backgroundChanged = true
-      if (call.agent !== undefined) this.#childrenChanged = true
-      this.#schedule()
+    const job =
+      toolCallId !== undefined && this.#jobs.has(toolCallId)
+        ? toolCallId
+        : task === undefined
+          ? undefined
+          : this.#taskCalls.get(task)
+    if (job === undefined) return
+    const end =
+      ended ?? (this.#jobs.get(job)?.watch === true ? taskNotificationWatchEnd(text) : undefined)
+    if (end !== undefined) this.#work.ended(job, { state: end, ...dated(at) })
+  }
+
+  /** Draws again the result of each call whose status the session's work says moved, and lists
+   *  the children again where one is a call of a child's own. A result not drawn yet reads its
+   *  status as it is drawn. */
+  #callsMoved(toolCallIds: readonly string[]): void {
+    if (this.#stopped) return
+    const subject = this.#options.framesSubject()
+    for (const toolCallId of toolCallIds) {
+      this.#options.publisher.redrawResult(subject, toolCallId)
+      if (this.#jobs.get(toolCallId)?.owner !== undefined) this.#childrenChanged = true
     }
+    if (this.#childrenChanged) this.#schedule()
   }
 
   /** What a task tool's result did to the list, the session's or a subagent's. `created` is a
@@ -636,24 +589,14 @@ export class ClaudeSessionRecords {
       const { plan, toolCallId } = this.#tasks.latest()
       this.#options.publisher.setPlan(subject, plan, toolCallId)
     }
-    const redraw = this.#childrenChanged || this.#backgroundChanged
     if (this.#childrenChanged) {
       this.#childrenChanged = false
       this.#options.publisher.setSubagents(
         subject,
         this.#subagents.list(),
-        this.#subagents.omitted,
-        this.#subagents.runningOmitted,
+        this.#work.omitted,
+        this.#work.runningOmitted,
       )
-    }
-    if (redraw) {
-      this.#backgroundChanged = false
-      for (const [toolCallId, call] of this.#background) {
-        const drawn = drawnStatus(this.#backgroundStatus(toolCallId, call))
-        if (drawn === call.drawn) continue
-        call.drawn = drawn
-        this.#options.publisher.redrawResult(subject, toolCallId)
-      }
     }
   }
 }
