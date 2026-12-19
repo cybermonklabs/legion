@@ -251,12 +251,18 @@ func (r *Reconciler) headFailed(head unreadHead, now time.Time) time.Duration {
 	return retry
 }
 
-// headHeld remembers that a rate limit GitHub answered stopped a read of head at now, and that the
-// pass reads the head again when the limit ends, until: no failure of the head's (holdUntil).
-func (r *Reconciler) headHeld(head unreadHead, now, until time.Time) {
+// headHeld remembers that the rate limit at stopped a read of head, where it is a limit on the
+// head's installation or one of its windows (holdUntil): the pass reads the head again when the
+// limit ends, with no failure of the head's counted. A limit on the App's ends the pass, and the
+// check before every read (limited) sees it, so it leaves the head's wait as it was.
+func (r *Reconciler) headHeld(head unreadHead, at *stop) {
+	until := holdUntil(at)
+	if until.IsZero() {
+		return
+	}
 	wait := r.headWaits[head.key()]
 	wait.failures = 0
-	wait.readAt, wait.retryAt = now, until
+	wait.readAt, wait.retryAt = r.clock(), until
 	remember(&r.headWaits, head.key(), wait)
 }
 

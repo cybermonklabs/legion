@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -2019,5 +2020,68 @@ func TestTheReadingWritesThePointBound(t *testing.T) {
 		if _, present := refused[field]; present {
 			t.Errorf("installation 103's error line carries %s: %v", field, refused)
 		}
+	}
+}
+
+// readInstallation fills the line it is given: every field it does not read itself (the counters,
+// their windows and points, before_reset, error) reaches the installation's line as the pass set
+// it, on a reading that succeeds and on one that fails. Each such field of githubrate.Reading is
+// set on the base line, so a field added to the struct is checked too, and a line rebuilt by hand
+// that leaves one out fails here.
+func TestAReadingFillsTheLineThePassGivesIt(t *testing.T) {
+	t.Parallel()
+	owned := map[string]bool{"Core": true, "GraphQL": true, "CoreWindows": true, "GraphQLWindows": true,
+		"GraphQLPoints": true, "GraphQLPointsBound": true, "BeforeReset": true, "Error": true}
+	var base githubrate.Reading
+	value := reflect.ValueOf(&base).Elem()
+	var given []string
+	for i := range value.NumField() {
+		name := value.Type().Field(i).Name
+		if owned[name] {
+			continue
+		}
+		field := value.Field(i)
+		switch field.Kind() {
+		case reflect.String:
+			field.SetString("base-" + name)
+		case reflect.Int:
+			field.SetInt(7)
+		case reflect.Map:
+			set := reflect.MakeMap(field.Type())
+			key := reflect.ValueOf("base-" + name)
+			if field.Type().Elem().Kind() == reflect.String {
+				set.SetMapIndex(key, reflect.ValueOf("read"))
+			} else {
+				set.SetMapIndex(key, reflect.ValueOf(1).Convert(field.Type().Elem()))
+			}
+			field.Set(set)
+		default:
+			t.Fatalf("githubrate.Reading.%s is a %s, which this test cannot set: give it a value here", name, field.Kind())
+		}
+		given = append(given, name)
+	}
+	start := time.Now().Truncate(time.Second)
+	for _, row := range []struct {
+		name    string
+		failure string
+	}{{"a reading that succeeds", ""}, {"a reading that fails", rateLimitRefused}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, url := newRateReadingGitHub(t, start.Add(30*time.Minute), start.Add(40*time.Minute),
+				rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000, failure: row.failure})
+			reading := newRateReading(rateReadingClient(t, url, githubapp.WithRateCounter(githubrate.NewCounter())),
+				slog.New(slog.DiscardHandler), "", (&steppedClock{at: start}).clock(), githubrate.BeforeReset)
+			var held readingHeld
+			line := reading.readInstallation(t.Context(), base, 101, &held)
+			if (line.Error != "") != (row.failure != "") {
+				t.Fatalf("the reading's error is %q, want one only for a reading that fails", line.Error)
+			}
+			got := reflect.ValueOf(line)
+			for _, name := range given {
+				if want := value.FieldByName(name).Interface(); !reflect.DeepEqual(got.FieldByName(name).Interface(), want) {
+					t.Errorf("the installation's line has %s = %v, want %v, as the pass set it on the line it gave", name, got.FieldByName(name).Interface(), want)
+				}
+			}
+		})
 	}
 }
