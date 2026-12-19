@@ -442,50 +442,6 @@ func TestLean_Progress_Close_post_heldBlocked(t *testing.T) {
 	progressModProgressCloseWhole.Check(t, "Workflow.Progress.Close.post_heldBlocked")
 }
 
-var progressModProgressHeldBlocked = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldBlocked",
-	"Workflow.Progress.agentAvailable_blocked")
-
-func TestLean_Progress_agentAvailable_blocked(t *testing.T) {
-	progressModProgressHeldBlocked.Check(t, "Workflow.Progress.agentAvailable_blocked")
-}
-
-var progressModProgressHeldChain = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldChain",
-	"Workflow.Progress.HeldChain.earlier_wf",
-	"Workflow.Progress.HeldChain.no_self_block",
-	"Workflow.Progress.HeldChain.occupant_not_held",
-	"Workflow.Progress.HeldChain.chain_ends",
-	"Workflow.Progress.HeldChain.EH.route",
-	"Workflow.Progress.HeldChain.EH.t_moves_only_held",
-	"Workflow.Progress.HeldChain.EH.blocker_moves")
-
-func TestLean_Progress_HeldChain_earlier_wf(t *testing.T) {
-	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.earlier_wf")
-}
-
-func TestLean_Progress_HeldChain_no_self_block(t *testing.T) {
-	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.no_self_block")
-}
-
-func TestLean_Progress_HeldChain_occupant_not_held(t *testing.T) {
-	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.occupant_not_held")
-}
-
-func TestLean_Progress_HeldChain_chain_ends(t *testing.T) {
-	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.chain_ends")
-}
-
-func TestLean_Progress_HeldChain_EH_route(t *testing.T) {
-	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.route")
-}
-
-func TestLean_Progress_HeldChain_EH_t_moves_only_held(t *testing.T) {
-	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.t_moves_only_held")
-}
-
-func TestLean_Progress_HeldChain_EH_blocker_moves(t *testing.T) {
-	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.blocker_moves")
-}
-
 var progressModProgressEntry = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEntry",
 	"Workflow.ProgressEntry.Keeps.invAt",
 	"Workflow.ProgressEntry.Keeps.step",
@@ -933,6 +889,50 @@ func TestLean_Progress_fact_keeps_progress_of(t *testing.T) {
 
 func TestLean_Progress_run_keeps_progress_of(t *testing.T) {
 	progressModProgressFact.Check(t, "Workflow.Progress.run_keeps_progress_of")
+}
+
+var progressModProgressHeldBlocked = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldBlocked",
+	"Workflow.Progress.agentAvailable_blocked")
+
+func TestLean_Progress_agentAvailable_blocked(t *testing.T) {
+	progressModProgressHeldBlocked.Check(t, "Workflow.Progress.agentAvailable_blocked")
+}
+
+var progressModProgressHeldChain = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldChain",
+	"Workflow.Progress.HeldChain.earlier_wf",
+	"Workflow.Progress.HeldChain.no_self_block",
+	"Workflow.Progress.HeldChain.occupant_not_held",
+	"Workflow.Progress.HeldChain.chain_ends",
+	"Workflow.Progress.HeldChain.EH.route",
+	"Workflow.Progress.HeldChain.EH.t_moves_only_held",
+	"Workflow.Progress.HeldChain.EH.blocker_moves")
+
+func TestLean_Progress_HeldChain_earlier_wf(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.earlier_wf")
+}
+
+func TestLean_Progress_HeldChain_no_self_block(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.no_self_block")
+}
+
+func TestLean_Progress_HeldChain_occupant_not_held(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.occupant_not_held")
+}
+
+func TestLean_Progress_HeldChain_chain_ends(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.chain_ends")
+}
+
+func TestLean_Progress_HeldChain_EH_route(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.route")
+}
+
+func TestLean_Progress_HeldChain_EH_t_moves_only_held(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.t_moves_only_held")
+}
+
+func TestLean_Progress_HeldChain_EH_blocker_moves(t *testing.T) {
+	progressModProgressHeldChain.Check(t, "Workflow.Progress.HeldChain.EH.blocker_moves")
 }
 
 var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHolds",
