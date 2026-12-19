@@ -12,11 +12,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
+import { hostTool, hostToolsBin, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
-import { failingStep, hostToolsBin, KEY_STEPS, realGit } from "./tree-key-fixtures";
+import { failingStep, KEY_STEPS, realGit } from "./tree-key-fixtures";
 
 // label-texts.sh is the one entry the rig calls in a label's checkout. Each row copies it into a
 // label of its own, a directory laid out as a checkout, so the row decides what that label holds.

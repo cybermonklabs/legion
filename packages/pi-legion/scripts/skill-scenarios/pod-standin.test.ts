@@ -4,6 +4,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { bunBinLine, runningBunFirst } from "@legion/test-fixtures/bun-child-environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -244,7 +245,7 @@ test("credential environment evidence from the stand-in through the rig's own sh
     HOME: path.join(run, "synthetic-home"),
     SKILL_SCENARIO_RUN: run,
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-    PATH: `${run}/bin:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+    PATH: `${run}/bin:${runningBunFirst("/usr/bin:/bin")}`,
     DISPATCH_TOKEN_BROKER: "1",
   };
   writeFileSync(
@@ -253,21 +254,19 @@ test("credential environment evidence from the stand-in through the rig's own sh
       .map(([key, value]) => `${key}=${value}\n`)
       .join("")
   );
-  // pod_standins writes shims that start `$bun_bin`, which rig.sh sets at its top and this script
-  // does not run: the Bun that runs this file, given as an argument and not in the environment,
-  // which the shim would record as a changed name.
   const script = [
     "set -e",
     'fail() { echo "$*" >&2; exit 2; }',
     scriptFunctions(path.join(import.meta.dir, "rig.sh"))("pod_standins"),
-    "R=$1; here=$2; bun_bin=$3; pod_standins credentials",
+    bunBinLine(),
+    "R=$1; here=$2; pod_standins credentials",
     'mapfile -t vars <"$R/pane.env"',
     `for var in "\${vars[@]}"; do export "$var"; done`,
     'exec "$R/bin/agent-secrets" whoami',
   ].join("\n");
   const result = spawnWithin(
     { ...RIG_STEP, part: "pod_standins credentials and its agent-secrets shim" },
-    [bash, "-c", script, "fixture", run, import.meta.dir, process.execPath],
+    [bash, "-c", script, "fixture", run, import.meta.dir],
     { cwd: run, env: { PATH: pane.PATH, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } }
   );
   expect(result.exitCode).toBe(1);

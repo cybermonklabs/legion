@@ -17,9 +17,9 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { bunBinLine, bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostTool, hostToolsBin, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
@@ -32,7 +32,6 @@ import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { sha256 } from "./scored-run-fixtures";
 import { RunRow } from "./scored-runs-contracts";
 import { JUDGE_OMP, RIG_STEP, rowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
-import { hostToolsBin } from "./tree-key-fixtures";
 import { mountsOf } from "./visible-world";
 
 /** rig.sh's world variables as its header sets them from rig-world.json, for a row that runs one
@@ -89,7 +88,7 @@ function systemMountSources() {
 
 // The file's work directory, the operator's home its probes must not reach, and the environment
 // and cwd its children run with (rig-test-fixtures.ts says why each is as it is).
-const { workRoot, work, operatorHome, callerPath, childEnv, childSpawn } =
+const { workRoot, work, operatorHome, callerPath, childEnv, mise, childSpawn } =
   useRigChildren("rig.test.ts");
 
 let profiles = 0;
@@ -108,20 +107,17 @@ function keyFile(mode: number): string {
   chmodSync(file, mode);
   return file;
 }
-/** install_model_route with install_provider_route, which starts the bun rig.sh resolves at its
- *  top (`bun_bin`, the binary of the first bun on PATH): here the Bun that runs this file. */
 function route(dir: string, env: Record<string, string>, model = "") {
   const result = childSpawn(
     { ...RIG_STEP, part: "rig.sh install_model_route" },
     [
       "bash",
       "-c",
-      `route_model_id=claude-opus-4-8\nbun_bin=$4\n${fn("install_model_route")}\n${fn("install_provider_route")}\n${fn("route_config")}\ninstall_model_route "$1" skills-test "$2" "$3"`,
+      `route_model_id=claude-opus-4-8\n${bunBinLine()}\n${fn("install_model_route")}\n${fn("install_provider_route")}\n${fn("route_config")}\ninstall_model_route "$1" skills-test "$2" "$3"`,
       "-",
       root,
       dir,
       model,
-      process.execPath,
     ],
     env
   );
@@ -310,14 +306,13 @@ describe("a setup that fails after install_model_route", () => {
 });
 
 /** Runs SCRIPT (rig.sh functions and a call of them) under bash with ARGS as $1..., through
- * childSpawn. */
+ * childSpawn, after the line that binds `bun_bin` to the running Bun (bunBinLine), which a SCRIPT
+ * that names another sets again. */
 function bash(script: string, args: string[] = [], env: Record<string, string> = {}) {
   const result = childSpawn(
     { ...RIG_STEP, part: `rig.sh ${script.split("\n").at(-1)}` },
-    ["bash", "-c", script, "-", ...args],
-    // A row runs functions of rig.sh without its top, where bun_bin, the Bun its commands start,
-    // is set: here it is the Bun that runs this file, unless the row's env names another.
-    { bun_bin: process.execPath, ...env }
+    ["bash", "-c", `${bunBinLine()}\n${script}`, "-", ...args],
+    env
   );
   return {
     code: result.exitCode,
@@ -1602,15 +1597,11 @@ sleep() { open_gate; command sleep 0.05; }`;
       "memory_cap_remove",
       "launch",
     ];
+    // The stand-in for the Bun rig.sh's commands start as `$bun_bin`, which the view binds.
     const result = bash(
-      `${defs(...functions)}\n${standIns}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
+      `${defs(...functions)}\n${standIns}\n${bunBinLine(path.join(bin, "bun-real"))}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
       [run, profile, work, "omp@pin", "5".repeat(64)],
-      {
-        PATH: `${bin}:${callerPath}`,
-        // The stand-in for the Bun rig.sh's commands start as `$bun_bin`, which the view binds.
-        bun_bin: path.join(bin, "bun-real"),
-        ...env,
-      }
+      { PATH: `${bin}:${callerPath}`, ...env }
     );
     const read = (name: string) => readFileSync(path.join(run, name), "utf8");
     return { ...result, run, bin, read, work, profile, checkout, tools, data };
@@ -2604,10 +2595,9 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
       'nats_ready() { echo "nats_ready $*" >>"$calls"; }',
       "listener_up() { envoy_port=1; }",
       'start_dispatch() { echo "start_dispatch $1 | $2" >>"$calls"; dispatch_port=1; }',
-      // own_dispatch runs seed.ts with `$bun_bin`, which the rig sets once at its top; these
-      // functions run without that top, so the row names the first bun on its PATH, its own
-      // stand-in, as `$bun_bin`.
-      "root=$3 here=$3/packages/pi-legion/scripts/skill-scenarios S=$4/services calls=$4/calls tag=t bun_bin=$(command -v bun)",
+      // own_dispatch's seed.ts runs this row's stand-in.
+      bunBinLine(path.join(bin, "bun")),
+      "root=$3 here=$3/packages/pi-legion/scripts/skill-scenarios S=$4/services calls=$4/calls tag=t",
       'mkdir -p "$S"',
       "services_env=$S/env services_postgres=$S/postgres-url",
       // The services file names the batch's NATS URL, which can hold a credential: an earlier
@@ -3704,11 +3694,8 @@ controller_session "$3" "$R/fixed"
       const env = {
         ...process.env,
         HOME: operatorHome,
-        // rig.sh's pinned_bun starts the first `bun` on PATH under this HOME, where a mise shim
-        // finds the caller's installs and config only through the variables useRigChildren names.
-        ...Object.fromEntries(
-          Object.entries(childEnv).filter(([name]) => name.startsWith("MISE_"))
-        ),
+        // rig.sh's pinned_bun starts the first `bun` on PATH under this HOME.
+        ...mise,
         BASH_ENV: undefined,
         ENV: undefined,
         OMP_CONFIG_ROOT: undefined,
@@ -4302,12 +4289,13 @@ describe("scored-job.sh", () => {
     const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
     mkdirSync(here, { recursive: true });
     cpSync(path.join(scenarios, "scored-job.sh"), path.join(here, "scored-job.sh"));
+    const bin = freshDir("job-bin");
     writeFileSync(
       path.join(here, "rig.sh"),
       String.raw`#!/usr/bin/env bash
 ${defs("fail", "map_run", "run_logs_dir", "scored_scenario")}
-# scored_scenario starts $bun_bin, which rig.sh sets at its top: here the planted bun first on PATH.
-bun_bin=$(command -v bun)
+# scored_scenario starts $bun_bin: here the planted bun.
+${bunBinLine(path.join(bin, "bun"))}
 work=$SKILL_SCENARIOS_WORK
 maps=$work/maps
 printf '%s\n' "$*" >>"$work/rig-calls"
@@ -4347,7 +4335,6 @@ esac
     git(repo, "init", "-q");
     git(repo, "add", "-A");
     git(repo, "commit", "-qm", "the job");
-    const bin = freshDir("job-bin");
     writeFileSync(
       path.join(bin, "bun"),
       String.raw`#!/bin/sh

@@ -18,7 +18,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test 
 import { randomUUID } from "node:crypto"
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { dirname, join, resolve } from "node:path"
+import { join, resolve } from "node:path"
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -300,14 +301,13 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
   })
 
   /** Codex's environment: this test's Codex home and a home with no envoy.json, so the plugin's
-   *  MCP server finds Envoy off and touches no listener. The running Bun's directory is first on
-   *  PATH, since the plugin's server and hooks start `bun` by name, and a version manager's shim
-   *  of it finds no version under this home. */
+   *  MCP server finds Envoy off and touches no listener. The plugin's server and hooks start `bun`
+   *  by name. */
   function environment(): Record<string, string> {
     return {
       CODEX_HOME: codexHome,
       HOME: join(root, "home"),
-      PATH: `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`,
+      PATH: runningBunFirst(),
       XDG_CONFIG_HOME: join(root, "home", ".config"),
       XDG_STATE_HOME: join(root, "home", ".local", "state"),
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",

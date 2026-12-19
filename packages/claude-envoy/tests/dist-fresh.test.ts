@@ -2,7 +2,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { cp, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, isAbsolute, join, resolve } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import ts from "typescript"
@@ -324,14 +325,12 @@ test("bin/dispatch is executable and runs a fresh dist/dispatch.js without node_
     await cp(distDirectory, join(scratch, "dist"), { recursive: true })
     const shim = join(scratch, "bin", "dispatch")
     expect((await stat(join(packageRoot, "bin", "dispatch"))).mode & 0o111).toBe(0o111)
-    // bin/dispatch runs the `bun` on its PATH, so this Bun's own directory goes first: under the
-    // row's HOME a `bun` mise shim has no version ("bun is not a valid shim").
     // The shim runs `bun` itself, and BUN_OPTIONS hands it `--no-install`: otherwise Bun's
     // auto-install would supply a package the bundle imports, and this check could not fail.
     const run = Bun.spawn([shim, "--help"], {
       cwd: scratch,
       env: {
-        PATH: `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`,
+        PATH: runningBunFirst(),
         HOME: scratch,
         BUN_OPTIONS: "--no-install",
         ...NO_TRANSPILER_CACHE,

@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
+import { bunBinLine } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
@@ -118,14 +119,13 @@ function run(wait: Wait, argv: string[], env: Record<string, string> = {}, cwd =
     stderr: result.stderr.toString(),
   };
 }
-/** SCRIPT (rig.sh functions and a call of them) under bash with ARGS as $1... */
+/** SCRIPT (rig.sh functions and a call of them) under bash with ARGS as $1..., after the line that
+ * binds `bun_bin` to the running Bun (bunBinLine), which a SCRIPT that names another sets again. */
 function bash(script: string, args: string[] = [], env: Record<string, string> = {}) {
   return run(
     { ...RIG_STEP, part: `rig.sh ${script.split("\n").at(-1)}` },
-    ["bash", "-c", script, "-", ...args],
-    // A row runs functions of rig.sh without its top, where bun_bin, the Bun its commands start,
-    // is set: here it is the Bun that runs this file, unless the row's env names another.
-    { bun_bin: process.execPath, ...env }
+    ["bash", "-c", `${bunBinLine()}\n${script}`, "-", ...args],
+    env
   );
 }
 /** git in DIR, with no user or system configuration; its stdout. A failure throws. */
@@ -409,7 +409,8 @@ function labelTreeRig(repo: { dir: string }, ...after: string[]): string {
       "#!/usr/bin/env bash",
       "set -euo pipefail",
       defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text"),
-      `root=${repo.dir} here=${scenarios} rig_files=${scenarios} bun_bin=${process.execPath} work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps`,
+      bunBinLine(),
+      `root=${repo.dir} here=${scenarios} rig_files=${scenarios} work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps`,
       '[ "$1" = label-tree ] || fail "the planted rig has no command $1"',
       "shift",
       'cmd_label_tree "$@"',
@@ -1787,9 +1788,8 @@ describe("owner_cases_session", () => {
       mode: 0o755,
     });
     const result = bash(
-      `set -euo pipefail\n${defs("fail", "owner_cases_texts", "owner_cases_git")}\nhere=$1 co=$2\nowner_cases_texts "$3"`,
-      [scenarios, fresh("label"), checkout],
-      { bun_bin: path.join(bin, "bun") }
+      `set -euo pipefail\n${defs("fail", "owner_cases_texts", "owner_cases_git")}\n${bunBinLine(path.join(bin, "bun"))}\nhere=$1 co=$2\nowner_cases_texts "$3"`,
+      [scenarios, fresh("label"), checkout]
     );
     expect(result).toEqual({
       code: 1,

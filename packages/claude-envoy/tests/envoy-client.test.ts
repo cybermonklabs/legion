@@ -1,11 +1,12 @@
 import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { SignInEndedError } from "@legion/cipher-client/token-errors"
 import { MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
 import type { RequestCredential } from "@legion/envoy-client/bearer"
 import { EnvoySendUnconfirmedError, type KeyTakenResult } from "@legion/envoy-client/transport"
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { type SentEnvoyMessage, sendEnvoyMessage } from "../src/envoy-client"
@@ -304,11 +305,6 @@ function envoyConfig(token: string, port = server.port): string {
   return file
 }
 
-/** The PATH a printed resend runs under: this Bun's own directory first. The command envoy-send
- *  prints starts `bun` by name, and the caller's first `bun` can be a version manager's shim, which
- *  under this file's HOME has no version to run. */
-const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
-
 /**
  * Runs `envoy-send` as a person does, against the stand-in listener, with a bearer file: with
  * `args`, or as `command` through bash. `env` replaces the environment it runs in, which is
@@ -332,7 +328,8 @@ async function runEnvoySend(
       env: {
         ...NO_TRANSPILER_CACHE,
         ...(options.env ?? {
-          PATH: bunFirstPath,
+          // A printed resend starts `bun` by name.
+          PATH: runningBunFirst(),
           HOME: scratch,
           ENVOY_CONFIG_FILE: file,
         }),
@@ -605,7 +602,7 @@ test("the printed resend goes to the send's listener from a shell whose settings
     )
     const again = await runEnvoySend([], {
       command: resend,
-      env: { PATH: bunFirstPath, HOME: scratch, XDG_CONFIG_HOME: xdg },
+      env: { PATH: runningBunFirst(), HOME: scratch, XDG_CONFIG_HOME: xdg },
     })
     expect(again.code).toBe(0)
     expect(other).toEqual([])
