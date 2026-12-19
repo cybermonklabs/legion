@@ -2539,7 +2539,15 @@ const eventsByType: Record<EventType, DispatchEvent> = {
  * The event names no other issue, so no other issue's results move.
  */
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
-  "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "check.state_changed": [
+    "detail",
+    "detailPageStored",
+    "detailPageStoredOrLive",
+    "labelledProjectList",
+    "log",
+    "projectList",
+    "results",
+  ],
 };
 
 test.each(
