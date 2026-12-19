@@ -1643,10 +1643,10 @@ func reachedServer(t *testing.T, client, owner *Client) {
 // lost before its send (unsentAtLoss), even where the connection is back by its publish, and not
 // as one sent on the connection that came back. A request (requestConfirmed, RequestCore) then
 // makes itself again on that connection and answers its reply; a stored forward answers that it
-// sent nothing (ErrReconnecting), which its caller reads as a forward not known to have left the
-// process. Each row holds the request as its confirmed publish begins (beforeConfirmedPublish),
-// drops the connection through the hold, waits for the client to reconnect, and lets the request
-// go once the watch has ended.
+// sent nothing (ErrReconnecting, or the loss, unsent, marked ErrNotSent), which its caller reads as
+// a forward no stream can have stored. Each row holds the request as its confirmed publish begins
+// (beforeConfirmedPublish), drops the connection through the hold, waits for the client to
+// reconnect, and lets the request go once the watch has ended.
 //
 // A request made under its caller's lock (WithLockHeld) makes itself again only through its wait
 // for its connection, which under the lock waits for nothing (connForRequest): with the connection
@@ -1764,8 +1764,8 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 					t.Errorf("a request whose connection was lost before its publish answered %v (its window ended: %v), want its reply, the request made again on the connection that came back", got, ctx.Err())
 				}
 			default:
-				if !(errors.Is(got, ErrReconnecting) || (errors.Is(got, ErrRequestLostWithConnection) && RequestUnsent(got))) || ctx.Err() != nil {
-					t.Errorf("a forward whose connection was lost before its publish answered %v (its window ended: %v), want ErrReconnecting or the loss, unsent", got, ctx.Err())
+				if !(errors.Is(got, ErrReconnecting) || (errors.Is(got, ErrRequestLostWithConnection) && RequestUnsent(got))) || !errors.Is(got, ErrNotSent) || ctx.Err() != nil {
+					t.Errorf("a forward whose connection was lost before its publish answered %v (its window ended: %v), want ErrReconnecting or the loss, unsent, marked ErrNotSent", got, ctx.Err())
 				}
 			}
 			if took := served(t, client); took != wantServed {

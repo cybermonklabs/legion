@@ -41,7 +41,8 @@ const (
 // the stream stored no copy of it: the stream refused it with a JetStream answer other than 10158
 // (a *nats.APIError: a full stream, a sealed one, any other store failure, an unlisted code), the
 // publish left nothing on the wire (bus.ErrNotSent: the window spent before the publish, the
-// connection not back in time, the reply inbox not subscribed), or the server answered no
+// connection not back in time, the connection lost between the forward's wait for it and its
+// publish, the reply inbox not subscribed), or the server answered no
 // responders (nats.ErrNoResponders, and nats.go's nats.ErrNoStreamResponse after its retries of
 // it). The server writes that 503 only when no subscription took the publish (nats-server v2.15.1,
 // server/client.go, processInboundClientMsg, under !didDeliver), so no stream stored it, and

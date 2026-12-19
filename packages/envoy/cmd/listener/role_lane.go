@@ -902,7 +902,8 @@ func (f *roleForwarder) endRefusedAtTheStop(item contracts.Envelope, held roleHe
 // publishPastInProcess) - may be stored by that publish, whatever ended this one after it; and so
 // may one a send of which went out unanswered (mayHaveStored). A forward that left nothing on the
 // wire otherwise (bus.ErrNotSent: the window spent before the publish, the connection not back,
-// the reply inbox not subscribed, nats.go's refusal to write it) was not stored. Nor was one the
+// the connection lost between the forward's wait for it and its publish, the reply inbox not
+// subscribed, nats.go's refusal to write it) was not stored. Nor was one the
 // stream answered with its error, or one the server answered no responders: the server writes
 // that 503 only when no subscription took the publish (nats-server v2.15.1, server/client.go,
 // processInboundClientMsg, under !didDeliver), so no stream stored it, and nats.go's JetStream

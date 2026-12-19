@@ -31,10 +31,13 @@ var ErrPublishUnconfirmed = errors.New("publish not known to have been accepted"
 // ErrNotSent is wrapped by a publish error that left nothing on the wire: the window was spent
 // before the publish was made, nats.go refused the publish before it wrote it, or, for a forward
 // (StartRequestStoredTo), the connection did not come back or the reply inbox could not be
-// subscribed before the publish. A caller that sends a message again until it is stored reads it
-// to tell a publish that cannot have reached the server, which no later attempt need repeat to the
-// same recipient, from one that may have (cmd/listener's forwardMayBeStored). The error's text is
-// the error it wraps, unchanged (notSent, windowEndedBeforePublish).
+// subscribed before the publish. A request or a forward whose connection was lost between its wait
+// for it and its publish, or whose publish nats.go refused at the connection's close, answers that
+// loss (ErrRequestLostWithConnection, or nats.go's refusal while it reconnects) marked ErrNotSent as
+// well (unsentAtLoss, publishConfirmedOn). A caller that sends a message again until it is stored
+// reads it to tell a publish that cannot have reached the server, which no later attempt need
+// repeat to the same recipient, from one that may have (cmd/listener's forwardMayBeStored). The
+// error's text is the error it wraps, unchanged (notSent, windowEndedBeforePublish).
 var ErrNotSent = errors.New("bus: the publish was not sent")
 
 // notSent marks err as one that left nothing on the wire (ErrNotSent), keeping its text and every
@@ -177,7 +180,8 @@ func (c *Client) publishConfirmedCut(ctx context.Context, conn *nats.Conn, msg *
 // caller makes again on the connection that came back, rather than as one sent on that connection.
 // A publish nats.go refused for the close of the connection, which it refuses before writing
 // anything, is the same loss, unsent (refused): the connection closed between the request's wait
-// for it and its publish. A publish nats.go refused while it reconnects the connection, before the
+// for it and its publish. Both are marked ErrNotSent too. A publish nats.go refused while it
+// reconnects the connection, before the
 // watch has read the loss, stays publishConfirmed's, `bus: NATS is reconnecting`, which its caller
 // answers by waiting for the connection and sending again (sentNothingWhileDown). Once ctx has
 // ended, a flush that failed with nats.ErrConnectionClosed, and a publish the loss kept from being
@@ -226,7 +230,13 @@ func (c *Client) publishOnWatch(ctx, requestCtx context.Context, watch connWatch
 	if !lost && !watch.closedUnder(err) {
 		return err
 	}
-	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
+	loss := fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
+	if !flushed {
+		// The publish nats.go refused for the close wrote nothing; the loss keeps that mark,
+		// which the connectionLost it is made of carries for its text alone.
+		return notSent(loss)
+	}
+	return loss
 }
 
 // windowSpent is ctx's error, or context.DeadlineExceeded once deadline has passed by the clock

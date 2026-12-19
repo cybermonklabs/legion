@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -142,6 +144,7 @@ func TestAHeldMessageTheStreamRefusedAtEachAttemptEndsAtTheStopAsUnstored(t *tes
 // does: one ERROR line, the count stop_unstored and one delivery_failed exception.
 func TestAHeldMessageWhosePublishesSentNothingEndsAtTheStopAsUnstored(t *testing.T) {
 	t.Parallel()
+	t.Run("its connection lost between each forward's wait for it and its publish", connectionLostBeforeEachPublishEndsAtTheStopAsUnstored)
 	harness := newListenerDeliveryHarness(t)
 	const role = "sent-nothing-at-each-attempt"
 	claimFor(t, harness, role, "ses_sent_nothing")
@@ -162,6 +165,123 @@ func TestAHeldMessageWhosePublishesSentNothingEndsAtTheStopAsUnstored(t *testing
 	assertStopRuleEnd(t, harness, item, role, roleStopUnstoredStatus)
 	assertDeliveryException(t, probe, item, "delivery_failed")
 	noException(t, probe)
+}
+
+// A forward whose connection is lost after the forward's wait for that connection and before its
+// publish sends nothing, and the real bus says so: its forward startup answers it as a request
+// lost before its send (bus.ErrRequestLostWithConnection, or nats.go's refusal while it
+// reconnects), marked bus.ErrNotSent, which proves the stream stored no copy as a forward whose
+// connection was not back in time does. The forwards are the listener's own (startRoleForward) on
+// a bus client of their own, each of whose confirmed publishes first forces its connection to
+// reconnect and waits until the watch of that publish has ended at the loss
+// (bus.WithBeforeConfirmedPublish), and the keep at the stop does not come back in time either. The
+// message ends as the row above's does: one ERROR line, the count stop_unstored and one
+// delivery_failed exception. A message whose every forward the lane read as possibly stored would
+// stay pinned to its holder and end as stop_unknown with no exception.
+func connectionLostBeforeEachPublishEndsAtTheStopAsUnstored(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role = "lost-before-each-publish"
+	claimFor(t, harness, role, "ses_lost_before_each_publish")
+	var armed atomic.Bool
+	var lostBefore, notLost atomic.Int32
+	var dropFailed atomic.Pointer[error]
+	var forwards *bus.Client
+	forwards = setupPublishTestClient(t, bus.WithBeforeConfirmedPublish(func(requestCtx context.Context) {
+		if !armed.Load() {
+			return
+		}
+		if err := forwards.Connection().ForceReconnect(); err != nil {
+			dropFailed.CompareAndSwap(nil, &err)
+			return
+		}
+		<-requestCtx.Done()
+		if errors.Is(context.Cause(requestCtx), bus.ErrRequestLostWithConnection) {
+			lostBefore.Add(1)
+		} else {
+			notLost.Add(1)
+		}
+	}))
+	var mu sync.Mutex
+	var answers []error
+	forward := startRoleForward(forwards, clock.Real())
+	var attempts atomic.Int32
+	answered := make(chan struct{})
+	cfg := harness.config
+	cfg.forwardRole = countingForward(func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
+		wait, err := forward(ctx, subject, item, msgID, timeout, keep, bound)
+		mu.Lock()
+		answers = append(answers, err)
+		mu.Unlock()
+		return wait, err
+	}, &attempts, 2, answered)
+	cfg.keepPublish = keepNotBackInTime
+	cfg = wireTestRoleForwarder(t, cfg)
+	probe := exceptionProbe(t, harness.client)
+	item, msg := laneMessage(t, role, "lost-before-each-publish")
+
+	armed.Store(true)
+	coreNATSDeliveryHandler(cfg)(msg)
+	stopAfterHolds(t, cfg.roleForwards, answered)
+
+	if err := dropFailed.Load(); err != nil {
+		t.Fatalf("force the forwards' connection to reconnect before a publish: %v", *err)
+	}
+	if lost, other := lostBefore.Load(), notLost.Load(); lost < 2 || other != 0 {
+		t.Fatalf("%d forward publishes had their watch end at the connection's loss and %d ended otherwise, want at least two and none", lost, other)
+	}
+	mu.Lock()
+	started := append([]error(nil), answers...)
+	mu.Unlock()
+	for i, err := range started {
+		if err == nil || errors.Is(err, bus.ErrWindowEndedBeforePublish) ||
+			!(errors.Is(err, bus.ErrReconnecting) || (errors.Is(err, bus.ErrRequestLostWithConnection) && bus.RequestUnsent(err))) {
+			t.Fatalf("forward %d of the message answered %v, want the bus's answer for a connection lost before the publish: nats.go's refusal while it reconnects, or the loss, unsent", i+1, err)
+		}
+	}
+	statuses, exceptions := stopEndsAndExceptions(t, harness, probe, item)
+	if len(statuses) != 1 || statuses[0] != roleStopUnstoredStatus || len(exceptions) != 1 || exceptions[0] != "delivery_failed of "+item.EventID {
+		t.Fatalf("the message ended under the stop rule as %v and published the delivery exceptions %v, want one end as %s and one delivery_failed of %s:\n%s",
+			statuses, exceptions, roleStopUnstoredStatus, item.EventID, harness.logs.String())
+	}
+	assertStopRuleEnd(t, harness, item, role, roleStopUnstoredStatus)
+	noException(t, probe)
+}
+
+// stopEndsAndExceptions is the delivery_status of each line that ends item under the stop rule,
+// and each delivery exception probe heard before a marker published after the stop, as its reason
+// and the event id it names, for a row whose failure names both. probe is on the connection the
+// lane publishes its exceptions on (exceptionProbe), so the marker comes after every exception the
+// stop published (nothingHeardBefore).
+func stopEndsAndExceptions(t *testing.T, harness listenerDeliveryHarness, probe *natsgo.Subscription, item contracts.Envelope) (statuses, exceptions []string) {
+	t.Helper()
+	for _, end := range linesIn(harness.logs.String(), roleHeldUnkeptLine, map[string]any{"event_id": item.EventID}) {
+		statuses = append(statuses, fmt.Sprint(end["delivery_status"]))
+	}
+	token := "the stop's marker for " + item.EventID
+	marker := &natsgo.Msg{Sub: probe, Reply: markerSubject(probe.Subject)}
+	if err := marker.Respond([]byte(token)); err != nil {
+		t.Fatalf("publish the marker to %s: %v", marker.Reply, err)
+	}
+	for {
+		heard, err := probe.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("the marker published to %s after the stop did not reach the probe of %s: %v", marker.Reply, probe.Subject, err)
+		}
+		if heard.Subject == marker.Reply && string(heard.Data) == token {
+			return statuses, exceptions
+		}
+		var exception contracts.Envelope
+		var payload struct {
+			Reason  string `json:"reason"`
+			EventID string `json:"event_id"`
+		}
+		if json.Unmarshal(heard.Data, &exception) != nil || json.Unmarshal([]byte(exception.Payload), &payload) != nil {
+			exceptions = append(exceptions, "an exception that does not decode: "+string(heard.Data))
+			continue
+		}
+		exceptions = append(exceptions, payload.Reason+" of "+payload.EventID)
+	}
 }
 
 // A clustered stream changing its leader answers a forward no responders: the server writes that

@@ -70,6 +70,7 @@ type connectOpts struct {
 	afterCoreSendFlush          func()
 	signalledRecordRead         func(found error)
 	afterPublishTransport       func(topic string, jetStream bool)
+	beforeConfirmedPublish      func(requestCtx context.Context)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	background                  bool
 	silentCutDetection          bool
@@ -257,6 +258,18 @@ func WithStreamSubjectsRefresh(every time.Duration) ConnectOption {
 // caller outside a test may.
 func WithAfterPublishTransport(after func(topic string, jetStream bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.afterPublishTransport = after })
+}
+
+// WithBeforeConfirmedPublish runs before as each confirmed publish of a request or a stored
+// forward begins (publishConfirmedOn, publishForwardConfirmedOn), on the send's goroutine, with
+// the context the watch of its connection ends at that connection's loss. It exists because a test
+// of what a caller does with a send that sent nothing needs the window between the send's check of
+// its connection and its publish, to lose the connection there, and nothing else lets a test
+// outside this package reach that window. It is exported for the tests of the programs that
+// connect through this package, as WithAfterPublishTransport is: no configuration sets it, no
+// deployment builds a client with it, and no caller outside a test may.
+func WithBeforeConfirmedPublish(before func(requestCtx context.Context)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.beforeConfirmedPublish = before })
 }
 
 // WithStreamMaxBytes sets the deployment's byte limit, StreamMaxBytesEnvVar, for the stream
@@ -773,10 +786,11 @@ type Client struct {
 	// outside tests: a row sets it to know each request waits for its reply before it holds a
 	// reconnect's handshake, or to keep each request there until the handshake is held.
 	replyWaitBegins atomic.Pointer[func()]
-	// beforeConfirmedPublish, when set, runs as a request's confirmed publish begins
-	// (publishConfirmedOn), once the watch of its connection is taken and before anything is read
-	// or sent, with requestCtx, the context that watch ends at the connection's loss. It is nil
-	// outside tests: a row sets it to lose the connection, and let it come back, between the
+	// beforeConfirmedPublish, when set, runs as a request's or a stored forward's confirmed publish
+	// begins (publishConfirmedOn, publishForwardConfirmedOn), once the watch of its connection is
+	// taken and before anything is read or sent, with requestCtx, the context that watch ends at the
+	// connection's loss. It is nil outside tests: a row sets it, here or through
+	// WithBeforeConfirmedPublish, to lose the connection, and let it come back, between the
 	// request's watch and its publish.
 	beforeConfirmedPublish atomic.Pointer[func(requestCtx context.Context)]
 	// beforeCoreSendFlush and afterCoreSendFlush, when not nil, run on the goroutine of a send of the
@@ -1352,6 +1366,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(func(nc *nats.Conn, err error) {
 			c.onAsyncError(nc, nil, err)
 		}))
+	}
+	if before := opts.beforeConfirmedPublish; before != nil {
+		c.beforeConfirmedPublish.Store(&before)
 	}
 	stream := opts.streamConfig()
 	if ownsStream {

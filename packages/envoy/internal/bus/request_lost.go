@@ -618,15 +618,18 @@ func sentNothingWhileDown(ctx context.Context, err error) bool {
 // and nats.ErrConnectionClosed on a stopped one (lostOrClosed), as a close
 // of a running client's connection and the client's own stop answer a request;
 // on a connection that is down, nats.go's refusal of a send while it
-// reconnects (sentNothingWhileDown), which its caller answers by waiting for the connection. The
+// reconnects (sentNothingWhileDown), which its caller answers by waiting for the connection. Each
+// is marked ErrNotSent as well, keeping every error it is, since nothing of the request left the
+// process: a stored forward's caller reads that mark to tell a forward no stream can have stored
+// (cmd/listener's forwardMayBeStored and forwardProvesNoCopy). The
 // read of whether conn is closed waits for nats.go's connection lock, so it is made within ctx
 // (readWithin), and a read that has not answered is one made during a reconnect's handshake: the
 // connection is down.
 func (c *Client) unsentAtLoss(ctx context.Context, conn *nats.Conn, subject string) error {
 	if closed, read := readWithin(ctx, conn.IsClosed); read && closed {
-		return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
+		return notSent(fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true)))
 	}
-	return Reconnecting(nats.ErrConnectionReconnecting)
+	return notSent(Reconnecting(nats.ErrConnectionReconnecting))
 }
 
 // refusedAtSend is err, the error of a request's subscribe of its reply inbox, which nats.go gave
