@@ -166,10 +166,17 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// run drains intake and the outbox until ctx ends. Intake ending, or a terminal fact that could not
-// be applied, returns its error so serve stops the daemon: a daemon that answers its API while it
-// reads no events or has lost a held or worker-died fact looks healthy and does nothing.
+// run drains intake and the outbox until ctx ends. Intake ending, or a claim's fact whose live
+// apply the store refused (settleLive: a failure that outlived its retries, a commit of unknown
+// outcome, a schema the binary is ahead of), returns its error so serve stops the daemon: a daemon
+// that answers its API while it reads no events or cannot write a held or worker-died fact looks
+// healthy and does nothing. A fact that fails for a cause of its own stops nothing: it is left
+// unapplied, logged at ERROR and alerted, and the claim's later facts are held back
+// (factUnapplied). Its end ends the retries of a live fact's apply (w.life).
 func (w *workflowRuntime) run(ctx context.Context) error {
+	if w.endLife != nil {
+		defer w.endLife()
+	}
 	group, running := errgroup.WithContext(ctx)
 	// Every loop below runs beside the others for the life of the process, so each takes a hold
 	// mark of its own for the pool (pg.Worker): on one shared mark the first loop
@@ -272,6 +279,14 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		}
 		<-running.Done()
 		return sub.Unsubscribe()
+	})
+	group.Go(func() error {
+		select {
+		case err := <-w.failed:
+			return fmt.Errorf("workflow supervision fact: %w", err)
+		case <-running.Done():
+			return nil
+		}
 	})
 	return group.Wait()
 }

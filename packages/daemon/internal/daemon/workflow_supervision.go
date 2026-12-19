@@ -2,13 +2,11 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -129,92 +127,30 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 // replayTerminal gives each fact it replays a budget (bootTimeout, daemon.go), since a boot that
 // waits on a Postgres that never answers would hang with nothing logged.
 //
-// A bounded attempt retried until it lands, as runBooted applies the boot's fact, was the other
-// way, and a safe one: the fact's event id (terminalEventID) makes a retry whose first attempt
-// committed a duplicate that applies nothing (ApplyFact's MarkProcessed). It was not taken for two
-// reasons. Only a timeout could be retried, so the retry would have to sort what pgx returns into
-// a deadline's errors and the rest; with no deadline, every error this call returns is a real
-// failure. And an attempt
-// that gives up leaves the lock's queue, so its retry waits behind every fact that came in the
-// meantime, and a queue that stays longer than one attempt would never let the fact through.
+// A failure the store may clear (a lost connection, a failover, a deadlock, a lost commit reply) is
+// tried again on backoff until it lands, ending only at the daemon's stop (applyLive): the fact's
+// event id (terminalEventID) makes a retry whose first attempt committed a duplicate that applies
+// nothing (ApplyFact's MarkProcessed), and each attempt runs on this same context. A fact of a
+// claim with a fact left unapplied this boot is held back (heldBack), and what is left is sorted as
+// fact_unapplied.go says (settleLive): the store's stops the daemon, and the fact's own is left
+// unapplied.
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
 	// A machine calls this inside its own decision, on its own goroutine and beside its siblings,
 	// so the fact is applied under a hold mark of this call's own (pg.Worker). The
 	// context carries no deadline and no cancellation, for the reasons above.
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
-	if err := w.applyTerminal(ctx, c, state); err != nil {
-		w.terminalUnapplied(ctx, c, state, err)
+	f := terminalFact(c, state)
+	if w.heldBack(f) {
+		return
 	}
-}
-
-// terminalUnappliedLine and launchUnappliedLine are the lines at ERROR of a claim's ready or
-// failure, and of its launch, that the daemon could not apply (factUnapplied).
-const (
-	terminalUnappliedLine = "legion daemon left a claim's terminal fact unapplied; the next boot applies it again"
-	launchUnappliedLine   = "legion daemon left a claim's launch fact unapplied; the next boot applies it again"
-)
-
-// terminalFactFailedAlert and launchFactFailedAlert are the kinds of the alerts factUnapplied
-// raises (alertline.Alert.Kind).
-const (
-	terminalFactFailedAlert = "terminal-fact-failed"
-	launchFactFailedAlert   = "launch-fact-failed"
-)
-
-// supervisionFact is one fact a claim's machine reports, as factUnapplied names it: its claim,
-// issue, role ("" where the fact names none), launch (the claim's generation), what it is (the
-// claim's state, or "launch") and its event id, the one ApplyFact records it under.
-type supervisionFact struct {
-	claim  claim.Token
-	issue  string
-	role   claim.Role
-	launch uint64
-	what   string
-	event  string
+	err := w.applyLive(ctx, func(ctx context.Context) error { return w.applyTerminal(ctx, c, state) })
+	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, f, err)
 }
 
 // terminalUnapplied is factUnapplied for a claim's ready or failure (state), live (terminal) or at
 // the boot's replay (replayTerminal).
 func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Claim, state supervise.ClaimState, cause error) {
-	w.factUnapplied(ctx, terminalUnappliedLine, terminalFactFailedAlert, supervisionFact{claim: c.Token, issue: c.Issue, role: c.Role,
-		launch: c.Generation, what: string(state), event: terminalEventID(c, state)}, cause)
-}
-
-// launchUnapplied is factUnapplied for a claim's launch (fact), live (launchStarted, which names its
-// role) or at the boot's replay (replayLaunches, which names none).
-func (w *workflowRuntime) launchUnapplied(ctx context.Context, fact intake.ClaimLaunched, role claim.Role, cause error) {
-	w.factUnapplied(ctx, launchUnappliedLine, launchFactFailedAlert, supervisionFact{claim: fact.Claim, issue: fact.Issue, role: role,
-		launch: fact.Generation, what: "launch", event: launchEventID(fact.Claim, fact.Generation)}, cause)
-}
-
-// factUnapplied is what the daemon does with a fact of a claim's machine whose apply failed with
-// cause: it goes on without it. One stored fact that fails to apply must not stop a project's
-// daemon at every start, as the ready of INFRA-8856's planner stopped INFRA's on 2026-12-19. The
-// fact's transaction rolled back, so it holds no processed_events row, and the next boot's replay
-// applies it again. The daemon logs it at ERROR (line) with the claim, its launch and the error
-// each time, and raises one alert of kind for each fact and boot (alertedFacts) to the deployment's
-// alert route (alertline.Route): a fact that fails is a defect of the daemon, which the people who
-// run it file, and no work of the controller's. An alert the route cannot deliver is logged at
-// ERROR too.
-func (w *workflowRuntime) factUnapplied(ctx context.Context, line, kind string, f supervisionFact, cause error) {
-	w.log.Error(line, "claim", f.claim, "issue", f.issue, "role", f.role, "launch", f.launch, "state", f.what, "event", f.event, "error", cause)
-	if _, raised := w.alertedFacts.LoadOrStore(f.event, struct{}{}); raised {
-		return
-	}
-	issue := f.issue
-	if issue == "" {
-		issue = w.dispatchProject
-	}
-	at := time.Now().UTC()
-	alert := alertline.Alert{Project: w.dispatchProject, Kind: kind, Issue: issue, Role: string(f.role),
-		Key: f.event + "/" + at.Format(time.RFC3339Nano),
-		Text: fmt.Sprintf("The daemon could not apply the %s fact of claim %s at launch %d: %v. It goes on without it: the fact stays "+
-			"unapplied, and the next boot applies it again. A fact that fails at each boot is a defect of the daemon: file it with "+
-			"this text and the daemon's log around the line %q.", f.what, f.claim, f.launch, cause, line)}
-	if err := w.alerts.Deliver(ctx, alert); err != nil && !errors.Is(err, alertline.ErrNoTopic) {
-		w.log.Error("legion daemon could not raise the alert of a claim's fact it left unapplied", "claim", f.claim,
-			"event", f.event, "error", err)
-	}
+	w.factUnapplied(ctx, terminalUnappliedLine, terminalFactFailedAlert, terminalFact(c, state), cause)
 }
 
 // claimDurableState is the daemon's one durable-state callback, because a supervisor keeps one

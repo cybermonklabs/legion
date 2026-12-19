@@ -2506,14 +2506,26 @@ Each failed watched run has the key
 
 A `terminal-fact-failed` alert is a claim's ready or failure that the daemon could not apply, and a
 `launch-fact-failed` alert is a claim's launch fact that it could not apply, live or in the boot's
-replay of the facts no daemon applied. The daemon goes on without the fact, so one bad fact does
-not stop the project at every start. The fact stays unapplied, and the next boot applies it again.
-The daemon logs each failure at ERROR (`legion daemon left a claim's terminal fact unapplied; the
-next boot applies it again`, or `... launch fact ...`, with `claim`, `launch` and `error`), and
-raises one alert of a fact for each boot, keyed by the fact's event id
-(`supervise:<claim>:<launch>:<state>` or `launch-started:<claim>:<launch>`) and the time. A fact
-that fails at each boot is a defect of the daemon: file it with the alert's text and the daemon's
-log.
+replay of the facts no daemon applied, for a cause of the fact's own. The daemon goes on without
+the fact, so one bad fact does not stop the project at every start, and holds back every later
+fact of that claim for the rest of the boot (`legion daemon held back a claim's fact behind an
+earlier one it left unapplied`), so none overtakes it. The next boot applies the fact again only
+while the store still holds it: a launch row with no applied fact, in generation order, or the
+claim's stored ready or failure at that launch. A ready the claim has moved past by then is not
+applied again. The daemon logs each such failure at ERROR (`legion daemon left a claim's terminal
+fact unapplied`, or `... launch fact ...`, with `claim`, `launch` and `error`). It raises one
+alert of each fact for each boot, keyed by the fact's event id alone
+(`supervise:<claim>:<launch>:<state>` or `launch-started:<claim>:<launch>`), so the sink posts it
+once a day, for the first ten facts of each kind; then one alert keyed `<kind>/more` says more
+were left, and the ERROR lines name each. A fact that fails at each boot is a defect of the daemon:
+file it with the alert's text and the daemon's log.
+
+A failure that is the store's and not the fact's is not one of these. One the store may clear (a
+lost connection, a failover, a deadlock, a server starting or stopping) is tried again until it
+lands. A commit whose outcome the store could not say, a schema the binary is ahead of (`42703`,
+`42P01`), or a retry the daemon's stop ended, stops the daemon (`legion daemon could not apply a
+claim's fact: the store refused it, and the daemon stops`), and in a boot's replay ends the boot,
+as every failed fact did before. A fact past its budget, or the daemon's stop, also ends a replay.
 
 Each alert is one WARN line of the daemon's log, `legion alert`, with the fields `project`,
 `kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,

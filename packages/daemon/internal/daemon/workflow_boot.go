@@ -93,10 +93,14 @@ func (w *workflowRuntime) stampRecordedBoot() {
 // (below), and the daemon's stop ends the replay. supervision.start runs it before any hello is
 // admitted.
 //
-// A fact that fails to apply for any other cause does not end the boot: the daemon goes on without
-// it (terminalUnapplied), which logs it at ERROR, raises one alert of it for the boot and leaves it
-// unapplied for the next boot, and the replay goes on to the facts after it. One stored fact that
-// fails at every apply stopped INFRA's daemon at every start on 2026-12-19 (INFRA-8856's planner).
+// A fact that fails for a cause of its own does not end the boot (fact_unapplied.go): the daemon
+// goes on without it (terminalUnapplied), which logs it at ERROR and alerts of it, holds the
+// claim's later facts back for the boot (heldBack), and the replay goes on to the facts after it.
+// A claim whose launch row replayLaunches left unapplied, which runs first, is held back here too.
+// The next boot replays the fact only while the claim still stands in that state at that launch.
+// The daemon's stop, a fact past its budget, or a failure that is the store's (storeFailure) ends
+// the boot, as every failure did before. One stored fact that failed at every apply stopped
+// INFRA's daemon at every start on 2026-12-19 (INFRA-8856's planner).
 //
 // Each budget counts from the moment its transaction holds a connection of the pool, and the wait
 // for that connection has replayAcquire of its own (pg.BoundAfterAcquire). A budget counted
@@ -129,13 +133,17 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		w.log.Info("legion daemon is replaying the terminal facts no daemon applied", "count", len(unapplied), "terminalClaims", len(terminal))
 	}
 	for _, c := range unapplied {
+		if w.heldBack(terminalFact(c, c.State)) {
+			continue
+		}
 		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 		err := w.applyTerminal(fact, c, c.State)
+		ends := err != nil && replayEnds(ctx, fact, err)
 		cancel()
+		if ends {
+			return err
+		}
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
-				return err
-			}
 			w.terminalUnapplied(ctx, c, c.State, err)
 		}
 	}
@@ -161,7 +169,7 @@ const (
 // second census or repair. Only the daemon's stop leaves them unapplied, and the next boot applies
 // its own.
 func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
-	retryUntilApplied(ctx, w.log, bootRetryFirst, bootRetryMax, func(ctx context.Context) error {
+	retryUntilApplied(ctx, w.log, bootRetryFirst, bootRetryMax, "apply its boot", func(ctx context.Context) error {
 		if err := w.booted(ctx, bootID); err != nil {
 			return err
 		}
@@ -170,16 +178,16 @@ func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
 }
 
 // retryUntilApplied runs apply until it succeeds or ctx ends, waiting first, then twice as long up
-// to most, between attempts, and logging each failure at ERROR. A failure once ctx has ended is the
-// stop, and logs nothing.
-func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.Duration, apply func(context.Context) error) {
+// to most, between attempts, and logging each failure at ERROR as what the daemon could not do. A
+// failure once ctx has ended is the stop, and logs nothing.
+func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.Duration, what string, apply func(context.Context) error) {
 	wait := first
 	for attempt := 1; ; attempt++ {
 		err := apply(ctx)
 		if err == nil || ctx.Err() != nil {
 			return
 		}
-		log.Error("legion daemon could not apply its boot; retrying", "attempt", attempt, "retryIn", wait, "error", err)
+		log.Error("legion daemon could not "+what+"; retrying", "attempt", attempt, "retryIn", wait, "error", err)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():

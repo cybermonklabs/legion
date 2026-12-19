@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -18,19 +17,22 @@ import (
 // launchStarted records a process that Runtime.Spawn/Resume actually started. It runs inside the
 // machine's decision, before the locator write and before registration or ready can be handled.
 // The fact inserts the immutable launch row and splits any changed-profile step run together.
-// A fact that fails leaves the workflow running (launchUnapplied) and answers that the launch row
-// is not durable; the boot replays recorded launches whose fact no daemon applied.
+// A failure the store may clear is tried again until it lands or the daemon stops (applyLive). A
+// launch of a claim with a fact left unapplied this boot is held back (heldBack), and what is left
+// is sorted as fact_unapplied.go says (settleLive): the store's stops the daemon, and the fact's
+// own is left unapplied. Each answers that the launch row is not durable.
 func (w *workflowRuntime) launchStarted(c supervise.Claim) bool {
 	if c.Role == claim.RoleController || c.Issue == "" {
 		return false
 	}
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 	fact := intake.ClaimLaunched{Issue: c.Issue, Claim: c.Token, Generation: c.Generation, Profile: c.LaunchProfile}
-	if err := w.applyLaunch(ctx, fact); err != nil {
-		w.launchUnapplied(ctx, fact, c.Role, err)
+	f := launchFact(fact, c.Role)
+	if w.heldBack(f) {
 		return false
 	}
-	return true
+	err := w.applyLive(ctx, func(ctx context.Context) error { return w.applyLaunch(ctx, fact) })
+	return w.settleLive(ctx, launchUnappliedLine, launchFactFailedAlert, f, err)
 }
 
 func launchEventID(token claim.Token, generation uint64) string {
@@ -53,9 +55,11 @@ func (w *workflowRuntime) applyLaunch(ctx context.Context, fact intake.ClaimLaun
 // including unknown. Boot runs it before it launches any claim again (supervision.start), so a
 // launch row the stop left unapplied splits its run before the relaunch's own fact applies.
 // Replaying an old launch cannot split a later run: its start generation fences splitAtProfile.
-// A launch whose fact fails does not end the boot, as a claim's ready does not (replayTerminal):
-// the daemon goes on without it (launchUnapplied) and the replay goes on to the launches after it,
-// unless the daemon is stopping or the fact's budget ran out.
+// A launch whose fact fails for a cause of its own is left unapplied (factUnapplied), and the
+// claim's later rows, its relaunch's live fact and its ready or failure are held back for the boot
+// (heldBack), so none applies before it; the next boot replays the rows in their order. The
+// daemon's stop, a fact past its budget, or a failure that is the store's (storeFailure) ends the
+// boot, as every failure did before.
 func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Duration) error {
 	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 	facts, err := store.ReadOnly(read, w.pool, "read unapplied actual launches", func(ctx context.Context, tx pgx.Tx) ([]intake.ClaimLaunched, error) {
@@ -81,14 +85,18 @@ func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Durati
 		return err
 	}
 	for _, fact := range facts {
+		if w.heldBack(launchFact(fact, "")) {
+			continue
+		}
 		applying, stop := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 		err := w.applyLaunch(applying, fact)
+		ends := err != nil && replayEnds(ctx, applying, err)
 		stop()
+		if ends {
+			return fmt.Errorf("replay actual launch %s/%d: %w", fact.Claim, fact.Generation, err)
+		}
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
-				return fmt.Errorf("replay actual launch %s/%d: %w", fact.Claim, fact.Generation, err)
-			}
-			w.launchUnapplied(ctx, fact, "", err)
+			w.factUnapplied(ctx, launchUnappliedLine, launchFactFailedAlert, launchFact(fact, ""), err)
 		}
 	}
 	return nil

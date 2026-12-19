@@ -408,10 +408,19 @@ type workflowRuntime struct {
 	// goroutine of its own (reviewRefused).
 	readMemoMu     sync.Mutex
 	refusedReviews map[int64]bool
-	// alertedFacts is the event id of each fact of a claim's machine, a ready, a failure or a
-	// launch, this boot raised an alert of (factUnapplied), so a fact raises one alert for each
-	// boot. A fact that cannot be applied stops nothing: the next boot's replay applies it again.
-	alertedFacts sync.Map
+	// failed carries the first fact of a claim's machine whose live apply the store refused
+	// (settleLive, storeFailure). serve stops the daemon with it: the claim's state is durable, so
+	// the next boot's migrate and replay settle it. A fact that fails for a cause of its own stops
+	// nothing (factUnapplied).
+	failed chan error
+	// life ends at the daemon's stop (run's end; endLife ends it). It exists from openWorkflow on,
+	// before supervision attaches, and ends the retries of a live fact's apply (applyLive) and of
+	// an alert's publish (factUnapplied).
+	life    context.Context
+	endLife context.CancelFunc
+	// leftFacts is what this boot keeps of the facts of claims' machines it left unapplied
+	// (factUnapplied): their claims, whose later facts it holds back, and its alerts.
+	leftFacts unappliedFacts
 	// readied is the architects claimReady recorded whose waiting notices releaseReadied has not
 	// released yet.
 	readied *wakeSet[claim.Token]
@@ -596,6 +605,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w := &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log,
+		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
 		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
@@ -604,6 +614,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, receipts: receipts, ownsTransport: ownsTransport,
 	}
+	w.life, w.endLife = context.WithCancel(context.Background())
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.
 	w.defaultBranches.onHold = w.heldThroughLimit
