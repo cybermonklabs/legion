@@ -140,6 +140,8 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	// The refusal of an upload past what Dispatch takes says what to do with the file.
+	err = s.uploadRefusal(err)
 	// Only what the operator reads changes for a request its own client closed: its line says
 	// 499 and no ERROR line calls it a server fault (accesslog.ClosedByClient).
 	closed := accesslog.ClosedByClient(w, err)
@@ -545,4 +547,13 @@ func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string
 		Code:       code,
 		Error:      message,
 	})
+}
+
+// ambiguousIDError is the 409 ID_AMBIGUOUS body of an id written short that two items or more
+// carry, listing them for the caller to choose between (writeAmbiguousID). Every route that
+// resolves such an id answers it (apiRoute.answersAmbiguousID).
+type ambiguousIDError struct {
+	Candidates []refs.Candidate `json:"candidates"`
+	Code       string           `json:"code"`
+	Error      string           `json:"error"`
 }

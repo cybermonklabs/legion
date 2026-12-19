@@ -192,7 +192,7 @@ func (startup *startupState) configureRuntime() {
 	if boot.MergeWindowWorkerURL != "" {
 		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
 	}
-	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
+	// Set only when configured: a nil *oidc.VerifierSet in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
 		built.OIDC = serviceTokens
@@ -394,5 +394,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
+	built.LargeFileStorage = boot.LargeFileStorage
 	return built
 }

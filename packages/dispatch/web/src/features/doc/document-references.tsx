@@ -15,7 +15,7 @@ import {
 import { flushSync } from "react-dom";
 import { useNavigate } from "react-router-dom";
 
-import { statusGlyphElement } from "../../components/status-glyph";
+import { statusGlyphElement } from "../../components/list/status-glyph";
 import { issueReferenceName } from "../refs/issue-reference-name";
 import { isPartyRoute } from "../refs/party-references";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
