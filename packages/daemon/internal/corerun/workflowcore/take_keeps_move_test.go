@@ -3,6 +3,7 @@ package workflowcore_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -193,5 +195,23 @@ func TestAHeldTasksReleaseTakesItsMergeBehindARead(t *testing.T) {
 	}
 	if task := r.load(workflow.Event{}).Tasks[0]; task.At != merge || task.State != workflow.TaskVerifying && task.State != workflow.TaskDone {
 		t.Errorf("the task stands at place %d, %s; want its merge, place %d, verifying or done", task.At, task.State, merge)
+	}
+}
+
+// A move into verifying that no take of a merge claims fails the apply, naming the task and its
+// place: runStarts leaves such a move for the take's claim, so where no take claims it the move is
+// written by no one, and the apply must not commit as though it were. The step here moves the task
+// from the owner's acceptance into its merge, verifying, and emits no take_merge.
+func TestAMoveIntoVerifyingNoTakeClaimsFailsTheApply(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Accepting, nil)
+	before := r.load(workflow.Event{}).Tasks[0]
+	_, err := r.scripted(func(s *workflow.State) { s.Tasks[0].At, s.Tasks[0].State = 7, workflow.TaskVerifying }).
+		Apply(r.t.Context(), issueKey, "unclaimed-verifying", workflowcore.Event(issueKey, workflow.Event{}))
+	if err == nil || !strings.Contains(err.Error(), "task default") || !strings.Contains(err.Error(), "place 7") {
+		t.Fatalf("the apply answered %v, want it failed naming task default and place 7", err)
+	}
+	if task := r.load(workflow.Event{}).Tasks[0]; task.At != before.At || task.State != before.State {
+		t.Errorf("the task stands at place %d, %s after the failed apply; want place %d, %s, as before it", task.At, task.State, before.At, before.State)
 	}
 }
