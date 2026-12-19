@@ -51,6 +51,10 @@ jobs:
       - uses: ./.github/actions/setup-bazel
         with:
           test-docker: "true"
+      # Scratch only: the first runs stopped at 1.95 GB used of a 2.1 GB heap, so the server gets
+      # room and the heap steps measure what the relock needs.
+      - name: Give the Bazel server a 6 GB heap
+        run: echo "startup --host_jvm_args=-Xmx6g" >> "$HOME/.bazelrc"
       - id: relock
         name: Relock each entry
         env:
