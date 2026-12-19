@@ -4,7 +4,6 @@ parent: dispatch-server
 depends_on: [dispatch-lib, dispatch-platform, dispatch-projects, dispatch-store, clock, contracts, pgmigrate, dispatch-broadcast]
 paths:
   - packages/envoy/internal/dispatch/graphstore
-  - packages/envoy/internal/dispatch/graphcensus
   - packages/envoy/internal/dispatch/prioritystore
   - packages/envoy/internal/dispatch/workflowstore
   - packages/envoy/internal/dispatch/pmdoc/schemanodes
