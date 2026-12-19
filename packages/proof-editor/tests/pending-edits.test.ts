@@ -642,6 +642,48 @@ test("applying a refused edit this tab keeps only in memory stores its copy in I
   expect((await reader.restoreRows()).map((row) => [...row.update])).toEqual([[...update]]);
 });
 
+/** A v36.7.0 row a refusal of this tab could not park, so it keeps a parked copy in memory under
+ *  the row's old-form key; another tab's refusal then parks the stored row, which moves it to the
+ *  new form under the same client and seq. */
+async function refusalCopyWhoseRowAnotherTabParked(): Promise<{
+  artifact: string;
+  oldKey: PendingKey;
+  update: Uint8Array;
+}> {
+  const artifact = artifactId();
+  const update = edit(201, "kept in the old form");
+  await putOldFormRow({ artifactId: artifact, at: 1, clientId: 201, seq: 1, update });
+  const oldKey: PendingKey = [artifact, 201, 1];
+  await keepInMemory(artifact, [{ key: oldKey, update }], 0, alice);
+  const otherTab = await open(artifact, 9, 0, alice);
+  await otherTab.park([oldKey]);
+  otherTab.close();
+  return { artifact, oldKey, update };
+}
+
+// Apply, like Discard, reads both key forms: a park moves a row of the old form to the new form,
+// maybe after the key was read, so the old key that holds no row applies the new-form row of its
+// edit, and the memory copy goes with it. The edit is then one new row, listed once.
+test("applying a refused edit whose stored row another tab parked since leaves it listed once", async () => {
+  const { artifact, oldKey, update } = await refusalCopyWhoseRowAnotherTabParked();
+  expect((await readKeptRows(artifact, "alice")).length, "listed once before the Apply").toBe(1);
+
+  await applyKeptRows([oldKey], { deleteCount: 1, login: "alice" });
+
+  const read = await readKeptRows(artifact, "alice");
+  expect(read.map((row) => [row.parked, row.deletes, [...row.update]])).toEqual([
+    [false, 1, [...update]],
+  ]);
+});
+
+// The control of the row above: Discard of the same key, which reads both key forms, leaves
+// nothing.
+test("discarding a refused edit whose stored row another tab parked since leaves nothing", async () => {
+  const { artifact, oldKey } = await refusalCopyWhoseRowAnotherTabParked();
+  await discardPendingEdits([oldKey]);
+  expect(await readKeptRows(artifact, "alice")).toEqual([]);
+});
+
 // A page reports its count after every row it stores and every row the server acknowledges, so a
 // tally that read the whole document each time cost every keystroke of a long offline session a
 // read of every row before it. After its first count, a store keeps the count in memory and reads

@@ -1068,21 +1068,19 @@ export function applyKeptRows(
   const documents = new Set(keys.map(([storedId]) => documentOf(storedId)));
   // A client id of no tab's document, drawn as Yjs draws one.
   const [clientId = 0] = crypto.getRandomValues(new Uint32Array(1));
-  let seq = 0;
-  const copyOf = (row: PendingRow): PendingRow => {
-    seq += 1;
-    return {
-      artifactId: NEW_FORM + documentOf(row.artifactId),
-      at: row.at,
-      clientId,
-      seq,
-      update: row.update,
-      ...(row.kind === undefined ? {} : { kind: row.kind }),
-      ...(deleteCount === undefined ? {} : { deletes: deleteCount }),
-      ...(login === undefined ? {} : { login }),
-      ...(row.document === undefined ? {} : { document: row.document }),
-    };
-  };
+  // The new row of the key at `index` of `keys` takes seq `index + 1`, whatever order the reads
+  // answer in, so the new rows keep the order `keys` gives.
+  const copyOf = (row: PendingRow, index: number): PendingRow => ({
+    artifactId: NEW_FORM + documentOf(row.artifactId),
+    at: row.at,
+    clientId,
+    seq: index + 1,
+    update: row.update,
+    ...(row.kind === undefined ? {} : { kind: row.kind }),
+    ...(deleteCount === undefined ? {} : { deletes: deleteCount }),
+    ...(login === undefined ? {} : { login }),
+    ...(row.document === undefined ? {} : { document: row.document }),
+  });
   const editOf = (row: PendingRow): string => editText([row.artifactId, row.clientId, row.seq]);
   // The copy a refusal kept in this tab's memory of each named edit, in either form.
   const refusalCopies = new Map<string, MemoryRow>();
@@ -1101,10 +1099,13 @@ export function applyKeptRows(
     const copies: MemoryRow[] = [];
     const moved = (row: MemoryRow): boolean =>
       !refusalCopies.has(editOf(row)) && keys.some((key) => sameKey(row, key));
-    for (const key of keys) {
+    for (const [index, key] of keys.entries()) {
       const row = rows.find((held) => sameKey(held, key));
       if (row !== undefined && moved(row)) {
-        copies.push({ ...copyOf(row), ...(row.copy === undefined ? {} : { copy: row.copy }) });
+        copies.push({
+          ...copyOf(row, index),
+          ...(row.copy === undefined ? {} : { copy: row.copy }),
+        });
       }
     }
     memoryRows.set(artifactId, [...rows.filter((row) => !moved(row)), ...copies]);
@@ -1112,20 +1113,35 @@ export function applyKeptRows(
   const done = withDatabase(false, async (database) => {
     const transaction = database.transaction(STORE, "readwrite");
     const store = transaction.objectStore(STORE);
-    for (const key of keys) {
+    for (const [index, key] of keys.entries()) {
+      const [storedId, keyClient, keySeq] = key;
+      const take = (row: PendingRow | undefined, at: PendingKey): boolean => {
+        if (row === undefined) return false;
+        // `add`, never `put`: a key already taken aborts the transaction, which keeps the source.
+        store.add(copyOf(row, index));
+        store.delete(at);
+        return true;
+      };
+      // An edit IndexedDB holds no row of, which a refusal kept in this tab's memory, its write
+      // having failed: its new copy is stored here, where a page's restore reads it.
+      const fromCopy = (): void => {
+        const copy = refusalCopies.get(editText(key));
+        if (copy !== undefined) store.add(copyOf(copy, index));
+      };
       const found = store.get(key);
       found.onsuccess = () => {
-        const row = found.result as PendingRow | undefined;
-        if (row !== undefined) {
-          // `add`, never `put`: a key already taken aborts the transaction, which keeps the source.
-          store.add(copyOf(row));
-          store.delete(key);
+        if (take(found.result as PendingRow | undefined, key)) return;
+        if (storedId.startsWith(NEW_FORM)) {
+          fromCopy();
           return;
         }
-        // An edit IndexedDB holds no row of, which a refusal kept in this tab's memory, its write
-        // having failed: its new copy is stored here, where a page's restore reads it.
-        const copy = refusalCopies.get(editText(key));
-        if (copy !== undefined) store.add(copyOf(copy));
+        // A park moves a row of the old form to the new form, maybe after the key was read, as
+        // Discard reads it (`discardPendingEdits`).
+        const movedKey = newFormKey(storedId, keyClient, keySeq);
+        const moved = store.get(movedKey);
+        moved.onsuccess = () => {
+          if (!take(moved.result as PendingRow | undefined, movedKey)) fromCopy();
+        };
       };
     }
     await committed(transaction);
