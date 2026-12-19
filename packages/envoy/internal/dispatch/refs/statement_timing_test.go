@@ -548,23 +548,28 @@ type loaderList struct {
 	ids    []string
 }
 
-// passedBy is the list read passed loader: the ids loader's statement bound, found among the
-// statements read sent by the text loader sends for a list. It logs how many, and fails naming the
-// read and the loader when the read passed the loader no id, since the seed then holds no list a
-// graph read passes it.
+// passedBy is the list read passed loader: the ids of the statement among read's whose text and
+// arguments are the ones loader sends for those ids. The block loader's text and arguments depend
+// on the ids it is passed - a read of blocks of few documents each binds the ids alone, a read of
+// many blocks of one document binds the documents too (blockNodesAddressed) - so each candidate
+// list is rendered and compared, rather than one text rendered for no id. It logs how many, and
+// fails naming the read and the loader when the read passed the loader no id, since the seed then
+// holds no list a graph read passes it.
 func (loader timedLoader) passedBy(t *testing.T, runner *benchtime.Runner, read recordedGraphRead) loaderList {
 	t.Helper()
-	text := loader.statement(t, runner, nil).sql
 	for _, statement := range read.sent {
-		if statement.sql != text {
-			continue
-		}
 		for _, arg := range statement.args {
-			if ids, _ := arg.([]string); len(ids) > 0 {
-				t.Logf("loader list, %s (refs.Edges' %s read of %s %s): %s passed %s",
-					read.name, read.query.Direction, read.query.Kind, read.query.ID, loader.name, idCount(len(ids)))
-				return loaderList{loader: loader, read: read.name, ids: ids}
+			ids, _ := arg.([]string)
+			if len(ids) == 0 {
+				continue
 			}
+			sent := loader.statement(t, runner, ids)
+			if sent.sql != statement.sql || !reflect.DeepEqual(sent.args, statement.args) {
+				continue
+			}
+			t.Logf("loader list, %s (refs.Edges' %s read of %s %s): %s passed %s",
+				read.name, read.query.Direction, read.query.Kind, read.query.ID, loader.name, idCount(len(ids)))
+			return loaderList{loader: loader, read: read.name, ids: ids}
 		}
 	}
 	t.Fatalf("%s, refs.Edges' %s read of %s %s, passed %s no id, so the loader's pairs have no list a graph read passes it",

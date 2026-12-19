@@ -1505,7 +1505,7 @@ func blockNodesAddressed(ids []string, who model.Actor) (held string, args []any
 		return `d.node_id = $1`, []any{ids[0], VisibilityArg(who)}
 	}
 	documents := blockDocuments(ids)
-	byDocument := len(ids) >= blockNodesPerDocument*len(documents)
+	byDocument := len(documents) > 0 && len(ids) >= blockNodesPerDocument*len(documents)
 	kept := len(ids) <= blockNodesKeptPlan
 	idsExpr := `$1::text[]`
 	if kept {

@@ -54,9 +54,9 @@ var (
 // document links a block of an own document, some of them a b0 no row holds, and each citing
 // document's own row mentions the issue and an own document. A citing message for every 40 citing
 // comments and a citing ask for every 60 mention the issue from a block, as their own rows do.
-// Beside them the near issues hold 5,000 messages of two blocks and 2,500 asks of four parts that
-// link nothing, so that no table of blocks is so small that the planner reads it whole, where
-// production's hold millions of rows.
+// Beside them the near issues hold 5,000 comments of three blocks, 5,000 messages of two blocks
+// and 2,500 asks of four parts that link nothing, so that no table of blocks is so small that the
+// planner reads it whole, where production's hold millions of rows.
 //
 // Nodes reserved for the person alice, which every other reader is refused: block b1 of every 17th
 // own comment, every 19th citing comment, block c0 of every 23rd citing document and every 29th own
@@ -153,6 +153,12 @@ insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
   from generate_series(1, {citers} / 60) n;
 insert into refs (from_kind, from_id, to_kind, to_id, kind)
   select 'ask', md5('{key}-citing-ask-' || n)::uuid::text, 'issue', '{key}', 'mentions' from generate_series(1, {citers} / 60) n;
+insert into comments (id, issue_key, author, body)
+  select md5('{key}-background-comment-' || n)::uuid, 'NEAR-' || (n % {near} + 1), '{"kind":"user","id":"bob"}', 'Background comment ' || n
+  from generate_series(1, 5000) n;
+insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+  select md5('{key}-background-comment-' || n)::uuid, 'b' || b, 'comment/' || md5('{key}-background-comment-' || n)::uuid || '#b' || b, b, 'paragraph', 'sha', 'Background block', 1, now()
+  from generate_series(1, 5000) n cross join generate_series(0, 2) b;
 insert into messages (id, issue_key, author, body)
   select md5('{key}-background-message-' || n)::uuid, 'NEAR-' || (n % {near} + 1), '{"kind":"user","id":"bob"}', 'Background message ' || n
   from generate_series(1, 5000) n;

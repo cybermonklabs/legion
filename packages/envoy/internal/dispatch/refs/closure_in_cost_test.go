@@ -27,10 +27,11 @@ const targetsScans = 4
 var hiddenNodeJoin = regexp.MustCompile(`\bhidden_node(_\d+)?\.`)
 
 // The in statement of the references read (linksInQuery) reads the issue's own content in
-// proportion to the links into it, and not to the blocks that content holds. Over two shapes of
+// proportion to the links into it, and not to the blocks that content holds. Over three shapes of
 // issue (seedReferencesShape) - one whose blocks far outnumber the links into its content
-// (blockyShape), and one of the shape of the issue with the 2nd most 503s on production
-// (linkedShape) - under each plan-cache mode, its plan holds to three counts:
+// (blockyShape), one of the shape of the issue with the 2nd most 503s on production (linkedShape),
+// and a sparse issue (sparseShape), the shape nearly every read of production reads - under each
+// plan-cache mode, its plan holds to three counts:
 //
 //   - The rows it reads of the four tables of blocks, the rows every scan of them answered and its
 //     filter removed over every loop, are at most twice the rows of the five link tables that end
@@ -55,13 +56,15 @@ var hiddenNodeJoin = regexp.MustCompile(`\bhidden_node(_\d+)?\.`)
 //     of each kind for alice.
 //
 // Each statement is the one Closure sends for the reader bob, explained as the planner plans it
-// with no setting of its own (explaintest.ExplainBuffered).
+// with no setting of its own (explaintest.ExplainBuffered). The route's read runs them under the
+// generic plan (api's closureSettings), which explaintest.PlanCacheModes holds beside the plan
+// made for the values, so this test reads the plan the route runs on each shape.
 //
 // Negative control: main 2847aebb's in statement (refstest.Main2847aebbClosure), whose targets
 // hold every current block of the issue's documents and items, fails the check under each mode.
 func TestTheInStatementReadsTheIssuesBlocksOnlyWhereItsLinksEndAt(t *testing.T) {
 	t.Parallel()
-	for _, shape := range []referencesShape{blockyShape, linkedShape} {
+	for _, shape := range []referencesShape{blockyShape, linkedShape, sparseShape} {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)

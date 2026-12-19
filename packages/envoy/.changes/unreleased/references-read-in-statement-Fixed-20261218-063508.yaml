@@ -14,7 +14,10 @@ body: |-
   two of each of many documents reads them by node id rather than every block of those documents.
   The answer does not change. On production, the in statement held 36,339 own
   rows, 33,098 of them blocks, for the issue with the 3rd most 503s, and the comment loader's
-  probes of the store were 125,190 of its 194,759 buffers for the issue with the 2nd most.
+  probes of the store were 125,190 of its 194,759 buffers for the issue with the 2nd most. The
+  read's transaction now runs its statements under PostgreSQL's generic plan, which it plans once
+  a session rather than once a call: planning the in statement took 12.7 to 14.5 ms against 2.1 to
+  2.8 ms to run it on a sparse issue of a database ten times production's size.
 time: 2026-12-18T06:35:08Z
 custom:
     Issue: references-read-in-statement

@@ -4152,7 +4152,7 @@ GROUPS = [
         "TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch",
         "TestTheIssueReadAtACutSendsTheCandidateForms",
         "TestTheIssueReadRefusesAnyCountFormButNone",
-        "TestTheIssueReferencesReadRunsWithJITOff",
+        "TestTheIssueReferencesReadRunsWithJITOffAndTheGenericPlan",
         "TestTheIssueReferencesRouteListsNoDecidedBy",
         "TestTheIssuesOwnPriorityDecidesTheP0Check",
         "TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun",
