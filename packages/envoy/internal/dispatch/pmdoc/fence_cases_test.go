@@ -1,11 +1,11 @@
 package pmdoc
 
 import (
-	"encoding/json"
-	"os"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text/fencecases"
 )
 
 // fenceCaseAsk is the ask line a row of the shared fence cases writes, inside code or outside it.
@@ -36,26 +36,9 @@ var fenceCasePadding = strings.Repeat("padding ", SearchSnippetWords+1) + "\n\n"
 // The test is adapted from cybermonklabs/legion#6887 (INFRA-7366).
 func TestQuestionBlocksAndSearchSnippetsReadTheFenceCases(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../text/testdata/cases/fences.json")
-	if err != nil {
-		t.Fatalf("read the fence cases: %v", err)
-	}
-	var cases []struct {
-		Name   string `json:"name"`
-		Text   string `json:"text"`
-		Line   int    `json:"line"`
-		Reads  string `json:"reads"`
-		Fenced bool   `json:"fenced"`
-	}
-	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
-		t.Fatalf("read %d fence cases: %v", len(cases), err)
-	}
 	asks, snippets := 0, 0
-	for _, c := range cases {
-		lines := strings.Split(c.Text, "\n")
-		if c.Line < 0 || c.Line >= len(lines) {
-			t.Fatalf("%s: line %d is no line of %q", c.Name, c.Line, c.Text)
-		}
+	for _, c := range fencecases.Read(t, "../text/testdata/cases/fences.json") {
+		lines := c.Lines
 		line := lines[c.Line]
 		tree, err := Parse(c.Text)
 		if err != nil {

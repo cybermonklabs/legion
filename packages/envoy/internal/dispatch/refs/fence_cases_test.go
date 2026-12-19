@@ -2,8 +2,6 @@ package refs
 
 import (
 	"context"
-	"encoding/json"
-	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -12,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/fencecases"
 )
 
 // TestTheQuestionMapReadsTheFenceCases reads the shared fence cases
@@ -22,19 +21,7 @@ import (
 // is adapted from cybermonklabs/legion#6887 (INFRA-7366).
 func TestTheQuestionMapReadsTheFenceCases(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../text/testdata/cases/fences.json")
-	if err != nil {
-		t.Fatalf("read the fence cases: %v", err)
-	}
-	var cases []struct {
-		Name  string `json:"name"`
-		Text  string `json:"text"`
-		Line  int    `json:"line"`
-		Reads string `json:"reads"`
-	}
-	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
-		t.Fatalf("read %d fence cases: %v", len(cases), err)
-	}
+	cases := fencecases.Read(t, "../text/testdata/cases/fences.json")
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -46,10 +33,7 @@ func TestTheQuestionMapReadsTheFenceCases(t *testing.T) {
 	createReferenceIssue(t, tx, "ACME-1", "ACME")
 	asks := 0
 	for index, c := range cases {
-		lines := strings.Split(c.Text, "\n")
-		if c.Line < 0 || c.Line >= len(lines) {
-			t.Fatalf("%s: line %d is no line of %q", c.Name, c.Line, c.Text)
-		}
+		lines := c.Lines
 		if !strings.Contains(lines[c.Line], ":::ask{#q1}") {
 			continue
 		}
