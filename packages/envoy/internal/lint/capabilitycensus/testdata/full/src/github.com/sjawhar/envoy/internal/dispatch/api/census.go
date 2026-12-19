@@ -257,7 +257,7 @@ func (s *server) handleA(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleB(w http.ResponseWriter, r *http.Request) {
-	for _, err := range []error{refuseSharedRule(r.Method), refuseAfterAtCall(r.Method)} {
+	for _, err := range []error{refuseSharedRule(r.Method), refuseAfterAtCall(r.Method), s.createProject(r.Method), s.createProjectWith(r.Method, apicode.ProjectExists)} {
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -557,3 +557,30 @@ func writeRefusalDirectly(w http.ResponseWriter, r *http.Request) {
 func noRefusal(name string) error { return nil }
 
 func describe(err error) string { return err.Error() }
+
+func (s *server) createProject(name string) error {
+	if name == "raced" {
+		return projectExists(name)
+	}
+	if name == "held" {
+		return errorf(apicode.ProjectExists, "a project with this key already exists")
+	}
+	return nil
+}
+
+func projectExists(key string) error {
+	if key == "" {
+		return errorf(apicode.ProjectExists, "a project with this key already exists")
+	}
+	return errorf(apicode.ProjectExists, "a project with the key %s already exists", key)
+}
+
+func (s *server) createProjectWith(name string, code apicode.Code) error {
+	if name == "raced" {
+		return errorf(apicode.ProjectExists, "a project with this key already exists")
+	}
+	if name == "coded" {
+		return errorf(code, "a project with this key already exists")
+	}
+	return nil
+}

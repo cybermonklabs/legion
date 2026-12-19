@@ -46,8 +46,9 @@ type AccountEntry struct {
 // ReadEntry lists one Kubernetes service account whose pods may read and may write nothing: the
 // token they are minted holds the OAuth scope oauthwire.ScopeRead and the project scope
 // exchange.ProjectScopeNone, names Service and Session, and names no person and no project. Every
-// field is required. A resource server accepts such a token only where it asks to, and Dispatch
-// serves it on every GET route it classes as a read and nowhere else.
+// field is required. A resource server accepts such a token only where it asks to: Dispatch
+// serves it on each GET route it classes as a read that takes one, and on its caller-introspection
+// routes, such as POST /api/v2/me/capability-checks, and nowhere else.
 //
 // It is a list of its own, BROKER_EXCHANGE_READ_ACCOUNTS, rather than a kind of AccountEntry, so
 // that a broker of a build that predates it reads none of its entries and mints such an account

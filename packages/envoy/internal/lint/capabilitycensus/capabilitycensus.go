@@ -147,7 +147,9 @@ func (c *checker) apiNode(name string) *node {
 
 // stops resolves census over the program: the writers' walk stops, the file and type stops as walk
 // stops of the functions they hold, and each literal stop as a site stop of the one literal that
-// makes its code; and the faults of a form or a literal stop the program no longer holds.
+// makes its code; and the faults of a form or a literal stop the program no longer holds, and of
+// a site stop that counts none, or other than the refusals of its code its function or literal
+// makes.
 func (c *checker) stops(table Census) (stops, []finding) {
 	var faults []finding
 	for _, name := range append(append(slices.Sorted(maps.Keys(codeWriters)), fixedWriters...), program.AccessPredicates...) {
@@ -188,20 +190,18 @@ func (c *checker) stops(table Census) (stops, []finding) {
 	site := map[string]map[string]string{}
 	for name, codes := range table.Sites {
 		site[name] = make(map[string]string, len(codes))
-		for key, reason := range codes {
-			site[name][key] = reason
+		for key, stop := range codes {
+			site[name][key] = stop.Reason
+			for _, n := range c.named[name] {
+				faults = append(faults, c.miscounted(n, key, stop.Count)...)
+			}
 		}
 	}
 	for _, stop := range table.Literals {
-		var named []string
+		var named []*node
 		for _, n := range c.all {
-			if !n.api || n.lit == nil || n.declaring == nil || n.declaring.name != stop.In {
-				continue
-			}
-			if slices.ContainsFunc(n.refusals, func(refusal made) bool {
-				return slices.ContainsFunc(refusal.codes, func(each code) bool { return each.key() == stop.Code })
-			}) {
-				named = append(named, n.name)
+			if n.api && n.lit != nil && n.declaring != nil && n.declaring.name == stop.In && n.madeOf(stop.Code) > 0 {
+				named = append(named, n)
 			}
 		}
 		if len(named) != 1 {
@@ -213,9 +213,56 @@ func (c *checker) stops(table Census) (stops, []finding) {
 				strconv.Itoa(len(named)) + " literals, want 1: point it at the literal that makes it"})
 			continue
 		}
-		site[named[0]] = map[string]string{stop.Code: stop.Reason}
+		site[named[0].name] = map[string]string{stop.Code: stop.Reason}
+		faults = append(faults, c.miscounted(named[0], stop.Code, stop.Count)...)
 	}
 	return stops{walk: walk, site: site, route: table.Routes}, faults
+}
+
+// miscounted is the fault of a site stop of n's refusals of key that counts count where n's own
+// body makes another number of them, or that counts none: the walk drops every refusal of key n
+// makes, so a stop that counts fewer would drop a refusal its reason was not written for.
+func (c *checker) miscounted(n *node, key string, count int) []finding {
+	made := n.madeOf(key)
+	if made == count && count > 0 {
+		return nil
+	}
+	named := key
+	if key == "" {
+		named = unreadable.String()
+	}
+	advice := uncountedAdvice
+	if made <= count {
+		advice = overcountedAdvice
+	}
+	return []finding{c.findingAt(n, n.name+": the site stop of its refusals of "+named+" counts "+strconv.Itoa(count)+", and it makes "+strconv.Itoa(made)+": "+advice)}
+}
+
+const (
+	uncountedAdvice = "a site stop holds only the refusals it counts, so make each one it does not hold a rule the route's judge reaches (call the predicate that decides it " +
+		"from the judge, or name it at-call with ruleAtCallOf), or count it in the stop (capabilitycensus.Stops) where the stop's reason holds for it too"
+	overcountedAdvice = "set the stop's count (capabilitycensus.Stops) to the refusals it still makes, or take the stop off where it makes none"
+)
+
+// madeOf is how many places of n's own body make a refusal of key: a call of a constructor that
+// makes it on two paths is one place, and each refusal of a function read from its summary alone,
+// which holds no position, is a place of its own.
+func (n *node) madeOf(key string) int {
+	var places []token.Pos
+	made := 0
+	for _, refusal := range n.refusals {
+		if !slices.ContainsFunc(refusal.codes, func(each code) bool { return each.key() == key }) {
+			continue
+		}
+		if refusal.at.IsValid() {
+			if slices.Contains(places, refusal.at) {
+				continue
+			}
+			places = append(places, refusal.at)
+		}
+		made++
+	}
+	return made
 }
 
 // declaredElsewhere reports whether a function of another package the census names, such as an

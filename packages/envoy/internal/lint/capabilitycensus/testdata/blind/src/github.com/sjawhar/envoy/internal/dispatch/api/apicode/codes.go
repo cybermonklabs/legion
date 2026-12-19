@@ -30,6 +30,7 @@ var (
 	ParentContended       = both("PARENT_CONTENDED", http.StatusConflict)
 	ParentInput           = both("PARENT_INPUT", http.StatusBadRequest)
 	PreconditionFailed    = both("PRECONDITION_FAILED", http.StatusConflict)
+	ProjectExists         = both("PROJECT_EXISTS", http.StatusConflict)
 	ProjectScope          = both("PROJECT_SCOPE", http.StatusForbidden)
 	SpecForm              = both("SPEC_FORM", http.StatusConflict)
 )

@@ -95,10 +95,11 @@ func atCallStep(atCall *ruleAtCall) stepVerdict {
 }
 
 // capabilityJudge runs the rules a route's handler runs, in its order, for a step judgeStep has
-// held to the route's layers and whose targets the caller reads: it answers nothing for a step
-// its call would make, a *ruleAtCall for the first rule it cannot judge, and the error the write
-// answers for the first rule that refuses, or a failure, which judgeStep tells apart by its
-// status. It is registered as a method expression, such as (*server).judgeIssuePatch.
+// held to the route's layers and whose targets the caller reads (or, for a route of
+// targetsReadByJudge, whose targets it reads itself where its handler first reads): it answers
+// nothing for a step its call would make, a *ruleAtCall for the first rule it cannot judge, and the
+// error the write answers for the first rule that refuses, or a failure, which judgeStep tells
+// apart by its status. It is registered as a method expression, such as (*server).judgeIssuePatch.
 type capabilityJudge func(s *server, ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error)
 
 // capabilityJudges is the judge of each route a capability check judges, by "<METHOD> /api/v2
@@ -119,15 +120,46 @@ func declareCapabilityJudge(route string, judge capabilityJudge) bool {
 	return true
 }
 
+// targetsReadByJudge are the routes whose handler runs rules on its caller or its body before its
+// first read, so that their call refuses on such a rule whatever its targets are: their judge reads
+// the step's targets itself, after those rules (stepTargetsReadable), and judgeStep does not read
+// them first. Each is declared once, in the file of its judge (declareTargetsReadByJudge).
+var targetsReadByJudge = map[string]bool{}
+
+// declareTargetsReadByJudge declares that route's judge reads its step's targets itself. It
+// answers true, for a package-level var, and panics for a route declared twice.
+func declareTargetsReadByJudge(route string) bool {
+	if targetsReadByJudge[route] {
+		panic("api: a second declaration that its judge reads the targets of " + route)
+	}
+	targetsReadByJudge[route] = true
+	return true
+}
+
+// errStepTargetUnreadable is a judge's answer that a target of its step is missing or unreadable
+// to the caller, which judgeStep answers at-call TARGET_NOT_READABLE.
+var errStepTargetUnreadable = errors.New("a target of the step is missing or unreadable to its caller")
+
+// stepTargetsReadable is the read of step's targets (readStepTargets) for a judge of
+// targetsReadByJudge, at the place its handler first reads: errStepTargetUnreadable where the
+// caller cannot read one.
+func (s *server) stepTargetsReadable(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) error {
+	readable, err := s.readStepTargets(ctx, q, caller, step)
+	if err == nil && !readable {
+		return errStepTargetUnreadable
+	}
+	return err
+}
+
 // judgeStep judges planned for caller on q, the check's read-only transaction: the predicates of
 // the layers routeLayers wraps the route's handler in, in the order a request meets them and under
 // the same conditions on the route's fields, then the read of the path's targets, where the
-// handler's first read stands, then judge. The first refusal is the step's denial, with the code
-// and message the call answers, in the version of r, the capability request (handlerRefusalOf); a
-// refusal of the call's body is at-call INPUT_REFUSED, and a target the call would answer as not
-// found, or that the caller cannot read, at-call TARGET_NOT_READABLE. A refusal of 500 or more is
-// no verdict but the check's own failure, and so is a judge that answers both a rule at call and an
-// error.
+// handler's first read stands (the judge's own, for a route of targetsReadByJudge), then judge.
+// The first refusal is the step's denial, with the code and message the call answers, in the
+// version of r, the capability request (handlerRefusalOf); a refusal of the call's body is at-call
+// INPUT_REFUSED, and a target the call would answer as not found, or that the caller cannot read,
+// at-call TARGET_NOT_READABLE. A refusal of 500 or more is no verdict but the check's own failure,
+// and so is a judge that answers both a rule at call and an error.
 func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, caller ruleCaller, planned plannedStep, judge capabilityJudge) (verdict stepVerdict, err error) {
 	defer func() {
 		if err == nil && !verdict.stated {
@@ -225,17 +257,21 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 		}
 		step.decoded = decoded
 	}
-	readable, err = s.readStepTargets(ctx, q, caller, step)
-	if err != nil {
-		return stepVerdict{}, err
-	}
-	if !readable {
-		return unreadableTargetStep(), nil
+	if !targetsReadByJudge[route.Method+" "+route.Pattern] {
+		readable, err = s.readStepTargets(ctx, q, caller, step)
+		if err != nil {
+			return stepVerdict{}, err
+		}
+		if !readable {
+			return unreadableTargetStep(), nil
+		}
 	}
 	atCall, err := judge(s, ctx, q, caller, step)
 	switch {
 	case atCall != nil && err != nil:
 		return stepVerdict{}, fmt.Errorf("the judge of %s %s answered a rule at call and an error: %w", route.Method, route.Pattern, err)
+	case errors.Is(err, errStepTargetUnreadable):
+		return unreadableTargetStep(), nil
 	case err != nil:
 		return refused(err)
 	case atCall != nil:

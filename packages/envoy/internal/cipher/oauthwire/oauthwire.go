@@ -42,12 +42,14 @@ const (
 	ScopeDispatch = "dispatch"
 	// ScopeRead is the OAuth scope of a token that only reads: one a read entry
 	// (BROKER_EXCHANGE_READ_ACCOUNTS) mints, and one any trade narrows to reading because it
-	// asked for this scope. Such a token writes nothing and reads only the routes a resource
-	// server classes as reads, which Dispatch does and every other service refuses
-	// (ciphertoken). The exchange client is registered for it, and a trade that names it keeps
-	// the identity it would have had and holds this scope beside one of the narrowed project
-	// scopes (ProjectScopeReadNamed, ProjectScopeReadPerson, ProjectScopeReadNone). A read
-	// entry's trade that names no scope holds it beside ProjectScopeNone, as before.
+	// asked for this scope. Such a token writes nothing: a resource server serves it only on the
+	// routes it classes as reads and on those that answer the caller about itself, which Dispatch
+	// does (its caller-introspection routes, such as POST /api/v2/me/capability-checks, judge a
+	// call and make none), and every other service refuses it (ciphertoken). The exchange client
+	// is registered for it, and a trade that names it keeps the identity it would have had and
+	// holds this scope beside one of the narrowed project scopes (ProjectScopeReadNamed,
+	// ProjectScopeReadPerson, ProjectScopeReadNone). A read entry's trade that names no scope
+	// holds it beside ProjectScopeNone, as before.
 	ScopeRead = "read"
 	// ScopeApprove is the one OAuth scope of the token the broker mints for a person's approve
 	// grant and spends through its proxy. Beside the project scope person it is an approve-only

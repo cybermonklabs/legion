@@ -13,21 +13,35 @@ type Census struct {
 	Files map[string]string
 	// Types are the types of package api whose methods the walk does not enter, by name.
 	Types map[string]string
-	// Sites are the refusals the census does not count, by the function that makes each and its
+	// Sites are the refusals the census does not count, by the function that makes them and their
 	// code; an access predicate's not-found is keyed by the predicate's name, and a function that
-	// resolves a path value by "" for each code it makes.
-	Sites map[string]map[string]string
-	// Literals are the site stops at one refusal of a function literal, named by the function that
-	// declares it and the code it makes, since a literal's name holds its line.
+	// resolves a path value by "" for each code it makes. A stop holds only as many refusals of its
+	// code as it counts, each one whose code the function's own body names, since its reason was
+	// written for those: a function that makes another number of them is reported, and a refusal
+	// whose code a parameter brings is counted as any other, so one added beside them cannot pass
+	// unseen.
+	Sites map[string]map[string]SiteStop
+	// Literals are the site stops at the refusals of a code that one function literal makes, named
+	// by the function that declares it and the code, since a literal's name holds its line.
 	Literals []LiteralStop
 	// Routes are the (route, function) pairs the census does not count on that route, by the route
 	// ("<METHOD> <pattern>") and the function.
 	Routes map[string]map[string]RouteStop
 }
 
-// LiteralStop is a site stop at the refusal of code that one function literal In declares makes.
+// SiteStop is a site stop: how many refusals of its code its function makes, and why the census
+// counts none of them.
+type SiteStop struct {
+	Count  int
+	Reason string
+}
+
+// LiteralStop is a site stop at the Count refusals of Code that one function literal In declares
+// makes.
 type LiteralStop struct {
-	In, Code, Reason string
+	In, Code string
+	Count    int
+	Reason   string
 }
 
 // RouteStop is a stop of the census at a (route, entry) or (route, rule) pair. AtCall names the
@@ -83,53 +97,55 @@ var walkStops = map[string]string{
 }
 
 // siteStops are the refusals of the server the census does not count, by the function that makes
-// each and its code (an access predicate's not-found by the predicate's name).
-var siteStops = map[string]map[string]string{
-	"api.lockPatchOwnersAndParent": {"PARENT_CONTENDED": "a bounded retry whose target another writer moved at every attempt, which no read can judge"},
-	"api.server.planStatusChange":  {"PARENT_CONTENDED": "a bounded retry whose target another writer moved at every attempt, which no read can judge"},
+// them and their code (an access predicate's not-found by the predicate's name), each with how
+// many of them the function makes: the reason holds for those alone, so a function that makes
+// another number of them is reported, a refusal of the same code added beside them included.
+var siteStops = map[string]map[string]SiteStop{
+	"api.lockPatchOwnersAndParent": {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt, which no read can judge"}},
+	"api.server.planStatusChange":  {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt, which no read can judge"}},
 	"api.server.answerContendedClaim": {
-		"CLAIM_CONTENDED": "a bounded retry whose claim holder another writer moved at every attempt, which no read can judge",
+		"CLAIM_CONTENDED": {Count: 1, Reason: "a bounded retry whose claim holder another writer moved at every attempt, which no read can judge"},
 	},
-	"api.server.recordResultWithFreshWords": {"CHECK_CONTENDED": "a bounded retry whose check another writer reworded at every attempt, which no read can judge"},
-	"api.server.writeComment":               {"ROUTE_CHANGED": "a bounded retry whose delivery route another writer moved at every attempt (resolveThenLock), which no read can judge"},
-	"api.server.deliverMessageResuming":     {"MESSAGE_TARGET_CHANGED": "a bounded retry whose target another writer moved at every attempt (resolveThenLock), which no read can judge"},
-	"api.server.writeIssue":                 {"RANK_CONTENDED": "a bounded retry whose board placement another writer moved at every attempt, which no read can judge"},
+	"api.server.recordResultWithFreshWords": {"CHECK_CONTENDED": {Count: 1, Reason: "a bounded retry whose check another writer reworded at every attempt, which no read can judge"}},
+	"api.server.writeComment":               {"ROUTE_CHANGED": {Count: 1, Reason: "a bounded retry whose delivery route another writer moved at every attempt (resolveThenLock), which no read can judge"}},
+	"api.server.deliverMessageResuming":     {"MESSAGE_TARGET_CHANGED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt (resolveThenLock), which no read can judge"}},
+	"api.server.writeIssue":                 {"RANK_CONTENDED": {Count: 1, Reason: "a bounded retry whose board placement another writer moved at every attempt, which no read can judge"}},
 	"api.writeReasoningNodes": {
-		"NODE_GONE": "the store's write finds the document a lens stands on removed while the write waited for the issue's owner lock (graphstore.NoDocumentRowError), another writer's change, which no read can judge",
+		"NODE_GONE": {Count: 1, Reason: "the store's write finds the document a lens stands on removed while the write waited for the issue's owner lock (graphstore.NoDocumentRowError), another writer's change, which no read can judge"},
 	},
 	"api.server.syncProjectSources": {
-		"SOURCE_NOT_FOUND": "the import's own listing of the project's sources, which the sync reaches only after projectSourcesRefusal read them: only another writer's removal of every source in between makes it refuse, which no read can judge",
+		"SOURCE_NOT_FOUND": {Count: 1, Reason: "the import's own listing of the project's sources, which the sync reaches only after projectSourcesRefusal read them: only another writer's removal of every source in between makes it refuse, which no read can judge"},
 	},
 	"api.writeExternalLinks": {
-		"EXTERNAL_LINK_TAKEN": "the unique index's own branch, the answer to a race after refuseTakenExternalLinks read the links' owners in the write's read phase",
+		"EXTERNAL_LINK_TAKEN": {Count: 1, Reason: "the unique index's own branch, the answer to a race after refuseTakenExternalLinks read the links' owners in the write's read phase"},
 	},
 	"api.server.createProjectFrom": {
-		"PROJECT_EXISTS": "each unique index's own branch, the answer to a race after heldProjectKeyRefusal read both rows the indexes guard in the write's transaction",
+		"PROJECT_EXISTS": {Count: 2, Reason: "each unique index's own branch, the answer to a race after heldProjectKeyRefusal read both rows the indexes guard in the write's transaction"},
 	},
-	"api.markStatusChangeFinished":   {"KEY_IN_FLIGHT": keyedReason},
-	"api.server.resumedStatusChange": {"KEY_IN_FLIGHT": keyedReason},
+	"api.markStatusChangeFinished":   {"KEY_IN_FLIGHT": {Count: 1, Reason: keyedReason}},
+	"api.server.resumedStatusChange": {"KEY_IN_FLIGHT": {Count: 1, Reason: keyedReason}},
 	"api.server.readIssueCreate": {
-		"access.CredentialCovers": "the read of the body-named project, a target readStepTargets judges, which answers at-call TARGET_NOT_READABLE where it is missing or unreadable",
+		"access.CredentialCovers": {Count: 1, Reason: "the read of the body-named project, a target readStepTargets judges, which answers at-call TARGET_NOT_READABLE where it is missing or unreadable"},
 	},
 	"api.FindNodeUnderIssue": {
-		"NOT_FOUND": "the read of a lens's on or triggered_by, a body-named row readStepTargets judges as a target, which answers a missing node and one the caller may not see alike",
+		"NOT_FOUND": {Count: 2, Reason: "the read of a lens's on or triggered_by, a body-named row readStepTargets judges as a target, which answers an address that decodes to no node, a missing node and one the caller may not see alike"},
 	},
 	// The resolution of a path's targets, which judgeStep answers through the same cores: their
 	// not-found answer and the caller's read rule alone. Each other refusal they make or reach
 	// counts as a rule of each route whose handler reaches them.
-	"api.server.resolvePathValue":       {"": targetReason},
-	"api.server.requireIssueV2":         {"ISSUE_NOT_FOUND": targetReason},
-	"api.server.requireAskV2":           {"ASK_NOT_FOUND": targetReason},
-	"api.server.askV2ByID":              {"ASK_NOT_FOUND": targetReason},
-	"api.server.requireCommentV2":       {"COMMENT_NOT_FOUND": targetReason},
-	"api.server.requireMessageV2":       {"MESSAGE_NOT_FOUND": targetReason},
-	"api.server.requireResultV2":        {"RESULT_NOT_FOUND": targetReason},
-	"api.readRetractedResult":           {"RESULT_NOT_FOUND": targetReason},
-	"api.loadArtifactRowByIDWith":       {"ARTIFACT_NOT_FOUND": targetReason},
-	"api.server.loadProject":            {"PROJECT_NOT_FOUND": targetReason},
-	"api.server.callerReads":            {"api.viewerReads": targetReason},
-	"api.server.documentsHiddenFrom":    {"api.viewerReads": targetReason},
-	"api.server.readsDocumentProjectOf": {"api.viewerReads": targetReason},
+	"api.server.resolvePathValue":       {"": {Count: 1, Reason: targetReason}},
+	"api.server.requireIssueV2":         {"ISSUE_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireAskV2":           {"ASK_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.askV2ByID":              {"ASK_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireCommentV2":       {"COMMENT_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireMessageV2":       {"MESSAGE_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireReadMessageV2":   {"MESSAGE_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireResultV2":        {"RESULT_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.readRetractedResult":           {"RESULT_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.loadArtifactRowByIDWith":       {"ARTIFACT_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.loadProject":            {"PROJECT_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.callerReads":            {"api.viewerReads": {Count: 1, Reason: targetReason}},
+	"api.server.readsDocumentProjectOf": {"api.viewerReads": {Count: 1, Reason: targetReason}},
 }
 
 // targetReason is why the census does not count the not-found answer of a path target, and the
@@ -139,14 +155,15 @@ const targetReason = "the resolution of a path target, which judgeStep reads thr
 // keyedReason is why the census does not count the keyed layer's refusals.
 const keyedReason = "the keyed layer's refusal of a request whose Idempotency-Key another request holds, which no step sends"
 
-// literalStops are site stops at one refusal of a function literal, named by the function that
-// declares it and the code it makes, since a literal's name holds its line.
+// literalStops are site stops at the refusals of one function literal, named by the function that
+// declares it and the code it makes, since a literal's name holds its line, each with how many of
+// them the literal makes, held to that count as a site stop is.
 var literalStops = []LiteralStop{
-	{"api.queueDeletedPostSettlement", "DELETE_CONTENDED", "the settle's Query callback refuses a send another writer moved while the delete was written, which no read can judge"},
-	{"api.server.commentActionAs", "ALREADY_ACTIONED", "the update's Exec callback answers a race over its affected-row count; the inline check of a decided suggestion before it is the stored-row rule"},
-	{"api.queueRequestKeyRecovery", "KEY_IN_FLIGHT", keyedReason},
-	{"api.queueStatusChangeStep", "KEY_IN_FLIGHT", keyedReason},
-	{"api.server.refuseUploadToAClosedIssue", "ISSUE_NOT_FOUND", "the upload gate's not-found of its issue is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
+	{"api.queueDeletedPostSettlement", "DELETE_CONTENDED", 1, "the settle's Query callback refuses a send another writer moved while the delete was written, which no read can judge"},
+	{"api.server.commentActionAs", "ALREADY_ACTIONED", 1, "the update's Exec callback answers a race over its affected-row count; the inline check of a decided suggestion before it is the stored-row rule"},
+	{"api.queueRequestKeyRecovery", "KEY_IN_FLIGHT", 1, keyedReason},
+	{"api.queueStatusChangeStep", "KEY_IN_FLIGHT", 1, keyedReason},
+	{"api.server.refuseUploadToAClosedIssue", "ISSUE_NOT_FOUND", 1, "the upload gate's not-found of its issue is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
 }
 
 // routeStops are the (route, entry) and (route, rule) pairs the census does not count on that

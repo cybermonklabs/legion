@@ -258,6 +258,15 @@ var matrixDirectCorrection = matrixMessagesWant(matrixIssuesGate, wantDenied("NO
 	"project-scoped": wantDenied("PROJECT_SCOPE"),
 })
 
+// matrixPrivateMessageCorrection is a correction of a message of the private project, which the
+// broker's session wrote and only the browser sign-in reads: 403 NOT_AUTHOR to the browser
+// sign-in, 403 PROJECT_SCOPE to the project-scoped class by the project check, and to each other
+// class, the classes writing as its author included, the answer of a missing message, which the
+// call gives before its author rule.
+var matrixPrivateMessageCorrection = matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{
+	"browser": wantDenied("NOT_AUTHOR"), "project-scoped": wantDenied("PROJECT_SCOPE"),
+})
+
 // The prose the call carries and the check leaves out, as a client sends no prose to a check.
 var (
 	matrixPostBody = map[string]any{"body": "A post the matrix makes."}
@@ -304,7 +313,7 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		want: matrixMessagesWant(matrixIssuesGate, wantDenied("REPLY_FORBIDDEN"), nil)},
 	{tool: "dispatch_message", state: "delivery-reply-to-a-missing-message",
 		targets: map[string]string{"in_reply_to": capabilityMissingID}, withheld: matrixPostBody,
-		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), nil)},
+		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantDenied("REPLY_FORBIDDEN")})},
 
 	{tool: "dispatch_send_to_agent", state: "send", traced: true,
 		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw"}, withheld: matrixPostBody,
@@ -336,7 +345,7 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		want: matrixSessionAuthorWant(wantDenied("POST_DELETED"))},
 	{tool: "dispatch_edit_message", state: "private-message",
 		targets: map[string]string{"message": matrixMessageID(matrixPrivateMessage)}, withheld: matrixEditBody,
-		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantDenied("NOT_AUTHOR"), "project-scoped": wantDenied("PROJECT_SCOPE")})},
+		want: matrixPrivateMessageCorrection},
 	{tool: "dispatch_edit_message", state: "actor-of-another-session",
 		targets: map[string]string{"message": matrixMessageID(matrixMismatchMessage)}, policy: map[string]any{"actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession}, withheld: matrixEditBody,
@@ -370,6 +379,9 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_delete_message", state: "missing-message",
 		targets: map[string]string{"message": capabilityMissingID},
 		want:    matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), matrixUnreadableTarget)},
+	{tool: "dispatch_delete_message", state: "private-message",
+		targets: map[string]string{"message": matrixMessageID(matrixPrivateMessage)},
+		want:    matrixPrivateMessageCorrection},
 }
 
 var _ = capabilityMatrixStates{

@@ -758,6 +758,7 @@ go_library(
         "route_api_v2_source-maps_{file}+get.go",
         "route_api_v2_users+get.go",
         "route_api_v2_words+get.go",
+        "route_declarations.go",
         "routes_shapes.go",
         "routes_table.go",
         "routes_versions.go",

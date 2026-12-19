@@ -22,12 +22,14 @@ var planted = Census{
 		"api.visibleProjects":    "a viewer filter: it leaves out what the viewer may not read and refuses nothing",
 		"api.server.notifyLater": "work after the commit, which no step meets",
 	},
-	Sites: map[string]map[string]string{
-		"api.server.handleA":         {"PARENT_CONTENDED": "only another writer's concurrent change decides it"},
-		"api.refuseHiddenMention":    {"api.viewerReads": "the read of a target readStepTargets judges"},
-		"api.server.requireDocument": {"NOT_FOUND": "the resolution of a path's target, which judgeStep answers through the same core"},
+	Sites: map[string]map[string]SiteStop{
+		"api.server.handleA":           {"PARENT_CONTENDED": {Count: 1, Reason: "only another writer's concurrent change decides it"}},
+		"api.refuseHiddenMention":      {"api.viewerReads": {Count: 1, Reason: "the read of a target readStepTargets judges"}},
+		"api.server.requireDocument":   {"NOT_FOUND": {Count: 1, Reason: "the resolution of a path's target, which judgeStep answers through the same core"}},
+		"api.server.createProject":     {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
+		"api.server.createProjectWith": {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
 	},
-	Literals: []LiteralStop{{In: "api.server.retryWrite", Code: "PARENT_CONTENDED", Reason: "a bounded retry whose target moved at every attempt"}},
+	Literals: []LiteralStop{{In: "api.server.retryWrite", Code: "PARENT_CONTENDED", Count: 1, Reason: "a bounded retry whose target moved at every attempt"}},
 	Routes: map[string]map[string]RouteStop{
 		"POST /api/v2/plant/a": {
 			"api.refuseAfterAtCall": {Reason: "the handler reaches it only after checkProvedByCI", AtCall: "api.checkProvedByCI"},
@@ -63,14 +65,19 @@ const (
 // persisting are what the census reports whatever the judges reach: a rule the handler makes
 // inline, which no judge can call; a rule two calls deep that a judge names at-call through the
 // function above it, whose other route reaches it alone; a rule two routes share that one judge
-// reaches; a rule after a route stop's at-call that the other route reaches with no stop; and a
-// general route stop whose at-call the route's judge never names.
+// reaches; a rule after a route stop's at-call that the other route reaches with no stop; a
+// general route stop whose at-call the route's judge never names; a site stop whose function
+// makes a second refusal of its code beside the one the stop counts, a call of a constructor that
+// makes the code on two paths, which counts once; and a refusal of a stopped code that a
+// parameter brings, which no site stop holds.
 var persisting = []string{
 	reported(census, 171, routeC+": the route stop of api.refuseLateRule ends the step at api.refuseNeverNamed, which the route's judge does not name at-call"),
 	handler(census, 188, routeA, "api.server.handleA", "409 ISSUE_CLAIMED, 409 ISSUE_CLOSED") + "; the handler makes it inline",
 	handler(census, 451, routeB, "api.refuseSharedRule", "409 ALREADY_ACTIONED"),
 	handler(census, 518, routeA, "api.refuseBeneath", "403 PROJECT_SCOPE"),
 	handler(census, 532, routeB, "api.refuseAfterAtCall", "409 ISSUE_CLAIMED"),
+	reported(census, 561, "api.server.createProject: the site stop of its refusals of PROJECT_EXISTS counts 1, and it makes 2"),
+	handler(census, 578, routeB, "api.server.createProjectWith", "409 PROJECT_EXISTS"),
 }
 
 // While no judge reaches a rule, the census reports each shape of "makes a refusal" and each
@@ -117,6 +124,8 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 		persisting[3],
 		handler(census, 525, routeA, "api.checkProvedByCI", "409 CHECK_PROVED_BY_CI"),
 		persisting[4],
+		persisting[5],
+		persisting[6],
 		reported(census, 6, noMatrix),
 		handler(plantstore, 112, routeC, "plantstore.Store.Stamp", "409 PRECONDITION_FAILED; beneath it plantstore.Store.Stamp (internal/dispatch/plantstore/store.go:112) 409 PRECONDITION_FAILED"),
 		handler(plantstore, 126, routeC, "plantstore.Store.Visibility", "409 PRECONDITION_FAILED; beneath it plantstore.Store.Visibility (internal/dispatch/plantstore/store.go:126) 409 PRECONDITION_FAILED"),
@@ -136,7 +145,7 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 func TestOnceEachJudgeReachesWhatAJudgeMayOnlyTheWrongOnesAreReported(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(planted), linttest.Unmatched, apiTree),
-		persisting[0], persisting[1], persisting[2], persisting[3], persisting[4],
+		persisting[0], persisting[1], persisting[2], persisting[3], persisting[4], persisting[5], persisting[6],
 		reported(census, 6, noMatrix),
 		reported(judges, 55, "api.server.judgeA names at-call api.writeRefusalDirectly, which takes an http.ResponseWriter"),
 		reported(judges, 56, "api.server.judgeA names at-call api.noRefusal, a function of package api that makes no refusal"),
@@ -149,7 +158,9 @@ func TestOnceEachJudgeReachesWhatAJudgeMayOnlyTheWrongOnesAreReported(t *testing
 // A stop that names a function or a route the program does not hold is reported, at the clause of
 // the package it names, so a rename cannot leave one behind: a walk stop, a site stop and a route
 // stop of a function of api, a walk stop of a function of another package, a route stop's route;
-// and a literal stop is reported at its function where it names no literal that makes its code.
+// a literal stop is reported at its function where it names no literal that makes its code; and a
+// site stop, of a function or of a literal, that counts more refusals of its code than it makes,
+// or counts none, is reported at it.
 func TestAStaleStopIsReported(t *testing.T) {
 	t.Parallel()
 	stale := planted
@@ -157,15 +168,24 @@ func TestAStaleStopIsReported(t *testing.T) {
 	stale.Walk["api.renamedAway"] = "gone"
 	stale.Walk["plantstore.Store.Renamed"] = "gone"
 	stale.Sites = maps.Clone(planted.Sites)
-	stale.Sites["api.server.renamedAway"] = map[string]string{"ISSUE_CLOSED": "gone"}
-	stale.Literals = append(append([]LiteralStop{}, planted.Literals...), LiteralStop{In: "api.server.handleB", Code: "ISSUE_CLOSED", Reason: "gone"})
+	stale.Sites["api.server.renamedAway"] = map[string]SiteStop{"ISSUE_CLOSED": {Count: 1, Reason: "gone"}}
+	stale.Sites["api.server.requireDocument"] = map[string]SiteStop{"NOT_FOUND": {Count: 2, Reason: "one of them gone"}}
+	stale.Sites["api.server.handleB"] = map[string]SiteStop{"ISSUE_CLOSED": {Reason: "a stop written with no count"}}
+	stale.Literals = []LiteralStop{
+		{In: "api.server.retryWrite", Code: "PARENT_CONTENDED", Count: 2, Reason: "one of them gone"},
+		{In: "api.server.handleB", Code: "ISSUE_CLOSED", Count: 1, Reason: "gone"},
+	}
 	stale.Routes = maps.Clone(planted.Routes)
 	stale.Routes["POST /api/v2/plant/gone"] = map[string]RouteStop{}
 	stale.Routes[routeA] = withStops(planted.Routes[routeA], map[string]RouteStop{"api.renamedAway": {Reason: "gone"}})
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(stale), linttest.Unmatched, apiTree),
 		persisting[0], persisting[1],
+		reported(census, 259, "api.server.handleB: the site stop of its refusals of ISSUE_CLOSED counts 0, and it makes 0"),
 		reported(census, 259, "the site stop of api.server.handleB's function literal that makes ISSUE_CLOSED names 0 literals, want 1"),
-		persisting[2], persisting[3], persisting[4],
+		persisting[2],
+		reported(census, 479, "api.server.requireDocument: the site stop of its refusals of NOT_FOUND counts 2, and it makes 1"),
+		reported(census, 494, "the function literal at internal/dispatch/api/census.go:494 in api.server.retryWrite: the site stop of its refusals of PARENT_CONTENDED counts 2, and it makes 1"),
+		persisting[3], persisting[4], persisting[5], persisting[6],
 		reported(census, 6, routeA+": the route stop of api.renamedAway names no function"),
 		reported(census, 6, "a route stop names POST /api/v2/plant/gone, a route the census does not cover"),
 		reported(census, 6, noMatrix),

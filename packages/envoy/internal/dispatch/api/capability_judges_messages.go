@@ -20,6 +20,7 @@ var (
 	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/messages", (*server).judgeIssueMessage)
 	_ = declareCapabilityJudge("POST /api/v2/agents/{session_id}/messages", (*server).judgeAgentMessage)
 	_ = declareCapabilityJudge("POST /api/v2/messages/{id}/replies", (*server).judgeMessageReply)
+	_ = declareTargetsReadByJudge("POST /api/v2/messages/{id}/replies")
 	_ = declareCapabilityJudge("PATCH /api/v2/messages/{id}", (*server).judgeMessageEdit)
 	_ = declareCapabilityJudge("DELETE /api/v2/messages/{id}", (*server).judgeMessageDelete)
 )
@@ -99,12 +100,16 @@ func (s *server) judgeMessageCreate(ctx context.Context, q queryer, actor model.
 }
 
 // judgeMessageReply judges a step of POST /api/v2/messages/{id}/replies as replyMessageV2 answers
-// it: a bearer caller, then answerMessageDelivery's rules in its order, reading on q with no lock
+// it: a bearer caller, which the write checks before it reads the message, then the message
+// (stepTargetsReadable), then answerMessageDelivery's rules in its order, reading on q with no lock
 // what the write reads under the issue's and the attempt's. Whether a session the attempt does not
 // name may answer it is the Envoy listener's to say (lookUpRoleHolderReply, keptMessageReplier),
 // which no transaction may wrap, so such a reply is at-call.
 func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	if err := bearerCallerRefusal(!caller.human, apicode.ReplyForbidden, "reply requires an agent bearer token"); err != nil {
+		return nil, err
+	}
+	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
 		return nil, err
 	}
 	input := step.decoded.body.(messageReplyInput)

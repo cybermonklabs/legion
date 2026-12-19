@@ -37,10 +37,11 @@ package api
 //     traced fails the case on a pg_advisory or owner_lock statement
 //     in the check's transaction. want gives each class's verdict: wantAllowed() (the call answers
 //     2xx), wantDenied(code) (the call answers that code, a 4xx, with the step's message),
-//     wantRuleAtCall(code), wantTargetNotReadable(), or wantGap(reason) (no step, and no call is
+//     wantRuleAtCall(code), wantTargetNotReadable() (the call answers its not-found, or 2xx for a
+//     target the class may write but not read), or wantGap(reason) (no step, and no call is
 //     made). A class a layer refuses before the route's handler expects that layer's denial; the
-//     classes are capabilityMatrixClasses. The cases of one tool and class run in order on one pair
-//     of servers, so a case targets rows no other case of its tool writes.
+//     classes are capabilityMatrixClasses. The cases of one tool and class run in order on one
+//     pair of servers, so a case targets rows no other case of its tool writes.
 //
 //   - The family's top-level test is TestCapabilityMatrix<Family>, whose body is
 //     runCapabilityMatrix(t, "<family>"), listed in BUILD.bazel's CAPABILITY. Its subtests are
@@ -327,6 +328,14 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 		_ = json.Unmarshal([]byte(call.body), &refusal)
 		if call.status < http.StatusBadRequest || call.status >= http.StatusInternalServerError || call.code != step.Code || refusal.Error != step.Message {
 			t.Errorf("%s: the step is denied %s %q, and its call answered %d %s", what, step.Code, step.Message, call.status, call.body)
+		}
+	case "at-call":
+		// A target the caller cannot read is its call's not-found, or its success for a target the
+		// class may write but not read; any other answer is a rule the call meets before it reads the
+		// target, which the step must answer as the call does.
+		succeeded := call.status >= http.StatusOK && call.status < http.StatusMultipleChoices
+		if step.Reason == "TARGET_NOT_READABLE" && call.status != http.StatusNotFound && !succeeded {
+			t.Errorf("%s: the step is at-call TARGET_NOT_READABLE, and its call answered %d %s", what, call.status, call.body)
 		}
 	}
 }

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `PATCH` and `DELETE /api/v2/messages/{id}` answer a message of a project the caller does not
+  read `404 MESSAGE_NOT_FOUND`, as for an id no message has, before the author rule. They answered
+  `403 NOT_AUTHOR`, which named the message's author to a caller that may not read it.
+time: 2026-12-19T23:00:00Z
+custom:
+    Issue: INFRA-7640

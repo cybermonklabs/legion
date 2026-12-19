@@ -15,8 +15,9 @@ import (
 )
 
 // stops are the census's stops resolved over the program: walk stops at a function, which the walk
-// does not enter; site stops at one refusal of one function or function literal, keyed by its name
-// and the refusal's code, past which the walk goes on; and route stops at a (route, function) pair.
+// does not enter; site stops at the refusals of one code one function or function literal makes,
+// keyed by its name and the code, past which the walk goes on; and route stops at a (route,
+// function) pair.
 type stops struct {
 	walk  map[string]string
 	site  map[string]map[string]string
@@ -260,17 +261,18 @@ func (r *run) makersBeneath(entry *node) []maker {
 }
 
 // made is n's refusals with each code a parameter holds read at the call sites the walk reached,
-// less those a site stop names.
+// less those a site stop names. A site stop holds only refusals whose code n's own body names,
+// the ones its count counts (madeOf), so a code a parameter brings is never held.
 func (w *walk) made(n *node) []made {
 	var refusals []made
 	for _, refusal := range n.refusals {
-		codes := refusal.codes
+		codes, held := refusal.codes, w.run.stops.site[n.name]
 		if refusal.param >= 0 {
-			codes = w.parameterCodes(n, refusal.param, map[*node]bool{})
+			codes, held = w.parameterCodes(n, refusal.param, map[*node]bool{}), nil
 		}
 		var kept []code
 		for _, each := range codes {
-			if _, stop := w.run.stops.site[n.name][each.key()]; !stop && each.refuses() {
+			if _, stop := held[each.key()]; !stop && each.refuses() {
 				kept = append(kept, each)
 			}
 		}
@@ -460,9 +462,9 @@ func (r rule) String(c *checker) string {
 // interface call reaches every implementation the closure holds. It enters no function the stops
 // name as a walk stop, and from a route's handler no function a route stop names for that route,
 // since a route stop is a rule or an entry of the write that the step never meets, which
-// routeLayers' rules all come before; a site stop drops one refusal and the walk goes on. It runs
-// no work handed to another goroutine. routeLayers is read once, since its walk is the same for
-// every route.
+// routeLayers' rules all come before; a site stop drops the refusals of its code its function
+// makes, and the walk goes on. It runs no work handed to another goroutine. routeLayers is read
+// once, since its walk is the same for every route.
 func (r *run) inventory(rows []row, layers *node) map[string][]rule {
 	var layerRules []rule
 	if layers != nil {

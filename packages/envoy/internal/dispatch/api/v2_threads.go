@@ -360,6 +360,32 @@ func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id str
 		errorf(apicode.MessageNotFound, "no message has the id %s", id))
 }
 
+// requireReadMessageV2 is requireMessageV2 for a correction of the message: one of a project its
+// caller does not read answers as a missing one too, before any rule over what the message holds,
+// so a writer that may not read it learns nothing of it, its author included.
+func (s *server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	if !s.requireMessageV2(w, r, id) {
+		return false
+	}
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false
+	}
+	project, _, err := s.projectOfMessage(r.Context(), s.deps.Store.Pool, r)
+	if err == nil && project != "" {
+		var reads bool
+		if reads, err = s.callerReads(r.Context(), caller, project); err == nil && !reads {
+			err = errorf(apicode.MessageNotFound, "no message has the id %s", id)
+		}
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
 // requireBearerCaller answers whether the request carries a bearer credential, and where it does
 // not writes bearerCallerRefusal's refusal. The caller has already been held to a credential that
 // resolves (requireAuthenticated), so a request with none at all is answered 401 NO_IDENTITY before
@@ -782,7 +808,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 // editMessageV2 answers PATCH /api/v2/messages/{id}: the edit PATCH /api/v1/messages/{id} makes
 // (editMessageAs), by the caller correctionActor resolves from the body's actor.
 func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireMessageV2(w, r, r.PathValue("id")) {
+	if !s.requireAuthenticated(w, r) || !s.requireReadMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := v2Body[editMessageInput](r)
@@ -797,7 +823,7 @@ func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
 // makes (deleteMessageAs), by the caller correctionActor resolves from the body's actor, a body
 // the request may leave out.
 func (s *server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireMessageV2(w, r, r.PathValue("id")) {
+	if !s.requireAuthenticated(w, r) || !s.requireReadMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)

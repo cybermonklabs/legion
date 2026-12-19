@@ -21,6 +21,7 @@ import (
 var (
 	_ = declareCapabilityJudge("PATCH /api/v2/issues/{key}", (*server).judgeIssuePatch)
 	_ = declareCapabilityJudge("POST /api/v2/issues", (*server).judgeIssueCreate)
+	_ = declareTargetsReadByJudge("POST /api/v2/issues")
 	_ = declareCapabilityJudge("PUT /api/v2/issues/{key}/claim", (*server).judgeIssueClaim)
 	_ = declareCapabilityJudge("DELETE /api/v2/issues/{key}/claim", (*server).judgeIssueRelease)
 )
@@ -357,7 +358,8 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 }
 
 // judgeIssueCreate judges a step of POST /api/v2/issues as createIssueFrom answers it: its writer
-// and the issue-create scope, then every rule it reads before its near-copy gate
+// and the issue-create scope, which the write checks before it reads the body's project, then
+// that project (stepTargetsReadable), then every rule it reads before its near-copy gate
 // (readIssueCreate). An import Dispatch already holds is answered with that issue and writes
 // nothing. The near-copy gate of an unforced create that imports nothing is at-call: its search
 // runs in a transaction of its own under its own statement_timeout, lets the create in when that
@@ -371,6 +373,9 @@ func (s *server) judgeIssueCreate(ctx context.Context, q queryer, caller ruleCal
 	}
 	input.Project = strings.TrimSpace(input.Project)
 	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer, input.Project); err != nil {
+		return nil, err
+	}
+	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
 		return nil, err
 	}
 	create, err := s.readIssueCreate(ctx, q, writer, input)

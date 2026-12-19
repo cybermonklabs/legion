@@ -33,6 +33,7 @@ var databaseURLReaders = []string{
 var databaseURLNonReaders = []string{
 	"settings",
 	"routes",
+	"route-declarations",
 	"mounted-paths",
 	"operating-limits",
 	"openapi",

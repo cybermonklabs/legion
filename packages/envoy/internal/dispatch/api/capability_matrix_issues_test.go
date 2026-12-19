@@ -218,9 +218,9 @@ var matrixCreateGate = map[string]matrixWant{
 	"service-token":  wantDenied("ISSUE_CREATE_SCOPE_REQUIRED"),
 }
 
-// matrixCreateWant is matrixIssuesWant for a create whose body's project the class reads: its
-// layer's denial, else its own want in byClass (a refusal the create makes before its scope
-// check, the writer's), else the create scope's refusal, else writer.
+// matrixCreateWant is matrixIssuesWant for a create: its layer's denial, else its own want in
+// byClass (a refusal the create makes before its scope check, the writer's), else the create
+// scope's refusal, which the create makes before it reads the body's project, else writer.
 func matrixCreateWant(writer matrixWant, byClass map[string]matrixWant) func(credentialClass) matrixWant {
 	return func(class credentialClass) matrixWant {
 		if gate, gated := matrixIssuesGate[class.name]; gated {
@@ -336,10 +336,10 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		want:   matrixCreateWant(wantDenied("PARENT_STATUS_CONFLICT"), nil)},
 	{tool: "dispatch_issue", state: "missing-project",
 		policy: map[string]any{"project": "MXNONE", "title": "A create in a project no row holds", "force": true},
-		want:   matrixIssuesWant(wantTargetNotReadable(), nil)},
+		want:   matrixCreateWant(wantTargetNotReadable(), nil)},
 	{tool: "dispatch_issue", state: "private-project",
 		policy: map[string]any{"project": matrixIssuesPrivate, "title": "A create in a private project", "force": true},
-		want:   matrixIssuesWant(wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed()})},
+		want:   matrixCreateWant(wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed()})},
 	{tool: "dispatch_issue", state: "assignee-not-allowed",
 		policy: map[string]any{"project": matrixIssues, "title": "A create for a login nobody allowed", "assignee": "matrix-nobody-allowed", "force": true},
 		want:   matrixCreateWant(wantDenied("ASSIGNEE_NOT_ALLOWED"), nil)},
