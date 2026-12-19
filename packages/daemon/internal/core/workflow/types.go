@@ -407,14 +407,10 @@ func NewSettle(at core.Time) Event {
 	return Event{Kind: EventSettle, At: at}
 }
 
-// NewSettleStart runs the settle before a start of task's step at place (the engine's settleStart):
-// it ends the issue's own runs that are over, the run of that place among them.
-func NewSettleStart(at core.Time, task string, place int64) Event {
-	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place}}
-}
-
-// NewSettleStartAgain is NewSettleStart before a start that runs the run of entry and role again
-// at place (the engine's startAgainAt).
+// NewSettleStartAgain runs the settle before a start of task's step at place (the engine's
+// settleStart): it ends the issue's own runs that are over, the run of that place among them. entry
+// and role are those of the run the start runs again at place (the engine's startAgainAt), 0 and ""
+// for a start of a new entry.
 func NewSettleStartAgain(at core.Time, task string, place, entry int64, role string) Event {
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place, Entry: entry, Role: role}}
 }
@@ -470,10 +466,9 @@ const EffectJudgeClose EffectKind = "judge_close"
 
 // EffectRound asks for the obligation of a review round the reviewer's completion left moving
 // nothing (openRound): Owe names the reviewer's claim, the task, its place and phase and the run's
-// entry, and Message.Body is what the obligation's work point tells the reviewer later. It sends
-// nothing at once: the composed route opens the obligation on it (kind round), and the architect is
-// told at its deadline only where no taken report of that task by that role, nor a join, owe or wait
-// of the task, closed it first.
+// entry, and Message.Body is what the obligation's work point would tell the reviewer. Neither the
+// composed route nor the runner opens an obligation on it, and the runner sends nothing: a round
+// that moved nothing is silent, as on main.
 const EffectRound EffectKind = "round"
 
 const EffectReadMergeState EffectKind = "read_merge_state"

@@ -526,7 +526,7 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 		case 0, 1:
 			events = append(events, workflow.NewSettle(at))
 		case 2:
-			events = append(events, workflow.NewSettleStart(at, "a", []int64{a.At, 1, 4}[r.IntN(3)]))
+			events = append(events, workflow.NewSettleStartAgain(at, "a", []int64{a.At, 1, 4}[r.IntN(3)], 0, ""))
 		default:
 			// The settle of a relaunch on another role profile (the engine's startAgainAt): the run of a's
 			// place started again at its own entry 1 and role, the run whose task line 500 may owe; or,
@@ -4418,7 +4418,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	if d, err := compareWithLean(leancopy.Copy, goWorkflow, recordedStart, recordedEvents, nil); err != nil || d != nil {
 		t.Fatalf("Go and the copy disagree on the planted Recorded fault's events before any fault: %v %v", d, err)
 	}
-	settleStart := []workflow.Event{workflow.NewSettleStart(300, "a", 1)}
+	settleStart := []workflow.Event{workflow.NewSettleStartAgain(300, "a", 1, 0, "")}
 	if d, err := compareWithLean(leancopy.Copy, goWorkflow, gen0Start(), settleStart, nil); err != nil || d != nil {
 		t.Fatalf("Go and the copy disagree on the settle before a start before any fault: %v %v", d, err)
 	}

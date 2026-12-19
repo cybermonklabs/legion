@@ -236,11 +236,6 @@ func stepAgentsOf(w Walk, place record.TaskPlace, role claim.Role) (stepAgents, 
 	return agents, ok && agents.claim != ""
 }
 
-// holds says whether step reserves either the same claim or the same nonempty plan name.
-func (a stepAgents) holds(step record.RunningStep) bool {
-	return step.RunsAsAgent == a.claim || a.planned != "" && step.Agent == a.planned
-}
-
 // name is the agent a's log lines and errors name: the plan's where it names one, else the claim's.
 func (a stepAgents) name() claim.Agent {
 	if a.planned != "" {

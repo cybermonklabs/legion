@@ -135,9 +135,9 @@ func mergeStuck(id core.EffectID, why string) []Effect {
 	}
 }
 
-// roundAsked is the round obligation a reviewer's completion that moves nothing asks for (openRound,
-// LEGION 2026-12-17 23:07Z), with id: cReviewer's run of entry 1 of task at place. It sends nothing
-// at once, so a quiet round stays quiet.
+// roundAsked is the round obligation a reviewer's completion that moves nothing asks for
+// (openRound), with id: cReviewer's run of entry 1 of task at place. Nothing sends it, so a quiet
+// round stays quiet.
 func roundAsked(id core.EffectID, task string, place int64) Effect {
 	return Effect{ID: id, Kind: EffectRound, Owe: Owe{Claim: cReviewer, Role: Reviewer, Task: task, Place: place, Phase: Reviewing, Entry: 1},
 		Message: Message{To: cReviewer, Role: Reviewer, Body: roundWords(task, place)}}

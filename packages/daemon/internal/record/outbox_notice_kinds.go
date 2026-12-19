@@ -40,6 +40,18 @@ type ControllerNotice Notice
 
 func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNotice }
 
+// validateObligation refuses a controller notice whose obligation is incomplete, and a core
+// obligation controller notice without its obligation.
+func (n ControllerNotice) validateObligation() error {
+	if err := n.Obligation.validate(); err != nil {
+		return err
+	}
+	if n.Kind == CoreObligationControllerNotice && n.Obligation == nil {
+		return fmt.Errorf("a core obligation controller notice requires its obligation")
+	}
+	return nil
+}
+
 // The controller notices, each of a kind this comment names and each in a row of its own
 // (#4065). A triage notice's root is unrecorded, so no architect owns it; a slot-free notice
 // names the issue whose slot admission released while no waiting issue took it. A todo notice

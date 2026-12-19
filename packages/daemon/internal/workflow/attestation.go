@@ -72,16 +72,6 @@ func taskAttested(stored *record.StoredPlan, task string, evidence []record.Atte
 	return true
 }
 
-func inputsDone(stored *record.StoredPlan, task record.PlanTask) bool {
-	for _, id := range task.Needs {
-		need, ok := stored.TaskOf(id)
-		if !ok || need.State != record.TaskDone {
-			return false
-		}
-	}
-	return true
-}
-
 func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
 	inputs, ready := stored.JoinInputs(task.Task)
 	if !ready {
@@ -93,13 +83,6 @@ func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
 		}
 	}
 	return true
-}
-
-// ownHeadCovered accepts a trusted ancestry read or the task's recorded merge at its last
-// own-step head. The recorded merge still proves that head after GitHub deletes its branch.
-func ownHeadCovered(task record.PlanTask, pr *record.PullRequest) bool {
-	return task.JoinedHead != "" && (task.JoinedInputs["head:"+task.Task] == task.JoinedHead ||
-		pr != nil && pr.State == record.PullRequestMerged && pr.HeadSHA == task.JoinedHead)
 }
 
 // A final head is the head of the last own-step pass, not a branch tip an ancestry read found, and

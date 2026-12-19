@@ -17,61 +17,72 @@ import (
 )
 
 // Carry gives f to its durable queue in tx, the apply's transaction, after Save: each effect
-// through the engine's own write of it (Engine). An owed task's start is queued until the move
-// that owes it names the end of the run it left (end_step), since the engine's start ends that run
-// first, and a message the move tells waits behind that start, as the engine queued its notice
-// after its start; every other carrier runs the queued starts first, so it sees them. A refusal is
-// answered in the apply's result (AnswerOf), and an obligation effect is kept for the composed step;
-// neither is carried. The await_agent of a busy start the engine handed the core (Events.AwaitAgent)
-// keeps that start on the task's row (keepAgentWait); every other await_agent is the start of a
-// move's entry, which the engine's start keeps as it finds the agent busy.
+// through the engine's own write of it (Engine), by the one carrier of its kind (carriers). A kind
+// no carrier takes is refused with its name, so the apply fails: Effect carries every kind it does
+// not keep, answer or drop by name.
 func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time, f workflow.Effect) error {
-	switch f.Kind {
-	case workflow.EffectAwaitAgent:
-		if h, ok := handedOff(ctx, subject, f.Owe); ok {
-			return c.keepAgentWait(ctx, tx, subject, f, h.begun)
+	carrier, ok := carriers[f.Kind]
+	if !ok {
+		return fmt.Errorf("carry effect %d of %s: no carrier takes effect kind %q", f.ID, subject, f.Kind)
+	}
+	if !carrier.early {
+		if _, err := c.runStarts(ctx, tx); err != nil {
+			return err
 		}
-		return c.oweTask(ctx, tx, subject, f)
-	case workflow.EffectOweTask:
-		return c.oweTask(ctx, tx, subject, f)
-	case workflow.EffectTakeMerge:
-		return c.queueTakeMerge(ctx, tx, subject, f)
-	case workflow.EffectNotice, workflow.EffectPost, workflow.EffectRoleMessage, workflow.EffectTell:
-		if q, ok := ctx.Value(startsKey{}).(*starts); ok && len(q.queued) > 0 {
-			q.queued = append(q.queued, queued{subject: subject, message: f})
-			return nil
-		}
-		return c.message(ctx, tx, subject, f)
-	case workflow.EffectEndStep:
+	}
+	return carrier.carry(c, ctx, tx, subject, f)
+}
+
+// carrier writes one kind of effect to its durable queue. An owed task's start is queued until the
+// move that owes it names the end of the run it left (end_step), since the engine's start ends that
+// run first, and a message the move tells waits behind that start, as the engine queued its notice
+// after its start: those carriers are early, and run before the apply's queued starts. Every other
+// carrier runs the queued starts first, so it sees them.
+type carrier struct {
+	early bool
+	carry func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error
+}
+
+// carriers is every effect kind Carry hands on, with its carrier. A refusal is answered in the
+// apply's result (AnswerOf), an obligation effect is kept for the composed step, and a round is
+// dropped (Effect); none of them is here.
+var carriers = map[workflow.EffectKind]carrier{
+	workflow.EffectAwaitAgent:  {early: true, carry: Core.awaitAgent},
+	workflow.EffectOweTask:     {early: true, carry: Core.oweTask},
+	workflow.EffectTakeMerge:   {early: true, carry: Core.queueTakeMerge},
+	workflow.EffectNotice:      {early: true, carry: Core.queueMessage},
+	workflow.EffectPost:        {early: true, carry: Core.queueMessage},
+	workflow.EffectRoleMessage: {early: true, carry: Core.queueMessage},
+	workflow.EffectTell:        {early: true, carry: Core.queueMessage},
+	workflow.EffectEndStep: {early: true, carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		if f.Step.Result == workflow.ResultStopped {
 			return c.endOverRun(ctx, tx, subject, f.Step)
 		}
 		return c.endStep(ctx, tx, subject, f.Step)
-	}
-	if _, err := c.runStarts(ctx, tx); err != nil {
-		return err
-	}
-	switch f.Kind {
-	case workflow.EffectOweEntry:
-		return c.oweEntry(ctx, tx, subject, f)
-	case workflow.EffectReportStep:
+	}},
+	workflow.EffectOweEntry: {carry: Core.oweEntry},
+	workflow.EffectReportStep: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.reportStep(ctx, tx, subject, f.Step)
-	case workflow.EffectRateRetro:
+	}},
+	workflow.EffectRateRetro: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		on, err := c.owedOn(ctx, tx, subject, f.Step.Task, f.Step.Place)
 		if err != nil {
 			return err
 		}
 		return c.flow.RateRetro(ctx, tx, on.issue, f.Step.Task, record.PlanRating{Rating: int(f.Step.Rating), Reason: f.Step.Reason})
-	case workflow.EffectJudgeClose:
+	}},
+	workflow.EffectJudgeClose: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, _ workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
 		if err != nil {
 			return err
 		}
 		return c.flow.JudgeClose(ctx, tx, issue)
-	case workflow.EffectReadMergeState:
+	}},
+	workflow.EffectReadMergeState: {carry: func(c Core, ctx context.Context, _ pgx.Tx, _ string, f workflow.Effect) error {
 		c.flow.ReadMergeStateOnCommit(ctx, f.Read.Repo, int(f.Read.Number))
 		return nil
-	case workflow.EffectAwaitChildren:
+	}},
+	workflow.EffectAwaitChildren: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
 		if err != nil {
 			return err
@@ -81,20 +92,43 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 			return err
 		}
 		return c.flow.AwaitChildren(ctx, tx, on.issue, f.Owe.Task, phase.Phase(f.Owe.Phase), from, handoff, f.Owe.MovedBack)
-	case workflow.EffectLateReview:
+	}},
+	workflow.EffectLateReview: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.lateReview(ctx, tx, subject, f.Late)
-	case workflow.EffectReadInputs:
+	}},
+	workflow.EffectReadInputs: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.readInputs(ctx, tx, subject, f.Inputs)
-	case workflow.EffectJoin:
+	}},
+	workflow.EffectJoin: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.join(ctx, tx, subject, f.Join)
-	case workflow.EffectTellCloseHolds:
+	}},
+	workflow.EffectTellCloseHolds: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, _ workflow.Effect) error {
 		issue, err := c.issue(ctx, tx, subject)
 		if err != nil {
 			return err
 		}
 		return c.flow.TellCloseHolds(ctx, tx, issue)
+	}},
+}
+
+// awaitAgent carries an await_agent: the busy start the engine handed the core (Events.AwaitAgent)
+// keeps that start on the task's row (keepAgentWait); every other await_agent is the start of a
+// move's entry, which the engine's start keeps as it finds the agent busy.
+func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+	if h, ok := handedOff(ctx, subject, f.Owe); ok {
+		return c.keepAgentWait(ctx, tx, subject, f, h.begun)
 	}
-	return nil
+	return c.oweTask(ctx, tx, subject, f)
+}
+
+// queueMessage carries a notice, a post, a role message or a tell: behind the apply's queued
+// starts where any stand, else at once (message).
+func (c Core) queueMessage(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok && len(q.queued) > 0 {
+		q.queued = append(q.queued, queued{subject: subject, message: f})
+		return nil
+	}
+	return c.message(ctx, tx, subject, f)
 }
 
 // message queues the row of f, a notice, a post, a role message or a tell, through the engine's
