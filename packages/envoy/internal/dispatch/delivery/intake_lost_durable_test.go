@@ -29,14 +29,16 @@ import (
 // requests are acknowledged, and one more to the check that finds the durable gone, each waited for
 // through the tuning's checked hook; then a durableBindInterval at a time to the try that creates the
 // durable again. The moves stay short of the hold's loss deadline (intakeHoldTTL - intakeHoldMargin
-// past the take), so the hold covers every step whether or not a renewal the moves fire lands.
+// past the take), so the hold covers every step whether or not a renewal the moves fire has landed
+// yet, and the hold's row lasts a day on the database's clock (dayLongHoldRows), so each renewal
+// finds the row live however much wall time a loaded machine puts between the moves.
 func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 61)
 	natsClient := intakeTestClient(t)
-	leases := deliveryTestLeases(t, pool)
+	leases := dayLongHoldRows{deliveryTestLeases(t, pool)}
 	checks := make(chan struct{}, 1)
 	checked := func() {
 		select {
