@@ -37,7 +37,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { git } from "../census/git";
-import { movesOf, REGISTRY } from "../moves";
+import { movesOf, REGISTRY, resolveMoveBase } from "../moves";
 
 /** One entry of a baseline, which a reader gives. Equal entries have the same rule and key. */
 export interface RatchetEntry {
@@ -324,11 +324,8 @@ async function main(args: string[]): Promise<number> {
   }
   try {
     const head = (await git(["rev-parse", "--show-toplevel"], process.cwd())).trim();
-    // `rev-parse --verify --quiet` exits 1 and prints nothing for a name that is no commit.
-    const base = (
-      await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], head, [0, 1])
-    ).trim();
-    if (base === "") throw new Error(`--base ${ref} names no commit`);
+    const base = await resolveMoveBase(head, ref);
+    if (base === undefined) throw new Error(`--base ${ref} names no commit`);
     const readers = await readersOf(join(head, READERS));
     console.log(`head: ${head}`);
     if (readers.length === 0) {

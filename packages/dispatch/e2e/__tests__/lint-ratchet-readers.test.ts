@@ -452,13 +452,16 @@ test("each other hook rule and switch-exhaustiveness-check entry is INFRA-7736's
   );
 });
 
-/** Copies of the two readers, for a fixture repository's readers directory. */
+/** Copies of the two readers, and of the length file's generator, whose format the biome-lengths
+ *  reader imports, for a fixture repository. */
 function realReaders(): Files {
   return Object.fromEntries(
-    ["biome-lengths.ts", "eslint-suppressions.ts"].map((name) => [
-      `${readersDirectory}/${name}`,
-      readFileSync(join(repositoryRoot, readersDirectory, name), "utf8"),
-    ])
+    [
+      ...["biome-lengths.ts", "eslint-suppressions.ts"].map(
+        (name) => `${readersDirectory}/${name}`
+      ),
+      "packages/dispatch/web/scripts/biome-lengths.ts",
+    ].map((path) => [path, readFileSync(join(repositoryRoot, path), "utf8")])
   );
 }
 
