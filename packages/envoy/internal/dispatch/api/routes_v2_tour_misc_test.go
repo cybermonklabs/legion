@@ -278,6 +278,20 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/body-checks", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{"body": "Lead text.\n\n- one\n- two\n"}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/markdown-writes", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{"doc": map[string]any{"type": "doc", "content": []any{
+					map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": "Tour."}}},
+				}}}, As: alice}
+			},
+		},
+		{
 			// A head of the repository the toured issue's project defaults to, which the tour's CI
 			// reader stamps (stampedCIStamps).
 			Method: http.MethodGet, Pattern: "/ci-verification", Status: http.StatusOK,
