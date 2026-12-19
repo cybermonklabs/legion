@@ -892,6 +892,10 @@ func xidWindowCommentDeliveryReply(t *testing.T, f *xidFixture) {
 		"ask_id":   f.asks[0],
 		"mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	// The comment commits its mention's delivery intent and sends nothing behind the request
+	// (dispatch://INFRA-7343); the relay settles it here, on this goroutine, so no work of the
+	// relay's falls inside the window measured below.
+	relaySeededIntents(t, f.served, f.database, comment.ID)
 	settledCommentDeliveries(t, f.database, comment.ID)
 	f.measure(t, http.StatusCreated, storetest.XidWindowOf(9,
 		"the attempt row's lock, the reply's insert, its author's follow of the ask it joins, the one "+
@@ -920,6 +924,10 @@ func xidWindowMessageDeliveryReply(t *testing.T, f *xidFixture) {
 		"body":   "Can this ship?\n\nThe migration section is the one to read.",
 		"target": "session:s1", "delivery": "steer",
 	}, "alice")
+	// The create commits the attempt and its delivery intent and sends nothing itself; the relay
+	// settles it here, on this goroutine and with no outbox, so the session may answer the
+	// attempt and nothing of the relay's falls inside the window below (dispatch://INFRA-7343).
+	relaySeededIntents(t, f.served, f.database, message.ID)
 	f.measure(t, http.StatusCreated, storetest.XidWindowOf(10,
 		"the parent message's lock, the attempt row's lock, the reply's insert, the one batch writing "+
 			"its block index and its references, its thread, the thread's logins, the batch appending "+
@@ -947,6 +955,9 @@ func xidWindowDeliveryAccepted(t *testing.T, f *xidFixture) {
 		t.Fatalf("direct message to s1: status=%d body=%s", created.Code, created.Body.String())
 	}
 	root := decodeBody[model.Message](t, created)
+	// As above: the relay settles the direct message's attempt here, so it names s1 and the
+	// session may accept it (dispatch://INFRA-7343).
+	relaySeededIntents(t, f.served, f.database, root.ID)
 	f.measure(t, http.StatusOK, storetest.XidWindowOf(5,
 		"the message row's lock, the read its checks are judged by, the attempt's update, the batch "+
 			"appending message.accepted and the COMMIT ending them"), func(h http.Handler) *httptest.ResponseRecorder {
@@ -980,9 +991,10 @@ func xidWindowPendingDeliveryRecorded(t *testing.T, f *xidFixture) {
 		"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
 		"in_reply_to": parent.ID, "in_reply_to_block": "b2",
 	}, "alice")
-	f.measure(t, http.StatusCreated, storetest.XidWindowOf(6,
+	f.measure(t, http.StatusCreated, storetest.XidWindowOf(7,
 		"the message row's lock, the read of the pending attempt it would resume, the new attempt's insert, "+
-			"the block the message answers, its thread and the COMMIT ending them"), func(h http.Handler) *httptest.ResponseRecorder {
+			"the delivery intent the Retry commits with it (dispatch://INFRA-7343), the block the message "+
+			"answers, its thread and the COMMIT ending them"), func(h http.Handler) *httptest.ResponseRecorder {
 		return dispatchRequest(t, h, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
 			map[string]any{"delivery": "aside"}, "alice")
 	})

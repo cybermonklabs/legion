@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -602,16 +604,44 @@ func TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives(t *testing.T) {
 	}
 }
 
+// stubImporter imports each package as an empty one, so a type-check of this package's own source
+// runs with nothing built for its imports.
+type stubImporter map[string]*types.Package
+
+func (l stubImporter) Import(importPath string) (*types.Package, error) {
+	if pkg, ok := l[importPath]; ok {
+		return pkg, nil
+	}
+	pkg := types.NewPackage(importPath, path.Base(importPath))
+	pkg.MarkComplete()
+	l[importPath] = pkg
+	return pkg, nil
+}
+
+// parseSources parses sources into positions.
+func parseSources(t *testing.T, positions *token.FileSet, sources map[string][]byte) []*ast.File {
+	t.Helper()
+	var files []*ast.File
+	for name, source := range sources {
+		file, err := parser.ParseFile(positions, name, source, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		files = append(files, file)
+	}
+	return files
+}
+
 // plantedTypeErrors type-checks this package's non-test files with one file more, planted, under
-// the name file, each import an empty stub as lockSiteProblems checks them (lockSiteImporter), and
-// answers every error the checker reports in that file.
+// the name file, each import an empty stub (stubImporter), and answers every error the checker
+// reports in that file.
 func plantedTypeErrors(t *testing.T, file, planted string) []types.Error {
 	t.Helper()
 	sources := packageSources(t)
 	sources[file] = []byte(planted)
 	positions := token.NewFileSet()
 	var reported []types.Error
-	config := types.Config{Importer: lockSiteImporter{}, Error: func(err error) {
+	config := types.Config{Importer: stubImporter{}, Error: func(err error) {
 		var typed types.Error
 		if errors.As(err, &typed) && typed.Fset.Position(typed.Pos).Filename == file {
 			reported = append(reported, typed)

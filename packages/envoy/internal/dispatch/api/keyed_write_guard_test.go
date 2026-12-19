@@ -226,10 +226,13 @@ func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 
 // TestTheKeyedWriteGuardSeesWhatItGuards holds the guard to what it must see, so it cannot pass by
 // seeing nothing: every keyed write route of the table, the writes behind the comment and send
-// routes, the bare reads those handlers do make, the statement a caller names for a function that
-// takes its SQL as a parameter, a statement sent through queryer on the pool and none sent on a
-// transaction, the work a handler hands a Go method or starts with a go statement, and a select of
-// a SQL function that writes.
+// routes - the post, its attempt row and the delivery intent each commits
+// (dispatch://INFRA-7343), the Retries' intent among them - the bare reads those handlers do
+// make, the statement a caller names for a function that takes its SQL as a parameter, a
+// statement sent through queryer on the pool and none sent on a transaction, the work a handler
+// hands a Go method or starts with a go statement, and a select of a SQL function that writes. No
+// keyed route reaches the mention sender or the delivery sweep any more: the outbox's relay is
+// what sends, so neither is on this list.
 func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	t.Parallel()
 	guard := newKeyedWriteGuard(t)
@@ -249,16 +252,17 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 		t.Errorf("the guard reads %d keyed routes, want the table's %d", len(guard.routes), len(want))
 	}
 	for _, function := range []string{
-		"api.server.writeComment", "api.server.deliverResolvedCommentMention",
-		"api.server.recordCommentDeliveryResolution", "api.server.createStoredMessage",
-		"api.server.recordPendingMessageDelivery", "architecture.Importer.touch",
+		"api.server.writeComment", "api.queueLatestEventDeliveryIntent",
+		"api.server.commitRetryIntent", "api.insertDeliveryIntentTx",
+		"api.server.createStoredMessage", "api.server.recordPendingMessageDelivery",
+		"architecture.Importer.touch",
 	} {
 		if !guard.reaches(function) {
 			t.Errorf("the guard does not follow a keyed handler to %s", function)
 		}
 	}
-	if guard.poolStatements["api.server.messageDeliveryRoute"] == 0 {
-		t.Errorf("the guard sees no bare pool statement in api.server.messageDeliveryRoute, which reads through one: %v",
+	if guard.poolStatements["api.server.retryCommentMention"] == 0 {
+		t.Errorf("the guard sees no bare pool statement in api.server.retryCommentMention, which reads through one: %v",
 			guard.poolStatements)
 	}
 	if guard.graph.named["docs.Service.documentRooms"] != nil && guard.reaches("docs.Service.documentRooms") {
@@ -289,18 +293,24 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	}
 }
 
-// TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes holds the guard to the
-// mention sender's lane worker, which a keyed comment or delivery route starts through the sender's
-// own duty.Work (queueLocked, unpark). Only the server's background tracker (server.detached) runs
-// its work after the handler's commit step has ended, so the guard follows the Go of every other
-// Work.
-func TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes(t *testing.T) {
+// TestTheKeyedWriteGuardFollowsADutyWorksGoIntoItsWork holds the guard to the work a duty.Work
+// other than the server's background tracker runs: the delivery hub's seed of its event feed, a
+// function literal deliveryHub.seedEvents hands to its own Work (h.running). Only the server's
+// background tracker (server.detached) runs its work after the handler's commit step has ended,
+// so the guard follows the Go of every other Work. No keyed route seeds the hub, so the walk starts
+// at seedEvents, as the walk of a keyed handler that called it would.
+func TestTheKeyedWriteGuardFollowsADutyWorksGoIntoItsWork(t *testing.T) {
 	t.Parallel()
 	guard := newKeyedWriteGuard(t)
-	guard.offences()
-	if !guard.reaches("api.mentionSender.serve") {
-		t.Error("the guard does not follow a keyed handler into the mention sender's lane worker " +
-			"(api.mentionSender.serve): it skips every duty.Work's Go, not only server.detached's")
+	guard.reached = map[*lockFunction]bool{}
+	seed := guard.graph.named["api.deliveryHub.seedEvents"]
+	if seed == nil {
+		t.Fatal("the guard's graph holds no api.deliveryHub.seedEvents to start the walk at")
+	}
+	guard.walk(seed)
+	if !guard.reachesLiteralIn("api.deliveryHub.seedEvents") {
+		t.Error("the guard does not follow the delivery hub's seed into the work its own duty.Work runs " +
+			"(the function literal in api.deliveryHub.seedEvents): it skips every duty.Work's Go, not only server.detached's")
 	}
 }
 
@@ -547,8 +557,8 @@ func ownCalls(fn *lockFunction) []*ast.CallExpr {
 // commit step has ended: the one way a keyed handler starts work that is not the request's. The
 // method is known by its receiver's type and package, not by its name alone, so the Go of an
 // errgroup.Group a handler waits for, which runs inside its request, is still followed; and the Go
-// must be that of the server's detached field, since every other duty.Work (the mention sender's
-// lanes among them) runs work the guard follows as it follows a go statement.
+// must be that of the server's detached field, since every other duty.Work (the delivery hub's
+// among them) runs work the guard follows as it follows a go statement.
 func (g *keyedWriteGuard) detached(call *ast.CallExpr) bool {
 	fn, receiver := g.method(call)
 	if fn == nil || receiver != backgroundTracker || fn.Name() != "Go" {

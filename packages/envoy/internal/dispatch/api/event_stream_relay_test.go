@@ -109,7 +109,7 @@ func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{},
 	t.Helper()
 	lifetime, stop := context.WithCancel(t.Context())
 	relay := newEventStreamRelay(directServer(deps), lifetime)
-	fake := newRelayClock(relay)
+	fake := newRelayClock(t, relay)
 	reads := make(chan struct{}, 1024)
 	relay.aroundPage = func() func() {
 		return func() { reads <- struct{}{} }
@@ -158,7 +158,24 @@ type relayClock struct {
 }
 
 // newRelayClock makes relay's clock a relayClock, at the fake's present of now, and returns it.
-func newRelayClock(relay *eventStreamRelay) *relayClock {
+//
+// It fails t when an outbox runs beside a server on the database relay reads (buildTestServer's
+// relaying, which every test server has unless it sets noRelay). That outbox records each event
+// it publishes by an update of the event's row (outbox's recordBatch), and that update holds the
+// event horizon back as an insert does, but it sends no notification (events_notify runs only on
+// an insert). A read of the relay's that such an update holds back re-reads at once, and when the
+// update is still open the re-read finds the gap held (events.GapHeld). The relay then waits for
+// the next notification or for its fallback re-read (eventGapReread). The fallback is a timer on
+// this clock, and the relay's helpers never move the clock to it (stepOwn), so the relay publishes
+// nothing more until another event commits, and a test waiting for its next event waits until the
+// run's deadline. A test that drives a relay on this clock therefore builds its server with
+// noRelay.
+func newRelayClock(t *testing.T, relay *eventStreamRelay) *relayClock {
+	t.Helper()
+	database := relay.server.deps.Store.Pool.Config().ConnConfig.Database
+	if slices.ContainsFunc(quietServersOn(database), func(quiet *quietServer) bool { return quiet.relaying }) {
+		t.Fatalf("an outbox runs beside a server on %s, the database this relay reads on a fake clock: its update of each event it publishes holds the relay's horizon back with no notification, so the relay waits for a fallback re-read that this clock never reaches; build the server with noRelay (newRelayClock says why)", database)
+	}
 	c := &relayClock{
 		Fake:       clocktest.New(time.Now()),
 		statements: map[time.Time]int{},
@@ -514,7 +531,8 @@ func relayStartsRead(relay *eventStreamRelay) int {
 // after every commit until the process exited.
 func TestEventStreamRelayReadsNothingWithoutASubscriber(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
+	handler, database, deps := newTestServer(t, testServerOptions{noRelay: true})
 	issue := createPlainIssue(t, handler, "TEST")
 	relay, reads, fake := newCountedRelay(t, deps)
 	dials := recordRelayDials(relay, deps)
@@ -592,7 +610,8 @@ func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
 func TestEventStreamRelayReadsEachCommitOnceForEverySubscriber(t *testing.T) {
 	t.Parallel()
 	const subscribers = 3
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
+	handler, database, deps := newTestServer(t, testServerOptions{noRelay: true})
 	issue := createPlainIssue(t, handler, "TEST")
 	relay, reads, fake := newCountedRelay(t, deps)
 	dials := recordRelayDials(relay, deps)
@@ -629,7 +648,8 @@ func TestEventStreamRelayReadsEachCommitOnceForEverySubscriber(t *testing.T) {
 // new one; either way it receives the next commit.
 func TestEventStreamRelaySubscribeRacingTheLastCancelReceivesTheNextEvent(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
+	handler, database, deps := newTestServer(t, testServerOptions{noRelay: true})
 	issue := createPlainIssue(t, handler, "TEST")
 	relay, _, fake := newCountedRelay(t, deps)
 	for range 20 {
@@ -685,7 +705,8 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
 // first delay, then each one doubled, while the horizon stands still.
 func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
+	handler, database, deps := newTestServer(t, testServerOptions{noRelay: true})
 	// The relay reads through a pool of its own, so its acquires are its alone.
 	deps.Store = storetest.SecondProcess(t, database)
 	issue := createPlainIssue(t, handler, "TEST")
@@ -757,7 +778,8 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 // would silently swallow exactly the events the window dropped from every open page's feed.
 func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
+	handler, database, deps := newTestServer(t, testServerOptions{noRelay: true})
 	issue := createPlainIssue(t, handler, "TEST")
 	// The relay's coalescing window, its read's retry, its gap re-reads and its listener's redial
 	// backoff run on this fake, which moves only as the test moves it: a read a timer of the
@@ -857,7 +879,8 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 // starts a generation on the new log.
 func TestEventStreamRelayRecoversWhenTheEventLogIsReset(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
+	handler, database, deps := newTestServer(t, testServerOptions{noRelay: true})
 	issue := createPlainIssue(t, handler, "TEST")
 	relay, _, fake := newCountedRelay(t, deps)
 	dials := recordRelayDials(relay, deps)
@@ -925,7 +948,8 @@ func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake 
 // (TestEventStreamRelayRecoversWhenTheEventLogIsReset).
 func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
+	handler, database, deps := newTestServer(t, testServerOptions{noRelay: true})
 	issue := createPlainIssue(t, handler, "TEST")
 	relay, _, fake := newCountedRelay(t, deps)
 	var hold atomic.Bool
@@ -1171,7 +1195,8 @@ func newRefusedAcquires(t *testing.T, database *store.Store) *refusedAcquires {
 // armed on it, so no move of that clock is what ends the retry.
 func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
 	t.Parallel()
-	_, database, deps := newTestServer(t, testServerOptions{})
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
+	_, database, deps := newTestServer(t, testServerOptions{noRelay: true})
 	refused := newRefusedAcquires(t, database)
 	held := clocktest.Held()
 	deps.Store, deps.Clock = refused.store, held

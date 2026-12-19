@@ -91,6 +91,9 @@ type startupState struct {
 	outboxPublisher   *outbox.Outbox
 	outboxStopped     chan struct{}
 	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
+	// relayIntent is the API server's delivery intent relay (api.Background.RelayIntent), which
+	// the outbox reads once prepareServer has registered the server (startOutbox).
+	relayIntent atomic.Pointer[model.RelayFunc]
 
 	listenerHub *pglisten.Hub
 	wakes       startupWakes

@@ -106,7 +106,8 @@ const cadenceXid = uint64(1) << 40
 // notifies the relay.
 func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 	t.Parallel()
-	_, database, deps := newTestServer(t, testServerOptions{})
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
+	_, database, deps := newTestServer(t, testServerOptions{noRelay: true})
 	relay, fake, horizon, reads := newCadenceRelay(t, deps, database)
 	subscription, _, _ := subscribeRelay(t, relay)
 	requireCadenceRelayAtRest(t, relay, fake, reads, settleCadenceRelay(t, relay, fake, reads), "an idle relay")
@@ -144,7 +145,8 @@ func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 // committed, so the script never claims the write ended before it did.
 func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
+	handler, database, deps := newTestServer(t, testServerOptions{noRelay: true})
 	issue := createInteractionIssue(t, handler, "TEST", "Issue", "A spec")
 	other := createInteractionIssue(t, handler, "OTHER", "Other issue", "A spec")
 	// No write of the setup can notify the relay once its documents are settled. Only an insert
@@ -251,7 +253,7 @@ func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStre
 	served.horizonOnce.Do(func() { served.eventHorizon = events.NewHorizon(horizon) })
 	lifetime, stop := context.WithCancel(t.Context())
 	relay := newEventStreamRelay(served, lifetime)
-	fake := newRelayClock(relay)
+	fake := newRelayClock(t, relay)
 	relay.gapFallback = time.Hour
 	reads := make(chan relayRead, 64)
 	relay.afterRead = func(safe int64, gap events.Gap) {

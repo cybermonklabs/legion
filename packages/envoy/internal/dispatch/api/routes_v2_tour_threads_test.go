@@ -330,7 +330,7 @@ func (tour *routeTour) suggestion(t *testing.T, issue tourIssue, anchored bool) 
 }
 
 // mentionedComment makes a comment on issue by alice mentioning tourRecipient, answering its id
-// once its mention's first attempt has settled: the mention sender sends it after the create
+// once its mention's first attempt has settled: the relay sends it after the create
 // answers, and a step's write that lands between the two fingerprints of unknown-keys would read
 // as the refused request's.
 func (tour *routeTour) mentionedComment(t *testing.T, issue tourIssue) string {

@@ -65,16 +65,16 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Seventeen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
-// share one, the migration runners' four writers of their version tables share another and the
-// broker's hold store's five writers share a third - and each says why. Everything else on the
-// list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
-// those that take it in a transaction they open are rows of the lock table, which proves it by
-// holding it (item_row_owner_lock_test.go), and those that write inside a transaction their caller
-// opened rest on the lock that caller took, which no test here or there drives; the gap map
-// (itemRowLockNoRow) names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames keeps
-// every entry in one of the two. That any of them still takes or holds it is read off no entry
-// here.
+// Nineteen entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three loaders
+// share one, the migration runners' four writers of their version tables share another, the
+// broker's hold store's five writers share a third and the relay's two claim statements share a
+// fourth - and each says why. Everything else on the list holds the item's owner, which is what
+// makes the advisory lock at refs.LockItemOwner enough: those that take it in a transaction they
+// open are rows of the lock table, which proves it by holding it (item_row_owner_lock_test.go),
+// and those that write inside a transaction their caller opened rest on the lock that caller
+// took, which no test here or there drives; the gap map (itemRowLockNoRow) names each with why,
+// and TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That
+// any of them still takes or holds it is read off no entry here.
 var itemRowWriters = map[string]map[string]string{
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     seedLoaderException,
@@ -139,6 +139,9 @@ var itemRowWriters = map[string]map[string]string{
 		"queueDeletedPostSettlement": "the post's owner lock, which both deletes hold; its tables " +
 			"are comment_deliveries and message_deliveries, no item row",
 	},
+	"internal/dispatch/api/relay_intent.go": {
+		"intentClaimMirrorSQL": relayClaimException,
+	},
 	"internal/dispatch/api/reviews.go": {
 		"handBackApprovalAsk": "the document's owner lock (requireOpenOwner)",
 		"openApprovalAsk":     "the document's owner lock (requireOpenOwner)",
@@ -182,6 +185,9 @@ var itemRowWriters = map[string]map[string]string{
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
+	},
+	"internal/dispatch/outbox/intents_adoption.go": {
+		"adoptAttempt": relayClaimException,
 	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
@@ -427,6 +433,21 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
 
+// relayClaimException is why the relay's claim statements are on the census with no owner lock.
+// Each builds its statement from a table name its caller passes - comment_deliveries or
+// message_deliveries beside delivery_intents - which this scan cannot read
+// (unspelledTableWrites), and none of those is an item row: the relay writes no comment, message
+// or ask and no block-state row of one. What serialises them is the pair the delivery intents
+// rest on (dispatch://INFRA-7343, Decision 1): the outbox's publisher hold, which one process
+// holds, and the attempt row's own lock, taken in the short transaction each runs in
+// (commentRelay.inspectAndClaim). An owner lock would serialise the relay against the routes,
+// which is the one thing the claim must not do: the relay sends behind a request that has
+// already answered.
+const relayClaimException = "none, and none to take: these build a claim statement from the " +
+	"attempt table their caller names (comment_deliveries or message_deliveries) beside " +
+	"delivery_intents, never an item row; the publisher hold and the attempt row's own lock " +
+	"are what serialise them (dispatch://INFRA-7343, Decision 1)"
+
 // TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus holds the names half of the invariant the
 // advisory owner lock rests on: every writer of a comment, a message, an ask or one of their
 // block-state rows takes that item's owner lock (itemOwnerLockRule), and this half is that every
@@ -602,8 +623,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"writeComments": itemRowNoOwnerLock,
 		"writeMessages": itemRowNoOwnerLock,
 	},
-	"internal/dispatch/api/broadcasts.go":       {"writeBroadcast": itemRowNoOwnerLock},
-	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowNoOwnerLock},
+	"internal/dispatch/api/broadcasts.go":          {"writeBroadcast": itemRowNoOwnerLock},
+	"internal/dispatch/docs/decided_wording.go":    {"restoreWordings": itemRowNoOwnerLock},
+	"internal/dispatch/api/relay_intent.go":        {"intentClaimMirrorSQL": itemRowNoOwnerLock},
+	"internal/dispatch/outbox/intents_adoption.go": {"adoptAttempt": itemRowNoOwnerLock},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": itemRowNoOwnerLock,
 		"Move":         itemRowNoOwnerLock,
