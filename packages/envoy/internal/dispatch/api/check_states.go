@@ -49,6 +49,19 @@ import (
 // read. Changes that land between two computes count as one change, and the event carries the
 // state the settle computed then.
 //
+// A row Postgres refuses for good, a check_violation or a data exception (SQLSTATE class 22), is
+// refused again by every compute of the same data, so the round stores no state, set or event,
+// deletes the marks it read and logs "dispatch: Postgres refused the check states of an issue for
+// good; the settle's marks are dropped" at ERROR with issue, repo, head, check (empty for a head's
+// set of checks), constraint, code, marks (how many it dropped) and error; a round that stores what
+// it computed, or deletes the marks of an issue that is gone, logs "dispatch: check states settled"
+// at INFO with issue, marks and events. The process then holds the issue as refused
+// (refusedIssues): a pass settles it only for a due mark, and leaves it out of the issues it
+// settles with no mark, though it holds a row whose event_seq is 0 (below), so no pass computes it
+// again until a write marks it anew or a mark left due later falls due; each process tries such an
+// issue once, and again after a restart. A unique_violation or an exclusion_violation, which two
+// writers racing can raise, fails the pass as any other error does, and keeps the marks.
+//
 // A row of check_states or check_state_sets whose event_seq is 0 holds a state no event carried: a
 // release that withheld check.state_changed stored it, before this release first ran, beside it
 // during a rolling deploy, or after a rollback to that release. The settler takes such a row for a
