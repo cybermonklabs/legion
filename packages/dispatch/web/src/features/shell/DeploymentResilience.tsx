@@ -143,6 +143,11 @@ function markPageStaying(): void {
   }
   leavingPage = false;
   lastDownloadUrl = undefined;
+  // A reload given up for a navigation that did not happen after all is still owed.
+  if (chunkReloadOwed) {
+    chunkReloadOwed = false;
+    reloadForChunkFailure();
+  }
 }
 
 function markPageStayingWhenVisible(): void {
@@ -195,6 +200,10 @@ export function spendChunkReload(now: number): boolean {
 // something else stops - and a reload asked for and never taken would leave the budget one short
 // with the failed chunk still on the page.
 let chunkReloadAskedAt: number | undefined;
+
+// Whether a chunk failure's reload was given up for a navigation the reader began during the wait
+// for the save: asked again once the page is plainly still theirs (`markPageStaying`).
+let chunkReloadOwed = false;
 
 function spendAskedChunkReload(): void {
   const askedAt = chunkReloadAskedAt;
@@ -256,8 +265,12 @@ function reloadForChunkFailure(): void {
     // back to meets the same failure with the tab's budget as it was.
     if (leavingPage) {
       chunkReloadAskedAt = undefined;
+      chunkReloadOwed = true;
       return false;
     }
+    // A key press during the wait may have ended the ask (`markPageStaying`): the reload taken
+    // now is spent all the same.
+    chunkReloadAskedAt ??= now;
     return true;
   });
 }
@@ -308,6 +321,7 @@ export function installChunkFailureRecovery(): () => void {
     }
     // Nothing of this recovery is left to spend a reload it asked for, so its record ends here.
     chunkReloadAskedAt = undefined;
+    chunkReloadOwed = false;
     markPageStaying();
   };
 }

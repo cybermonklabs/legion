@@ -1006,6 +1006,47 @@ test("ProofDocument shows input the store refused as not saved, with Copy text, 
   }
 });
 
+// A clipboard the browser refuses - a page without the permission, a browser whose fallback the
+// document blocks - leaves the person with nothing copied. This panel is the one that asks them to
+// copy before they reload, so a press that copied nothing says so and prints the text to select by
+// hand; the entry and its Copy text stay, and the next press can succeed.
+test("Copy text that the browser refuses says so and prints the text, and the rows stay", async () => {
+  const user = userEvent.setup();
+  const writeText = spyOn(navigator.clipboard, "writeText").mockRejectedValue(
+    new Error("the clipboard is not allowed here")
+  );
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { callbacks, connections, editors, sync, view } = renderProofDocument({
+    document: { ...artifact, id: "artifact-refused-copy" },
+    fake,
+  });
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const first = connections[0];
+    if (first === undefined) throw new Error("the page opened a connection");
+    first.outcome = { unsaved: [{ from: 1, text: "typed and never copied", to: 1 }] };
+    act(() => callbacks.at(-1)?.onDeletedSinceOpened());
+    await waitFor(() => expect(connections).toHaveLength(2));
+    await act(async () => fake.sync());
+
+    const notice = await screen.findByRole("region", { name: "Edits not saved" });
+    await user.click(within(notice).getByRole("button", { name: "Copy text" }));
+
+    await waitFor(() =>
+      expect(within(notice).getByRole("status")).toHaveTextContent("could not be copied")
+    );
+    expect(
+      within(notice).getAllByText("typed and never copied").length,
+      "the text stays, to select by hand"
+    ).toBeGreaterThan(0);
+    expect(within(notice).getByRole("button", { name: "Copy text" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    writeText.mockRestore();
+  }
+});
+
 // The server refused an update the page sent and closed its socket. The editor takes no edit while
 // the pending store parks the refused edits; then the page reads the document again into a new
 // connection, at once, and says how many edits were not saved and that they are kept.

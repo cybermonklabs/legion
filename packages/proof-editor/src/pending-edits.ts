@@ -424,6 +424,21 @@ export async function openPendingEdits(
     return last === null ? 0 : (last.primaryKey as PendingKey)[2];
   };
   let seq = await lastSeq();
+  /** The number of a row of this client that holds `update` byte for byte, if one does. */
+  const heldSeq = async (update: Uint8Array): Promise<number | undefined> => {
+    const rows = (await settled(
+      database
+        .transaction(STORE, "readonly")
+        .objectStore(STORE)
+        .getAll(IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, Number.MAX_VALUE]))
+    )) as PendingRow[];
+    const same = rows.find(
+      (row) =>
+        row.update.length === update.length &&
+        row.update.every((byte, index) => byte === update[index])
+    );
+    return same?.seq;
+  };
 
   // A request that throws as it is made (a value IndexedDB cannot clone, say) aborts the whole
   // transaction, so the requests made before it are not committed without it. The transaction is
@@ -561,6 +576,10 @@ export async function openPendingEdits(
             if (tries >= 5 || !keyTaken(error)) {
               throw error;
             }
+            // The key may hold this very edit: another tab moved the input a going page kept under
+            // this client at the same time (`./unload-fallback.ts`). The edit is then stored, once.
+            const held = await heldSeq(update);
+            if (held !== undefined) return held;
             seq = Math.max(seq, await lastSeq());
             writing = nextRow(update, undefined, at);
           }

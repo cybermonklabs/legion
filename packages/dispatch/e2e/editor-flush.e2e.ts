@@ -518,12 +518,18 @@ test("safe delete: flush: refused save: input IndexedDB refuses meets a 4410 clo
   }
 });
 
-/** Every process of this build serves one build the page does not run, so the page offers its
- *  Reload once it checks (`deploymentChanged`, on a focus). */
-async function offerReload(page: Page): Promise<void> {
+/** Has every read of this build's live builds answer one build the page does not run, from before
+ *  the page loads: a route added to a page that has already loaded answers no read it made first,
+ *  and this page reads them as it starts. */
+async function serveNextBuild(page: Page): Promise<void> {
   await page.route("**/api/v1/dashboard/builds", (route) =>
     route.fulfill({ json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" } })
   );
+}
+
+/** Has the page check its build and offer its Reload (`deploymentChanged`, on a focus), with
+ *  `serveNextBuild` already answering the read. */
+async function offerReload(page: Page): Promise<void> {
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
 }
@@ -538,11 +544,10 @@ for (const input of INPUTS) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
+      await serveNextBuild(page);
       await logUnloadInput(page);
       await openWritable(page, notes);
       await caretInANewParagraph(page);
-      // Nothing is sent, the IndexedDB write the page starts in `pagehide` aborts, and no
-      // `localStorage` copy is written: only the save the press waits for can keep the input.
       await setPageHooks(page, {
         __dispatchAbortPagehideWrite: true,
         __dispatchHoldSocketSends: true,

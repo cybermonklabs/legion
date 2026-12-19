@@ -649,6 +649,11 @@ test("a second chunk failure while the reload waits for the save asks for no sec
   }
 });
 
+/** Every promise step a reload behind an answered save takes, so a page that would reload has. */
+async function settleTurns(): Promise<void> {
+  for (let turn = 0; turn < 30; turn += 1) await Promise.resolve();
+}
+
 // A reader who follows a link while the reload waits for the save is leaving the page, and the
 // reload must not replace their navigation: nothing reloads, and the tab's budget is as it was, so
 // the page they come back to can still recover from the same failure.
@@ -664,7 +669,7 @@ test("a link followed while the reload waits for the save is not replaced by the
     window.dispatchEvent(new Event("beforeunload"));
 
     save.answer({ unsaved: [] });
-    for (let turn = 0; turn < 30; turn += 1) await Promise.resolve();
+    await settleTurns();
     expect(reload, "the reader's navigation stands").not.toHaveBeenCalled();
     window.dispatchEvent(new Event("pagehide"));
     expect(storedChunkReloads(), "no reload was taken, so none is spent").toBeNull();
@@ -1646,5 +1651,60 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
     dateNow.mockRestore();
     currentScript.remove();
     view.unmount();
+  }
+});
+
+// A reader who begins a navigation while the reload waits for the save, and then presses a key
+// before the save settles, is a reader whose navigation stopped or is still loading: the page is
+// still theirs. The recovery reloads it, and that reload is spent, as every reload it takes is.
+test("a reload taken after a navigation began and a key was pressed during the wait is spent", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-navigation-stopped");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    window.dispatchEvent(new Event("beforeunload"));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(storedChunkReloads(), "the reload taken is spent").toHaveLength(1);
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+// A navigation that does not happen after all - a link the server answers with a download, a
+// navigation the reader stopped - leaves the page with its failed asset and no reload: the
+// recovery gave that reload up for the navigation. Once the page is plainly still the reader's,
+// the reload is owed, so it is asked again, taken once, and spent.
+test("a reload given up for a navigation that did not happen is asked again once the page is still the reader's", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-navigation-dropped");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    window.dispatchEvent(new Event("beforeunload"));
+    save.answer({ unsaved: [] });
+    await settleTurns();
+    expect(reload, "the reader's navigation stands").not.toHaveBeenCalled();
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(storedChunkReloads(), "the reload it took is spent").toHaveLength(1);
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
   }
 });
