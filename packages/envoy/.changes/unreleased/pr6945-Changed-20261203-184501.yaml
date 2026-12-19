@@ -11,15 +11,19 @@ body: |-
   `user_agent_thread_dismissed_login_message` (`20261218171511`), `comments_artifact_created`
   (`20261218171512`) and `comments_issue_anchor_artifact_created` (`20261218171515`). `GET
   /api/v2/agents` answers `503 DATABASE_UNAVAILABLE` with `Retry-After` if the listener answer
-  accepted by the request could not be stored rather than paging an older roster. `GET
-  /api/v1/agents` and `GET /api/v1/me/agents/state` read `agent_activity` and `user_agent_unread`
-  while keeping their `/api/v1` response bytes unchanged, and `/api/v1` comment lists stay
-  unchanged. `GET /api/v1/agents` orders each roster and encodes each row up to its counts once,
-  on the roster's first list, and each list reads only the counts and writes its body through a
-  pooled buffer, with the same bytes. The shared listener roster starts its next fetch ahead of
-  the stored answer's expiry, by twice the process's last fetch and at most half the 5 s TTL, so
-  the next answer is usually stored before the reads need it; no read gets an answer older than
-  the TTL, and a listener silence never replaces a stored answer still inside its TTL.
+  accepted by the request could not be stored rather than paging an older roster. It pages by
+  position, `after=<last_seen>,<session_id>` and `before`, a row's `last_seen` as an RFC3339 time
+  and its session id, in its own order (newest heartbeat first, then session id), and refuses an
+  `offset` above 0 with `400 INVALID_OFFSET` naming `after`, since every roster store updates the
+  indexed `last_seen` and an offset read past the first page then checks the heap for every row it
+  passes. `GET /api/v1/agents` and `GET /api/v1/me/agents/state` read `agent_activity` and
+  `user_agent_unread` while keeping their `/api/v1` response bytes unchanged, and `/api/v1`
+  comment lists stay unchanged. `GET /api/v1/agents` orders each roster and encodes each row up to
+  its counts once, on the roster's first list, and each list reads only the counts and writes its
+  body through a pooled buffer, with the same bytes. The shared listener roster starts its next
+  fetch ahead of the stored answer's expiry, by twice the process's last fetch and at most half the
+  5 s TTL, so the next answer is usually stored before the reads need it; no read gets an answer
+  older than the TTL, and a listener silence never replaces a stored answer still inside its TTL.
 time: 2026-12-03T18:45:01Z
 custom:
   Issue: pr6945
