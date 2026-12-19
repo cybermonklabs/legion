@@ -22,7 +22,7 @@ type bootConfig struct {
 	// accepts no shared agent token.
 	AgentTokens *auth.SharedAgentTokens
 	// ProjectOwnerFallback is DISPATCH_PROJECT_OWNER_FALLBACK, a lowercase email: the full member
-	// the boot makes the owner of every project with no owner (store.EnsureProjectOwners); empty
+	// the boot makes the owner of every project with no owner (projectowners.EnsureProjectOwners); empty
 	// gives none, and the boot then refuses to serve while a project has no owner.
 	ProjectOwnerFallback string
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot
@@ -173,6 +173,10 @@ type bootConfig struct {
 	// DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, under the test hooks, sets it, since no
 	// process-level test can wait a minute for a pass.
 	MaintenanceSweepInterval time.Duration
+	// HNSWFreezeThreshold and HNSWFreezeInterval are absolute age and cadence overrides
+	// for process proofs under DISPATCH_TEST_HOOKS. Zero keeps the production policy.
+	HNSWFreezeThreshold int64
+	HNSWFreezeInterval  time.Duration
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
 	// processes, zero for processes.HeartbeatInterval; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow
@@ -297,6 +301,10 @@ type bootConfig struct {
 	// service-account tokens. Both set or neither; empty means no verifier.
 	OIDCIssuer   string
 	OIDCAudience string
+	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS, its whitespace-separated
+	// subjects: the verified service-account tokens that read a project's repositories
+	// (api.Deps.ProjectRepositoryReaders). Nil, unset or blank, admits none.
+	ProjectRepositoryReaders []string
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected

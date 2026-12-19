@@ -138,7 +138,10 @@ func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	if !strings.Contains(statement, predicate) {
 		t.Fatal("named-key statement has no access predicate for the control to remove")
 	}
-	arguments := searchBM25StatementArguments(searchQueryArguments(ctx, p), searchBM25Read{})
+	// The page binds the count statement's answer (searchBM25Totals); what it counts is no part of
+	// the access test, so the read and the count are those of a read that found nothing.
+	var counted int64
+	arguments := searchBM25StatementArguments(searchQueryArguments(ctx, p), searchBM25Read{matched: &counted})
 	control := readStatementAnswer(t, ctx, f.database, strings.Replace(statement, predicate, "true", 1), arguments, nil)
 	if !slices.Contains(control.items, "issue/VAULT-1") {
 		t.Fatalf("control did not expose VAULT-1: %v", control.items)
