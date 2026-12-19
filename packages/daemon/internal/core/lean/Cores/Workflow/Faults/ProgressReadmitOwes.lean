@@ -33,9 +33,10 @@ owed; then its close.
   close's `Settle` ends the old run and withdraws the owe with it, and `a` stands idle at its step with nothing owed
   and no run, with no next move (`stuck`), in a result none of the close's exclusions names (`planted_excluded`).
 - `contract_blocks`, `contract_blocks_registered`: over the registered contract no fact makes the old write.
-- `control`: the same fact with the engine's `readmitCarried` (the remap: the run moves into generation 3, its owe
-  stays) meets the registered contract (`FactActs`), keeps `OwesApart` (`owesApart_of_carried`), and leaves `a` its
-  owed start (M1); `control_progress`: every open task of its result has a next move.
+- `control`: the same fact (the write, the hand-off, the close) with the engine's `readmitCarried` (the remap: the run
+  moves into generation 3, its owe stays; the carried start owed to the fact, PR-9's core event) meets the registered
+  contract (`FactActs`), keeps `OwesApart` (`owesApart_of_carried`), and leaves `a` its remapped owe (M1) and its run:
+  the hand-off finds the owe and keeps it; `control_progress`: every open task of its result has a next move.
 -/
 
 namespace Workflow.Faults.ProgressReadmitOwes
@@ -350,18 +351,21 @@ theorem new_write : EngineWrite s0 carriedNew (handOffs carriedNew) [] :=
 theorem new_apart : OwesApart carriedNew :=
   owesApart_of_carried carriedNew s0.openRuns s0.owed (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-- The fact with the engine's re-admission: the write, the hand-off of `a`'s start it leaves owed to its own fact
+(PR-9's core event), then its close. -/
 def newActs : List Act := [.write carriedNew, .event hand]
 
-/-- The state the same fact leaves with the engine's re-admission. -/
+/-- The state that fact leaves. -/
 def copied : State := factOf step s0 newActs 101 []
 
 /-- **The control**: with the engine's re-admission the same fact meets the registered contract, keeps `OwesApart`,
-and leaves `a` its owed start (M1). -/
+and leaves `a` its remapped owe (M1) and its run, open in generation 3: the hand-off finds the owe and keeps it. -/
 theorem control (reaches : Notice → Prop) :
     FactActs step 101 [] s0 [] newActs ∧ OwesApart carriedNew ∧ idleTask ∈ copied.tasks ∧
-      NextMove reaches copied idleTask := by
+      copied.owed = s0.owed ∧ copied.openRuns = carriedNew.openRuns ∧ NextMove reaches copied idleTask := by
   have ht : copied.tasks = [idleTask] := by decide +kernel
-  refine ⟨?_, new_apart, by rw [ht]; simp, .owed (by decide +kernel) (by decide +kernel)⟩
+  refine ⟨?_, new_apart, by rw [ht]; simp, by decide +kernel, by decide +kernel,
+    .owed (by decide +kernel) (by decide +kernel)⟩
   simp only [newActs, FactActs, ActsOK, Progress.CloseOK, true_and]
   refine ⟨handOffs carriedNew, [], new_write, ?_⟩
   repeat' apply And.intro
@@ -375,7 +379,7 @@ theorem control_progress (reaches : Notice → Prop) : Progressing reaches copie
   rw [htasks] at hm
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
   subst hm
-  exact (control reaches).2.2.2
+  exact (control reaches).2.2.2.2.2
 
 /--
 info: 'Workflow.Faults.ProgressReadmitOwes.factActsWith_registered' depends on axioms: [propext, Classical.choice, Quot.sound]
