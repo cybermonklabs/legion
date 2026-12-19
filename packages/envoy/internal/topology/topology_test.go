@@ -68,11 +68,17 @@ type hub struct {
 	admin nats.JetStreamContext
 }
 
+// topologyInbox is the inbox prefix of the topology's connection. Each request that connection
+// sends carries a reply under it, and no request nats-server sends itself does: a stream's leader
+// sends the consumer create that sets up a source on the JetStream API's subjects (nats-server's
+// stream.go, trySetupSourceConsumer), which is no write of the topology's.
+const topologyInbox = "_INBOX_TOPOLOGY"
+
 // startHub starts a test's hub.
 func startHub(t *testing.T) *hub {
 	t.Helper()
 	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
-	conn := testnats.Connect(t, cluster.Servers[0].URL())
+	conn := testnats.Connect(t, cluster.Servers[0].URL(), nats.CustomInboxPrefix(topologyInbox))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -291,14 +297,14 @@ var writeSubjects = []string{
 }
 
 // writeWatch is a subscriber of writeSubjects on member 0, the member the topology's connection
-// sends through.
+// sends through. It counts only the requests whose reply is under topologyInbox, so a consumer
+// create nats-server sends itself is never counted as the topology's.
 type writeWatch struct {
 	conn   *nats.Conn
 	writes chan *nats.Msg
 }
 
-// watchWrites starts the write watch, once the server holds its subscriptions. A test starts it
-// after its admin's own writes, which it would otherwise receive.
+// watchWrites starts the write watch, once the server holds its subscriptions.
 func (h *hub) watchWrites(t *testing.T) *writeWatch {
 	t.Helper()
 	conn := testnats.Connect(t, h.cluster.Servers[0].URL())
@@ -315,11 +321,11 @@ func (h *hub) watchWrites(t *testing.T) *writeWatch {
 	return &writeWatch{conn: conn, writes: writes}
 }
 
-// requireNone fails t naming each write request the watch received during call. Member 0 sends the
-// watch a copy of each request the topology's connection sends as it takes the request, before
-// JetStream answers it, and the call returned only after every answer it waited for. So a flush
-// of the watch's connection, which member 0 answers after every copy it queued for it, leaves
-// each copy in the channel.
+// requireNone fails t naming each write request of the topology's connection that the watch
+// received during call. Member 0 sends the watch a copy of each request the topology's connection
+// sends as it takes the request, before JetStream answers it, and the call returned only after
+// every answer it waited for. So a flush of the watch's connection, which member 0 answers after
+// every copy it queued for it, leaves each copy in the channel.
 func (w *writeWatch) requireNone(t *testing.T, call string) {
 	t.Helper()
 	if err := w.conn.FlushWithContext(testnats.Context(t)); err != nil {
@@ -329,7 +335,9 @@ func (w *writeWatch) requireNone(t *testing.T, call string) {
 	for {
 		select {
 		case msg := <-w.writes:
-			subjects = append(subjects, msg.Subject)
+			if strings.HasPrefix(msg.Reply, topologyInbox+".") {
+				subjects = append(subjects, msg.Subject)
+			}
 			continue
 		default:
 		}
