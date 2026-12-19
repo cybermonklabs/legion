@@ -14,6 +14,7 @@ go_library(
 go_test(
     name = "notice_test",
     srcs = [
+        "issue_page_test.go",
         "lean_test.go",
         "step_test.go",
     ],
