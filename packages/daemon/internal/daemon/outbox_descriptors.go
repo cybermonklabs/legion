@@ -96,38 +96,45 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		}, outboxkit.Retry{Permanent: roleHoldersRefused, RouteWait: true}),
 		effect(r, r.closeWaitPublish, none),
 		// record.LaneRoleMessage
-		effect(r, r.phaseEnded, none),
-		effect(r, r.hookPrompt, outboxkit.Retry{Permanent: hookPromptUndelivered}),
-		effect(r, r.capPrompt, none),
-		effect(r, r.updateAsk, none),
-		effect(r, r.mergeQueueRead, none),
+		validated(r, r.validatePhaseEnded, r.phaseEnded, none),
+		validated(r, r.validateHookPrompt, r.hookPrompt, outboxkit.Retry{Permanent: hookPromptUndelivered}),
+		validated(r, r.validateCapPrompt, r.capPrompt, none),
+		validated(r, r.validateUpdateAsk, r.updateAsk, none),
+		validated(r, r.validateMergeQueueRead, r.mergeQueueRead, none),
 		effect(r, r.mergeQueueRemoval, none),
-		effect(r, r.conflictConfirm, none),
+		validated(r, r.validateConflictConfirm, r.conflictConfirm, none),
 		effect(r, r.mergeForwardMessage, none),
+		// No validator: the read is the act, and the workflow fences what it read when its fact
+		// applies: a link its issue no longer takes records nothing (workflow's pullRequestLinkRead).
 		effect(r, r.pullRequestLinkRead, none),
-		effect(r, r.pullRequestBranchRead, none),
+		validated(r, r.validatePullRequestBranchRead, r.pullRequestBranchRead, none),
+		// No validator: no code of this build queues or delivers an agent message (agentMessageUnrun).
 		effect(r, agentMessageUnrun, none),
 		// record.LaneClaim
-		effect(r, r.releaseClaim, dispatchWriteRetry),
+		validated(r, r.validateClaimRelease, r.releaseClaim, dispatchWriteRetry),
 		// record.LaneDocuments
-		effect(r, func(ctx context.Context, row record.OutboxRow, _ record.DesignNewsReconcile) error {
-			return r.designChanges(ctx, row)
-		}, none),
-		effect(r, func(ctx context.Context, row record.OutboxRow, _ record.CloseRead) error {
-			return r.closeRead(ctx, row)
-		}, none),
+		validated(r, r.validateDesignChanges, r.designChanges, none),
+		validated(r, r.validateCloseRead, r.closeRead, none),
 		validated(r, r.validateMergeRead, r.mergeRead, githubRetry),
-		effect(r, r.forwardMergeRead, none),
+		validated(r, r.validateForwardMergeRead, r.forwardMergeRead, none),
 		// record.LaneRecord
+		// No validator: a step record is history of a run that went on without it, owed whatever the
+		// issue did since; only Dispatch's answer ends it (recordRefused).
 		effect(r, r.stepRecord, stepRecordRetry),
+		// No validator: a plan record is history of a run that went on without it, as a step record is.
 		effect(r, r.publishPlanRecord, stepRecordRetry),
 		// record.LaneState
+		// No validator, for each of the three state kinds: a state event is owed in its sequence
+		// whatever moved since, and once the listener takes its message stateEvents finishes it with
+		// the rows published beside it in one transaction fenced on its lease (FinishStateRows).
 		effect(r, func(ctx context.Context, row record.OutboxRow, p record.StateChange) error {
 			return r.stateEvents(ctx, row, p)
 		}, stateEventRetry),
+		// No validator: as the state change above.
 		effect(r, func(ctx context.Context, row record.OutboxRow, p record.StateAdmission) error {
 			return r.stateEvents(ctx, row, p)
 		}, stateEventRetry),
+		// No validator: as the state change above.
 		effect(r, func(ctx context.Context, row record.OutboxRow, p record.StateBoot) error {
 			return r.stateEvents(ctx, row, p)
 		}, stateEventRetry),

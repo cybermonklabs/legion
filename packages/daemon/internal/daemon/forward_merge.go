@@ -4,34 +4,19 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// forwardMergeRead closes its read-only transaction before asking Dispatch. A remote failure,
-// including an older Dispatch without the route, is an answer of not read and completes the row.
-// Only local record/fact failures retry through the ordinary outbox mechanism. The delivery's
-// event identity makes applying an answer idempotent if recording the row's finish fails.
-func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, payload record.ForwardMergeRead) error {
-	var current bool
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := workflow.ForwardMergeReadAt(ctx, r.records, tx, row.Issue, payload)
-		current = pr != nil
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the forward-merge observation of %s: %w", row.Issue, err)
-	}
-	if !current {
-		r.log.Info("outbox forward-merge read is no longer owed; the row finishes", "row", row.ID, "issue", row.Issue,
-			"pullRequest", payload.Number, "read", payload.ID, "head", payload.Head)
-		return nil
-	}
+// forwardMergeRead asks Dispatch for a forward-merge read its validator found still owed
+// (validateForwardMergeRead, whose read-only transaction has closed before Dispatch is asked). A
+// remote failure, including an older Dispatch without the route, is an answer of not read and
+// completes the row. Only local record/fact failures retry through the ordinary outbox mechanism.
+// The delivery's event identity makes applying an answer idempotent if recording the row's finish
+// fails.
+func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, payload record.ForwardMergeRead, _ struct{}) error {
 	answer := dispatch.ForwardMergeAnswer{From: payload.From, To: payload.Head}
 	switch {
 	case payload.From == "":

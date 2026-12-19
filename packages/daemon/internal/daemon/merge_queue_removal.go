@@ -31,13 +31,14 @@ import (
 // of its role prompt reads the pull request merged and goes on to report the merge, and the
 // merge's own event applies it, so no second read is made for it.
 //
-// Each attempt first reads the issue, its tree's root and its pull request record, and finishes
-// the row without reading GitHub once the issue has left merging at the row's head (mergingAt,
-// workflow.MergingAt): nobody would be told of what the read says. Otherwise it reads the pull
-// request once, bounded by issueRead as the per-issue read bounds its own, and logs one line for
-// that read with what it came to. The row's context has no deadline, and a running row renews its
-// lease, so a read GitHub never answered would hold the issue's role-message lane without end; a
-// read that runs out of issueRead is a failed read. A merged answer applies the merge as the
+// Each attempt's validator (validateMergeQueueRead) first reads the issue, its tree's root and its
+// pull request record, and finishes the row without reading GitHub once the issue has left
+// merging at the row's head (mergingAt, workflow.MergingAt): nobody would be told of what the read
+// says. Otherwise the executor reads the pull request once, bounded by issueRead as the per-issue
+// read bounds its own, and logs one line for that read with what it came to. The row's context has
+// no deadline, and a running row renews its lease, so a read GitHub never answered would hold the
+// issue's role-message lane without end; a read that runs out of issueRead is a failed read. A
+// merged answer applies the merge as the
 // webhook's merge would (workflow's merged), at the head and base GitHub answers for, and nothing
 // is sent to the merger. A failed read is read again after the runtime's wait
 // (workflowRuntime.mergeStateWait), or after GitHub's Retry-After when that is longer
@@ -62,19 +63,7 @@ import (
 // was lost applies none a second time. The read, its apply and the wait are the runtime's, which
 // attach gives the outbox: an outbox a test builds by hand has none of them, and the row fails with
 // an error that names the missing read rather than reading nothing.
-func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, payload record.MergeQueueRead) error {
-	if r.readPullRequest == nil || r.applyMergeability == nil || r.mergeStateWait == nil {
-		return errors.New("merge-queue read executor has no read of a pull request from GitHub")
-	}
-	_, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
-	if err != nil {
-		return err
-	}
-	if left != "" {
-		r.log.Info("outbox merge-queue read finished: the issue left merging at that head",
-			"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head, "why", left)
-		return nil
-	}
+func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, payload record.MergeQueueRead, pr *record.PullRequest) error {
 	attempt := row.Attempts + 1
 	bounded, cancel := context.WithTimeout(ctx, issueRead)
 	github, pull, failed := r.readPullRequest(bounded, *pr)

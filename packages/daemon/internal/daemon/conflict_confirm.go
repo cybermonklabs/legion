@@ -2,16 +2,12 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -24,8 +20,9 @@ import (
 // branch confirms the conflict, which R0 then decides on with the base's rules this read carries,
 // and MERGEABLE releases the first read.
 //
-// Each attempt first reads, in one read-only transaction, the issue and the row of the pull request
-// the payload names by its repository and number, whichever task's it is
+// Each attempt's validator (validateConflictConfirm) first reads, in one read-only transaction, the
+// issue and the row of the pull request the payload names by its repository and number, whichever
+// task's it is
 // (record.Store.PullRequestRowByNumber, record.ConflictConfirm.RepoOf), a row of another issue read
 // as none, and finishes the row without reading GitHub, with one line naming why, once the pull
 // request is not open at the row's head or the record no longer holds the row's first read, of
@@ -55,32 +52,8 @@ import (
 // The read, its apply, the wait and the follow are the runtime's, which attach gives the outbox:
 // an outbox a test builds by hand has none of them, and the row fails with an error that names the
 // missing read rather than reading nothing.
-func (r *outbox) conflictConfirm(ctx context.Context, row record.OutboxRow, payload record.ConflictConfirm) error {
-	if r.readPullRequest == nil || r.followHead == nil || r.readMergeabilityAnswer == nil || r.applyMergeabilityAnswer == nil || r.mergeStateWait == nil || r.queueMergeStateFollow == nil {
-		return errors.New("conflict confirm executor has no read of a pull request from GitHub")
-	}
-	var issue *record.Issue
-	var pr *record.PullRequest
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if issue, err = r.records.Issue(ctx, tx, row.Issue); err != nil || issue == nil {
-			return err
-		}
-		if pr, err = r.records.PullRequestRowByNumber(ctx, tx, payload.RepoOf(issue.GitHubRepo), payload.Number); err != nil {
-			return err
-		}
-		if pr != nil && pr.Issue != row.Issue {
-			pr = nil
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("read the record of %s: %w", row.Issue, err)
-	}
+func (r *outbox) conflictConfirm(ctx context.Context, row record.OutboxRow, payload record.ConflictConfirm, pr *record.PullRequest) error {
 	attributes := []any{"row", row.ID, "issue", row.Issue, "repo", payload.Repo, "pullRequest", payload.Number, "head", payload.Head}
-	if left := conflictReadLeft(issue, pr, payload); left != "" {
-		r.log.Info("outbox conflict confirm finished without a read", append(attributes, "why", left)...)
-		return nil
-	}
 	attempt := row.Attempts + 1
 	bounded, cancel := context.WithTimeout(ctx, issueRead)
 	github, pull, failed := r.readPullRequest(bounded, *pr)

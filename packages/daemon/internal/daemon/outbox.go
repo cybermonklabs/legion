@@ -2897,9 +2897,10 @@ func (r *outbox) wokenMessageOwed(ctx context.Context, view supervise.ClaimView)
 // waits, and the attempts after the resume has launched publish, the first of them before the
 // woken session has claimed the role, and one after it delivers. The row's end, a claim that
 // failed or was retired or an hour that passed with no wake coming (keptRoleMessageEnded), ends
-// the row with the Info line "outbox phase-ended message finished undelivered: no live session
-// holds the role" and the end's why, and no message on the issue names it, as one names an
-// undelivered hook prompt: the role's next task from the daemon names its phase anyway.
+// the row in its validator (validatePhaseEnded) with the Info line "outbox phase-ended message
+// finished undelivered: no live session holds the role" and the end's why, and no message on the
+// issue names it, as one names an undelivered hook prompt: the role's next task from the daemon
+// names its phase anyway.
 //
 // The row is not held for a holder as an architect's notice is held: publishKeptToRole says why a
 // kept copy or a waiting row can reach a later round's session and what bounds it, and the phases
@@ -2910,25 +2911,18 @@ func (r *outbox) wokenMessageOwed(ctx context.Context, view supervise.ClaimView)
 // attempt, a holder that does not advertise the delivery mode (notify.ErrRefusedByHolder) can be
 // replaced by another session on the role, and a forward the listener's own NATS grant denies
 // (notify.ErrPublishDenied) goes through once an operator changes that grant.
-func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload record.PhaseEnded) error {
-	if r.notices == nil {
-		return errors.New("phase-ended executor has no Envoy publisher")
-	}
-	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, payload.Claim)
-	if err != nil {
-		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
-	}
-	fields := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "from", payload.From, "to", payload.To}
-	ended, err := r.publishKeptToRole(ctx, row, token, keptRoleMessage{
+func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, _ record.PhaseEnded, read keptRoleMessageRead) error {
+	return r.publishKeptToRole(ctx, row, read)
+}
+
+// phaseEndedMessage is a phase-ended row's message as its validator and its executor word it.
+func phaseEndedMessage(row record.OutboxRow, payload record.PhaseEnded) keptRoleMessage {
+	return keptRoleMessage{
 		what: "the phase-ended message", subject: "the end of " + row.Issue + "'s " + string(payload.From) + " phase",
 		who: "the role", after: "the phase ended", took: "the message", role: payload.Role, message: payload.Message(row.Issue),
-		kept: "outbox phase-ended message finished: the listener keeps it for the role's next holder", fields: fields,
-	})
-	if ended != nil {
-		r.log.Info("outbox phase-ended message finished undelivered: no live session holds the role", append(fields, "why", ended.why)...)
-		return nil
+		kept:   "outbox phase-ended message finished: the listener keeps it for the role's next holder",
+		fields: []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "from", payload.From, "to", payload.To},
 	}
-	return err
 }
 
 // retireStoppedTask runs a `retire_task` row (record.SuperviseRequest): the admission pass's move
@@ -3016,7 +3010,8 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 // still come within keptRoleMessageHoldBound of the later of the row's making and the role's last
 // ready (keptRoleMessageEnded), or while a wake of the role is coming. Its end, a claim that failed
 // or was retired or an hour that passed with no wake coming (keptRoleMessageEnded), is a failure no
-// retry repairs, which finishes the row undelivered with a message on the issue (hookPromptUndelivered,
+// retry repairs, which its validator (validateHookPrompt) returns before the executor runs, and
+// which finishes the row undelivered with a message on the issue (hookPromptUndelivered,
 // finishRefused, tellHookPromptUndelivered). A released role's woken session is the next holder
 // either way: the row's first attempt wakes the pod and waits, and the attempts after the resume
 // has launched publish, the first of them before the woken session has claimed the role.
@@ -3034,24 +3029,18 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 // next attempt, a holder that does not advertise the delivery mode (notify.ErrRefusedByHolder) can
 // be replaced by another session on the role, and a forward the listener's own NATS grant denies
 // (notify.ErrPublishDenied) goes through once an operator changes that grant.
-func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload record.HookPrompt) error {
-	if r.notices == nil {
-		return errors.New("hook prompt executor has no Envoy publisher")
-	}
-	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, payload.Claim)
-	if err != nil {
-		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
-	}
-	ended, err := r.publishKeptToRole(ctx, row, token, keptRoleMessage{
+func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, _ record.HookPrompt, read keptRoleMessageRead) error {
+	return r.publishKeptToRole(ctx, row, read)
+}
+
+// hookPromptMessage is a hook prompt to the claim token as its validator and its executor word it.
+func hookPromptMessage(row record.OutboxRow, payload record.HookPrompt, token claim.Token) keptRoleMessage {
+	return keptRoleMessage{
 		what: "the hook prompt", subject: "the " + payload.Hook + " hook's prompt for " + row.Issue,
 		who: "the " + string(payload.Role), after: "the hook fired", took: "it", role: payload.Role, message: payload.Message(row.Issue),
 		kept:   "outbox hook prompt finished: the listener keeps it for the role's next holder",
 		fields: []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "claim", string(token), "count", payload.Count},
-	})
-	if ended != nil {
-		return ended
 	}
-	return err
 }
 
 // capPrompt publishes a kept prompt to one agent of a task (record.CapPrompt) to the Envoy topic of
@@ -3070,25 +3059,23 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // nothing it reaches.
 //
 // The row's end, a claim that failed or was retired or an hour that passed with no wake coming
-// (keptRoleMessageEnded), ends the row with the Info line "outbox cap prompt finished undelivered:
-// no live session holds the role" and the end's why, as a phase-ended message's end does, and posts
-// nothing on the issue. For the review round cap, the cap's message on the issue names each agent
-// the prompt was for, which the issue's architect reads with its pr-blocked notice.
-func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload record.CapPrompt) error {
-	if r.notices == nil {
-		return errors.New("cap prompt executor has no Envoy publisher")
-	}
-	fields := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "claim", payload.Claim}
-	ended, err := r.publishKeptToRole(ctx, row, payload.Claim, keptRoleMessage{
+// (keptRoleMessageEnded), ends the row in its validator (validateCapPrompt) with the Info line
+// "outbox cap prompt finished undelivered: no live session holds the role" and the end's why, as a
+// phase-ended message's end does, and posts nothing on the issue. For the review round cap, the
+// cap's message on the issue names each agent the prompt was for, which the issue's architect
+// reads with its pr-blocked notice.
+func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, _ record.CapPrompt, read keptRoleMessageRead) error {
+	return r.publishKeptToRole(ctx, row, read)
+}
+
+// capPromptMessage is a task agent's prompt as its validator and its executor word it.
+func capPromptMessage(row record.OutboxRow, payload record.CapPrompt) keptRoleMessage {
+	return keptRoleMessage{
 		what: "the task agent's prompt", subject: "the task agent's prompt for " + row.Issue,
 		who: "the " + string(payload.Role), after: "the prompt was written", took: "it", role: payload.Role, message: payload.Body,
-		kept: "outbox cap prompt finished: the listener keeps it for the role's next holder", fields: fields,
-	})
-	if ended != nil {
-		r.log.Info("outbox cap prompt finished undelivered: no live session holds the role", append(fields, "why", ended.why)...)
-		return nil
+		kept:   "outbox cap prompt finished: the listener keeps it for the role's next holder",
+		fields: []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "claim", payload.Claim},
 	}
-	return err
 }
 
 // updateAsk publishes an update round's ask (record.UpdateAsk) to the Envoy topic of the claim the
@@ -3115,10 +3102,11 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 // the pause stopped, and the round brings back neither.
 //
 // An outbox row cannot be withdrawn, and the round it names can end while the row waits. So the
-// row reads the claim before it publishes, through the machine's view as every other read of a
-// claim here does (supervisedClaim), and finishes without a publish where the claim no longer
-// records the row's round: the round ended, another round replaced it, or this daemon no longer
-// supervises the claim. A role is never asked about a round that is not its own.
+// row's validator (validateUpdateAsk) reads the claim before it publishes, through the machine's
+// view as every other read of a claim here does (supervisedClaim), and finishes the row without a
+// publish where the claim no longer records the row's round: the round ended, another round
+// replaced it, or this daemon no longer supervises the claim. A role is never asked about a round
+// that is not its own.
 //
 // The publish and the claim's ask mark are one step of the claim's machine
 // (supervise.Machine.PublishUpdateAsk), whose comment holds the order and why it neither loses an
@@ -3147,22 +3135,8 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 // the delivery mode, and a forward the listener's own NATS grant denies can each go through on a
 // later attempt. A mark the store did not take keeps the row too, and the next attempt writes it
 // and publishes nothing.
-func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk) error {
-	if r.notices == nil {
-		return errors.New("update ask executor has no Envoy publisher")
-	}
-	if r.supervisor == nil {
-		return errors.New("update ask executor has no claim supervisor")
-	}
-	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, payload.Claim)
-	if err != nil {
-		return fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
-	}
-	machine, found := r.supervisor.Machine(token)
-	if current := r.supervisedClaim(token).UpdateRound; !found || current != payload.Round {
-		r.updateAskLeftRound(row, payload, token, current)
-		return nil
-	}
+func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk, read updateAskRead) error {
+	token, machine := read.token, read.machine
 	topic := notify.RoleTopicPrefix + string(token)
 	fields := []any{"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "claim", string(token), "role", payload.Role, "topic", topic}
 	outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, func(ctx context.Context) (bool, error) {

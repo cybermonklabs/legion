@@ -62,38 +62,17 @@ const designChangesAttempts = 3
 //  5. In that same transaction, it settles the tree root's architect row, and queues the root
 //     architect's news-only start when that row is owed.
 //
-// A root the record no longer holds owes nothing, and the row finishes. So does a tree owed
+// The first step is the row's validator's (validateDesignChanges), which hands the executor what it
+// read. A root the record no longer holds owes nothing, and the row finishes. So does a tree owed
 // nothing at the first step, with no lock taken: every write that leaves news owed queues a
 // reconcile of its own, or finds one waiting (record.QueueDesignNews), and this row, running, does
 // not stand in for it (record.Store.DesignNewsWaiting), which holds a waiting row so no lane claims
 // it before that write commits. A tree owed an opening alone (record.OwedNews) names no pair of
 // versions, so it reads nothing of Dispatch or of the recorded change sets, and goes straight to
 // the settling.
-func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error {
-	if r.dispatch == nil {
-		return errors.New("design_changes executor has no Dispatch client")
-	}
-	var root *record.Issue
-	var owed record.TreeNews
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if root, err = r.records.Issue(ctx, tx, row.Issue); err != nil || root == nil {
-			return err
-		}
-		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, root.Tree)
-		owed = record.OwedNews(facts)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read what the tree of %s owes of its approved design: %w", row.Issue, err)
-	}
-	if root == nil {
-		r.log.Info("outbox design_changes of a tree the record does not hold; finished without acting", "row", row.ID, "issue", row.Issue)
-		return nil
-	}
+func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow, _ record.DesignNewsReconcile, tree designChangesRead) error {
+	root, owed := tree.root, tree.owed
 	items := record.OwedNewsItems(owed, root.Tree)
-	if len(owed.Members) == 0 && !owed.ArchitectOwed() {
-		return nil
-	}
 	baselines, historyErr := r.resolveBaselines(ctx, row, items)
 	// A tree that names no pair, such as one owed an opening alone, has no change set to read.
 	var recorded map[record.VersionPair]record.DesignChanges
