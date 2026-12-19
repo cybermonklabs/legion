@@ -459,7 +459,9 @@ func TestSettlementRefusesACICheckNamingCIOKTheDocumentDidNotHoldBeforeTheEnd(t 
 }
 
 // ciOKBaselineHeldRead is ciOKBaselineQuery held 6 s in Postgres before it answers, as a document
-// with thousands of versions written after contracts.CIOKEvidenceEnd holds the walk cold.
+// with thousands of versions written after contracts.CIOKEvidenceEnd holds the walk cold. Postgres
+// runs pg_sleep only for a row the walk finds, so the document needs a version written before that
+// instant: with none, the read answers no row at once.
 const ciOKBaselineHeldRead = `
 		select coalesce(markdown, '') from artifact_versions, pg_sleep(6)
 		where artifact_id = $1::uuid and created_at < $2
@@ -479,6 +481,12 @@ func TestASettlementWhoseCIOKBaselineReadRunsPastItsBoundLeavesTheCheckAndEndsIn
 	service.logger = logger
 	service.ciOKBaselineRead = ciOKBaselineHeldRead
 	document := writeIndexedDocument(t, database, service, "verification", ciCheckOf("c1", ciCheckKept))
+	tag, err := database.Pool.Exec(context.Background(), `
+		update artifact_versions set created_at = $2 where artifact_id = $1 and number = 1`,
+		document, contracts.CIOKEvidenceEnd.Add(-24*time.Hour))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store version 1 as written before the end: %d rows, %v; want 1", tag.RowsAffected(), err)
+	}
 	browserReplaceText(t, service, document, ciCheckOf("c1", ciOK), model.Actor{Kind: "user", ID: "bob"})
 	waitForLandedAppends(t, service, document)
 	state := service.room(document)
