@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,10 +60,11 @@ const (
 )
 
 // idleRigTick is how often the rig's daemon decides every pod and fires the backstops that came
-// due (overrides.idleTick, the daemon's own minute in production). Every moment the rig drives is
-// a row it back-dates — the quiet period, a backstop's due time, a wake's age — so the tick's
-// period buys nothing but the wait for it, and a quarter of a second takes minutes off the run
-// while leaving each pass as far apart as the work it does.
+// due (overrides.idleTick, the daemon's own minute in production), unless a test sets another
+// (idleRigOptions.IdleTick). Every moment the rig drives is a row it back-dates — the quiet
+// period, a backstop's due time, a wake's age — so the tick's period buys nothing but the wait for
+// it, and a quarter of a second takes minutes off the run while leaving each pass as far apart as
+// the work it does.
 const idleRigTick = 250 * time.Millisecond
 
 // idleRigLinger is the rig's `linger_hours`: the 72 hours a deployment defaults to, long enough
@@ -138,6 +140,10 @@ type idleWakeRig struct {
 	// (heldSocketListen, cfg.WorkerStreamPort), so the launchers of a pod built before a restart
 	// reach the daemon after it, as they reach a deployment's restarted daemon at its one address.
 	streamSocket *os.File
+	// passes counts the passes of every daemon the rig boots, which its store's tracer sees.
+	passes *idleRigPassCount
+	// idleTick is the daemon's idle and wake tick at every boot (idleRigOptions.IdleTick).
+	idleTick time.Duration
 
 	// stop ends the running daemon, and done answers when it has.
 	stopMu sync.Mutex
@@ -194,12 +200,15 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 // idleRigOptions is what a test changes of the rig's parts before it boots. ListenerEnv is each
 // NAME=VALUE the Envoy listener is started with beside the rig's own, such as the session windows
 // a test shortens so a session it stops hearing from is unresponsive, then gone, and its role
-// claim freed within the test.
+// claim freed within the test. IdleTick is the daemon's tick (overrides.idleTick), idleRigTick
+// where it is zero: each idle pass decides every live pod of the rig, a decode of its Sandbox and a
+// read-only transaction each, so a rig of many pods whose waits count no passes ticks slower.
 type idleRigOptions struct {
 	ListenerEnv []string
 	BeforeBoot  func(*idleWakeRig)
 	Clock       supervise.Clock
 	Parents     map[string]string
+	IdleTick    time.Duration
 }
 
 // newIdleWakeRigWith is newIdleWakeRig with the parts opts changes.
@@ -252,7 +261,8 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
 		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv,
-		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, streamSocket: streamSocket}
+		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, streamSocket: streamSocket,
+		passes: &idleRigPassCount{}}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -273,6 +283,10 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	rig.clock = opts.Clock
 	if rig.clock == nil {
 		rig.clock = stillClock{}
+	}
+	rig.idleTick = opts.IdleTick
+	if rig.idleTick == 0 {
+		rig.idleTick = idleRigTick
 	}
 	for i, name := range issues {
 		key, tree := cfg.Project+"-"+strconv.Itoa(i+1), ""
@@ -583,7 +597,7 @@ func (r *idleWakeRig) boot() {
 	go func() {
 		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, overrides{
 			listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: r.clock,
-			idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
+			idleTick: r.idleTick, outboxSweep: idleRigOutboxSweep, storeTracer: r.passes,
 			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
 		}))
 	}()
@@ -1341,4 +1355,52 @@ func idleRigWaiting(t *testing.T, what string, pace time.Duration, condition fun
 func idleRigEventually(t *testing.T, what string, condition func() bool) {
 	t.Helper()
 	idleRigWaiting(t, what, idleRigPoll, condition)
+}
+
+// idleRigPassCount counts the passes of the rig's daemon by a statement each sends once, as the
+// store's tracer sees it (overrides.storeTracer): an idle pass begins with the read of the pods
+// whose issue left the workflow (store.LeftPods, closeLeftPods), and every wake pass reads the
+// backstops that came due (store.DuePodBackstops, fireDueBackstops). waitReads counts the wake
+// passes that read a backstop due, each of which reads once whether its issue waits on another
+// (store.IssuesReleasedForWait). Each tick runs its passes one at a time, so the start of one more
+// pass says that every pass counted before it has ended.
+type idleRigPassCount struct {
+	idle, wake, waitReads atomic.Int64
+}
+
+func (p *idleRigPassCount) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	switch {
+	case strings.Contains(q.SQL, "where i.project = $1 and i.key <> i.tree"):
+		p.idle.Add(1)
+	case strings.Contains(q.SQL, "from pod_wake_backstops where project = $1 and not fired and due_at <= $2"):
+		p.wake.Add(1)
+	case strings.Contains(q.SQL, "select key from issues where key = any($1) and released_for_wait_at is not null"):
+		p.waitReads.Add(1)
+	}
+	return ctx
+}
+
+func (*idleRigPassCount) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// settle runs check at the rig's pace until each of counts, counters of r.passes, has counted
+// passes more passes, and once more after: a test that must see nothing happen watches the passes
+// of the daemon that could make it happen, rather than a span of the wall clock that a loaded
+// machine fits fewer passes into. It waits for one more start than passes, so the last pass it
+// counts has ended when check last runs.
+func (r *idleWakeRig) settle(what string, passes int64, counts []*atomic.Int64, check func()) {
+	r.t.Helper()
+	from := make([]int64, len(counts))
+	for i, count := range counts {
+		from[i] = count.Load()
+	}
+	idleRigEventually(r.t, what, func() bool {
+		check()
+		for i, count := range counts {
+			if count.Load() <= from[i]+passes {
+				return false
+			}
+		}
+		return true
+	})
+	check()
 }
