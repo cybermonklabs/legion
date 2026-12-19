@@ -55,8 +55,8 @@ func plainV2KeysTexts() []string {
 }
 
 // plainV2CountTexts are the count texts of the plain /api/v2 set the builder writes: the count a
-// page that does not count in its keys read sends after it in its transaction, as every page that
-// names priority= or advances= does.
+// page that does not count beside its keys sends after them in its transaction, as a pinned page,
+// a page past the end and a page in another order than the status order do.
 func plainV2CountTexts() []string {
 	var texts []string
 	for key, text := range v2IssueListBuiltByKey {

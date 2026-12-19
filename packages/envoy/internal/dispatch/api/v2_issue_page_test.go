@@ -130,9 +130,9 @@ type v2PageForm struct {
 	pinned bool
 	// chains is priority= and advances=, which test an issue through the issues above it.
 	chains bool
-	// countedBeside is a form whose filters test only the issue's own columns (open, closed,
-	// updated, label), whose page counts its issues beside itself in one statement: a page past
-	// the end still answers the total.
+	// countedBeside is a form whose page counts its issues beside itself in one statement: one
+	// whose filters test only the issue's own columns (open, closed, updated, label), and priority=
+	// and advances= once their fills read done. A page past the end still answers the total.
 	countedBeside bool
 	// filtered is the set of the list's own filters the form names (ref= resolves into the key
 	// set), the zero set for a plain form, and across a form GET /api/v2/projects/{key}/issues does
@@ -208,7 +208,7 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			countArguments: []any{corpus.ClosedWindow.From, corpus.ClosedWindow.To},
 		},
 		{
-			name: "priority", values: url.Values{"priority": {"0"}}, chains: true, readable: true,
+			name: "priority", values: url.Values{"priority": {"0"}}, chains: true, readable: true, countedBeside: true,
 			count: `with recursive climb as (
 				select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key = any($1::text[])
 				union all
@@ -219,7 +219,7 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			select count(distinct start) from climb where priority = 0`,
 		},
 		{
-			name: "advances", values: url.Values{"advances": {priority}}, chains: true, readable: true,
+			name: "advances", values: url.Values{"advances": {priority}}, chains: true, readable: true, countedBeside: true,
 			count: stated + `, below as (
 				select s.key, 0 as depth from seeds s join issues i on i.key = s.key where i.project_key = any($3::text[])
 				union all
@@ -230,7 +230,7 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			countArguments: []any{priority},
 		},
 		{
-			name: "advances own", values: url.Values{"advances": {priority}, "own": {"true"}}, chains: true, readable: true,
+			name: "advances own", values: url.Values{"advances": {priority}, "own": {"true"}}, chains: true, readable: true, countedBeside: true,
 			count: stated + `, above as (
 				select s.key as start, p.key, p.parent_key, 1 as depth
 				from seeds s join issues i on i.key = s.key join issues p on p.key = i.parent_key
@@ -326,9 +326,9 @@ type v2PageCorpus struct {
 
 // newV2PageCorpus seeds profile into the database of a server of its own. filled writes the fills
 // of priority_members and issue_resolved recorded done before the server's first read, so a
-// priority= or advances= page sends the stored texts (plain_stored_keys and plain_stored_count),
-// as on a deployment whose boot fills have finished; otherwise both read not done, and the page
-// walks the parent chains.
+// priority= or advances= page sends the stored texts (plain_stored_counted_keys, and
+// plain_stored_count for a page past the end), as on a deployment whose boot fills have finished;
+// otherwise both read not done, and the page walks the parent chains.
 func newV2PageCorpus(t *testing.T, profile issuelistseed.Profile, filled bool) v2PageCorpus {
 	t.Helper()
 	roster := &fakeRoster{}
@@ -575,18 +575,81 @@ func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 	}
 }
 
+// A route_status page in the status order, either way, on both routes, read as person-0 on
+// Production's corpus with the listener stand-in's roster, for a state it lists issues in and for
+// one it does not: it reads the keys and the routes of its candidates in one statement (a _routes
+// text), and that statement answers only the issues the roster keeps in that state, as many as the
+// page's total, so the read sorts and sends no open issue the roster drops.
+//
+// At the base, that statement answers every open issue the other filters keep, routed or not, and
+// the server judges their routes in Go: it answers about a hundred times the page's total.
+func TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.Production)
+	if err != nil {
+		t.Fatalf("seed Production: %v", err)
+	}
+	roster := &fakeRoster{}
+	roster.set(v2PageLiveSession, v2PageLiveRole)
+	rig := newV2IssueScanRig(t, database, testServerOptions{envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held()}, false)
+	vacuumV2PageCorpus(t, database)
+	names := v2TextNames()
+	for _, path := range []string{"/api/v2/issues", "/api/v2/projects/" + corpus.LargestProject + "/issues"} {
+		for _, sort := range []string{"status", "-status"} {
+			for _, status := range []string{model.RouteLive, model.RouteNoHolder, model.RouteHolderUnresponsive} {
+				target := fmt.Sprintf("%s?route_status=%s&sort=%s&limit=%d", path, status, sort, v2PageLimit)
+				response, report := rig.measureRequest(t, newDispatchRequest(t, http.MethodGet, target, nil, issuelistseed.Login(0)))
+				page := decodeV2IssueListPage(t, response)
+				if page.Total == nil {
+					t.Fatalf("%s answered no total", target)
+				}
+				var routes []speedStatement
+				var sent []string
+				for _, statement := range report.Statements {
+					name := cmp.Or(names[statement.sql], "a text the /api/v2 builder does not write")
+					sent = append(sent, name)
+					if strings.HasSuffix(name, "_routes") || strings.HasSuffix(name, "_routes_status_desc") {
+						routes = append(routes, statement)
+					}
+				}
+				if len(routes) != 1 {
+					t.Errorf("%s sent %v, want one read of its candidates' keys and routes (a _routes text)", target, sent)
+					continue
+				}
+				rows, err := database.Pool.Query(ctx, routes[0].sql, routes[0].arguments...)
+				if err != nil {
+					t.Fatalf("%s: run its routes read again: %v", target, err)
+				}
+				answered := 0
+				for rows.Next() {
+					answered++
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatalf("%s: read its routes read's rows: %v", target, err)
+				}
+				if answered != *page.Total {
+					t.Errorf("%s: its routes read answers %d issues, want the %d of its total, the issues the roster keeps in that state",
+						target, answered, *page.Total)
+				}
+			}
+		}
+	}
+}
+
 // Each plain form of the /api/v2 list, on both routes, on the AccessTree and the Production
 // corpora, read as each of person-0, person-1 and person-2 (the pinned form as person-0, whose pins
 // the corpora hold) through every page of its answer at limit 250: each page's total is the count
 // of the issues the form keeps that the reader may read, which the test counts by a statement of
 // its own (v2PageForm.count over v2PageReadableProjects), priority= by the resolved priority as
 // that reader reads it, whose climb ends at the first issue of a project it may not read. A form
-// that counts beside its page (open, closed, updated, label) is read once more at a page past the
-// end, which holds no issue and still answers the total. AccessTree is read twice, once with the
-// fills of priority_members and issue_resolved recorded not done and once recorded done, and must
-// answer the same each time: person-0 and person-1 see both its projects and read priority= and
-// advances= from the stored tables once the fills are done, and person-2, who may not read PB,
-// reads them through the cut chain either way.
+// that counts beside its page (open, closed, updated, label, and priority= and advances= once their
+// fills read done) is read once more at a page past the end, which holds no issue and still answers
+// the total. AccessTree is read twice, once with the fills of priority_members and issue_resolved
+// recorded not done and once recorded done, and must answer the same each time: person-0 and
+// person-1 see both its projects and read priority= and advances= from the stored tables once the
+// fills are done, and person-2, who may not read PB, reads them through the cut chain either way.
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {

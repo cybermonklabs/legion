@@ -26,10 +26,10 @@ func (w *failingFlushWriter) FlushError() error { return w.err }
 
 // TestEveryFlushingWriterPassesTheFlushErrorUp reads every non-test Go file under
 // internal/dispatch outside testdata (moduleSources) for types declaring a Flush method, holds that
-// inventory to the six ResponseWriter wrappers in the package tree, and verifies that a failing
+// inventory to the seven ResponseWriter wrappers in the package tree, and verifies that a failing
 // inner FlushError reaches http.NewResponseController(w).Flush() through each one.
 //
-// Base verdict: fails at the base commit (none of the six writers implements FlushError, so
+// Base verdict: fails at the base commit (none of the seven writers implements FlushError, so
 // http.NewResponseController(w).Flush() calls Flush() and returns nil).
 func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 	t.Parallel()
@@ -61,6 +61,7 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 		"api.drainingWriter",
 		"api.pastAnswer",
 		"api.successorWriter",
+		"api.taggingWriter",
 		"api.typedWriter",
 	}
 	if !slices.Equal(found, want) {
@@ -142,6 +143,14 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 			name: "api.successorWriter",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
 				w := &successorWriter{ResponseWriter: inner, linked: true}
+				return http.NewResponseController(w).Flush()
+			},
+		},
+		{
+			name: "api.taggingWriter (passing its answer through)",
+			flush: func(_ *testing.T, inner *failingFlushWriter) error {
+				w := &taggingWriter{ResponseWriter: inner}
+				w.Header().Set("Content-Type", "text/event-stream")
 				return http.NewResponseController(w).Flush()
 			},
 		},

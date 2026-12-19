@@ -600,14 +600,15 @@ const issueMovedTypeGuard = "\n\t\t  and ($14::boolean or true)"
 // (k.filters.ProjectScan), and stops at the page's offset and limit, and for k.counted each with
 // the count of every issue the filters keep (`count(*) over ()`, taken before the page is cut, so
 // the read passes over the issues once); the count of every issue the filters keep (count); or
-// every such issue's key and route in the list's order (routes), which a route_status request
+// every such issue's key and route in the list's order (routes), whose route_status a request
 // judges in Go. None reads an issue's summary or components. A text of k.index is
 // issuePlainIndexListingV2Query's, and an unpinned page's keys in the one board order are
-// issuePlainRankListingV2Query's. A count of k.routed cuts route_status in SQL against the roster
-// it binds after the filters (routeStatusPredicate).
+// issuePlainRankListingV2Query's. A count or a routes text of k.routed cuts route_status in SQL
+// against the roster it binds after the filters (routeStatusPredicate), so its routes are those of
+// the issues the roster keeps alone.
 //
 // Parameters: $1 to $19 as issuePlainFiltersV2 binds them, then the pinned login (if k.pinned) and
-// the limit and the offset (keys), or the roster (a count of k.routed).
+// the limit and the offset (keys), or the roster (a count or a routes text of k.routed).
 func issuePlainListingV2Query(k v2IssueListTextKey) string {
 	if k.order.rank() && !k.pinned && !k.count && !k.routes {
 		return issuePlainRankListingV2Query(k)
@@ -640,6 +641,11 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 `
 	case k.count:
 		return read(`count(*)`) + `
+`
+	case k.routes && k.routed:
+		return read(`i.key, i.route`) + `
+		  and ` + routeStatusPredicate(issueListFiltersV2WithAccessParameters+1) + `
+	order by ` + k.order.terms() + `
 `
 	case k.routes:
 		return read(`i.key, i.route`) + `
@@ -781,16 +787,16 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 // buildV2IssueListTexts writes every /api/v2 issue-list statement text, keyed by what the handler
 // reads it by: for the plain set, across every project and over one, the keys, the count and the
 // routes, pinned or not, the index keys and count, the stored keys and count, and the keys counted
-// beside their page (issuePlainListingV2Query), each text with an order in every order but the
-// keys counted beside their page, which the status order alone reads; the unpinned keys in the one
-// board order over every project apart from those over the projects named, and the routed keys and
-// count of that order; plus the continued key statements, in every order: the index
-// form (issuePlainIndexContinuedV2Query), each form of the filter terms and each with its routes
-// form (issueContinuedListingV2Query); for each set of the list's own filters, the paged and the
-// routes text, pinned or not, in every order, a changed_after set's texts, in the status order
-// alone, with its examined count, and beside each set without changed_after its continued key
-// statements and routes forms; and the statement that keeps a route_status read's kept keys, so
-// the access inventory names them all.
+// beside their page, plain or stored (issuePlainListingV2Query), each text with an order in every
+// order but the keys counted beside their page, which the status order alone reads; the unpinned
+// keys in the one board order over every project apart from those over the projects named, and the
+// routed keys and count of that order; the routed routes in the status order, either way; plus the
+// continued key statements, in every order: the index form (issuePlainIndexContinuedV2Query), each
+// form of the filter terms and each with its routes form (issueContinuedListingV2Query); for each
+// set of the list's own filters, the paged and the routes text, pinned or not, in every order, a
+// changed_after set's texts, in the status order alone, with its examined count, and beside each
+// set without changed_after its continued key statements and routes forms; and the statement that
+// keeps a route_status read's kept keys, so the access inventory names them all.
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	texts := map[v2IssueListTextKey]string{}
 	add := func(key v2IssueListTextKey) { texts[key] = issuePlainListingV2Query(key) }
@@ -799,7 +805,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 			{}, {count: true}, {routes: true},
 			{pinned: true}, {pinned: true, count: true}, {pinned: true, routes: true},
 			{index: true}, {index: true, count: true},
-			{stored: true}, {stored: true, count: true},
+			{stored: true}, {stored: true, count: true}, {stored: true, counted: true},
 			{counted: true},
 		} {
 			key.filters = plain
@@ -836,6 +842,9 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 					}
 				}
 			}
+		}
+		for _, order := range []v2Order{v2OrderStatus, v2OrderStatusReversed} {
+			add(v2IssueListTextKey{filters: plain, order: order, routes: true, routed: true})
 		}
 	}
 	sets := []v2IssueFilterSet{{ChangedAfter: true, ProjectScan: true}}
@@ -1997,8 +2006,9 @@ func (s *server) inPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) e
 // read choosing its count or its routes), the parameters $1 to $19 every text but an index text
 // binds first (common), and what the texts bind after or in place of them. A routed read cuts
 // route_status in SQL against listed, the roster it read before its statements, whose argument
-// (roster, routeStatusRoster) its keys and its count bind last, and fills each row's reach from
-// that roster.
+// (roster, routeStatusArgumentOf) its keys and its count, or its routes, bind last, and fills each
+// row's reach from that roster. An unpinned route_status read keeps the roster it read (fetched)
+// and that read's error (fetchErr), which a read the roster cannot cut judges its candidates by.
 type v2PlainRead struct {
 	texts       v2IssueListTextKey
 	common      []any
@@ -2011,6 +2021,8 @@ type v2PlainRead struct {
 	page        pageQuery
 	listed      *routeRoster
 	roster      []byte
+	fetched     *routeRoster
+	fetchErr    error
 }
 
 // text is the builder's text of read's count, of its routes, or with neither of its keys. The
@@ -2120,7 +2132,9 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 // filters and the reader's access keep, in the list's order, and no summary (the routes text),
 // keeps those whose route stands in read.routeStatus by the roster (keptRouteCandidates), takes the
 // total and the page's keys from what it kept, and reads the summaries of those keys alone
-// (readPageSummaries).
+// (readPageSummaries). A routed read's routes text cuts route_status in SQL against the roster the
+// handler read before it (read.fetched), so it answers the kept issues alone and is judged by that
+// roster; an unpinned read the roster cannot cut judges its candidates by that same read.
 //
 // The roster is the listener's state, not a row the transaction's snapshot holds, and Dispatch
 // reads it outside a transaction: a read of its stored answer inside one would take a second
@@ -2133,7 +2147,13 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 // the client left (accesslog.ClosedByClient).
 func (s *server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
 	ctx := r.Context()
-	roster, rosterErr := s.readListingRoster(ctx, read.routeStatus)
+	var roster routeRoster
+	var rosterErr error
+	if read.fetched != nil {
+		roster, rosterErr = *read.fetched, read.fetchErr
+	} else {
+		roster, rosterErr = s.readListingRoster(ctx, read.routeStatus)
+	}
 	judges := listingRosterJudges(roster, rosterErr, read.routeStatus)
 	if !judges && ctx.Err() != nil {
 		s.admitListingRoster(w, r, roster, rosterErr, read.routeStatus)
@@ -2151,7 +2171,10 @@ func (s *server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 			unjudged = true
 			return nil
 		}
-		kept := keptRouteCandidates(candidates, roster, read.routeStatus, 0)
+		kept := candidates
+		if !read.texts.routed {
+			kept = keptRouteCandidates(candidates, roster, read.routeStatus, 0)
+		}
 		total = len(kept)
 		listed := pageOf(kept, read.page).Items
 		if len(listed) == 0 {
