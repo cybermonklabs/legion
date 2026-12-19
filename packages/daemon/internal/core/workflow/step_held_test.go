@@ -138,6 +138,38 @@ func TestACloseEndsAHeldCompletion(t *testing.T) {
 	}
 }
 
+// A task whose steps passed holds no completion, so its own pull request's close (or its merge at
+// another head) ends no hold. Standing reads a passed task at its implementation step as
+// implementing, so without the guard the step would owe the implementer's start again and leave
+// the task passed, which the copy's one-live-start guarantee refutes (Workflow.Faults.PassedHoldEnd).
+// Its control: the same state with the task still running its step, where the close ends the hold.
+func TestAPassedTasksCloseEndsNoHold(t *testing.T) {
+	t.Parallel()
+	implementing := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
+	passed := State{
+		Attests: true, RunningAgentsKnown: true, Generation: 1,
+		PullRequest: PullRequest{State: PullRequestClosed, Head: "a1", Repo: "acme/widgets", Number: 42},
+		Tasks: []Task{{ID: "a", Line: []LineStep{implementing}, At: 1, State: TaskPassed, PassedHead: "a1",
+			JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, PullState: PullRequestClosed,
+			PullHead: "a1"}},
+		Rows: []Row{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Commit: "a1", Completed: 1}},
+		Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true}},
+	}
+	got, effects := Step(passed, pullRequestAt(300, passed.PullRequest, true, true))
+	if len(effects) != 0 || !reflect.DeepEqual(got.Tasks, passed.Tasks) || len(got.Owed) != 0 ||
+		len(got.RunningAgents) != 0 || len(got.AgentWaiters) != 0 {
+		t.Errorf("the close of a passed task's own pull request emitted\n%s\nand left tasks %+v, owed %+v, agents %+v and waiters %+v;"+
+			" want nothing emitted and the task, the owed and the agents as they were: a passed task holds no completion to end",
+			encoded(effects), got.Tasks, got.Owed, got.RunningAgents, got.AgentWaiters)
+	}
+	running := passed
+	running.Tasks = []Task{{ID: "a", Line: []LineStep{implementing}, At: 1, State: TaskRunning, PullState: PullRequestClosed,
+		PullHead: "a1"}}
+	if _, effects := Step(running, pullRequestAt(300, running.PullRequest, true, true)); len(effects) == 0 {
+		t.Errorf("the close of a running task's own pull request emitted nothing; want the hold ended, its implementer owed again")
+	}
+}
+
 // heldPullRequest is task a's pull request #42, open at head on the issue's own branch, whose
 // working copy is the issue's.
 func heldPullRequest(head string) PullRequest {
