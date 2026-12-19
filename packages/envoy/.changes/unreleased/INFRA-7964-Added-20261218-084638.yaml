@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The merge bot's land mode lands only a staging it started itself. A staging that stage mode
+  started, and that passes after the repository moves to land, ends with its passing verdict and
+  lands nothing, and its members are staged again from the group at land's group size; the
+  latest result of a staging land did not start does not stop land from staging the same contents
+  again. Before land starts a staging, it consumes each unconsumed half of a split that land did
+  not start with the reason `stage_era` (a new column, `merge_bot_stagings.consumed_half_reasons`,
+  migration `20261218084040`): it starts no staging from such a half, and its members go back to
+  the group as ordinary candidates, with their exclusions and cooldowns, and no CI run is
+  cancelled.
+time: 2026-12-18T08:46:38Z
+custom:
+  Issue: INFRA-7964

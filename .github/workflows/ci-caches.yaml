@@ -594,6 +594,7 @@ jobs:
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
       base: ${{ steps.dispatch-base.outputs.cache-primary-key }}
       retry-rollback: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
+      rank-first: ${{ steps.dispatch-rank-first.outputs.cache-primary-key }}
     steps:
       # build-dispatch-build.sh resolves the release from the history and tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -614,7 +615,7 @@ jobs:
       - name: Resolve the earlier Dispatch builds
         id: builds
         run: |
-          for build in previous first-rollout base retry-rollback; do
+          for build in previous first-rollout base retry-rollback rank-first; do
             echo "$build=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve "$build")" >> "$GITHUB_OUTPUT"
           done
 
@@ -711,6 +712,27 @@ jobs:
             ${{ runner.temp }}/dispatch-base
           key: ${{ steps.dispatch-base.outputs.cache-primary-key }}
 
+      - id: dispatch-rank-first
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-rank-first
+          key: dispatch-rank-first-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.rank-first }}
+          lookup-only: true
+
+      - name: Build the rank-first release
+        if: steps.dispatch-rank-first.outputs.cache-hit != 'true'
+        env:
+          RANK_FIRST_COMMIT: ${{ steps.builds.outputs.rank-first }}
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$RANK_FIRST_COMMIT" --out "$RUNNER_TEMP/dispatch-rank-first"
+
+      - if: steps.dispatch-rank-first.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-rank-first
+          key: ${{ steps.dispatch-rank-first.outputs.cache-primary-key }}
+
   # The entries of the Dispatch builds this repository keeps no more.
   # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
   dispatch-builds-superseded:
@@ -719,7 +741,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [previous, first-rollout, base]
+        build: [previous, first-rollout, base, rank-first]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:
