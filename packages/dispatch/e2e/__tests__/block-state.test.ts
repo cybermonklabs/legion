@@ -9,7 +9,12 @@ import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 
 import * as api from "../api";
-import { snapshotBlock, snapshotDifference, snapshotRowCount } from "../harness-postgres";
+import {
+  interleavedWriter,
+  snapshotBlock,
+  snapshotDifference,
+  snapshotRowCount,
+} from "../harness-postgres";
 import { dropDatabase, resetSession, sql, sqlAt } from "../psql";
 import {
   askRunStates,
@@ -276,5 +281,19 @@ test.skipIf(!live)(
     expect(await sql("select string_agg(kind || id, ' ' order by id) from nodes")).toBe(
       "schema1 scenario2"
     );
+
+    // A transaction that took its id before a restore and changes a row in place after it leaves
+    // the table's row count as it was; the next restore still puts the row back.
+    const writer = await interleavedWriter("dispatch-e2e-block-writer");
+    try {
+      await writer.run("BEGIN", "SELECT pg_current_xact_id()");
+      await restoreBlock(schema);
+      await writer.run("UPDATE comments SET body = 'older' WHERE id = 10", "COMMIT");
+      expect(await sql("select body from comments where id = 10")).toBe("older");
+      await restoreBlock(schema);
+      expect(await sql("select body from comments where id = 10")).toBe("reply");
+    } finally {
+      writer.close();
+    }
   }
 );

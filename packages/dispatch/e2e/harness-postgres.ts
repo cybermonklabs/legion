@@ -831,6 +831,9 @@ export async function snapshotBlock(schema: string, setQuery: string): Promise<v
           partitioned boolean NOT NULL);
         CREATE TABLE ${at}.e2e_sequences (
           seq text PRIMARY KEY, last_value bigint NOT NULL, is_called boolean NOT NULL);
+        -- Each table's row versions as the last restore from this schema left them
+        -- (\`restoreStatements\`); none until the first.
+        CREATE TABLE ${at}.e2e_versions (rel text PRIMARY KEY, versions text NOT NULL);
         FOR snap IN
           SELECT member.rel, bool_or(member.row_locked) AS row_locked, c.relname::text AS name,
                  coalesce(max(member.scenario), 'true') AS scenario
@@ -897,28 +900,34 @@ export async function snapshotBlock(schema: string, setQuery: string): Promise<v
  *  Step 1, the prelude: `session_replication_role = replica` for the transaction (the comment at
  *  the head of this part of the file), and the tables to lock: every table of the set but those
  *  the reset locks ROW EXCLUSIVE, which its start locks itself.
- *  Step 3: one statement deletes, from each table of the set, the rows its copy does not hold: for
- *  a table whose snapshot holds rows, every copy of each whole-row value of
- *  (live `EXCEPT ALL` snapshot), by `ctid`, comparing `compare`; for a table whose snapshot holds
- *  none, its rows (`scenario`), where it may hold one: a table of `pg_relation_size` 0 has no row
- *  version at all, and the lock taken above keeps it so, but for a partitioned table, whose size
- *  is its partitions'. Step 4: one statement inserts, into each table whose snapshot holds rows,
+ *  Step 3, the tables a write changed: each table's row versions, as the transactions that wrote
+ *  them (`xmin`) with how many rows each, against those the last restore from this schema left
+ *  (`e2e_versions`), for each table that may hold a row version: a table of `pg_relation_size` 0
+ *  has none, and the lock taken above keeps it so, but for a partitioned table, whose size is its
+ *  partitions'. Every write gives the rows it writes the id of its own transaction, and a delete
+ *  takes a row out, so a table whose versions are as the last restore left them holds the rows it
+ *  left, which are its copy's. That holds for a transaction that took its id before the last
+ *  restore and then changes a row in place: no row of the table had its id when the restore read
+ *  them, since it had written none, or the restore's lock would have waited for it to end. The row
+ *  count and the newest `xmin` alone, the record the design before this one would have kept, miss
+ *  that write: both stay as they were (https://www.postgresql.org/docs/18/transaction-id.html).
+ *  The first restore from a schema has no versions to compare, so every table counts as changed.
+ *  Step 4: one statement deletes, from each changed table, the rows its copy does not hold: for a
+ *  table whose snapshot holds rows, every copy of each whole-row value of (live `EXCEPT ALL`
+ *  snapshot), by `ctid`, comparing `compare`; for a table whose snapshot holds none, its rows
+ *  (`scenario`). Step 5: one statement inserts, into each changed table whose snapshot holds rows,
  *  the snapshot rows live does not hold, as many copies of each whole-row value as the snapshot
  *  holds more than live, naming only its stored columns, so a generated column such as
  *  `user_threads.unread` is computed again; a table with an identity column, such as
- *  `request_key_steps.id`, takes `OVERRIDING SYSTEM VALUE`. Each table ends as its copy, row for
- *  row, whatever wrote it and whenever, as the content of every row is compared: no cheap mark
- *  tells whether a table changed. A table's row count and the newest transaction that wrote one
- *  of its rows miss a write, since a transaction takes its id when it first writes, not when it
- *  commits (https://www.postgresql.org/docs/18/transaction-id.html), so one that took its id
- *  before the last restore and then changes a row in place leaves both as they were. Rewriting
- *  every row instead took 61 to 70 ms of each restore, 36 ms of it on the 2,062 rows of
- *  `graph_tuples` that no row changes (INFRA-8839 B0's runs bj-20261219t054...-89ca60ce, each
- *  worker's `postgres.log`). Nothing is a `TRUNCATE`: a truncate gives the table a new file,
- *  which ends the cached plans of every server connection that reads the table. Under the replica
- *  role no foreign key is checked, so no order among the tables is needed, and each statement's
- *  LOG line names the tables it wrote and how many rows.
- *  Step 5: `setval` each sequence back to its snapshot value and `is_called`. */
+ *  `request_key_steps.id`, takes `OVERRIDING SYSTEM VALUE`. Then the changed tables' versions are
+ *  recorded again. A restore that rewrote every row took 57 to 70 ms; one that compared every row
+ *  of every table took 95 ms, as long as rewriting them, and most of a row's restore changes a few
+ *  small tables (INFRA-8839 B0's runs bj-20261219t05...-89ca60ce and r8 at c0af8772, each
+ *  worker's `postgres.log`). Nothing is a `TRUNCATE`: a truncate gives the table a new file, which
+ *  ends the cached plans of every server connection that reads the table. Under the replica role
+ *  no foreign key is checked, so no order among the tables is needed, and each statement's LOG
+ *  line names the tables it wrote and how many rows.
+ *  Step 6: `setval` each sequence back to its snapshot value and `is_called`. */
 export function restoreStatements(
   schema: string,
   elapsed: string
@@ -931,8 +940,24 @@ export function restoreStatements(
           || ', array_to_string(ARRAY[' || string_agg(format(
                '(SELECT %L || count(*) FROM ${prefix}%s HAVING count(*) > 0)', name || '=', ord),
                ', ' ORDER BY ord) || '], '' '')'`;
+  // One table's row versions, `rel` and `versions`, as a query over a row of `e2e_tables`.
+  const versionsOf = `format('SELECT %L AS rel, coalesce((SELECT string_agg(x || '':'' || n, '','' ORDER BY x) '
+                 'FROM (SELECT xmin::text AS x, count(*) AS n FROM %s WHERE %s GROUP BY 1) v), '''') AS versions',
+                 rel, rel, scenario)`;
   return {
     body: `
+        SELECT string_agg(${versionsOf}, ' UNION ALL ' ORDER BY ord)
+          INTO restore_sql
+          FROM ${at}.e2e_tables
+          WHERE rows > 0 OR partitioned OR pg_relation_size(rel::regclass) > 0;
+        EXECUTE format('SELECT coalesce(array_agg(t.ord ORDER BY t.ord), ''{}'') FROM ${at}.e2e_tables t '
+            'LEFT JOIN (%s) live USING (rel) LEFT JOIN ${at}.e2e_versions kept USING (rel) '
+            'WHERE kept.rel IS NULL OR kept.versions IS DISTINCT FROM coalesce(live.versions, '''')',
+            coalesce(restore_sql, 'SELECT NULL::text AS rel, NULL::text AS versions WHERE false'))
+          INTO touched;
+        RAISE LOG 'restore: versions % ms, % tables changed', ${elapsed}, cardinality(touched);
+        phase_start := clock_timestamp();
+        restore_sql := NULL;
         SELECT 'WITH ' || string_agg(CASE WHEN rows = 0
                  THEN format('d%s AS (DELETE FROM %s WHERE %s RETURNING 1)', ord, rel, scenario)
                  ELSE format('d%s AS (DELETE FROM %s WHERE ctid = ANY (ARRAY('
@@ -943,7 +968,8 @@ export function restoreStatements(
                  END, ', ' ORDER BY ord) ${counted("d")}
           INTO restore_sql
           FROM ${at}.e2e_tables
-          WHERE rows > 0 OR partitioned OR pg_relation_size(rel::regclass) > 0;
+          WHERE ord = ANY (touched)
+            AND (rows > 0 OR partitioned OR pg_relation_size(rel::regclass) > 0);
         IF restore_sql IS NOT NULL THEN
           EXECUTE restore_sql INTO moved, changed;
         END IF;
@@ -963,12 +989,23 @@ export function restoreStatements(
                  columns, compare, copy, compare, rel, scenario), ', ' ORDER BY ord) ${counted("i")}
           INTO restore_sql
           FROM ${at}.e2e_tables
-          WHERE rows > 0;
+          WHERE rows > 0 AND ord = ANY (touched);
         IF restore_sql IS NOT NULL THEN
           EXECUTE restore_sql INTO moved, changed;
         END IF;
         RAISE LOG 'restore: reload % ms, % rows: %', ${elapsed}, coalesce(moved, 0),
           coalesce(nullif(changed, ''), 'none');
+        phase_start := clock_timestamp();
+        restore_sql := NULL;
+        SELECT string_agg(${versionsOf}, ' UNION ALL ' ORDER BY ord)
+          INTO restore_sql
+          FROM ${at}.e2e_tables
+          WHERE ord = ANY (touched);
+        IF restore_sql IS NOT NULL THEN
+          EXECUTE format('INSERT INTO ${at}.e2e_versions SELECT rel, versions FROM (%s) v '
+            'ON CONFLICT (rel) DO UPDATE SET versions = excluded.versions', restore_sql);
+        END IF;
+        RAISE LOG 'restore: record % ms', ${elapsed};
         phase_start := clock_timestamp();
         FOR snap_sequence IN SELECT seq, last_value, is_called FROM ${at}.e2e_sequences LOOP
           PERFORM setval(snap_sequence.seq::regclass, snap_sequence.last_value,
@@ -981,6 +1018,7 @@ export function restoreStatements(
     // take its place.
     declare: `snap_sequence record;
         restore_sql text;
+        touched int[];
         moved bigint;
         changed text;`,
     prelude: `
