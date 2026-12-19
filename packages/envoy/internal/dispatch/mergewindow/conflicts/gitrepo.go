@@ -136,7 +136,7 @@ type repository struct {
 	befores          *memoCache[beforeKey, beforeEntry]
 	renames          *memoCache[renameKey, map[string]string]
 	unlabelledHashes *memoCache[string, [32]byte]
-	conflictMerges   *memoCache[string, remergeVerdict]
+	conflictMerges   *memoCache[string, bool]
 	changeDiffs      *memoCache[changeDiffKey, *diffSummary]
 	protMeta         *memoCache[beforeKey, *protSummary]
 	shortCircuits    atomic.Int64
@@ -146,16 +146,6 @@ type repository struct {
 	passes           []MaintenancePass
 	baseMoves        []BaseMove
 }
-
-// remergeVerdict distinguishes a conflict from an edit to a merge whose parents merge cleanly.
-// Both are conflict merges in the worker's original answer; only the former carries an approval.
-type remergeVerdict uint8
-
-const (
-	remergeClean remergeVerdict = iota
-	remergeConflict
-	remergeEdited
-)
 
 // A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
 // are the clone's. via is how its remote calls reach the origin.
@@ -367,7 +357,7 @@ func (h *handler) repository(repo string) (*repository, error) {
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
 		renames:          newMemoCache[renameKey, map[string]string](renameCacheSize),
 		unlabelledHashes: newMemoCache[string, [32]byte](blobHashCacheSize),
-		conflictMerges:   newMemoCache[string, remergeVerdict](conflictMergeCacheSize),
+		conflictMerges:   newMemoCache[string, bool](conflictMergeCacheSize),
 		changeDiffs:      newMemoCache[changeDiffKey, *diffSummary](landingCacheSize),
 		protMeta:         newMemoCache[beforeKey, *protSummary](beforeCacheSize),
 		gitStats:         make(map[string]GitCommandStats),
@@ -971,11 +961,15 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 	return g.judge(ctx, base, q)
 }
 
-// forwardMergeOnly returns both carry rules as a ForwardMergeAnswer for pair: only clean base
-// merges, and base merges that may also resolve conflicts. From must be an ancestor, and every
-// added commit that base lacks must have exactly two parents, at least one of which base holds,
-// in either order.
-// A clean re-merge must write the recorded tree; a conflict counts only for the second rule.
+// forwardMergeOnly returns both carry rules as a ForwardMergeAnswer for pair. Both require From
+// to be an ancestor of To and every added commit that base lacks to be a merge of the base: a
+// commit of exactly two parents, at least one of which base holds, in either order.
+// BaseMergesOnly holds whatever tree each merge of the base records: a clean merge, a conflict's
+// resolution, or a merge that adds an edit. ForwardMergeOnly holds only where each such merge's
+// parents also merge again cleanly to the tree it records. A commit beside a base commit its other
+// parent already holds brings no base commit in (addsBaseAncestry): it counts only where it
+// records that other parent's tree, so it hides no edit, as git merge --no-ff with the base first
+// or jj new main@origin @ makes it before the base moves.
 // It also lists every conflict merge among From..To that base lacks, even when From is not an
 // ancestor or another new commit prevents carry: a merge of the base that has more than two
 // parents or cannot be re-merged cleanly to its recorded tree.
@@ -1041,37 +1035,59 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
 			merges = append(merges, commit[0])
 			continue
 		}
-		verdict, err := r.conflictMerges.get(ctx, commit[0], func() (remergeVerdict, error) {
+		conflict, err := r.conflictMerges.get(ctx, commit[0], func() (bool, error) {
 			if pause := remergePause; pause != nil {
 				pause(commit[0])
 			}
 			out, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--", commit[2], commit[3])
 			if exitOne(err) {
-				return remergeConflict, nil
+				return true, nil
 			}
 			if err != nil {
-				return remergeClean, fmt.Errorf("merge the parents of %s again: %w", commit[0], err)
+				return false, fmt.Errorf("merge the parents of %s again: %w", commit[0], err)
 			}
 			tree := strings.TrimSpace(string(out))
 			if !shaRule.MatchString(tree) {
-				return remergeClean, fmt.Errorf("git merge-tree returned no tree for the parents of %s", commit[0])
+				return false, fmt.Errorf("git merge-tree returned no tree for the parents of %s", commit[0])
 			}
-			if tree != commit[1] {
-				return remergeEdited, nil
-			}
-			return remergeClean, nil
+			return tree != commit[1], nil
 		})
 		if err != nil {
 			return ForwardMergeAnswer{}, err
 		}
-		if verdict != remergeClean {
+		if conflict {
 			merges = append(merges, commit[0])
-		}
-		if verdict == remergeEdited {
-			baseOnly = false
+			// Merging a parent the other holds never conflicts, so a conflict merge beside such a
+			// parent records another tree than the other parent's: an edit no base commit brought.
+			if baseOnly {
+				adds, err := g.addsBaseAncestry(ctx, added, commit[2], commit[3])
+				if err != nil {
+					return ForwardMergeAnswer{}, err
+				}
+				baseOnly = adds
+			}
 		}
 	}
 	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: baseOnly && len(merges) == 0, BaseMergesOnly: baseOnly, ConflictMerges: merges}, nil
+}
+
+// addsBaseAncestry answers whether a commit of the parents first and second brings base commits
+// in: whether a parent the base holds, one that added lacks, is not an ancestor of the other
+// parent.
+func (g *gitRunner) addsBaseAncestry(ctx context.Context, added map[string]bool, first, second string) (bool, error) {
+	for _, parents := range [][2]string{{first, second}, {second, first}} {
+		if added[parents[0]] {
+			continue
+		}
+		held, err := g.isAncestor(ctx, parents[0], parents[1])
+		if err != nil {
+			return false, err
+		}
+		if !held {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // maintain rolls the clone's small promisor packs into one, keeps keepFetchedRefs fetched refs,

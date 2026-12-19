@@ -35,13 +35,15 @@ CHECKOUT_BUILDS = [
     "TestLegionObservationsProcess",
 ]
 
-# The whole-process staging proof (merge_bot_runtime_test.go) and the person-order proof that runs
-# its harness (merge_bot_person_order_runtime_test.go): they build the server and the merge window
-# worker with -overlay in the checkout, stamp the server with the checkout's HEAD, and run the
-# checkout's dispatch command under bun; the next-poll recovery case runs the same harness alone
-# (not parallel). dispatch_merge_bot_runtime_test runs them all.
+# The whole-process merge bot proofs (merge_bot_runtime_test.go, merge_bot_results_runtime_test.go,
+# and the person-order proof that runs the staging harness, merge_bot_person_order_runtime_test.go):
+# each builds the server and the merge window worker with -overlay in the checkout, stamps the
+# server with the checkout's HEAD, and runs the checkout's dispatch command under bun; the staging
+# proof's next-poll recovery case runs the same harness alone (not parallel).
+# dispatch_merge_bot_runtime_test runs them all.
 # keep
 MERGE_BOT_RUNTIME = [
+    "TestMergeBotResultsReadsRuntime",
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
     "TestMergeBotPersonOrderRuntime",
@@ -382,6 +384,7 @@ go_test(
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",

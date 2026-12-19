@@ -419,6 +419,10 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	if latest > seen.evaluation.Judgement {
 		return true
 	}
+	// The window judges every open pull request of a bot repository (spec R12); the group is
+	// built from the ones it judged before, so an unapproved pull request, which Ready refuses,
+	// adds no left-out entry to every group of the day (mergewindow.ApprovalSubject).
+	seen.evaluation.Admissions = approvalSubjects(seen.snapshot, seen.evaluation.Admissions)
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
@@ -476,6 +480,23 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	log.Info("dispatch: merge bot: recorded the group it would build", "group", group.ID, "mode", group.Mode, "base", group.BaseSHA,
 		"members", members, "size", group.Size, "left_out", len(group.LeftOut), "waits", group.Waits)
 	return true
+}
+
+// approvalSubjects is each of admissions whose pull request is an approval subject of s
+// (mergewindow.ApprovalSubject), in their order; a new slice, so the evaluation the bot keeps is
+// unchanged.
+func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission) []mergewindow.Admission {
+	prs := make(map[int]mergewindow.PullRequest, len(s.PullRequests))
+	for _, p := range s.PullRequests {
+		prs[p.Number] = p
+	}
+	kept := make([]mergewindow.Admission, 0, len(admissions))
+	for _, a := range admissions {
+		if p, held := prs[a.Number]; !held || mergewindow.ApprovalSubject(s, p) {
+			kept = append(kept, a)
+		}
+	}
+	return kept
 }
 
 // issueResults is the issue results Build needs of seen's admission list: those of each pull

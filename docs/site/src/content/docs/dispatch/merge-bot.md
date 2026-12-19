@@ -116,8 +116,33 @@ merely the window's readiness from being in the queue. Its current head needs st
 each check main's ruleset requires, `ci-ok` first, at a stacked layer as at any other; no
 repository adds a check of its own. While stage or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off and
-print modes leave the window's policy unchanged. Both exclude the window's `merge-window` check
-and the bot's `merge-bot` check.
+print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
+`merge-window` or `Legion merge order`, and the bot's `merge-bot` check.
+
+The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
+no writer's request for changes standing, as many approvals proven at the current head as
+`required_approving_review_count` requires, by distinct reviewers, and, under
+`require_code_owner_review`, an approval proven there by an owner of each owned file the pull
+request changes, by the CODEOWNERS file at main's head: a user it names, or, for a file a team
+owns, GitHub's review decision `APPROVED` at the current head, since the window reads no team's
+members. An approval proven there is one of the current head, or of an earlier head from which
+only merges of main followed. A CODEOWNERS file or file list the window could not read, a review
+decision not read where a team owns a changed file, review rules no complete read of this release
+recorded, and `require_last_push_approval`, `required_review_thread_resolution` or a
+`required_reviewers` entry turned on, which the rule does not enforce, leave the pull request
+unread: it neither joins a group nor holds others. A required check that failed at the head answers
+first, so that pull request is not ready.
+
+In every mode but off, the window judges each open pull request that is not a draft and lands on
+the default branch, approved or not, and its reconcile reads each of them, so a push, a draft
+change or a close whose event was lost reaches the verdict at the next pass. A pull request holds
+others by its rank only while the bot would take it at its current head: every fact of this
+section holds there, and the bot did not exclude that head. A member of a group the bot tests or
+merges holds a conflicting pull request at any rank, since it merges first. A fact of the bot's
+that the window cannot read, such as an issue's results or design gate whose read failed, leaves
+each verdict it could change not judged. The groups the bot records hold, as members or left
+out, only the pull requests that are queued or hold the approval evidence of the repository's
+mode.
 
 Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
 plan and the step records that `dispatch steps` prints. If the plan contains `acceptance:owner`,
@@ -144,8 +169,9 @@ requires `Legion verification`: that check carries the gate once it is required,
 reads no gate of its own. Until then the bot reads the verdict the issue's Legion daemon published
 when it builds a group, when a staging run ends and before each merge. A head whose gate
 does not read open stays out of the group as `design_gate_not_open`, so the next staging leaves it
-out rather than testing the same group again. An unreadable gate fact holds the head too: a failed
-read, no publication, a publication from a daemon older than the verdict, or an unknown verdict.
+out rather than testing the same group again. A gate with no publication, a publication from a
+daemon older than the verdict, or an unknown verdict holds the head too; a gate read that fails
+leaves the issue's facts not read, which holds the head as well.
 Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
 holds `legion-status` and proves the daemon's session), and stores any other publication as
 absent, a shared token that names the daemon's session included.
@@ -591,6 +617,22 @@ A staging's members are historical membership, not a claim that those heads rema
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical
 staging departure. A stored notice claim likewise does not prove comment delivery.
 
+The merge window journals each event that can change a pull request's verdict in a repository it
+serves (`merge_window_events`), at the event's own time. For a GitHub event that is GitHub's time:
+a pull request event's `updated_at`, a default-branch push's `pushed_at`, the `submitted_at` of an
+approval and of a review that asks for changes (kind `changes_requested`), a check run's
+`completed_at`, and a queue entry's or exit's time in the pull request's timeline. A dismissal, a
+default-branch push whose listener forwarded no `pushed_at`, and a check run whose CI record
+Dispatch cannot read take the time Dispatch recorded them. A change of rank, issue link, result,
+design gate or bot group takes Dispatch's time; a write of an issue's plan or of a run of one of
+its acceptance steps is a change of result. Each pass that judges the repository fills the rows
+recorded before its snapshot with its verdict (`held`, `free` or `unread`), the holders it names
+and the time it decided, and every Dispatch process deletes the rows older than 30 days.
+`GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
+oldest first. A change of an issue's design gates appends no Dispatch event, so
+`design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
+UTC day's changes of the issues the caller may see, oldest first. Both routes write nothing.
+
 ## Operator checks
 
 `merge-bot-check --help` lists its seven subcommands. Each subcommand's `--help` describes its
@@ -598,11 +640,15 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
-- `required-set` checks the exact required-check set in the repository ruleset, each check pinned
-  to the App that posts it, a bypass list that lets only the repository Admin role bypass, through
-  a pull request, the ruleset's merge queue on `main`, that no `workflows` rule or classic branch
-  protection requires a check on `main`, and that `ci.yaml` on `main`, bound to its git blob hash,
-  has no `merge_group` trigger.
+- `required-set` checks the exact required-check set in the repository ruleset (`ci-ok`,
+  `pr-title`, `private-names` and `merge-bot`, with `Legion verification` once it is required),
+  each check pinned to the App that posts it, a bypass list that lets only the repository Admin
+  role bypass, through a pull request, that the ruleset has no merge queue, no strict
+  up-to-date policy, a linear-history rule, squash as its one merge method and an approving
+  review until `Legion verification` is required, that no `merge_queue` or `workflows` rule or
+  classic branch protection applies to `main` beside it, and
+  that `ci.yaml` on `main`, bound to its git blob hash, keeps the `merge_group` trigger that the
+  rollback needs.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
 - `writer` compares queue entry/removal evidence with the journal, and checks the bypass list as
   `required-set` does.

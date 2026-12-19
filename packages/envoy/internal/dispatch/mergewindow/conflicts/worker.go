@@ -177,10 +177,12 @@ func parseProxy(p *Proxy) (*Proxy, error) {
 }
 
 // ForwardMergeAnswer says whether From is an ancestor of To and every commit of From..To that
-// Base does not hold merges Base into the branch. ForwardMergeOnly requires a two-parent merge,
-// one parent held by Base in either position, whose tree is the tree a clean re-merge writes.
-// BaseMergesOnly also accepts a two-parent merge whose re-merge conflicts, but neither a merge
-// whose parents merge cleanly to another tree nor one with three or more parents.
+// Base does not hold merges Base into the branch: a two-parent merge, one parent held by Base in
+// either position. BaseMergesOnly accepts each such merge whatever tree it records, so a merge
+// that resolves a conflict or adds an edit counts too, but never a merge with three or more
+// parents. A commit beside a Base commit its other parent already holds brings no Base commit in:
+// it counts only where it records that other parent's tree, so it hides no edit.
+// ForwardMergeOnly also requires each such merge's tree to be the tree a clean re-merge writes.
 // ForwardMergeOnly implies BaseMergesOnly. A reader can use either for approval carry while a
 // worker built before BaseMergesOnly was added still serves clean-merge proofs.
 // ConflictMerges lists every merge among From..To that Base lacks, of whose parents Base holds at
