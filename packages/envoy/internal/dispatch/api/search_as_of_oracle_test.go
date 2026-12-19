@@ -1232,12 +1232,18 @@ func cutWalkUnlimited(t *testing.T, main explaintest.Statement, kind string) exp
 	return main
 }
 
+// cutPageSelect is where a search statement's final select begins (searchPageAndTailReading):
+// the select over the finished page row, which adds the second headline and the text it is cut
+// from to the page's own columns. Every member of the WITH list stands before it, so a helper
+// that adds members or replaces the select cuts the text here.
+const cutPageSelect = "\nselect p.total,"
+
 // cutReading is statement with final in place of its final select, the page, which it keeps as a
 // member of its WITH list that nothing reads, so that the member still types every parameter the
 // page reads.
 func cutReading(t *testing.T, statement explaintest.Statement, final string) explaintest.Statement {
 	t.Helper()
-	boundary := strings.Index(statement.SQL, "\nselect t.total,")
+	boundary := strings.Index(statement.SQL, cutPageSelect)
 	if boundary < 0 {
 		t.Fatal("the meaning statement has no final page select")
 	}
@@ -1548,7 +1554,7 @@ func cutHitsVisible(t *testing.T, database *store.Store, results []displaymodel.
 // sequence.
 func cutUnpaged(t *testing.T, statement explaintest.Statement) explaintest.Statement {
 	t.Helper()
-	boundary := strings.Index(statement.SQL, "\nselect t.total,")
+	boundary := strings.Index(statement.SQL, cutPageSelect)
 	if boundary < 0 || strings.Count(statement.SQL[boundary:], "(page r left join") != 1 {
 		t.Fatal("the meaning statement's page and tail no longer have the shape cutUnpaged reads")
 	}
