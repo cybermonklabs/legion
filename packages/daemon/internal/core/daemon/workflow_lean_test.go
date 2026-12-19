@@ -149,7 +149,9 @@ func wfFirstDifference(path string, g, l reflect.Value) (wfDisagreement, bool) {
 // as they were, it draws what the runner loads of a busy agent's held start and of the runs the
 // record holds open (wfGen.agentWaits), and the core events of both: the engine's hand-off of a
 // start its busy agent holds, the agent's word that it may be free, and the settles after a fact
-// and before a start (wfGen.agentEvent).
+// and before a start (wfGen.agentEvent). On a third stream it draws what the loader reads of work on
+// main: each task's own pull request and passed head on main, and an issue whose one merge waits at
+// its gate for a task whose work may be on main (wfOnMain).
 
 var (
 	wfIssueKeys = []string{"LEG-7", "LEG-8", "LEG-9"}
@@ -214,7 +216,7 @@ func generateWorkflow(seed uint64) (daemon.Limits, daemon.WorkflowState, []daemo
 	r := rand.New(rand.NewPCG(seed, seed^0x6532))
 	g := &wfGen{r: r, a: rand.New(rand.NewPCG(seed, seed^0x6533)), at: core.Time(1_700_000_000_000 + r.Int64N(1_000_000))}
 	g.l = genLimits(r)
-	start := g.agentWaits(g.start())
+	start := wfOnMain(g.agentWaits(g.start()), rand.New(rand.NewPCG(seed, seed^0x6539)))
 	g.s = start
 	n := 120 + r.IntN(120)
 	evs := make([]daemon.WorkflowEvent, 0, n)
@@ -511,6 +513,66 @@ func (g *wfGen) issue(key string) workflow.State {
 	return s
 }
 
+// wfOnMain draws, on p, what the loader reads of work on main: issue LEG-6 (wfMergeIssue), whose task x
+// has passed or still runs, and for each task of every issue its own pull request and on-main facts.
+// Two tasks in three get a pull request open, merged (into another issue's branch one time in three) or
+// closed, at one of the heads; each task with a pull request names one of two repositories and numbers;
+// and one task in four has its passed head on main by another route (PassedHeadOnMain).
+func wfOnMain(s daemon.WorkflowState, p *rand.Rand) daemon.WorkflowState {
+	gate := wfMergeIssue()
+	if p.IntN(2) == 0 {
+		gate.Tasks[0].State = workflow.TaskPassed
+	}
+	s.Issues = append([]workflow.State{gate}, s.Issues...)
+	for i := range s.Issues {
+		is := &s.Issues[i]
+		is.Tasks = slices.Clone(is.Tasks)
+		for j := range is.Tasks {
+			t := &is.Tasks[j]
+			if p.IntN(3) != 0 {
+				t.PullState = []string{workflow.PullRequestOpen, workflow.PullRequestMerged, workflow.PullRequestClosed}[p.IntN(3)]
+				t.PullHead = []string{is.PullRequest.Head, "h1", "h2"}[p.IntN(3)]
+				t.PullMergedIntoIssueBase = t.PullState == workflow.PullRequestMerged && p.IntN(3) == 0
+			}
+			if t.PullState != "" {
+				t.PullRepo, t.PullNumber = []string{"acme/widgets", "o/r"}[p.IntN(2)], []int64{7, 42}[p.IntN(2)]
+			}
+			t.PassedHeadOnMain = p.IntN(4) == 0
+		}
+	}
+	return s
+}
+
+// wfMergeIssue is issue LEG-6, which attests, as the step comparison's one merge
+// (Faults/MergeTakenOffMain.lean): m, its one task that merges, needs x and waits at its merge's gate,
+// and x runs at its implementation step; the state holds x's own pull request, as the loader gives it
+// for x's event.
+func wfMergeIssue() workflow.State {
+	const key = "LEG-6"
+	claim := func(role string) string { return key + "/" + role }
+	impl := func(c string) workflow.LineStep {
+		return workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: c, Implements: true,
+			Type: workflow.TypeImplementation}
+	}
+	return workflow.State{Issue: key, Tree: "LEG-1", Generation: 3, Owner: wfOwners[0], Attests: true,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h1", Repo: "o/r", Number: 31, Task: "x"},
+		Tasks: []workflow.Task{
+			{ID: "x", Line: []workflow.LineStep{impl(claim("impl-x"))}, At: 1, State: workflow.TaskRunning, PassedHead: "h1",
+				JoinedHead: "h1", JoinedInputs: []workflow.Input{{Key: "head:x", Head: "h1"}}, ReadComparedKnown: true,
+				PullState: workflow.PullRequestOpen, PullHead: "h1", PullRepo: "o/r", PullNumber: 31},
+			{ID: "m", Line: []workflow.LineStep{impl(claim("impl-m")), {Phase: workflow.Merging, Role: workflow.Merger, Claim: claim("merger")}},
+				At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAttestation, Needs: []string{"x"}, PassedHead: "h2",
+				JoinedHead: "h2", JoinedInputs: []workflow.Input{{Key: "head:m", Head: "h2"}, {Key: "x", Head: "h1"}}, JoinAttempt: 1,
+				ReadCompared: []workflow.Input{{Key: "x", Head: "h1"}}, ReadComparedKnown: true,
+				PullState: workflow.PullRequestOpen, PullHead: "h2", PullRepo: "o/r", PullNumber: 32},
+		},
+		Runs: []workflow.Run{{Task: "m", Place: 1, Role: workflow.Implementer, Claim: claim("impl-m"), Entry: 1, Given: true},
+			{Task: "x", Place: 1, Role: workflow.Implementer, Claim: claim("impl-x"), Entry: 1, Given: true}},
+		Rows: []workflow.Row{{Task: "m", Place: 1, Role: workflow.Implementer, Claim: claim("impl-m"), Commit: "h2", Completed: 90,
+			Record: "rec-m", Version: 1}},
+	}
+}
+
 func (g *wfGen) key() string {
 	g.keys++
 	return "k-" + strconv.Itoa(g.keys)
@@ -684,8 +746,9 @@ func (g *wfGen) report(is workflow.State) workflow.Report {
 }
 
 // wfRules are what the fixed seeds must reach, as Go answers them: each way an effect of the core
-// reaches the table, each way a point event goes, and each event the route refuses or holds no part
-// for. A rule no seed reaches is a route the copy is not compared on.
+// reaches the table, each way a point event goes, each event the route refuses or holds no part for,
+// and the core's rules of work on main (wfOnMainReached). A rule no seed reaches is a route the copy is
+// not compared on.
 var wfRules = []string{
 	"open step makes its entry",
 	"close delivered ends its entry", "close advanced ends its entry", "close of no entry",
@@ -699,6 +762,55 @@ var wfRules = []string{
 	"restart of a core", "work point sent to a core", "table event the runner does not send",
 	"event of an issue not held", "event of no part", "core effect passed",
 	"pull request event whose open makes its entry",
+	"a failure that names only work on main is refused", "a merged input stands", "the merged gate takes the merge",
+}
+
+// wfStandingOnMain says whether t passed and its work is on main, by its own pull request merged to
+// main or its passed head on main (the core's standsOnMain short of done).
+func wfStandingOnMain(t workflow.Task) bool {
+	return t.State == workflow.TaskPassed &&
+		(t.PullState == workflow.PullRequestMerged && !t.PullMergedIntoIssueBase || t.PassedHeadOnMain)
+}
+
+// wfOnMainReached marks the rules of work on main that a core event of one issue reaches, from the
+// issue's state before and after it and the core's effects: a failure that names only work on main
+// refused; an input whose work stands on main kept where one whose work does not would move, a taken
+// failure naming it and leaving it as it was (revocable), or a task at its merge's gate moving on past
+// it while it stands undone (inputDone); and the merge already made taken at the merge's gate.
+func wfOnMainReached(seen map[string]bool, before workflow.State, e workflow.Event, after workflow.State,
+	effects []workflow.Effect) {
+	refused := ""
+	for _, f := range effects {
+		switch f.Kind {
+		case workflow.EffectRefuse:
+			refused = f.Refuse.Code
+		case workflow.EffectTakeMerge:
+			if i := slices.IndexFunc(before.Tasks, func(t workflow.Task) bool { return t.ID == f.Step.Task }); i >= 0 &&
+				workflow.WaitsAtMergeGate(before.Tasks[i]) {
+				seen["the merged gate takes the merge"] = true
+			}
+		}
+	}
+	if refused == "FAILED_INPUTS_ON_MAIN" {
+		seen["a failure that names only work on main is refused"] = true
+	}
+	if len(after.Tasks) != len(before.Tasks) {
+		return
+	}
+	for i, u := range before.Tasks {
+		if !wfStandingOnMain(u) {
+			continue
+		}
+		if v := after.Tasks[i]; e.Kind == workflow.EventReport && refused == "" && len(effects) > 0 &&
+			slices.Contains(e.Report.FailedTasks, u.ID) && v.State == u.State && v.At == u.At && v.Pass == u.Pass {
+			seen["a merged input stands"] = true
+		}
+		for j, t := range before.Tasks {
+			if j != i && workflow.WaitsAtMergeGate(t) && after.Tasks[j].At > t.At {
+				seen["a merged input stands"] = true
+			}
+		}
+	}
 }
 
 func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowEvent, daemon.WorkflowState, []daemon.WorkflowEffect) {
@@ -732,7 +844,8 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 			i, _ := slices.BinarySearchFunc(before.Issues, e.Issue, func(s workflow.State, k string) int {
 				return cmp.Compare(s.Issue, k)
 			})
-			_, coreEffects := workflow.Step(before.Issues[i], e.Workflow)
+			next, coreEffects := workflow.Step(before.Issues[i], e.Workflow)
+			wfOnMainReached(seen, before.Issues[i], e.Workflow, next, coreEffects)
 			for _, f := range coreEffects {
 				var id daemon.ID
 				var name string
@@ -994,6 +1107,75 @@ func wfEmptyForNil(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEve
 	return next, wfNonNil(effects)
 }
 
+// wfRevokeIgnoresOnMain is the routed step with a revoke that reads no onMain: at a failing report of an
+// issue it answers as if the work of the reporter and of each task the failure names were off main, and
+// its answer keeps those tasks' on-main facts as they were.
+func wfRevokeIgnoresOnMain(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect) {
+	rep := e.Workflow.Report
+	i := slices.IndexFunc(s.Issues, func(is workflow.State) bool { return is.Issue == e.Issue })
+	if e.Part != daemon.PartWorkflow || e.Workflow.Kind != workflow.EventReport || i < 0 ||
+		rep.Verdict != workflow.VerdictFail && len(rep.FailedTasks) == 0 && rep.Role != workflow.Reviewer {
+		return daemon.StepWorkflow(l, s, e)
+	}
+	kept := map[string]workflow.Task{}
+	issues := slices.Clone(s.Issues)
+	issues[i].Tasks = slices.Clone(issues[i].Tasks)
+	for j, t := range issues[i].Tasks {
+		onMain := t.PullState == workflow.PullRequestMerged && !t.PullMergedIntoIssueBase || t.PassedHeadOnMain
+		if !onMain || t.ID != rep.Task && !slices.Contains(rep.FailedTasks, t.ID) {
+			continue
+		}
+		kept[t.ID] = t
+		if t.PullState == workflow.PullRequestMerged {
+			issues[i].Tasks[j].PullState = workflow.PullRequestOpen
+		}
+		issues[i].Tasks[j].PassedHeadOnMain = false
+	}
+	if len(kept) == 0 {
+		return daemon.StepWorkflow(l, s, e)
+	}
+	s.Issues = issues
+	next, effects := daemon.StepWorkflow(l, s, e)
+	next.Issues = slices.Clone(next.Issues)
+	for k := range next.Issues {
+		if next.Issues[k].Issue != e.Issue {
+			continue
+		}
+		next.Issues[k].Tasks = slices.Clone(next.Issues[k].Tasks)
+		for j, t := range next.Issues[k].Tasks {
+			if was, ok := kept[t.ID]; ok {
+				next.Issues[k].Tasks[j].PullState = was.PullState
+				next.Issues[k].Tasks[j].PassedHeadOnMain = was.PassedHeadOnMain && t.PassedHead == was.PassedHead
+			}
+		}
+	}
+	return next, effects
+}
+
+// wfFaultAt is the first event of a run at which step answers otherwise than the routed step, each from
+// the state the routed step left and compared by their encodings, or -1; sent says whether step's answer
+// there sends back a task the routed step keeps: at an earlier place or a higher pass.
+func wfFaultAt(step wfStepFunc, l daemon.Limits, start daemon.WorkflowState, evs []daemon.WorkflowEvent) (at int, sent bool) {
+	s := start
+	for i, e := range evs {
+		next, effects := daemon.StepWorkflow(l, s, e)
+		faulted, faultedEffects := step(l, s, e)
+		if bytes.Equal(leancopy.EncodeWorkflowStep(next, effects), leancopy.EncodeWorkflowStep(faulted, faultedEffects)) {
+			s = next
+			continue
+		}
+		for k := range min(len(next.Issues), len(faulted.Issues)) {
+			for j := range min(len(next.Issues[k].Tasks), len(faulted.Issues[k].Tasks)) {
+				if u, v := next.Issues[k].Tasks[j], faulted.Issues[k].Tasks[j]; v.At < u.At || v.Pass > u.Pass {
+					return i, true
+				}
+			}
+		}
+		return i, false
+	}
+	return -1, false
+}
+
 func TestWorkflowStepAgreesWithLean_PlantedFault(t *testing.T) {
 	t.Parallel()
 	wfRequireLean(t)
@@ -1058,6 +1240,33 @@ func TestWorkflowStepAgreesWithLean_PlantedFault(t *testing.T) {
 				t.Errorf("seed %d: an empty list for nil failed the comparison: %v", wfSeedBase+i, d)
 			}
 		}
+	})
+	// A revoke that reads no onMain sends merged work back. A fixed seed must meet it: the comparison with
+	// the routed step agrees on the seed, and the comparison with the fault fails at the first event at
+	// which the fault answers otherwise, an event at which it sends back work the routed step keeps.
+	t.Run("go_revoke_ignores_on_main", func(t *testing.T) {
+		t.Parallel()
+		for i := range uint64(wfSeedCount) {
+			seed := wfSeedBase + i
+			l, start, evs := generateWorkflow(seed)
+			at, sent := wfFaultAt(wfRevokeIgnoresOnMain, l, start, evs)
+			if !sent {
+				continue
+			}
+			if d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, nil); err != nil || d != nil {
+				continue
+			}
+			d, err := wfCompare(leancopy.Workflow, wfRevokeIgnoresOnMain, l, start, evs, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d == nil || d.event != at {
+				t.Fatalf("seed %d: the fault answers otherwise at events[%d], and the comparison answered %v", seed, at, d)
+			}
+			t.Logf("the comparison failed as planted: seed %d: %v", seed, d)
+			return
+		}
+		t.Fatal("no fixed seed meets the planted revoke that ignores onMain")
 	})
 }
 
