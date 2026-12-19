@@ -90,7 +90,7 @@ export function judgeHomeOf(state: string): string {
  * judge's home. omp's upward walk for a project's SYSTEM.md, RULES.md and .omp/AGENTS.md stops at
  * the nearest non-empty `.omp`, which above a packet here is the home's own, never the operator's
  * `~/.omp`. The packets still stay in the state directory, the one place a reader of the runner
- * needs, and `report`, which reads only that directory, still runs with no omp on PATH.
+ * needs.
  */
 export function packetsRootOf(state: string): string {
   return join(judgeHomeOf(state), "packets");

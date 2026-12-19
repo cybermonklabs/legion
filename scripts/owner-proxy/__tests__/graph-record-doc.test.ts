@@ -21,7 +21,7 @@ function entry(over: Partial<GraphEntry>): GraphEntry {
     kind: "graph_items",
     id: "01930000-0000-7000-8000-000000000001",
     at: `${DAY}T12:00:00.000Z`,
-    session: "graph-shadow-runner",
+    session: "01930000-0000-7000-8000-0000000000ff",
     item: "questions/a.md",
     revision: sha256Hex("questions/a.md"),
     roles: ["waiting_on"],

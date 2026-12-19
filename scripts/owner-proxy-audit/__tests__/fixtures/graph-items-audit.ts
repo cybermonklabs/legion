@@ -92,7 +92,7 @@ export function entry(
 ): GraphEntry {
   return parseGraphEntry({
     kind: "graph_items",
-    session: "graph-shadow-runner",
+    session: RUNNER_SESSION,
     revision: sha256Hex(A0),
     roles: ["waiting_on"],
     mode: "shadow",
