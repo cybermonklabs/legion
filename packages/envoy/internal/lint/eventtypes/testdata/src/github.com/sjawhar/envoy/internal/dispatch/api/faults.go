@@ -103,3 +103,17 @@ func rangedExported() []model.Event {
 	}
 	return events
 }
+
+// A receiver the body assigns, whose value the rule does not follow.
+type kind string
+
+func (k kind) event(reset bool) model.Event {
+	if reset {
+		k = "issue.closed"
+	}
+	return model.Event{Type: string(k)}
+}
+
+func received() model.Event {
+	return kind("planted.recv").event(false)
+}

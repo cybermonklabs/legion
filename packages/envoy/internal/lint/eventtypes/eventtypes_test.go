@@ -19,11 +19,12 @@ var testWriters = []Writer{
 
 // Each type the list lacks is reported where it becomes an event's type, in each shape the rule
 // follows (shapes.go): a string literal, a constant of another package, a struct literal by
-// position, an assignment of the field, a local variable through each of its stores, a parameter
-// of a method through each call of it (the empty string and a listed type passed to it are not
-// reported), a struct field through two parameters, a field set in an assignment of several
-// values, a concatenation, a conversion, a range over a literal, a function's result and a named
-// result, a package-level variable, a promoted method reached through an interface call alone,
+// position, its type written or elided, an assignment of the field, a local variable through each
+// of its stores, a parameter of a method through each call of it (the empty string and a listed
+// type passed to it are not reported), a struct field through two parameters, a field set in an
+// assignment of several values, a concatenation, a conversion, a range over a literal, a
+// function's result and a named result, a package-level variable, a promoted method reached
+// through an interface call alone,
 // and the parameter and the field of another package's sinks, which the pass of the package that
 // calls or stores there follows, cmd/dispatch's own among them (its // want row); the type of
 // another event adds none. Each value the rule cannot follow is reported at its place (faults.go):
@@ -32,9 +33,9 @@ var testWriters = []Writer{
 // call reaches, a field and a variable of another package, one of several values, a compound
 // assignment, an interface method's result, a read of a map, another package's sink used as a
 // value, a call that passes another call's several results, a range over a slice an element write
-// changes, and a range over an exported package-level variable; and (other.go) an exported field
-// and an exported variable no package stores a value in, where an exported field api stores in is
-// not reported.
+// changes, a range over an exported package-level variable, and a receiver the body assigns; and
+// (other.go) an exported field and an exported variable no package stores a value in, where an
+// exported field api stores in is not reported.
 func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
 	t.Parallel()
 	faults := "cmd/dispatch: internal/dispatch/api/faults.go:"
@@ -44,6 +45,7 @@ func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
 	at := ": an event's type is set from it at internal/dispatch/api/faults.go:"
 	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(testWriters), linttest.Elsewhere, rootPackage),
 		faults+"101: "+cannot+"an element of DefaultKinds"+at+"102:",
+		faults+"114: "+cannot+"a receiver, whose value the rule does not follow"+at+"114:",
 		faults+"12: "+cannot+"a call of fmt.Sprintf, a function of another package, whose result the rule cannot see"+at+"12:",
 		faults+"19: "+cannot+"a parameter of a function literal, whose calls the rule does not follow"+at+"19:",
 		faults+"26: "+cannot+"a parameter of api.valued, which the package also uses as a value, whose calls the rule does not follow"+at+"26:",
@@ -66,6 +68,7 @@ func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
 		shapes+"123: "+wrote+`"planted.promoted" (from internal/dispatch/api/shapes.go:137:`,
 		shapes+"144: "+wrote+`"planted.handed" (from internal/dispatch/api/shapes.go:144:`,
 		shapes+"145: "+wrote+`"planted.stored" (from internal/dispatch/api/shapes.go:145:`,
+		shapes+"156: "+wrote+`"planted.elided" (from internal/dispatch/api/shapes.go:156:`,
 		shapes+"22: "+wrote+`"planted.literal" (from internal/dispatch/api/shapes.go:22:`,
 		shapes+"23: "+wrote+`"model.unlisted" (from internal/dispatch/api/shapes.go:23:`,
 		shapes+"24: "+wrote+`"planted.positional" (from internal/dispatch/api/shapes.go:24:`,

@@ -150,3 +150,8 @@ func handed() []model.Event {
 func copied(event model.Event) model.Event {
 	return model.Event{Type: event.Type}
 }
+
+// A struct literal by position whose type is elided.
+func elided() []model.Event {
+	return []model.Event{{"planted.elided", nil}}
+}

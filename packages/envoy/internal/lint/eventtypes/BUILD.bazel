@@ -18,7 +18,10 @@ go_library(
 
 go_analysis_test(
     name = "eventtypes_test",
-    srcs = ["eventtypes_test.go"],
+    srcs = [
+        "eventtypes_test.go",
+        "packages_test.go",
+    ],
     data = glob(["testdata/**"]) + [
         # A census test stats each module file or package directory the analyzer's data names.
         "//packages/envoy:go_tree",  # keep

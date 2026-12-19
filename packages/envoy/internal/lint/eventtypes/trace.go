@@ -104,6 +104,9 @@ type tracer struct {
 	// literalParams are the parameters of every function literal, whose calls the rule does not
 	// follow: a value that reaches one is a fault, even where the literal's body also stores in it.
 	literalParams map[*types.Var]bool
+	// receivers are the receivers of the functions the files declare, whose value the rule does
+	// not follow: a value that reaches one is a fault, even where the body also stores in it.
+	receivers map[*types.Var]bool
 	// following are the variables and functions being followed, which a cycle reaches again.
 	following map[types.Object]bool
 
@@ -136,6 +139,7 @@ func newTracer(pass *analysis.Pass, files []*ast.File) *tracer {
 		results:        map[*types.Func][]located{},
 		asValues:       map[*types.Func]bool{},
 		literalParams:  map[*types.Var]bool{},
+		receivers:      map[*types.Var]bool{},
 		following:      map[types.Object]bool{},
 		sinkParams:     map[*types.Func]map[int]token.Pos{},
 		sinkVars:       map[*types.Var]token.Pos{},
@@ -164,6 +168,9 @@ func (tr *tracer) declare(file *ast.File) {
 			continue
 		}
 		tr.declared[fn] = true
+		if receiver := fn.Signature().Recv(); receiver != nil {
+			tr.receivers[receiver] = true
+		}
 		signature := fn.Signature()
 		params := signature.Params()
 		for index := range params.Len() {
@@ -355,24 +362,18 @@ func (tr *tracer) indexLiteral(literal *ast.CompositeLit) {
 	}
 }
 
-// literalStruct is the struct a literal that names its type builds, and nil for any other
-// literal.
+// literalStruct is the struct a literal builds, as its type information holds it, so a literal
+// whose type is elided (an element of a slice, array or map literal, or under &) names one too;
+// nil for any other literal.
 func (tr *tracer) literalStruct(literal *ast.CompositeLit) *types.Struct {
-	var name *ast.Ident
-	switch typ := ast.Unparen(literal.Type).(type) {
-	case *ast.Ident:
-		name = typ
-	case *ast.SelectorExpr:
-		name = typ.Sel
-	}
-	if name == nil {
+	typ := tr.info.TypeOf(literal)
+	if typ == nil {
 		return nil
 	}
-	typeName, ok := tr.info.Uses[name].(*types.TypeName)
-	if !ok {
-		return nil
+	if pointer, ok := typ.Underlying().(*types.Pointer); ok {
+		typ = pointer.Elem()
 	}
-	structure, _ := typeName.Type().Underlying().(*types.Struct)
+	structure, _ := typ.Underlying().(*types.Struct)
 	return structure
 }
 
@@ -590,6 +591,10 @@ func (tr *tracer) followObject(object types.Object, at token.Pos, into *traced) 
 	variable := named.Origin()
 	if tr.literalParams[variable] {
 		into.fault(at, "a parameter of a function literal, whose calls the rule does not follow")
+		return true
+	}
+	if tr.receivers[variable] {
+		into.fault(at, "a receiver, whose value the rule does not follow")
 		return true
 	}
 	if isEventType(variable) {
