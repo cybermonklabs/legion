@@ -151,6 +151,50 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	return readErr
 }
 
+// retryCloseRead is retry of a read of an issue's checks whose read failed. An ask for a read that
+// finds the issue's row running queues a second row (workflow's askCloseRead), since the running
+// read may have read Dispatch before the ask's event, and a row a crashed process left leased waits
+// again beside the next one once its lease lapses; each would otherwise climb a backoff of its own
+// from a second, as many reads again as one row makes. So, in one transaction that runs only while
+// row's lease still holds it, the retry folds every such row of the issue into row
+// (record.Store.FoldCloseReads) and returns row to the outbox (record.Store.RetryOutbox). Row then
+// counts the greatest failed attempts of itself and the rows it folded, which the fold answers,
+// and this failure, and is due on its backoff from that count, no later than any folded row was
+// due, since a folded row may carry an event's read, and never before now (retryDue). A lease no
+// longer row's folds and retries nothing; any other failure rolls the whole transaction back, the
+// waiting rows stand, and row runs again when its lease lapses (settle). Once the transaction
+// commits, one line names each row folded, and the outbox's memory of the project's failing reads
+// takes the folded rows' runs of failures into row's (closeReadStreaks.folded).
+func (r *outbox) retryCloseRead(ctx context.Context, row record.OutboxRow, now time.Time, cause error) error {
+	var folded []record.FoldedRead
+	var attempts int
+	var nextAt time.Time
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		folded, attempts, err = r.records.FoldCloseReads(ctx, tx, row)
+		if err != nil {
+			return err
+		}
+		nextAt = r.retryDue(row, attempts, now, cause, folded)
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), nil)
+	}); err != nil {
+		if errors.Is(err, record.ErrOutboxLeaseLost) {
+			return nil
+		}
+		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
+	}
+	if len(folded) == 0 {
+		return nil
+	}
+	for _, read := range folded {
+		r.log.Info("outbox close read failed with another read of its issue waiting; the waiting read is folded into this row",
+			"row", row.ID, "issue", row.Issue, "folded_row", read.ID, "folded_due", read.NextAt.UTC(), "folded_attempts", read.Attempts,
+			"attempts", attempts+1, "due", nextAt)
+	}
+	r.closeReads.folded(row, folded)
+	return nil
+}
+
 // answeredMeanwhile is the error of a close read that failed after another read of the project
 // answered during its attempt, where that answer would have made it due (closeReadStreaks.failedSoon):
 // the outbox retries it on the short backoff (fault.Backoff) rather than its climb to the hour
@@ -242,18 +286,14 @@ func (s *closeReadStreaks) ended(id int64) {
 	delete(s.chosen, id)
 }
 
-// remembered is the id of each row s notes, failing or chosen by a sweep.
+// remembered is the id of each row s notes as failing. That is every row it holds: a row a sweep
+// chose stays noted as failing (answered), and each forgetting deletes a row from both.
 func (s *closeReadStreaks) remembered() []int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ids := make([]int64, 0, len(s.failing)+len(s.chosen))
+	ids := make([]int64, 0, len(s.failing))
 	for id := range s.failing {
 		ids = append(ids, id)
-	}
-	for id := range s.chosen {
-		if _, failing := s.failing[id]; !failing {
-			ids = append(ids, id)
-		}
 	}
 	return ids
 }
@@ -285,20 +325,20 @@ func (r *outbox) forgetGoneReads(ctx context.Context) {
 	}
 }
 
-// folded forgets each row of ids, which row's retry folded into row (retryCloseRead), and gives
+// folded forgets each row of folded, which row's retry folded into row (retryCloseRead), and gives
 // row the earliest run of failures of itself and those rows: a read that kept failing while other
 // reads answered keeps its hour at the next answer's sweep, though the row it now runs on began
 // failing since.
-func (s *closeReadStreaks) folded(row record.OutboxRow, ids []int64) {
+func (s *closeReadStreaks) folded(row record.OutboxRow, folded []record.FoldedRead) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	streak, held := s.failing[row.ID]
-	for _, id := range ids {
-		if gone, ok := s.failing[id]; ok && (!held || gone.since.Before(streak.since)) {
+	for _, read := range folded {
+		if gone, ok := s.failing[read.ID]; ok && (!held || gone.since.Before(streak.since)) {
 			streak, held = closeReadStreak{issue: row.Issue, since: gone.since}, true
 		}
-		delete(s.failing, id)
-		delete(s.chosen, id)
+		delete(s.failing, read.ID)
+		delete(s.chosen, read.ID)
 	}
 	if held {
 		s.failing[row.ID] = streak

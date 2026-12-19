@@ -17,7 +17,8 @@ import (
 // lease lapsed, and answers each with its due time and failed attempts. It leaves a read a live
 // lease holds, the row itself though its own lease lapsed on the database's clock, another issue's
 // read and another kind's row of the issue. The row's failed attempts rise to the greatest of the
-// rows it folded, and a later fold of rows with fewer attempts lowers nothing.
+// rows it folded, and a later fold of rows with fewer attempts lowers nothing; each fold answers
+// the row's count, its own where it folds nothing.
 func TestFoldCloseReadsFoldsOnlyTheWaitingReadsOfItsIssueUnderItsOwnLease(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -60,12 +61,13 @@ func TestFoldCloseReadsFoldsOnlyTheWaitingReadsOfItsIssueUnderItsOwnLease(t *tes
 		})
 		return attempts
 	}
-	fold := func(row OutboxRow) ([]FoldedRead, error) {
+	fold := func(row OutboxRow) ([]FoldedRead, int, error) {
 		t.Helper()
 		var folded []FoldedRead
+		var most int
 		var foldErr error
-		inTx(t, st, func(tx pgx.Tx) { folded, foldErr = records.FoldCloseReads(ctx, tx, row) })
-		return folded, foldErr
+		inTx(t, st, func(tx pgx.Tx) { folded, most, foldErr = records.FoldCloseReads(ctx, tx, row) })
+		return folded, most, foldErr
 	}
 
 	failed := enqueue("ACME-1", CloseRead{Generation: 1}, due)
@@ -80,7 +82,7 @@ func TestFoldCloseReadsFoldsOnlyTheWaitingReadsOfItsIssueUnderItsOwnLease(t *tes
 	exec("update outbox set lease_token = 'other-lane', lease_until = now() + interval '5 minutes' where id = $1", running)
 	row := OutboxRow{ID: failed, Kind: OutboxKindCloseRead, Issue: "ACME-1", LeaseToken: "another-run"}
 
-	if folded, err := fold(row); !errors.Is(err, ErrOutboxLeaseLost) || len(folded) != 0 {
+	if folded, _, err := fold(row); !errors.Is(err, ErrOutboxLeaseLost) || len(folded) != 0 {
 		t.Fatalf("the fold under a token that does not hold row %d = %v, %v; want ErrOutboxLeaseLost and nothing folded", failed, folded, err)
 	}
 	if ids := rowsOf("ACME-1"); !slices.Equal(ids, []int64{failed, waiting, lapsed, running, publish}) {
@@ -91,7 +93,7 @@ func TestFoldCloseReadsFoldsOnlyTheWaitingReadsOfItsIssueUnderItsOwnLease(t *tes
 	// on the database's clock: the fold still runs, and leaves the row itself.
 	exec("update outbox set lease_token = 'this-run"+queuedAgainMark+"', lease_until = now() - interval '1 second' where id = $1", failed)
 	row.LeaseToken = "this-run"
-	folded, err := fold(row)
+	folded, most, err := fold(row)
 	if err != nil {
 		t.Fatalf("the fold under row %d's own lease: %v", failed, err)
 	}
@@ -107,17 +109,20 @@ func TestFoldCloseReadsFoldsOnlyTheWaitingReadsOfItsIssueUnderItsOwnLease(t *tes
 	if ids := rowsOf("ACME-2"); !slices.Equal(ids, []int64{other}) {
 		t.Fatalf("ACME-2's rows after the fold = %v, want its read %d", ids, other)
 	}
-	if got := attemptsOf(failed); got != 12 {
-		t.Fatalf("row %d holds %d failed attempts after the fold, want 12, the greatest of its 3 and the folded 7 and 12", failed, got)
+	if got := attemptsOf(failed); got != 12 || most != 12 {
+		t.Fatalf("row %d holds %d failed attempts after the fold, and the fold answered %d; want 12 for each, the greatest of its 3 and the folded 7 and 12", failed, got, most)
 	}
 
 	fewer := enqueue("ACME-1", CloseRead{Generation: 1}, due)
 	exec("update outbox set attempts = 2 where id = $1", fewer)
-	if folded, err := fold(row); err != nil || len(folded) != 1 || folded[0].ID != fewer {
-		t.Fatalf("the second fold = %+v, %v; want row %d folded", folded, err, fewer)
+	if folded, most, err := fold(row); err != nil || len(folded) != 1 || folded[0].ID != fewer || most != 12 {
+		t.Fatalf("the second fold = %+v, %d attempts, %v; want row %d folded and 12 attempts", folded, most, err, fewer)
 	}
 	if got := attemptsOf(failed); got != 12 {
 		t.Fatalf("row %d holds %d failed attempts after folding a row at 2, want its 12 kept", failed, got)
+	}
+	if folded, most, err := fold(row); err != nil || len(folded) != 0 || most != 12 {
+		t.Fatalf("a fold with nothing to fold = %+v, %d attempts, %v; want none folded and the row's own 12 attempts", folded, most, err)
 	}
 }
 

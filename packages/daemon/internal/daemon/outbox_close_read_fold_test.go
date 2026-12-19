@@ -262,8 +262,8 @@ func TestAFoldOfAReadDueLaterWaitsOnTheGreaterClimb(t *testing.T) {
 // failingFold is the record store whose fold fails, as one whose statements the database refuses.
 type failingFold struct{ record.Store }
 
-func (failingFold) FoldCloseReads(context.Context, pgx.Tx, record.OutboxRow) ([]record.FoldedRead, error) {
-	return nil, errors.New("the database refused the fold")
+func (failingFold) FoldCloseReads(context.Context, pgx.Tx, record.OutboxRow) ([]record.FoldedRead, int, error) {
+	return nil, 0, errors.New("the database refused the fold")
 }
 
 // A retry whose fold fails rolls its whole transaction back: the row whose read failed stays
@@ -311,7 +311,7 @@ func TestAFoldKeepsTheEarlierRunOfFailures(t *testing.T) {
 		t.Fatalf("the first answer's sweep chose %v, want row %d, failing since before it", due, older.ID)
 	}
 	streaks.failed(newer, t0.Add(20*time.Second))
-	streaks.folded(newer, []int64{older.ID})
+	streaks.folded(newer, []record.FoldedRead{{ID: older.ID}})
 
 	if _, held := streaks.failing[older.ID]; held {
 		t.Fatalf("row %d is still noted as failing after its fold, want it forgotten", older.ID)
@@ -325,13 +325,12 @@ func TestAFoldKeepsTheEarlierRunOfFailures(t *testing.T) {
 }
 
 // remembered answers whether the runner's memory of its failing reads (closeReadStreaks) holds row
-// id, as failing or as chosen by an answer's sweep.
+// id.
 func (r *closeReadLeftRig) remembered(id int64) bool {
 	r.runner.closeReads.mu.Lock()
 	defer r.runner.closeReads.mu.Unlock()
 	_, failing := r.runner.closeReads.failing[id]
-	_, chosen := r.runner.closeReads.chosen[id]
-	return failing || chosen
+	return failing
 }
 
 // A read the outbox remembers as failing (closeReadStreaks) that another daemon folds into a read
@@ -357,7 +356,7 @@ func TestTheOutboxForgetsAFailingReadAnotherDaemonFolded(t *testing.T) {
 			return
 		}
 		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			folded, err := r.records.FoldCloseReads(ctx, tx, record.OutboxRow{ID: other, Kind: record.OutboxKindCloseRead, Issue: closeReadLeftIssue, LeaseToken: "other-daemon"})
+			folded, _, err := r.records.FoldCloseReads(ctx, tx, record.OutboxRow{ID: other, Kind: record.OutboxKindCloseRead, Issue: closeReadLeftIssue, LeaseToken: "other-daemon"})
 			if err == nil && (len(folded) != 1 || folded[0].ID != running) {
 				err = fmt.Errorf("folded %+v, want row %d", folded, running)
 			}

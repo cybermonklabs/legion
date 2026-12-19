@@ -1207,56 +1207,6 @@ func (r *outbox) retryDue(row record.OutboxRow, attempts int, now time.Time, cau
 	return nextAt
 }
 
-// retryCloseRead is retry of a read of an issue's checks whose read failed. An ask for a read that
-// finds the issue's row running queues a second row (workflow's askCloseRead), since the running
-// read may have read Dispatch before the ask's event, and a row a crashed process left leased waits
-// again beside the next one once its lease lapses; each would otherwise climb a backoff of its own
-// from a second, as many reads again as one row makes. So, in one transaction that runs only while
-// row's lease still holds it, the retry folds every such row of the issue into row
-// (record.Store.FoldCloseReads) and returns row to the outbox (record.Store.RetryOutbox). Row then
-// counts the greatest failed attempts of itself and the rows it folded, and this failure, and is
-// due on its backoff from that count, no later than any folded row was due, since a folded row may
-// carry an event's read, and never before now. A lease no longer row's folds and retries nothing;
-// any other failure rolls the whole transaction back, the waiting rows stand, and row runs again
-// when its lease lapses (settle). Once the transaction commits, one line names each row folded,
-// and the outbox's memory of the project's failing reads takes the folded rows' runs of failures
-// into row's (closeReadStreaks.folded).
-func (r *outbox) retryCloseRead(ctx context.Context, row record.OutboxRow, now time.Time, cause error) error {
-	var folded []record.FoldedRead
-	var attempts int
-	var nextAt time.Time
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		folded, err = r.records.FoldCloseReads(ctx, tx, row)
-		if err != nil {
-			return err
-		}
-		attempts = row.Attempts
-		for _, read := range folded {
-			attempts = max(attempts, read.Attempts)
-		}
-		nextAt = r.retryDue(row, attempts, now, cause, folded)
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), nil)
-	}); err != nil {
-		if errors.Is(err, record.ErrOutboxLeaseLost) {
-			return nil
-		}
-		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
-	}
-	if len(folded) == 0 {
-		return nil
-	}
-	ids := make([]int64, 0, len(folded))
-	for _, read := range folded {
-		ids = append(ids, read.ID)
-		r.log.Info("outbox close read failed with another read of its issue waiting; the waiting read is folded into this row",
-			"row", row.ID, "issue", row.Issue, "folded_row", read.ID, "folded_due", read.NextAt.UTC(), "folded_attempts", read.Attempts,
-			"attempts", attempts+1, "due", nextAt)
-	}
-	r.closeReads.folded(row, ids)
-	return nil
-}
-
 // readAgainKinds are the kinds whose failed read backs off to an hour (workflow.ReadAgainMost)
 // rather than fault.BackoffMost's 64 s: the read of an issue's checks, which costs Dispatch its
 // GitHub listing of the issue's results, and the read of a linked pull request, a GitHub call of

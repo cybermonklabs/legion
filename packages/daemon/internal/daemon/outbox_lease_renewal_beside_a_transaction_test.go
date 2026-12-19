@@ -194,7 +194,7 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 		if _, err := tx.Exec(ctx, "update outbox set lease_until = now() - interval '1 second' where id = $1", closeRead.ID); err != nil {
 			return err
 		}
-		folded, err := records.FoldCloseReads(ctx, tx, folder)
+		folded, _, err := records.FoldCloseReads(ctx, tx, folder)
 		if err == nil && (len(folded) != 1 || folded[0].ID != closeRead.ID) {
 			err = fmt.Errorf("the fold took %+v, want row %d", folded, closeRead.ID)
 		}

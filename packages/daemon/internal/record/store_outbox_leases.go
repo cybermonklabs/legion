@@ -251,39 +251,39 @@ type FoldedRead struct {
 // gone, and it folds nothing and answers ErrOutboxLeaseLost. It deletes the rows it folds in one
 // statement that leaves row's own id out, so a row whose own lease lapsed on the database's clock
 // is never folded into itself, and a row a live lease holds runs on: a lane of another daemon, as
-// during an upgrade. Where it folded any, it raises row's failed attempts to the greatest of its
-// own and theirs, so the retry the caller makes next in tx (RetryOutbox) counts this failure on
-// the longest climb among them. It answers each row it folded.
-func (s *Postgres) FoldCloseReads(ctx context.Context, tx pgx.Tx, row OutboxRow) ([]FoldedRead, error) {
-	var held int64
-	err := tx.QueryRow(ctx, "select id from outbox where id = $1 and "+heldUnder("$2")+" for update", row.ID, row.LeaseToken).Scan(&held)
+// during an upgrade. It answers each row it folded, and row's failed attempts raised to the
+// greatest of its own and theirs, which it writes to row, so the retry the caller makes next in tx
+// (RetryOutbox) counts this failure on the longest climb among them, and the caller backs off from
+// the same count.
+func (s *Postgres) FoldCloseReads(ctx context.Context, tx pgx.Tx, row OutboxRow) ([]FoldedRead, int, error) {
+	var own int
+	err := tx.QueryRow(ctx, "select attempts from outbox where id = $1 and "+heldUnder("$2")+" for update", row.ID, row.LeaseToken).Scan(&own)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("fold the waiting reads of %s into outbox row %d: %w", row.Issue, row.ID, ErrOutboxLeaseLost)
+		return nil, 0, fmt.Errorf("fold the waiting reads of %s into outbox row %d: %w", row.Issue, row.ID, ErrOutboxLeaseLost)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("lock outbox row %d to fold the waiting reads of %s: %w", row.ID, row.Issue, err)
+		return nil, 0, fmt.Errorf("lock outbox row %d to fold the waiting reads of %s: %w", row.ID, row.Issue, err)
 	}
 	rows, err := tx.Query(ctx, `delete from outbox where issue = $1 and kind = $2 and id <> $3
 		and not coalesce(lease_token <> '' and lease_until > now(), false)
 		returning id, next_at, attempts`, row.Issue, string(OutboxKindCloseRead), row.ID)
 	if err != nil {
-		return nil, fmt.Errorf("fold the waiting reads of %s into outbox row %d: %w", row.Issue, row.ID, err)
+		return nil, 0, fmt.Errorf("fold the waiting reads of %s into outbox row %d: %w", row.Issue, row.ID, err)
 	}
 	folded, err := pgx.CollectRows(rows, pgx.RowToStructByPos[FoldedRead])
 	if err != nil {
-		return nil, fmt.Errorf("fold the waiting reads of %s into outbox row %d: %w", row.Issue, row.ID, err)
+		return nil, 0, fmt.Errorf("fold the waiting reads of %s into outbox row %d: %w", row.Issue, row.ID, err)
 	}
-	if len(folded) == 0 {
-		return nil, nil
-	}
-	most := folded[0].Attempts
-	for _, read := range folded[1:] {
+	most := own
+	for _, read := range folded {
 		most = max(most, read.Attempts)
 	}
-	if _, err := tx.Exec(ctx, "update outbox set attempts = greatest(attempts, $2) where id = $1", row.ID, most); err != nil {
-		return nil, fmt.Errorf("raise outbox row %d to the failed attempts of the reads it folded: %w", row.ID, err)
+	if most != own {
+		if _, err := tx.Exec(ctx, "update outbox set attempts = $2 where id = $1", row.ID, most); err != nil {
+			return nil, 0, fmt.Errorf("raise outbox row %d to the failed attempts of the reads it folded: %w", row.ID, err)
+		}
 	}
-	return folded, nil
+	return folded, most, nil
 }
 
 func leaseToken() (string, error) {
