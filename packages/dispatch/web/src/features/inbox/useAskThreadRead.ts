@@ -105,10 +105,11 @@ export function useAskThreadRead({
       clearPendingAskThreadInvalidation(queryClient, ask.id);
     }
   }, [ask.id, queryClient, refreshInitialThread, threadQuery.data]);
-  // The Inbox lists every open ask to every person, but the ask's own read answers only the
-  // reader who may read it, and any other as an ask that does not exist: a private project's
-  // document ask to a reader who is no party to it. Such a reader sees the thread as the host's
-  // list row holds it now, as the row itself shows it, and no failure.
+  // The Inbox lists every open ask to every person, but the ask's own read answers a reader who is
+  // no party to a private project's document ask as an ask that does not exist: such a reader sees
+  // the thread as the host's list row holds it now. The result is built here because TanStack
+  // keeps a failed refetch's error, which neither `select`, run on data alone, nor `placeholderData`,
+  // shown only while a query is pending, can replace.
   if (initialThread === undefined || !answeredMissing(threadQuery.error)) return threadQuery;
   return {
     ...threadQuery,

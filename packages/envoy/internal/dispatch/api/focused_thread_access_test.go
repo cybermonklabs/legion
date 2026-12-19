@@ -291,17 +291,6 @@ func TestAPartyReadsAPrivateDocumentsAskByItsIDAsBefore(t *testing.T) {
 	read := func(login, id string) *httptest.ResponseRecorder {
 		return dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/asks/"+id, nil, login)
 	}
-	asBefore := func(t *testing.T, what, id string, public, private *httptest.ResponseRecorder) {
-		t.Helper()
-		if public.Code != http.StatusOK || !strings.Contains(public.Body.String(), id) {
-			t.Fatalf("%s with the project public: status=%d body=%s, want the ask", what, public.Code, public.Body.String())
-		}
-		got, want := readTimeField.ReplaceAllString(private.Body.String(), ""), readTimeField.ReplaceAllString(public.Body.String(), "")
-		if private.Code != public.Code || got != want {
-			t.Errorf("%s with the project private answers %d %s, want what it answers with the project public: %d %s",
-				what, private.Code, private.Body.String(), public.Code, public.Body.String())
-		}
-	}
 
 	repliedBefore, waitingBefore := read(unlistedPerson, replied), read(unlistedPerson, waiting)
 	rig.makePrivate(t)
@@ -314,15 +303,15 @@ func TestAPartyReadsAPrivateDocumentsAskByItsIDAsBefore(t *testing.T) {
 	}
 
 	t.Run("a party's Reply row: the answered ask he replied on", func(t *testing.T) {
-		asBefore(t, "bob's read of the answered ask he replied on", replied, repliedBefore, read(unlistedPerson, replied))
+		answersAsWhilePublic(t, "bob's read of the answered ask he replied on", replied, repliedBefore, read(unlistedPerson, replied))
 	})
 	t.Run("the asked person: the open ask, then once he answers it", func(t *testing.T) {
-		asBefore(t, "bob's read of the open ask that waits on him", waiting, waitingBefore, read(unlistedPerson, waiting))
+		answersAsWhilePublic(t, "bob's read of the open ask that waits on him", waiting, waitingBefore, read(unlistedPerson, waiting))
 		send(unlistedPerson, http.MethodPost, "/api/v1/asks/"+waiting+"/answer", map[string]any{"text": "Ship it."}, http.StatusOK)
 		answered := read(unlistedPerson, waiting)
 		setVisibility(model.ProjectPublic)
 		defer setVisibility(model.ProjectPrivate)
-		asBefore(t, "bob's read of the ask he answered", waiting, read(unlistedPerson, waiting), answered)
+		answersAsWhilePublic(t, "bob's read of the ask he answered", waiting, read(unlistedPerson, waiting), answered)
 	})
 	t.Run("a non-party gets the answer of an id no ask holds", func(t *testing.T) {
 		missing := uuid.NewString()
@@ -332,4 +321,57 @@ func TestAPartyReadsAPrivateDocumentsAskByItsIDAsBefore(t *testing.T) {
 			}
 		}
 	})
+}
+
+// answersAsWhilePublic fails t unless private, a read of the ask id with its project private,
+// answers the bytes public, the same read with the project public, answered, the read time aside.
+func answersAsWhilePublic(t *testing.T, what, id string, public, private *httptest.ResponseRecorder) {
+	t.Helper()
+	if public.Code != http.StatusOK || !strings.Contains(public.Body.String(), id) {
+		t.Fatalf("%s with the project public: status=%d body=%s, want the ask", what, public.Code, public.Body.String())
+	}
+	got, want := readTimeField.ReplaceAllString(private.Body.String(), ""), readTimeField.ReplaceAllString(public.Body.String(), "")
+	if private.Code != public.Code || got != want {
+		t.Errorf("%s with the project private answers %d %s, want what it answers with the project public: %d %s",
+			what, private.Code, private.Body.String(), public.Code, public.Body.String())
+	}
+}
+
+// A private project's default assignee is the person a document ask that names no recipient waits
+// on, and so a party of it, whom the project's access list need not name: bob, the default here,
+// reads alice's open ask by its id with the project private as he did with it public.
+func TestAProjectsDefaultAssigneeReadsItsDocumentsOpenAskByItsID(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	if set := rig.asPerson(t, http.MethodPut, "/api/v1/projects/"+privateTestProject+"/default-assignee",
+		map[string]any{"assignee": unlistedPerson}); set.Code != http.StatusOK {
+		t.Fatalf("make bob %s's default assignee: status=%d body=%s", privateTestProject, set.Code, set.Body.String())
+	}
+	document := createProjectDocument(t, rig.handler, privateTestProject, "Notes that turn private", "# Notes\n\nDesign.\n")
+	created := rig.asPerson(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{"question": "Ready?"})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("alice asks on the document: status=%d body=%s", created.Code, created.Body.String())
+	}
+	ask := decodeBody[struct {
+		ID string `json:"id"`
+	}](t, created).ID
+	read := func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/asks/"+ask, nil, unlistedPerson)
+	}
+	public := read()
+	waits := decodeBody[struct {
+		Ask struct {
+			AskedOf         *string `json:"asked_of"`
+			WaitingOnPerson string  `json:"waiting_on_person"`
+		} `json:"ask"`
+	}](t, public).Ask
+	if waits.AskedOf != nil || waits.WaitingOnPerson != unlistedPerson {
+		t.Fatalf("the ask names %v and waits on %q, want no recipient and bob by the project's default", waits.AskedOf, waits.WaitingOnPerson)
+	}
+	rig.makePrivate(t)
+	if listed := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/asks", nil, unlistedPerson); listed.Code != http.StatusNotFound {
+		t.Fatalf("the document's ask list answers bob %d, not the 404 of a document he cannot see, so this row compares nothing hidden", listed.Code)
+	}
+	answersAsWhilePublic(t, "bob's read of the open ask that waits on him as the project's default assignee", ask, public, read())
 }
