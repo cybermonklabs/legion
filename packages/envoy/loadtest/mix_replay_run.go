@@ -160,14 +160,14 @@ func (st *step) prepareMix(ctx context.Context) error {
 const mixPriorityMembersRefill = "to write it again, with no writer on the copy's database run " +
 	"`delete from public.priority_members;` and set the progress row of each of its fills the copy " +
 	"holds back to its start (`update public.<fill> set cursor = '', done = false, completed_at = null;` " +
-	"for priority_members_fill, priority_members_fields_fill and priority_members_chain_fill), then " +
-	"start a Dispatch server of this build on it, whose boot fills write every issue's rows again, " +
-	"and wait until each fill records itself done (loadgen seed-finish) before the replay"
+	"for priority_members_fill and priority_members_fields_fill), then start a Dispatch server of " +
+	"this build on it, whose boot fills write every issue's rows again, and wait until each fill " +
+	"records itself done (loadgen seed-finish) before the replay"
 
 // mixPriorityMembersFills are the progress tables of the fills of priority_members whose records
 // the priorities read waits for before it reads the table alone (api/priority_queries.go): the
-// fills of its membership, of the issue values each row stores and of each row's chain of projects.
-var mixPriorityMembersFills = [...]string{"priority_members_fill", "priority_members_fields_fill", "priority_members_chain_fill"}
+// fills of its membership and of the issue values each row stores.
+var mixPriorityMembersFills = [...]string{"priority_members_fill", "priority_members_fields_fill"}
 
 // mixFillsNotDone names each fill of mixPriorityMembersFills whose record on db does not read done,
 // a missing progress row among them. A copy with no progress table of a fill was migrated by a
@@ -196,17 +196,15 @@ func mixFillsNotDone(ctx context.Context, db pgSession) ([]string, error) {
 }
 
 // checkMixPriorityMembers holds the copy's priority_members at pgURL to what the replay's
-// priorities reads need of it (api/priority_queries.go). Until the fills of its membership, of the
-// issue values it stores and of its chains of projects have each recorded itself done, those reads
-// walk the issues, or take the stored values from issues, rather than read the table alone, so the
-// run would measure another read than production's: the preflight refuses such a copy before its
-// window, naming each fill not done (mixFillsNotDone). Then it takes the census of the table
-// against the walk over priority_tuples and issues (graphcensus.CensusPriorityMembers): its pairs,
-// the issue values each row stores and, on a build that stores them, each row's chain of projects,
-// which the census compares once the chain fill reads done. It refuses a copy whose table differs
-// from its walk, on which the reads would not answer as production's do, and one whose census
-// cannot be read. Each refusal names how to write the table again (mixPriorityMembersRefill). It
-// answers the census as its Write prints it.
+// priorities reads need of it (api/priority_queries.go). Until the fills of its membership and of
+// the issue values it stores have each recorded itself done, those reads walk the issues, or take
+// the stored values from issues, rather than read the table alone, so the run would measure
+// another read than production's: the preflight refuses such a copy before its window, naming each
+// fill not done (mixFillsNotDone). Then it takes the census of the table against the walk over
+// priority_tuples and issues (graphcensus.CensusPriorityMembers): its pairs and the issue values
+// each row stores. It refuses a copy whose table differs from its walk, on which the reads would
+// not answer as production's do, and one whose census cannot be read. Each refusal names how to
+// write the table again (mixPriorityMembersRefill). It answers the census as its Write prints it.
 func checkMixPriorityMembers(ctx context.Context, pgURL string) (string, error) {
 	database, err := store.Open(ctx, pgURL)
 	if err != nil {

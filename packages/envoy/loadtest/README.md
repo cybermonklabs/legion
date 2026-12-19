@@ -1083,9 +1083,9 @@ more for the references (2,232 s for the whole seed on 2026-10-29). It does thes
    20 documents every 2 s. Then it waits until Dispatch's search-items fill has recorded itself
    done and `search_items_queue` is empty (at most 900 s; skipped on a build older than migration
    20261201082431), and until each of Dispatch's projection fills (`priority_members_fill`,
-   `issue_resolved_fill`, `priority_members_fields_fill` and `priority_members_chain_fill`) has
-   recorded itself done (at most 900 s each; each skipped on a build older than the migration that
-   creates its progress row). Then it deletes the idempotency keys of the reference writes
+   `issue_resolved_fill` and `priority_members_fields_fill`) has recorded itself done (at most 900 s
+   each; each skipped on a build older than the migration that creates its progress row). Then it
+   deletes the idempotency keys of the reference writes
    (`request_keys`, a build older than migration 0137 has none), which protect retries during the
    seed only, and checks that none is left. Left in the template, Dispatch's sweep of keys older
    than a day would delete about 19,800 rows inside the window of every step on a seed older than
@@ -5326,13 +5326,12 @@ runs `loadgen run -source mix` at the rate and session multiples, with `-probe o
 E's access probe, while `loadgen scrape-processes` scrapes each Dispatch process's `/metrics` and
 `loadgen pg-statements` reads the statements and the lock waits over the window. Before its window,
 `loadgen run -source mix` refuses a copy on which the fills of `priority_members`
-(`priority_members_fill`, `priority_members_fields_fill` and `priority_members_chain_fill`) have
-not all recorded themselves done, naming each that has not, since until then the priorities reads
-it sends walk the issues, or take the stored values from issues, rather than read that table alone;
-a fill whose progress table the copy does not hold, on a copy a build older than that fill
-migrated, is owed nothing. Then it takes the census of the copy's `priority_members` against its
-walk (`graphcensus.CensusPriorityMembers`: the pairs, the issue values each row stores and, on a
-build that stores them, each row's chain of projects), and refuses a copy where they differ, or
+(`priority_members_fill` and `priority_members_fields_fill`) have not both recorded themselves done,
+naming each that has not, since until then the priorities reads it sends walk the issues, or take
+the stored values from issues, rather than read that table alone; a fill whose progress table the
+copy does not hold, on a copy a build older than that fill migrated, is owed nothing. Then it takes
+the census of the copy's `priority_members` against its walk (`graphcensus.CensusPriorityMembers`:
+the pairs and the issue values each row stores), and refuses a copy where they differ, or
 whose census cannot be read. Each refusal says how to write the table again (with no writer on the
 copy, empty `priority_members`, set the progress rows of its fills back to their start, start a
 Dispatch server of this build on the copy, whose boot fills write every row again, and wait for

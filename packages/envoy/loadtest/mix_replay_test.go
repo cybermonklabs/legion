@@ -590,18 +590,17 @@ func TestAnOverloadedGeneratorIsUnmeasured(t *testing.T) {
 
 // TestReplayPriorityMembersPreflight holds the replay's preflight (checkMixPriorityMembers) to a
 // copy written through the routes, a priority stated by an issue of HUSH and a member issue of ACME
-// below it, whose three fills' records read done, as seed-finish leaves a copy: the intact copy
-// passes, its chains compared, and a row whose status is not its issue's, a missing row, a row
-// whose chain holds its member issue's project alone, a chain fill whose record reads not done and
-// a dropped table are each refused, the first three with the census line that names the row, the
-// fourth naming the fill, and each with the message that names the three fills that write the table
-// again. Each row starts from the intact table, which the test keeps aside and writes back, with
-// every fill done, and from a preflight that passes it.
+// below it, whose two fills' records read done, as seed-finish leaves a copy: the intact copy
+// passes, and a row whose status is not its issue's, a missing row, a fields fill whose record
+// reads not done and a dropped table are each refused, the first two with the census line that
+// names the row, the third naming the fill, and each with the message that names the two fills
+// that write the table again. Each row starts from the intact table, which the test keeps aside and
+// writes back, with every fill done, and from a preflight that passes it.
 func TestReplayPriorityMembersPreflight(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
 	var member string
-	t.Run("write a chain across two projects", func(t *testing.T) {
+	t.Run("write a member issue of another project below the priority's issue", func(t *testing.T) {
 		handler := newCopyTestServer(t, database)
 		createdKey := func(raw []byte) string {
 			t.Helper()
@@ -628,10 +627,9 @@ func TestReplayPriorityMembersPreflight(t *testing.T) {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	fills := []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_chain_fill"}
-	// The triggers wrote every row of this copy with its values and its chain, so each fill has
-	// nothing to write; the preflight refuses a copy whose fills have not recorded themselves done,
-	// and the census compares the chains once the chain fill's record reads done.
+	fills := []string{"priority_members_fill", "priority_members_fields_fill"}
+	// The triggers wrote every row of this copy with its values, so each fill has nothing to write;
+	// the preflight refuses a copy whose fills have not recorded themselves done.
 	recordFillsDone := func(t *testing.T) {
 		t.Helper()
 		for _, fill := range fills {
@@ -649,25 +647,19 @@ func TestReplayPriorityMembersPreflight(t *testing.T) {
 			"census: priority_members fields_differ priority=ship issue=" + member + " stored=(project=ACME status=done "},
 		{"missing-row", `delete from public.priority_members where issue_key = '` + member + `'`,
 			"census: priority_members only_in_walk priority=ship issue=" + member + " own=false inherited=true\n"},
-		{"wrong-chain", `update public.priority_members set chain_projects = array[project_key] where issue_key = '` + member + `'`,
-			"census: priority_members chain_differs priority=ship issue=" + member + " stored={ACME} walk={ACME,HUSH}\n"},
-		{"chain-fill-not-done", `update public.priority_members_chain_fill set done = false`,
-			"have not recorded themselves done: priority_members_chain_fill;"},
+		{"fields-fill-not-done", `update public.priority_members_fields_fill set done = false`,
+			"have not recorded themselves done: priority_members_fields_fill;"},
 		{"dropped-table", `drop table public.priority_members cascade`, `relation "priority_members" does not exist`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			exec(t, `delete from public.priority_members`)
 			exec(t, `insert into public.priority_members select * from public.intact_priority_members`)
 			recordFillsDone(t)
-			census, err := checkMixPriorityMembers(ctx, pgURL)
-			if err != nil {
+			if _, err := checkMixPriorityMembers(ctx, pgURL); err != nil {
 				t.Fatalf("the preflight refused the intact copy: %v", err)
 			}
-			if !strings.Contains(census, "census: priority_members chains_differing=0\n") {
-				t.Errorf("the preflight passed the intact copy without comparing its chains:\n%s", census)
-			}
 			exec(t, row.change)
-			_, err = checkMixPriorityMembers(ctx, pgURL)
+			_, err := checkMixPriorityMembers(ctx, pgURL)
 			if err == nil {
 				t.Fatalf("the preflight passed the copy after %s", row.change)
 			}
@@ -726,24 +718,24 @@ func (fakeFillRecords) Exec(context.Context, string, ...any) (pgconn.CommandTag,
 }
 
 // TestTheReplayPreflightNamesEachFillOfPriorityMembersNotDone holds mixFillsNotDone to the records
-// of the three fills: it names each whose record does not read done, in the order of
+// of the two fills: it names each whose record does not read done, in the order of
 // mixPriorityMembersFills; it owes nothing for a fill whose progress table the copy does not hold,
-// as on a copy a build older than the chain fill migrated; and it answers a failed read as an error.
+// as on a copy a build older than the fields fill migrated; and it answers a failed read as an error.
 func TestTheReplayPreflightNamesEachFillOfPriorityMembersNotDone(t *testing.T) {
-	const membership, fields, chain = "priority_members_fill", "priority_members_fields_fill", "priority_members_chain_fill"
+	const membership, fields = "priority_members_fill", "priority_members_fields_fill"
 	for _, row := range []struct {
 		name    string
 		db      fakeFillRecords
 		notDone []string
 		refusal string
 	}{
-		{name: "every fill done", db: fakeFillRecords{done: map[string]bool{membership: true, fields: true, chain: true}}},
-		{name: "a build older than the chain fill", db: fakeFillRecords{done: map[string]bool{membership: true, fields: true}}},
-		{name: "the chain fill not done", db: fakeFillRecords{done: map[string]bool{membership: true, fields: true, chain: false}},
-			notDone: []string{chain}},
-		{name: "the fields and chain fills not done", db: fakeFillRecords{done: map[string]bool{membership: true, fields: false, chain: false}},
-			notDone: []string{fields, chain}},
-		{name: "an older build whose membership fill is not done", db: fakeFillRecords{done: map[string]bool{membership: false, fields: true}},
+		{name: "every fill done", db: fakeFillRecords{done: map[string]bool{membership: true, fields: true}}},
+		{name: "a build older than the fields fill", db: fakeFillRecords{done: map[string]bool{membership: true}}},
+		{name: "the fields fill not done", db: fakeFillRecords{done: map[string]bool{membership: true, fields: false}},
+			notDone: []string{fields}},
+		{name: "the membership and fields fills not done", db: fakeFillRecords{done: map[string]bool{membership: false, fields: false}},
+			notDone: []string{membership, fields}},
+		{name: "an older build whose membership fill is not done", db: fakeFillRecords{done: map[string]bool{membership: false}},
 			notDone: []string{membership}},
 		{name: "a failed read", db: fakeFillRecords{failing: errors.New("connection reset")}, refusal: "connection reset"},
 	} {
