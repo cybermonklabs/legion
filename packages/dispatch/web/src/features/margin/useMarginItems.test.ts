@@ -459,7 +459,8 @@ test("a document owner loads asks and comments from the artifact routes, hides p
 
   try {
     await waitFor(() => expect(listArtifactAsks).toHaveBeenCalledWith("artifact-1", "all"));
-    await waitFor(() => expect(listArtifactComments).toHaveBeenCalledWith("artifact-1"));
+    // The margin's read is untimed: it names no press (`readOwnerComments`).
+    await waitFor(() => expect(listArtifactComments).toHaveBeenCalledWith("artifact-1", undefined));
     await waitFor(() =>
       expect(screen.getByLabelText("Document margin state").textContent).toContain("comment-1")
     );

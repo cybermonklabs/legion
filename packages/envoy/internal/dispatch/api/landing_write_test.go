@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -27,13 +28,22 @@ func decodedJSON(t *testing.T, what string, body []byte) any {
 	return value
 }
 
-// The comment list of the thread an Inbox landing opens is written last, after a line break and a
-// flush: the page draws its first row from what comes before it. The body stays the document
-// WriteJSON writes, members aside, so every reader of the whole body reads the same answer.
+// The comment list of the thread an Inbox landing opens, where it holds landingLaterMinBytes or
+// more, is written last, after a line break and a flush: the page draws its first row from what
+// comes before it. The body stays the document WriteJSON writes, members aside, so every reader
+// of the whole body reads the same answer. A shorter list is written in place, byte for byte as
+// WriteJSON writes it, so the page parses it with the rest and draws the thread with its first row.
 func TestTheLandingWritesTheOpenedThreadsCommentsLastAfterAFlush(t *testing.T) {
 	t.Parallel()
 	key, opened := "LAND-1", "reply:thread-1"
-	list := `[{"id":"c1","body":"cites LAND-2 \u003cb\u003e"},{"id":"c2","body":"two"}]`
+	comments := []string{`{"id":"c1","body":"cites LAND-2 \u003cb\u003e"}`}
+	for size := len(comments[0]) + 2; size < landingLaterMinBytes; size += len(comments[len(comments)-1]) + 1 {
+		comments = append(comments, fmt.Sprintf(`{"id":"c%d","body":"one of the owner's many comments"}`, len(comments)+1))
+	}
+	list := "[" + strings.Join(comments, ",") + "]"
+	if len(list) < landingLaterMinBytes {
+		t.Fatalf("the list holds %d bytes, want at least landingLaterMinBytes (%d)", len(list), landingLaterMinBytes)
+	}
 	answer := landingResponse{
 		Viewer: landingViewer{EventHead: "41", Kind: "user", Login: "alice"},
 		Page: landingPage{
@@ -82,8 +92,14 @@ func TestTheLandingWritesTheOpenedThreadsCommentsLastAfterAFlush(t *testing.T) {
 		t.Fatalf("flushes at %v of %d bytes, want one after the head's %d bytes and the line break and before the list", written.flushedAt, len(body), len(head))
 	}
 
-	// A landing that carries no comment list is WriteJSON's, byte for byte.
-	for name, reads := range map[string]*landingInboxOpenedReads{"no opened row": nil, "no comments": {IssueKey: &key}} {
+	// A landing that carries no comment list, or a list under landingLaterMinBytes, is WriteJSON's,
+	// byte for byte.
+	short := json.RawMessage(`[{"id":"c1","body":"cites LAND-2 \u003cb\u003e"},{"id":"c2","body":"two"}]` + "\n")
+	for name, reads := range map[string]*landingInboxOpenedReads{
+		"no opened row":         nil,
+		"no comments":           {IssueKey: &key},
+		"a list under the size": {IssueKey: &key, Comments: short},
+	} {
 		answer.Page.Inbox.OpenedReads = reads
 		plain, alone := httptest.NewRecorder(), httptest.NewRecorder()
 		writeLanding(plain, answer)

@@ -13,30 +13,45 @@ import (
 // The member a landing writes last, and the members that hold it, outermost first. The Inbox's
 // reading column reads the whole comment list of the thread it opens (landingInboxOpenedReads),
 // and that list can be megabytes: an owner with thousands of comments, each with its display
-// tree. The page draws its first row from everything else in the landing, so the list comes last,
-// after a line break and a flush, and the page parses and draws what came before it while the
-// list is still on its way (readLandingBody in packages/dispatch/web/src/api/client.ts reads it
-// so). The reader there names the same path.
+// tree. The page draws its first row from everything else in the landing, so a long list
+// (landingLaterMinBytes) comes last, after a line break and a flush, and the page parses and draws
+// what came before it while the list is still on its way (readLandingBody in
+// packages/dispatch/web/src/api/client.ts reads it so). The reader there names the same path.
 var landingLaterPath = []string{"page", "inbox", "opened_reads"}
 
 const landingLaterMember = "comments"
 
+// landingLaterMinBytes is the size from which the opened thread's comment list goes last. A list
+// that long holds the page's first row behind its parse: the 5,000-comment owner of main's
+// Dismissed timing row (inbox-dismissed-timing.e2e.ts) is about 6 MB. A shorter list is written in
+// place, where the page parses it with the rest of the answer: 64 KiB is about 1% of that owner's
+// list. The page then draws the thread's turns as it draws its first row, so the reads those turns
+// make (the authors' agent states, the names their words cite) go out with the page's other first
+// reads; a list written last reaches the page only after the page is idle, and those reads then
+// come a wave later.
+const landingLaterMinBytes = 64 << 10
+
 // writeLanding writes answer with the status and media type WriteJSON gives it. For an Inbox
-// landing that carries its opened thread's comment list, the body is the same JSON document in
-// another member order: the list's member is the last of its object, and each object along
-// landingLaterPath is the last member of the object holding it, so the list is the last value
-// before the body's closing braces. A line break, which compact JSON holds nowhere else, stands
-// before the list's member, and everything before it is flushed before the list is written.
+// landing that carries its opened thread's comment list of landingLaterMinBytes or more, the body
+// is the same JSON document in another member order: the list's member is the last of its object,
+// and each object along landingLaterPath is the last member of the object holding it, so the list
+// is the last value before the body's closing braces. A line break, which compact JSON holds
+// nowhere else, stands before the list's member, and everything before it is flushed before the
+// list is written.
 //
 // The list is written as the comments route encoded it (readLandingComments), whose bytes that
 // route also sends, so it is not encoded or compacted again here.
 func writeLanding(w http.ResponseWriter, answer landingResponse) {
 	inbox := answer.Page.Inbox
-	if inbox == nil || inbox.OpenedReads == nil || len(inbox.OpenedReads.Comments) == 0 {
+	if inbox == nil || inbox.OpenedReads == nil {
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
 	list := bytes.TrimSpace(inbox.OpenedReads.Comments)
+	if len(list) < landingLaterMinBytes {
+		WriteJSON(w, http.StatusOK, answer)
+		return
+	}
 	head, err := landingHead(answer)
 	if err != nil {
 		slog.Warn("dispatch: the landing could not put the opened thread's comments last; writing it whole", "error", err)

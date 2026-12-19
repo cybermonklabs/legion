@@ -342,22 +342,21 @@ export const ownerCommentsQuery = (owner: ListOwner | undefined) =>
  *  wrote after the rest of its answer where its entry still holds it (`takeLaterComments`), and
  *  else the owner's route, timed for `press` where an Inbox open times it (`ThreadBody`). Every
  *  reader of the key reads through it, so whichever reader's fetch comes first takes the list
- *  from the landing. Typed by the cache's general key, so the entry `deferComments` builds
- *  before the list's first read carries this read too. */
+ *  from the landing. Where the entry holds no list it answers with the route's own promise, so
+ *  the read settles as soon as the route does. Typed by the cache's general key, so the entry
+ *  `deferComments` builds before the list's first read carries this read too. */
 export function readOwnerComments(owner: ListOwner | undefined, press?: NamedPress) {
-  return async ({ client, queryKey }: QueryFunctionContext) => {
+  return ({ client, queryKey }: QueryFunctionContext) => {
     if (owner === undefined) throw new Error("A comments read needs its issue or document.");
+    const route = () =>
+      "issue" in owner
+        ? api.listComments(owner.issue, undefined, press)
+        : api.listArtifactComments(owner.artifact, press);
     const later = takeLaterComments(client, queryKey);
-    if (later !== undefined) {
-      try {
-        return (await later()) as CommentWithTrees[];
-      } catch {
-        // The list did not come whole from the landing's body: the route answers it.
-      }
-    }
-    return "issue" in owner
-      ? api.listComments(owner.issue, undefined, press)
-      : api.listArtifactComments(owner.artifact, press);
+    // A list that did not come whole from the landing's body is the route's to answer.
+    return later === undefined
+      ? route()
+      : later().then((list) => list as CommentWithTrees[], route);
   };
 }
 
