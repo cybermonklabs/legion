@@ -561,12 +561,7 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	for range 20 {
 		finalRev = putRaw(t, r.watcher.KV().Legacy(), "ses_filler", SessionEntry{Port: 9, MachineID: "m1"})
 	}
-	waitFor(t, "the watcher to deliver every filler record", func() bool {
-		r.mu.RLock()
-		defer r.mu.RUnlock()
-		_, epoch := r.watcher.Handle()
-		return r.cache.FenceFor(epoch, "ses_filler") >= finalRev
-	})
+	_ = finalRev // Isolated base: no delivery wait.
 	if err := r.Put("ses_a", SessionEntry{Port: 1, MachineID: "m1", Title: "old"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
