@@ -5676,6 +5676,11 @@
       "name": "Workflow.Faults.WorkUnstoodWaits.facts",
       "module": "Cores.Workflow.Faults.WorkUnstoodWaits",
       "test": "TestLean_Faults_WorkUnstoodWaits_facts"
+    },
+    {
+      "name": "Workflow.Faults.ReviewOnMainWaits.rule",
+      "module": "Cores.Workflow.Faults.ReviewOnMainWaits",
+      "test": "TestLean_Faults_ReviewOnMainWaits_rule"
     }
   ],
   "faults": [
@@ -7465,6 +7470,16 @@
       "test": "TestLean_Faults_WorkUnstoodWaits_refutes_time",
       "valid": "Workflow.Faults.WorkUnstoodWaits.controls",
       "valid_test": "TestLean_Faults_WorkUnstoodWaits_controls"
+    },
+    {
+      "id": "review-on-main-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReviewOnMainWaits",
+      "refutes": "Workflow.Faults.ReviewOnMainWaits.rule",
+      "witness": "Workflow.Faults.ReviewOnMainWaits.refutes",
+      "test": "TestLean_Faults_ReviewOnMainWaits_refutes",
+      "valid": "Workflow.Faults.ReviewOnMainWaits.controls",
+      "valid_test": "TestLean_Faults_ReviewOnMainWaits_controls"
     }
   ]
 }

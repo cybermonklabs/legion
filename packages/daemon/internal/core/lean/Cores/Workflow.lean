@@ -148,6 +148,7 @@ import Cores.Workflow.Faults.HeadsUnrecorded
 import Cores.Workflow.ReviewHandler
 import Cores.Workflow.WorkUnstoodRules
 import Cores.Workflow.Faults.WorkUnstoodWaits
+import Cores.Workflow.Faults.ReviewOnMainWaits
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
