@@ -69,7 +69,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   -- `record.EntriesDiffer(entry, current)` (record/record.go:5715-5717).
   if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
     -- `if !issue.RunsAt(p, role) { return NotCurrentPhase(role, p, issue.Key) }`
-    if !runsAt s.tasks stands r.role then
+    if !runsAt s stands r.role then
       return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
     -- `if entry > current { return &Refusal{Status: 409, Code: StaleEntryCode, ...unraisedEntry...} }`
     else if r.entry > entry.entry then
@@ -81,7 +81,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     if clause != "" then
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
+  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then

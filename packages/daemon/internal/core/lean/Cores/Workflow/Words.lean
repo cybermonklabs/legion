@@ -39,6 +39,9 @@ def staleEntryWords (issue role : String) (p : Phase) (current serving : Int64) 
   s!"{issue} handed the {role} phase {p} again: this completion is of entry {serving}, which is {current - serving} behind the entry {current} the phase is on, and {clause}; nothing was recorded. " ++
     StaleEntryInstruction
 
+def runSupersededWords (issue role : String) (p : Phase) (current superseding : Int64) : String :=
+  s!"{issue} owes the {role}'s step of phase {p} a start at entry {superseding}, above the entry {current} of the run this completion is read against: that run is superseded, and the start that supersedes it has not run, so this completion reports no step that stands. Nothing was recorded; end this turn without completing and tell the architect"
+
 def behindClause (recordBacked : Bool) (commit head : String) (movedBack : Bool) : String := Id.run do
   if !recordBacked then
     return "this phase ends with no handoff record this role writes, so nothing this completion names says which entry's work it is"
