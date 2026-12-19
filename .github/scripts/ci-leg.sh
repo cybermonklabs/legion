@@ -869,7 +869,7 @@ forward_cut() {
 # server's pid is the one that output base records, and the process is ended only while its
 # command line names that output base. The steps after this one start a new server.
 end_left_server() {
-  local status=$1 probe=0 root base pid cmdline waited=0
+  local status=$1 probe=0 root base server_pid cmdline group waited=0
   bazel --bazelrc="$rc" --noblock_for_lock info --config=ci release > /dev/null 2>&1 || probe=$?
   [ "$probe" -eq 9 ] || return 0
   # The workspace event comes early, so a BEP the lost client cut short still holds it; jq's error on
@@ -880,24 +880,35 @@ end_left_server() {
     echo "::warning::ci-leg: $job leg $leg: the ordinary run exited $status and Bazel's server still holds a command's lock, but the run's BEP names no execution root to find that server by; the steps after this one meet the held lock" >&2
     return 0
   fi
-  pid=$(cat "$base/server/server.pid.txt" 2> /dev/null) || pid=
+  server_pid=$(cat "$base/server/server.pid.txt" 2> /dev/null) || server_pid=
   cmdline=
-  if [[ $pid =~ ^[0-9]+$ ]]; then
-    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2> /dev/null) || cmdline=
+  if [[ $server_pid =~ ^[0-9]+$ ]]; then
+    cmdline=$(tr '\0' ' ' < "/proc/$server_pid/cmdline" 2> /dev/null) || cmdline=
   fi
   if [[ $cmdline != *"$base"* ]]; then
     echo "::warning::ci-leg: $job leg $leg: the ordinary run exited $status and Bazel's server still holds a command's lock, but $base/server/server.pid.txt names no live server of that output base; the steps after this one meet the held lock" >&2
     return 0
   fi
-  kill -TERM "$pid" 2> /dev/null || true
-  while kill -0 "$pid" 2> /dev/null && [ "$waited" -lt 100 ]; do
+  # Bazel's server leads its own process group, and Bazel ends a stale one by that group
+  # (killpg); a process that leads no group is signalled alone.
+  # /proc/<pid>/stat holds the command name in parentheses, which may hold spaces; the process
+  # group is the third field after it (state, parent, group).
+  local stat fields
+  group=$server_pid
+  stat=$(< "/proc/$server_pid/stat") 2> /dev/null || stat=
+  read -r -a fields <<< "${stat##*) }"
+  if [ "${fields[2]:-}" = "$server_pid" ]; then
+    group=-$server_pid
+  fi
+  kill -TERM -- "$group" 2> /dev/null || true
+  while kill -0 "$server_pid" 2> /dev/null && [ "$waited" -lt 100 ]; do
     sleep 0.1
     waited=$((waited + 1))
   done
-  if kill -0 "$pid" 2> /dev/null; then
-    kill -KILL "$pid" 2> /dev/null || true
+  if kill -0 "$server_pid" 2> /dev/null; then
+    kill -KILL -- "$group" 2> /dev/null || true
   fi
-  echo "ci-leg: $job leg $leg: the ordinary run exited $status while Bazel's server (pid $pid) still ran a command no client waited for; ended that server, so the steps after this one start a new one"
+  echo "ci-leg: $job leg $leg: the ordinary run exited $status while Bazel's server (pid $server_pid) still ran a command no client waited for; ended that server, so the steps after this one start a new one"
 }
 
 cmd_ordinary() {
@@ -977,7 +988,6 @@ cmd_ordinary() {
   kill "$timer" "$watch" 2> /dev/null || true
   wait "$timer" 2> /dev/null || true
   wait "$watch" 2> /dev/null || true
-  [ -n "$cut" ] || [ "$status" -eq 0 ] || end_left_server "$status"
   local why='' named="the leg's deadline"
   case "$cut" in
     '') ;;
@@ -996,6 +1006,8 @@ cmd_ordinary() {
   fi
   # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
+  # After the run's records are written, so neither waits on it nor counts it.
+  [ -n "$cut" ] || [ "$status" -eq 0 ] || end_left_server "$status"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
   case "$cut" in
     '') ;;

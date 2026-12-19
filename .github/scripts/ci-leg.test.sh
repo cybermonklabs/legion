@@ -1273,10 +1273,15 @@ leg service test-arm64 1
 free=$!
 mkdir -p "$work/output_base/server"
 echo "$free" > "$work/output_base/server/server.pid.txt"
-export STUB_ORDINARY_BEP="$shapes/cold/bep.json" STUB_ORDINARY_EXIT=3
+# The BEP names the stand-in's output base, as the left-server case's does, so the only thing
+# that keeps this server running is the probe's answer that its lock is free.
+jq -c --arg root "$work/output_base/execroot/_main" \
+  'if .workspaceInfo then .workspaceInfo.localExecRoot = $root else . end' "$shapes/cold/bep.json" > "$temp/free-bep.json"
+export STUB_ORDINARY_BEP="$temp/free-bep.json" STUB_ORDINARY_EXIT=3
 leg ordinary test-arm64 1
 check "ordinary records 3" "$(is "$(cat "$temp/leg/ordinary/status")" 3)"
 check "a server whose lock is free is not ended" "$(kill -0 "$free" 2> /dev/null && echo true || echo false)"
+check "the step ends no server" "$(is "$(count "$out" "ended that server")" 0)"
 kill "$free" 2> /dev/null || true
 rm -f "$work/output_base/server/server.pid.txt"
 
@@ -1668,6 +1673,16 @@ check "records 1" "$(is "$(cat "$temp/leg/daily/status")" 1)"
 leg verdict test-arm64 1
 check "verdict exits 1" "$(is "$status" 1)"
 check "names the comparator's status" "$(contains "$err" "the daily comparator's status is 1, not 0")"
+
+new_case "a comparator that met a held lock fails the leg verdict, naming the lock"
+ready test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
+export STUB_DAILY_EXIT=9
+leg daily test-arm64 1
+check "the daily step exits 0" "$(is "$status" 0)"
+check "records 9" "$(is "$(cat "$temp/leg/daily/status")" 9)"
+leg verdict test-arm64 1
+check "verdict exits 1" "$(is "$status" 1)"
+check "names the held lock" "$(contains "$err" "the daily comparator did not run: the leg's Bazel server still ran another command")"
 
 cache_hit_case() {
   new_case "a run from nothing that $1 fails the leg verdict"
