@@ -75,7 +75,9 @@ type cancelToken struct {
 // alone, never the installation-wide token the primary App's Token mints. It sends no GraphQL
 // query. Its App JWT calls (installation lookups, grant reads and mints) are held and recorded
 // under the App's own scope, AppIDScope, so a limit either App meets holds that App alone; its
-// calls with a token are held and recorded under the token's installation (InstallationScope).
+// calls with a token are held and recorded under the token's installation (InstallationScope), or
+// under the window GitHub's primary refusal named (WindowScope), which holds only the calls whose
+// route last answered on that window.
 //
 // Its tokens are cached in this process alone (token). A nil *CancelClient answers ErrNoAppKey.
 type CancelClient struct {
@@ -154,8 +156,9 @@ func (c *CancelClient) ForceCancel(ctx context.Context, owner, repo string, runI
 // If-None-Match, so GitHub answers 304 with no body where nothing changed, at no cost to the rate
 // limit. A path outside that repository, or with an empty, `.` or `..` segment, is refused and
 // sends nothing. Every status is the caller's to read, as Client.Read's is: a limit GitHub answers
-// is recorded under the installation's scope, and a 401, or a 403 that is no rate limit, drops the
-// token (refused).
+// is recorded under the installation's scope, or under the window's (WindowScope) where GitHub's
+// primary refusal names its window, and a 401, or a 403 that is no rate limit, drops the token
+// (refused).
 func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey

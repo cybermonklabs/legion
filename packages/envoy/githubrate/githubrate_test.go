@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -219,25 +220,27 @@ const (
 	measuredDrift = 1795202521 - measuredReset
 )
 
-// Resets within five minutes of the window's first reset retain its calls. A non-idle answer
-// outside that range conflicts until expiry; an idle answer moves no window at all.
+// Resets within five minutes of a window's first reset are that window's and keep its calls. A
+// non-idle answer outside that range opens a second window of its own, since GitHub keeps several
+// windows of one counter at once, and the calls of both count; an idle answer moves no window at
+// all and counts in the only live one.
 func TestCountsStartAgainAtANewReset(t *testing.T) {
 	t.Run("an hour's drift and the next hour", testCountsStartAgainAtANewReset)
 	first := time.Unix(measuredReset, 0).UTC()
 	for _, row := range []struct {
-		name  string
-		shift time.Duration
-		idle  bool
-		want  map[string]int
+		name    string
+		shift   time.Duration
+		idle    bool
+		windows int
 	}{
-		{"a reset GitHub's measured second later", time.Duration(measuredDrift) * time.Second, false, map[string]int{"outbox": 2}},
-		{"a reset 4 min 59 s later", 4*time.Minute + 59*time.Second, false, map[string]int{"outbox": 2}},
-		{"a reset exactly 5 min later", 5 * time.Minute, false, map[string]int{"outbox": 2}},
-		{"a reset 5 min 1 s later conflicts before expiry and keeps the window", 5*time.Minute + time.Second, false, map[string]int{"outbox": 1}},
-		{"a reset 4 min 59 s earlier", -(4*time.Minute + 59*time.Second), false, map[string]int{"outbox": 2}},
-		{"a reset exactly 5 min earlier", -5 * time.Minute, false, map[string]int{"outbox": 2}},
-		{"a reset 5 min 1 s earlier conflicts before expiry and keeps the window", -(5*time.Minute + time.Second), false, map[string]int{"outbox": 1}},
-		{"an idle answer moves no window before expiry", time.Hour, true, map[string]int{"outbox": 2}},
+		{"a reset GitHub's measured second later", time.Duration(measuredDrift) * time.Second, false, 1},
+		{"a reset 4 min 59 s later", 4*time.Minute + 59*time.Second, false, 1},
+		{"a reset exactly 5 min later", 5 * time.Minute, false, 1},
+		{"a reset 5 min 1 s later opens a second window", 5*time.Minute + time.Second, false, 2},
+		{"a reset 4 min 59 s earlier", -(4*time.Minute + 59*time.Second), false, 1},
+		{"a reset exactly 5 min earlier", -5 * time.Minute, false, 1},
+		{"a reset 5 min 1 s earlier opens a second window", -(5*time.Minute + time.Second), false, 2},
+		{"an idle answer moves no window before expiry", time.Hour, true, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			limits, path := newWindowServer(t)
@@ -255,20 +258,33 @@ func TestCountsStartAgainAtANewReset(t *testing.T) {
 			limits.set(first.Add(row.shift), used)
 			headers := call(t, client, path, "Bearer ghs_first", "outbox")
 			core, _ := counter.Own("101")
-			wantCounts(t, row.name, core, row.want)
+			wantCounts(t, row.name, core, map[string]int{"outbox": 2})
+			windows := snapshotWindows(counter, "101", Core)
+			if len(windows) != row.windows {
+				t.Fatalf("%s: %d live windows %+v, want %d", row.name, len(windows), windows, row.windows)
+			}
+			if row.windows == 2 && (windows[0].Own["outbox"] != 1 || windows[1].Own["outbox"] != 1) {
+				t.Fatalf("%s: windows %+v, want one call in each", row.name, windows)
+			}
 			bucket, err := CoreBucket(headers)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, conflict := counter.Observe("101", Core, bucket)
-			wantConflict := !row.idle && (row.shift > resetDrift || row.shift < -resetDrift)
-			if wantConflict != (conflict != nil) {
-				t.Fatalf("conflict = %v, want conflict %t", conflict, wantConflict)
+			held, err := counter.Observe("101", Core, bucket)
+			if err != nil {
+				t.Fatalf("%s: Observe of the second answer: %v, want no error", row.name, err)
+			}
+			if wantReset := first.Add(row.shift); !row.idle && !held.Reset.Equal(wantReset) {
+				t.Fatalf("%s: Observe answered reset %s, want the second answer's %s", row.name, held.Reset.Format(time.TimeOnly), wantReset.Format(time.TimeOnly))
 			}
 			limits.set(first, 4213)
 			call(t, client, path, "Bearer ghs_first", "outbox")
 			core, _ = counter.Own("101")
-			wantCounts(t, "the third call is still in the first window", core, map[string]int{"outbox": row.want["outbox"] + 1})
+			wantCounts(t, "the third call", core, map[string]int{"outbox": 3})
+			windows = snapshotWindows(counter, "101", Core)
+			if row.windows == 2 && windows[slices.IndexFunc(windows, func(w Window) bool { return w.Reset.Equal(first) })].Own["outbox"] != 2 {
+				t.Fatalf("%s: the third call is not in the first window: %+v", row.name, windows)
+			}
 		})
 	}
 }
@@ -664,6 +680,7 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 		Permissions: map[string]string{"contents": "read", "checks": "write", "metadata": "read"},
 		BeforeReset: true,
 		Core:        core, GraphQL: graphQL,
+		CoreWindows: snapshotWindows(counter, "101", Core),
 	})
 	Write(log, Reading{
 		Program: "dispatch", Process: "dispatch-0",
@@ -690,12 +707,23 @@ func TestWriteIsOneJSONRecord(t *testing.T) {
 		"permissions":  map[string]any{"contents": "read", "checks": "write", "metadata": "read"},
 		"before_reset": true,
 		"core_used":    float64(4213), "core_limit": float64(15000), "core_reset": "2030-03-17T17:46:40Z",
-		"core_own":     map[string]any{"outbox": float64(1), "rate_reading": float64(1)},
+		"core_own": map[string]any{"outbox": float64(1), "rate_reading": float64(1)},
+		"core_windows": []any{map[string]any{
+			"used": float64(4213), "limit": float64(15000), "reset": "2030-03-17T17:46:40Z",
+			"own": map[string]any{"outbox": float64(1), "rate_reading": float64(1)},
+		}},
 		"graphql_used": float64(812), "graphql_limit": float64(5000), "graphql_reset": "2030-03-17T17:56:40Z",
-		"graphql_own": map[string]any{},
+		"graphql_own":     map[string]any{},
+		"graphql_windows": []any{},
 	}
 	delete(read, "time")
 	assertRecord(t, read, want)
+	// Each counter's windows follow its own counts on the line.
+	first := strings.Split(out.String(), "\n")[0]
+	if order := []int{strings.Index(first, `"core_own"`), strings.Index(first, `"core_windows"`), strings.Index(first, `"graphql_used"`),
+		strings.Index(first, `"graphql_own"`), strings.Index(first, `"graphql_windows"`)}; !slices.IsSorted(order) || order[0] < 0 {
+		t.Fatalf("the line's fields are out of order (core_own, core_windows, graphql_used, graphql_own, graphql_windows at %v): %s", order, first)
+	}
 
 	// A failed reading of a listed installation names its permissions too, as an empty object
 	// where the list named none.
@@ -913,4 +941,14 @@ func TestWriteHoldsTheErrorToItsLimit(t *testing.T) {
 	if lines := logtest.JSONLines(t, out.String()); len(lines) != 1 || lines[0]["error"] != "short" {
 		t.Errorf("the short error is written as %v, want it whole", lines)
 	}
+}
+
+// snapshotWindows is installation's live windows of counter, core or graphql, as the Counter's
+// Snapshot answers them.
+func snapshotWindows(c *Counter, installation, counter string) []Window {
+	core, graphql, _, _ := c.Snapshot(installation)
+	if counter == GraphQL {
+		return graphql
+	}
+	return core
 }

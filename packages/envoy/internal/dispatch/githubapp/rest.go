@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 
@@ -20,10 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-const (
-	mintResponseLimit = 16 << 20
-	mintEndpoint      = "/app/installations/{id}/access_tokens"
-)
+// mintResponseLimit bounds the answer to an installation token's mint (githubrate.MintRoute).
+const mintResponseLimit = 16 << 20
 
 // restOptions defaults to a 1 MiB JSON read under scope. Raw readers leave a limit
 // GitHub answers in the status/body/headers; a hold always returns an error.
@@ -117,9 +116,10 @@ func (c *Client) buildREST() error {
 		if call == nil {
 			return counted.RoundTrip(req)
 		}
+		route := githubrate.Route(req.Method, req.URL.EscapedPath())
 		if call.bounded == nil {
 			if !call.pastHold {
-				if held := c.heldLimit(call.caller, call.scope); held != nil {
+				if held := c.heldLimit(call.caller, call.scope, route); held != nil {
 					if req.Body != nil {
 						_ = req.Body.Close()
 					}
@@ -140,7 +140,7 @@ func (c *Client) buildREST() error {
 		if call.answer != nil && call.answer.limited != nil {
 			// Note the answer before the ledger write, which can outlive the caller.
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
-			c.recordRESTLimit(call.caller, call.scope, call.answer.limited)
+			c.recordRESTLimit(call.caller, call.scope, route, call.answer.header, call.answer.limited)
 		}
 		return response, err
 	})
@@ -216,7 +216,7 @@ func followsRedirect(response *http.Response) bool {
 func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call *restCall) {
 	path := strings.TrimPrefix(req.URL.EscapedPath(), strings.TrimSuffix(c.apiOrigin.EscapedPath(), "/"))
 	limit := call.limit
-	if req.Method == http.MethodPost && isMintPath(path) {
+	if req.Method == http.MethodPost && githubrate.Route(req.Method, path) == githubrate.MintRoute {
 		limit = mintResponseLimit
 	}
 	if response.Body == nil {
@@ -259,7 +259,7 @@ func (r *restBody) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 	if r.left < 0 {
-		return 0, &ResponseTooLargeError{Limit: r.limit, Endpoint: restEndpoint(r.method, r.path)}
+		return 0, &ResponseTooLargeError{Limit: r.limit, Endpoint: githubrate.Route(r.method, r.path)}
 	}
 	if r.left < int64(len(p)) {
 		p = p[:r.left+1]
@@ -268,7 +268,7 @@ func (r *restBody) Read(p []byte) (int, error) {
 	if int64(n) > r.left {
 		n = int(r.left)
 		r.left = -1
-		return n, &ResponseTooLargeError{Limit: r.limit, Endpoint: restEndpoint(r.method, r.path)}
+		return n, &ResponseTooLargeError{Limit: r.limit, Endpoint: githubrate.Route(r.method, r.path)}
 	}
 	r.left -= int64(n)
 	if err != nil && err != io.EOF {
@@ -281,59 +281,104 @@ type restReadError struct{ error }
 
 func (e *restReadError) Unwrap() error { return e.error }
 
-func isMintPath(path string) bool {
-	id, ok := strings.CutPrefix(path, "/app/installations/")
-	id, suffix, more := strings.Cut(id, "/")
-	return ok && more && id != "" && suffix == "access_tokens"
-}
-
-// restEndpoint leaves out the request's query and replaces IDs with a path placeholder.
-func restEndpoint(method, path string) string {
-	if method == http.MethodPost && isMintPath(path) {
-		return method + " " + mintEndpoint
-	}
-	parts := strings.Split(path, "/")
-	start := 1
-	if len(parts) > 3 && parts[1] == "repos" {
-		parts[2], parts[3] = "{owner}", "{repo}"
-		start = 4
-	}
-	for i := start; i+1 < len(parts); i++ {
-		switch parts[i] {
-		case "contents":
-			parts = append(parts[:i+1], "{path}")
-		case "installations", "deliveries", "pulls", "issues", "runs", "attempts", "jobs", "artifacts",
-			"check-runs", "check-suites", "commits", "compare", "blobs", "trees", "heads", "branches", "workflows", "statuses":
-			i++
-			parts[i] = "{id}"
-		}
-	}
-	return method + " " + strings.Join(parts, "/")
-}
-
-func (c *Client) heldLimit(ctx context.Context, scope string) *RateLimitError {
+// heldLimit is the limit of the shared ledger that holds a call on route under scope, nil where
+// none does: a limit recorded under scope itself (an App's limit, a secondary limit, a refusal that
+// named no window), or the limit of one of scope's windows that holds the route (windowHolds).
+// GitHub names the window an endpoint charges only in its answer, so a route whose last answer
+// named another window, or that no answer of this process has named yet, is sent; if GitHub
+// refuses it, its refusal is recorded and names the window, and the route is held from then on.
+// The limits are read latest-ending first, and the first that holds is answered. An empty route (a
+// GraphQL query, send) is held by a limit recorded under scope itself alone: a REST window's refusal
+// spent none of GitHub's GraphQL budget. A read of the ledger that fails warns and holds nothing.
+func (c *Client) heldLimit(ctx context.Context, scope, route string) *RateLimitError {
 	if c.limits == nil || scope == "" {
 		return nil
 	}
-	wait, recorded, err := c.limitWait(ctx, scope)
+	limits, err := c.limitsHeld(ctx, scope)
 	if err != nil {
 		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
-	} else if wait > 0 {
-		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}
+		return nil
+	}
+	if len(limits) == 0 {
+		return nil
+	}
+	holds := c.windowHolds(scope, route)
+	for _, limit := range limits {
+		if limit.Wait > 0 && (limit.Scope == scope || holds(limit.Scope)) {
+			return &RateLimitError{Wait: limit.Wait, Scope: limit.Scope, Held: true, Recorded: limit.Recorded()}
+		}
 	}
 	return nil
 }
 
-func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *RateLimitError) {
+// windowHolds answers whether the row of a window of scope (WindowScope), recorded under
+// limitScope, holds a call on route: where the window's resource is the one the route's last
+// answer named and its reset lies within githubrate.ResetDrift of that answer's reset
+// (githubrate.Counter.LastWindow). A client with no Counter knows no route's window, so every
+// window row of scope holds the call; an empty route, a GraphQL query's, is held by none.
+func (c *Client) windowHolds(scope, route string) func(limitScope string) bool {
+	var named string
+	var namedReset time.Time
+	var known bool
+	if installation, ok := installationOfScope(scope); ok && route != "" && c.rate != nil {
+		named, namedReset, known = c.rate.LastWindow(installation, route)
+	}
+	return func(limitScope string) bool {
+		resource, reset, window := windowOf(limitScope, scope)
+		if !window || route == "" {
+			return false
+		}
+		if c.rate == nil {
+			return true
+		}
+		return known && resource == named && reset.Sub(namedReset).Abs() <= githubrate.ResetDrift
+	}
+}
+
+// recordRESTLimit records the limit GitHub answered a call on route under scope with, in the
+// shared ledger. A primary refusal of an installation's call that names its window
+// (primaryWindow) is recorded under that window's scope (WindowScope), which limited then names,
+// and writes one WARN line: it holds only the calls whose route's last answer named that window,
+// until GitHub's wait ends, its Retry-After or the window's reset (rateLimitWait). Every other
+// limit is recorded under scope, as it holds every call of scope.
+func (c *Client) recordRESTLimit(ctx context.Context, scope, route string, header http.Header, limited *RateLimitError) {
 	if c.limits == nil || scope == "" {
 		return
+	}
+	limitScope := scope
+	resource, reset, window := "", time.Time{}, false
+	if _, installation := installationOfScope(scope); installation {
+		resource, reset, window = primaryWindow(limited.Status, header, []byte(limited.Body))
+	}
+	if window {
+		limitScope = WindowScope(scope, resource, reset)
+		limited.Scope = limitScope
 	}
 	// A limit GitHub answered is recorded even after its caller's context ends.
 	record, cancel := c.limitRecordContext(ctx)
 	defer cancel()
-	if err := c.limits.Record(record, scope, limited.Wait); err != nil {
-		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", scope, "wait", limited.Wait, "error", err)
+	if err := c.limits.Record(record, limitScope, limited.Wait); err != nil {
+		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", limitScope, "wait", limited.Wait, "error", err)
+		return
 	}
+	if window {
+		slog.Warn("dispatch githubapp: GitHub refused a call on one rate window; calls whose last answer named that window wait for its reset",
+			"scope", limitScope, "resource", resource, "reset", reset.UTC().Format(time.RFC3339), "wait", limited.Wait,
+			"route", route, "caller", githubrate.CallerOf(ctx))
+	}
+}
+
+// primaryWindow is the window a refusal of status with header and body names where it is GitHub's
+// primary limit of that window (githubrate.PrimaryWindow) and its resource holds no "/": such a
+// resource would make a WindowScope that windowOf does not read back, so its row would hold no
+// call at all. A secondary limit that happens to meet a spent counter names no window, and holds
+// the whole installation, as GitHub shares it between the installation's calls.
+func primaryWindow(status int, header http.Header, body []byte) (resource string, reset time.Time, ok bool) {
+	resource, reset, ok = githubrate.PrimaryWindow(status, header, body)
+	if !ok || strings.Contains(resource, "/") {
+		return "", time.Time{}, false
+	}
+	return resource, reset, true
 }
 
 func (c *Client) newRESTRequest(ctx context.Context, method, target, token string, options restOptions, body []byte) (*restCall, error) {

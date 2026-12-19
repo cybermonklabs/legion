@@ -2099,3 +2099,38 @@ func TestPassSkipsAHeadThatMovedAfterSelection(t *testing.T) {
 		}
 	})
 }
+
+// A refusal on one window holds the pass's reads of the head it stopped until the window's limit
+// ends, as the verify loop's are held. The pass's check before a read reads only the App's and the
+// installation's own rows, and a whole read sends the head's check runs before its check suites,
+// so a head the hold stopped would be read again at every pass inside the hold, its check runs
+// sent on the other window and thrown away. Two passes inside Y's hold ask GitHub for the head's
+// check runs once, and the hold counts as no failure of the head.
+func TestAWindowHoldStopsThePassesReadsOfAHeadUntilItEnds(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	held := head(43)
+	h.listHeads(held)
+	h.github.setCheckRuns(gitHubRepository, held.sha, atHead(gitHubRepository, held.sha, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+	h.holdOnTwoWindows(runsOf(held), suitesOf(held))
+	before := h.github.count()
+
+	h.pass()
+	h.pass()
+
+	if runs, suites := len(h.github.sincePath(before, runsOf(held))), len(h.github.sincePath(before, suitesOf(held))); runs != 1 || suites != 1 {
+		t.Fatalf("two passes inside Y's hold asked GitHub for the head's check runs %d times and its check suites %d times, want each once: the read Y refused, and none after it", runs, suites)
+	}
+	remembered := false
+	for key, wait := range h.reconciler.headWaits {
+		if key.sha == held.sha {
+			remembered = true
+			if wait.failures != 0 || !wait.retryAt.After(h.reconciler.clock()) {
+				t.Fatalf("the head held by Y is remembered as %+v, want no failure and a read again once the hold ends", wait)
+			}
+		}
+	}
+	if !remembered {
+		t.Fatal("the pass remembers nothing of the head Y's hold stopped, so its next pass reads it again")
+	}
+}

@@ -178,8 +178,9 @@ A poll every N seconds of an issue whose read makes R of those reads costs R × 
 When GitHub answers with a rate limit, the client records the wait from `Retry-After` in seconds or as an HTTP date, then `X-RateLimit-Reset` when the answer has no requests remaining, then a default of one minute.
 The client holds a wait longer than an hour to an hour (`rateLimitWait`, `internal/serverwait`).
 While the hold lasts, the REST transport refuses calls with that installation token in every process, except the rate reading's `ReadPastHold`.
+GitHub keeps several REST windows of one installation at once, so where GitHub's refusal names its window (`X-RateLimit-Resource`, `X-RateLimit-Reset`) and is no secondary limit, the hold refuses only the calls whose route's last answer in that process named that window, and sends the rest; a secondary limit or a refusal that names no window refuses every call with that token.
 The App's own installation lookups and token mints use the separate `app` scope.
-While it holds, a results read cannot read the repository or a commit's pull requests, which is a failed discovery: each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, its description in the HTTP API reference).
+While it holds a read's route, a results read cannot read the repository or a commit's pull requests, which is a failed discovery: each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, its description in the HTTP API reference).
 A failed read of the repository holds no later read off GitHub, so the next read asks again, while a writer's failed ask of a commit's pull requests ends its claim failed, and until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`) a read of that commit asks GitHub nothing and reads its discovery as failed; a check CI proves answers `unread` (`github_unreadable`); the CI reconcile's pass ends at the limit; and each step of the delivery reconcile is refused.
 No cap bounds a read-only caller's reads.
 The undo is to end the poll, or to end the read-only token, by its kind:
@@ -1171,7 +1172,7 @@ The cancel calls GitHub as a second GitHub App with Actions write, apart from th
 A list with none of the three set refuses startup, as does a part of the three without the rest; all three with an empty list build nothing.
 The App needs Actions read and write and Contents read on each listed repository, and its installation there.
 Each token it mints names one repository and holds Actions read with Contents read, for the reads, or Actions write alone, for the force-cancel; no other part of Dispatch calls GitHub as this App.
-Its calls under its JWT (the installation lookup, a grant read and each mint) are held and recorded under the App's own scope in the rate limits every process shares (`githubapp.AppIDScope`, `app:<ID>`), and its calls with a token under the installation's (`githubapp.InstallationScope`).
+Its calls under its JWT (the installation lookup, a grant read and each mint) are held and recorded under the App's own scope in the rate limits every process shares (`githubapp.AppIDScope`, `app:<ID>`), and its calls with a token under the installation's (`githubapp.InstallationScope`), or under the window GitHub's refusal named (`githubapp.WindowScope`), which holds only the calls whose route last answered on that window.
 The installation lookup's answer carries the installation's grant, which the client keeps beside it for 10 minutes (`installationsCacheTTL`), so a mint reads no grant of its own.
 An installation without Actions write mints no write token and is sent no force-cancel: its event is handed off, and the run is left to CI.
 
@@ -1487,6 +1488,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A record still there moves the deadline on to its expiry, at least one interval on.
   A record that has gone clears the head's stamp, and the pass reads the head from GitHub as it reads any unread head; the record that read writes marks the issues that hold the pull request through the record's own writes (the settlement intake and the CI record watch, Background loops, below).
   A head the pass takes up and leaves unstamped -- its read failed or a rate limit stopped it, its write did not land, its record carries nothing after the read, or the pass ended before it reached a head whose record had gone -- asks the bucket whether it holds a record of the head at all (`leftUnstamped`).
+  A head whose read a limit on its installation, or on one of its windows, stopped waits until that limit ends before the pass reads it again, with no failure counted (`headHeld`).
   Where it does, the row's deadline moves to that record's expiry; where it does not and the head is still its open pull request's head, the pass marks the issues that hold the pull request (`markHead`, `check_states_owe_pull_request`), and only once that mark is made clears the row's stamp and deadline, so the settler withdraws a state computed from a record that has gone, and a later pass marks nothing more until a record lands again.
   A probe of the bucket that fails moves the deadline one interval on, and where the deadline had passed marks the issues too.
   A pass that a limit on the App ends at its start, or one that binds no CI record writer, still checks the due heads, with no GitHub call: under the limit it marks each head whose record has gone, and with no bucket each head whose deadline has passed (`markDueWithoutBucket`).
@@ -1530,6 +1532,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A row that holds another head it learned before the request may be the older one, as when that head's `synchronize` delivery was lost, so that head is read.
   A run GitHub finished then reaches the record and the head settles; one GitHub still runs leaves the record as it was, and the listener asks again after its wait.
   A read that fails is read again after the verify loop's own backoff; one no later read mends deletes the request and logs `ci verify gave up a read request`.
+  A read a limit on the installation, or on one of its windows, stopped is read again only when that limit ends, with no failure counted.
   The caller attribution and per-answer log fields are documented on `cireconcile.Reconciler.Verify` in `internal/dispatch/cireconcile/verify.go`.
 
 - **A fork's workflow run waiting for approval.**
@@ -1630,6 +1633,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A read that fails, a listing that does not end, and a write that does not land write no `verified_rev`; an answer read whole counts even when it is empty.
   The loop reads a head it failed on again 1 minute later, and after each further failure of the episode waits twice as long, up to 8 minutes (`verifyRetryAfter`); a new episode is read at once.
   A status listing GitHub refuses costs the answer the head's statuses alone; a rate limit counts as no failure, and only a limit on the App's budget ends the loop's pass.
+  A head whose read a limit on its installation, or on one of its windows, stopped is read again only when that limit ends, or at once when its request is written again: the loop's check before a read sees only the App's and the installation's own rows of `github_rate_limits`, and a whole read sends the head's check runs before its check suites, which GitHub may charge to another window.
 
 - While another App's check suite of the head has not completed and has runs in it, the loop writes what it read and no answer.
   A GitHub Actions suite that has not completed holds the answer only while one of its runs on the head is unfinished, or for 2 minutes after its newest change, the latest of its `updated_at` and its runs' `completed_at`, or while one of those times does not parse (`cireconcile.judgeSuites`).
@@ -2510,6 +2514,9 @@ What the two processes share, and what each keeps to itself:
   GitHub budgets the App and each installation, not a process, and may ban an integration that keeps sending requests while limited.
   The REST transport records limits in `github_rate_limits` (migration `0160`) and checks the shared hold before it sends a request.
   Scope `app` holds the calls the App JWT signs (installation lookups, token mints, the webhook delivery endpoints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
+  GitHub keeps several REST windows of one installation's counter at once, the endpoint choosing which one charges a call, so a primary refusal that names its window (`X-RateLimit-Resource`, `X-RateLimit-Reset`) is held under `installation:<id>/<resource>/<reset epoch>` (`githubapp.WindowScope`) instead.
+  That hold stops only the calls whose route's last answer in the process named that window (`githubrate.Counter.LastWindow`), and other routes go on; a route sent into the refused window is refused once, and held from then on.
+  A secondary limit and a refusal that names no window still hold `installation:<id>` whole, and a REST window's hold stops no GraphQL query.
   GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone; a limit met with a token that names no installation is held under `graphql`, which holds every query; a GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls (`githubapp.Client.GraphQL`).
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`.
   The GitHub proxy answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
@@ -3422,14 +3429,16 @@ A process that finds it held tries again
   A test process can replace the pass bound with `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE`, while the loop keeps its interval.
 
 - The GitHub rate reading (`runRateReading`, `cmd/dispatch/ratereading.go`) reads each live App installation at start, then every 10 minutes (`githubrate.Interval`).
-  It also reads in the last minute before a counter reset (`githubrate.LastMinute`).
-  The next pass is due at the earliest of the interval or 45 seconds before a known reset not yet tried in its last minute (`githubrate.BeforeReset`).
+  It also reads in the last minute before each counter reset (`githubrate.LastMinute`).
+  GitHub keeps several windows of one installation's counter at once, each with its own reset, and the endpoint chooses which window charges a call.
+  So the reading holds the reset of every live window of each counter in the process's `githubrate.Counter`, and the reset its own answer named, idle or not (`githubrate.Resets`), and takes a line in the last minute of each.
+  The next pass is due at the earliest of the interval or 45 seconds before a held reset not yet tried in its last minute (`githubrate.BeforeReset`).
   If such a reset is already inside its last minute, the next pass is due at once (`githubrate.Next`).
   So a pass that read an installation outside a counter's last minute and ended inside it is followed at once by a pass that reads that installation there.
-  A successful reading replaces a counter's previous reset, and a failed reading keeps it.
+  A successful reading replaces a counter's resets with the ones it reads, and a failed reading keeps the resets read before.
   The reading drops a reset when it passes or when the installation is suspended or no longer listed.
   A reset is tried once a line of its installation is written in its last minute, whether or not that line read the counter (a refused read, or a refused installation list, inside the minute counts too), and a tried reset asks for no more passes, even if GitHub's next answer names it a second later; a failure inside the last minute therefore leaves that hour with no last-minute reading of the counter, rather than asking GitHub again in a loop until the reset.
-  Each installation's `before_reset` is true only when its line was written in the last minute before one of that installation's own known resets (`githubrate.InLastMinute`): the resets this reading read, and for a counter it did not read, the reset read before.
+  Each installation's `before_reset` is true only when its line was written in the last minute before one of that installation's own resets (`githubrate.Resets`): those of every live window of either counter and of the reading's own answers, and for a counter it did not read, the resets read before.
   So a failed reading in a last minute, a refused mint or a read GitHub answered with no counter, is a `before_reset` line carrying its `error`, which says that minute was tried and read nothing; an installation with no known reset says false on a failed reading.
   A pass reads every live installation, starting with the installations that have an untried reset in its last minute.
   GitHub announces no counter, so nothing replaces the timer.
@@ -3439,8 +3448,8 @@ A process that finds it held tries again
     For each live installation it mints a token and reads the REST core counter from the headers of `GET /repos/OWNER/REPO/actions/workflows?per_page=1`.
     It reads that counter on the first repository `GET /installation/repositories?per_page=1` lists, and remembers the repository until GitHub answers it `404`.
     It reads the GraphQL counter from `resources.graphql` of `GET /rate_limit`.
-    Those three reads are sent whatever `github_rate_limits` holds the installation to (`githubapp.Client.ReadPastHold`), since the installation it holds is one that spent its budget, and the reading before the reset is the one that must say so: about 6 + 2N core calls an hour of a held installation from each process, N being the App's installations.
-    A limit GitHub answers one of them with is still recorded there, so every other read of the installation stays held.
+    Those three reads are sent whatever `github_rate_limits` holds the installation to (`githubapp.Client.ReadPastHold`), since the installation it holds is one that spent its budget, and the reading before the reset is the one that must say so: about 6 + 2N core calls an hour of a held installation from each process, N being the App's installations, and one more for each live window of any installation beyond two, since each window's last-minute pass reads every installation.
+    A limit GitHub answers one of them with is still recorded there, under the window that refused where the refusal names one, so every other call whose route last answered on that window stays held.
     A secondary limit is the one hold the reading obeys, since GitHub asks a client to send nothing while one holds and may ban an integration that goes on: once GitHub answers any call of the process with an installation's token with one, the process's `githubrate.Counter` notes it until the end GitHub asked for (`Retry-After`, else a minute, at most an hour), and the reading sends that installation nothing until then (`githubapp.Client.SecondaryUntil`).
     A primary limit holds no reading, since its refusal still names the spent counter.
     GitHub names the core counter in the headers of every answer, a refusal too, so a refused workflows read still gives it, and so does an answered listing that gives no repository to read it on: a refusal, no repository, a name that is no repository's, or a body that is no JSON.

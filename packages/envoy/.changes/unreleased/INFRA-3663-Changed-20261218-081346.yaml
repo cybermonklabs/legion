@@ -1,0 +1,30 @@
+kind: Changed
+body: |-
+  Dispatch counts every GitHub rate window of an installation. GitHub keeps several REST windows of
+  one installation's counter at once, the endpoint choosing which one charges a call, each with its
+  own used count, limit and reset; Dispatch counted one of them and dropped the calls on the
+  others. Each `github_rate_reading` line now carries `core_windows` and `graphql_windows`: every
+  live window of the counter, ordered by reset, with its `used`, `limit`, `reset` and `own` calls
+  by caller kind (`[]` where none is live). `core_own` and `graphql_own` are the sums over those
+  windows. `core_used`, `core_limit` and `core_reset` are the window the reading's own answer
+  named. The `github_rate_conflict` line is gone: an answer that named another window is that
+  window's reading. An answer that names no window (an idle one, or one with no reset) opens
+  none. The reading writes a line in the last minute before every live window's reset.
+  `graphql_points_own` and `graphql_points_bound` are summed over the live GraphQL windows, each
+  window's rises measured from its own answers' largest used count. `githubrate.Counter` loses
+  `OwnWithPoints`: `Counter.Snapshot` answers the live windows of both counters, the measured
+  points and the point bound at one moment, so a line's own counts are exactly the sums of the
+  windows it writes.
+  A primary refusal that names its window (`X-RateLimit-Resource` and `X-RateLimit-Reset`) now
+  holds only the calls whose route's last answer named that window, until its reset, in every
+  Dispatch process, where it held every call of the installation; the other windows' calls go on.
+  Each such refusal writes one WARN line, `dispatch githubapp: GitHub refused a call on one rate
+  window; calls whose last answer named that window wait for its reset`. A REST window's refusal
+  holds no GraphQL query. Secondary limits, refusals that name no window and GraphQL limits hold
+  as before. A CI head read that a limit on its installation or on one of its windows stopped, in
+  the CI reconcile pass, the CI verify loop or a read request, is read again only when that limit
+  ends, with no failure counted. The cleanup of window rows that ended a day ago runs after the
+  limit's record commits, so a cleanup that fails is logged and leaves the limit recorded.
+time: 2026-12-18T08:13:46Z
+custom:
+  Issue: INFRA-3663

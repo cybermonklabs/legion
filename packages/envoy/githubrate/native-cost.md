@@ -31,9 +31,10 @@ These fixtures use invented inputs and are not production evidence or an approva
 
 Keep these quantities distinct:
 
-- Legacy `core_own` and `graphql_own` count accepted answered calls in the established reset window.
-  They exclude 304 responses and `/rate_limit`, and can reject conflicting reset headers.
-  Their wire format and meaning do not change.
+- Legacy `core_own` and `graphql_own` count accepted answered calls in every live reset window of the counter, summed;
+  `core_windows` and `graphql_windows` give each window.
+  They exclude 304 responses and `/rate_limit`.
+  An answer that names no window, an idle one or one with no reset, opens none.
 
 - `http_attempts` counts sent HTTP attempts, including redirects and attempts without an answer.
   A request held before sending creates no attempt.

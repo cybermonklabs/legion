@@ -28,20 +28,23 @@ const rateReadingCaller = "rate_reading"
 // runRateReading is Dispatch's GitHub rate reading (githubrate): each pass lists the App's
 // installations and logs one github_rate_reading line for each live installation through log,
 // with the installation's permissions as the list named them, the used count, the limit and the
-// reset of its REST core counter and its GraphQL counter, this process's own calls on each since
-// its last reset by caller kind and the GraphQL points those own calls measured and bounded by
-// caller kind, read at once (client.OwnCalls), and on every line, a failed one's too, the
-// process's calls under the App's JWT since it started by caller kind (client.AppJWTCalls). The
-// first pass runs at once and each next one at the time githubrate.NextWithin selects using the
-// beforeReset lead
-// (githubrate.BeforeReset in a deployment) and the known resets of listed installations not yet
-// tried in their last minute. If a pass ends in a counter's last minute but read the installation
-// before that minute, the next pass runs at once. A reset the reading tried in its last minute asks
-// for nothing more, whatever its header drifts to. A pass that fails to read a counter keeps the
-// reset read before it. Each installation's line says before_reset when it was written in the last
-// minute before one of that installation's known resets, whether the pass was regular or scheduled
-// before a reset, and whether the reading succeeded or failed: a failed reading there is a
-// before_reset line carrying its error. It runs until ctx ends.
+// reset of its REST core counter and its GraphQL counter as the reading's own answers named them,
+// this process's own calls on each counter by caller kind, summed from every live window of that
+// counter, each of those windows, and the GraphQL points those own calls measured and bounded by
+// caller kind, all read at one moment (client.RateSnapshot), and on every line, a failed one's
+// too, the process's calls under the App's JWT since it started by caller kind
+// (client.AppJWTCalls). The first pass runs at once and each next one at the time
+// githubrate.NextWithin selects using the beforeReset lead (githubrate.BeforeReset in a
+// deployment) and the resets of listed installations not yet tried in their last minute: the reset
+// of every live window of each counter and the reset of the reading's own answer
+// (githubrate.Resets), so the reading takes a line in the last minute of every window. If a pass
+// ends in a window's last minute but read the installation before that minute, the next pass runs
+// at once. A reset the reading tried in its last minute asks for nothing more, whatever its header
+// drifts to within githubrate.ResetDrift. A pass that fails to read a counter keeps the resets read
+// before it. Each installation's line says before_reset when it was written in the last minute
+// before one of that installation's resets, those of every live window of either counter, whether
+// the pass was regular or scheduled before a reset, and whether the reading succeeded or failed: a
+// failed reading there is a before_reset line carrying its error. It runs until ctx ends.
 //
 // The reading logs one INFO github_rate_reading line for each live installation, as JSON on
 // stderr through log, a logger of its own beside the process's text lines. The fields are program
@@ -51,12 +54,15 @@ const rateReadingCaller = "rate_reading"
 // installations (how many the list held, suspended ones included), permissions (each permission
 // the installation grants the App and its access, as GET /app/installations named them, {} where
 // it named none, on error lines too; a value that is not text is left out) and before_reset, then
-// core_used, core_limit, core_reset, core_own, graphql_used, graphql_limit, graphql_reset,
-// graphql_own, graphql_points_own and graphql_points_bound, and last app_jwt_own, on every line.
-// A reading that fails carries error in place of the counters and the two point fields, and still
-// carries app_jwt_own: a refused token mint (which github_rate_limits still holds under the App's
-// scope), a secondary limit that holds the installation, a read GitHub did not answer or answered
-// with no counter, GET /rate_limit refused, or a counter that reset before the own-call snapshot.
+// core_used, core_limit, core_reset, core_own, core_windows, graphql_used, graphql_limit,
+// graphql_reset, graphql_own, graphql_windows, graphql_points_own and graphql_points_bound, and
+// last app_jwt_own, on every line.
+// A reading that fails carries error in place of the counters, their windows and the two point
+// fields, and still carries app_jwt_own: a refused token mint (which github_rate_limits still
+// holds under the App's scope), a secondary limit that holds the installation, a read GitHub did
+// not answer or answered with no counter, GET /rate_limit refused, an answer the process's Counter
+// counts in no window (a reset that has passed, or no reset while other than one window is live:
+// githubrate.Counter.Observe), or a counter that reset before the own-call snapshot.
 // The error holds at most 1,024 bytes (githubrate.ErrorLimit): a longer one is cut at a whole
 // character and ends with the length it was cut from. An answered list logs one line per live
 // installation. If the list fails, refusedList logs one error line per remembered installation,
@@ -65,8 +71,20 @@ const rateReadingCaller = "rate_reading"
 // line naming no installation and carrying no permissions, and a list that holds only suspended
 // installations logs one such line carrying how many it held.
 //
-// core_own and graphql_own are this process's own calls on that counter since its last reset, by
-// caller kind. Every githubapp client of the process counts on one githubrate.Counter
+// GitHub keeps several windows of one installation's counter at once, the endpoint choosing which
+// one charges a call, each with its own used count, limit and reset. core_windows and
+// graphql_windows name each live window of the counter in the process's githubrate.Counter,
+// ordered by reset, as a list of {"used", "limit", "reset", "own"}: the largest used count GitHub
+// answered in it, its limit, its reset (RFC 3339) and this process's own calls in it by caller
+// kind, [] where no window is live. A window is live from the first answer that names it until its
+// reset passes, and an answer that names no window opens none: an idle answer (used 0), or one with
+// no reset. core_used, core_limit and core_reset are the window the reading's own core answer named
+// this pass. core_own is the sum of the own counts of core_windows,
+// and graphql_own of graphql_windows, exactly: the line's own counts are summed from the windows it
+// writes, read at one moment (client.RateSnapshot).
+//
+// core_own and graphql_own are this process's own calls on that counter in every live window,
+// summed, by caller kind. Every githubapp client of the process counts on one githubrate.Counter
 // (githubapp.WithRateCounter): the three that call with an installation token, the API's, which
 // the architecture importer, the delivery intakes, the delivery reconcile with its pull-request
 // close step, and the merge window's reconcile and evaluator share, the CI reconcile's, and the
@@ -112,15 +130,17 @@ const rateReadingCaller = "rate_reading"
 // a GraphQL query can cost several points, and a refused REST call can cost nothing, so
 // subtracting the own counts does not measure every other holder's use.
 // graphql_points_own is the GraphQL points this process's own queries with the installation's
-// tokens measured since the counter's last reset, by caller kind: each answer costs the rise of
-// its X-RateLimit-Used over the largest used count the process's earlier answers in that hour
+// tokens measured in every live GraphQL window, summed, by caller kind: each answer costs the rise
+// of its X-RateLimit-Used over the largest used count the process's earlier answers in its window
 // named, and an equal or a lower count none. graphql_points_bound, by caller kind, is the whole
-// used count of each answer that had no such count before it, the first of an hour among them:
-// that count includes the answer's own cost, so it bounds that cost. GitHub's used count covers
-// the whole installation, so a rise or a bound can include points another holder spent, and each
-// field is an upper bound of the points of the answers it counts, not their exact cost. Their sum
-// is the largest used count the process's own answers named in the hour, so it bounds the points
-// of every own call GitHub charged up to that answer.
+// used count of each answer that had no such count before it in its window, the answer that
+// opened the window among them: that count includes the answer's own cost, so it bounds that cost.
+// GitHub's used count covers the whole installation, so a rise or a bound can include points
+// another holder spent. Each rise and each bound goes to the caller kind of the answer that made
+// it, so a kind's figures are the rises and bounds its answers made, not its own cost: a costly
+// answer that comes after another kind's higher count adds nothing. Their sum over every kind, in
+// each window, is the largest used count the process's own answers named in it, so it bounds the
+// points of every own call GitHub charged up to that answer.
 //
 // The calls these counts hold also count in the GitHub series on /metrics under the same caller
 // kinds (api.RegisterGitHubCalls; the package documentation names the series).
@@ -128,7 +148,8 @@ const rateReadingCaller = "rate_reading"
 // It runs in every process and takes no lease: the own counts are the process's, the used count
 // is every holder's, and each process's lines name it by its host name. A pass costs each
 // installation one core call, the workflows read; one more where the installation's repository
-// is listed again, at its first pass and after GitHub answered the remembered one 404.
+// is listed again, at its first pass and after GitHub answered the remembered one 404. Each live
+// window of any installation adds a pass in its last minute, which reads every installation.
 func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration) {
 	readRates(ctx, client, log, nil, beforeReset)
 }
@@ -164,44 +185,24 @@ type rateReading struct {
 }
 
 // readingHeld is what the reading holds of one installation the App's last answered list held:
-// its two counters' known resets, and the owner and permissions that list gave it, which the
-// line of a pass whose list GitHub refuses names (refusedList).
+// its two counters' resets, and the owner and permissions that list gave it, which the line of a
+// pass whose list GitHub refuses names (refusedList).
 type readingHeld struct {
 	resets      counterResets
 	owner       string
 	permissions map[string]string
 }
 
-// counterResets is one installation's two counters' resets as the reading last read them.
+// counterResets is one installation's two counters' resets as the reading last read them
+// (githubrate.Resets).
 type counterResets struct {
-	core, graphql knownReset
+	core, graphql githubrate.Resets
 }
 
-// knownReset is one counter's reset as the last pass that read it read it: zero when none is
-// known or the one known has passed. tried is whether a line of the installation was written in
-// that reset's last minute since, so the reading has had its last-minute chance at it. A line that
-// failed counts as tried: a reading tried again at once would ask GitHub again in a loop until the
-// reset, for as long as GitHub refused.
-type knownReset struct {
-	at    time.Time
-	tried bool
-}
-
-// observe takes one counter's reset as a line of its installation, written at at, read it: reset
-// replaces the one known, with its last-minute try as at says, and a zero reset, a counter the line
-// did not read, keeps the one known and marks it tried when at is in its last minute.
-func (k *knownReset) observe(reset, at time.Time) {
-	if !reset.IsZero() {
-		*k = knownReset{at: reset}
-	}
-	if githubrate.InLastMinute(at, k.at) {
-		k.tried = true
-	}
-}
-
-// untried is the reset when it is known, still ahead of now, and not yet tried in its last minute.
-func (k knownReset) untried(now time.Time) (time.Time, bool) {
-	return k.at, k.at.After(now) && !k.tried
+// inLastMinute is whether at is in the last minute before one of the resets held, of either
+// counter: a line written at at says before_reset.
+func (c *counterResets) inLastMinute(at time.Time) bool {
+	return c.core.InLastMinute(at) || c.graphql.InLastMinute(at)
 }
 
 // newRateReading is a reading through client and log, named process, on clock, that knows nothing
@@ -287,22 +288,26 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 			reading.AppSlug = installation.AppSlug
 		}
 		var err error
-		reading.Core, reading.GraphQL, err = r.read(ctx, installation.ID, &reading)
+		reading.Core, reading.GraphQL, err = r.read(ctx, installation.ID)
 		if ctx.Err() != nil {
 			return nil
 		}
-		// The known resets take this reading's: each counter it read replaces its reset, and one
-		// it did not read keeps the reset read before. The line says before_reset when the
-		// reading was taken in the last minute before one of them, so a failed reading in a last
-		// minute is a before_reset line carrying its error: that minute was tried and read nothing.
+		if !reading.Core.Reset.IsZero() || !reading.GraphQL.Reset.IsZero() {
+			reading.CoreWindows, reading.GraphQLWindows, reading.GraphQLPoints, reading.GraphQLPointsBound = r.client.RateSnapshot(installation.ID)
+		}
 		at := r.clock.Now()
 		held := r.installations[installation.ID]
-		held.resets.core.observe(reading.Core.Reset, at)
-		held.resets.graphql.observe(reading.GraphQL.Reset, at)
+		held.resets.core.Read(reading.CoreWindows, reading.Core.Reset, at)
+		held.resets.graphql.Read(reading.GraphQLWindows, reading.GraphQL.Reset, at)
 		held.owner, held.permissions = installation.AccountLogin, installation.Granted
-		reading.BeforeReset = githubrate.InLastMinute(at, held.resets.core.at, held.resets.graphql.at)
+		reading.BeforeReset = held.resets.inLastMinute(at)
+		if err == nil && (!at.Before(reading.Core.Reset) || !at.Before(reading.GraphQL.Reset)) {
+			err = errors.New("a counter reset before its own-call snapshot; the reading spans two rate windows")
+		}
 		if err != nil {
 			reading.Error = err.Error()
+		} else {
+			reading.Core.Own, reading.GraphQL.Own = githubrate.OwnOf(reading.CoreWindows), githubrate.OwnOf(reading.GraphQLWindows)
 		}
 		// Read after the installation's own mint, which is a call under the App's JWT.
 		reading.AppJWT = r.client.AppJWTCalls()
@@ -334,11 +339,11 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 // refusedList logs the lines of a pass whose list of the App's installations GitHub refused with
 // refusal, line being the pass's line before any installation: one error line for each
 // installation the reading holds, in the order of their ids, with the owner, the permissions and
-// the count the App's last answered list gave, and before_reset from the resets the reading knows
+// the count the App's last answered list gave, and before_reset from the resets the reading holds
 // of that installation, so an owner whose list fails in a last minute still has a line for that
 // minute; and the one line naming no installation where the reading holds none. What the reading
-// holds is kept, each known reset among it marked tried where this pass is in its last minute, as
-// a failed reading marks it, so a list that keeps failing there schedules no pass at once after
+// holds is kept, each reset among it marked tried where this pass is in its last minute, as a
+// failed reading marks it, so a list that keeps failing there schedules no pass at once after
 // pass. The daemon's reading does the same (internal/daemon's refusedList).
 func (r *rateReading) refusedList(line githubrate.Reading, refusal string) {
 	line.Error = refusal
@@ -353,24 +358,19 @@ func (r *rateReading) refusedList(line githubrate.Reading, refusal string) {
 		reading := line
 		reading.Owner, reading.Permissions = held.owner, held.permissions
 		reading.InstallationID = strconv.FormatInt(id, 10)
-		reading.BeforeReset = githubrate.InLastMinute(at, held.resets.core.at, held.resets.graphql.at)
-		held.resets.core.observe(time.Time{}, at)
-		held.resets.graphql.observe(time.Time{}, at)
+		reading.BeforeReset = held.resets.inLastMinute(at)
+		held.resets.core.Tried(at)
+		held.resets.graphql.Tried(at)
 		r.installations[id] = held
 		githubrate.Write(r.log, reading)
 	}
 }
 
-// inLastMinute is whether a counter of installation the reading knows, and has not tried in its
-// last minute, is in that minute at at.
+// inLastMinute is whether a reset the reading holds of installation, of either counter, and has
+// not tried in its last minute, is in that minute at at.
 func (r *rateReading) inLastMinute(at time.Time, installation int64) bool {
 	resets := r.installations[installation].resets
-	for _, known := range []knownReset{resets.core, resets.graphql} {
-		if reset, untried := known.untried(at); untried && githubrate.InLastMinute(at, reset) {
-			return true
-		}
-	}
-	return false
+	return resets.core.UntriedInLastMinute(at) || resets.graphql.UntriedInLastMinute(at)
 }
 
 // lastMinuteFirst orders an installation in a counter's last minute before one that is not.
@@ -385,21 +385,15 @@ func lastMinuteFirst(a, b bool) int {
 	}
 }
 
-// untriedResets is every known reset still ahead on the reading's clock and not yet tried in its
-// last minute; one that has passed is forgotten.
+// untriedResets is every reset the reading holds still ahead on the reading's clock and not yet
+// tried in its last minute; one that has passed is not among them, and is held only until the
+// next reading of its installation replaces it (githubrate.Resets.Untried).
 func (r *rateReading) untriedResets() []time.Time {
 	now := r.clock.Now()
 	var untried []time.Time
-	for installation, held := range r.installations {
-		for _, known := range []*knownReset{&held.resets.core, &held.resets.graphql} {
-			if !known.at.After(now) {
-				*known = knownReset{}
-			}
-			if reset, ok := known.untried(now); ok {
-				untried = append(untried, reset)
-			}
-		}
-		r.installations[installation] = held
+	for _, held := range r.installations {
+		untried = append(untried, held.resets.core.Untried(now)...)
+		untried = append(untried, held.resets.graphql.Untried(now)...)
 	}
 	return untried
 }
@@ -432,14 +426,15 @@ func (r *rateReading) app(ctx context.Context, installations []githubapp.Install
 }
 
 // read reads installation's two counters with a token of its own, REST core as core reads it and
-// GraphQL from GET /rate_limit, then this process's own calls on each and the GraphQL points they
-// measured and bounded, which it puts on reading, read last so the reading's own calls are among
-// them. A counter whose reset passed before that snapshot is an error rather than an old reading
-// paired with the new hour's own calls. Every read is sent past the shared ledger's hold on the
-// installation (githubapp.Client.ReadPastHold): the installation the ledger holds is one that spent
-// its budget, and its reading is the one that says so. A secondary limit GitHub answered the
-// installation's token with is the one hold the reading obeys (held).
-func (r *rateReading) read(ctx context.Context, installation int64, reading *githubrate.Reading) (core, graphql githubrate.Bucket, err error) {
+// GraphQL from GET /rate_limit, each as the process's Counter takes the answer into the window it
+// names (githubapp.Client.RateBucket). An answer the Counter counts in no window, one whose reset
+// has passed or one with no reset while other than one window is live, is an error. It returns
+// each counter as far as GitHub answered it, a core counter read before a later read failed among
+// them. Every read is sent past the shared ledger's hold on the installation
+// (githubapp.Client.ReadPastHold): the installation the ledger holds is one that spent its budget,
+// and its reading is the one that says so. A secondary limit GitHub answered the installation's
+// token with is the one hold the reading obeys (held).
+func (r *rateReading) read(ctx context.Context, installation int64) (core, graphql githubrate.Bucket, err error) {
 	if err := r.held(installation); err != nil {
 		return core, graphql, err
 	}
@@ -451,9 +446,9 @@ func (r *rateReading) read(ctx context.Context, installation int64, reading *git
 	if err != nil {
 		return core, graphql, err
 	}
-	accepted, conflict := r.client.RateBucket(installation, githubrate.Core, core)
-	githubrate.WriteConflict(r.log, reading, githubrate.Core, &core, conflict)
-	core = accepted
+	if core, err = r.client.RateBucket(installation, githubrate.Core, core); err != nil {
+		return core, graphql, err
+	}
 	body, status, header, err := r.pastHold(ctx, installation, token, "/rate_limit")
 	if err == nil {
 		err = githubapp.CheckResponse(status, header, body)
@@ -465,12 +460,8 @@ func (r *rateReading) read(ctx context.Context, installation int64, reading *git
 	if err != nil {
 		return core, graphql, fmt.Errorf("read the GraphQL counter: %w", err)
 	}
-	accepted, conflict = r.client.RateBucket(installation, githubrate.GraphQL, graphql)
-	githubrate.WriteConflict(r.log, reading, githubrate.GraphQL, &graphql, conflict)
-	graphql = accepted
-	core.Own, graphql.Own, reading.GraphQLPoints, reading.GraphQLPointsBound = r.client.OwnCalls(installation)
-	if at := r.clock.Now(); !at.Before(core.Reset) || !at.Before(graphql.Reset) {
-		return core, graphql, errors.New("a counter reset before its own-call snapshot; the reading spans two rate windows")
+	if graphql, err = r.client.RateBucket(installation, githubrate.GraphQL, graphql); err != nil {
+		return core, graphql, err
 	}
 	return core, graphql, nil
 }
