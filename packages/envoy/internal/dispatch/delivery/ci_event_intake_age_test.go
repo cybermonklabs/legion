@@ -73,3 +73,19 @@ func TestCIGapWatchKeepsOneOpenGapWhileBehind(t *testing.T) {
 		t.Fatalf("quiet finding kept open gap sequence %d", got.position.openGapSeq)
 	}
 }
+
+func TestOpenMessagesBecomeQuietAfterLostHandbackIsRecorded(t *testing.T) {
+	var open ciOpenMessages
+	open.fetched(map[uint64]time.Time{1: time.Now()})
+	if open.quiet() {
+		t.Fatal("a fetched message is not quiet")
+	}
+	open.settled(1, settledHandedBack)
+	if open.quiet() {
+		t.Fatal("a handed-back message is not quiet")
+	}
+	open.forgetLostHandbacks()
+	if !open.quiet() {
+		t.Fatal("a recorded, lost handback should not keep the intake busy")
+	}
+}
