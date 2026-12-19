@@ -37,6 +37,12 @@
  * start of a word, before the file's first `cd`, is the file's own directory, so the word is a
  * path from the repository root. Any other word that holds an expansion names nothing, and after
  * a `cd` to such a word a command's relative paths name nothing either.
+ *
+ * The group is scoped: with `--paths <prefix>` it reports only the items under those prefixes, a
+ * package script under its package.json, and fails where they cover none. It reads kinds 1, 2 and
+ * 4 whole. Of kind 3 it parses only the tests and support modules that can place a reported item
+ * or an item that runs one: those whose text names that item's file, or a support module that
+ * loads one, the way a specifier, a built path or a literal names a file.
  */
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
@@ -586,6 +592,24 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** The name a specifier, a built path or a literal names `path` by: its file name, less the `.ts`
+ *  or `.tsx` a specifier may leave out. */
+function specifierName(path: string): string {
+  return posix.basename(path).replace(/\.tsx?$/, "");
+}
+
+/** Whether a file's path or text names one of `names` where a specifier, a built path or a literal
+ *  would: right after a `/`, a quote or a backtick. The path counts, since a specifier of `..`
+ *  alone names a file by a directory of the path it is written in. */
+function namesOneOf(
+  names: ReadonlySet<string>,
+  read: (path: string) => string
+): (path: string) => boolean {
+  if (names.size === 0) return () => false;
+  const pattern = new RegExp(`[/"'\`](?:${[...names].map(escapeRegExp).join("|")})`);
+  return (path) => pattern.test(path) || pattern.test(read(path));
+}
+
 /** `bun run <name>` as whole words. */
 function bunRunPattern(name: string): RegExp {
   return new RegExp(`\\bbun\\s+run\\s+${escapeRegExp(name)}(?![\\w:-])`);
@@ -625,7 +649,8 @@ function shellWord(word: string): string {
 
 const group: CensusGroup = {
   name: "scripts",
-  async run(repoRoot) {
+  scoped: true,
+  async run(repoRoot, { paths }) {
     const texts = new Map<string, string>();
     const read = (path: string): string => {
       const text = texts.get(path) ?? readFileSync(join(repoRoot, path), "utf8");
@@ -657,6 +682,21 @@ const group: CensusGroup = {
       }
     }
     const items = [...fileItems, ...scripts.keys()];
+    const reported = items.filter((item) => {
+      const script = scripts.get(item);
+      const path = script === undefined ? item : `${script.pkg}/package.json`;
+      return (
+        paths.length === 0 ||
+        paths.some((prefix) =>
+          prefix.endsWith("/")
+            ? path.startsWith(prefix)
+            : path === prefix || path.startsWith(`${prefix}/`)
+        )
+      );
+    });
+    if (paths.length > 0 && reported.length === 0) {
+      throw new Error(`no item is under --paths ${paths.join(" ")}`);
+    }
 
     const places = new Map(items.map((item) => [item, new Set<string>()]));
     const addPlace = (item: string, place: string): boolean => {
@@ -816,8 +856,58 @@ const group: CensusGroup = {
     const tests = tracked.filter(
       (path) => TEST_FILE.test(path) && TEST_DIRECTORIES.some((dir) => path.startsWith(dir))
     );
+    /** A module a test loads at runtime whose own loads place items, so kind 3 follows it. */
+    const isSupport = (path: string): boolean =>
+      trackedSet.has(path) &&
+      SCRIPT_FILE.test(path) &&
+      !TEST_FILE.test(path) &&
+      !fileItemSet.has(path) &&
+      TEST_DIRECTORIES.some((dir) => path.startsWith(dir));
     const supportReads = new Map<string, TypeScriptReads>();
-    for (const test of tests) {
+    const supportOf = (path: string): TypeScriptReads => {
+      const support = supportReads.get(path) ?? readTypeScript(path, read(path));
+      supportReads.set(path, support);
+      return support;
+    };
+    let placing = tests;
+    let follows = isSupport;
+    if (paths.length > 0) {
+      // Kind 2 places a reported item from each item that runs it, so those need kind 3 too.
+      const needed = new Set(reported);
+      for (let grew = true; grew; ) {
+        grew = false;
+        for (const [runner, targets] of runs) {
+          if (needed.has(runner) || ![...targets].some((target) => needed.has(target))) continue;
+          needed.add(runner);
+          grew = true;
+        }
+      }
+      const placed = new Set([...needed].filter((item) => fileItemSet.has(item)));
+      const names = new Set([...placed].map(specifierName));
+      // A support module counts once its parse shows it loads a placed file or imports a support
+      // module that counts. A path spelled with escape sequences in its string is not seen.
+      const relevant = new Set<string>();
+      const supports = tracked.filter(isSupport);
+      let naming = namesOneOf(names, read);
+      for (let grew = true; grew; naming = namesOneOf(names, read)) {
+        grew = false;
+        for (const path of supports) {
+          if (relevant.has(path) || !naming(path)) continue;
+          const support = supportOf(path);
+          if (
+            support.runtimeLoaded.some((target) => placed.has(target)) ||
+            support.runtimeImports.some((target) => relevant.has(target))
+          ) {
+            relevant.add(path);
+            names.add(specifierName(path));
+            grew = true;
+          }
+        }
+      }
+      placing = tests.filter(naming);
+      follows = (path) => relevant.has(path);
+    }
+    for (const test of placing) {
       const pkg = packageOf(test);
       const reads = readTypeScript(test, read(test));
       const named = [
@@ -833,19 +923,9 @@ const group: CensusGroup = {
       const followed = new Set<string>();
       for (let index = 0; index < sources.length; index++) {
         for (const path of sources[index].runtimeImports) {
-          if (
-            followed.has(path) ||
-            !trackedSet.has(path) ||
-            !SCRIPT_FILE.test(path) ||
-            TEST_FILE.test(path) ||
-            fileItemSet.has(path) ||
-            !TEST_DIRECTORIES.some((dir) => path.startsWith(dir))
-          ) {
-            continue;
-          }
+          if (followed.has(path) || !follows(path)) continue;
           followed.add(path);
-          const support = supportReads.get(path) ?? readTypeScript(path, read(path));
-          supportReads.set(path, support);
+          const support = supportOf(path);
           for (const target of support.runtimeLoaded) {
             if (fileItemSet.has(target)) addPlace(target, `kind 3: ${test}`);
           }
@@ -883,7 +963,7 @@ const group: CensusGroup = {
     }
 
     const hits: CensusHit[] = [];
-    for (const item of items) {
+    for (const item of reported) {
       const found = [...(places.get(item) ?? [])].sort();
       console.log(`${item}: ${found.length > 0 ? found.join("; ") : "none"}`);
       if (found.length > 0) continue;
@@ -900,7 +980,11 @@ const group: CensusGroup = {
     return {
       filesRead: texts.size,
       hits,
-      counts: { items: items.length, placed: items.length - hits.length, unplaced: hits.length },
+      counts: {
+        items: reported.length,
+        placed: reported.length - hits.length,
+        unplaced: hits.length,
+      },
     };
   },
 };
