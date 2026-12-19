@@ -47,8 +47,10 @@ var _ = declareRow(func(s *server) routeRow {
 			actingSessionMismatchRefusal,
 			// The rows it reads as the target reads them: the record the path names, and the
 			// document it names, which answers as a missing one where the caller does not read
-			// its project (withinSeenDocument).
+			// its project (withinSeenDocument), and as an ambiguous one where it names a filename
+			// two documents of its owner hold (resolveDocumentReference).
 			issueMissingRefusal, projectMissingRefusal, documentMissingRefusal, documentDeletedRefusal,
+			{Condition: apicode.DocumentRefAmbiguous, Code: apicode.ArtifactReferenceAmbiguous},
 			askMissingRefusal, commentMissingRefusal, messageMissingRefusal, resultMissingRefusal,
 		},
 	}

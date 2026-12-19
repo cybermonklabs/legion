@@ -395,6 +395,9 @@ var (
 	CheckRefAmbiguous = Condition{"check reference ambiguous"}
 	// IssueRefAmbiguous is an issue reference that names more than one issue.
 	IssueRefAmbiguous = Condition{"issue reference ambiguous"}
+	// DocumentRefAmbiguous is a document reference, a filename of an issue's or a project's, that
+	// two or more of that owner's documents hold (resolveDocumentReference).
+	DocumentRefAmbiguous = Condition{"document reference ambiguous"}
 	// ResultCommitUnheld is a result's commit that no repository it may be of holds.
 	ResultCommitUnheld = Condition{"result commit held by no repository"}
 	// GitHubReadFailed is a read of GitHub that did not answer: a rate limit, a 5xx, a transport

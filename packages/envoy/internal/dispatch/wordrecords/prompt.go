@@ -166,23 +166,33 @@ const MaxWordRunes = 80
 // the part they pointed at, each as they wrote it (the message's tag escapes undone). The message's
 // own tags, their attributes and the agent text are left out, so neither a tag's name nor a word of
 // the agent's text counts as a word of theirs.
+//
+// It finds each part by the exact opening Input writes for it, `<quoted_part>` and
+// `<person_text kind="…">`, each followed by its newline, and the closing after it. Escape escapes
+// every opening and closing of the message's tags whose name a non-name character follows
+// (prompttags.New), and each of those openings and closings has one, so no text the message
+// holds can carry them: a text's `<person_textX>` is no opening Input writes, and is read as text.
 func personWords(input string) string {
 	var said []string
-	for _, tag := range []string{"quoted_part", "person_text"} {
-		rest := input
-		for {
-			opened := strings.Index(rest, "<"+tag)
-			if opened < 0 {
-				break
+	for _, part := range []struct{ opening, closing string }{
+		{"<quoted_part>\n", "\n</quoted_part>"},
+		{`<person_text kind="`, "\n</person_text>"},
+	} {
+		opened := strings.Index(input, part.opening)
+		if opened < 0 {
+			continue
+		}
+		text := input[opened+len(part.opening):]
+		if part.opening != "<quoted_part>\n" {
+			// The kind is a Go-quoted string, which holds no `">` before a newline.
+			begins := strings.Index(text, "\">\n")
+			if begins < 0 {
+				continue
 			}
-			text := rest[opened:]
-			begins := strings.Index(text, ">")
-			ends := strings.Index(text, "</"+tag+">")
-			if begins < 0 || ends < begins {
-				break
-			}
-			said = append(said, messageTags.Unescape(text[begins+1:ends]))
-			rest = text[ends:]
+			text = text[begins+len("\">\n"):]
+		}
+		if ends := strings.Index(text, part.closing); ends >= 0 {
+			said = append(said, messageTags.Unescape(text[:ends]))
 		}
 	}
 	return strings.Join(said, "\n")

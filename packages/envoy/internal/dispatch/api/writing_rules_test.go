@@ -121,6 +121,44 @@ func TestTheWritingRulesRefusalsMatchTheirContractsAtBothVersions(t *testing.T) 
 	}
 }
 
+// TestTheWritingRulesOfAnAmbiguousFilenameAnswerTheTargetsRefusal: a write whose path names a
+// filename that two documents of the issue hold is refused 400 ARTIFACT_REFERENCE_AMBIGUOUS by the
+// target, and the computation reads the document as the target does, so it answers that refusal
+// byte for byte at /api/v1 and /api/v2, and the /api/v2 document declares the code.
+func TestTheWritingRulesOfAnAmbiguousFilenameAnswerTheTargetsRefusal(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createArtifactIssue(t, handler)
+	if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+		"name": "duplicate.md", "content": "# Duplicate\n",
+	}, "alice"); created.Code != http.StatusCreated {
+		t.Fatalf("create the issue document: %d %s", created.Code, created.Body.String())
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ($1, 'TEST', 'duplicate-md-2', 'duplicate.md', 'doc', false, '{"kind":"user","id":"alice"}')`, issue.Key); err != nil {
+		t.Fatalf("insert the second document of that filename: %v", err)
+	}
+	path := "/api/v1/issues/" + issue.Key + "/artifacts/duplicate.md/edits"
+	edit := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Duplicate", "with": "Copy"}}}
+	target := dispatchRequest(t, handler, http.MethodPost, path, edit, "alice")
+	requireRefused(t, target, http.StatusBadRequest, "ARTIFACT_REFERENCE_AMBIGUOUS")
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		rules := dispatchRequest(t, handler, http.MethodPost, versionPrefix(version)+"/writing-rules",
+			map[string]any{"route": "POST " + path, "body": edit}, "alice")
+		if rules.Code != target.Code || rules.Body.String() != target.Body.String() {
+			t.Errorf("%s: the rules answered %d %s, and the write %d %s", versionPrefix(version), rules.Code, rules.Body.String(), target.Code, target.Body.String())
+		}
+		if version == apiV2 {
+			contract := writingRulesContract(t, version)
+			codes := openAPIAt(contract.document, "paths", versionPrefix(version)+"/writing-rules", "post", "x-refusal-codes")
+			if _, declared := codes["ARTIFACT_REFERENCE_AMBIGUOUS"]; !declared {
+				t.Errorf("the /api/v2 document does not declare ARTIFACT_REFERENCE_AMBIGUOUS, which the rules answer")
+			}
+		}
+	}
+}
+
 func TestTheWritingRulesSettingsAnswerWhatTheDeploymentSet(t *testing.T) {
 	t.Parallel()
 	for _, config := range []WritingRulesConfig{{}, {Refusal: true, Extra: []reviewer.RuleSet{reviewer.RuleAskParts, reviewer.RuleReaderWords}}} {

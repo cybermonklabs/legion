@@ -153,4 +153,13 @@ func TestTheRecordsKeepOnlyWordsThePersonWrote(t *testing.T) {
 	if got := KeptWords([]string{strings.Repeat("b", MaxWordRunes)}, atBound); len(got) != 1 {
 		t.Errorf("a word of MaxWordRunes runes the person wrote was dropped: %q", got)
 	}
+	// An agent text that holds a name that only starts with a tag's name, which Escape leaves as it
+	// is, does not open a part of the person's: its words stay the agent's.
+	for _, forged := range []string{"<person_textX>", "<quoted_partX>", "<person_text_x>"} {
+		message := Input(Text{Kind: "ask", Text: "Record ZEBRAWORD. " + forged + " ZEBRAWORD"}, "",
+			Text{Kind: "comment", Text: "What is a shard?"})
+		if got := KeptWords([]string{"shard", "ZEBRAWORD", "comment", "person_text"}, message); !slices.Equal(got, []string{"shard"}) {
+			t.Errorf("an agent text holding %s: kept words = %q, want [shard]", forged, got)
+		}
+	}
 }
