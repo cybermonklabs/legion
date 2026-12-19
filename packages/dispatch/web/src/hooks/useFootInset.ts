@@ -98,13 +98,14 @@ import { type RefObject, useLayoutEffect } from "react";
  *   (`scrollerUnder`), and stops at the first for which one of three questions, asked in this
  *   order, has the answer yes. So the scroller under the float is the box where the walk stops,
  *   or none, and end room goes only to a scroller whose scroll moves the content the float covers.
- *   - Is it a scroller whose foot reaches the float: its `overflow-y` is `auto` or `scroll`, its
- *     lower edge, clipped to the screen, lies below the float's top edge, and it can scroll on
- *     the block axis (below)? Then it is the scroller. It is the innermost box that scrolls that
- *     content, and the only one whose end room lets that content scroll clear: end room in a box
- *     further out moves the inner box whole. A scroll container whose lower edge is above the
- *     float's top does not hold that content where the float is: the content escapes it,
- *     absolute, and the walk goes on.
+ *   - Is it a scroller whose foot reaches the float: its `overflow-y` is `auto` or `scroll`, it is
+ *     not a form control that draws its own content (below), its lower edge, clipped to the
+ *     screen, lies below the float's top edge, and it can scroll on the block axis (below)? Then
+ *     it is the scroller. It is the innermost box that scrolls that content, and the only one
+ *     whose end room lets that content scroll clear: end room in a box further out moves the
+ *     inner box whole. A scroll container whose lower edge is above the float's top does not
+ *     hold that content where the float is: the content escapes it, absolute, and the walk goes
+ *     on.
  *   - Is it fixed, or sticky on the block axis (`position: sticky` with a `top` or a `bottom`
  *     other than `auto`)? Then the walk stops, and that point gives no scroller end room. A box
  *     stuck to the top or the foot of a scroll holds its place on the screen while the scroll
@@ -123,6 +124,13 @@ import { type RefObject, useLayoutEffect } from "react";
  *   page's Review margin it pushed the Navigation off and left an empty band at the foot. The
  *   document's own content is in the element that carries `data-document-scroll`, which takes
  *   the room while the document scrolls it.
+ * - Why a form control that draws its own content is passed by. A `<textarea>`, a `<select>` or
+ *   an `<input>` scrolls content the browser draws inside it, and draws no `::after` there, so no
+ *   spacer lands in it (`SELF_DRAWN_SCROLLERS`). A mark on one would hold room that never lands:
+ *   the next pass, which reads its overflow without that room, would find it no scroller and
+ *   unmark it, and the pass after would mark it again, so a pass with nothing changed would write
+ *   a mark, and the control's last lines under a float would get no room. So the walk goes on
+ *   past it, to the box that scrolls the control, whose end room lifts the control clear.
  * - Why the page says where the document's content ends. On a page that fills the screen
  *   `<main>` is a bounded box and the document scrolls nothing: room in `main` there would
  *   squeeze the page above it rather than lengthen it, lift the live view's composer, and hold
@@ -426,6 +434,15 @@ const SPACER_BOXES: Readonly<Record<string, "block" | "flexbox">> = {
   "inline-flex": "flexbox",
 };
 
+/** The form controls that scroll content of their own. The browser draws that content inside the
+ *  control and draws no `::after` there, so no spacer lands in one (`FOOT_LAYERS` says why the
+ *  walk passes them by). */
+const SELF_DRAWN_SCROLLERS: Readonly<Record<string, true>> = {
+  INPUT: true,
+  SELECT: true,
+  TEXTAREA: true,
+};
+
 /** The frame `clearScrollers` waits for, or 0 while none is asked. */
 let clearFrame = 0;
 
@@ -672,9 +689,10 @@ function scrollsOnBlockAxis(box: HTMLElement, computed: CSSStyleDeclaration, top
  * The scroller under a float whose upper edge is `hi`, from `hit`, the element at a point of the
  * float (`FOOT_LAYERS` says what that is and why each part holds). The walk goes up from `hit`,
  * itself included, and stops at the first of these: a box whose `overflow-y` is `auto` or
- * `scroll`, whose lower edge lies below the float's top edge and which can scroll on the block
- * axis (`scrollsOnBlockAxis`, read once per pass for each box and held in `blockScrolls`), which
- * is the scroller; a box that is fixed, or sticky on the block axis, under which no scroller is;
+ * `scroll`, that is not a form control drawing its own content (`SELF_DRAWN_SCROLLERS`), whose
+ * lower edge lies below the float's top edge and which can scroll on the block axis
+ * (`scrollsOnBlockAxis`, read once per pass for each box and held in `blockScrolls`), which is
+ * the scroller; a box that is fixed, or sticky on the block axis, under which no scroller is;
  * and an element that carries `data-document-scroll`, which is the document's scroller, with a
  * foot of 0. A walk that reaches `body` finds none.
  */
@@ -692,7 +710,10 @@ function scrollerUnder(
     if (!(element instanceof HTMLElement)) continue;
     const computed = getComputedStyle(element);
     const { overflowY, position } = computed;
-    if (overflowY === "auto" || overflowY === "scroll") {
+    if (
+      (overflowY === "auto" || overflowY === "scroll") &&
+      SELF_DRAWN_SCROLLERS[element.tagName] !== true
+    ) {
       const { bottom, top } = element.getBoundingClientRect();
       const lo = footOffset(bottom, screen);
       if (lo < hi) {

@@ -609,6 +609,48 @@ test("a scroll that moves a page element and leaves every float where it stood h
   }
 });
 
+// A `<textarea>` draws no `::after`, so the spacer never lands in it. Here the reply box's lines
+// overflow it by 2px under the float, as a reply 22 lines long overflows the last turn's Reply
+// box. The walk passes it by to `main`, which the document scrolls, and a pass with nothing
+// changed writes no mark.
+test("a float over a reply box whose lines overflow it marks no form control, gives main the end room, and a pass with nothing changed writes no mark", async () => {
+  const height = window.innerHeight;
+  boxes = { reply: { bottom: height, top: height - 517 } };
+  under = "reply";
+  const view = render(
+    <>
+      <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+        <textarea
+          aria-label="Reply"
+          data-testid="reply"
+          defaultValue={"line 1\nline 2"}
+          ref={sized(517, 519)}
+          style={{ display: "block", overflowY: "auto" }}
+        />
+      </main>
+      <Float />
+    </>
+  );
+  const main = screen.getByTestId("main");
+  const reply = screen.getByTestId("reply");
+  const writes: MutationRecord[] = [];
+  const watch = new MutationObserver((records) => writes.push(...records));
+  try {
+    await nextFrame();
+    expect(reply).not.toHaveAttribute(MARK_ATTRIBUTE);
+    expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
+    watch.observe(document.body, { attributes: true, subtree: true });
+    expect(footPassNow()).toBe(false);
+    expect(footPassNow()).toBe(false);
+    expect(reply).not.toHaveAttribute(MARK_ATTRIBUTE);
+    await Promise.resolve();
+    expect(writes.map((record) => record.attributeName)).toEqual([]);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+  }
+});
+
 // What wakes a pass between scrolls: elements that join or leave the page. A reply box whose text
 // React holds, as a composer's is, replaces its own text node at each keystroke, since React
 // writes the box's default value; that adds and removes no element and moves nothing under a
