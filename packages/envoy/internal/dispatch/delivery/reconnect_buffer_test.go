@@ -31,6 +31,8 @@ import (
 // buffer and a grant of every subject, cut and restored with the others: both reach the server
 // after the reconnect, so the row's answers for Dispatch's connections can fail.
 func TestAConsumerCallSentWhileDispatchsConnectionIsCutNeverReachesTheServer(t *testing.T) {
+	// Not parallel: it holds each call made while the network is cut to a wall-clock bound of 2 s
+	// (refusedAtOnce), which a loaded machine's other tests would stretch.
 	pool, ctx := deliveryTestPool(t)
 	hub := startFreshHub(t)
 	hub.createStream(t, 0)

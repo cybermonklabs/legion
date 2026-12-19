@@ -590,6 +590,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 // The name is the connection's, read from the CONNECT and so read again at each reconnect. The
 // same name under another kind's credential adds nothing: only Dispatch's grant reads it.
 func TestADispatchConnectionsNameAddsTheGenerationsItNames(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
 		"dispatch-token": {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},

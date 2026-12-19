@@ -36,6 +36,7 @@ import (
 // does, since its take-over reads nothing of the table (only its start and its reconnects read
 // the sentinel, CheckNamingMode).
 func TestTheFixedModeTakesItsFixedDurableAndReadsNoSelectionTable(t *testing.T) {
+	t.Parallel()
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
 			pool, _ := deliveryTestPool(t)
@@ -78,6 +79,7 @@ func TestTheFixedModeTakesItsFixedDurableAndReadsNoSelectionTable(t *testing.T) 
 // one rolled back. The fresh mode is refused nothing here. The unconverted rows are the control:
 // the same check, on a store it must pass, passes.
 func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
+	t.Parallel()
 	for name, row := range map[string]struct {
 		prepare func(t *testing.T, pool *store.Pool)
 		mode    consumernames.Mode
@@ -164,6 +166,8 @@ func (r scriptedRow) Scan(dest ...any) error {
 // or when its context ends. The control is the same unreachable database answering at last: done
 // refuses, and no marker starts.
 func TestTheFixedModeReadsItsMarkerBeforeItRuns(t *testing.T) {
+	// Not parallel: it shortens namingMarkerRetry, the package variable every fixed process's marker
+	// read waits on.
 	shrink := namingMarkerRetry
 	namingMarkerRetry = 10 * time.Millisecond
 	t.Cleanup(func() { namingMarkerRetry = shrink })
@@ -232,6 +236,8 @@ func (r signalledRow) Scan(dest ...any) error {
 // reads again until its context ends and never starts, and each take-over refuses before it
 // changes anything. Only a missing table or row is no marker.
 func TestAFixedProcessWhoseRoleMayNotReadTheMarkerNeverRuns(t *testing.T) {
+	// Not parallel: it shortens namingMarkerRetry, the package variable every fixed process's marker
+	// read waits on.
 	shrink := namingMarkerRetry
 	namingMarkerRetry = 10 * time.Millisecond
 	t.Cleanup(func() { namingMarkerRetry = shrink })
@@ -285,6 +291,8 @@ func TestAFixedProcessWhoseRoleMayNotReadTheMarkerNeverRuns(t *testing.T) {
 // it answers: one reconnect whose first read the database fails, and whose next read finds the
 // cutover done, makes the process exit, with no second reconnect.
 func TestAFixedProcessRetriesAFailedMarkerReadAfterAReconnect(t *testing.T) {
+	// Not parallel: it shortens namingMarkerRetry, the package variable every fixed process's marker
+	// read waits on.
 	shrink := namingMarkerRetry
 	namingMarkerRetry = 10 * time.Millisecond
 	t.Cleanup(func() { namingMarkerRetry = shrink })
@@ -310,6 +318,8 @@ func TestAFixedProcessRetriesAFailedMarkerReadAfterAReconnect(t *testing.T) {
 // neither the database listener nor the publisher signals anything. The intake's next take-over
 // reads done, refuses, and tells the process to exit, naming the setting.
 func TestAFixedIntakeRefusesAConvertedStoreAtItsTakeOver(t *testing.T) {
+	// Not parallel: its quiet window, a sleep of two durableBindInterval, is close to the two
+	// take-over attempts it waits through, which a loaded machine's other tests would stretch past it.
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
 			pool, _ := deliveryTestPool(t)
@@ -359,6 +369,8 @@ func TestAFixedIntakeRefusesAConvertedStoreAtItsTakeOver(t *testing.T) {
 // written, and done written with no reconnect after it, tell it nothing, so it is the reconnect
 // after done that reads it. Each read is awaited before the row writes, so no read races a write.
 func TestAFixedProcessExitsWhenAReconnectReadsTheCutoverDone(t *testing.T) {
+	// Not parallel: it holds a 500 ms quiet window, a select on time.After, in which the process
+	// must not exit before the next reconnect, and a busy machine shortens what that window proves.
 	pool, ctx := deliveryTestPool(t)
 	db := readSignal{Querier: pool, read: make(chan struct{}, 1)}
 	reconnects := make(chan struct{})
@@ -422,6 +434,7 @@ func onEveryHub(t *testing.T, row func(t *testing.T, topology hubTopology)) {
 // deleted, while every message reaches a process. The build before the fresh mode deletes and
 // creates its fixed durable at each take-over.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
+	t.Parallel()
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
 			hub, pool := freshRig(t, 0)
@@ -455,6 +468,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 // rule (DeliverNew for the jobs durable) skips them. The check that finds it gone says so at ERROR
 // with that start, as the fixed mode's says of its lost durable (durableLost).
 func TestEveryReaderFindsTheCurrentName(t *testing.T) {
+	t.Parallel()
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
 			logs := captureIntakeLogs(t)
@@ -517,6 +531,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 // deliver every state message against a cursor no starting point read. Each take-over runs it
 // once: a current removed outside the intake is taken over again, and the callback runs again.
 func TestAFreshTakeOverRunsItsOwnersBoundCallback(t *testing.T) {
+	t.Parallel()
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
 			hub, pool := freshRig(t, 0)
@@ -551,6 +566,7 @@ func TestAFreshTakeOverRunsItsOwnersBoundCallback(t *testing.T) {
 // stop. A create that named the predecessor would read it and be refused, and no generation would
 // replace it.
 func TestAFreshTakeOverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSettings(t *testing.T) {
+	t.Parallel()
 	newerGeneration := strconv.Itoa(consumerConfigGeneration + 1)
 	const newerAckWait, newerMaxAckPending = 7 * time.Minute, 9
 	for _, kind := range durableKinds {
@@ -614,6 +630,7 @@ func TestAFreshTakeOverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSetti
 // TestAFreshTakeOverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSettings does. A recover
 // that never reads the current creates the generation with this build's settings.
 func TestAFreshRecoverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSettings(t *testing.T) {
+	t.Parallel()
 	newerGeneration := strconv.Itoa(consumerConfigGeneration + 1)
 	const newerAckWait, newerMaxAckPending = 7 * time.Minute, 9
 	for _, kind := range durableKinds {
@@ -690,6 +707,7 @@ func TestAFreshRecoverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSettin
 // stop. A create that read its predecessor only once the delete had removed it would find it gone
 // and create the generation with this build's settings.
 func TestAFreshTakeOverOfANewerBuildsCurrentAtAFullCapCreatesTheNextGenerationWithItsSettings(t *testing.T) {
+	t.Parallel()
 	newerGeneration := strconv.Itoa(consumerConfigGeneration + 1)
 	const newerAckWait, newerMaxAckPending = 7 * time.Minute, 9
 	const capacity = 1
@@ -767,6 +785,7 @@ func TestAFreshTakeOverOfANewerBuildsCurrentAtAFullCapCreatesTheNextGenerationWi
 // the three replaces by start sequence, whatever the native policy of its first create, so the row
 // runs for all three.
 func TestAFreshTakeOverOfACurrentWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessage(t *testing.T) {
+	t.Parallel()
 	const before = 20
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
@@ -817,6 +836,7 @@ func TestAFreshTakeOverOfACurrentWhoseFloorLiesPastTheStreamsEndStartsAtItsFirst
 // generation at 21, within the stream by then, and the messages stored at 1 to 20 would never be
 // delivered.
 func TestAFreshRecoverOfAReplaceWhoseStartLiesPastTheStreamsEndSavesItsFirstMessage(t *testing.T) {
+	t.Parallel()
 	const before = 20
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
@@ -864,6 +884,7 @@ func TestAFreshRecoverOfAReplaceWhoseStartLiesPastTheStreamsEndSavesItsFirstMess
 // With 21 saved, that create would make the generation at 21, within the stream by then, and the
 // messages stored at 1 to 20 would never be delivered.
 func TestAFreshTakeOverAtAFullCapCreatesAfterItsDeleteAtTheSavedFirstMessage(t *testing.T) {
+	t.Parallel()
 	const before, capacity = 20, 1
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
@@ -937,6 +958,7 @@ func TestAFreshTakeOverAtAFullCapCreatesAfterItsDeleteAtTheSavedFirstMessage(t *
 // With 21 saved, that recover would create the generation at 21, within the stream by then, and
 // the messages stored at 1 to 20 would never be delivered.
 func TestAFreshCreateOfALostCurrentWhoseStartLiesPastTheStreamsEndSavesItsFirstMessage(t *testing.T) {
+	t.Parallel()
 	const before = 20
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
@@ -992,6 +1014,7 @@ func TestAFreshCreateOfALostCurrentWhoseStartLiesPastTheStreamsEndSavesItsFirstM
 // saved, 1.
 // A line written only once a create's answer is read is written by no process here.
 func TestACandidateAdoptedAfterItsStartWasMovedBackHasTheMovesErrorLine(t *testing.T) {
+	t.Parallel()
 	const before = 20
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
@@ -1176,6 +1199,8 @@ func requireStartMovedBack(t *testing.T, logs func() []map[string]any, kind dura
 // Once the cutover's records are there, the same process delivers, with no restart. The build
 // before the fresh mode creates its fixed durable whatever the table holds.
 func TestForcedOrderLostSelectionStateRefusesTheTakeOver(t *testing.T) {
+	// Not parallel: its quiet window, a sleep of two durableBindInterval, is close to the two
+	// take-over attempts it waits through, which a loaded machine's other tests would stretch past it.
 	onEveryHub(t, lostSelectionStateRefusesTheTakeOver)
 }
 
@@ -1260,6 +1285,7 @@ func readyAgain(t *testing.T, pool *store.Pool, logical string) {
 // in another process: every message published before and during the interruption reaches a
 // process, no name is sent to a create twice, and the record ends with no operation open.
 func TestForcedOrderEveryInterruptionOfAFreshTakeOverIsFinishedByTheNextHolder(t *testing.T) {
+	t.Parallel()
 	onEveryHub(t, everyInterruptionOfAFreshTakeOverIsFinishedByTheNextHolder)
 }
 
@@ -1324,6 +1350,7 @@ func everyInterruptionOfAFreshTakeOverIsFinishedByTheNextHolder(t *testing.T, to
 // The controls, run with a fault and seen failing: a creator whose prefix is not the table's, and
 // one whose key rule is LogicalNaming's, which takes any key.
 func TestTheDispatchDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
+	t.Parallel()
 	for i, kind := range durableKinds {
 		other := durableKinds[(i+1)%len(durableKinds)].logical
 		t.Run(kind.logical, func(t *testing.T) {
@@ -1397,6 +1424,8 @@ func TestTheDispatchDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 // filter; with adoptionCreate building the create from the candidate itself, both stamped cases
 // are adopted as made.
 func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
+	// Not parallel: its quiet window, a sleep of two durableBindInterval, is close to the two
+	// take-over attempts it waits through, which a loaded machine's other tests would stretch past it.
 	newer := func(c *natsgo.ConsumerConfig) {
 		c.Metadata[generationKey] = strconv.Itoa(consumerConfigGeneration + 1)
 	}
@@ -1495,6 +1524,7 @@ func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 // Control: with adoptionCreate building the create from this build's config alone, the adopted
 // candidate is corrected to this build's ack wait and pending bound.
 func TestACandidateBuiltFromANewerBuildsPredecessorIsAdoptedWithItsSettings(t *testing.T) {
+	t.Parallel()
 	newerGeneration := strconv.Itoa(consumerConfigGeneration + 1)
 	const newerAckWait, newerMaxAckPending = 7 * time.Minute, 9
 	newerSettings := func(info *natsgo.ConsumerInfo) bool {
@@ -1573,6 +1603,7 @@ func TestACandidateBuiltFromANewerBuildsPredecessorIsAdoptedWithItsSettings(t *t
 // connection they were published on and releases the hold, and the next holder is delivered every
 // message.
 func TestAStopAfterAFirstTakeOverFailedPastItsCreateCompletes(t *testing.T) {
+	t.Parallel()
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
 			hub, pool := freshRig(t, 0)
@@ -1637,6 +1668,9 @@ func TestAStopAfterAFirstTakeOverFailedPastItsCreateCompletes(t *testing.T) {
 // attempt for as long as the outage lasts. On a cluster the outage is every member's: each sends
 // its clients to the one service.
 func TestForcedOrderACalloutOutageStopsTheTakeOverBeforeAnythingIsDeleted(t *testing.T) {
+	// Not parallel: its quiet window during the outage, a sleep of four generationConnectWithin and
+	// durableBindInterval, is close to the four take-over attempts it waits through, which a loaded
+	// machine's other tests would stretch past it.
 	onEveryHub(t, aCalloutOutageStopsTheTakeOverBeforeAnythingIsDeleted)
 }
 
@@ -1703,6 +1737,8 @@ func aCalloutOutageStopsTheTakeOverBeforeAnythingIsDeleted(t *testing.T, topolog
 // candidate it lost the hold over. Each generation is created at most once, and one current
 // delivers.
 func TestForcedOrderTwoProcessesGivenOneGenerationCreateItOnce(t *testing.T) {
+	// Not parallel: its quiet window, a sleep of two durableBindInterval, is close to the two
+	// take-over attempts it waits through, which a loaded machine's other tests would stretch past it.
 	onEveryHub(t, twoProcessesGivenOneGenerationCreateItOnce)
 }
 
@@ -1760,6 +1796,7 @@ func twoProcessesGivenOneGenerationCreateItOnce(t *testing.T, topology hubTopolo
 // the build before the fresh mode does -- the durable delivers again and its pending messages
 // arrive -- and nothing updates the stream's max_consumers.
 func TestForcedOrderATakeOverAtAFullCapDeliversWithNoCapUpdate(t *testing.T) {
+	t.Parallel()
 	onEveryHub(t, aTakeOverAtAFullCapDeliversWithNoCapUpdate)
 }
 

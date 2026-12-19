@@ -65,6 +65,7 @@ func awaitPublishViolation(t *testing.T, errs <-chan error, subject string) {
 // own listener durable is still its own. The control runs first: the same rows under the fixed
 // intake's name are refused the fresh generation's create, so the grant comes from the name.
 func TestAnIntakeConnectionCreatesAcknowledgesAndDeletesOnlyItsOwnGenerations(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
 	admin := testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}}

@@ -862,6 +862,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 // negative control is the loss watcher that confirms and severs on heldDurable.nats, as before the
 // fresh mode: it reads that nil client, and the test binary panics.
 func TestALostHoldSeversTheFreshGenerationsOwnConnectionSoItsHandBackNeverReachesTheNextHolder(t *testing.T) {
+	t.Parallel()
 	logs := captureIntakeLogs(t)
 	kind := durableKinds[0]
 	hub, pool := freshRig(t, 0)

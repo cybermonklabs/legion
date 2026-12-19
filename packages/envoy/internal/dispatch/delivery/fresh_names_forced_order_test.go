@@ -191,6 +191,9 @@ func ackThrough(t *testing.T, sub *natsgo.Subscription, last uint64) *natsgo.Msg
 // came back with ack floor 0), so the restart reads the later write; or the restarted
 // replica cannot be made to lead (leadOn), so the floor read is another replica's.
 func TestForcedOrderAPredecessorsHeldWriteReachesNoSuccessor(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
+	// CompareAndSwap that refuses a second test hooking the server at once, and holds the
+	// predecessor's state write at that hook's hold points.
 	for _, topology := range hubTopologies {
 		for _, kind := range durableKinds {
 			t.Run(topology.name+"/"+kind.logical, func(t *testing.T) {
