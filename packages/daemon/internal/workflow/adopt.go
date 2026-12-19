@@ -60,6 +60,26 @@ func (e *Engine) AdoptionRefusal(ctx context.Context, tx pgx.Tx, issue record.Is
 	return nil, nil
 }
 
+// releasedToFirstStep says whether a release by tree would take issue, which the record holds in
+// another tree, into a run there that starts at a first step, the step that takes the newest plan
+// an owner of the issue gave (planFirstStep, record.OwnersNewestPlan). An architect of tree gives
+// such an issue its plan before that release (register_plan, at generation 0, intake.PlanGiven's
+// Adopting), as it gives one to an issue the daemon has not recorded. Each adoption writes the
+// issue at its next generation (moveIntoTree), so no plan of the generation the record holds now
+// is the one that run keeps. Three conditions hold. The release adopts the issue
+// (AdoptionRefusal). The issue is no next change of its own. Its work never reached its merge: it
+// stands in neither verifying nor done. So the release's todo runs it again (ReenterChild), or
+// enters it admitted (enterChild), rather than starting a next change, whose first step takes no
+// earlier generation's plan (ownersPlanForFirstStep). It is false for tree "" and for an issue
+// the record holds in tree already.
+func (e *Engine) releasedToFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue, tree string) (bool, error) {
+	if tree == "" || issue.Tree == tree || record.OnNextChange(issue) || issue.Phase == phase.Verifying || issue.Phase == phase.Done {
+		return false, nil
+	}
+	refusal, err := e.AdoptionRefusal(ctx, tx, issue, tree)
+	return err == nil && refusal == nil, err
+}
+
 // closedTreesMember says whether member is the member C4 of dispatch://INFRA-3107 lets another
 // tree take: it stands at phase.Admitted, so it never started a phase, and its own tree's root is
 // recorded, finished (record.DoneStatus) and has no linger left to run (record.Lingering, read

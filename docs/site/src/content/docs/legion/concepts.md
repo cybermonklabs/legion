@@ -274,7 +274,13 @@ first step in the next admission pass, which runs within one rest and one pass o
 rest is twice the summed duration of the passes that began since the last rest ran out, and at
 least two seconds), so a plan given after the release comes too late.
 Legion holds a plan given for a child it has not recorded
-yet, and the child's first step takes the newest plan its owner gave. Legion runs only those steps,
+yet, and the child's first step takes the newest plan its owner gave. The same holds for a child
+Legion records in another tree that the release would adopt: a member of a parked tree, or of a
+closed tree, that a person moved under the architect's tree, or a queued root that never ran.
+Before the release, `register_plan` takes its plan at generation 0, as for a child not recorded
+yet, and the first step of the run the release starts takes it. A member whose work merged starts
+a next change at its release, and a member of a live tree is another architect's: each is refused
+`ISSUE_OUTSIDE_TREE`. Legion runs only those steps,
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles

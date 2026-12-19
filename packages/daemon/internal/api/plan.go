@@ -184,7 +184,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	artifactID := strings.ToLower(req.ArtifactID)
-	grant, generation, ok := s.planOwner(w, r, req.GrantID, req.Issue)
+	grant, generation, adopting, ok := s.planOwner(w, r, req.GrantID, req.Issue)
 	if !ok {
 		return
 	}
@@ -219,7 +219,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.factTaken(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version),
-		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held}) {
+		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held, Adopting: adopting}) {
 		return
 	}
 	running, added, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
@@ -303,42 +303,58 @@ func (s *server) takenAt(ctx context.Context, issue string, generation uint64, a
 }
 
 // planOwner authorizes register_plan for an architect of the issue's tree, and answers the
-// generation the plan is given at. A recorded issue is its tree's architects', the root's or a
-// sub-architect's (architectOfRecord, by record.ArchitectOfTree, the rule every architect
-// operation holds it to), and its plan is given at its generation. One the daemon has not
-// recorded — a child before release_children records it — is the tree's when Dispatch's parent
-// chain reaches the tree (treeChain) and it has not entered the workflow, triage, backlog, icebox
-// or todo, and its plan is given at generation 0, where it waits for the issue's first step. These
-// reads come before the fact lock, so each refusal here is an early one: the workflow judges the
-// giver and the generation again on the record its fact reads (workflow's planGiven).
-func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, bool) {
-	grant, recorded, ok := s.architectOfRecord(w, r, grantID, issue)
+// generation the plan is given at and, for an issue the record holds in another tree, the
+// architect's tree its plan waits for (adopting, intake.PlanGiven.Adopting). A recorded issue is
+// its tree's architects', the root's or a sub-architect's (ownedIssue, by record.ArchitectOfTree,
+// the rule every architect operation holds it to), and its plan is given at its generation. One
+// the daemon has not recorded — a child before release_children records it — is the tree's when
+// Dispatch's parent chain reaches the tree (treeChain) and it has not entered the workflow,
+// triage, backlog, icebox or todo, and its plan is given at generation 0, where it waits for the
+// issue's first step. So is one the record holds in another tree whose Dispatch parent chain
+// reaches the architect's tree: an issue that tree's release_children would adopt, a member of a
+// parked tree a person moved under it among them. Its plan is given at generation 0 with adopting
+// the architect's tree, and the first step of the run that release starts takes it; the workflow
+// judges whether that release would adopt the issue and refuses ISSUE_OUTSIDE_TREE where it would
+// not (workflow's requestRefusal). Before, such an issue was refused ISSUE_OUTSIDE_TREE until its
+// release, whose first step could start at once on a plan of the tree it left. These reads come
+// before the fact lock, so each refusal here is an early one: the workflow judges the giver and
+// the generation again on the record its fact reads (workflow's planGiven).
+func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, string, bool) {
+	grant, ok := s.architectGrant(w, r, grantID)
 	if !ok {
-		return credential.Grant{}, 0, false
+		return credential.Grant{}, 0, "", false
 	}
-	if recorded != nil {
-		return grant, recorded.Generation, true
+	recorded, owned, err := s.ownedIssue(r.Context(), issue, grant.Claim)
+	if err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
+		return credential.Grant{}, 0, "", false
+	}
+	if recorded != nil && owned {
+		return grant, recorded.Generation, "", true
 	}
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return credential.Grant{}, 0, false
+		return credential.Grant{}, 0, "", false
 	}
 	read := s.cachedIssueReader(registerPlanRoute)
-	unrecorded, found := read(w, r, issue)
+	shown, found := read(w, r, issue)
 	if !found {
-		return credential.Grant{}, 0, false
+		return credential.Grant{}, 0, "", false
 	}
-	if _, ok := s.treeChain(w, r, issue, unrecorded, grant.Tree, read); !ok {
-		return credential.Grant{}, 0, false
+	if _, ok := s.treeChain(w, r, issue, shown, grant.Tree, read); !ok {
+		return credential.Grant{}, 0, "", false
 	}
-	switch unrecorded.Status {
+	if recorded != nil {
+		return grant, 0, grant.Tree, true
+	}
+	switch shown.Status {
 	case "triage", "backlog", "icebox", "todo":
-		return grant, 0, true
+		return grant, 0, "", true
 	}
 	s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf(
 		"%s is %s in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo",
-		issue, unrecorded.Status))
-	return credential.Grant{}, 0, false
+		issue, shown.Status))
+	return credential.Grant{}, 0, "", false
 }
 
 // TaskStopRequest is stop_task: the owner of a recorded issue stops one task of the plan Legion

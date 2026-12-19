@@ -134,7 +134,11 @@ func (g givenVersion) writesAnew(task string) bool {
 // is refused. A plan given at generation 0, for an issue the route read unrecorded, of an issue the
 // daemon recorded since, waits at generation 0 only while that issue stands before its first step
 // with no plan rows at its own generation (waitsAtZero); once its first step took a plan, it is of
-// a run that started without it, and is refused PLAN_STALE_GENERATION.
+// a run that started without it, and is refused PLAN_STALE_GENERATION. A plan given at generation
+// 0 for an issue the record holds in another tree, by an architect of the tree whose release would
+// take it to a first step (fact.Adopting, releasedToFirstStep), waits there while the record still
+// holds it outside that tree, whatever its own generation holds, and its linger is the giver's
+// tree's; once the release took it, it waits as any plan given at generation 0 does.
 //
 // Before the first step of the generation the version is given at, a version in force there that
 // only earlier owners gave is one that step passes over (record.GivenByEarlierOwners, read through
@@ -197,13 +201,26 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if err != nil {
 		return givenVersion{}, nil, err
 	}
-	// The route gives generation 0 to an issue it found unrecorded, and such a plan waits at
-	// generation 0 for the issue's first step; recorded is a plan of the issue's own generation.
+	// The route gives generation 0 to an issue it found unrecorded, or recorded in another tree
+	// that the giver's release would adopt (fact.Adopting), and such a plan waits at generation 0
+	// for the issue's first step; recorded is a plan of the issue's own generation. released is
+	// the second kind, while the record still holds the issue outside the giver's tree: its run
+	// there is a new generation, whose first step takes the newest plan its owner gave, so no plan
+	// of the generation the record holds now keeps it waiting (releasedToFirstStep).
 	given := givenVersion{issue: issue, recorded: issue != nil && fact.Generation != 0, changed: []string{}, source: record.PlanSourceOwner}
+	released := false
 	if issue != nil && !given.recorded {
-		waits, err := e.waitsAtZero(ctx, tx, *issue)
-		if err != nil || !waits {
-			return givenVersion{}, refusalUnless(err, intake.PlanStaleGeneration(fact.Issue, fact.Generation, issue.Generation)), err
+		if released, err = e.releasedToFirstStep(ctx, tx, *issue, fact.Adopting); err != nil {
+			return givenVersion{}, nil, err
+		}
+		waits := released
+		if !waits {
+			if waits, err = e.waitsAtZero(ctx, tx, *issue); err != nil {
+				return givenVersion{}, nil, err
+			}
+		}
+		if !waits {
+			return givenVersion{}, intake.PlanStaleGeneration(fact.Issue, fact.Generation, issue.Generation), nil
 		}
 	}
 	refusal, err := e.compareVersion(ctx, tx, fact, &given)
@@ -226,7 +243,13 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return givenVersion{}, refusal, nil
 	}
 	if issue != nil {
-		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+		// A plan waiting for a release runs in the giver's tree, so that tree's linger is the one
+		// that refuses it, not the linger a parked tree's close armed.
+		tree := issue.Tree
+		if released {
+			tree = fact.Adopting
+		}
+		lingers, err := record.TreeLingers(ctx, e.store, tx, tree)
 		if err != nil || lingers {
 			return givenVersion{}, refusalUnless(err, refusedLingering(*issue, fmt.Sprintf("version %d of the owner's plan", fact.Plan.Version)).Refusal), err
 		}

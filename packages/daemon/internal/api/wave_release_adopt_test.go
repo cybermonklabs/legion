@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -808,8 +809,9 @@ func (a *adoptionHarness) mirroredBlockers(key string) []string {
 // reads the record in the parked tree, adopts it with the records of that tree beneath it, and
 // writes it todo, which runs it again in the live tree at its next generation, waiting for a slot
 // of its own. The parked tree keeps the rest of its records. Before the release the architect's
-// register_plan of it is refused ISSUE_OUTSIDE_TREE, since the record holds it in the parked
-// tree; after it, the same plan is taken. The records beneath it that were at work or in retro
+// register_plan of it is taken at generation 0, where it waits for the first step of the run the
+// release starts in the live tree; after the release, the same plan is taken at that run's
+// generation. The records beneath it that were at work or in retro
 // when the tree was parked stand parked at done in the live tree, still open in Dispatch, and the
 // same architect's release of each runs it again there.
 func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
@@ -836,8 +838,12 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	a.statuses.givePlan(memberDoc, 1, taskBlock("a", "implementer reviewer"))
 	siblingBefore := a.record(sibling)
 
-	refusedSaying(t, registerPlan(a.harness, a.architect.grant(t), member, memberDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
-		"issue is outside the architect tree")
+	if recorder := registerPlan(a.harness, a.architect.grant(t), member, memberDoc, 1); recorder.Code != http.StatusOK {
+		t.Fatalf("register_plan of %s before the release = %d %s, want it taken at generation 0", member, recorder.Code, recorder.Body)
+	}
+	if waiting := a.planAt(member, 0); waiting == nil || waiting.Version.Version != 1 {
+		t.Fatalf("the plan of %s at generation 0 before the release = %+v, want version 1 waiting there", member, waiting)
+	}
 
 	if recorder := a.release(member); recorder.Code != http.StatusOK {
 		t.Fatalf("release of %s = %d %s, want released", member, recorder.Code, recorder.Body)
@@ -876,6 +882,143 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	if len(a.statuses.writes) != 3 {
 		t.Fatalf("Dispatch writes = %#v, want the three releases' todo", a.statuses.writes)
 	}
+}
+
+// A member of a parked tree that a person made a child of a live tree in Dispatch takes the plan
+// the live tree's architect gives before it releases the member. register_plan takes that plan at
+// generation 0, where it waits for the member's first step, and the first step the release starts
+// in the live tree runs it. The member's own architect gave an earlier version in the parked tree,
+// which stays an owner's version after the move, as INFRA-8632's and INFRA-8633's did. Before,
+// the live tree's architect was refused ISSUE_OUTSIDE_TREE until the release. That release started
+// the member's first step at once on the member's own last version, so the architect's version
+// could only change the text of the task already running, or was refused for that running task.
+// The controls are three gives the release would not run at a first step of the member's run: one
+// by an architect of a tree that the member's Dispatch parent chain does not reach, one for a
+// member of a live tree that a person moved under the architect's tree, which no release takes,
+// and one for a member of the parked tree whose work merged, whose release starts a next change.
+// Each is still refused ISSUE_OUTSIDE_TREE and writes nothing.
+func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *testing.T) {
+	const parked, member, mergedMember, otherTree, liveRoot, liveMember = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-720", "LEGION-730", "LEGION-731"
+	const memberDoc, liveMemberDoc, mergedMemberDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d03", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d04", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d05"
+	a := newAdoptionHarness(t, 2)
+	lingered := time.Now().Add(-time.Hour)
+	a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
+		Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &lingered})
+	a.recordIssue(record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: member,
+		Parent: record.ParentOf(parked), Phase: phase.Planning, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
+	project, err := claim.ProjectToken(testDispatchProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := claim.NewToken(project, member, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The member's own architect gave version 1 in the parked tree, and its planner ran it there.
+	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: member, Generation: 2, Version: 1, ArtifactID: memberDoc, Source: record.PlanSourceOwner,
+			GivenBy: own, GivenAt: time.Now().Add(-2 * time.Hour)}
+		task := record.PlanTask{Issue: member, Generation: 2, Task: "a", PlanVersion: 1, BlockText: "Version one.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: member, Generation: 2, Task: "a", Position: 1, Role: "planner", Type: "planning", Agent: claim.Agent(claim.RolePlanner)},
+			{Issue: member, Generation: 2, Task: "a", Position: 2, Role: "implementer", Type: "implementation", Agent: claim.Agent(claim.RoleImplementer)},
+		}
+		if err := a.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		stored, err := a.records.Plan(ctx, tx, member, 2)
+		if err != nil {
+			return err
+		}
+		running, _ := stored.TaskOf("a")
+		return a.records.MoveTask(ctx, tx, running.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+	}); err != nil {
+		t.Fatalf("seed the plan the member's own architect gave in the parked tree: %v", err)
+	}
+	block := func(text string) dispatch.DocumentBlock {
+		return dispatch.DocumentBlock{ID: "a", Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "planner implementer"}, Text: text}
+	}
+	a.shows(member, "in_progress", adoptionTree, 2, false)
+	a.statuses.documents = map[string]string{memberDoc: member, liveMemberDoc: liveMember, mergedMemberDoc: mergedMember}
+	a.statuses.approvals = map[string]dispatch.Approval{memberDoc: {State: "none", LatestVersion: 2}, liveMemberDoc: {State: "none", LatestVersion: 1},
+		mergedMemberDoc: {State: "none", LatestVersion: 1}}
+	a.statuses.plans = map[string]dispatch.DocumentVersion{}
+	a.statuses.givePlan(memberDoc, 1, block("Version one."))
+	a.statuses.givePlan(memberDoc, 2, block("Version two."))
+	a.statuses.givePlan(liveMemberDoc, 1, block("Version one."))
+	a.statuses.givePlan(mergedMemberDoc, 1, block("Version one."))
+
+	t.Run("an architect of a tree the member's Dispatch parent chain does not reach is refused", func(t *testing.T) {
+		other := newLiveClaim(t, a.harness, otherTree, claim.RoleArchitect)
+		a.recordIssue(record.Issue{Key: otherTree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: otherTree, Project: testDispatchProject, Title: otherTree,
+			Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "E"})
+		refused(t, registerPlan(a.harness, other.grant(t), member, memberDoc, 2), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+		if got := a.planAt(member, 0); got != nil {
+			t.Fatalf("the refused plan wrote %+v at generation 0, want nothing", got.Version)
+		}
+	})
+
+	t.Run("a member of a live tree that a person moved under the architect's tree is refused", func(t *testing.T) {
+		a.recordIssue(record.Issue{Key: liveRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: liveRoot, Project: testDispatchProject, Title: liveRoot,
+			Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "F"})
+		a.recordIssue(record.Issue{Key: liveMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: liveRoot, Project: testDispatchProject, Title: liveMember,
+			Parent: record.ParentOf(liveRoot), Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "F1", LastDispatchSeq: 1})
+		a.shows(liveMember, "in_progress", adoptionTree, 2, false)
+		refused(t, registerPlan(a.harness, a.architect.grant(t), liveMember, liveMemberDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+		if got := a.planAt(liveMember, 0); got != nil {
+			t.Fatalf("the refused plan wrote %+v at generation 0, want nothing", got.Version)
+		}
+	})
+
+	t.Run("a member of the parked tree whose work merged is refused", func(t *testing.T) {
+		// Its release starts a next change, whose first step takes no earlier generation's plan.
+		a.recordIssue(record.Issue{Key: mergedMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: mergedMember,
+			Parent: record.ParentOf(parked), Phase: phase.Verifying, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B4", LastDispatchSeq: 1})
+		a.shows(mergedMember, "in_progress", adoptionTree, 2, false)
+		refused(t, registerPlan(a.harness, a.architect.grant(t), mergedMember, mergedMemberDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+		if got := a.planAt(mergedMember, 0); got != nil {
+			t.Fatalf("the refused plan wrote %+v at generation 0, want nothing", got.Version)
+		}
+	})
+
+	recorder := registerPlan(a.harness, a.architect.grant(t), member, memberDoc, 2)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("register_plan of %s before its release = %d %s, want version 2 taken", member, recorder.Code, recorder.Body)
+	}
+	var answer PlanRegisterResponse
+	decodeInto(t, recorder, &answer)
+	if answer.Plan.Version != 2 || len(answer.Plan.Tasks) != 1 || len(answer.Plan.Tasks[0].Running) != 0 {
+		t.Fatalf("register_plan answered %+v, want version 2 with task a running nowhere yet", answer.Plan)
+	}
+
+	if recorder := a.release(member); recorder.Code != http.StatusOK {
+		t.Fatalf("release of %s = %d %s, want released", member, recorder.Code, recorder.Body)
+	}
+	// The adoption parks it at done at generation 3, and the release's todo runs it again at 4,
+	// where a slot stands free and the gate is open, so its first step starts in the release.
+	a.assertJoinedAndPlanning(member, 4)
+	stored := a.planAt(member, 4)
+	if stored == nil || stored.Version.ArtifactID != memberDoc || stored.Version.Version != 2 || stored.Version.GivenBy != a.architect.token {
+		t.Fatalf("the plan of %s's first step in the tree of %s = %+v, want version 2, given by %s before the release", member, adoptionTree, stored, a.architect.token)
+	}
+	if task, ok := stored.TaskOf("a"); !ok || task.BlockText != "Version two." || task.State != record.TaskRunning ||
+		task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+		t.Fatalf("task a of %s's first step = %+v, want version two's text running at its planner step", member, task)
+	}
+}
+
+// planAt is the plan of key at generation, nil where the generation holds none.
+func (a *adoptionHarness) planAt(key string, generation uint64) *record.StoredPlan {
+	a.t.Helper()
+	var stored *record.StoredPlan
+	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stored, err = a.records.Plan(ctx, tx, key, generation)
+		return err
+	}); err != nil {
+		a.t.Fatalf("read the plan of %s at generation %d: %v", key, generation, err)
+	}
+	return stored
 }
 
 // A queued root the release adopts and starts, waiting on nothing, is named started: the records
