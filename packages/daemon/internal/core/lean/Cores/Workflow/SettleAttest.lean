@@ -2814,7 +2814,7 @@ open SettleFrame SettleAttest
 
 /--
 doc.go lines 651-660, one pass of the settle of the attestations (`settlePass`), the pass the settle repeats until a
-pass changes nothing (LEGION, 2026-12-18 01:41Z; `settle_repeats` in `SettleFixpoint.lean` states the repeat). On a
+pass changes nothing (`settle_repeats` in `SettleFixpoint.lean` states the repeat). On a
 plan that does not attest, or a tree that lingers, it is nothing. Else it keeps the keys, `movedAt` and every task's
 id, only adds effects `m`, and leaves each task as it was, made done, or, only where it waited for its attestation or
 implements nothing, waiting for its attestation, or ended or asked to rejoin by an effect of `m` (`pass_moves_frame`);

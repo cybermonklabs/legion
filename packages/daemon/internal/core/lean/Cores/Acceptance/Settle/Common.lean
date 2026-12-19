@@ -4,7 +4,7 @@ import Cores.Workflow.SettlePasses
 # Acceptance of e6eeae09: the registered settle statements as predicates of a planted pass
 
 `SettleMovesFor p` is the statement of `Workflow.settle_moves` (SettleAttest.lean) with the copy's pass of the settle
-(`settlePass`, which `settleAttestations` repeats until a pass changes nothing, LEGION 2026-12-18 01:41Z) replaced by a
+(`settlePass`, which `settleAttestations` repeats until a pass changes nothing) replaced by a
 pass `p`, through `MovesBody` (defined beside `settle_moves`, with `moves_of_settled` and `copy_settled` in
 SettlePasses.lean, so that `Workflow.SettleDetermined` reads them without importing an acceptance module);
 `SettlePassesFor f` is the statement of `Workflow.settle_passes` (SettlePasses.lean) with the copy's `settle` replaced by

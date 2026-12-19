@@ -9,9 +9,9 @@ doc.go "A Settle at time t" (lines 671-695): the attestations settle; then each 
 where the issue is in the workflow and its tree neither lingers nor waits, each task held for its children at its
 retro (or at its merge on the line of the retro beside the merge) is released; then, where the tree does not linger,
 each carried join is made again. `settle_passes` states that a `Settle` is these four passes in this order, each one
-from the stepping the one before it left: `AttestationsRepeated` (the settle of the attestations as LEGION's rule of
-2026-12-18 01:41Z states it: its pass, `AttestationsSettled`, what `settle_moves` states, keeping the time, the open
-runs and the settings, repeated until a pass changes nothing), `RunsEnded`, `HeldReleased` and `JoinedAgain`. A release
+from the stepping the one before it left: `AttestationsRepeated` (the settle of the attestations: its pass,
+`AttestationsSettled`, what `settle_moves` states, keeping the time, the open runs and the settings, repeated until
+a pass changes nothing), `RunsEnded`, `HeldReleased` and `JoinedAgain`. A release
 enters the task's place as a move enters it (`Entry` of Proofs.lean), and a hold that still holds the task is told as
 a move tells it.
 
@@ -107,9 +107,8 @@ theorem pass_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     AttestationsSettled st (settlePass st) :=
   ⟨SettleKeeps.Kept.settlePass (SettleKeeps.Kept.refl st), settle_moves st hN⟩
 
-/-- doc.go's first pass from `st`, as LEGION's rule of 2026-12-18 01:41Z states it: the settle of the attestations, a
-chain of passes from `st`, each `AttestationsSettled` and each changing something, at most one more than the tasks,
-ending at `A`, where one more pass changes nothing. -/
+/-- The attestations settle from `st`: a chain of passes, each `AttestationsSettled` and each changing something,
+at most one more than the tasks, ending at `A`, where one more pass changes nothing. -/
 def AttestationsRepeated (st A : Stepping) : Prop :=
   ∃ (k : Nat) (X : Nat → Stepping), k ≤ st.s.tasks.length + 1 ∧ X 0 = st ∧ X k = A ∧
     (∀ i, i < k → AttestationsSettled (X i) (X (i + 1)) ∧ X (i + 1) ≠ X i) ∧ AttestationsSettled A A
@@ -561,8 +560,8 @@ open SettleRules SettleKeeps SettlePasses
 
 /--
 doc.go "A Settle at time t": the attestations settle (`AttestationsRepeated`: its pass, what `settle_moves` states,
-keeping the event's time, `OpenRuns` and the settings, repeated until a pass changes nothing, LEGION's rule of
-2026-12-18 01:41Z); then each open run that is over ends, in `OpenRuns`' order
+keeping the event's time, `OpenRuns` and the settings, repeated until a pass changes nothing); then each open run that
+is over ends, in `OpenRuns`' order
 (`RunsEnded`); then each task held for its children at its retro, or at its merge on the line of the retro beside
 the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false (`HeldReleased`); then each carried join
 is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input, and each

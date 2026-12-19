@@ -4,8 +4,8 @@ import Cores.Workflow.Rows.EnterFields
 /-!
 # A task the settle leaves waiting for its attestation is one it found so (INFRA-6532)
 
-The settle of the attestations repeats its pass until a pass changes nothing (LEGION, 2026-12-18 01:41Z). A later pass
-moves on only a task that runs and waits for its attestation where it stands, and every such task is one the settle's
+The settle of the attestations repeats its pass until a pass changes nothing. A later pass moves on only a task that
+runs and waits for its attestation where it stands, and every such task is one the settle's
 input held so, unchanged (`waits_settle`): a pass leaves each task as it was, made done from passed, rejoined (waiting
 for its join), moved on (passed, done, or at its next place waiting for nothing or for its agent, `enter_wait`), or
 held at the merge's gate, unchanged (`passAttested_held_task`). So what holds of each task the input's settle can move

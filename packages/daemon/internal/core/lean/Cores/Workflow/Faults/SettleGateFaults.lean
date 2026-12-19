@@ -6,7 +6,7 @@ import Cores.Workflow.SettleAttest
 doc.go lines 553 and 562-569: a task that waits for attestation at a step whose work stands moves on where the merge's
 gate is not read or opens, and waits for attestation where it is read and shut; a move on leaves its place (lines
 551-557). Each settle below is one pass of the copy's settle (`settlePass`, which `settleAttestations` repeats until a
-pass changes nothing, LEGION 2026-12-18 01:41Z) with its move changed:
+pass changes nothing) with its move changed:
 
 - `holdsOpen` holds the task wherever the gate is read, open or shut; on `gateOpenCase` the rule ends `m`'s step.
 - `ignoresGate` moves the task on without reading the gate; on `gateCase` the rule keeps `m` waiting.

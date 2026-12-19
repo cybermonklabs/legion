@@ -3,9 +3,9 @@ import Cores.Workflow.Witnesses.SettleAgain
 /-!
 # FinishOwed: the settle's single pass, refuted by `settle_again_still`
 
-`onePass` is the copy's settle of the attestations (`settleAttestations`) except at `wAs` (`Witnesses.SettleAgain`:
-ProgressProof's `wA` with `u` passing `w`, so the waiting rejoin spares it since LEGION's decision of 2026-12-19
-02:28:59Z), where it answers with one pass (`settlePass`), as the settle did before LEGION's rule of 2026-12-18 01:41Z.
+`onePass` is the copy's settle of the attestations (`settleAttestations`) except at `wAs`
+(`Witnesses.SettleAgain`), where it answers with one pass (`settlePass`). The waiting rejoin spares `u`
+because `u` passed `w`.
 That pass moves `u` to passed, so `t`, which implements and passed, has its attestation complete; the pass finished
 before its moves and leaves `t` passed, made done only by the next settle (HoldsRemoval's `wHold` is the same shape:
 `Witnesses.SettleAgain.one_pass_leaves`).

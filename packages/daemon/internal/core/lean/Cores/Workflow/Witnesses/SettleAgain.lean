@@ -1,22 +1,17 @@
 import Cores.Workflow.SettleFixpoint
 
 /-!
-# The settles that left a move for the next settle, on the copy that repeats its pass (INFRA-6532, #10082)
+# Settling until a pass changes nothing
 
-Four states where one pass of the settle of the attestations left a task that one more settle with nothing between
-moved: ProgressProof's three (`ProgressCloseCx2.lean` on `infra-6532/progress-wip`, `413b4f83`: `sA`, `sB`, `sC`, here
-`wA`, `wB`, `wC`, each the state after the issue's own pull request's event, settled at 5) and HoldsRemoval's
-(`SettleNotFixpoint.lean`, here `wHold`). The states are copied as they were written there.
+`wA`, `wB` and `wC` are states after an issue's pull request event. `wHold` is a task waiting for its
+attestation. Their settles are at time 5.
 
-- `one_pass_leaves`: one pass (`settlePass`, the settle before LEGION's rule of 2026-12-18 01:41Z) leaves a move in
-  `wHold`: a passed task whose attestation is complete (FinishOwed), which the next pass makes done. In ProgressProof's
-  three, since LEGION's decision of 2026-12-19 02:28:59Z (the waiting rejoin takes a task on main too), the first pass
-  rejoins `u`, waiting for its attestation on main with its test failed, and leaves `t`, whose join waits on it.
-- `settle_leaves_nothing`: the copy's settle (`settleAttestations`, its pass repeated until a pass changes nothing)
-  makes `a` done in `wHold` and rejoins `u` in the other three in one settle, and one more pass changes neither state
-  nor effects.
-- `old_statements_false`: the statements before 02:28:59Z, that the first pass left `t` to a second (FinishOwed in
-  `wA`, StaleJoinUnrejoined in `wB`, AttestationReleasable in `wC`), are false on the copy.
+- `one_pass_leaves`: one pass of `wHold` leaves a passed task whose attestation is complete. In the other
+  three states, the waiting rejoin takes `u` on main, leaving `t` waiting for its join.
+- `settle_leaves_nothing`: the copy's repeated settle makes `a` done in `wHold` and rejoins `u` in the
+  other three states; one more pass changes neither state nor effects.
+- `old_statements_false`: the three states do not leave the moves claimed by the planted single-pass
+  faults. The variants with `u` spared supply those faults instead.
 -/
 
 namespace Workflow.Witnesses.SettleAgain
@@ -107,9 +102,7 @@ def wA : Stepping := settled (step (pre "hu" tA [] []) passes).1
 def wB : Stepping := settled (step (pre "hj" tB [] [tPasses]) passes).1
 def wC : Stepping := settled (step (pre "hu" tC [tRow] [tFails]) passes).1
 
-/-- `u`'s row and evidence passing `w` at `hw`: the waiting rejoin spares `u` (its work not rejected), so the first pass
-moves it to passed, as it did in ProgressProof's three before LEGION's decision of
-2026-12-19 02:28:59Z, when the waiting rejoin took no task on main. -/
+/-- `u`'s row and evidence pass `w` at `hw`: the waiting rejoin spares `u`, so the first pass moves it to passed. -/
 def uRowPasses : Row := { uRow with verdict := VerdictPass }
 def uPassesW : Attestation := { uFails with verdict := VerdictPass }
 
@@ -158,10 +151,8 @@ theorem same_eq {x y : Stepping} (h : SameStepping x y) : x = y := by
   subst h1 h2 h3
   rfl
 
-/-- **One pass leaves a move for the next** in `wHold`: the pass leaves a task passed whose attestation is complete,
-which the next pass makes done (FinishOwed). In ProgressProof's three, since LEGION's decision of 2026-12-19 02:28:59Z
-(the waiting rejoin takes a task on main too), the first pass rejoins `u`, which waits for its attestation on main with
-its test failed, and leaves `t` as it was: `t`'s join now waits on `u`. -/
+/-- In `wHold` one pass leaves a passed task whose attestation is complete, which the next pass makes done.
+In the other three states, the first pass rejoins `u` on main and leaves `t` waiting for its join. -/
 theorem one_pass_leaves :
     onMain (wA.s.tasks.getD 1 default) = true ∧ RejoinsWaiting wA.s (wA.s.tasks.getD 1 default) ∧
     WorkRejected wA.s (wA.s.tasks.getD 1 default) ∧
@@ -191,9 +182,8 @@ theorem settle_leaves_nothing :
     SameStepping (settlePass (settleAttestations wHold)) (settleAttestations wHold) := by
   decide +kernel
 
-/-- **The statements before LEGION's decision of 2026-12-19 02:28:59Z are false on the copy.** They said the first
-pass left `t` in each of ProgressProof's three to a second pass (finished in `wA`, rejoined in `wB` and `wC`); the
-waiting rejoin now takes `u` on main first, and `t`'s join waits on it. -/
+/-- The three states do not leave `t` to be finished or rejoined on a second pass: the waiting rejoin takes
+`u` on main first, and `t`'s join waits on it. -/
 theorem old_statements_false :
     ¬ (((settlePass wA).s.tasks.getD 2 default).state = TaskPassed ∧
       AttestationComplete (settlePass wA).s ((settlePass wA).s.tasks.getD 2 default) ∧
@@ -217,9 +207,8 @@ theorem ids_distinct :
 
 /-! ## The three with `u` spared by the waiting rejoin -/
 
-/-- **One pass leaves a move for the next** where the waiting rejoin spares `u` (`wAs`, `wBs`, `wCs`): the pass moves
-`u` to passed and leaves `t` to the next pass, finished in `wAs` (FinishOwed), rejoined in `wBs` (StaleJoinUnrejoined)
-and in `wCs` (AttestationReleasable), as ProgressProof's three did before LEGION's decision of 2026-12-19 02:28:59Z. -/
+/-- Where the waiting rejoin spares `u` (`wAs`, `wBs`, `wCs`), one pass moves `u` to passed and leaves `t`
+for the next pass: finished in `wAs`, rejoined in `wBs` and `wCs`. -/
 theorem one_pass_leaves_spared :
     ((settlePass wAs).s.tasks.getD 2 default).state = TaskPassed ∧
     AttestationComplete (settlePass wAs).s ((settlePass wAs).s.tasks.getD 2 default) ∧

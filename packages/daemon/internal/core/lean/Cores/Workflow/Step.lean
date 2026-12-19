@@ -566,9 +566,8 @@ def settleRounds : Nat → Stepping → Stepping
     if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
     else settleRounds fuel next
 
-/-- Go's `settleAttestations`: the whole pass (`settlePass`) until a pass changes nothing, bounded by the task count, so
-no fact ends where one more settle with nothing between would move anything (LEGION, 2026-12-18 01:41Z, on #10082:
-a task the pass's own moves made finishable, rejoinable or releasable is settled in the same settle). One pass more than
+/-- Go's `settleAttestations`: the whole pass (`settlePass`) until a pass changes nothing, bounded by the task count.
+A task the pass's own moves made finishable, rejoinable or releasable is settled in the same settle. One pass more than
 the tasks suffices (`settle_bound`), and the settle's result is a fixpoint of the pass (`settle_fixpoint`). -/
 def settleAttestations (st : Stepping) : Stepping :=
   settleRounds (st.s.tasks.length + 1) st

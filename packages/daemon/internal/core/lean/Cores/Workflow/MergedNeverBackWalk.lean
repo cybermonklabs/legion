@@ -1345,9 +1345,7 @@ theorem KeepsMerged.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before 
 
 /-! ### The settle of the attestations: a pass, again until a pass is quiet -/
 
-/-- The body of `settlePass`'s loop in the fixed copy's own words (`GateRules.settleBody` reads the loop before LEGION's
-guards of 2026-12-17 22:52Z; neither rejoin reads an on-main fact since LEGION's 2026-12-18 20:16Z, the stale-join
-rejoin, and 2026-12-19 02:28:59Z, the rejoin of a task waiting for attestation). -/
+/-- The body of `settlePass`'s loop. Neither rejoin excludes a task whose work is on main. -/
 def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
@@ -1753,7 +1751,7 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
 
 /-- **The settle of the attestations**, from a stepping the walk reached, the reference's lines shorter than `2 ^ 62`
 steps: the walk reaches its output from the reference with each task on main that the settle rejoined rejoined
-(`RejoinRef`; LEGION 2026-12-18 20:16Z), each other task as it was. The settle is the pass again until a pass is quiet
+(`RejoinRef`), each other task as it was. The settle is the pass again until a pass is quiet
 (`settleRounds`); a task on main a pass rejoins runs and waits for its join after it, which no later clause reads, so
 it is rejoined once (`SettleInv`). -/
 theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)

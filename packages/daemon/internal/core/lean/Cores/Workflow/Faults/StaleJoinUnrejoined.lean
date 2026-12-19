@@ -3,9 +3,9 @@ import Cores.Workflow.Witnesses.SettleAgain
 /-!
 # StaleJoinUnrejoined: the settle's single pass, refuted by `settle_again_still`
 
-`onePass` is the copy's settle of the attestations (`settleAttestations`) except at `wBs` (`Witnesses.SettleAgain`:
-ProgressProof's `wB` with `u` passing `w`, so the waiting rejoin spares it since LEGION's decision of 2026-12-19
-02:28:59Z), where it answers with one pass (`settlePass`), as the settle did before LEGION's rule of 2026-12-18 01:41Z.
+`onePass` is the copy's settle of the attestations (`settleAttestations`) except at `wBs`
+(`Witnesses.SettleAgain`), where it answers with one pass (`settlePass`). The waiting rejoin spares `u`
+because `u` passed `w`.
 `t` is a tester that implements nothing and passed; `u`'s join was answered at the merged head `hj`. The pass moves `u`
 to passed, so `t`'s join is ready and no longer current, but the pass read the rejoin rule before its moves and leaves
 `t` passed, rejoined only by the next settle.

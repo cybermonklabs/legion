@@ -1,12 +1,11 @@
 import Cores.Workflow.Step
 
 /-!
-# The settle of the attestations, pass by pass (INFRA-6532)
+# The settle of the attestations, pass by pass
 
-LEGION decided at 2026-12-18 01:41Z, on #10082, that `settleAttestations` repeats its whole pass (`settlePass`: the
-finish, then the rejoins, the gate reads and the moves) until a pass changes nothing, bounded by the task count
-(`settleRounds`, `Step.lean`). This module reads that loop pass by pass, for the proofs of the pass to reach the
-settle:
+`settleAttestations` repeats its whole pass (`settlePass`: the finish, then the rejoins, the gate reads and the moves)
+until a pass changes nothing, bounded by the task count (`settleRounds`, `Step.lean`). This module reads that loop
+pass by pass, for the proofs of the pass to reach the settle:
 
 - `passes n st`: `n` passes from `st`, every one of them run.
 - `settleRounds_stop`: the loop ran every pass its fuel allows, or it stopped at the first pass that emitted no effect

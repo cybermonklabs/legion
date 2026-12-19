@@ -10,7 +10,7 @@ import Cores.Workflow.SettleRepeat
 leaves each task as it was, made done, or, where it waited for its attestation or implements
 nothing, held waiting for attestation or moved with an `end_step` or a `join` of its id. One pass of the settle
 (`settlePass`) does so (`settled_pass`), and what one pass does composes (`Settled.trans`), so the settle, its pass
-repeated until a pass changes nothing (LEGION, 2026-12-18 01:41Z), does so too (`settled_settle`). What the rule
+repeated until a pass changes nothing, does so too (`settled_settle`). What the rule
 makes each pass do, `settle_moves`, is in `SettleAttest.lean`.
 
 The settle finds a task by its id (`taskIndex` answers the first task of that id), so where two
@@ -1161,8 +1161,8 @@ INFRA-6532 R4, what the settle of the attestations may move. On a plan that does
 it is nothing. Else it keeps the keys, `movedAt` and every task's id, only adds effects `m`, and leaves each task
 as it was, or made done with its wait cleared (Go's `finishAttested`, which reads no wait), or, only where the task
 waited for its attestation or implements nothing, waiting for its attestation, or ended (`end_step`) or asked to
-rejoin (`join`) by an effect of `m` that names it. The settle repeats its pass until a pass changes nothing (LEGION,
-2026-12-18 01:41Z), and each pass so moves (`pass_moves_frame`), so the settle does. `settle_moves` in
+rejoin (`join`) by an effect of `m` that names it. The settle repeats its pass until a pass changes nothing,
+and each pass so moves (`pass_moves_frame`), so the settle does. `settle_moves` in
 `SettleAttest.lean` adds what the rule makes each pass do.
 `hN` is the input State's distinct-task-ids contract. The runner loads `State.tasks` from the
 `plan_tasks` rows of `State.generation` only (`TestLoadOnlyIncludesTasksOfTheCurrentGeneration`,

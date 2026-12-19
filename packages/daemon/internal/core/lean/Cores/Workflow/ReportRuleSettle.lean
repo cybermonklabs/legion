@@ -8,7 +8,7 @@ import Cores.Workflow.SettleFixpoint
 attestations (doc.go lines 651-660) through the copy's own function: `Settles pre out` says `out` is
 `settleAttestations pre`. `ValidReportAdvancesRuleSettleOn` is the same statement with the settle read through
 `SettlesRule`: `out` is a stepping `A` that, where the tasks' ids are distinct (the contract `settle_moves` takes), the
-settle reaches as LEGION's rule of 2026-12-18 01:41Z states it (`SettleRepeatsTo`): a chain of passes, each meeting
+settle reaches (`SettleRepeatsTo`): a chain of passes, each meeting
 `settle_moves`' conclusion (`SettleMovesTo`: the frame, each task's `AttestRule`, and the `SettleChain` of steps the
 pass takes) and each changing something, at most one more than the tasks, ending where one more pass changes nothing.
 `ValidReportAdvancesRuleSettle` states it of a step function's answer to every event of kind `Report`, and
@@ -47,9 +47,8 @@ def SettleMovesTo (st A : Stepping) : Prop :=
       (∀ j, j < st.s.tasks.length → AttestRule st j (A.s.tasks.getD j default) m) ∧
       SettleChain st A)
 
-/-- The settle of the attestations as LEGION's rule of 2026-12-18 01:41Z states it: from `st`, a chain of passes, each
-the one before it's pass (`SettleMovesTo`) and each changing something, at most one more than the tasks, ending at `A`,
-where one more pass changes nothing. -/
+/-- The settle of the attestations from `st`: a chain of passes, each the one before it's pass (`SettleMovesTo`)
+and each changing something, at most one more than the tasks, ending at `A`, where one more pass changes nothing. -/
 def SettleRepeatsTo (st A : Stepping) : Prop :=
   ∃ (k : Nat) (X : Nat → Stepping), k ≤ st.s.tasks.length + 1 ∧ X 0 = st ∧ X k = A ∧
     (∀ i, i < k → SettleMovesTo (X i) (X (i + 1)) ∧ X (i + 1) ≠ X i) ∧ SettleMovesTo A A

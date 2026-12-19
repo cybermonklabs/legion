@@ -3,8 +3,8 @@ import Cores.Workflow.RejoinMono
 /-!
 # A pass that moves no task leaves a state the next pass keeps (INFRA-6532, #10082)
 
-The settle of the attestations repeats its pass until a pass changes nothing (LEGION, 2026-12-18 01:41Z). This module
-proves the step the bound (`SettleFixpoint.settle_bound`) needs: where the pass from `x` moves no task on (`NoMove`:
+The settle of the attestations repeats its pass until a pass changes nothing. This module proves the step the bound
+(`SettleFixpoint.settle_bound`) needs: where the pass from `x` moves no task on (`NoMove`:
 each task the rule moves on is held at the merge's gate), the pass from its output changes nothing
 (`pass_after_still`).
 

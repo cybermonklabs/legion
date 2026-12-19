@@ -6,10 +6,8 @@ import Cores.Workflow.SettleKeeps
 /-!
 # The settle's last pass leaves no return and no rejoin for the next (INFRA-6532, #10082)
 
-LEGION's rule of 2026-12-18 01:41Z for the attestation settle (repeat the pass until a pass changes nothing) says: "If
-returnLacking has the same single-pass shape, the same fix and the same rule apply." `returnLacking`, the settle's last
-pass, decides every task from the state the pass begins with. This module proves that the single pass is enough: a
-return or a rejoin it makes never creates another return or rejoin case, so one more pass with nothing between changes
+`returnLacking`, the settle's last pass, decides every task from the state the pass begins with. One pass is enough:
+a return or a rejoin it makes never creates another return or rejoin case, so one more pass with nothing between changes
 nothing (`returnLacking_again`).
 
 - `RunsAt`: every run of the input stands in the output at its task and place. Each function the pass calls keeps it
@@ -923,9 +921,7 @@ theorem returnLacking_noop (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
       exact rejoin_noop p i (by rw [hget]; exact hq hq')
     · rfl
 
-/-- **One more last pass, with nothing between, changes nothing**: the single pass is enough (LEGION's rule of
-2026-12-18 01:41Z for the settle, "if returnLacking has the same single-pass shape, the same fix and the same rule
-apply": it has not). -/
+/-- One more last pass, with nothing between, changes nothing: the single pass is enough. -/
 theorem returnLacking_again (st : Stepping) (hc : Contract st.s) :
     returnLacking (returnLacking st) = returnLacking st := by
   have hKD := KeepsDone.returnLacking (KeepsDone.refl st hc.1)

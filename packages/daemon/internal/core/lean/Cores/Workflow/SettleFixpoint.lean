@@ -3,12 +3,11 @@ import Cores.Workflow.SettleWaits
 import Cores.Workflow.SettleKeeps
 
 /-!
-# The settle is a fixpoint of its pass (INFRA-6532, #10082)
+# The settle is a fixpoint of its pass
 
-LEGION decided at 2026-12-18 01:41Z that `settleAttestations` repeats its whole pass (`settlePass`: the finish, then
-the rejoins, the gate reads and the moves) until a pass changes nothing, bounded by the task count, so that no fact
-ends where one more settle with nothing between would move anything. This module proves the decision's guarantee of
-the copy:
+`settleAttestations` repeats its whole pass (`settlePass`: the finish, then the rejoins, the gate reads and the moves)
+until a pass changes nothing, bounded by the task count, so that no fact ends where one more settle with nothing
+between would move anything. This module proves that guarantee of the copy:
 
 - `settle_pass_quiet`: the loop's stop test is sound. A pass that emits no effect and makes no task done changes
   nothing at all, so the loop stops only at a fixpoint.
@@ -538,8 +537,8 @@ theorem settle_bound (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     have := waitCount_le_length st.s.tasks
     omega
 
-/-- **The settle is a fixpoint of its pass**: one more pass of the settle of the attestations, with nothing between,
-changes nothing (LEGION, 2026-12-18 01:41Z, on #10082). -/
+/-- The settle is a fixpoint of its pass: one more pass of the settle of the attestations, with nothing between,
+changes nothing. -/
 theorem settle_fixpoint (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     settlePass (settleAttestations st) = settleAttestations st := by
   unfold settleAttestations
@@ -577,8 +576,7 @@ theorem settle_repeats (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
 
 /-! ## The guarantee, over a settle -/
 
-/-- One more settle of the attestations with nothing between changes nothing: the guarantee LEGION decided at
-2026-12-18 01:41Z, over a settle `settle`, so a plant of the old single pass is refuted by it. -/
+/-- One more settle of the attestations with nothing between changes nothing; a plant of a single pass is refuted. -/
 def SettleAgainStill (settle : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → settle (settle st) = settle st
 
