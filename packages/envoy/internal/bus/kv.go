@@ -1955,12 +1955,11 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 // another server already leads (v2.15.4, jetstream_api.go:2105-2139). Each answer names the server
 // its copy holds the stream's leader and every other peer of the stream but the server answering
 // (clusterInfo, jetstream_cluster.go:14654-14705), so the answering server is the leader exactly
-// when it names a leader and no peer of that name. A copy that names none - a member with no
-// leader, which lists itself (:14666-14669), or one whose Raft node has not started (:14656-14659)
-// - is not the leader. A member that names the real leader among its peers is not either: the
-// preferred member of a scale-up, or a member that took the group as leaderless
-// (jetstream_api.go:2106), read its state (:2197) and saw a leader elected before it read the
-// cluster (:2200). A server that runs no cluster names itself and no peer
+// when it names a leader and no peer of that name. A copy that names none, a member with no leader,
+// which lists itself (:14666-14669), is not the leader. A member that names the real leader among
+// its peers is not either: the preferred member of a scale-up, or a member that took the group as
+// leaderless (jetstream_api.go:2106), read its state (:2197) and saw a leader elected before it
+// read the cluster (:2200). A server that runs no cluster names itself and no peer
 // (jetstream_cluster.go:14599-14604).
 func answeredByLeader(cluster *jetstream.ClusterInfo) error {
 	if cluster == nil || cluster.Leader == "" {

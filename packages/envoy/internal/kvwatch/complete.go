@@ -113,9 +113,8 @@ func (w *Watcher) streamBeforeCompletion(generation uint64) (streamCheck, bus.St
 // otherwise) and its last sequence is at or below what the read applied. Any other copy answers
 // from its own store, whose last sequence can lack a write the stream acknowledged, so it says
 // nothing either way. One case is left: a deposed leader cut off in a minority partition still
-// answers STREAM.INFO as the leader, so caughtUp vouches for its answer where settleFor's
-// STREAM.MSG.GET would be refused and fail safe; any read served inside a cut-off minority is
-// stale until the partition heals.
+// answers STREAM.INFO as the leader, so caughtUp vouches for its answer; any read served inside a
+// cut-off minority is stale until the partition heals.
 func (w *Watcher) caughtUp(state bus.StreamState) bool {
 	return state.FromLeader && state.LastSeq <= w.applied
 }
