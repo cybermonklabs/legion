@@ -39,7 +39,6 @@ go_test(
         "observer_test.go",
         "parallel_rule_test.go",
         "reset_test.go",
-        "session_key_lock_test.go",
         "session_key_order_test.go",
         "stream_test.go",
     ],

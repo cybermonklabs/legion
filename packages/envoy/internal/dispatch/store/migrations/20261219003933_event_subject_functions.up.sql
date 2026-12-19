@@ -28,8 +28,10 @@
 --   tie it waited on; a placement and a tie take the same lock exclusive before they write their row
 --   (dispatch_lock_session_key, 20261219002211 and 20261219002212), so one that waited on an insert
 --   re-keys the committed row. Taking it before the document's `for key share` keeps one order of
---   the two locks for every writer; the Go writers that lock a file's row before any trigger runs
---   (events.lockEventOwner, store's owner row locks) take the shared lock before that row too.
+--   the two locks for every writer; store's owner row locks take the shared lock before a file's
+--   row too. No writer appends an event to a conversation file today (an agent's workspace
+--   document records no events, and events.lockEventOwner cannot scan its null project), so a
+--   file's event comes only from a direct insert, which locks no file row before this trigger.
 -- - dispatch_keys_from_event writes owner and parties only where its argument is 'owner':
 --   project_access_changes holds a column named owner already, the project owner's login.
 -- - dispatch_session_subject_of_event(project_key, issue_key, artifact_id, type, payload) is the

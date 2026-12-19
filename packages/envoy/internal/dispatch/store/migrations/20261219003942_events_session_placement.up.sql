@@ -35,10 +35,9 @@
 -- this: a first placement inserts the session's row, which no insert of an event could lock
 -- beforehand, a tie inserts into session_owners, and a tie re-keys a file's parties alone, a write
 -- that `for key share` does not wait on. Every writer takes the session lock before a file's row,
--- the Go writers that lock the row before any trigger runs among them (events.lockEventOwner,
--- store's owner row locks), so a placement that holds the lock and waits on a file's row never
--- waits on a writer that waits on the lock. The key-fill driver's repair pass (plan ledger H96) is
--- the backstop for a document's or an issue's move alone.
+-- store's owner row locks among them, so a placement that holds the lock and waits on a file's row
+-- never waits on a writer that waits on the lock. The key-fill driver's repair pass (plan ledger
+-- H96) is the backstop for a document's or an issue's move alone.
 --
 -- dispatch_rekey_session_events runs both re-keys. Each trigger's argument names the column of the
 -- written row that holds the session's id. The triggers here fire on agent_sessions after a session's
