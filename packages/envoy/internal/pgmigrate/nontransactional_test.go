@@ -1215,6 +1215,61 @@ func TestExecIndexDropDropsItsIndexAndGivesUpAtTheIndexBuildBound(t *testing.T) 
 	}
 }
 
+// An IndexDrop's Before runs on the drop's own session once that session's settings are pinned and
+// its lock_timeout is the drop's bound, just before the drop is sent, so its caller's last check
+// of the catalog comes after every other step of the call. An error from Before is ExecIndexDrop's
+// answer as it is, and the drop is not sent: the index stands as it was, and the session's settings
+// are given back. Where Before answers nil, the drop runs.
+func TestExecIndexDropRunsBeforeOnItsSessionJustBeforeTheDrop(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	conn := connect(t, ctx, url)
+	if _, err := conn.Exec(ctx, "create table things (kind text); create index things_kind on things (kind)"); err != nil {
+		t.Fatal(err)
+	}
+	kind := indexState(t, ctx, conn, "things_kind")
+	var callerTimeout string
+	if err := conn.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&callerTimeout); err != nil {
+		t.Fatal(err)
+	}
+	refused := errors.New("the caller's last check refused the drop")
+	var seenTimeout string
+	var seenPID uint32
+	drop := IndexDrop{Name: "things_kind retirement", Schema: "public", Index: "things_kind",
+		Before: func(ctx context.Context, on *pgx.Conn) error {
+			seenPID = on.PgConn().PID()
+			if err := on.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&seenTimeout); err != nil {
+				return err
+			}
+			return refused
+		}}
+	locking := Locking{IndexBuildTimeout: 300 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}
+	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); !errors.Is(err, refused) {
+		t.Fatalf("ExecIndexDrop with a Before that refuses = %v, want Before's error", err)
+	}
+	if seenPID != conn.PgConn().PID() {
+		t.Fatalf("Before ran on backend %d, want the drop's own session %d", seenPID, conn.PgConn().PID())
+	}
+	if seenTimeout != "300ms" {
+		t.Fatalf("Before saw lock_timeout %q, want the drop's bound 300ms, set before it runs", seenTimeout)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != kind {
+		t.Fatalf("after a refused drop things_kind = %+v, want it as it was (%+v)", got, kind)
+	}
+	var restored string
+	if err := conn.QueryRow(ctx, "select current_setting('lock_timeout')").Scan(&restored); err != nil || restored != callerTimeout {
+		t.Fatalf("after a refused drop the session's lock_timeout is %q (%v), want the caller's %q given back", restored, err, callerTimeout)
+	}
+	drop.Before = func(context.Context, *pgx.Conn) error { return nil }
+	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); err != nil {
+		t.Fatalf("ExecIndexDrop with a Before that answers nil = %v, want nil", err)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
+		t.Fatalf("after the drop things_kind is %+v, want no relation of that name", got)
+	}
+}
+
 // The DROP of the runner's own leftover takes locks too. One that outlasts lock_timeout must come
 // back as a *LockTimeoutError, which is what RetryLockTimeouts finds with errors.As and retries,
 // and it must be the drop's own: the error carries the wrapping only the drop adds. The drop waits

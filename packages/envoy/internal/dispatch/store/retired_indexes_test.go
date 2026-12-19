@@ -733,6 +733,88 @@ func TestRetireIndexesDefersALeftoverThatStandsAgainAfterItsDrop(t *testing.T) {
 	}
 }
 
+// The retirement's last check of the catalog for a drop runs on the drop's own session once that
+// session is set up, just before the drop is sent, not before the setup's own round trips. So with
+// the graph standing, and a session's concurrent build of another index of embeddings started
+// while the drop's session is being set up (beforeRetiredIndexCheck) and left waiting for a writer,
+// RetireIndexes answers at once ErrIndexRetirementDeferred naming the graph and the build's
+// backend, with no lock timeout, drops nothing and leaves the build running. Control: check only
+// before the setup, and the drop is sent and queues behind the build until its lock bound.
+func TestRetireIndexesChecksForBuildsOnTheDropsSessionJustBeforeTheDrop(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	ctx := context.Background()
+	requireRetiredGraphStands(t, store, "before the retirement")
+	writer := connectForTest(t, ctx, store)
+	builder := connectForTest(t, ctx, store)
+	buildPID := builder.PgConn().PID()
+	built := make(chan error, 1)
+	var writing pgx.Tx
+	defer func() {
+		if writing != nil {
+			_ = writing.Rollback(context.Background())
+		}
+	}()
+	var hookReturned time.Time
+	store.beforeRetiredIndexCheck = func(ctx context.Context, index string) {
+		if index != retiredGraph || writing != nil {
+			return
+		}
+		var err error
+		if writing, err = writer.Begin(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writing.Exec(ctx, "lock table embeddings in row exclusive mode"); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_, err := builder.Exec(ctx, "create index concurrently embeddings_build_probe on embeddings (content_hash)")
+			built <- err
+		}()
+		testwait.Until(t, "the build started during the drop's setup to wait for the writer", func() (struct{}, bool) {
+			var found bool
+			err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_progress_create_index p
+				where p.pid = $1 and p.relid = 'public.embeddings'::regclass)`, buildPID).Scan(&found)
+			return struct{}{}, err == nil && found
+		})
+		hookReturned = time.Now()
+	}
+	store.locking.IndexBuildTimeout = 2 * time.Second
+	dropped, err := store.RetireIndexes(ctx)
+	if writing == nil {
+		t.Fatalf("RetireIndexes answered %q, %v without reaching its drop's last check, so no build started during the setup", dropped, err)
+	}
+	var timedOut *pgmigrate.LockTimeoutError
+	if !errors.Is(err, ErrIndexRetirementDeferred) || errors.As(err, &timedOut) || len(dropped) != 0 ||
+		!strings.Contains(err.Error(), fmt.Sprintf("pid %d", buildPID)) || !strings.Contains(err.Error(), retiredGraph) {
+		t.Fatalf("RetireIndexes with a build started during its drop's setup answered %q, %v; want nothing dropped and ErrIndexRetirementDeferred naming %s and the build's pid %d, with no lock timeout", dropped, err, retiredGraph, buildPID)
+	}
+	if took := time.Since(hookReturned); took >= store.locking.IndexBuildTimeout {
+		t.Fatalf("RetireIndexes answered %v after the build started; want at once, before the drop's lock bound of %v", took, store.locking.IndexBuildTimeout)
+	}
+	requireRetiredGraphStands(t, store, "while the build runs")
+	select {
+	case err := <-built:
+		t.Fatalf("the build of embeddings ended while the retirement deferred, with %v; want it still running", err)
+	default:
+	}
+	var cancelled bool
+	if err := store.Pool.QueryRow(ctx, "select pg_cancel_backend($1)", buildPID).Scan(&cancelled); err != nil || !cancelled {
+		t.Fatalf("cancel the build %d: %t, %v", buildPID, cancelled, err)
+	}
+	if err := <-built; err == nil {
+		t.Fatal("the cancelled build answered no error")
+	}
+	if err := writing.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store.beforeRetiredIndexCheck = nil
+	store.locking.IndexBuildTimeout = 0
+	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
+		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want [%s]", dropped, err, retiredGraph)
+	}
+}
+
 // A drop that timed out answers ErrIndexRetirementDeferred joined to the runner's
 // *pgmigrate.LockTimeoutError, which holds its holders' diagnosis pending until the attempt returns
 // and finishIndexBuildSession runs DiagnoseLockTimeout. The joined error must render its message

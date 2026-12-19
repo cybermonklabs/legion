@@ -51,6 +51,12 @@ type Store struct {
 	// drop. Only a test sets it, to start an index build of the table between two drops. Nil, as
 	// Open leaves it, runs nothing.
 	afterRetiredIndexDrop func(ctx context.Context, dropped string)
+	// beforeRetiredIndexCheck runs on the retirement's drop session just before its last check of
+	// the catalog for a drop, once the session's settings are pinned (pgmigrate.IndexDrop's Before),
+	// with the qualified name of the index about to be dropped. Only a test sets it, to start an
+	// index build of the table while a drop's session is being set up. Nil, as Open leaves it, runs
+	// nothing.
+	beforeRetiredIndexCheck func(ctx context.Context, index string)
 	// locking is the store's lock discipline. A migration run uses its ForRun copy, sharing one
 	// retry budget and attempt cut across its steps. Timeout bounds transactional lock waits,
 	// closeAndDrop and the search index watch's pool wait; IndexBuildTimeout bounds concurrent

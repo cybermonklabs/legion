@@ -167,7 +167,7 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
 	for _, index := range retiredIndexes {
-		gone, err := retireIndex(ctx, conn, locking, index, s.afterRetiredIndexDrop)
+		gone, err := retireIndex(ctx, conn, locking, index, retirementHooks{afterDrop: s.afterRetiredIndexDrop, beforeCheck: s.beforeRetiredIndexCheck})
 		dropped = append(dropped, gone...)
 		if err != nil {
 			return dropped, err
@@ -201,8 +201,8 @@ func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
 }
 
 // retireIndex drops index and each verified leftover of it on conn, which holds
-// IndexRetirementLockKey, under locking (RetireIndexes says which and how). afterDrop, when a test
-// sets it (Store.afterRetiredIndexDrop), runs once each drop has returned.
+// IndexRetirementLockKey, under locking (RetireIndexes says which and how), running hooks where a
+// test set them.
 //
 // It picks each drop from a read of the catalog made just before it (readRetirementState), the
 // retired index first and then its leftovers, and returns once a read finds nothing owed. A list
@@ -220,7 +220,7 @@ func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
 // read and its drop's queueing can still meet that, and so can one that waits for the table's lock
 // behind another session, which pg_stat_progress_create_index lists only once it holds that lock;
 // the read makes the window one round trip rather than a drop's whole lock bound.
-func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, afterDrop func(context.Context, string)) (dropped []string, err error) {
+func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, hooks retirementHooks) (dropped []string, err error) {
 	done := map[string]bool{}
 	for {
 		state, err := readRetirementState(ctx, conn, index)
@@ -240,14 +240,20 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 			return dropped, fmt.Errorf("%w: %s stands again after its drop, so a session is making it again", ErrIndexRetirementDeferred, index.qualified(next.name))
 		}
 		done[next.name] = true
-		if err := dropRetiredIndex(ctx, conn, locking, index, next.name, next.what); err != nil {
+		if err := dropRetiredIndex(ctx, conn, locking, index, next, hooks.beforeCheck); err != nil {
 			return dropped, err
 		}
 		dropped = append(dropped, index.qualified(next.name))
-		if afterDrop != nil {
-			afterDrop(ctx, index.qualified(next.name))
+		if hooks.afterDrop != nil {
+			hooks.afterDrop(ctx, index.qualified(next.name))
 		}
 	}
+}
+
+// retirementHooks are the store's test hooks a retirement runs (Store.afterRetiredIndexDrop and
+// Store.beforeRetiredIndexCheck), each nil in production.
+type retirementHooks struct {
+	afterDrop, beforeCheck func(ctx context.Context, index string)
 }
 
 // retirementDrop is one index retireIndex owes a drop: its name and what the log line calls it.
@@ -320,15 +326,22 @@ func readRetirementState(ctx context.Context, conn *pgx.Conn, index retiredIndex
 	return state, nil
 }
 
-// dropRetiredIndex drops the index name of index's table on conn through the runner's concurrent
-// drop (pgmigrate.Locking.ExecIndexDrop), logging its start, as what, and its end with how long it
-// took. A lock wait that timed out answers ErrIndexRetirementDeferred joined to the runner's
-// *pgmigrate.LockTimeoutError.
-func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, name, what string) error {
-	qualified := index.qualified(name)
+// dropRetiredIndex drops next, an index of index's table, on conn through the runner's concurrent
+// drop (pgmigrate.Locking.ExecIndexDrop), logging its start, as next.what says, and its end with how
+// long it took. A lock wait that timed out answers ErrIndexRetirementDeferred joined to the runner's
+// *pgmigrate.LockTimeoutError. beforeCheck, when a test sets it, runs on the drop's session just
+// before the drop is sent.
+func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, next retirementDrop, beforeCheck func(context.Context, string)) error {
+	qualified := index.qualified(next.name)
 	started := time.Now()
-	slog.Info(indexRetirementDropLine, "index", qualified, "as", what)
-	drop := pgmigrate.IndexDrop{Name: "index retirement " + qualified, Schema: index.schema, Index: name}
+	slog.Info(indexRetirementDropLine, "index", qualified, "as", next.what)
+	drop := pgmigrate.IndexDrop{Name: "index retirement " + qualified, Schema: index.schema, Index: next.name,
+		Before: func(ctx context.Context, _ *pgx.Conn) error {
+			if beforeCheck != nil {
+				beforeCheck(ctx, qualified)
+			}
+			return nil
+		}}
 	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); err != nil {
 		var timedOut *pgmigrate.LockTimeoutError
 		if errors.As(err, &timedOut) {
