@@ -113,7 +113,9 @@ def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List T
                     pullMergedIntoIssueBase := t'.pullMergedIntoIssueBase, pullRepo := t'.pullRepo,
                     pullNumber := t'.pullNumber } ∧
       (t.pullState = PullRequestMerged →
-        t'.pullState = PullRequestMerged ∧ t'.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase))
+        t'.pullState = PullRequestMerged ∧ t'.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase) ∧
+      (t.pullState = PullRequestOpen ∨ t.pullState = PullRequestClosed →
+        t'.pullState = PullRequestOpen ∨ t'.pullState = PullRequestClosed ∨ t'.pullState = PullRequestMerged))
 
 /-- The record's running steps (`pods.RunningColumn`, read by `corerun/workflowcore/load.go:99-107`): one occupant per
 task, in task order, each of a task that runs at a step and waits for nothing. -/
@@ -148,7 +150,9 @@ def Readmitted (s s' : State) : Prop :=
       let t' := s'.tasks.getD k default
       t' = { t with pullState := t'.pullState, pullHead := t'.pullHead, pullMergeForward := t'.pullMergeForward,
                     pullMergedIntoIssueBase := t'.pullMergedIntoIssueBase, pullRepo := t'.pullRepo,
-                    pullNumber := t'.pullNumber }) ∧
+                    pullNumber := t'.pullNumber } ∧
+      (t'.pullState = PullRequestMerged →
+        t.pullState = PullRequestMerged ∧ t'.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase)) ∧
     s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks }
 
 /-- A re-admission that is not an orphan's (`admit/admit.go:2234-2420` sends the issue back to admitted; its first step
