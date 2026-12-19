@@ -38,9 +38,15 @@ theorem fact_keeps_progress_step : FactKeepsProgress step := by
   intro reaches s acts tm mid h hk hF hR
   by_cases hH : AtWrites NoHolds s acts mid
   · by_cases hA : AtWrites OwesApart s acts mid
-    · obtain ⟨hI, hK, hP⟩ := fact_keeps_inv_step reaches s acts tm mid (inv_of_L h hH.1 hA.1) hk
-        (factActs_of_L hF fun s' hs => ⟨hH.2 s' hs, hA.2 s' hs⟩) hR
-      exact ⟨invL_of hI, hK, hP⟩
+    · by_cases hS : Writes.ReadmitStalls s
+      · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event): a carried running task at a
+        -- step that carries nothing in the new generation, at the fact's first state (`record/plan.go`'s `CarryPlan`
+        -- loads it; after a write, `writeKeeps`' readmit split covers it). After-cutover PR: PR-9. Reached by:
+        -- `Workflow.Progress.Stalls.readmit_start_stalls` (ProgressStalls.lean)
+        sorry
+      · obtain ⟨hI, hK, hP⟩ := fact_keeps_inv_step reaches s acts tm mid (inv_of_L h hH.1 hS hA.1) hk
+          (factActs_of_L hF fun s' hs => ⟨hH.2 s' hs, hA.2 s' hs⟩) hR
+        exact ⟨invL_of hI, hK, hP⟩
     · -- SHARED stall: Re-admission carrying open runs (OwesApart): an owe beside an open run of its task, role and
       -- entry at another place or generation, at the fact's first state or after a write. After-cutover PR:
       -- p-after-cutover's "OwesApart's owed half" with PR-9 (the re-admission as a workflow-core event). Reached by:

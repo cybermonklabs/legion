@@ -709,8 +709,11 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
       have hns : ¬ WorkUnstood S v := fun h => hX.workNotStanding ⟨v, hv.1, hv.2.1, hrun, hwt, hready, h⟩
       have hws : SettleAttest.WaitsSettled Z.s v :=
         ⟨hrun, hwt, hreadyZ, stepAt_of_waiting hI hv.1 hrun hwt, workStands_of (hF.stepRow hv.1 hv.2.2) hns⟩
+      have hfaV : (stepAt v (firstAttesting v)).2 = true :=
+        firstAttesting_ok v (line_pos_of_attesting hI hv.1 hv.2.2) (hI.1.1.2.2 v hv.1)
+      -- the waiting rejoin takes an attester on main too (`Step.lean:500`): at the fixpoint it does not stand here
       have hmv : SettleAttest.MovesOn Z.s v :=
-        ⟨hws, fun h => by rw [hon] at h; exact absurd h.2.1 (by decide),
+        ⟨hws, fun h => Bool.false_ne_true ((hrule.2.1 (Or.inr ⟨h.1, hws, h.2⟩)).symm.trans hfaV),
           fun _ h => by rw [hon] at h; exact absurd h (by decide)⟩
       obtain ⟨hg, hshut⟩ := hrule.2.2 hmv
       refine hX.mainGateWaits ⟨v, hv.1, hv.2.1, hon, hrun, hwt, hg.1, hcov, ?_⟩
@@ -806,10 +809,10 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     have hns : ¬ WorkUnstood S t := fun hns => hX.workNotStanding ⟨t, ht, hF0, hrun, hwt, hRd, hns⟩
     have hws : SettleAttest.WaitsSettled Z.s t :=
       ⟨hrun, hwt, hRdZ, stepAt_of_waiting hI ht hrun hwt, workStands_of hrowZ hns⟩
-    have hnr : ¬ (implements t = false ∧ onMain t = false ∧ (SettleAttest.WorkRejected Z.s t ∨
-        joinedCurrent Z.s.tasks t = false)) := fun ⟨h1, h2, h3⟩ => rW ⟨h1, h2, hws, h3⟩
+    have hnr : ¬ (implements t = false ∧ (SettleAttest.WorkRejected Z.s t ∨ joinedCurrent Z.s.tasks t = false)) :=
+      fun ⟨h1, h3⟩ => rW ⟨h1, hws, h3⟩
     refine ⟨hws, hws, hnr, fun hph hon => Classical.byContradiction fun hno => hX.approvalNotAtHead
-      ⟨t, ht, hF0, hrun, hwt, hRd, hns, fun ⟨h1, h2⟩ => hnr ⟨h1, hon, ?_⟩, hph, hon, by rw [← hrowZ]; exact hno⟩⟩
+      ⟨t, ht, hF0, hrun, hwt, hRd, hns, fun ⟨h1, h2⟩ => hnr ⟨h1, ?_⟩, hph, hon, by rw [← hrowZ]; exact hno⟩⟩
     unfold SettleAttest.WorkRejected
     rw [hrowZ, hJCZ']
     rcases h2 with h | h | h
@@ -1154,7 +1157,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
         cases hj : joinedCurrent S.tasks t
         · exfalso
           cases himp : implements t
-          · exact rW ⟨himp, hOn, hws, Or.inr (hJCZ.trans hj)⟩
+          · exact rW ⟨himp, hws, Or.inr (hJCZ.trans hj)⟩
           · have hrl : returnsLacking A t = true := by
               unfold returnsLacking; simp [hattA, hlA, hOn, hrun, hwt, hm, hLack himp hrs (Or.inl hj)]
             rw [hRL] at hrl; exact absurd hrl (by decide)

@@ -154,7 +154,7 @@ theorem apart_stalls :
   simp only [apartActs, FactActsL, ActsL, CloseOKL, true_and]
   exact ⟨[], [], EngineWrite.readmit _ _ apart_readmitted,
     ⟨by kdecide, rfl, by kdecide, ⟨fun _ => 0, by kdecide⟩, by kdecide, by kdecide, by kdecide, by kdecide, by kdecide⟩,
-    by kdecide, hok, by kdecide, by kdecide, by kdecide, by kdecide⟩
+    fun _ => by kdecide, hok, by kdecide, by kdecide, by kdecide, by kdecide⟩
 
 /-- The `OwesApart` split's control refutes guarantee 1 for the copy's `step`. -/
 theorem apart_refutes : ¬ FactKeepsProgress step := fun h => by

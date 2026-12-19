@@ -81,6 +81,7 @@
       "Cores.Workflow.Faults.FirstStartRejoin",
       "Cores.Workflow.Faults.OnMainStaleJoinSkips",
       "Cores.Workflow.Faults.DoneOnStalePass",
+      "Cores.Workflow.Faults.OnMainWaitingPasses",
       "Cores.Workflow.Fact",
       "Cores.Workflow.Faults.ProgressAttesterUnreadWaits",
       "Cores.Workflow.Faults.ProgressGateUnreadWaits",
@@ -128,8 +129,7 @@
       "Cores.Workflow.ProgressWhole",
       "Cores.Workflow.ProgressWrites",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "Cores.Workflow.Witnesses.ReachMergeMissing",
-      "Cores.Workflow.Faults.OnMainWaitingPasses"
+      "Cores.Workflow.Witnesses.ReachMergeMissing"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -6204,6 +6204,21 @@
       "test": "TestLean_Faults_DoneOnStalePass_control"
     },
     {
+      "name": "Workflow.OnMainRejoin.rejoins_waiting_on_main",
+      "module": "Cores.Workflow.OnMainRejoin",
+      "test": "TestLean_OnMainRejoin_rejoins_waiting_on_main"
+    },
+    {
+      "name": "Workflow.Faults.OnMainWaitingPasses.facts",
+      "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
+      "test": "TestLean_Faults_OnMainWaitingPasses_facts"
+    },
+    {
+      "name": "Workflow.Faults.OnMainWaitingPasses.plant_stalls",
+      "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
+      "test": "TestLean_Faults_OnMainWaitingPasses_plant_stalls"
+    },
+    {
       "name": "Workflow.Faults.ProgressAttesterUnreadWaits.refutes",
       "module": "Cores.Workflow.Faults.ProgressAttesterUnreadWaits",
       "test": "TestLean_Faults_ProgressAttesterUnreadWaits_refutes"
@@ -7404,6 +7419,11 @@
       "test": "TestLean_Progress_Stalls_readmit_stalls"
     },
     {
+      "name": "Workflow.Progress.Stalls.readmit_start_stalls",
+      "module": "Cores.Workflow.ProgressStalls",
+      "test": "TestLean_Progress_Stalls_readmit_start_stalls"
+    },
+    {
       "name": "Workflow.Progress.Stalls.reviewWrite_stalls",
       "module": "Cores.Workflow.ProgressStallsReview",
       "test": "TestLean_Progress_Stalls_reviewWrite_stalls"
@@ -7572,21 +7592,6 @@
       "name": "Workflow.Witnesses.ReachMergeMissing.control_own_head_only",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
       "test": "TestLean_Witnesses_ReachMergeMissing_control_own_head_only"
-    },
-    {
-      "name": "Workflow.OnMainRejoin.rejoins_waiting_on_main",
-      "module": "Cores.Workflow.OnMainRejoin",
-      "test": "TestLean_OnMainRejoin_rejoins_waiting_on_main"
-    },
-    {
-      "name": "Workflow.Faults.OnMainWaitingPasses.facts",
-      "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
-      "test": "TestLean_Faults_OnMainWaitingPasses_facts"
-    },
-    {
-      "name": "Workflow.Faults.OnMainWaitingPasses.plant_stalls",
-      "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
-      "test": "TestLean_Faults_OnMainWaitingPasses_plant_stalls"
     }
   ],
   "faults": [

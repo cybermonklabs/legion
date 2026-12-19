@@ -693,28 +693,32 @@ def u0 : Task := { (default : Task) with
   passedHead := "hu", joinedHead := "hu", joinedInputs := [{ key := "w", head := "hw" }],
   pullState := PullRequestMerged, pullHead := "hu" }
 
-/-- `t` implements and passed, its join current at `u`'s and `w`'s passed heads, and the read of its own head stands,
-having compared them. -/
+/-- `t` implements and passed, its join current at `u`'s and `w`'s passed heads and holding the head `u`'s pass of `w`
+read, and the read of its own head stands, having compared them. -/
 def tA : Task := { (default : Task) with
   id := "t", line := [implStep], «at» := 1, state := TaskPassed, needs := ["u"],
   passedHead := "h", joinedHead := "h",
-  joinedInputs := [{ key := "head:t", head := "h" }, { key := "u", head := "hu" }, { key := "w", head := "hw" }],
-  readCompared := [{ key := "u", head := "hu" }, { key := "w", head := "hw" }], readComparedKnown := true }
+  joinedInputs := [{ key := "attestation:w:u:1", head := "ru" }, { key := "head:t", head := "h" },
+    { key := "u", head := "hu" }, { key := "w", head := "hw" }],
+  readCompared := [{ key := "attestation:w:u:1", head := "ru" }, { key := "u", head := "hu" },
+    { key := "w", head := "hw" }], readComparedKnown := true }
 
-/-- Before the fact: `w`'s implementer completed at `hw` (its row), `u`'s tester failed `w` at `hw` (its row and its
-evidence), `w`'s run open; the issue's pull request is open at `hw`. ProgressProof's fixture `sA`
-(`Witnesses/SettleAgain.lean` on b66fed97, `wA` the state after the event). -/
+/-- Before the fact: `w`'s implementer completed at `hw` (its row), `u`'s tester passed `w` at `hw` (its row and its
+evidence), `w`'s run open; the issue's pull request is open at `hw`. After ProgressProof's fixture `sA`
+(`Witnesses/SettleAgain.lean` on b66fed97, `wA` the state after the event), whose tester failed `w` and moved on through
+its gate only because its work is on main: since the waiting rejoin takes such an attester (`Step.lean:500`,
+`OnMainRejoin.rejoins_waiting_on_main`), the tester here passes. -/
 def settleOnce : State :=
   { (default : State) with
     attests := true, tasks := [w0, u0, tA],
     rows := [{ (default : Row) with
                task := "w", place := 1, role := Implementer, claim := "i", commit := "hw", completed := 2 },
              { (default : Row) with
-               task := "u", place := 1, role := Tester, claim := "t", commit := "hu", verdict := VerdictFail,
+               task := "u", place := 1, role := Tester, claim := "t", commit := "hu", verdict := VerdictPass,
                completed := 3 }],
     evidence := [{ (default : Attestation) with
       task := "w", attester := "u", position := 1, entry := 2, sourceHead := "hw", readHead := "ru",
-      verdict := VerdictFail }],
+      verdict := VerdictPass }],
     pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "hw" },
     runs := [ran "w" Implementer "i" 1 1, ran "u" Tester "t" 1 2], runningAgentsKnown := true,
     openRuns := [{ generation := 0, task := "w", place := 1, role := Implementer, claim := "i", entry := 1,
@@ -743,9 +747,9 @@ def rankA (x : String) : Nat := if x = "w" then 0 else if x = "u" then 1 else 2
 row "Settle fixpoint"; after-cutover PR: settle fixpoint, `infra-6532/settle-fixpoint`). The fact: the issue's own pull
 request's event moves `w` on (its implementer's row at the pull request's head): `w` passed. The close's one pass of
 the settle of the attestations (`settleAttestations`, `Step.lean:469-509`) finishes before it moves: `t`'s finish
-waits for `u`, which then moves on through its gate (its work on main) to passed. So `t` passed with its attestation
-complete, which one more settle makes done, while the close leaves it passed. `u` and `w` stand on main, so `t` waits
-for no task, and its read stands, so it has no next move. With the fixpoint (`Witnesses/SettleAgain.lean` on
+waits for `u`, which then moves on (its tester's pass of `w` at `w`'s head) to passed. So `t` passed with its
+attestation complete, which one more settle makes done, while the close leaves it passed. `u` and `w` stand on main, so
+`t` waits for no task, and its read stands, so it has no next move. With the fixpoint (`Witnesses/SettleAgain.lean` on
 b66fed97) the same close makes `t` done. -/
 theorem settleFixpoint_stalls :
     Stalls settleOnce settleFact 5 [] tA ∧ Inv settleResult ∧ Kept settleResult ∧ Close.SettleUnfixed settledOnce ∧
@@ -804,6 +808,18 @@ theorem readmit_stalls :
     by decide +kernel, ?_⟩
   exact ⟨rfl, by decide +kernel, rfl, by decide +kernel⟩
 
+/-- **The PR-9 split's control at a fact's first state** (`fact_keeps_progress_step`, `ProgressFinal.lean`): `readmitted`,
+the state `readmit_stalls`' re-admission leaves, as the loader gives it after `CarryPlan`, meets the statement's
+premises (`InvL`: the contract and the running steps; `Ledger []` is not read where the PR-9 state stands) and `Kept`,
+the fact with no acts meets `FactActsL`, and it leaves `carriedTask` with no next move. -/
+theorem readmit_start_stalls :
+    InvL readmitted ∧ Kept readmitted ∧ FactActsL step 300 [] readmitted [] [] ∧ Writes.ReadmitStalls readmitted ∧
+    ∀ reaches, ¬ Progressing reaches (factOf step readmitted [] 300 []) := by
+  obtain ⟨hS, -, -, hR⟩ := readmit_stalls
+  refine ⟨⟨contractL_of (by contract_dec (fun _ => 0)), fun _ => ⟨by decide +kernel, fun h => absurd hR h⟩⟩,
+    kept_empty rfl, ⟨rfl, by decide +kernel, rfl, by decide +kernel⟩, hR, fun reaches hp => ?_⟩
+  exact hS.stuck reaches (hp hS.wants carriedTask ⟨hS.mem, hS.unfinished⟩)
+
 /-! ## The axioms check: every control rests on the three standard axioms alone -/
 
 /-- info: 'Workflow.Progress.Stalls.Stalls.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -850,6 +866,10 @@ info: 'Workflow.Progress.Stalls.settleFixpoint_stalls' depends on axioms: [prope
 #guard_msgs in #print axioms settleFixpoint_stalls
 /-- info: 'Workflow.Progress.Stalls.readmit_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms readmit_stalls
+/--
+info: 'Workflow.Progress.Stalls.readmit_start_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms readmit_start_stalls
 
 end Stalls
 end Progress

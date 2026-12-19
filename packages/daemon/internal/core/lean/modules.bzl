@@ -1336,6 +1336,7 @@ MODULES = {
         "Cores.Workflow.DoneKept",
         "Cores.Workflow.Progress",
         "Cores.Workflow.ProgressKept",
+        "Cores.Workflow.ProgressWrites",
     ],
     "Cores.Workflow.ProgressWhole": [
         "Cores.Workflow.Progress",

@@ -105,11 +105,14 @@ writes (ProgressReport*, ProgressWrites), `Kept` ([ProgressPassHead.lean](Progre
 Faults/Progress*, Witnesses/Reach*).
 
 The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`;
-`Ledger []`; `Occupants`), `Kept`, and the contract on acts `FactActsL` (`ActsL`: a write leaves `ContractL` and
-`Occupants`). Two parts of the proof's invariant `Inv` are not premises, because the copy reaches states outside them:
-a hold (`NoHolds`) and an owe beside an open run of another place or generation (`OwesApart`). `fact_keeps_progress_step`
-reads the proof's form (`FactKeepsInv`, [ProgressFact.lean](ProgressFact.lean)) where neither stands at the fact's first
-state or after one of its writes (`AtWrites`); its other two branches are the first two rows below.
+`Occupants` where no hold stands; `Ledger []` where neither a hold nor a PR-9 state stands), `Kept`, and the contract on
+acts `FactActsL` (`ActsL`: a write leaves `ContractL`, and `Occupants` where no hold stands). Three configurations the Go
+reaches are excluded by no premise: a hold (`NoHolds`; the loader gives held task states, `corerun/workflowcore/line.go`),
+a carried running task that carries nothing (`Writes.ReadmitStalls`; `CarryPlan`), and an owe beside an open run of
+another place or generation (`OwesApart`). `fact_keeps_progress_step` reads the proof's form (`FactKeepsInv`,
+[ProgressFact.lean](ProgressFact.lean)) where none stands (a hold and an old owe at the fact's first state or after one
+of its writes, `AtWrites`; the PR-9 state at its first state); its other three branches are the first three rows
+below. INFRA-6532's assumption ledger maps every other premise to the Go test that discharges it or names it a gap.
 
 Each case a SHARED stall (main has the same stall; its fix lands after the cutover, INFRA-3570's p-after-cutover) makes
 false is a `sorry` in a branch of a case split on exactly that configuration, commented with its row of
@@ -121,6 +124,7 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | --- | --- | --- | --- |
 | ProgressFinal `fact_keeps_progress_step` | `¬ AtWrites NoHolds`: a hold at the fact's first state or after one of its writes | p-core-holds (no obsolete hold, guarantee 5) / p-core-holds | `Holds.holds_stalls` (ProgressHolds) |
 | same | `¬ AtWrites OwesApart`: an owe beside an open run of its task, role and entry at another place or generation | Re-admission carrying open runs (OwesApart) / p-after-cutover's "OwesApart's owed half", with PR-9 | `ProgressEventsFindings.apart_stalls` |
+| same | `Writes.ReadmitStalls` at the fact's first state | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_start_stalls` |
 | ProgressCloseWhole `closeProgress_step` | `SettleUnfixed`: one more attestation settle pass would change a task | Settle fixpoint / settle fixpoint | `Stalls.settleFixpoint_stalls` |
 | same | `MergeAtClosedPull`: a merge task idle, its own pull request not held, report taken | merger report with no pull request (ClassifyB) / merger report with no pull request refused | `Stalls.mergeAtClosedPull_stalls` |
 | same | `ReviewRoundOpen`: idle at its review, report taken (the runner drops `round`) | Review round / the round's runner effect | `Stalls.reviewRound_stalls` |
