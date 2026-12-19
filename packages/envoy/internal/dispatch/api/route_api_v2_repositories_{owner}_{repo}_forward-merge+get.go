@@ -13,6 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Read one approved from commit and new to commit against base, a branch resolved once through Dispatch's contents-read App token. " +
 			"The merge window's conflict worker answers forward_merge_only and the complete conflict_merges inventory. " +
 			"read=false with reason means access, resolution or worker failure, including an older worker with no inventory; a valid false verdict is read=true. " +
+			"from and to are whole commits of 40 hex digits, or 64 for a SHA-256 repository, whose clone the worker makes in that object format. " +
 			"This read retries nothing and changes no approval or workflow state.",
 		Handler:  s.getForwardMerges,
 		Resource: "forward-merge", Kind: kindSingleton,
