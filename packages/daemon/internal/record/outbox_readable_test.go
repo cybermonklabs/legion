@@ -20,24 +20,26 @@ import (
 
 func sqlReadable(t *testing.T, tx pgx.Tx, row OutboxRow) bool {
 	t.Helper()
-	return sqlPredicate(t, tx, row, string(outboxReadable))
+	return sqlPredicate(t, tx, row, nil, string(outboxReadable))
 }
 
-func sqlPredicate(t *testing.T, tx pgx.Tx, row OutboxRow, predicate string) bool {
+// sqlPredicate is predicate over row, stored on lane (nil for none), false where it answers NULL,
+// as a statement's where leaves such a row out.
+func sqlPredicate(t *testing.T, tx pgx.Tx, row OutboxRow, lane *string, predicate string) bool {
 	t.Helper()
 	// Rolling back the probe also discards the deferred state-row insertion trigger.
 	if _, err := tx.Exec(t.Context(), `savepoint readable_probe`); err != nil {
 		t.Fatal(err)
 	}
 	var id int64
-	if err := tx.QueryRow(t.Context(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, $3::jsonb, 0, now(), '') returning id`, string(row.Kind), row.Issue, string(row.Payload)).Scan(&id); err != nil {
+	if err := tx.QueryRow(t.Context(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+		values ($1, $2, $3::jsonb, 0, now(), '', $4) returning id`, string(row.Kind), row.Issue, string(row.Payload), lane).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	var readable bool
-	query := `select (` + predicate + `) from outbox where id = $1`
+	query := `select coalesce((` + predicate + `), false) from outbox where id = $1`
 	if err := tx.QueryRow(t.Context(), query, id).Scan(&readable); err != nil {
-		t.Fatalf("evaluate %s row %d: %v", row.Kind, id, err)
+		t.Fatalf("evaluate %s row %d on lane %s: %v", row.Kind, id, laneName(lane), err)
 	}
 	if _, err := tx.Exec(t.Context(), `rollback to savepoint readable_probe`); err != nil {
 		t.Fatal(err)
@@ -46,6 +48,14 @@ func sqlPredicate(t *testing.T, tx pgx.Tx, row OutboxRow, predicate string) bool
 		t.Fatal(err)
 	}
 	return readable
+}
+
+// laneName is lane as a message names it.
+func laneName(lane *string) string {
+	if lane == nil {
+		return "none"
+	}
+	return *lane
 }
 
 // controllerNoticeSample is a valid controller notice of kind, with the fields its kind requires.
@@ -203,7 +213,7 @@ func TestTheReadablePredicateAdmitsEveryRowTheDecoderReads(t *testing.T) {
 		if _, unreadable := DecodeOutboxPayload(unknown); unreadable == nil || unreadable.Why != UnreadableValue {
 			t.Fatalf("unknown supervise op verdict = %v, want value", unreadable)
 		}
-		if !sqlPredicate(t, tx, unknown, string(requiredKeysClause(OutboxKindSupervise))) {
+		if !sqlPredicate(t, tx, unknown, nil, string(requiredKeysClause(OutboxKindSupervise))) {
 			t.Error("the required-key clause refused an unknown supervise op")
 		}
 		if sqlReadable(t, tx, unknown) {
@@ -283,7 +293,7 @@ func requiredKeysAreWitnessedWithinTheirDiscriminatorBranch(t *testing.T) {
 					if _, unreadable := DecodeOutboxPayload(candidate); unreadable == nil {
 						t.Errorf("%s discriminator %s=%q reads a fixture without allegedly required key %q", scope.Kind, scope.Discriminator, scope.Value, key)
 					}
-					if sqlPredicate(t, tx, candidate, string(requiredKeysClause(scope.Kind))) {
+					if sqlPredicate(t, tx, candidate, nil, string(requiredKeysClause(scope.Kind))) {
 						t.Errorf("%s discriminator %s=%q required-key clause admitted absent %q", scope.Kind, scope.Discriminator, scope.Value, key)
 					}
 					fields[key] = original
@@ -348,9 +358,9 @@ func TestARowOnALaneThisBuildDoesNotRunIsNotReadable(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, lane := range append(slices.Clone(lanes), &unknown) {
-				readable := sqlPredicateOnLane(t, tx, row, lane)
+				readable := sqlPredicate(t, tx, row, lane, string(outboxReadable))
 				if want := lane != &unknown; readable != want {
-					t.Errorf("the predicate judges a %s row stored on lane %v %t, want %t", row.Kind, derefLane(lane), readable, want)
+					t.Errorf("the predicate judges a %s row stored on lane %s %t, want %t", row.Kind, laneName(lane), readable, want)
 				}
 				judged++
 			}
@@ -361,29 +371,18 @@ func TestARowOnALaneThisBuildDoesNotRunIsNotReadable(t *testing.T) {
 	}
 }
 
-// sqlPredicateOnLane is the predicate of readable rows over row, stored on lane (nil for none).
-func sqlPredicateOnLane(t *testing.T, tx pgx.Tx, row OutboxRow, lane *string) bool {
-	t.Helper()
-	if _, err := tx.Exec(t.Context(), `savepoint lane_probe`); err != nil {
-		t.Fatal(err)
+// The predicate types each key of every payload to the deepest level the payload types reach, and
+// typedDepth is that level: a type that grows deeper would be read no further, and a bound above
+// it would say the predicate reads deeper than anything there is. typedWalk records what the walk
+// met while the predicate was built, at init.
+func TestEveryPayloadTypeIsTypedToItsDeepestKey(t *testing.T) {
+	t.Parallel()
+	if typedWalk.cut {
+		t.Errorf("a payload type nests deeper than typedDepth (%d), so the predicate leaves its deepest keys untyped; raise typedDepth", typedDepth)
 	}
-	var readable bool
-	if err := tx.QueryRow(t.Context(), `with planted as (insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
-		values ($1, $2, $3::jsonb, 0, now(), '', $4) returning *)
-		select coalesce((`+string(outboxReadable)+`), false) from planted as outbox`, string(row.Kind), row.Issue, string(row.Payload), lane).Scan(&readable); err != nil {
-		t.Fatalf("judge a %s row on lane %v: %v", row.Kind, derefLane(lane), err)
+	if typedWalk.deepest != typedDepth {
+		t.Errorf("the payload types reach level %d and typedDepth is %d; set typedDepth to %d", typedWalk.deepest, typedDepth, typedWalk.deepest)
 	}
-	if _, err := tx.Exec(t.Context(), `rollback to savepoint lane_probe`); err != nil {
-		t.Fatal(err)
-	}
-	return readable
-}
-
-func derefLane(lane *string) string {
-	if lane == nil {
-		return "none"
-	}
-	return *lane
 }
 
 // readablePlanMemoryLimit bounds the server memory one prepared statement that carries the

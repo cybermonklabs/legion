@@ -167,6 +167,9 @@ func agreementCasesOf(t *testing.T, payload OutboxPayload, at time.Time) []agree
 			for _, value := range []any{"probe-unknown-word", "", nil, json.Number("7"), true, []any{}, map[string]any{}, []any{"probe-unknown-word"}} {
 				emit("enumerated", fmt.Sprintf("%s at %v = %s", entry.Path, at, mustJSON(t, value)), func(doc map[string]any) { setAt(doc, at, value) })
 			}
+			if key, ok := at[len(at)-1].(string); ok {
+				emit("enumerated", fmt.Sprintf("%s at %v removed", entry.Path, at), func(doc map[string]any) { removeAt(doc, at[:len(at)-1], key) })
+			}
 		}
 	}
 
@@ -204,12 +207,13 @@ var wrongValues = map[string]any{
 
 // typeChanges calls change with each value of a JSON type other than its field's that a key of the
 // struct type t can be set to, at value (the object at path, nil where the payload holds none), and
-// the same beneath each struct, array, slice and map field, as far as depth allows.
+// the same beneath each struct, array, slice and map field, as deep as the predicate reads
+// (typedDepth).
 func typeChanges(t reflect.Type, value any, path []any, depth int, change func(path []any, label string, value any)) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	if depth > 6 || t.Kind() != reflect.Struct || jsonType(t) != "object" {
+	if depth > typedDepth || t.Kind() != reflect.Struct || jsonType(t) != "object" {
 		return
 	}
 	object, _ := value.(map[string]any)
@@ -254,7 +258,7 @@ func beneath(t reflect.Type, value any, path []any, depth int, change func(path 
 
 func element(t reflect.Type, value any, path []any, depth int, change func(path []any, label string, value any)) {
 	typ := jsonType(t)
-	if typ == "" || depth > 6 {
+	if typ == "" || depth > typedDepth {
 		return
 	}
 	wrongTypes(typ, path, change)
@@ -323,6 +327,17 @@ func setAt(doc map[string]any, path []any, value any) {
 			}
 			container = child
 		}
+	}
+}
+
+// removeAt deletes key from the object at path in doc, where doc holds one.
+func removeAt(doc map[string]any, path []any, key string) {
+	var container any = doc
+	for _, step := range path {
+		container = lookup(container, step)
+	}
+	if object, ok := container.(map[string]any); ok {
+		delete(object, key)
 	}
 }
 

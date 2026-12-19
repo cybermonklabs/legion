@@ -337,18 +337,37 @@ func readablePath(kind OutboxKind) string {
 	return strings.Join(conditions, " && ")
 }
 
-// typedDepth bounds how deep the types of nested keys are read, which no payload type reaches.
-const typedDepth = 8
+// typedDepth bounds how deep the types of nested keys are read: the deepest a payload type
+// reaches, which TestEveryPayloadTypeIsTypedToItsDeepestKey holds it to. The bound also ends the
+// walk of a type that holds itself, which no payload type does today.
+const typedDepth = 4
+
+// typedWalk is what the walk of the payload types met while the predicate was built (readableRows,
+// at init): the deepest level it read, and whether the bound stopped it short of a type's keys.
+var typedWalk struct {
+	deepest int
+	cut     bool
+}
+
+// readTypedDepth records that the walk read level depth, and answers whether the bound stops it.
+func readTypedDepth(depth int) bool {
+	if depth > typedDepth {
+		typedWalk.cut = true
+		return true
+	}
+	typedWalk.deepest = max(typedWalk.deepest, depth)
+	return false
+}
 
 // objectTypesPaths is the condition that each object path names, which encoding/json decodes into
-// the struct type t, holds at each key a value of the JSON type its field decodes (readableFieldTypes)
-// or null, with the same condition for each struct, slice, array and map value beneath it
-// (valueTypesPaths): encoding/json refuses a value of any other type at any depth. A field it reads
-// through an UnmarshalJSON of its own, or into an interface, is the decode's to judge, and nothing
-// beneath it is typed. keyvalue() reads only an object, so a JSON null there, which holds no key,
-// meets the condition before keyvalue() is read.
+// the struct type t, holds at each key a value of the JSON type its field decodes
+// (readableFieldTypes) or null, with the same condition for each struct, slice, array and map
+// value beneath it (valueTypesPaths): encoding/json refuses a value of any other type at any
+// depth. A field it reads through an UnmarshalJSON of its own, or into an interface, is the
+// decode's to judge, and nothing beneath it is typed. keyvalue() reads only an object, so a JSON
+// null there, which holds no key, meets the condition before keyvalue() is read.
 func objectTypesPaths(t reflect.Type, path string, depth int) []string {
-	if depth > typedDepth {
+	if readTypedDepth(depth) {
 		return nil
 	}
 	types := readableFieldTypes(t)
@@ -399,7 +418,7 @@ func valueTypesPaths(t reflect.Type, path string, depth int) []string {
 // type() reads an element without unwrapping it, where a filter on it would unwrap an array.
 func elementTypesPaths(t reflect.Type, path string, depth int) []string {
 	typ := jsonType(t)
-	if typ == "" || depth > typedDepth {
+	if typ == "" || readTypedDepth(depth) {
 		return nil
 	}
 	own := `!exists(` + path + `.type() ? (@ != "null" && @ != ` + jsonPathString(typ) + `))`
@@ -418,9 +437,11 @@ func critNamesPath(kind OutboxKind) string {
 // enumeratedPaths is a condition for each of kind's enumeratedFields that holds every value at its
 // path to a JSON string among the values it may take, or JSON null where encoding/json reads a
 // null there as something the decoder may take: no value for a pointer field (whose verdict stays
-// the decode's), or the empty value where it is one of the values. A path that ends at the elements
-// of an array names a null array's one wrapped null in lax mode, which encoding/json reads as no
-// elements, so such a path is read only where its array is one.
+// the decode's), or the empty value where it is one of the values. Where it takes neither, each
+// object the path reads must hold the key as well (enumeratedKeyPath), since encoding/json leaves
+// an absent key at the empty string, which the build does not declare. A path that ends at the
+// elements of an array names a null array's one wrapped null in lax mode, which encoding/json
+// reads as no elements, so such a path is read only where its array is one.
 func enumeratedPaths(kind OutboxKind) []string {
 	var conditions []string
 	for _, entry := range enumeratedFields {
@@ -432,7 +453,8 @@ func enumeratedPaths(kind OutboxKind) []string {
 			values = append(values, "")
 		}
 		allowed := `(@.type() == "string" && @ like_regex ` + oneOf(values) + `)`
-		if entry.Empty || enumeratedFieldType(kind, entry.Path).Kind() == reflect.Pointer {
+		takesNothing := entry.Empty || enumeratedFieldType(kind, entry.Path).Kind() == reflect.Pointer
+		if takesNothing {
 			allowed = `(@.type() == "null" || ` + allowed + `)`
 		}
 		condition := "!exists(" + entry.Path + " ? (!" + allowed + "))"
@@ -441,10 +463,23 @@ func enumeratedPaths(kind OutboxKind) []string {
 				panic(fmt.Sprintf("outbox predicate: enumerated path %s ends at the elements of an array inside another", entry.Path))
 			}
 			condition = "(" + container + `.type() != "array" || ` + condition + ")"
+		} else if !takesNothing {
+			condition = "(" + enumeratedKeyPath(entry.Path) + " && " + condition + ")"
 		}
 		conditions = append(conditions, condition)
 	}
 	return conditions
+}
+
+// enumeratedKeyPath is the condition that each object an enumerated path reads holds its last key:
+// $.gates[*].step is read for each element of gates, and each must hold step.
+func enumeratedKeyPath(path string) string {
+	at := strings.LastIndex(path, ".")
+	container, key := path[:at], path[at+1:]
+	if container == "$" {
+		return "exists($." + jsonPathString(key) + ")"
+	}
+	return "!exists(" + container + " ? (!exists(@." + jsonPathString(key) + ")))"
 }
 
 // enumeratedFieldType is the Go type of the values path names in a payload of kind: the field of
