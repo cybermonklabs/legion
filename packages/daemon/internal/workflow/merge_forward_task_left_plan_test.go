@@ -67,9 +67,9 @@ func TestAClaimWhoseRunNamesARemovedTaskAppliesItsReadyAndItsFailure(t *testing.
 	if got := mergeForwardMessages(t, pool); len(got) != 0 {
 		t.Errorf("the ready of impl-gone sent %+v, want no merge-forward message", got)
 	}
-	told := noticesOf(t, pool, "LEGION-208", "pr-blocked")
+	told := noticesOf(t, pool, "LEGION-208", "checks-red")
 	if len(told) != 2 {
-		t.Fatalf("the ready of impl-gone told %+v, want two pr-blocked notices, the ask's and the hold's", told)
+		t.Fatalf("the ready of impl-gone told %+v, want two checks-red notices, the ask's and the hold's", told)
 	}
 	for _, notice := range told {
 		if !strings.Contains(notice.Reason, "task gone of LEGION-208") || !strings.Contains(notice.Reason, string(gone)) {

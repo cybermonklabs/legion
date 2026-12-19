@@ -1248,14 +1248,15 @@ func taskLeftPlanWords(issue record.Issue, role claim.Role, token claim.Token, t
 
 // tellTaskLeftPlan ends a reader of the merge forward (askAgain, holdSentWorker) whose claim's run
 // names a task the plan no longer holds: it sends nothing, logs a warning once the fact commits
-// (logTaskLeftPlan), and tells the issue's architect in a pr-blocked notice (taskLeftPlanWords).
+// (logTaskLeftPlan), and tells the issue's architect in a checks-red notice (taskLeftPlanWords),
+// the kind the architect is told a merge forward of a task's pull request by (mergeForward).
 // It does not fail the fact: the boot applies again each claim's ready and failure no daemon
 // applied (the daemon's replayTerminal) and exits on a fact that fails, so a fact that failed for
 // good would stop the daemon at every start.
 func tellTaskLeftPlan(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role, token claim.Token, task, did string,
 	now time.Time) error {
 	logTaskLeftPlan(ctx, issue, role, token, task, did)
-	row, err := queuedRow(ctx, tx, store, issue.Key, record.Notice{Kind: "pr-blocked", Role: role, Phase: record.StandsAt(issue),
+	row, err := queuedRow(ctx, tx, store, issue.Key, record.Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: record.StandsAt(issue),
 		Reason: taskLeftPlanWords(issue, role, token, task, did)}, now)
 	if err != nil {
 		return err
