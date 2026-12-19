@@ -504,7 +504,7 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
             **run_attrs
         )
 
-def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, **kwargs):
+def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, go_program = False, **kwargs):
     """A job's step, run from the checkout outside the sandbox.
 
     Args:
@@ -520,10 +520,18 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
       tags: the target's tags; no-sandbox among them.
       deadline: the hard outer deadline of the step, in seconds (deadline_test).
       cacheable: opt out of automatic external tagging for this target only.
+      go_program: whether the cases the step reports are a Go test's (the command builds or runs a
+        Go test binary): its env_inherit then takes go_program_inherit's rule, not
+        job_url_inherit's.
       **kwargs: passed to sh_test.
     """
     if "no-sandbox" not in tags:
         fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
+    public_tags = test_tags(tags, cacheable = cacheable)
+    if go_program:
+        env_inherit = go_program_inherit("step_test //%s:%s" % (native.package_name(), name), kwargs.pop("env_inherit", None), "external" in public_tags)
+    else:
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), public_tags)
     deadline_test(
         name = name,
         src = "//bazel/sh:checkout.sh",
@@ -531,7 +539,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
         data = data + ["//:bazel_pins"],
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
         env = kwargs.pop("env", {}),
-        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+        env_inherit = env_inherit,
         tags = tags,
         cacheable = cacheable,
         **kwargs
