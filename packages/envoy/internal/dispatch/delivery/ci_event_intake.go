@@ -209,6 +209,9 @@ func (c *CIIntake) releaseNow(hold *duty.Hold) {
 // and lag watch runs beside it every watchEvery, so a batch that is slow to commit does not keep it
 // from running.
 func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
+	// The watcher's wait is deferred first, so it runs after stop has ended the watcher's context.
+	var watching sync.WaitGroup
+	defer watching.Wait()
 	delivering, stop := context.WithCancel(ctx)
 	defer stop()
 	go func() {
@@ -219,8 +222,6 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		case <-delivering.Done():
 		}
 	}()
-	var watching sync.WaitGroup
-	defer watching.Wait()
 	watching.Go(func() { c.watchEvery(delivering) })
 	for delivering.Err() == nil && !c.gone.Load() {
 		messages, err := c.nats.FetchCI(delivering, c.durable, ciFetchMax, c.tuning.fetchWait)
