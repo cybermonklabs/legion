@@ -89,7 +89,7 @@ func settlementSpelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 // tree unchanged (pmdoc.Form.Unspelled), as the base versions the room in its own bytes, which fit,
 // while the room and the history keep the written tree. Its losses are what that rendering stores
 // otherwise than written, each shape no markdown spells with CauseDecodeCap and each fallback with
-// CauseBound.
+// CauseBoundAndDecodeCap.
 func cappedSpelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 	return pmdoc.Form{}.Unspelled().Within(pmdoc.MaxDocumentBytes).Spell(tree)
 }

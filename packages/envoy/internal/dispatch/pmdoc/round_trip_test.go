@@ -610,30 +610,51 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 		})
 		// An unspelled write keeps the tree as written and spells its rendering within its room as
 		// Spell does: the nearest spelling of a shape no markdown spells, lost with the decode cap, and
-		// from the document's end each node's fallback, lost with the bound, until it fits.
-		t.Run("an unspelled write within its room", func(t *testing.T) {
-			tree := roundTripDoc(roundTripParagraph(roundTripHTML("~~~")), filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\n\nb")))
-			faithful, err := Render(tree)
-			if err != nil {
-				t.Fatal(err)
-			}
-			room := len(faithful) - 1
-			spelling, err := Form{}.Unspelled().Within(room).Spell(tree)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !spelling.Fits || len(spelling.Markdown) > room {
-				t.Fatalf("Spell() = %d bytes, fits %v, want at most %d", len(spelling.Markdown), spelling.Fits, room)
-			}
-			if spelling.Tree != tree {
-				got, _ := spelling.Tree.JSON()
-				t.Fatalf("Spell().Tree = %s, want the tree as written", got)
-			}
-			if got := lossKeys(spelling.Losses); !slices.Equal(got, []string{"html/not-one-construct/decode-cap", "title/line-break/bound"}) {
-				t.Fatalf("Spell() lost %q, want the HTML value with the decode cap and the title with the bound", got)
-			}
-			requireReadsBack(t, spelling.Markdown, roundTripDoc(roundTripParagraph(roundTripText("~~~")), filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a  b"))))
-		})
+		// from the document's end each node's fallback until it fits, lost with both the bound and the
+		// decode cap, on one loss: the room and the history keep that node as written, and the store
+		// its fallback. An HTML value that takes its fallback is lost once, with the fallback's shape.
+		for _, row := range []struct {
+			name   string
+			tree   *Node
+			losses []string
+			stored *Node
+		}{
+			{
+				"an unspelled write within its room",
+				roundTripDoc(roundTripParagraph(roundTripHTML("~~~")), filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\n\nb"))),
+				[]string{"html/not-one-construct/decode-cap", "title/line-break/bound+decode-cap"},
+				roundTripDoc(roundTripParagraph(roundTripText("~~~")), filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a  b"))),
+			},
+			{
+				"an unspelled write whose HTML value takes its fallback",
+				roundTripDoc(filler, roundTripParagraph(roundTripText("x"), roundTripHTML("~~~"))),
+				[]string{"html/paragraph-text/bound+decode-cap"},
+				roundTripDoc(filler, roundTripParagraph(roundTripText("x"))),
+			},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				faithful, err := Render(row.tree)
+				if err != nil {
+					t.Fatal(err)
+				}
+				room := len(faithful) - 1
+				spelling, err := Form{}.Unspelled().Within(room).Spell(row.tree)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !spelling.Fits || len(spelling.Markdown) > room {
+					t.Fatalf("Spell() = %d bytes, fits %v, want at most %d", len(spelling.Markdown), spelling.Fits, room)
+				}
+				if spelling.Tree != row.tree {
+					got, _ := spelling.Tree.JSON()
+					t.Fatalf("Spell().Tree = %s, want the tree as written", got)
+				}
+				if got := lossKeys(spelling.Losses); !slices.Equal(got, row.losses) {
+					t.Fatalf("Spell() lost %q, want %q: a nearest spelling with the decode cap, a fallback with the bound and the decode cap", got, row.losses)
+				}
+				requireReadsBack(t, spelling.Markdown, row.stored)
+			})
+		}
 		// Each kind of fallback, for one node, is no longer than the base's bytes for that node: a
 		// language's fallback is the base's first line of it, so a backtick on a later line forces no
 		// tilde fence the base never wrote, and front matter's and an HTML value's drop a U+FEFF, which

@@ -157,20 +157,20 @@ func hardBreakRowTree(t *testing.T, before string, children ...*Node) *Node {
 	return tree
 }
 
-// Inline HTML holding a line feed on a line no hard break node opens is written as it is, each
-// later line as the value holds it: Go judges the later lines of HTML on the line a hard break
-// opens alone (htmlOnBreakLines). Each markdown reads as a paragraph of the text `x ` and such
-// HTML, a later line of which ends in a space or a tab, at the top level, in a bullet list item and
-// in a quote, and Go writes it back as it is. Then the text `x`, a soft line break or a line feed
-// in text, and HTML whose later line opens with two spaces stand in each container: Go writes the
-// soft break as a space and the line feed as a backslash break, and the HTML in its nearest
-// spelling, that later line without the spaces it opens with, which a paragraph's later line drops
-// (spelledTree). The text `x`, a hard break, and inline code holding a line feed, which ends the
-// break's line, before HTML whose later line is `-- ` are written as they are in a bullet list item
-// and in a quote, whose later lines are lazy; at the top level `-- ` would underline a setext
-// heading, so no reader reads that HTML back, and Go writes it in its nearest spelling, as text
-// (spelledTree).
-func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
+// Inline HTML holding a line feed on a line no hard break node opens is written as it is where a
+// reader reads it back, each later line as the value holds it, and in its nearest spelling where
+// none does: Go judges the later lines of HTML on the line a hard break opens alone
+// (htmlOnBreakLines). Each markdown reads as a paragraph of the text `x ` and such HTML, a later
+// line of which ends in a space or a tab, at the top level, in a bullet list item and in a quote,
+// and Go writes it back as it is. Then the text `x`, a soft line break or a line feed in text, and
+// HTML whose later line opens with two spaces stand in each container: Go writes the soft break as
+// a space and the line feed as a backslash break, and the HTML in its nearest spelling, that later
+// line without the spaces it opens with, which a paragraph's later line drops (spelledTree). The
+// text `x`, a hard break, and inline code holding a line feed, which ends the break's line, before
+// HTML whose later line is `-- ` are written as they are in a bullet list item and in a quote,
+// whose later lines are lazy; at the top level `-- ` would underline a setext heading, so no reader
+// reads that HTML back, and Go writes it in its nearest spelling, as text (spelledTree).
+func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIsOrInItsNearestSpelling(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
 		"x <span a=\"\nfoo \n\">\n", "- x <span a=\"\nfoo \n\">\n", "> x <span a=\"\nfoo \n\">\n",

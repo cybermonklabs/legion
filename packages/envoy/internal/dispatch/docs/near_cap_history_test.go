@@ -29,10 +29,17 @@ const nearCapHTML = 20
 // It returns that last tree.
 func nearCapHistory(t *testing.T, service *Service, artifactID string, room func(last *pmdoc.Node) int, extra ...*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
+	return nearCapHistoryHolding(t, service, artifactID, nearCapHTML, room, extra...)
+}
+
+// nearCapHistoryHolding is nearCapHistory whose last tree opens with html paragraphs of the text x
+// and an HTML value `~~~` (htmlAfterText) in place of nearCapHTML.
+func nearCapHistoryHolding(t *testing.T, service *Service, artifactID string, html int, room func(last *pmdoc.Node) int, extra ...*pmdoc.Node) *pmdoc.Node {
+	t.Helper()
 	write := func(doc *crdt.Doc, tree *pmdoc.Node) { writeTreeInto(t, doc, tree) }
 	var fixed []*pmdoc.Node
-	for range nearCapHTML {
-		fixed = append(fixed, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}, htmlNode("~~~")}})
+	for range html {
+		fixed = append(fixed, htmlAfterText())
 	}
 	fixed = append(fixed, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "after"}}})
 	fixed = append(fixed, extra...)
@@ -143,6 +150,21 @@ func insertRoom(t *testing.T, inserted *pmdoc.Node) func(*pmdoc.Node) int {
 	}
 }
 
+// titleFallbackRoom is the room nearCapHistory leaves for an insert of inserted after its last tree
+// that the fallback of each of that tree's link titles passes by one struct: the structs a write of
+// that tree with inserted after it adds, each title's line feeds spaces (withSpacedTitles), less
+// one, so the insert as written fits and its spelling within the byte bound does not.
+func titleFallbackRoom(t *testing.T, inserted *pmdoc.Node) func(*pmdoc.Node) int {
+	return func(last *pmdoc.Node) int {
+		pmdoc.EnsureBlockIDs(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{inserted}})
+		scratch := crdt.New()
+		writeTreeInto(t, scratch, last)
+		before := scratch.StructCount()
+		writeTreeInto(t, scratch, withSpacedTitles(&pmdoc.Node{Type: "doc", Children: append(slices.Clone(last.Children), inserted)}, false))
+		return scratch.StructCount() - before - 1
+	}
+}
+
 // deletedText stores a history of artifactID whose clock sum passes maxUpdateItems through long
 // text written and deleted, while its structs stay far under it, its tree holding an HTML value
 // `~~~` before a paragraph, each block with its id.
@@ -167,6 +189,12 @@ func storeTrees(t *testing.T, service *Service, artifactID string, trees ...*pmd
 // htmlNode is an inline HTML node of value.
 func htmlNode(value string) *pmdoc.Node {
 	return &pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some(value)}}}
+}
+
+// htmlAfterText is a paragraph of the text x and an HTML value `~~~`, as nearCapHistory writes each
+// of its HTML values.
+func htmlAfterText() *pmdoc.Node {
+	return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}, htmlNode("~~~")}}
 }
 
 // htmlBeforeAParagraph is a tree holding an HTML value `~~~` before a paragraph, with block ids.

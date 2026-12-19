@@ -25,12 +25,13 @@ const (
 )
 
 // The cause a Loss names: the nearest spelling of a shape no markdown spells, a fallback the
-// document byte bound took (Spell's room), or the decode cap a write's repair update would pass
-// (Form.Unspelled).
+// document byte bound took (Spell's room), the decode cap a write's repair update would pass
+// (Form.Unspelled), or both of the last two, for a fallback of an unspelled form's rendering.
 const (
-	CauseNearestSpelling = "nearest-spelling"
-	CauseBound           = "bound"
-	CauseDecodeCap       = "decode-cap"
+	CauseNearestSpelling   = "nearest-spelling"
+	CauseBound             = "bound"
+	CauseDecodeCap         = "decode-cap"
+	CauseBoundAndDecodeCap = "bound+decode-cap"
 )
 
 // Loss is one node a write stores otherwise than it was written: the id of the block holding it
@@ -147,8 +148,10 @@ func (f Form) Base() bool { return f.base }
 
 // Unspelled is f writing the tree as written: Spell in it returns the tree unchanged, with the
 // rendering Spell writes within f's room, whose losses of a shape no markdown spells name
-// CauseDecodeCap and of a fallback CauseBound. A write whose spelled tree's update the decode cap
-// refuses runs again so (docs' recordLiveOperation), and the history keeps the written tree.
+// CauseDecodeCap and of a fallback CauseBoundAndDecodeCap: the store holds the fallback the bound
+// took while the room and the history keep the node as written, which the decode cap leaves them.
+// A write whose spelled tree's update the decode cap refuses runs again so (docs'
+// recordLiveOperation), and the history keeps the written tree.
 func (f Form) Unspelled() Form {
 	f.unspelled = true
 	return f
@@ -175,8 +178,11 @@ func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 		return DocumentSpelling{}, err
 	}
 	for index := range spelling.Losses {
-		if spelling.Losses[index].Cause == CauseNearestSpelling {
+		switch spelling.Losses[index].Cause {
+		case CauseNearestSpelling:
 			spelling.Losses[index].Cause = CauseDecodeCap
+		case CauseBound:
+			spelling.Losses[index].Cause = CauseBoundAndDecodeCap
 		}
 	}
 	spelling.Tree = valid.doc

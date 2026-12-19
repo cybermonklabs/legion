@@ -303,7 +303,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	// snapshots this tree rather than walking and rendering the document again
 	// (captureLiveTextAndAuthors), and a later margin write records it again (applyMargin). Only
 	// the transaction's next operation moves the fork, and it records its own.
-	op.write.tree, op.write.markdown, op.write.offsets = rendered.tree, rendered.markdown, rendered.offsets
+	op.write.tree, op.write.markdown, op.write.offsets, op.write.losses = rendered.tree, rendered.markdown, rendered.offsets, rendered.losses
 	if _, err := s.writeVersionTx(ctx, op.tx, op.write.artifactID, rendered, actor, nil); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
@@ -527,6 +527,10 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 	if err != nil {
 		return joinedSchemaError(err, start)
 	}
+	var losses []pmdoc.Loss
+	if took {
+		losses = written.losses
+	}
 	// A write over a tree outside the Proof schema that leaves it readable is a repair, so it
 	// necessarily changes the content a version stores, and what it leaves is weighed as a new
 	// document's rendering is (SeedText): against nothing, with no anchor marks before it and no
@@ -636,7 +640,7 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 	if op.read.warm() {
 		rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(markdown, offsets, layout), forkVector: fork.StateVector()}
 	}
-	if err := s.recordLiveOperation(ctx, &op, actor, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, contentChanged, rendering); err != nil {
+	if err := s.recordLiveOperation(ctx, &op, actor, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets, losses: losses}, contentChanged, rendering); err != nil {
 		return err
 	}
 	// A server lifecycle write (withLifecycleWrite) is no edit of the document: it credits no
@@ -1298,7 +1302,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		} else if canonical, offsets, layout, err = renderTreeWithLayout(target); err != nil {
 			return &textRefusalError{err}
 		}
-		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
+		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout, losses: spelling.Losses}
 		if !repairing && currentMarkdown == canonical {
 			unchanged = true
 			return nil
@@ -2841,7 +2845,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdo
 		}
 	}
 	outcome.Written = batch.readBack(written.Node(), markdown, offsets)
-	return outcome, written, renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout}, nil
+	return outcome, written, renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout, losses: spelling.Losses}, nil
 }
 
 // applyOpsUnconditional preserves the precondition-free edit path's existing
@@ -3614,14 +3618,17 @@ type renderedTree struct {
 	// document's advisory lock (captureLiveTextAndAuthors without a write of its own), which the
 	// version records as its update cursor; nil when the capture read none.
 	head *int64
-	// losses are what the rendering stores otherwise than tree is written where a version's capture
-	// of the room brought it within the document byte bound (withinTheBound); nil otherwise.
+	// losses are what the rendering stores otherwise than written where it is a spelling's: a
+	// write's own (spellWrite), which the write's record stages (recordLiveOperation), so a version
+	// that takes the write's rendering logs none of them again (Ledger.stageVersionLosses), or the
+	// one a version's capture of the room brought within the document byte bound (withinTheBound);
+	// nil for a render of tree as it stands.
 	losses []pmdoc.Loss
 }
 
-// versionLosses is what a version of r stores otherwise than r's tree is written: the losses of the
-// spelling its capture brought within the byte bound, or each node its rendering writes in its
-// nearest spelling (pmdoc.NearestLosses).
+// versionLosses is what a version of r stores otherwise than written: the losses of the spelling r
+// renders, its write's or the one its capture brought within the byte bound, or each node its
+// rendering writes in its nearest spelling (pmdoc.NearestLosses).
 func (r renderedTree) versionLosses() []pmdoc.Loss {
 	if r.losses != nil {
 		return r.losses

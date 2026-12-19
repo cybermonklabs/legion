@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,6 +78,16 @@ func roundTripLossLines(logs *storetest.LockedLog, path string) string {
 	return linesHolding(linesHolding(logs.String(), roundTripLossLine), "path="+path)
 }
 
+// lossField is the value of key on a loss line (logLoss), "" where the line holds none.
+func lossField(line, key string) string {
+	_, value, found := strings.Cut(line, " "+key+"=")
+	if !found {
+		return ""
+	}
+	value, _, _ = strings.Cut(strings.TrimSuffix(value, "\n"), " ")
+	return value
+}
+
 // requireLossLines fails unless the loss lines logged under path name exactly each of losses, the
 // writer and shape of one line each, with cause.
 func requireLossLines(t *testing.T, logs *storetest.LockedLog, path, cause string, losses ...string) {
@@ -86,30 +97,51 @@ func requireLossLines(t *testing.T, logs *storetest.LockedLog, path, cause strin
 		t.Fatalf("%d loss lines with path=%s, want %d:\n%s", got, path, len(losses), logs.String())
 	}
 	for _, loss := range losses {
-		if !strings.Contains(linesHolding(lines, loss), "cause="+cause) {
-			t.Fatalf("no loss line with path=%s, %s and cause=%s:\n%s", path, loss, cause, lines)
+		held := linesHolding(lines, loss)
+		if held == "" {
+			t.Fatalf("no loss line with path=%s and %s:\n%s", path, loss, lines)
 		}
+		for line := range strings.Lines(held) {
+			if got := lossField(line, "cause"); got != cause {
+				t.Fatalf("a loss line with path=%s and %s names cause=%s, want cause=%s:\n%s", path, loss, got, cause, lines)
+			}
+		}
+	}
+}
+
+// requireLossCauses fails unless the loss lines logged under path name each node once, and are,
+// counted by their writer, shape and cause, want: a key `writer=W shape=S cause=C` for each.
+func requireLossCauses(t *testing.T, logs *storetest.LockedLog, path string, want map[string]int) {
+	t.Helper()
+	lines := linesHolding(linesHolding(logs.String(), roundTripLossLine), "path="+path+" ")
+	got := map[string]int{}
+	blocks := map[string]bool{}
+	for line := range strings.Lines(lines) {
+		got["writer="+lossField(line, "writer")+" shape="+lossField(line, "shape")+" cause="+lossField(line, "cause")]++
+		blocks[lossField(line, "block")] = true
+	}
+	if !maps.Equal(got, want) || len(blocks) != strings.Count(lines, roundTripLossLine) {
+		t.Fatalf("the loss lines under path=%s are %v over %d blocks, want %v, one line a node:\n%s", path, got, len(blocks), want, lines)
 	}
 }
 
 // requireBothCauses fails unless the loss lines logged under path are, and are only, one for each
 // of a near-cap history's HTML values (nearCapHTML) with cause=decode-cap, and one for a title with
-// cause=bound.
+// cause=bound+decode-cap: the bound took the title's fallback for the store, and the decode cap
+// left the room and the history the title as written.
 func requireBothCauses(t *testing.T, logs *storetest.LockedLog, path string) {
 	t.Helper()
-	lines := linesHolding(linesHolding(logs.String(), roundTripLossLine), "path="+path+" ")
-	html := strings.Count(linesHolding(linesHolding(lines, "writer=html"), "cause=decode-cap"), roundTripLossLine)
-	titles := strings.Count(linesHolding(linesHolding(lines, "writer=title"), "cause=bound"), roundTripLossLine)
-	if html != nearCapHTML || titles != 1 || strings.Count(lines, roundTripLossLine) != nearCapHTML+1 {
-		t.Fatalf("%d HTML lines with cause=decode-cap and %d title lines with cause=bound under path=%s, want %d and 1 alone:\n%s", html, titles, path, nearCapHTML, lines)
-	}
+	requireLossCauses(t, logs, path, map[string]int{
+		"writer=html shape=not-one-construct cause=decode-cap": nearCapHTML,
+		"writer=title shape=line-break cause=bound+decode-cap": 1,
+	})
 }
 
 // requireNamedLossVersion fails unless the latest version of a near-cap room holding the link title
 // title reads back as the room's tree with the losses the row names (withNamedLosses), is two bytes
 // short of the byte bound, as the base's bytes of the room are, and the room and the stored history
-// keep the HTML values and the title as written.
-func requireNamedLossVersion(t *testing.T, service *Service, artifactID, title string) {
+// keep the title, and where html is set the HTML values, as written.
+func requireNamedLossVersion(t *testing.T, service *Service, artifactID, title string, html bool) {
 	t.Helper()
 	room := pmdoc.StripAnchorMarks(liveTree(t, service, artifactID))
 	stored := latestVersionMarkdown(t, service, artifactID)
@@ -120,7 +152,7 @@ func requireNamedLossVersion(t *testing.T, service *Service, artifactID, title s
 		t.Fatalf("the version stores %d bytes, want %d, within the bound", len(stored), pmdoc.MaxDocumentBytes-2)
 	}
 	for name, tree := range map[string]*pmdoc.Node{"room": room, "history": nearCapStoredTree(t, service, artifactID)} {
-		if !holdsHTML(tree, "~~~") || !holdsTitle(tree, title) {
+		if html && !holdsHTML(tree, "~~~") || !holdsTitle(tree, title) {
 			t.Fatalf("the %s lost the written HTML value or title", name)
 		}
 	}
@@ -723,7 +755,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 				}); err != nil {
 					t.Fatalf("insert: %v", err)
 				}
-				requireNamedLossVersion(t, service, artifactID, title)
+				requireNamedLossVersion(t, service, artifactID, title, true)
 				requireBothCauses(t, logs, "edit")
 				// A browser's edit of the inserted paragraph, which keeps the document's bytes, leaves
 				// the next settlement a read whose repair would pass the cap: it versions the read's
@@ -738,11 +770,68 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 				if after := versionNumber(t, service, artifactID); after != versions+1 {
 					t.Fatalf("the next settlement wrote version %d, want %d", after, versions+1)
 				}
-				requireNamedLossVersion(t, service, artifactID, title)
+				requireNamedLossVersion(t, service, artifactID, title, true)
 				requireBothCauses(t, logs, "settlement")
 				requireHistoryKept(t, service, artifactID, head)
 			})
 		}
+		// The same insert where an HTML value after the title is the document's last shape: from the
+		// document's end the bound takes that value's fallback, and the title keeps its faithful
+		// spelling. The write logs that value once, with its fallback's shape, and a version in its
+		// transaction stores the write's rendering, so it logs no node the write logged.
+		for _, version := range versionWrites {
+			t.Run("an insert at the byte bound whose HTML value takes its fallback, then a "+version.path, func(t *testing.T) {
+				service, artifactID, logs := roundTripService(t)
+				written := nearCapHistory(t, service, artifactID, insertRoom(t, parsed(t, "Inserted.\n").Children[0]), nearBoundText(), titledParagraph("a\n\nb"), htmlAfterText())
+				inserted := paddedParagraph(t, written, "Inserted", pmdoc.MaxDocumentBytes-2, namedLossRendering)
+				head := historyHeadOf(t, service, artifactID)
+				if err := joinedWrite(service, func(ctx context.Context) error {
+					if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: inserted + "\n"}}, alice, nil); err != nil {
+						return err
+					}
+					return version.write(ctx, service, artifactID)
+				}); err != nil {
+					t.Fatalf("insert and %s: %v", version.path, err)
+				}
+				requireLossCauses(t, logs, version.path, nil)
+				requireLossCauses(t, logs, "edit", map[string]int{
+					"writer=html shape=not-one-construct cause=decode-cap":    nearCapHTML,
+					"writer=html shape=paragraph-text cause=bound+decode-cap": 1,
+				})
+				requireHistoryKept(t, service, artifactID, head)
+			})
+		}
+		// A browser wrote a link title holding a blank line, the document's only shape. The insert
+		// takes the base's bytes of the document to two short of the bound, so the title's fallback
+		// brings this build's faithful spelling within it, and that fallback's rewrite of the title
+		// passes the cap where the insert as written does not: the write runs unspelled within the
+		// bound, and the next settlement, whose repair would rewrite the title past the cap too,
+		// versions that rendering of its read. Each logs the title once with both causes: the bound
+		// gave the store the fallback, and the decode cap left the room and the history the title as
+		// written.
+		t.Run("an insert at the byte bound whose only shape is a title, its fallback past the cap", func(t *testing.T) {
+			service, artifactID, logs := roundTripService(t)
+			const title = "a\n\nb"
+			written := nearCapHistoryHolding(t, service, artifactID, 0, titleFallbackRoom(t, parsed(t, "Inserted.\n").Children[0]), nearBoundText(), titledParagraph(title))
+			inserted := paddedParagraph(t, written, "Inserted", pmdoc.MaxDocumentBytes-2, namedLossRendering)
+			head := historyHeadOf(t, service, artifactID)
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: inserted + "\n"}}, alice, nil)
+				return err
+			}); err != nil {
+				t.Fatalf("insert: %v", err)
+			}
+			titleLoss := map[string]int{"writer=title shape=line-break cause=bound+decode-cap": 1}
+			requireLossCauses(t, logs, "edit", titleLoss)
+			versions := versionNumber(t, service, artifactID)
+			settleBrowserWrite(t, service, artifactID)
+			if after := versionNumber(t, service, artifactID); after != versions+1 {
+				t.Fatalf("the next settlement wrote version %d, want %d", after, versions+1)
+			}
+			requireNamedLossVersion(t, service, artifactID, title, false)
+			requireLossCauses(t, logs, "settlement", titleLoss)
+			requireHistoryKept(t, service, artifactID, head)
+		})
 		t.Run("a settlement at the cap", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)
 			written := nearCapHistory(t, service, artifactID, nil)
@@ -769,7 +858,8 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		// A browser's paragraph takes this build's faithful spelling of the document two bytes past
 		// the byte bound, so the read's spelling within it takes the title's fallback. The capped
 		// settlement versions that spelling, which fits as the base's own bytes do, the room as
-		// written, and logs what it stores: each HTML value at the decode cap, the title at the bound.
+		// written, and logs what it stores: each HTML value at the decode cap, the title at both the
+		// bound and the decode cap.
 		t.Run("a settlement at the cap of a document past the byte bound", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)
 			written := nearCapHistory(t, service, artifactID, func(*pmdoc.Node) int { return 16 }, nearBoundText(), titledParagraph("a\n\nb"))
@@ -781,7 +871,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			})
 			waitForLandedAppends(t, service, artifactID)
 			settleBrowserWrite(t, service, artifactID)
-			requireNamedLossVersion(t, service, artifactID, "a\n\nb")
+			requireNamedLossVersion(t, service, artifactID, "a\n\nb", true)
 			requireBothCauses(t, logs, "settlement")
 		})
 		t.Run("a settlement whose estimate passes the cap and whose repair fits", func(t *testing.T) {
@@ -791,7 +881,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			if holdsHTML(liveTree(t, service, artifactID), "~~~") {
 				t.Fatal("the room still holds the HTML value, want it repaired")
 			}
-			if lines := linesHolding(logs.String(), "cause=decode-cap"); lines != "" {
+			if lines := linesHolding(linesHolding(logs.String(), roundTripLossLine), "decode-cap"); lines != "" {
 				t.Fatalf("a repair that fits logged the decode cap:\n%s", lines)
 			}
 			requireLossLines(t, logs, "settlement-repair", "nearest-spelling", "writer=html shape=not-one-construct")
