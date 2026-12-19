@@ -20,18 +20,21 @@ func TestABudgetHeldReadinessReadAtConclusionWaitsAndResumes(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-	r.step(t)
-	held := true
+	pr := &r.readiness.Snapshot.PullRequests[0]
+	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
+	held, reads := true, 0
 	r.b.Results = func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+		reads++
 		if held {
 			return mergebot.IssueResults{}, budgetHeld
 		}
 		return mergebot.IssueResults{Read: true}, nil
 	}
+	r.step(t)
 	r.g.jobs[100] = greenStagingJobs()
 	r.step(t)
-	if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() {
-		t.Fatalf("a readiness read the bot's GitHub budget held ended the staging: %+v", st)
+	if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() || reads == 0 {
+		t.Fatalf("a readiness read the bot's GitHub budget held (%d reads) ended the staging: %+v", reads, st)
 	}
 	held = false
 	r.step(t)
