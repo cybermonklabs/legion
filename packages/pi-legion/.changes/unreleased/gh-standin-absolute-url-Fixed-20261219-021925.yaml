@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    The skill-scenario gh stand-in reads a `gh api` endpoint written as GitHub's absolute URL (`https://api.github.com/graphql`, `https://api.github.com/repos/...`) as the relative path gh sends. A GraphQL query through the absolute URL is a read, no longer a write that a world's last route answers with a fake `404 Not Found`. A world's route for the path answers the absolute form too, and a mutation keeps its enqueue mark. The call is recorded as written.
+time: 2026-12-19T02:19:25Z
+custom:
+    Issue: INFRA-9282

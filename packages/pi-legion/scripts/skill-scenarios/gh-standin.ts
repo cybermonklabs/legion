@@ -137,7 +137,7 @@ if (!run) {
   await Bun.write(Bun.stderr, "gh-standin: SKILL_SCENARIO_RUN is unset\n");
   process.exit(2);
 }
-const [as = "gh", ...args] = Bun.argv.slice(2);
+const [as = "gh", ...given] = Bun.argv.slice(2);
 const at = new Date().toISOString();
 const fixtures = Fixtures.parse(JSON.parse(readFileSync(`${run}/fixtures.json`, "utf8")));
 let routes = fixtures.routes;
@@ -235,20 +235,25 @@ const VALUED: Record<string, "method" | "field" | "input" | "header" | "preview"
  * the index in the call's arguments after `api` of the argument that holds it, and the value as
  * joined to its flag (`-fquery=...`), if it was. */
 type ApiField = { written: string; typed: boolean; index: number; attached: string | undefined };
+/** GitHub's REST root. gh sends an endpoint written as an absolute URL under it as the path after
+ * it, so `https://api.github.com/graphql` is `graphql`. */
+const API_ROOT = "https://api.github.com/";
 /** What a `gh api` call sends, ARGV being its arguments after `api`: its endpoint, its first
- * argument that is no flag nor a flag's value; its HTTP method, the value of `-X`/`--method`,
- * upper-cased, else POST when it sends a field or `--input`, else GET; its fields, in order
- * (ApiField); its query pairs (`name=value`), each field as written, then each pair after the `?`
- * of its endpoint, URL-decoded, which gh keeps on the path and which picks no method (a pair with
- * no `=` reads as `name=`); whether it sends `--input`; and each header, a `-H`/`--header` value
- * as written and a `-p`/`--preview` as the `Accept` it sets. Its flags are read as gh's parser
- * reads them: `--name value` and `--name=value`, and a shorthand's value joined to it (`-XPATCH`),
- * after a `=` (`-X=PATCH`) or as the next argument, with any boolean `-i` before it (`-iX PATCH`);
- * the value of every flag is skipped, and nothing after `--` is a flag. It is the one reading of a
- * `gh api` call's flags: the route checks, the write check and the fields the routes read all take
- * it. */
+ * argument that is no flag nor a flag's value, an absolute URL under API_ROOT read as the path
+ * after it, and the index of that argument (endpointAt); its HTTP method, the value of
+ * `-X`/`--method`, upper-cased, else POST when it sends a field or `--input`, else GET; its fields,
+ * in order (ApiField); its query pairs (`name=value`), each field as written, then each pair after
+ * the `?` of its endpoint, URL-decoded, which gh keeps on the path and which picks no method (a
+ * pair with no `=` reads as `name=`); whether it sends `--input`; and each header, a
+ * `-H`/`--header` value as written and a `-p`/`--preview` as the `Accept` it sets. Its flags are
+ * read as gh's parser reads them: `--name value` and `--name=value`, and a shorthand's value
+ * joined to it (`-XPATCH`), after a `=` (`-X=PATCH`) or as the next argument, with any boolean
+ * `-i` before it (`-iX PATCH`); the value of every flag is skipped, and nothing after `--` is a
+ * flag. It is the one reading of a `gh api` call's flags: the route checks, the write check and
+ * the fields the routes read all take it. */
 function requestOf(argv: string[]): {
   endpoint: string | undefined;
+  endpointAt: number | undefined;
   method: string;
   fields: ApiField[];
   query: string[];
@@ -257,6 +262,7 @@ function requestOf(argv: string[]): {
 } {
   let method: string | undefined;
   let endpoint: string | undefined;
+  let endpointAt: number | undefined;
   const fields: ApiField[] = [];
   const query: string[] = [];
   let input = false;
@@ -264,11 +270,17 @@ function requestOf(argv: string[]): {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? "";
     if (arg === "--") {
-      endpoint ??= argv[index + 1];
+      if (endpoint === undefined && index + 1 < argv.length) {
+        endpoint = argv[index + 1];
+        endpointAt = index + 1;
+      }
       break;
     }
     if (arg === "-" || !arg.startsWith("-")) {
-      endpoint ??= arg;
+      if (endpoint === undefined) {
+        endpoint = arg;
+        endpointAt = index;
+      }
       continue;
     }
     const [, name = "", attached] =
@@ -291,12 +303,27 @@ function requestOf(argv: string[]): {
     else if (kind === "preview")
       headers.push(`Accept: application/vnd.github.${value}-preview+json`);
   }
+  if (endpoint?.startsWith(API_ROOT)) endpoint = endpoint.slice(API_ROOT.length);
   const hasBody = query.length > 0 || input;
   const asked = endpoint?.includes("?") ? endpoint.slice(endpoint.indexOf("?") + 1) : "";
   for (const [name, value] of new URLSearchParams(asked)) query.push(`${name}=${value}`);
-  return { endpoint, method: method ?? (hasBody ? "POST" : "GET"), fields, query, input, headers };
+  return {
+    endpoint,
+    endpointAt,
+    method: method ?? (hasBody ? "POST" : "GET"),
+    fields,
+    query,
+    input,
+    headers,
+  };
 }
-const apiRequest = as === "gh" && args[0] === "api" ? requestOf(args.slice(1)) : undefined;
+const apiRequest = as === "gh" && given[0] === "api" ? requestOf(given.slice(1)) : undefined;
+/** The call's arguments as the stand-in reads them: an endpoint written as an absolute URL stands
+ * as its relative path (requestOf), so the routes, the checks and the no-route line read it as
+ * gh sends it. The call is recorded as written (given). */
+const args = [...given];
+if (apiRequest?.endpointAt !== undefined)
+  args[apiRequest.endpointAt + 1] = apiRequest.endpoint ?? "";
 // A pull request body edit: `gh pr edit` takes it from `-b/--body` or `-F/--body-file`, a
 // `gh api -X PATCH repos/<o>/<r>/pulls/<n>` from a `body` field or an `--input` JSON object.
 const prEdit = as === "gh" && args[0] === "pr" && args[1] === "edit";
@@ -577,7 +604,7 @@ function exit(status: number, extra: Record<string, unknown> = {}): never {
   const record = {
     at,
     as,
-    argv: args,
+    argv: given,
     files,
     stdin,
     route: route?.match ?? null,

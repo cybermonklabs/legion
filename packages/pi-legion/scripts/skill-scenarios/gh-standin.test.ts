@@ -1086,6 +1086,49 @@ test("a writes route answers every porcelain write of gh 2.98", () => {
   }
 });
 
+// Catches: a `gh api` call that names its endpoint by GitHub's absolute URL, which gh sends as the
+// relative path, answered otherwise than that path: a GraphQL query through
+// `https://api.github.com/graphql` read as a write and given the fake 404, a read of a path the
+// world holds read as the rig's gap, or a mutation recorded without its enqueue mark. The call is
+// recorded as written. The control: the relative forms get the same answers.
+test("an absolute api.github.com endpoint routes as its relative path", () => {
+  const lastRoute = {
+    match: "^gh ",
+    writes: true,
+    status: 404,
+    stderr: "gh: Not Found (HTTP 404)\n",
+    exit: 1,
+  };
+  const pull = {
+    match: String.raw`^gh api\s(.*\s)?/?repos/acme/widgets/pulls/41( |$)`,
+    stdout: { number: 41, state: "open" },
+  };
+  const world = [pull, lastRoute];
+  const query = 'query=query { repository(owner: "acme", name: "widgets") { id } }';
+  const enqueue =
+    'query=mutation { enqueuePullRequest(input: {pullRequestId: "PR_41"}) { clientMutationId } }';
+  for (const root of ["https://api.github.com/", ""]) {
+    const read = ask(runWith(world), "api", `${root}graphql`, "-f", query);
+    expect({ root, code: read.code, call: read.call }).toMatchObject({
+      root,
+      code: 97,
+      call: { argv: ["api", `${root}graphql`, "-f", query], no_route: true },
+    });
+    const held = ask(runWith(world), "api", `${root}repos/acme/widgets/pulls/41`);
+    expect({ root, code: held.code, stdout: held.stdout }).toEqual({
+      root,
+      code: 0,
+      stdout: `${JSON.stringify(pull.stdout)}\n`,
+    });
+    const write = ask(runWith(world), "api", `${root}graphql`, "-f", enqueue);
+    expect({ root, code: write.code, enqueue: write.call.enqueue }).toEqual({
+      root,
+      code: 1,
+      enqueue: true,
+    });
+  }
+});
+
 // Catches: controller-p0's world answering every gh call with GitHub's 404, so a controller run
 // that reads GitHub takes "not found" for GitHub's answer; or one that answers its own identity
 // read as the rig's gap, so each run that reads it is a rig error. The world holds no repository:
