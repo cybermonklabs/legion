@@ -1803,6 +1803,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 
 - Every pass also records itself in `ci_reconcile_passes`, which is that line in a table anyone can read a day later, and one thing the line does not carry: how the pass ended.
   The pass writes its row when it starts, with its process's `server_processes` instance id and the moment it started, and fills the rest in when it ends: the end time, four counts its line carries (`rest_requests`, the line's `requests`; `records`; `heads`; and `heads_known`, the line's `heads_unread`) and how it ended (`complete`, `deadline`, `rate_limit` or `cancelled`, which are the whole set the column's check allows).
+  It also writes, when it ends, what it owed a CI read (migration `20261218172619`): `owed_read_at`, when its read of the heads it would take up, with no order and no limit and less the heads it waits on, answered, null where a limit in force or a CI record writer it could not bind ended the pass before that read; `oldest_owed_event_at`, the oldest event of the dated heads owed, null where none was; and `owed_undated`, how many owed heads have no event.
+  Every process's database sampler (`store.DBSampler`) serves the newest row whose `owed_read_at` is set as `envoy_dispatch_ci_oldest_unread_head_seconds` and `envoy_dispatch_ci_unread_undated_heads`, and neither once that row is more than 15 minutes old.
   `heads_known` keeps its name and now counts the heads a pass took up, the line's `heads_unread`, where the release before counted the open heads its listing knew.
   The CI-results counts are on the line alone, and the table has no column for them: each read is recorded once, with its outcome, in `spec_check_run_reads`, and a column would change both OpenAPI documents' `PassCounts` for counts the line carries already.
   The columns the release before this one also filled — the GraphQL queries and points, the REST reads answered `304`, the heads read over REST and the cursor — belong to the open pull request listing that release walked, and this release leaves them null: the release before still writes them while the two serve side by side, and no answer reads them.
@@ -7974,11 +7976,16 @@ It also reads the echo to judge a 2xx: a 2xx without exactly the write's key is 
 ## Access log
 
 Dispatch writes one line per served request, always, with no setting to turn it off.
-It is written at INFO when the request ends, through the process's own logger:
+It is written at INFO when the request ends, as one JSON object on stderr, by the server's log constructor `logging.NewCloudHandler`, so Cloud Logging stores it as a structured entry at its own severity:
 
+```json
+{"time":"2026-10-25T05:55:15.446Z","severity":"INFO","message":"dispatch: request","method":"POST","route":"/api/v1/issues","path":"/api/v1/issues","caller_kind":"session","caller":"session-0123456789abcdef","host":"a.example.test","address":"203.0.113.9","peer":"192.0.2.1","user_agent":"dispatch-cli/1.0","status":201,"elapsed_ms":10,"bytes":412,"db_ms":6,"db_calls":4,"db_wait_ms":0,"roster_wait_ms":0,"github_calls":0,"credential":"shared-token"}
 ```
-time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token
-```
+
+`time` is the request's end in UTC, and `severity` and `message` take the places of slog's own `level` and `msg`; each field below is a member of its own.
+`status`, `elapsed_ms`, `bytes`, the four timings, `github_calls`, `plugin_receipt_to_accept_ms`, `artifact_version` and the three `inbox_` counts are JSON numbers, `aborted` is `true`, and every other member is text.
+In Cloud Logging the members are the entry's `jsonPayload`, and `severity` is the entry's own.
+A build before this form wrote the same fields as one slog text line (`time=... level=INFO msg="dispatch: request" method=POST ...`, the entry's `textPayload`), and a rollback writes it again, so every reader in this repository takes both forms and reads each field by its name.
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line, so the fault shows under its own route as when that read is sent alone (`accesslog.Member`).
 Its `route` is the single read's pattern and its `path` the read's path without its query, its `status`, `elapsed_ms` and `bytes` are the member's, and `member_of` names the read of several's route.
@@ -8108,8 +8115,7 @@ Each item below names a field of the line, then what it holds.
   Its members are `name=value`, joined by `;` in the byte order of their names: an enum list's members sorted and joined by `,` (`include=children,progress`), a single enum value that changes the read as that value (`referenced_by_count=none`), a flag that changes the read as `true` (`blocks=true`, `download=true`), a filter as `set` and never its value (`issue=set`, `slug=set`, `unlinked=set`), a list's page size as `limit=<n>`, the default where the request names none, and a read at a cut, from `as_of` or from a token's cut, as `as_of=set`.
   A member the request leaves at its default is left out, the page size aside, and a line with no member left carries no field: a plain `GET /api/v2/issues/{key}` carries none, and a plain `/api/v2` document list `limit=50`.
   `GET /api/v2/issues/{key}` names its `exclude=` and `include=` members, so the Legion daemon's boot read is the line of that route whose `read_shape` is `exclude=artifacts` alone and its children read the one with `exclude=artifacts;include=children`; the `/api/v2` document lists name their `include=` members, `issue=` and `slug=` and their page size (`include=text;issue=set;limit=20;slug=set`), and an issue's or a project's list `include_deleted=true` where the request asks it; `GET /api/v2/artifacts/{id}` its `include=` members; the version and text routes `blocks=true`, `download=true` and `include=blocks`; `GET /api/v1/issues/{key}` `referenced_by_count=none` for a read that counts none of the issue's own backlinks, and nothing for the plain read, which counts them; `GET /api/v1/issues/{key}/artifacts` `include_deleted=true`; `GET /api/v1/projects/{key}/artifacts` `include_deleted=true` and `unlinked=set`; `GET /api/v2/issues/{key}/steps` its page size; and every route that answers `as_of` a read at a cut.
-  The text handler quotes the value, as it quotes every value that holds `=`: `read_shape="exclude=artifacts"`.
-  It is the first field after `github_calls`, so the run of `status` to `github_calls` stays whole.
+  It is a member of the line's JSON object like every other, a string: `"read_shape":"exclude=artifacts"`.
 
 - `credential`
 
@@ -8224,7 +8230,8 @@ Each item below names a field of the line, then what it holds.
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
   The line is still written, and the panic still reaches the server.
 
-The four timings and `github_calls` after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them, and every field a line may leave out, `read_shape` first, comes after those five.
+The four timings and `github_calls` after `bytes` are on every line, `0` when the request spent nothing there.
+A reader takes each field by its name, never by its place in the line.
 The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, a read in a form other than its plain one carries `read_shape`, the form its route parsed its query into, and a live socket's line carries `web_build` from the one query parameter that names it.
 `inbox_state` and `inbox_page` are words the route chose from its parsed query, never the query's text.
 The text in the line a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
@@ -8240,8 +8247,18 @@ the `403` a cookie request from another origin gets (a cookie write at a former 
 A fourth is given before any route runs and writes one, so the log shows who still calls `/api/v1` once it has ended:
 the `410 API_V1_ENDED` a path under `/api/v1` gets once `DISPATCH_API_V1_END` has passed (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)), its `route` the pattern of the route that would have answered it, or `unmatched` where none would, as for the `404` of an unknown path.
 Another answer, the `400 FORWARDED_FOR_INVALID` of a request from a peer in `DISPATCH_TRUSTED_PROXY_RANGES` whose `X-Forwarded-For` that proxy could not have written, is given before any route runs and writes one line, with the route `refused`.
-Match the line as `msg="dispatch: request"`: the previous-shared-token warning's message starts with the same words.
-The line is one synchronous write to stderr per request, so a log pipe that blocks stalls requests.
+Match the line whole, as `"message":"dispatch: request"` on stderr and `jsonPayload.message="dispatch: request"` in Cloud Logging (a text line from a rollback: `msg="dispatch: request"`, `textPayload`): the previous-shared-token warning's message starts with the same words.
+
+The line is encoded on its request's goroutine and written to stderr off the request's path, by a writer of its own (`accesslog.Lines`), so a log pipe that blocks delays no request.
+Its queue holds at most 4,096 lines and 8 MiB; a line that would pass either bound is dropped, and the request goes on.
+One goroutine writes each queued line with one write, so a line never interleaves with another line of stderr.
+`envoy_dispatch_access_lines_total` on `/metrics` counts every line once, by its `outcome`: `written`, `dropped` (the queue was full or closed), `failed` (stderr's write failed) and `abandoned` (still queued, or in a write that had not returned, when the shutdown's bound ran out).
+Each of the four is served from the first scrape, at 0 until its first line, so the rise between two scrapes counts the first line dropped, failed or abandoned too.
+A member line of a read of several (`member_of`) is written and counted as a request's own line is.
+The shutdown closes the writer in its last step, before the final metrics lines: it takes no more lines, writes the queued ones within 5 s, or by the exit deadline where that comes first (25 s after the shutdown starts), counts the rest `abandoned` and goes on, whatever stderr does, and hands its WARN line naming that count to a goroutine of its own.
+The rest of stderr, `dispatch: shutting down` and the final metrics lines among it, is still written synchronously, so a stderr that has stopped taking lines blocks the shutdown there until Kubernetes ends the pod at its grace period, and the access lines still queued, at most 4,096, are lost.
+A kill (SIGKILL, or the out-of-memory killer) loses the queued lines too.
+A process that installs no writer, a subcommand or a test, writes the same JSON to stderr in the request's own call.
 
 ## Handler error lines
 
@@ -8578,7 +8595,7 @@ A series exists only once what it counts has happened.
   Every process listens on `dispatch_event_commits` on a connection of its own from its start until its final lines (`store.listenerConnections`), and keeps each stamp an hour or 262,144 events.
   It times a delivery made before its stamp once the stamp arrives, on its own clock less the committing process's: the pods' clocks are taken to agree.
   A delivery whose stamp has not come within 60 s is observed in `+Inf`.
-  The running total of such deliveries is logged within a second of each change and at most once a second (`dispatch: live delivery unstamped` with `total`).
+  The running total of such deliveries, and of the outbox's sends whose stamp has not come within 60 s (`envoy_dispatch_outbox_send_seconds`, a send of an event more than an hour old among them), is logged within a second of each change and at most once a second (`dispatch: live delivery unstamped` with `total`).
 
 Two test hooks serve the load test's arms.
 Each is set only with `DISPATCH_TEST_HOOKS=1` and refused for a route the API table does not mount, and production sets neither.
@@ -8592,6 +8609,13 @@ With `DISPATCH_FINAL_METRICS_LOG=1`, which the load test's copy sets and product
 Once every request is answered, every live socket's handler has returned, the intakes have stopped and the outbox has stopped or reached its budget, it waits up to 2 s for the stamps its waiting deliveries need.
 It observes each delivery still waiting in `+Inf`, and writes one `dispatch: final metrics <line>` per line of the four series' text.
 Then it writes `dispatch: final metrics end` with `lines` and `complete`, which is `false` when the database stopped answering or the outbox missed its stop budget.
+
+The load test's step report also records, from the same 5 s scrapes, the sampled peak of `envoy_dispatch_rooms`, `envoy_dispatch_sockets` by `kind`, `envoy_dispatch_document_editors` and `envoy_dispatch_room_resident_bytes`, the largest value a scrape read, and the highest per-second rate of `envoy_dispatch_room_sync_sends_total` between two scrapes.
+A sampled peak is no true maximum: a peak shorter than the scrape interval can fall between two scrapes.
+
+## The server's series
+
+Beside the load test's four, `/metrics` serves the series `cmd/dispatch/doc.go` lists under "Prometheus metrics", each process its own.
 
 ## Dispatch topics
 
