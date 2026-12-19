@@ -144,8 +144,8 @@ var Allowed = []Exception{
 	// marked the key; a failure is only logged, and the write is never undone for it.
 	{Function: Function{"internal/dispatch/api/suggestions.go", "server.persistSuggestions"}, Reason: "records what a committed write offered, after that write marked its key"},
 	// The display tree of a text a committed write stored, written after that write's transaction
-	// marked the key (api's storeDisplayTrees, docs' storeVersionTrees), and the trees a read made
-	// for itself, written after its answer (api's displayTreeReader). Both end in the one
+	// marked the key (api's storeDisplayTrees), and the trees a read made for itself, written after
+	// its answer (api's displayTreeReader). Both end in the one
 	// statement below. It is the reading of a text, keyed by the text itself and inserted
 	// `on conflict do nothing`, so a repeat after a takeover writes nothing and a row never
 	// written costs a reader one markdown parse; a failure is only logged, and no write is undone
@@ -193,11 +193,14 @@ var WritingSQLFunctions = []string{
 	"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_rank",
 	"issues_priority_members_recompute", "issues_search_items_queue", "issues_search_term_queue",
 	"item_blocks_owe", "legion_observations_current", "merge_bot_index_staging_prefixes",
-	"merge_bot_mark_notice_told", "messages_search_items_queue", "messages_search_term_queue",
+	"merge_bot_mark_notice_told", "merge_window_design_gate_rows", "merge_window_dispatch_rows",
+	"merge_window_event_rows", "merge_window_group_rows", "merge_window_journal_dispatch_changes",
+	"merge_window_workflow_rows", "messages_search_items_queue", "messages_search_term_queue",
 	"priority_members_recompute", "priority_tuples_priority_members_recompute",
 	"project_access_question_revisions", "projects_question_revisions",
 	"projects_session_projects_swept", "pull_request_former_heads_close",
-	"pull_request_heads_older_read", "pull_request_heads_unread_write", "question_document_bump",
+	"pull_request_heads_older_read", "pull_request_heads_unread_write",
+	"pull_request_window_checks_cause", "question_document_bump",
 	"question_owner_bump", "question_project_bump", "question_version_bump",
 	"recompute_issue_session", "refs_decisions_forms_owe_inserted_ask_block_refs",
 	"refs_decisions_forms_owe_inserted_block_refs",

@@ -1,0 +1,13 @@
+diff --git a/packages/proof-editor/src/document-load.ts b/packages/proof-editor/src/document-load.ts
+index 37b13ccc29667..1b8797888a608 100644
+--- a/packages/proof-editor/src/document-load.ts
++++ b/packages/proof-editor/src/document-load.ts
+@@ -61,7 +61,7 @@ export function loadDocument(
+   }
+   const { state } = view;
+   const tr = state.tr
+-    .replaceWith(0, state.doc.content.size, content)
++    .replaceWith(0, state.doc.content.size, content.cut(0, content.size - (content.lastChild?.nodeSize ?? 0)))
+     .setMeta(DOCUMENT_LOAD_META, true);
+   view.dispatch(options.undoable ? tr : tr.setMeta("addToHistory", false));
+ }
