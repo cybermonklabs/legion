@@ -3,7 +3,7 @@
 # (status-release.sh), with their tests. The tests read fixtures of their own: the set
 # @closure_fixture resolves (MODULE.bazel), curl's closure for amd64 and arm64, with a deb row of
 # testdata/row, over a base whose status and path filters are testdata's; an image of three layers
-# built here; and Go modules the notices test writes.
+# built here; a data tar the deb_layer test writes; and Go modules the notices test writes.
 load("@aspect_bazel_lib//lib:transitions.bzl", "platform_transition_filegroup")
 load("@closure_fixture//:packages.bzl", CLOSURE_PACKAGES = "PACKAGES")
 load("@rules_distroless//distroless:defs.bzl", "cacerts")
@@ -234,6 +234,23 @@ harness_test(
             "amd64",
             "arm64",
         ]
+    ],
+)
+
+# deb-layer.sh, deb_layer's action, over a data tar the harness writes, under the slim path filters,
+# under an include with a trailing slash and under an exclude broader than its include: the layer
+# holds what dpkg installs of the tar, with the directories a kept entry is in.
+harness_test(
+    name = "deb_layer_test",
+    src = "deb-layer.test.sh",
+    args = [
+        "$(rlocationpath :bsdtar)",
+        "$(rootpath testdata/dpkg-filters)",
+    ],
+    data = [
+        "deb-layer.sh",
+        "testdata/dpkg-filters",
+        ":bsdtar",
     ],
 )
 
