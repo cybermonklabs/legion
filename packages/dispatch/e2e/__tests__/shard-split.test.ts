@@ -8,11 +8,13 @@
  *  The real config's placement is computed here from the units `preprocess` places its rows in,
  *  which its whole listing writes through `fixtures/units.reporter.ts` (`placementUnits`,
  *  e2e/shard-reporter.ts): most rows are a unit of their own, and the rows of each of
- *  e2e/task-form.e2e.ts's four `default` describes are one. The fixture config holds the shapes
- *  of rows the reporter must keep together against independent expectations. The listing keys
- *  each row by its title, and the reporter by its own (`rowOf`, e2e/shard-reporter.ts, which
- *  `preprocess` places every row as), so a second fixture config holds the two keys against each
- *  other in a `describe` with no title, one inside it, and a title that holds a newline. Its
+ *  e2e/task-form.e2e.ts's four `default` describes are one, as are the rows of each block that
+ *  calls `seedOncePerBlock` (e2e/block-seed.ts), which runs in `default` mode. The fixture config
+ *  holds the shapes of rows the reporter must keep together against independent expectations.
+ *  The listing keys each row by its title, and the reporter by its own (`rowOf`,
+ *  e2e/shard-reporter.ts, which `preprocess` places every row as), so a second fixture config
+ *  holds the two keys against each other in a `describe` with no title (each of
+ *  e2e/accessibility.e2e.ts's blocks is one), one inside it, and a title that holds a newline. Its
  *  reporter writes each row as `rowOf` builds it, so the keys held there are the ones
  *  `preprocess` places by.
  *

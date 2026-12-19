@@ -6,6 +6,7 @@ go_library(
         "backend.go",
         "conn.go",
         "drift.go",
+        "gateway_class.go",
         "leakcheck.go",
         "locator.go",
         "outcome.go",
@@ -34,6 +35,7 @@ go_library(
 
 go_test(
     name = "runtime_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "backend_test.go",
         "drift_test.go",

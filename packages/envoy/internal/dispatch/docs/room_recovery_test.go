@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
@@ -343,7 +344,7 @@ func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 		{"an error the classifier cannot identify", "unclassified", errors.New("a cause quoting " + marker)},
 		{"a known server fault", "document_unloadable", fmt.Errorf("%w: %s", ErrDocumentUnloadable, marker)},
 		{"a recovered panic", "panic", fmt.Errorf("%w: %s", errLoadPanic, marker)},
-		{"a database answer", "postgres sqlstate=57014", fmt.Errorf("read the document: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout: " + marker})},
+		{"a database answer", "postgres sqlstate=" + pgerrcode.QueryCanceled, fmt.Errorf("read the document: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout: " + marker})},
 		{"a document refusal", `"document is outside the Proof schema"`, fmt.Errorf("%w: %s", ErrDocSchema, marker)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
