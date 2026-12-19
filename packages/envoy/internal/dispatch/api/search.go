@@ -3505,7 +3505,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if page, hidden := emptyPageOfHiddenProjects(parameters); hidden {
 		return page, nil
 	}
-	bound = min(bound, s.keywordBound())
+	if !parameters.wordsAloneAtACut() || parameters.keywordsOnly {
+		bound = min(bound, s.keywordBound())
+	}
 	started := time.Now()
 	statement := parameters.keywordStatement()
 	var response displaymodel.SearchResponse
