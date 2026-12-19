@@ -59,10 +59,6 @@ decide() {
   exit 0
 }
 
-if jq -e '.changes.base' "$event" > /dev/null; then
-  decide no "the edit of #$number changes its base"
-fi
-
 if ! merge_base=$(gh api "repos/$repository/compare/$main_sha...$head?per_page=1" \
   --jq '.merge_base_commit.sha' 2> "$work/error") || ! [[ $merge_base =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
   decide no "GitHub's compare of main's $main_sha with the head $head named no merge base ($(head -n 1 "$work/error"))"
