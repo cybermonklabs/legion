@@ -58,6 +58,10 @@ type HistoryFillOptions struct {
 	// where it is zero: a test shortens it to see the line in a fill of a few ranges.
 	progressEvery time.Duration
 
+	// passedRetry is how long after a fill passed over an event RunHistoryFills tries it again,
+	// historyFillPassedRetry where it is zero: a test shortens it to see the retry.
+	passedRetry time.Duration
+
 	// picked runs in each range's transaction once the range has read the progress rows and picked
 	// its fill, before it takes that fill's row; holding runs once the range holds the row and its
 	// write's timeout is set, before the write; write, where it is set, runs the range's write in
@@ -266,6 +270,9 @@ func newHistoryFiller(s *Store, gate *HistoryGate, opts HistoryFillOptions, cand
 	if opts.progressEvery <= 0 {
 		opts.progressEvery = cursorFillProgressEvery
 	}
+	if opts.passedRetry <= 0 {
+		opts.passedRetry = historyFillPassedRetry
+	}
 	arms := make([]string, len(candidates))
 	for place, index := range candidates {
 		arms[place] = fmt.Sprintf(
@@ -418,12 +425,16 @@ func (f *historyFiller) step(ctx context.Context) (historyStep, error) {
 	}
 	var ended time.Time
 	var finished bool
+	// A range that writes the event its fill passed over ends the pass, so its row stops naming an
+	// event it now holds and pick takes the fill as one that no process has passed over.
 	if err := tx.QueryRow(ctx, `
 		update `+table+`
 		set cursor = $1,
 		    done = $1 >= end_id,
 		    completed_at = case when $1 >= end_id then n.now end,
-		    rest_until = n.now + (n.now - $2)
+		    rest_until = n.now + (n.now - $2),
+		    passed_at = case when passed_id <= $1 then null else passed_at end,
+		    passed_id = case when passed_id <= $1 then null else passed_id end
 		from (select clock_timestamp() as now) n
 		returning n.now, done`, to, started).Scan(&ended, &finished); err != nil {
 		return historyStep{}, fmt.Errorf("advance the %s history fill's cursor: %w", entity, err)
@@ -474,7 +485,7 @@ func (f *historyFiller) pick(rows *[len(HistoryEntities)]historyFillRow) (int, t
 	if passed < 0 {
 		return -1, 0
 	}
-	if rest := rows[passed].passedAt.Add(historyFillPassedRetry).Sub(rows[passed].now); rest > 0 {
+	if rest := rows[passed].passedAt.Add(f.opts.passedRetry).Sub(rows[passed].now); rest > 0 {
 		return -1, rest
 	}
 	return passed, 0

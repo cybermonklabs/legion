@@ -26,6 +26,7 @@
 -- artifacts at a cut keep the payload derivation (store.HistoryGate). rest_until is the time before
 -- which no range starts: each range sets it to its end plus its own time. passed_at and passed_id
 -- record the last event the fill could not write and passed over, staying owed.
+-- A range that writes that event clears both.
 create table public.artifacts_history_fill (
   singleton boolean primary key default true check (singleton),
   migration_xid xid8 not null,

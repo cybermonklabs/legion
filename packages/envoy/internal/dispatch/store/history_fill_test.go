@@ -165,6 +165,15 @@ type historyFillRecord struct {
 	passedID      *int64
 }
 
+// String reads the row's pass as its values rather than pointers, for a failure message.
+func (r historyFillRecord) String() string {
+	pass := "none"
+	if r.passedID != nil && r.passedAt != nil {
+		pass = fmt.Sprintf("event %d at %s", *r.passedID, r.passedAt.Format(time.RFC3339Nano))
+	}
+	return fmt.Sprintf("cursor %d of %d, done %t, pass %s", r.cursor, r.endID, r.done, pass)
+}
+
 func readHistoryFillRecord(t *testing.T, database *Store, entity string) historyFillRecord {
 	t.Helper()
 	var record historyFillRecord
@@ -250,11 +259,13 @@ func (h *historyRanges) all() []historyRange {
 // before Postgres sees it runs again at half its width; a running fill logs that it is filling at
 // each interval, with its cursor, rows, ranges, time and slowest range; an event the fill cannot
 // write is logged by its id while the fill stays owed and its entity stays out of the gate, and
-// the next fill then runs; the next fill's first range starts no sooner than the rest_until the
-// last range of the fill before it set; a process writes no range of a fill another process passed
-// over after it read the rows; the fill waits for the transactions older than its migration; a
-// range that loses its connection runs again whole; and so does a range whose socket closes under
-// its write, which pgx answers with a closed connection and no Postgres error.
+// the next fill then runs; a passed fill is tried again once no other fill is owed and no sooner
+// than its retry, and the range that writes the event it passed over clears the pass; the next
+// fill's first range starts no sooner than the rest_until the last range of the fill before it
+// set; a process writes no range of a fill another process passed over after it read the rows;
+// the fill waits for the transactions older than its migration; a range that loses its connection
+// runs again whole; and so does a range whose socket closes under its write, which pgx answers
+// with a closed connection and no Postgres error.
 func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), whose lines it reads, and so
 	// does each of its subtests.
@@ -721,6 +732,86 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		if issuesFinished >= linksPassed || linksPassed >= nextBegan {
 			t.Errorf("the lines come issues finished at %d, issue_links passed at %d, issue_external_links began at %d; want the fills in their order, the next after the pass",
 				issuesFinished, linksPassed, nextBegan)
+		}
+	})
+
+	t.Run("a passed fill is tried again once its retry time has come, and the range that writes its event clears the pass", func(t *testing.T) {
+		const entity = "issue_links"
+		events := repeatedHistoryEvent(historySelected[entity], 6)
+		database, ids := historyFillFixture(t, events)
+		migrateHistoryFills(t, database)
+		for _, other := range HistoryEntities {
+			if other == entity {
+				continue
+			}
+			if _, err := database.Pool.Exec(ctx, `update `+historyFillTable(other)+` set done = true`); err != nil {
+				t.Fatalf("record the %s fill done: %v", other, err)
+			}
+		}
+		refuseHistoryEvent(t, database, 3)
+		logtest.SetDefault(t, &logtest.Recorder{})
+
+		// The retry comes this long after the pass, on the database's clock, which the ranges'
+		// times are read on too: long beside the moments between the pass and the next read of the
+		// rows, so a fill tried again at once starts well before it.
+		const retry = 2 * time.Second
+		var pass, written *historyFillRecord
+		seen := &historyRanges{}
+		opts := HistoryFillOptions{Width: 2, passedRetry: retry, ranged: func(r historyRange) {
+			seen.add(r)
+			if r.entity != entity || r.from != 3 {
+				return
+			}
+			switch {
+			case r.err != nil && r.to == 3 && pass == nil:
+				// The one-id range of event 3 failed and recorded the pass: the payload is
+				// writable again from here on, as a fixed payload or code would make it.
+				record := readHistoryFillRecord(t, database, entity)
+				pass = &record
+				if _, err := database.Pool.Exec(ctx,
+					`alter table public.issue_links_history drop constraint history_fill_test_refused`); err != nil {
+					t.Fatalf("let event 3's row be written: %v", err)
+				}
+			case r.err == nil && pass != nil && written == nil:
+				record := readHistoryFillRecord(t, database, entity)
+				written = &record
+			}
+		}}
+		gate := NewHistoryGate()
+		running := testwait.Context(t)
+		runHistoryFills(running, database, gate, opts)
+		if running.Err() != nil {
+			t.Fatalf("RunHistoryFills ran until the test's bound (%v), want it to end once no fill is owed", running.Err())
+		}
+
+		if pass == nil || pass.passedID == nil || *pass.passedID != 3 || pass.passedAt == nil {
+			t.Fatalf("the fill recorded the pass %+v, want event 3 passed over", pass)
+		}
+		var retried *historyRange
+		for _, r := range seen.all() {
+			if r.entity == entity && r.from == 3 && r.err == nil {
+				retried = &r
+				break
+			}
+		}
+		switch {
+		case retried == nil:
+			t.Fatalf("no range of the %s fill wrote event 3 after its pass; the ranges: %+v", entity, seen.all())
+		case retried.started.Before(pass.passedAt.Add(retry)):
+			t.Errorf("the %s fill was tried again at %v, %v after its pass at %v, want no sooner than its retry, %v",
+				entity, retried.started, retried.started.Sub(*pass.passedAt), *pass.passedAt, retry)
+		}
+		if written == nil || written.passedAt != nil || written.passedID != nil || written.done || written.cursor != 4 {
+			t.Errorf("after the range [3, 4] the row reads %v, want cursor 4, owed, and no pass: the range wrote the event it passed over", written)
+		}
+		if record := readHistoryFillRecord(t, database, entity); !record.done || record.passedAt != nil || record.passedID != nil {
+			t.Errorf("the %s row reads %v, want done with no pass", entity, record)
+		}
+		if held := historyRowsOf(t, database, entity, ids); !slices.Equal(held, ids) {
+			t.Errorf("the history holds the rows of %v, want every event's, %v", held, ids)
+		}
+		if !gate.Done().Of(entity) {
+			t.Errorf("the gate does not hold the %s fill once it is done", entity)
 		}
 	})
 
