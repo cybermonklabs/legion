@@ -755,6 +755,22 @@ file_store_start() {
   echo "weed server pid $!, its log $dgv_store_dir/weed.log"
 }
 
+# file_store_ready runs, from the driver's checkout, the shard job's readiness for the store
+# file_store_start started, as dispatch-browser-shard-suite.sh calls it: under bash, the store's pid
+# as its one argument, the checkout as GITHUB_WORKSPACE (it sources scripts/e2e/lib/process-tree.sh
+# from there), and the store's endpoint and bucket. Since #9454 the script takes all four, and a
+# call under sh with none of them fails at once. The driver's own copy is the one that matches its
+# own store, whatever the Dispatch commit's copy expects.
+file_store_ready() {
+  set -euo pipefail
+  local pid
+  pid=$(cat "$dgv_work/weed.pid")
+  env RUNNER_TEMP="$dgv_store_dir" GITHUB_WORKSPACE="$dgv_root" \
+    DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333 \
+    DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files \
+    bash .github/scripts/dispatch-browser-wait-for-store.sh "$pid"
+}
+
 chromium_launch() {
   bun -e 'import("@playwright/test").then(({ chromium }) => chromium.launch()).then(async (b) => { console.log("chromium", b.version()); await b.close(); })'
 }
@@ -898,7 +914,8 @@ export dgv_root dgv_caller_home dgv_evidence dgv_work dgv_pg_bin dgv_pg_port dgv
 export dgv_static_dir dgv_listener_bin dgv_store_dir dgv_step_log
 export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard static_build
 export -f verified_binaries listener_build static_binaries read_connections postgres_start
-export -f file_store_start chromium_launch go_tests profile_env playwright_test pw_list pw_run
+export -f file_store_start file_store_ready chromium_launch go_tests profile_env playwright_test
+export -f pw_list pw_run
 
 echo "== driver"
 read_provenance >"$dgv_evidence/provenance.txt"
@@ -942,8 +959,7 @@ step static-binaries "$ordinary" "$envoy" static_binaries
 step connections "$every" "$envoy" read_connections
 step postgres 'c-snippet, c-github-account, c-snippet-lifetimes' "$dispatch_tree" postgres_start
 step file-store "$ordinary" "$dgv_work" file_store_start
-step file-store-ready "$ordinary" "$dispatch_tree" \
-  env RUNNER_TEMP="$dgv_store_dir" sh .github/scripts/dispatch-browser-wait-for-store.sh
+step file-store-ready "$ordinary" "$dgv_root" file_store_ready
 step chromium "$every" "$web" chromium_launch
 
 # The checks' words name their specs and the profiles they run under, and no Go test: these
