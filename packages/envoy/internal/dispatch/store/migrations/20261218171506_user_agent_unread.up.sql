@@ -206,12 +206,14 @@ $$;
 -- user_agent_unread_refresh_every_pair counts every direct pair again: the statement trigger of a
 -- truncate of user_agent_read, user_agent_state or user_agent_reply_read (20261218171508 through
 -- 20261218171510), which fires no row trigger and may have moved any pair's read mark, Clear or
--- read-by-id rows.
+-- read-by-id rows. It takes priority_members_lock before the first pair, as kept_values_settle does
+-- before its first kept row (20261218171501).
 create function user_agent_unread_refresh_every_pair() returns trigger language plpgsql as $$
 declare
   v_logins text[];
   v_sessions text[];
 begin
+  perform public.priority_members_lock_shared();
   select coalesce(array_agg(p.login order by p.login, p.session_id), '{}'),
          coalesce(array_agg(p.session_id order by p.login, p.session_id), '{}')
     into v_logins, v_sessions

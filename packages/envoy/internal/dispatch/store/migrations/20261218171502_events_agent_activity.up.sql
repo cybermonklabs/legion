@@ -21,7 +21,9 @@
 -- so it owes its session a read of its newest event, which the settle writes without a count. An
 -- update that moves an event's created_at or actor, and a delete, can move a newest event earlier
 -- or away, so those owe the old and the new actor a count. A truncate fires no row trigger: its
--- statement trigger counts again every session whose row names an activity, from what is left.
+-- statement trigger counts again every session whose row names an activity, from what is left,
+-- after it takes priority_members_lock, as kept_values_settle does before its first kept row
+-- (20261218171501).
 --
 -- Functions and triggers alone: no statement reads a row of events, the largest table a
 -- deployment holds. Its own migration, so its transaction holds that table's lock alone: create
@@ -44,6 +46,7 @@ $$;
 
 create function agent_activity_events_truncated() returns trigger language plpgsql as $$
 begin
+  perform public.priority_members_lock_shared();
   perform agent_activity_refresh(array(select session_id from agent_activity where last_activity is not null));
   return null;
 end;

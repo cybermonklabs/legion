@@ -27,7 +27,8 @@
 -- what holds a bare statement to the same.
 --
 -- A truncate fires no row trigger: its statement trigger counts again every session whose row
--- holds an open ask, from what is left.
+-- holds an open ask, from what is left, after it takes priority_members_lock, as 20261218171502's
+-- does.
 --
 -- Functions and triggers alone, in a migration of their own, as 20261218171502's are: create
 -- trigger takes SHARE ROW EXCLUSIVE on asks and reads none of its rows.
@@ -52,6 +53,7 @@ $$;
 
 create function agent_activity_asks_truncated() returns trigger language plpgsql as $$
 begin
+  perform public.priority_members_lock_shared();
   perform agent_activity_refresh(array(select session_id from agent_activity where open_asks <> 0));
   return null;
 end;

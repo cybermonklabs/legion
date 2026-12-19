@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -224,7 +226,12 @@ func storedAnchor(t *testing.T, artifactID, quote, blockID string) []byte {
 // id. It names no node, as a row of the release before the store's nodes does.
 func insertCommentAsBase(t *testing.T, runner frozenRunner, issue string, anchor []byte) string {
 	t.Helper()
-	id := uuid.NewString()
+	return insertCommentAsBaseWithID(t, runner, uuid.NewString(), issue, anchor)
+}
+
+// insertCommentAsBaseWithID is insertCommentAsBase writing the comment under id.
+func insertCommentAsBaseWithID(t *testing.T, runner frozenRunner, id, issue string, anchor []byte) string {
+	t.Helper()
 	var stored any
 	if anchor != nil {
 		stored = anchor
@@ -816,4 +823,82 @@ func TestTheAnchorArtifactsTableEqualsTheCommentsAfterEachWrite(t *testing.T) {
 			requireAnchorArtifactsKept(t, rig.database, row.name)
 		})
 	}
+}
+
+// TestAFillBatchThatADeadlockWithACommentNodesWriteEndsRunsAgain holds the boot's fill of
+// comment_anchor_artifacts (store.FillCommentAnchorArtifacts) beside refs.CommentWrite, which the
+// block-index tick and the graph backfill run in serving processes while a booting process fills,
+// and which updates many comments' rows in one statement. A batch of the fill takes its comments'
+// rows `for share` in id order; the write takes them in its update's plan order, which need not be
+// id order. Here the write's transaction holds the later of two comments first, as its update does
+// where its plan takes that row first, the batch takes the earlier and queues behind the later, and
+// the write's update then asks for the earlier: Postgres ends the batch, which began to wait first,
+// with SQLSTATE 40P01. The fill runs the batch again once the write commits and ends done, the
+// write names both comments' nodes, and comment_anchor_artifacts equals the comments' anchors.
+//
+// Negative control: fillInBatches returning a deadlocked batch's error rather than running the
+// batch again: the fill fails with SQLSTATE 40P01.
+func TestAFillBatchThatADeadlockWithACommentNodesWriteEndsRunsAgain(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	rig := newAnchorArtifactsRig(t)
+	const earlier, later = "00000000-0000-4000-8000-000000000001", "ffffffff-ffff-4fff-bfff-ffffffffffff"
+	for _, id := range []string{later, earlier} {
+		insertCommentAsBaseWithID(t, rig.database.Pool, id, rig.issue, storedAnchor(t, rig.spec, "quick", ""))
+	}
+	oweTheAnchorFill(t, rig.database)
+	var cause int64
+	if err := rig.database.Pool.QueryRow(ctx, `select max(id) from events where issue_key = $1`, rig.issue).Scan(&cause); err != nil {
+		t.Fatalf("read an event of the issue to name as the write's cause: %v", err)
+	}
+	deadlocks := databaseDeadlocks(t, rig.database)
+
+	write := beginRowTx(t, rig.database)
+	execNamed(t, write, "hold the later comment's row, as the write's update holds it where its plan takes it first",
+		`select 1 from comments where id = $1 for update`, later)
+	filled := make(chan error, 1)
+	go func() {
+		_, err := rig.database.FillCommentAnchorArtifacts(ctx)
+		filled <- err
+	}()
+	storetest.WaitForLockWaiters(t, write, 1)
+	nodes, err := refs.CommentsNamingNoNode(ctx, write, []string{earlier, later}, []int64{cause, cause})
+	if err != nil {
+		t.Fatalf("read the comments that name no node: %v", err)
+	}
+	if err := store.RunWrite(ctx, write, func(b *store.WriteBatch) error {
+		nodes.Queue(b)
+		return nil
+	}); err != nil {
+		t.Fatalf("the comment nodes' write, which asks for the earlier comment's row the batch holds: %v", err)
+	}
+	commitTx(t, write, "the comment nodes' write")
+	if err := testwait.Receive(t, "the fill beside the comment nodes' write", filled); err != nil {
+		t.Fatalf("the fill beside the comment nodes' write: %v", err)
+	}
+	testwait.Until(t, "Postgres to count the deadlock that ended the batch", func() (int64, bool) {
+		counted := databaseDeadlocks(t, rig.database)
+		return counted, counted > deadlocks
+	})
+	var named int
+	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from comments where id = any($1::uuid[]) and node_kind is not null`,
+		[]string{earlier, later}).Scan(&named); err != nil {
+		t.Fatalf("read the comments' nodes: %v", err)
+	}
+	if named != 2 {
+		t.Fatalf("%d of the two comments name their node after the write, want 2", named)
+	}
+	requireAnchorArtifactsKept(t, rig.database, "the fill and the comment nodes' write")
+}
+
+// databaseDeadlocks is how many deadlocks Postgres has ended in the test's database
+// (pg_stat_database.deadlocks).
+func databaseDeadlocks(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	var counted int64
+	if err := database.Pool.QueryRow(context.Background(),
+		`select deadlocks from pg_stat_database where datname = current_database()`).Scan(&counted); err != nil {
+		t.Fatalf("read the database's deadlock count: %v", err)
+	}
+	return counted
 }

@@ -2,7 +2,9 @@
 --
 -- Keeps 20261218171506's user_agent_unread in step with messages (dispatch://INFRA-7293): each
 -- session reply inserted under a person's direct root, each update of created_at, author,
--- in_reply_to, target or issue_key, each delete of a direct root or reply, and a truncate.
+-- in_reply_to, target or issue_key, each delete of a direct root or reply, and a truncate, whose
+-- statement trigger takes priority_members_lock before it clears the table, as kept_values_settle
+-- does before its first kept row (20261218171501).
 -- Triggers rather than writes in Go handlers for 20261218171502's reason: pods of the release
 -- before this one write messages during a rolling deploy, the end-to-end seed updates created_at
 -- and deletes messages directly, and tests insert rows in bare SQL.
@@ -41,6 +43,7 @@ $$;
 
 create function user_agent_unread_messages_truncated() returns trigger language plpgsql as $$
 begin
+  perform public.priority_members_lock_shared();
   delete from public.user_agent_unread;
   return null;
 end;
