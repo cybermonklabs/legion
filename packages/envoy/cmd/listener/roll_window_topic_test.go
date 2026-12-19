@@ -84,7 +84,8 @@ func addStreamSubject(t *testing.T, js natsgo.JetStreamContext, subject string) 
 // accepts under -timeout 0 too), whatever MaxWait the row opened its JetStream context with:
 // nats.go's default is 5 s, and on a loaded runner the server took longer to rewrite the stream's
 // subjects, so a row failed with "retire notifications.x.>: context deadline exceeded" at a step
-// that only sets its premise up.
+// that only sets its premise up. The rows here open their contexts with testnats.MaxWait already;
+// this keeps the two helpers bounded for a caller that hands them a context opened without it.
 func streamUpdateWithin(t *testing.T) natsgo.JSOpt {
 	return natsgo.Context(testnats.Context(t))
 }
