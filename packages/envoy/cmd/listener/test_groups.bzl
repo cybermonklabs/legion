@@ -418,6 +418,7 @@ GROUPS = [
         "TestResolveListenerOIDCAccounts",
         "TestResolveListenerOIDCConfig",
         "TestRetriedRefusalTakesTheBusAndConsumerRefusalsAlone",
+        "TestRoleDeadLetterOfARefusalIsNotTheLetterOfAnExpiry",
         "TestRoleDeadLetterReadStateIsOptionalAndOpen",
         "TestRoleGetHandlerReturnsLiveHolder",
         "TestRoleLaneForwardTheStreamDoesNotStoreIsDeliveryFailed",

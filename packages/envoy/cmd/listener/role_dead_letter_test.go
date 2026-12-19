@@ -338,6 +338,63 @@ func TestRoleDeadLetterReadStateIsOptionalAndOpen(t *testing.T) {
 	}
 }
 
+// TestRoleDeadLetterOfARefusalIsNotTheLetterOfAnExpiry holds the production builder of a role dead
+// letter (internal/rolenotice) to the reason of a recipient's refusal: of one unqualified notice -
+// no forward that may have reached the holder, no read state - that differs only in its reason, the
+// refusal's letter and the expiry's have different summaries and different texts, with and without
+// a known holder, in the service's letter (rolenotice.ServiceDeadLetter) and in the listener's
+// (rolenotice.ListenerDeadLetter). A refusal's notice carries no read state, so the letter's
+// summary and text are all that tell its sender the holder refused the message.
+//
+// It fails if the builder tells recipient_refused as an expiry: each refusal letter is then its
+// expiry letter.
+func TestRoleDeadLetterOfARefusalIsNotTheLetterOfAnExpiry(t *testing.T) {
+	t.Parallel()
+	const role, sender = "refusal-letter-role", "ses_refusal_letter_sender"
+	const noticeID = "role-expired:01a26a0e-7c41-7d2f-9b8e-000000004901:5d1e3a7c9b0f2468"
+	kept := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	copied := contracts.Envelope{
+		EventID: "evt_refusal_letter", Source: "agent", SourceSession: sender, Topic: contracts.RoleTopicPrefix + role,
+		DedupeKey: bus.PublishDedupePrefix + "refusal-letter-key", PayloadSummary: "a message the holder refused", TraceID: "trace-refusal-letter",
+	}
+	builders := []struct {
+		name  string
+		build func(rolenotice.Notice) contracts.Envelope
+	}{
+		{"the service's letter", func(n rolenotice.Notice) contracts.Envelope { return rolenotice.ServiceDeadLetter(n, noticeID) }},
+		{"the listener's letter", func(n rolenotice.Notice) contracts.Envelope {
+			letter, _ := rolenotice.ListenerDeadLetter(n, 9)
+			return letter
+		}},
+	}
+	for _, holder := range []string{"", "ses_refusal_letter_holder"} {
+		notice := func(reason rolenotice.Reason) rolenotice.Notice {
+			return rolenotice.Notice{
+				Role: role, Copy: copied, Key: "refusal-letter-key", KeptAt: kept, DroppedAt: kept.Add(20 * time.Minute),
+				Drop: rolenotice.Drop{Reason: reason, Holder: holder},
+			}
+		}
+		for _, builder := range builders {
+			name := builder.name + " with holder " + strconv.Quote(holder)
+			refused, expired := builder.build(notice(rolenotice.RecipientRefused)), builder.build(notice(rolenotice.Expired))
+			for _, letter := range []contracts.Envelope{refused, expired} {
+				if err := letter.Validate(); err != nil {
+					t.Fatalf("%s: the letter is no valid envelope: %v", name, err)
+				}
+				if letter.ReadState != nil {
+					t.Fatalf("%s: the letter carries read state %q, want none: the notice named none", name, *letter.ReadState)
+				}
+			}
+			if refused.PayloadSummary == expired.PayloadSummary {
+				t.Errorf("%s: a refusal's summary is an expiry's: %q", name, refused.PayloadSummary)
+			}
+			if refused.Payload == expired.Payload {
+				t.Errorf("%s: a refusal's text is an expiry's:\n%s", name, refused.Payload)
+			}
+		}
+	}
+}
+
 // roleDeadLetterFixture is where TestWriteTheRoleDeadLetterFixture writes the dead letters the
 // production builder (internal/rolenotice) makes, beside the other producer-written stored role
 // notices (internal/bus's role_notice_fixtures_test.go), in their shape, for the session readers of
