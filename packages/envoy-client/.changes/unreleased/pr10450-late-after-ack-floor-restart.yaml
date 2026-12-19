@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A copy of a frame the session still holds unwritten is late when it comes back, whatever its
+  `Envoy-Delivered` says. The relay's restart at the ack floor creates the session's consumer
+  again, which counts from 1, so a side question the host refused came back counted 1 and was not
+  late: claude-envoy ran it instead of passing it over, and pi-envoy started a side turn for it
+  instead of writing one inert card, as each already does for a copy counted 2. A copy is told
+  from a new message by its stored time, so a new message the stream stored at a held sequence,
+  after its sequences went back under the same identity, is not late. A held frame answered
+  `done` as already written or not followed no longer holds the resume point below it. The
+  `delivered` docs now say the count is the delivering consumer's own.
+time: 2026-12-18T16:45:15Z
+custom:
+    Issue: pr10450
