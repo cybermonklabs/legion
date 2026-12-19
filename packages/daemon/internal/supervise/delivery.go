@@ -2572,7 +2572,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		m.agentCopy = ""
 	}
 	send := &sending{id: d.ID, generation: generation, copy: at}
-	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced = send, send, false, "", ""
+	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.unansweredPrompt, m.replaced = send, send, false, "", "", ""
 	m.shimCopy.wrote(d.ID, generation, d.News)
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
@@ -3009,6 +3009,9 @@ const (
 	turnBySend
 	// turnByTurnTimer is the wait for an acknowledged prompt's turn (TimerTurn).
 	turnByTurnTimer
+	// turnByUnansweredPrompt is a prompt of the task whose frame was written and whose answer never
+	// came (Machine.unansweredPrompt).
+	turnByUnansweredPrompt
 	// turnByQuestion is the question a restart left (askFirst), and nothing of this machine's own.
 	turnByQuestion
 )
@@ -3058,12 +3061,14 @@ const (
 //     turn having ended in a provider error, is read the same way: nothing confirms the task, and
 //     the retry sends it again.
 //   - Otherwise the turn is taken for the task's while the wait for an acknowledged prompt's turn
-//     is armed (turnByTurnTimer), or while a restart's question stands for a task it may take
-//     (askFirst, askFirstNeverTakes; turnByQuestion), and it credits the one rule's news
-//     (creditNews) where an acknowledged prompt carried news, as the copy the delivery holds says
-//     (Delivery.Carried), and none where no prompt was acknowledged. A confirmation the question
-//     alone makes rests on no word of its prompt (confirmByQuestion). A turn a replay names by the
-//     pending id credits the same, and is that prompt's turn, in no doubt.
+//     is armed (turnByTurnTimer), while the task's last send wrote its prompt and had no answer
+//     within its wait (Machine.unansweredPrompt; turnByUnansweredPrompt), or while a restart's
+//     question stands for a task it may take (askFirst, askFirstNeverTakes; turnByQuestion), and it
+//     credits the one rule's news (creditNews) where an acknowledged prompt carried news, as the
+//     copy the delivery holds says (Delivery.Carried), and none where no prompt was acknowledged.
+//     The unanswered prompt and the question each rest on no word of the prompt's, so the
+//     confirmation either makes is in doubt (confirmInDoubt). A turn a replay names by the pending
+//     id credits the same, and is that prompt's turn, in no doubt.
 //
 // Every branch that credits news takes it from creditNews, the one decision of what a turn is
 // credited with; the branches decide only whether it is credited at all.
@@ -3080,6 +3085,9 @@ func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis
 	news = m.acknowledgedNews(p)
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
 		return news, turnByTurnTimer
+	}
+	if p != nil && m.unansweredPrompt == p.ID {
+		return news, turnByUnansweredPrompt
 	}
 	if m.askFirst && (p == nil || !m.askFirstNeverTakes(ctx, *p)) {
 		return news, turnByQuestion
@@ -3099,19 +3107,27 @@ func (m *Machine) acknowledgedNews(p *Delivery) []byte {
 	return m.creditNews(p)
 }
 
-// confirmByQuestion confirms the pending task with news (confirmCarrying) on the word of the
-// question a restart left alone (turnByQuestion): a turn that names no prompt, with no send or
-// prompt of this machine's own outstanding and no wait for a prompt's turn armed (beginTurn), or
-// the agent's answer that it is streaming (sendPending). Such a turn may be another input's, so
-// the confirmation is in doubt as one a build from the store finds with no result recorded is
-// (doubtConfirmation, event "restart question"): it waits for the task's own result, and the task
-// goes out again if none comes within the bound (TimerRestoredResult). The doubt is recorded
-// wherever the confirmation stands in memory, its write landed or owed; a write the rule refuses
-// builds the machine again over the row, which holds no confirmation.
+// confirmByQuestion confirms the pending task with news on the word of the question a restart left
+// alone (turnByQuestion): a turn that names no prompt, with no send or prompt of this machine's
+// own outstanding and no wait for a prompt's turn armed (beginTurn), or the agent's answer that it
+// is streaming (sendPending). Its confirmation is in doubt (confirmInDoubt).
 func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
+	return m.confirmInDoubt(ctx, news, doubtEventQuestion)
+}
+
+// confirmInDoubt confirms the pending task with news (confirmCarrying) on a basis that is no word
+// of the agent's about the task's prompt, event naming it (restoredDoubt.event): the question a
+// restart left (confirmByQuestion), or a prompt whose frame was written and whose answer never
+// came (turnByUnansweredPrompt). Such a turn may be another input's, so the confirmation is in
+// doubt as one a build from the store finds with no result recorded is (doubtConfirmation): it
+// waits for the task's own result, and the task goes out again if none comes within the bound
+// (TimerRestoredResult). The doubt is recorded wherever the confirmation stands in memory, its
+// write landed or owed; a write the rule refuses builds the machine again over the row, which
+// holds no confirmation.
+func (m *Machine) confirmInDoubt(ctx context.Context, news []byte, event string) error {
 	err := m.confirmCarrying(ctx, news)
 	if m.refusal == nil {
-		m.doubtConfirmation(m.claim.Pending.ID, doubtEventQuestion)
+		m.doubtConfirmation(m.claim.Pending.ID, event)
 	}
 	return err
 }

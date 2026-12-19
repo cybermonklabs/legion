@@ -2173,13 +2173,15 @@ func adoptionGatedReady(t *testing.T) (*harness, *gatedAdoption, func(Event)) {
 }
 
 // The wait for a phase task's prompt runs out after its frame was written, so the daemon reads the
-// prompt as lost to the transport; Oh My Pi admits it late and runs its turn. That turn's start
-// names no delivery, so it is matched to no prompt, and it ends before the prompt's result comes.
-// The end sends the task again, and that send is still adopting the working copy when the result
-// says the first prompt ran a turn: the result confirms the task and retires it. The second send's
-// prompt is then not written: the result answered that send (sending.resulted), and a task a turn
-// has confirmed is never sent.
-func TestAResultThatConfirmsTheTaskWhileItsResendAdoptsLeavesThatPromptUnsent(t *testing.T) {
+// send as lost to the transport; Oh My Pi admits the prompt late and runs its turn. That turn's
+// start names no delivery, and it is taken for the task's in doubt (turnByUnansweredPrompt): the
+// frame went out and no send of the task has been made since. So the worker's calls in that turn
+// are weighed on the task's own entry, the turn's end neither retires the task nor sends it again,
+// and the prompt's result retires it, with the task prompted once. Taken for a turn of the agent's
+// own, as it was, the turn's end sent the task again, and only the result's arrival while that
+// send adopted kept its prompt from going out; the window that answer guards is still reached by
+// the road of the test below.
+func TestAnUnansweredPromptsLateTurnHoldsItsTaskUntilItsResult(t *testing.T) {
 	t.Parallel()
 	h, gated, handle := adoptionGatedReady(t)
 
@@ -2195,23 +2197,26 @@ func TestAResultThatConfirmsTheTaskWhileItsResendAdoptsLeavesThatPromptUnsent(t 
 	h.conn.FailPrompt(nil)
 
 	handle(StreamTurnStart{Claim: testToken})
-	if p := h.pending(); p.ID != id || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending in the late turn = %+v, want %s unconfirmed: the turn's start names no delivery", p, id)
+	if p := h.pending(); p.ID != id || p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending in the late turn = %+v, want %s confirmed: the turn is its unanswered prompt's", p, id)
+	}
+	if lines := h.logs.lines(AwaitsResultLine, id, doubtEventUnanswered); len(lines) != 1 {
+		t.Fatalf("lines of the confirmation in doubt = %v, want one naming the unanswered prompt", lines)
 	}
 	handle(StreamTurnEnd{Claim: testToken})
-	waitFor(t, "the turn end's send's adoption", gated.entered)
+	h.m.Wait()
+	select {
+	case <-gated.entered:
+		t.Fatal("the turn's end sent the task again, before its prompt's result")
+	default:
+	}
 	handle(StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: true})
 	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
-		t.Fatalf("after the first prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
-
-	gated.release <- struct{}{}
 	h.m.Wait()
 	if prompts := h.prompts(); len(prompts) != 1 {
-		t.Fatalf("the task was prompted %d times, %+v, want once: a prompt went out after the result confirmed the task and retired it", len(prompts), prompts)
-	}
-	if c := h.claim(); c.Pending != nil {
-		t.Fatalf("after the second send's outcome the claim holds %+v, want nothing", c.Pending)
+		t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
 	}
 }
 
