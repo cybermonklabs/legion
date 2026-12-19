@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.26` in place of `v1.55.1-legion.18`.
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.26` in place of `v1.55.1-legion.20`.
   A commit whose observer events ygo cannot build at all runs no observer, so no store ever holds
   it; ygo's update log now marks it unobserved. A document room whose log holds such a commit now
   fails and reloads from the store, and its browsers reconnect and send what they hold. Before, the
