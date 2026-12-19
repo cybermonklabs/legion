@@ -722,6 +722,17 @@ func enteredRow(s State, t Task, step LineStep) (Row, bool) {
 	return row, kept || row.ReviewedHead != "" || len(row.Reviews) != 0
 }
 
+// rejoinedRow is row, the row of the step a rejoin enters (rejoinAttester), as the rejoin leaves it:
+// as an entry leaves it (enteredRow), its completion and decision cleared and its claim and review
+// history kept, but for the completion's time and verdict, the report's two fields the settle's
+// rejoin of a waiting task reads (settleAttestations). The kept report so serves only as that rejoin's
+// trigger: no round reads it as a report on the new join, and no decision from before the rejoin
+// stays to decide that round (LEGION 2026-12-19 11:30:16Z).
+func rejoinedRow(row Row) Row {
+	return Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim, Verdict: row.Verdict, Completed: row.Completed,
+		ReviewedHead: row.ReviewedHead, Reviews: row.Reviews}
+}
+
 // withoutLinkedDecisions is linked with no decision held, as the reviewer's start on a new round
 // leaves it.
 func withoutLinkedDecisions(linked []PullRequest) []PullRequest {
@@ -733,6 +744,19 @@ func withoutLinkedDecisions(linked []PullRequest) []PullRequest {
 		out[i].Decision = ReviewDecision{}
 	}
 	return out
+}
+
+// clearRejoinedRound clears the round of step, at place of t's line, as the rejoin of t that enters
+// it leaves it (rejoinAttester): the row of the step's role there, where one stands, is the
+// rejoinedRow, and at a reviewer's step no linked pull request holds a decision, as at a reviewer's
+// start (withoutLinkedDecisions). It writes nothing else.
+func (st *stepping) clearRejoinedRound(t Task, place int64, step LineStep) {
+	if row, stands := rowOf(st.s.Rows, t.ID, place, step.Role); stands {
+		st.s.Rows = putRow(st.s.Rows, rejoinedRow(row))
+	}
+	if step.Role == Reviewer {
+		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
+	}
 }
 
 func decisionHeld(d ReviewDecision) bool {

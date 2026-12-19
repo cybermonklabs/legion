@@ -723,11 +723,17 @@
 // 02:28:59Z: it implements nothing, so the rejoin sends none of its merged work back), where its
 // join is no longer current and it is passed or runs, started (At above 0), with no wait and an
 // unblocked join, or where it waits for attestation at a step whose work stands and that work
-// failed or requested changes or its join is no longer current. A running task not yet started is
-// not rejoined: its first start reads its inputs (LEGION 2026-12-18 18:11Z). Any other task that
-// waits for attestation at a step whose work stands moves on, carrying its row's report, at
-// reviewing only on an approval of its pull request's head unless its work is on main: the wait of
-// a task whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z).
+// failed or requested changes or its join is no longer current. The rejoin enters that place, so
+// its role's row there loses its round as an entry's does (Commit, Summary, Record, Version,
+// Report, Session, FailedTasks, Decision, Rating, Reason) and keeps its Claim, ReviewedHead and
+// Reviews, and of its completion only Completed and Verdict, which this rule reads; a rejoin at a
+// reviewer's step drops every linked pull request's decision. So a decision from before the rejoin
+// neither passes nor rejects the new join (LEGION 2026-12-19 11:30:16Z). A running task not yet
+// started is not rejoined: its first start reads its inputs (LEGION 2026-12-18 18:11Z). Any other
+// task that waits for attestation at a step whose work stands moves on, carrying its row's report,
+// at reviewing only on an approval of its pull request's head, and on a person's approval only where
+// the row holds a report (a Commit or a Record), unless its work is on main: the wait of a task
+// whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z).
 //
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
@@ -794,7 +800,8 @@
 //     implements nothing, passed or waiting for attestation at the merge's gate, and cannot be read,
 //     its work not on main, is rejoined as the attestation settle rejoins a task (rejoinAttester:
 //     back at its first attesting place, its owed tasks withdrawn as entry superseded, its Pass and
-//     JoinAttempt raised, its join asked), LEGION's decision of 2026-12-17 08:05Z and main's
+//     JoinAttempt raised, its round cleared but for Completed and Verdict, its join asked), LEGION's
+//     decision of 2026-12-17 08:05Z and main's
 //     returnLacking at 22fa0ba1. A task whose work is on main stays: passed, it stands as on main
 //     (below), and the checks at verifying raise the defect; at the merge's gate, it stands as merged
 //     and the gate lets it through.
