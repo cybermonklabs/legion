@@ -13,12 +13,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  completedShellOutput,
   isShellCommandReport,
+  readShellCommandReport,
   SHELL_COMMAND_REPORT_TEXT,
   SHELL_OUTPUT_MAX,
   shellCommandFrom,
-} from "@legion/contracts/agent-stream";
+} from "@legion/contracts/shell-command-report";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
@@ -422,7 +422,7 @@ describe("running a person's command", () => {
       const output =
         "The command printed nothing.\n\nThe command could not start: shell not found Check settings. Try another shell.";
       expect(report).toBe(`!pwd\n\n${output}`);
-      expect(completedShellOutput(report, "!pwd")).toBe(output);
+      expect(readShellCommandReport(report, "!pwd")?.report).toBe(output);
     } finally {
       spawn.mockRestore();
     }
@@ -718,7 +718,7 @@ describe("the texts a command becomes", () => {
   test("carry the person's line and what the command printed, fenced", () => {
     const report = shellCommandReport(line, ran);
     expect(report).toBe("!printf hi\n\n```\nhi\n```");
-    expect(completedShellOutput(report, line)).toBe("```\nhi\n```");
+    expect(readShellCommandReport(report, line)?.report).toBe("```\nhi\n```");
   });
 
   const nothingPrinted = "The command printed nothing.";
@@ -769,9 +769,9 @@ describe("the texts a command becomes", () => {
   test.each(reportCases)("reads the writer's %s report", (_form, changes, expected) => {
     const sent = "! printf hi\t";
     const report = shellCommandReport(sent, { ...ran, ...changes });
-    expect(completedShellOutput(report, sent)).toBe(expected);
+    expect(readShellCommandReport(report, sent)?.report).toBe(expected);
     const withheld = shellCommandWithheldReport(report);
-    expect(completedShellOutput(withheld, sent)).toBe(`${expected}\n\n${withheldNotice}`);
+    expect(readShellCommandReport(withheld, sent)?.report).toBe(`${expected}\n\n${withheldNotice}`);
   });
 
   // Every surface this text reaches reads it as Markdown, so output nobody fenced is read as
@@ -853,7 +853,7 @@ describe("the texts a command becomes", () => {
       const withheld = shellCommandWithheldReport(
         shellCommandReport(sent, { ...ran, output: "one.txt" })
       );
-      expect(completedShellOutput(withheld, sent)).toBe(
+      expect(readShellCommandReport(withheld, sent)?.report).toBe(
         "```\none.txt\n```\n\nThe agent was not handed this output: this session is no longer the one open here."
       );
     }
@@ -881,9 +881,9 @@ describe("the texts a command becomes", () => {
       expect(isShellCommandReport(busy, sent)).toBe(true);
       expect(isShellCommandReport(shutdown, sent)).toBe(true);
       expect(isShellCommandReport(moved, sent)).toBe(true);
-      expect(completedShellOutput(busy, sent)).toBeUndefined();
-      expect(completedShellOutput(shutdown, sent)).toBeUndefined();
-      expect(completedShellOutput(moved, sent)).toBeUndefined();
+      expect(readShellCommandReport(busy, sent)).toBeUndefined();
+      expect(readShellCommandReport(shutdown, sent)).toBeUndefined();
+      expect(readShellCommandReport(moved, sent)).toBeUndefined();
     }
     // What ran is still the trimmed command, which is what the CLI's own bang handler runs.
     expect(shellCommandFrom("! ls")).toBe("ls");

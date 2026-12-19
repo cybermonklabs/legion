@@ -4,9 +4,11 @@ import {
   type AgentStreamConversationFrame,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
+  type AgentStreamImagePiece,
   type AgentStreamReplay,
   type AgentStreamReplayNeededFrame,
 } from "@legion/contracts";
+import { AGENT_STREAM_STATE_FRAMES } from "@legion/contracts/agent-stream-tools";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AGENT_HISTORY_PROBE_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -795,7 +797,11 @@ test("another session id unsubscribes the old view, subscribes the new one, and 
 
   rerender({ id: REVIEWER });
   expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub: planner }]);
-  expect(socket.subscribed("agent").view).toEqual({ kind: "agent", session_id: REVIEWER });
+  expect(socket.subscribed("agent").view).toEqual({
+    frames: AGENT_STREAM_STATE_FRAMES,
+    kind: "agent",
+    session_id: REVIEWER,
+  });
   expect(result.current).toMatchObject({ replays: 0, status: "connecting" });
 
   act(() =>
@@ -806,7 +812,11 @@ test("another session id unsubscribes the old view, subscribes the new one, and 
   expect(result.current.status).toBe("unavailable");
 
   rerender({ id: PLANNER });
-  expect(socket.subscribed("agent").view).toEqual({ kind: "agent", session_id: PLANNER });
+  expect(socket.subscribed("agent").view).toEqual({
+    frames: AGENT_STREAM_STATE_FRAMES,
+    kind: "agent",
+    session_id: PLANNER,
+  });
   expect(result.current).toMatchObject({ replays: 0, status: "connecting" });
 });
 
@@ -949,6 +959,7 @@ test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with 
             ? { disabled: true, kind: "waiting" }
             : { kind: "unavailable" },
         gaps: [],
+        earlierPages: 0,
         pages: 0,
       });
       expect(result.current.status).toBe("live");
@@ -997,6 +1008,7 @@ test.each([undefined, true])(
       expect(result.current.history).toEqual({
         control: { disabled: true, kind: "waiting" },
         gaps: [],
+        earlierPages: 0,
         pages: 0,
       });
       expect(result.current.status).toBe("live");
@@ -1105,13 +1117,23 @@ test.each(["press first", "replay first"])(
       expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(
         Array.from({ length: 40 }, (_, index) => `t${index + 1}`)
       );
-      expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 1 });
+      expect(result.current.history).toEqual({
+        control: undefined,
+        earlierPages: 1,
+        gaps: [],
+        pages: 1,
+      });
 
       liveFrame(socket, PLANNER, turn("t41", 41, 41));
       expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(
         Array.from({ length: 41 }, (_, index) => `t${index + 1}`)
       );
-      expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 1 });
+      expect(result.current.history).toEqual({
+        control: undefined,
+        earlierPages: 1,
+        gaps: [],
+        pages: 1,
+      });
     } finally {
       read.mockRestore();
     }
@@ -1176,7 +1198,12 @@ test("a turn received before the missing first replay stays on the older side of
       "t5",
       "t6",
     ]);
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 2 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 1,
+      gaps: [],
+      pages: 2,
+    });
   } finally {
     read.mockRestore();
   }
@@ -1320,6 +1347,32 @@ test("a top press reads on past a page with no turn and shows an error only for 
   }
 });
 
+// An image's piece is a history page with no frames and no older cursor: read as earlier turns,
+// it would end the walk at a start the session never reached.
+test("a press answered with an image's piece shows the top's error and keeps the turns", async () => {
+  const piece: AgentStreamImagePiece = {
+    frames: [],
+    image: { data: "iVBORw0KGgo=" },
+    kind: "history",
+    session_id: PLANNER,
+    v: 1,
+  };
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue(piece as never);
+  try {
+    const { result } = renderStream(PLANNER);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    replay(socket, PLANNER, { earlier: "before t3", frames: [turn("t3", 3, 3), turn("t4", 4, 4)] });
+    await act(() => pressEarlier(result.current));
+    await settleReads();
+    expect(read.mock.calls.map((call) => call[1])).toEqual(["before t3"]);
+    expect(result.current.history.control).toMatchObject({ error: true, kind: "page" });
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["t3", "t4"]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
 // While the page is away, the session can write more than one replay holds, so the replay of the
 // reconnect starts after the newest turn the view kept. The turns between are still on the host:
 // the view keeps its turns and must still reach those, not draw the two runs as one conversation.
@@ -1373,6 +1426,7 @@ test("a cursorless replay after an outage keeps both sets of turns with a notice
     expect(result.current.history).toEqual({
       control: { kind: "unavailable" },
       gaps: [],
+      earlierPages: 0,
       pages: 0,
     });
 
@@ -1391,6 +1445,7 @@ test("a cursorless replay after an outage keeps both sets of turns with a notice
     expect(result.current.history).toEqual({
       control: { kind: "unavailable" },
       gaps: [{ beforeMessageId: "new start", kind: "unavailable" }],
+      earlierPages: 0,
       pages: 0,
     });
     expect(read.mock.calls.map((call) => call[1])).toEqual(["probe", "probe"]);
@@ -1468,7 +1523,12 @@ test("a failed native restore leaves a pageable gap before the first new live tu
     } satisfies Partial<AgentStreamReplay>;
     replay(second, PLANNER, failedRestore);
     replay(second, PLANNER, failedRestore);
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 0 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 0,
+      gaps: [],
+      pages: 0,
+    });
     expect(read).not.toHaveBeenCalled();
 
     const live = turn("t5", 5, 5);
@@ -1505,7 +1565,12 @@ test("a failed native restore leaves a pageable gap before the first new live tu
       });
     });
     expect(read.mock.calls.map((call) => call[1])).toEqual(["tail", "restored tail", "before t6"]);
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 2 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 0,
+      gaps: [],
+      pages: 2,
+    });
     expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
       "t1",
       "t2",
@@ -1604,7 +1669,12 @@ test("a same-session notice clears turns and results, cancels a pending page, an
     expect(read.mock.calls[0]?.[2].aborted).toBe(true);
     expect(result.current.conversation.messages).toEqual([]);
     expect(result.current.conversation.results).toEqual({});
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 0 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 0,
+      gaps: [],
+      pages: 0,
+    });
 
     replay(socket, PLANNER, {
       conversation: notice,
@@ -1625,7 +1695,12 @@ test("a same-session notice clears turns and results, cancels a pending page, an
       "new history",
       "new tail",
     ]);
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 1 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 1,
+      gaps: [],
+      pages: 1,
+    });
   } finally {
     read.mockRestore();
   }
@@ -1765,7 +1840,14 @@ test("a retry of a gap whose read reached the first record asks for a replay tha
       "before r1",
     ]);
     expect(ids()).toEqual(["t1", "t2", "t3"]);
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 5 });
+    // The press read the tail and the page its cursor led to; the line's retry and the automatic
+    // reads after it were no press of "Load earlier turns".
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 2,
+      gaps: [],
+      pages: 5,
+    });
   } finally {
     read.mockRestore();
   }
@@ -1829,7 +1911,12 @@ test("an expired top press resubscribes despite an inline gap and the replay res
     expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(
       frames.map(({ message }) => message.id)
     );
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 2 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 1,
+      gaps: [],
+      pages: 2,
+    });
   } finally {
     read.mockRestore();
   }
@@ -1892,7 +1979,12 @@ test("a relay ended frame stops the read and drops what the connection proved", 
     responder(socket, PLANNER, true);
     // The view opens during the tool batch, before U is published.
     replay(socket, PLANNER, { earlier: null, frames: [u10, a20, ...toolResults(1, 39)] });
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 0 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 0,
+      gaps: [],
+      pages: 0,
+    });
 
     ended();
     resubscribed();
@@ -1924,7 +2016,12 @@ test("a relay ended frame stops the read and drops what the connection proved", 
       delivered.resolve(historyPage("before:a20", [a20, steered, ...toolResults(1, 21)]))
     );
     expect(ids()).toEqual(["u10", "a20", "U", "a100"]);
-    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 2 });
+    expect(result.current.history).toEqual({
+      control: undefined,
+      earlierPages: 0,
+      gaps: [],
+      pages: 2,
+    });
   } finally {
     read.mockRestore();
   }

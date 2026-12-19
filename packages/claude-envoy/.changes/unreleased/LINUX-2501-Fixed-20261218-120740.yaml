@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  The Codex plugin queues each line itself with Codex's `thread/queue/add`, through the local
+  app-server daemon or an app server of its own, under a version-7 client id it gives the line, and
+  names that line by its record of that very id, never by the line's words or the time its id was
+  made. It keeps when it followed each session beside its delivery records: a queued line no record
+  names is a person's hand-run `codex queue` when written while the plugin followed the session,
+  and otherwise shows whole under "sender not recorded: a person, another session, Dispatch or a
+  notice". A line the plugin of an earlier release queued with a take is named from that release's
+  surviving record by its own rule of position and order. A hook context is named from the
+  plugin's record, else from the surviving files the hook took; one no record names shows under
+  "senders not recorded: a hook, a person, another session, Dispatch or a notice", and on a rollout
+  with no kinds, a developer item no record names under "senders not recorded: Codex, a hook, a
+  person, another session, Dispatch or a notice". The plugin's SessionStart contexts are recorded
+  as its own and kept under Codex's 10,000-byte cap on a hook's context; the rest of a longer one
+  reaches the session at its next prompt or tool call.
+time: 2026-12-18T12:07:40Z
+custom:
+    Issue: LINUX-2501

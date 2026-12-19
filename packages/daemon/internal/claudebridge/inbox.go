@@ -116,19 +116,69 @@ const (
 	malformedDelivery = "an inbox delivery is one JSON object with an id and content"
 )
 
-// owed is one response in the order the client wrote its inbox lines. A turns watch takes
-// over that connection after all earlier replies, if any.
+// owed is one response in the order the client wrote its inbox lines. A watch takes over that
+// connection after all earlier replies, if any, and open is the event that opens it.
 type owed struct {
 	id     string
 	answer <-chan InboxAnswer
-	watch  *turnWatch
+	watch  *inboxWatch
+	open   event
 }
 
-type turnWatch struct {
+// inboxWatch is a connection that asked to be told of what the bridge does as it does it: each
+// turn's start and end (a turns line), or each input it writes to Claude Code (an inputs line).
+// Its handler writes each line the loop queues on updates, in order.
+type inboxWatch struct {
 	id       string
-	updates  chan string // the bridge's turn id, or "" when no turn runs
+	updates  chan any // a turnState; or an InboxAnswer and then each InboxInputReport
 	dropped  chan struct{}
 	peerGone chan struct{}
+}
+
+func newInboxWatch(id string, queue int) *inboxWatch {
+	return &inboxWatch{id: id, updates: make(chan any, queue), dropped: make(chan struct{}), peerGone: make(chan struct{})}
+}
+
+// watchSet is the open watches of one kind. The loop alone touches it.
+type watchSet map[*inboxWatch]struct{}
+
+func (s *watchSet) add(w *inboxWatch) {
+	if *s == nil {
+		*s = watchSet{}
+	}
+	(*s)[w] = struct{}{}
+}
+
+// offer queues line for w, or closes w when its queue is full, so a watch that stopped reading
+// never holds the loop. It reports whether w took line.
+func (s watchSet) offer(w *inboxWatch, line any) bool {
+	select {
+	case w.updates <- line:
+		return true
+	default:
+		delete(s, w)
+		close(w.dropped)
+		return false
+	}
+}
+
+// closeWatch forgets w, of either kind, once its connection ends; offer may have closed it first.
+func (b *bridge) closeWatch(w *inboxWatch) {
+	if _, open := b.turnWatches[w]; open {
+		delete(b.turnWatches, w)
+		b.log.Printf("turn watch %s closed", w.id)
+	}
+	if _, open := b.inputs.open[w]; open {
+		delete(b.inputs.open, w)
+		b.log.Printf("input watch %s closed", w.id)
+	}
+}
+
+// turnState is a turns watch's line: the bridge's turn id while a turn runs.
+type turnState struct {
+	ID      string `json:"id"`
+	Running bool   `json:"running"`
+	Turn    string `json:"turn,omitempty"`
 }
 
 func (d delivery) respond(err error) {
@@ -188,7 +238,8 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			}
 			answer := make(chan InboxAnswer, 1)
 			var request event
-			var watch *turnWatch
+			var watch *inboxWatch
+			var open event
 			var refusal string
 			// The kind decides what the line is, and so what it must name and how it is refused.
 			switch err := json.Unmarshal(line, &d); {
@@ -198,10 +249,14 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				refusal = malformedDelivery
 			case d.Kind == "":
 				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, answer: answer}}
-			case d.Kind == "turns" && d.ID == "":
-				refusal = "an inbox turns line has no id"
+			case (d.Kind == "turns" || d.Kind == "inputs") && d.ID == "":
+				refusal = "an inbox " + d.Kind + " line has no id"
 			case d.Kind == "turns":
-				watch = &turnWatch{id: d.ID, updates: make(chan string, inboxPending), dropped: make(chan struct{}), peerGone: make(chan struct{})}
+				watch = newInboxWatch(d.ID, inboxPending)
+				open = event{turnWatch: watch}
+			case d.Kind == "inputs":
+				watch = newInboxWatch(d.ID, inputWatchQueue)
+				open = event{inputWatch: watch}
 			case d.Kind == "stop" && d.ID == "":
 				refusal = "an inbox stop line has no id"
 			case d.Kind == "stop" && d.Turn == "":
@@ -213,7 +268,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			}
 			next := owed{id: d.ID, answer: answer}
 			if watch != nil {
-				next = owed{id: d.ID, watch: watch}
+				next = owed{id: d.ID, watch: watch, open: open}
 			}
 			// Reserve the response slot before handing the loop the request; it can
 			// then settle the response even if it closes the inbox immediately.
@@ -244,7 +299,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 	encoder := json.NewEncoder(conn)
 	for o := range pending {
 		if o.watch != nil {
-			serveTurns(conn, encoder, o.watch, hand, stop)
+			serveWatch(conn, encoder, o.watch, o.open, hand, stop)
 			return
 		}
 		var answer InboxAnswer
@@ -264,10 +319,11 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 	}
 }
 
-// serveTurns writes only on the connection's handler. A slow reader is dropped when its
-// update queue fills; closing the socket releases both the writer and disconnect reader.
-func serveTurns(conn net.Conn, encoder *json.Encoder, w *turnWatch, hand func(event) bool, stop <-chan struct{}) {
-	if !hand(event{watch: w}) {
+// serveWatch opens w with open and then writes only on the connection's handler. A slow reader
+// is dropped when its update queue fills; closing the socket releases both the writer and
+// disconnect reader.
+func serveWatch(conn net.Conn, encoder *json.Encoder, w *inboxWatch, open event, hand func(event) bool, stop <-chan struct{}) {
+	if !hand(open) {
 		return
 	}
 	defer hand(event{unwatch: w})
@@ -284,13 +340,8 @@ func serveTurns(conn net.Conn, encoder *json.Encoder, w *turnWatch, hand func(ev
 	}()
 	for {
 		select {
-		case turn := <-w.updates:
-			state := struct {
-				ID      string `json:"id"`
-				Running bool   `json:"running"`
-				Turn    string `json:"turn,omitempty"`
-			}{ID: w.id, Running: turn != "", Turn: turn}
-			if err := encoder.Encode(state); err != nil {
+		case line := <-w.updates:
+			if err := encoder.Encode(line); err != nil {
 				return
 			}
 		case <-w.peerGone:

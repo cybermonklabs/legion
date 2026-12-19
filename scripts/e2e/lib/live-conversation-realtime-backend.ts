@@ -8,7 +8,8 @@ type Mode = "handoff" | "tail";
 type Connection = { id: string; initialized: boolean };
 type Socket = ServerWebSocket<Connection>;
 
-/** A scripted realtime v2 peer for unmodified Codex 0.154.0, not a realtime model. */
+/** A scripted realtime v2 peer for the unmodified Codex release `.codex-pin` names, not a realtime
+ *  model. */
 export function startLocalRealtimeBackend(evidenceDirectory: string): {
   baseUrl: string;
   sentFramesFile: string;
@@ -23,7 +24,7 @@ export function startLocalRealtimeBackend(evidenceDirectory: string): {
       timestamp: new Date().toISOString(),
       backend: "local realtime backend",
       realtimeModel: null,
-      protocol: "Codex 0.154.0 realtime v2",
+      protocol: "Codex realtime v2",
     })}\n`,
     { flag: "wx", mode: 0o600 }
   );

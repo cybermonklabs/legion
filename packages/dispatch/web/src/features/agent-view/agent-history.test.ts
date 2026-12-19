@@ -2,18 +2,21 @@ import { expect, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
 
 import {
-  acceptHistoryPage,
   acceptHistoryReplay,
   anchorPendingGap,
-  beginHistoryPage,
-  dueTopRead,
   EMPTY_HISTORY,
   finishHistoryProbe,
-  historyTopControl,
+  type HistoryPress,
   pauseHistory,
-  rejectHistoryPage,
 } from "./agent-history";
 import { applyFrame, EMPTY_CONVERSATION } from "./conversation";
+import {
+  acceptHistoryPage,
+  beginHistoryPage,
+  dueTopRead,
+  historyTopControl,
+  rejectHistoryPage,
+} from "./history-pages";
 
 function turn(at: number, id = `t${at}`): Extract<AgentStreamFrame, { kind: "message" }> {
   return {
@@ -270,6 +273,106 @@ test("an overlapping replay closes the gap left by an empty replay before any li
   expect(closed.conversation.messages.map(({ id }) => id)).toEqual(["t4", "t1"]);
 });
 
+/** Turn `n<at>` as a later process of the session numbers it: from `seq`, above the last one's. */
+function laterTurn(at: number, seq: number): Extract<AgentStreamFrame, { kind: "message" }> {
+  return { ...turn(at, `n${at}`), seq };
+}
+
+// A later process replays the session's lines under ids of its own (`r…` are the last process's).
+// A cursorless replay keeps a pageable line as it stood, so a line that ended at a turn the replay
+// took the place of ends at the replay's copy of it.
+test("a line that ended at a turn a later process replaced ends at the turn the replay holds there", () => {
+  const initial = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+  const split = acceptHistoryReplay(
+    { ...initial, history: pauseHistory(initial) },
+    [turn(3, "r3")],
+    "before r3",
+    2,
+    true,
+    undefined
+  );
+  expect(split.history.gaps).toMatchObject([{ newer: { id: "r3" }, older: { id: "t1" } }]);
+  const replaced = acceptHistoryReplay(
+    { ...split, history: pauseHistory(split, true) },
+    [laterTurn(3, 100), laterTurn(4, 101)],
+    undefined,
+    3,
+    true,
+    undefined
+  );
+  expect(replaced.conversation.messages.map(({ id }) => id)).toEqual(["t1", "n3", "n4"]);
+  expect(replaced.history.gaps).toMatchObject([
+    { before: "before r3", kind: "gap", newer: { id: "n3" }, older: { id: "t1" } },
+  ]);
+});
+
+test("a line inside the stretch a later process's replay speaks for goes", () => {
+  // From a turn the replay took the place of to the later process's first live turn.
+  const initial = acceptHistoryReplay(empty, [turn(1), turn(3, "r3")], null, 1, true, undefined);
+  const pending = acceptHistoryReplay(
+    { ...initial, history: pauseHistory(initial) },
+    [],
+    "before end",
+    2,
+    true,
+    undefined
+  );
+  const live = applyFrame(pending.conversation, laterTurn(9, 150));
+  const fromReplaced = { conversation: live, history: anchorPendingGap(pending.history, live) };
+  expect(fromReplaced.history.gaps).toMatchObject([{ newer: { id: "n9" }, older: { id: "r3" } }]);
+  const afterReplaced = acceptHistoryReplay(
+    fromReplaced,
+    [laterTurn(3, 100), laterTurn(4, 101)],
+    undefined,
+    3,
+    true,
+    undefined
+  );
+  expect(afterReplaced.conversation.messages.map(({ id }) => id)).toEqual(["t1", "n3", "n4", "n9"]);
+  expect(afterReplaced.history.gaps).toEqual([]);
+
+  // From a turn the replay carries under the same id to a turn it took the place of.
+  const shared = acceptHistoryReplay(empty, [turn(1), turn(3, "m3")], null, 1, true, undefined);
+  const toReplaced = acceptHistoryReplay(
+    { ...shared, history: pauseHistory(shared) },
+    [turn(5, "r5")],
+    "before r5",
+    2,
+    true,
+    undefined
+  );
+  expect(toReplaced.history.gaps).toMatchObject([{ newer: { id: "r5" }, older: { id: "m3" } }]);
+  const beforeReplaced = acceptHistoryReplay(
+    { ...toReplaced, history: pauseHistory(toReplaced, true) },
+    [{ ...turn(3, "m3"), seq: 100 }, laterTurn(4, 101)],
+    undefined,
+    3,
+    true,
+    undefined
+  );
+  expect(beforeReplaced.conversation.messages.map(({ id }) => id)).toEqual(["t1", "m3", "n4"]);
+  expect(beforeReplaced.history.gaps).toEqual([]);
+});
+
+// The last process's turn r3 was never written where the later process reads, whose replay ends
+// before it: nothing stands after r3 to load.
+test("the pending line after a turn a later process replaced goes", () => {
+  const initial = acceptHistoryReplay(empty, [turn(1), turn(3, "r3")], null, 1, true, undefined);
+  const pending = acceptHistoryReplay(
+    { ...initial, history: pauseHistory(initial) },
+    [],
+    undefined,
+    2,
+    true,
+    undefined
+  );
+  expect(pending.history.pendingGap?.older.id).toBe("r3");
+  const replaced = acceptHistoryReplay(pending, [laterTurn(2, 100)], undefined, 3, true, undefined);
+  expect(replaced.conversation.messages.map(({ id }) => id)).toEqual(["t1", "n2"]);
+  const live = applyFrame(replaced.conversation, laterTurn(5, 102));
+  expect(anchorPendingGap(replaced.history, live).gaps).toEqual([]);
+});
+
 test("a retimed replay closes the same gap whether it started pending or anchored", () => {
   const initial = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
   const paused = { ...initial, history: pauseHistory(initial) };
@@ -307,10 +410,49 @@ test("a fetched turn does not anchor the gap before the next streamed turn", () 
     2
   );
   expect(anchorPendingGap(paged.history, paged.conversation).gaps).toEqual([]);
+  // A press of "Load earlier turns" read this page, so the thread may window its turns.
+  expect(paged.history.earlierPages).toBe(1);
   const live = applyFrame(paged.conversation, turn(5));
   expect(anchorPendingGap(paged.history, live).gaps).toMatchObject([
     { before: "tail", kind: "gap", newer: { id: "t5" }, older: { id: "t2" } },
   ]);
+});
+
+test("each page a press of the top control reads counts toward windowing, whichever place it reads, and a line's own read does not", () => {
+  const initial = acceptHistoryReplay(empty, [turn(1)], undefined, 1, true, undefined);
+  const split = acceptHistoryReplay(initial, [turn(7)], "bridge", 2, true, undefined);
+  const control = historyTopControl(split.history, true);
+  if (control?.kind !== "page" || control.read.kind !== "gap") {
+    throw new Error("the top control reads no line");
+  }
+  const { read } = control;
+  const pressed = (press: HistoryPress) =>
+    acceptHistoryPage(
+      { ...split, history: beginHistoryPage(split.history, read, press) },
+      read,
+      [turn(3)],
+      "next bridge page",
+      2
+    ).history.earlierPages;
+  expect(pressed("top")).toBe(1);
+  expect(pressed("line")).toBe(0);
+
+  const opened = acceptHistoryReplay(empty, [turn(2)], "top", 1, true, undefined);
+  const pending = acceptHistoryReplay(opened, [], "tail", 2, true, undefined);
+  const { pendingGap } = pending.history;
+  if (pendingGap?.before === undefined) throw new Error("no pending line to read");
+  const pendingRead = {
+    cursor: { ...pendingGap, before: pendingGap.before },
+    kind: "pending",
+  } as const;
+  const paged = acceptHistoryPage(
+    { ...pending, history: beginHistoryPage(pending.history, pendingRead, "top") },
+    pendingRead,
+    [turn(1)],
+    null,
+    2
+  );
+  expect(paged.history.earlierPages).toBe(1);
 });
 
 test("a cursorless replay leaves an earlier pageable gap's cursor intact", () => {
@@ -356,7 +498,10 @@ test("a cursorless replay leaves an earlier pageable gap's cursor intact", () =>
     newer: { id: "t3" },
   });
   expect(partial.history.gaps[1]).toBe(next.history.gaps[1]);
+  // A line's read counts as a page the follow hook keeps the reader's place across, never as one
+  // that "Load earlier turns" read: it lets the thread window no turn.
   expect(partial.history.pages).toBe(1);
+  expect(partial.history.earlierPages).toBe(0);
   expect(partial.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t3", "t4", "t8"]);
 });
 
@@ -1155,4 +1300,22 @@ test("case 1b: a reconnect replay that starts lower still draws the line a20 to 
       older: { id: "a20" },
     },
   ]);
+});
+
+// A state frame holds no journal position, and a newer publisher's `plan` or `subagents` frame
+// this build cannot read is no unreadable record: the records on either side of it stay proved
+// adjacent.
+test("a state frame this build cannot read between two records leaves them proved adjacent", () => {
+  const unreadablePlan = { kind: "plan", plan: { entries: "newer" }, seq: 2, v: 1 };
+  const unreadableSubagents = { kind: "subagents", seq: 3, subagents: [{ id: 7 }], v: 1 };
+  const replayed = acceptHistoryReplay(
+    empty,
+    [turn(1), unreadablePlan, unreadableSubagents, turn(4)],
+    null,
+    1,
+    true,
+    undefined
+  );
+  expect(replayed.history.predecessors).toEqual({ "m:t4": "m:t1" });
+  expect(replayed.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t4"]);
 });

@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -60,11 +63,12 @@ const (
 // startAgentView checks an agent view, then starts the view's subscription. Only a credential
 // acting as its person may watch a session's conversation — the person scope, which /ws/live
 // cannot take from the route table because it is one socket serving every view — and the view
-// names its kind and a session uuid alone; a deployment with no relay (no NATS) has nothing to
-// watch. The refusal is the route gate's code (apicode.OAuthScopeRequired), by the name /api/v1
-// gives it, as a frame names every code apicode declares (liveRefusal, which names the socket's own
-// INVALID_FRAME and TOO_MANY_SUBSCRIPTIONS, codes apicode does not declare, by their own names); a
-// frame carries no HTTP header, so it carries no WWW-Authenticate challenge beside it.
+// names its kind, a session uuid and, optionally, the state frames its page reads (frames), and
+// nothing else; a deployment with no relay (no NATS) has nothing to watch. The refusal is the route
+// gate's code (apicode.OAuthScopeRequired), by the name /api/v1 gives it, as a frame names every
+// code apicode declares (liveRefusal, which names the socket's own INVALID_FRAME and
+// TOO_MANY_SUBSCRIPTIONS, codes apicode does not declare, by their own names); a frame carries no
+// HTTP header, so it carries no WWW-Authenticate challenge beside it.
 func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub string, view LiveView, _ *EventsLiveResume) (liveSubscription, *LiveError) {
 	if !stream.Holds(model.ScopePerson) {
 		refusal := liveRefusal(sub, apicode.OAuthScopeRequired.V1Name(), "this socket's credential does not hold the "+
@@ -72,7 +76,7 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 		return nil, &refusal
 	}
 	if view.Window != nil || view.Query != nil || view.At != nil {
-		refusal := liveRefusal(sub, "INVALID_FRAME", "an agent view names its kind and its session_id and nothing else")
+		refusal := liveRefusal(sub, "INVALID_FRAME", "an agent view names its kind, its session_id and the state frames it reads, and nothing else")
 		return nil, &refusal
 	}
 	raw := ""
@@ -84,11 +88,40 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 		refusal := liveRefusal(sub, apicode.SessionIDInput.V1Name(), problem)
 		return nil, &refusal
 	}
+	frames, problem := agentViewStateFrames(view.Frames)
+	if problem != "" {
+		refusal := liveRefusal(sub, "INVALID_FRAME", problem)
+		return nil, &refusal
+	}
 	if s.deps.AgentStream == nil {
 		refusal := liveRefusal(sub, apicode.StreamUnavailable.V1Name(), "this deployment has no agent conversation relay (it needs NATS)")
 		return nil, &refusal
 	}
-	return s.startAgentSubscription(ctx, stream, sub, sessionID), nil
+	return s.startAgentSubscription(ctx, stream, sub, sessionID, frames), nil
+}
+
+// agentViewStateFrameLimit bounds the names an agent view lists, well above the ones Dispatch knows
+// (contracts.AgentStreamStateFrames), so a newer page's names fit and an absurd list is refused.
+const agentViewStateFrameLimit = 16
+
+// agentViewStateFrames reads the state frames an agent view's page names, in the page's order,
+// keeping only the ones Dispatch knows: a newer page can name a frame this relay does not carry,
+// and its replay then holds the rest. A member that is not a list of names is refused.
+func agentViewStateFrames(raw json.RawMessage) ([]string, string) {
+	if len(raw) == 0 {
+		return nil, ""
+	}
+	var names []string
+	if err := json.Unmarshal(raw, &names); err != nil || len(names) > agentViewStateFrameLimit {
+		return nil, fmt.Sprintf("an agent view's frames is a list of at most %d names", agentViewStateFrameLimit)
+	}
+	var kept []string
+	for _, name := range names {
+		if slices.Contains(contracts.AgentStreamStateFrames, name) && !slices.Contains(kept, name) {
+			kept = append(kept, name)
+		}
+	}
+	return kept, ""
 }
 
 // startAgentSubscription starts sub's view of sessionID's conversation on a goroutine of its own and
@@ -98,16 +131,19 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 // replay; a view whose session answered no replay request in time sends no live frame before a
 // later replay. It ends the view with an ended frame should the view fall behind, Dispatch's
 // connection to the sessions be lost, or the session stop listening while the view holds its
-// frames for a replay (behind), or should the relay drop the viewer or fail it (dropped).
-func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
-	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+// frames for a replay (behind), or should the relay drop the viewer or fail it (dropped). Every
+// replay request names stateFrames, the state frames the page reads.
+func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string, stateFrames []string) liveSubscription {
+	running := runSubscription(ctx, func(ctx context.Context) {
+		s.relayAgentConversation(ctx, stream, sub, sessionID, stateFrames)
+	})
 	running.agentExit = &s.natsExit
 	return running
 }
 
 // relayAgentConversation is one agent subscription's whole life: it returns once the subscription
 // has ended, on its own or because ctx did.
-func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer, sub, sessionID string) {
+func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer, sub, sessionID string, stateFrames []string) {
 	source := s.deps.AgentStream
 	queue := newAgentStreamQueue()
 	// lost closes once Dispatch's connection to the sessions is lost, and with it every frame a
@@ -181,7 +217,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	// cursor a replay gives. The view cannot tell such an open from a first one, so it holds the
 	// frames of each. A session nobody answers for holds nothing back: what it publishes reaches the
 	// page as it comes, and its first answer at a re-arm replays its history all the same.
-	replay := s.replayAgentStream(ctx, source, sessionID)
+	replay := s.replayAgentStream(ctx, source, sessionID, stateFrames)
 	state := replay.state
 	if !send(agentEventResponder, responderEvent(state != replayNoResponder)) {
 		return
@@ -287,7 +323,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 				rearm.Next()
 			} else {
 				go func(out chan<- agentStreamReplay) {
-					out <- s.replayAgentStream(retryCtx, source, sessionID)
+					out <- s.replayAgentStream(retryCtx, source, sessionID, stateFrames)
 				}(replies)
 			}
 			continue

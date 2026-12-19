@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { AGENT_STREAM_STATE_FRAMES } from "@legion/contracts/agent-stream-tools";
 import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DISPATCH_WEB_BUILD_HEADER,
@@ -292,11 +293,15 @@ test("a tab holds one live socket for every live view @webkit @firefox @pr", asy
     await expect.poll(() => sockets.open.size).toBe(1);
 
     // Each view rode the one socket the page opened at its first load: the event feed, the
-    // session's agent view and the delivery timeline.
+    // session's agent view with the state frames it reads, and the delivery timeline.
     const views = () =>
       sockets.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view] : []));
     await expect.poll(views).toContainEqual({ kind: "events" });
-    await expect.poll(views).toContainEqual({ kind: "agent", session_id: agent.session_id });
+    await expect.poll(views).toContainEqual({
+      frames: AGENT_STREAM_STATE_FRAMES,
+      kind: "agent",
+      session_id: agent.session_id,
+    });
     await expect.poll(views).toContainEqual(expect.objectContaining({ kind: "timeline" }));
     expect(sockets.opened).toHaveLength(1);
   } finally {

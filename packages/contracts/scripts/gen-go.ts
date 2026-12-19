@@ -10,6 +10,7 @@ import {
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_SUBJECT_PREFIX,
 } from "../src/agent-stream";
+import { AGENT_STREAM_STATE_FRAMES } from "../src/agent-stream-tools";
 import {
   BROKER_REQUEST_REASON_MAX,
   CHECK_CI_CASES_ENDED,
@@ -1493,6 +1494,11 @@ const (
 // AgentStreamHistoryProbe is the history cursor that asks whether a session serves history pages
 // at all, without reading turns.
 const AgentStreamHistoryProbe = ${JSON.stringify(AGENT_STREAM_HISTORY_PROBE)}
+
+// AgentStreamStateFrames are the state frames a viewer names for its replay, which a session sends
+// in a replay only when named. Generated from AGENT_STREAM_STATE_FRAMES in packages/contracts so
+// the Dispatch relay passes on exactly the names the page and the publishers know.
+var AgentStreamStateFrames = []string{${AGENT_STREAM_STATE_FRAMES.map((name) => JSON.stringify(name)).join(", ")}}
 
 // DispatchAgentHistoryProbeHeader is the request header a history probe sends as "true" to be
 // answered 200 with supported:false, rather than 409 AGENT_HISTORY_NO_ANSWER, when the session's

@@ -20,20 +20,13 @@ import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket"
 import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentHistory,
-  acceptHistoryPage,
   acceptHistoryReplay,
   anchorPendingGap,
-  beginHistoryPage,
-  dueTopRead,
   EMPTY_HISTORY,
   finishHistoryProbe,
-  type HistoryPageRead,
   type HistoryPress,
-  historyTopControl,
   type PageableGap,
-  pageNeedsReplay,
   pauseHistory,
-  rejectHistoryPage,
 } from "./agent-history";
 import {
   type AgentConversation,
@@ -42,7 +35,17 @@ import {
   liveFrame,
   resetStreamedTurns,
 } from "./conversation";
-import { isRenderableFrame } from "./renderable-frame";
+import {
+  acceptHistoryPage,
+  beginHistoryPage,
+  dueTopRead,
+  type HistoryPageRead,
+  historyTopControl,
+  pageNeedsReplay,
+  rejectHistoryPage,
+} from "./history-pages";
+import { readRenderableFrame } from "./renderable-frame";
+import { readAgentHistoryPage } from "./stream-reads";
 
 /** Where the view's connection to the session stands. `not-answering` is the relay saying nobody
  *  answers on the session's control subject (`responding === false`). */
@@ -77,7 +80,10 @@ export type GapControl =
 export interface AgentHistoryView {
   readonly control: EarlierTurns | undefined;
   readonly gaps: readonly GapControl[];
+  /** Every page read (`AgentHistory.pages`). */
   readonly pages: number;
+  /** The pages "Load earlier turns" read (`AgentHistory.earlierPages`). */
+  readonly earlierPages: number;
 }
 
 export interface AgentStreamState {
@@ -272,10 +278,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           // The IDs this replay's own frames supply, not the frames that arrive with it.
           const replayedIds = new Set<string>();
           for (const frame of frames) {
-            if (!isRenderableFrame(frame)) continue;
+            const read = readRenderableFrame(frame);
+            if (read === undefined) continue;
             // Timing sees every valid snapshot, even when the reducer keeps a different one.
-            observeReplay?.(frame);
-            if (frame.kind === "message") replayedIds.add(frame.message.id);
+            observeReplay?.(read);
+            if (read.kind === "message") replayedIds.add(read.message.id);
           }
           const boundary = next !== undefined && observeConversation(next) ? next.seq : undefined;
           let freshRecovery = false;
@@ -453,25 +460,16 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         history: beginHistoryPage(previous.history, read, press),
       }));
       try {
-        const page = await api.getAgentStreamHistory(
+        const { earlier, frames } = await readAgentHistoryPage(
           scope.sessionID,
           read.cursor.before,
           request.signal
         );
         if (current.request !== request) return;
-        if (
-          page?.v !== AGENT_STREAM_PROTOCOL ||
-          page.kind !== "history" ||
-          page.session_id !== scope.sessionID ||
-          !Array.isArray(page.frames)
-        ) {
-          throw new Error("Invalid agent history page");
-        }
-        const earlier = readHistoryCursor(page.earlier);
         beforePrepend?.();
         update((previous) => ({
           ...previous,
-          ...acceptHistoryPage(previous, read, page.frames, earlier, previous.replays),
+          ...acceptHistoryPage(previous, read, frames, earlier, previous.replays),
         }));
         // A retry answered with a dead page cannot prove more; a fresh replay can.
         if (pageNeedsReplay(begun, read, earlier)) current.restart();
@@ -585,6 +583,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
     history: {
       control,
+      earlierPages: history.earlierPages,
       gaps,
       pages: history.pages,
     },

@@ -23,6 +23,7 @@ import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client
 import { z } from "zod"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
 import { pluginDataDirectory } from "../src/claude-session"
+import { codexInboxDirectory, startContext } from "../src/codex/codex-inbox"
 import { acceptingCodexOwner, codexServersDirectory } from "../src/codex/codex-owner"
 import {
   codexEndedFile,
@@ -100,8 +101,43 @@ async function sessionEnd(raw: unknown): Promise<void> {
   } else await markSessionEnded(pluginData, pid, input.session_id)
 }
 
+/**
+ * `SessionStart`: records the session (`startSession`), then prints what the model is told as one
+ * context, recorded as this plugin's own and kept under Codex's cap (`startContext`). Codex keeps
+ * a hook's plain output trimmed, so the record is of the trimmed text.
+ */
 async function sessionStart(raw: unknown): Promise<void> {
   const input = SessionStartInput.parse(raw)
+  const written: string[] = []
+  try {
+    await startSession(input, (text) => {
+      written.push(text)
+    })
+  } finally {
+    const text = written.join("").trim()
+    const pluginData = pluginDataDirectory(process.env, "codex")
+    let context = text
+    if (text !== "" && pluginData !== undefined) {
+      try {
+        context = await startContext(
+          codexInboxDirectory(pluginData, input.session_id),
+          text,
+          input.transcript_path ?? undefined,
+        )
+      } catch (error) {
+        process.stderr.write(
+          `envoy: this session's start context was not recorded — ${messageFor(error)}\n`,
+        )
+      }
+    }
+    if (context !== "") process.stdout.write(`${context}\n`)
+  }
+}
+
+async function startSession(
+  input: z.infer<typeof SessionStartInput>,
+  write: (text: string) => void,
+): Promise<void> {
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (pluginData === undefined) {
     process.stderr.write("envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n")
@@ -117,8 +153,8 @@ async function sessionStart(raw: unknown): Promise<void> {
       if (input.transcript_path === null || input.transcript_path === undefined) {
         // A fork (`/side`, `/btw`) or an ephemeral session (`codex exec --ephemeral`): it keeps no
         // transcript, recording a fork would move its session's registration to it, and Codex
-        // refuses `codex queue` for an ephemeral thread, so nothing could reach it.
-        process.stdout.write(`${NO_TRANSCRIPT_NOTE}\n\n`)
+        // refuses a queued line for an ephemeral thread, so nothing could reach it.
+        write(`${NO_TRANSCRIPT_NOTE}\n\n`)
       } else if (started === undefined) {
         process.stderr.write(
           `envoy: this session was not recorded, because the start of codex process ${pid} cannot be read; it gets no Envoy messages\n`,
@@ -193,14 +229,14 @@ async function sessionStart(raw: unknown): Promise<void> {
     cwd: input.cwd,
     session: input.session_id,
   })
-  for (const warning of warnings) process.stdout.write(`envoy: ${warning}\n`)
+  for (const warning of warnings) write(`envoy: ${warning}\n`)
   if (!dispatch.enabled) {
     if (dispatch.error !== null) {
-      process.stdout.write(`Dispatch authored-ask summary unavailable: ${dispatch.error}\n`)
+      write(`Dispatch authored-ask summary unavailable: ${dispatch.error}\n`)
     }
     return
   }
-  process.stdout.write(`${CODEX_DISPATCH_NOTE}\n\n`)
+  write(`${CODEX_DISPATCH_NOTE}\n\n`)
   try {
     // Under a token that carries a cut, Dispatch answers at that cut: the summary names a person
     // that the answer left out as left out at the cut, as `dispatch open-asks` does, not as
@@ -210,11 +246,11 @@ async function sessionStart(raw: unknown): Promise<void> {
       signal: AbortSignal.timeout(OPEN_ASKS_TIMEOUT_MS),
       userAgent: CODEX_HOOKS_USER_AGENT,
     }).openAsks(input.session_id, undefined, cut)
-    process.stdout.write(
+    write(
       `Dispatch authored-ask summary:\n${formatOpenAsksSummary(snapshot, dispatch.publicUrl ?? dispatch.url, { asOf: cut.cut })}\n`,
     )
   } catch (error) {
-    process.stdout.write(`Dispatch authored-ask summary unavailable: ${messageFor(error)}\n`)
+    write(`Dispatch authored-ask summary unavailable: ${messageFor(error)}\n`)
   }
 }
 

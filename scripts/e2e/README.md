@@ -321,6 +321,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
+## [lib/session-delivery-codex.sh](docs/lib/session-delivery-codex.md)
+
 ## [claude-bridge-stop.sh](docs/claude-bridge-stop.md)
 
 ### [Negative controls](docs/claude-bridge-stop.md#negative-controls)

@@ -4,10 +4,11 @@
 // A shell whose arguments name `app-server` stands in for that process: the plugin tells it apart
 // by its command line (`sharedAppServer`). The plugin's hook and its MCP servers run as that
 // shell's children, as Codex runs them as the app server's, with a stand-in listener, a stand-in
-// NATS hub and a stand-in `codex` binary that writes each `codex queue` it is asked for to a file.
+// NATS hub and a stand-in `codex` binary whose app server writes each line it is asked to queue to
+// a file.
 // The thread records are written where the hook writes them, `codex-sessions/<app server pid>/
 // <thread id>.json`, and the hook's own rows run the hook itself.
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import {
   appendFileSync,
   chmodSync,
@@ -22,6 +23,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
 import { z } from "zod"
@@ -31,6 +33,7 @@ import {
   inboxDeliveries,
   takeInbox,
   takenBy,
+  uuidV7Time,
 } from "../src/codex/codex-inbox"
 import {
   acceptingCodexOwner,
@@ -53,14 +56,17 @@ import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { transcriptReader } from "../src/codex/codex-transcript"
 import { processStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
+import { appServerStandIn } from "./codex-app-server-stand-in"
 import { FakeNatsServer } from "./fake-nats-server"
 import { recordedTakes } from "./recorded-takes"
 import { PROCESS_WAIT_MS, ROW_TIMEOUT_MS } from "./reopen-server"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // Each row runs whole server processes, which a loaded machine starts and runs slowly; every wait
-// ends the moment its fact holds, and its bound only names a step that is stuck.
+// ends the moment its fact holds, and the row's guard, which its waits share, only names a step
+// that is stuck.
 setDefaultTimeout(ROW_TIMEOUT_MS)
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
@@ -202,22 +208,19 @@ async function startSharedAppServer(
       return Response.json({ error: "not found" }, { status: 404 })
     },
   })
-  // The stand-in `codex`. Each call reserves a directory of its own under `queuedDirectory`,
-  // writes its arguments there, each followed by a NUL, under a temporary name, and then renames
-  // that file to `args`. So two calls at once never write into one file, and since a rename is
-  // atomic, the reader sees all of a call's arguments or none of them.
+  // The stand-in `codex`, whose app server takes each queued line. Each line reserves a directory
+  // of its own under `queuedDirectory`, writes its thread, text and client id there, each followed
+  // by a NUL, under a temporary name, and then renames that file to `args`. So two lines at once
+  // never write into one file, and since a rename is atomic, the reader sees all of a line's
+  // fields or none of them.
   const queuedDirectory = join(root, "queued")
   mkdirSync(queuedDirectory)
   const codex = join(root, "codex")
   writeFileSync(
     codex,
-    [
-      "#!/bin/sh",
-      `call=$(mktemp -d '${queuedDirectory}/XXXXXX') || exit 1`,
-      `for arg in "$@"; do printf '%s\\0' "$arg"; done > "$call/args.part" || exit 1`,
-      `mv "$call/args.part" "$call/args"`,
-      "",
-    ].join("\n"),
+    appServerStandIn(`const call = mkdtempSync(join(${JSON.stringify(queuedDirectory)}, "line-"));
+      writeFileSync(join(call, "args.part"), [threadId, text, clientId].map((field) => field + "\\0").join(""));
+      renameSync(join(call, "args.part"), join(call, "args"));`),
   )
   chmodSync(codex, 0o755)
   const env = {
@@ -294,8 +297,6 @@ async function startSharedAppServer(
         await waitFor(
           async () => running().length === 0,
           "the standbys of the stand-in app server to end",
-          undefined,
-          20_000,
         )
       } finally {
         for (const standby of running()) {
@@ -353,9 +354,9 @@ async function startSharedAppServer(
       instance,
     )
   /**
-   * Each `codex queue` call's arguments, one entry per call, in the order of the call directories'
-   * random names. A call whose arguments are not yet renamed to `args` is left out, so no entry
-   * ever holds part of a call's arguments.
+   * Each queued line's thread, text and client id, one entry per line, in the order of the line
+   * directories' random names. A line whose fields are not yet renamed to `args` is left out, so
+   * no entry ever holds part of a line's fields.
    */
   const queued = (): string[][] =>
     readdirSync(queuedDirectory)
@@ -474,7 +475,7 @@ function until(
   condition: () => boolean,
   what: string,
 ): Promise<void> {
-  return waitFor(async () => condition(), what, run.describeState, PROCESS_WAIT_MS)
+  return waitFor(async () => condition(), what, run.describeState)
 }
 
 describe("Codex delivery transcript synchronization", () => {
@@ -780,7 +781,7 @@ describe("under Codex's shared app server", () => {
     )
   })
 
-  test("a message to each thread goes into that thread alone, through codex queue for its id", async () => {
+  test("a message to each thread goes into that thread alone, as a line queued for its id", async () => {
     const run = await startSharedAppServer(1)
     await run.record(A, "alpha")
     await run.record(B, "beta")
@@ -795,7 +796,7 @@ describe("under Codex's shared app server", () => {
       run
         .queued()
         .filter((call) => call.some((arg) => arg.includes(nonce)))
-        .map((call) => call[2] ?? "")
+        .map((call) => call[0] ?? "")
     await until(
       run,
       () => holding("nonce-for-alpha").length > 0 && holding("nonce-for-beta").length > 0,
@@ -803,7 +804,7 @@ describe("under Codex's shared app server", () => {
     )
     expect(holding("nonce-for-alpha")).toEqual([A])
     expect(holding("nonce-for-beta")).toEqual([B])
-    for (const call of run.queued()) expect(call.slice(0, 2)).toEqual(["queue", "--thread"])
+    for (const call of run.queued()) expect(uuidV7Time(call[2] ?? "")).toBeNumber()
     const answers = (reply: string): string[] =>
       run.hub.published.filter((frame) => frame.subject === reply).map((frame) => frame.payload)
     await until(
@@ -813,11 +814,10 @@ describe("under Codex's shared app server", () => {
     )
   })
 
-  // `codex queue`'s return says only that Codex stored a message: the session takes it at the row
-  // Codex writes for that run, which carries the version-7 client id the run made. With no
-  // Dispatch here to accept it, a person's Send arrives as a card, which carries a take and the
-  // Send's tag.
-  test("a card codex queue hands an idle thread is taken at its own row, tagged with its Send, and never at a typed row of the same words", async () => {
+  // A queue says only that Codex stored a line: the session takes it at the row Codex writes for
+  // it, which carries the client id the plugin gave the line. With no Dispatch here to accept it,
+  // a person's Send arrives as a card, which carries a take and the Send's tag.
+  test("a card the plugin queues into an idle thread is taken at its own row, tagged with its Send, and never at a typed row of the same words", async () => {
     const run = await startSharedAppServer(1)
     const state = join(run.root, "state")
     const transcript = join(run.root, "idle-transcript.jsonl")
@@ -858,17 +858,12 @@ describe("under Codex's shared app server", () => {
           trace_id: `trace-card-${seq}`,
         }),
       })
-    /** The text `codex queue` was handed for the card of `body`, and a version-7 client id made
-     *  after its run started, as the run makes one. */
+    /** The text the plugin queued for the card of `body`, and the client id it gave the line. */
     const queuedRun = async (body: string): Promise<{ text: string; clientId: string }> => {
-      const argument = (): string | undefined =>
-        run.queued().find((args) => args.some((arg) => arg.includes(body)))?.[3]
-      await until(run, () => argument() !== undefined, `the card of ${body} queued`)
-      const time = Date.now().toString(16).padStart(12, "0")
-      return {
-        text: (argument() ?? "").slice("--message=".length),
-        clientId: `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`,
-      }
+      const line = (): string[] | undefined =>
+        run.queued().find((fields) => fields[1]?.includes(body))
+      await until(run, () => line() !== undefined, `the card of ${body} queued`)
+      return { text: line()?.[1] ?? "", clientId: line()?.[2] ?? "" }
     }
     const userRow = (id: string, words: string, clientId: string): string =>
       `${JSON.stringify({
@@ -885,12 +880,7 @@ describe("under Codex's shared app server", () => {
         type: "event_msg",
       })}\n`
     const takenWhen = (messageId: string, what: string): Promise<void> =>
-      waitFor(
-        async () => (await recordedTakes(state, A)).has(messageId),
-        what,
-        run.describeState,
-        PROCESS_WAIT_MS,
-      )
+      waitFor(async () => (await recordedTakes(state, A)).has(messageId), what, run.describeState)
     const first = "11111111-1111-4111-8111-111111111111"
     const second = "22222222-2222-4222-8222-222222222222"
 
@@ -912,11 +902,15 @@ describe("under Codex's shared app server", () => {
     appendFileSync(transcript, userRow("first-row", firstRun.text, firstRun.clientId))
     await takenWhen(first, "the first card's take at its own row")
 
-    const read = transcriptReader(inboxDeliveries(codexInboxDirectory(state, A)))
+    const read = transcriptReader(inboxDeliveries(state, A))
+    let start = 0
     const rows = readFileSync(transcript, "utf8")
       .split("\n")
-      .filter((line) => line !== "")
-      .flatMap((line) => read(line))
+      .flatMap((line) => {
+        const events = line === "" ? [] : read(line, start)
+        start += Buffer.byteLength(line) + 1
+        return events
+      })
       .map((event) =>
         event.kind === "user" ? [event.id, event.dispatchMessageId, event.text] : [event.kind],
       )
@@ -975,7 +969,7 @@ describe("under Codex's shared app server", () => {
     )
     const queued = run.queued()
     expect(queued).toHaveLength(1)
-    expect(queued[0]?.slice(0, 3)).toEqual(["queue", "--thread", A])
+    expect(queued[0]?.[0]).toBe(A)
     expect(queued[0]?.join(" ")).toContain("after-late-replay")
   })
 
@@ -1012,7 +1006,7 @@ describe("under Codex's shared app server", () => {
     )
     const queued = run.queued()
     expect(queued).toHaveLength(1)
-    expect(queued[0]?.slice(0, 3)).toEqual(["queue", "--thread", B])
+    expect(queued[0]?.[0]).toBe(B)
     expect(queued[0]?.join(" ")).toContain("only-live-thread")
   })
 
@@ -1072,7 +1066,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread B's runtime to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     await waitFor(
       () =>
@@ -1082,7 +1075,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread A's runtime to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     expect(await whoami(B)).toMatchObject({ session_id: B, dir: join(run.root, "beta") })
     expect(await whoami(A)).toMatchObject({ session_id: A, dir: join(run.root, "alpha") })
@@ -1165,7 +1157,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread B's runtime on the next server to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     expect(await whoami()).toMatchObject({ session_id: B })
   })
@@ -1343,7 +1334,6 @@ describe("under Codex's shared app server", () => {
         async () => run.live(B),
         "the late first prompt registered by a successor",
         run.describeState,
-        10_000,
       )
       await until(
         run,
@@ -1364,7 +1354,6 @@ describe("under Codex's shared app server", () => {
           ),
         "the late first prompt's runtime to answer",
         run.describeState,
-        10_000,
       )
       expect(await whoami()).toMatchObject({ session_id: B })
       // A replacement must keep the newly live runtime, not clean it as an ended registration.

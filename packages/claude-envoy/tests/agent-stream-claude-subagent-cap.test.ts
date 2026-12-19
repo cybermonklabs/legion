@@ -1,0 +1,280 @@
+/**
+ * The subagents a Claude Code session starts past the most a `subagents` frame lists: the records
+ * let go of a child and count it once, and a child they let go of while it ran counts as running,
+ * and holds its call in progress, until a record of its own end or the end of the session's
+ * process. Driven through the records over constructed sessions.
+ */
+import { expect, test } from "bun:test"
+import { mkdir, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { AGENT_STREAM_PROTOCOL, AGENT_STREAM_TOOL_LIMITS } from "@legion/contracts"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { ClaudeSessionRecords } from "../src/claude-session-records"
+import { chainRow, type Row } from "./agent-stream-claude-records-harness"
+import { SESSION } from "./agent-stream-harness"
+import { waitFor } from "./channel-session-harness"
+
+const temp = temporaryDirectories("claude-subagent-cap-")
+
+// A meta file is read at each poll while its child's call runs, and the call's result joins the
+// call to its child: neither finds again a child the records forgot past the cap.
+test("a subagent forgotten past the cap is linked again by neither its meta file nor its call's result, and is counted once", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-work")
+  const subagents = join(project, SESSION, "subagents")
+  await mkdir(subagents, { recursive: true })
+  const count = AGENT_STREAM_TOOL_LIMITS.subagents + 1
+  const agentOf = (index: number) => `a${index.toString(16).padStart(16, "0")}`
+  const callOf = (index: number) => `toolu_capped_${index}`
+  for (let index = 0; index < count; index += 1) {
+    await writeFile(
+      join(subagents, `agent-${agentOf(index)}.meta.json`),
+      JSON.stringify({ agentType: "general-purpose", toolUseId: callOf(index) }),
+    )
+  }
+  const lists: { readonly ids: readonly string[]; readonly omitted: number | undefined }[] = []
+  const records = new ClaudeSessionRecords({
+    configDir,
+    framesSubject: () => "frames",
+    pollMs: 20,
+    publisher: {
+      adapterPage: (sessionID) => ({
+        frames: [],
+        kind: "history",
+        session_id: sessionID,
+        v: AGENT_STREAM_PROTOCOL,
+      }),
+      mintCursor: () => undefined,
+      redrawResult: () => {},
+      setPlan: () => {},
+      setSubagents: (_subject, list, omitted) => {
+        lists.push({ ids: list.map(({ id }) => id), omitted })
+        return []
+      },
+    },
+    sessionId: SESSION,
+    warn: () => {},
+  })
+  const fed = (row: Row) => records.row(row, { length: 0, start: 0 })
+  records.transcript(join(project, `${SESSION}.jsonl`))
+  records.caughtUp()
+  try {
+    for (let index = 0; index < count; index += 1) {
+      fed(
+        chainRow(`call-${index}`, null, index, {
+          message: {
+            content: [
+              {
+                id: callOf(index),
+                input: { description: `Task ${index}`, prompt: "go" },
+                name: "Agent",
+                type: "tool_use",
+              },
+            ],
+            id: `msg_capped_${index}`,
+            role: "assistant",
+          },
+          type: "assistant",
+        }),
+      )
+    }
+    await waitFor(
+      async () => lists.at(-1)?.ids.length === AGENT_STREAM_TOOL_LIMITS.subagents,
+      "the list at its cap",
+    )
+    for (let index = 0; index < count; index += 1) {
+      fed(
+        chainRow(`result-${index}`, `call-${index}`, count + index, {
+          message: {
+            content: [{ content: "Done.", tool_use_id: callOf(index), type: "tool_result" }],
+            role: "user",
+          },
+          toolUseResult: { agentId: agentOf(index), status: "completed" },
+          type: "user",
+        }),
+      )
+    }
+    // The records publish a change they schedule on the next microtask.
+    await Promise.resolve()
+    const last = lists.at(-1)
+    expect(last?.ids).toHaveLength(AGENT_STREAM_TOOL_LIMITS.subagents)
+    expect(last?.omitted).toBe(1)
+    expect(lists.map(({ omitted }) => omitted ?? 0).every((omitted) => omitted <= 1)).toBe(true)
+  } finally {
+    records.stop()
+  }
+})
+
+const childOf = (index: number) => `a${index.toString(16).padStart(16, "0")}`
+const launchOf = (index: number) => `toolu_left_out_${index}`
+
+/**
+ * The records of a session, caught up on an empty transcript, that start one running subagent
+ * more than a `subagents` frame lists, each in the background where `background`, each with its
+ * call's result, in order: so the records let go of the oldest, child 0, while it runs. Each list
+ * the publisher is handed, with its counts, and each result it is asked to draw again.
+ */
+async function pastTheCap(background: boolean) {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-work")
+  const subagents = join(project, SESSION, "subagents")
+  await mkdir(subagents, { recursive: true })
+  const lists: {
+    readonly ids: readonly string[]
+    readonly omitted: number | undefined
+    readonly runningOmitted: number | undefined
+  }[] = []
+  const redrawn: string[] = []
+  const records = new ClaudeSessionRecords({
+    configDir,
+    framesSubject: () => "frames",
+    pollMs: 20,
+    publisher: {
+      adapterPage: (sessionID) => ({
+        frames: [],
+        kind: "history",
+        session_id: sessionID,
+        v: AGENT_STREAM_PROTOCOL,
+      }),
+      mintCursor: () => undefined,
+      redrawResult: (_subject, toolCallId) => void redrawn.push(toolCallId),
+      setPlan: () => {},
+      setSubagents: (_subject, list, omitted, runningOmitted) => {
+        lists.push({ ids: list.map(({ id }) => id), omitted, runningOmitted })
+        return []
+      },
+    },
+    sessionId: SESSION,
+    warn: () => {},
+  })
+  const fed = (row: Row) => records.row(row, { length: 0, start: 0 })
+  records.transcript(join(project, `${SESSION}.jsonl`))
+  records.caughtUp()
+  for (let index = 0; index <= AGENT_STREAM_TOOL_LIMITS.subagents; index += 1) {
+    fed(
+      chainRow(`call-${index}`, null, index, {
+        message: {
+          content: [
+            {
+              id: launchOf(index),
+              input: {
+                description: `Task ${index}`,
+                prompt: "go",
+                ...(background ? { run_in_background: true } : {}),
+              },
+              name: "Agent",
+              type: "tool_use",
+            },
+          ],
+          id: `msg_left_out_${index}`,
+          role: "assistant",
+        },
+        type: "assistant",
+      }),
+    )
+    fed(
+      chainRow(`result-${index}`, `call-${index}`, index, {
+        message: {
+          content: [{ content: "Launched.", tool_use_id: launchOf(index), type: "tool_result" }],
+          role: "user",
+        },
+        toolUseResult: background
+          ? { agentId: childOf(index), isAsync: true, status: "async_launched" }
+          : { agentId: childOf(index), status: "completed" },
+        type: "user",
+      }),
+    )
+  }
+  await waitFor(async () => lists.at(-1)?.omitted === 1, "the oldest child left out")
+  return { fed, lists, records, redrawn, subagents }
+}
+
+/** The task notification Claude Code hands the session as the background child `index` stops,
+ *  at `offset`, with the summary `summary`. */
+function stopped(index: number, offset: number, summary: string): Row {
+  return chainRow(`notified-${offset}`, null, offset, {
+    message: {
+      content: [
+        "<task-notification>",
+        `<task-id>${childOf(index)}</task-id>`,
+        "<status>completed</status>",
+        `<summary>${summary}</summary>`,
+        "</task-notification>",
+      ].join("\n"),
+      role: "user",
+    },
+    origin: { kind: "task-notification" },
+    promptSource: "system",
+    turnOrigin: "task_notification",
+    type: "user",
+  })
+}
+
+// The frame lists no child the records let go of, so no reader can take the end of one from the
+// list: the frame counts those that run apart, and the call that started one reads as that count
+// does. The child's rows are read no more, so only its notification's words tell a stop that
+// waits on work of its own from its end.
+test("a background subagent left out while it runs counts as running, and its call reads in progress, until its notification says it finished", async () => {
+  const { fed, lists, records, redrawn } = await pastTheCap(true)
+  try {
+    expect(lists.at(-1)).toEqual({
+      ids: Array.from({ length: AGENT_STREAM_TOOL_LIMITS.subagents }, (_, index) =>
+        childOf(index + 1),
+      ),
+      omitted: 1,
+      runningOmitted: 1,
+    })
+    expect(records.resultStatus(launchOf(0))).toEqual({ status: "in_progress" })
+
+    fed(stopped(0, 1_000, `Agent "Task 0" is waiting on its own background work`))
+    // The records publish a change they schedule on the next microtask.
+    await Promise.resolve()
+    expect(lists.at(-1)?.runningOmitted).toBe(1)
+    expect(records.resultStatus(launchOf(0))).toEqual({ status: "in_progress" })
+    expect(redrawn).toEqual([])
+
+    fed(stopped(0, 2_000, `Agent "Task 0" finished`))
+    await waitFor(async () => lists.at(-1)?.runningOmitted === 0, "the left-out child's end")
+    expect(lists.at(-1)?.omitted).toBe(1)
+    expect(records.resultStatus(launchOf(0))).toEqual({
+      endedAt: Date.parse("2026-12-18T09:00:02.000Z"),
+      status: "completed",
+    })
+    expect(redrawn).toEqual([launchOf(0)])
+  } finally {
+    records.stop()
+  }
+})
+
+test("a background subagent left out while it runs, and its call, read incomplete once the session's process ends with no record of its end", async () => {
+  const { lists, records } = await pastTheCap(true)
+  try {
+    expect(lists.at(-1)).toMatchObject({ omitted: 1, runningOmitted: 1 })
+    records.ended()
+    expect(lists.at(-1)).toMatchObject({ omitted: 1, runningOmitted: 0 })
+    expect(records.resultStatus(launchOf(0))).toEqual({ status: "incomplete" })
+  } finally {
+    records.stop()
+  }
+})
+
+// Claude Code writes a foreground child's meta file's `finished` at its end, and the records go on
+// reading it for a child they let go of while it ran.
+test("a foreground subagent left out while it runs counts as running until its meta file says it finished", async () => {
+  const { lists, records, subagents } = await pastTheCap(false)
+  try {
+    expect(lists.at(-1)).toMatchObject({ omitted: 1, runningOmitted: 1 })
+    expect(lists.at(-1)?.ids).not.toContain(childOf(0))
+    await writeFile(
+      join(subagents, `agent-${childOf(0)}.meta.json`),
+      JSON.stringify({ agentType: "general-purpose", finished: true, toolUseId: launchOf(0) }),
+    )
+    await waitFor(
+      async () => lists.at(-1)?.runningOmitted === 0,
+      "the left-out child's meta file read",
+    )
+    expect(lists.at(-1)?.omitted).toBe(1)
+  } finally {
+    records.stop()
+  }
+})

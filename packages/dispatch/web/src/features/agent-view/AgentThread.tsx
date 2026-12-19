@@ -2,12 +2,8 @@ import {
   ComposerPrimitive,
   type DataMessagePartComponent,
   MessagePrimitive,
-  type MessageState,
-  type ReasoningMessagePartComponent,
-  type TextMessagePartComponent,
   type ThreadComposerRuntime,
   ThreadPrimitive,
-  type ToolCallMessagePartComponent,
   type Unstable_DirectiveFormatter,
   type Unstable_TriggerItem,
   type Unstable_TriggerMatcher,
@@ -16,7 +12,13 @@ import {
   useAuiEvent,
   useAuiState,
 } from "@assistant-ui/react";
-import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
+import type {
+  AgentStreamCommand,
+  AgentStreamPlan,
+  AgentStreamSubagent,
+  AgentStreamTurnFrame,
+  MessageDeliveryMode,
+} from "@legion/contracts";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
@@ -38,7 +40,6 @@ import {
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
-import { ScrollingText } from "../../components/ScrollingText";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import { rumTracking } from "../../lib/rum";
@@ -54,10 +55,8 @@ import {
 } from "../../theme/classes";
 import {
   borderDefault,
-  calloutDangerBorder,
   card,
   dangerText,
-  disclosureButtonText,
   inputClasses,
   linkHoverText,
   linkText,
@@ -66,9 +65,7 @@ import {
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  surfaceBg,
   surfaceMutedBg,
-  textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
@@ -95,16 +92,33 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
-import { readDispatchMarks, turnKey } from "./dispatch-marks";
+import {
+  AGENT_EVENT_PART,
+  AGENT_IMAGES_PART,
+  type AgentEventData,
+  type AgentEventKind,
+  type AgentToolArtifact,
+} from "./conversation";
+import {
+  DISPATCH_MESSAGE_PART,
+  type DispatchMessageData,
+  readDispatchMarks,
+  turnKey,
+} from "./dispatch-marks";
+import { useLiveAnnouncement } from "./live-announcements";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
-import { readNativeQuestion } from "./native-question";
+import { PinnedBar } from "./PinnedBar";
+import { type AgentReads, AgentReadsContext } from "./parts/agent-reads";
+import { ImagesPart } from "./parts/image";
+import { SHELL_OUTPUT_PART, ShellOutputPart } from "./parts/shell-output";
+import { SubagentTranscript } from "./parts/task-transcript";
+import { MarkdownText, SessionTurnParts } from "./parts/turn-parts";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { settleDraftAttachment } from "./settle-draft-attachment";
+import { ThreadWindow, windowsThread } from "./thread-window";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
-import { useFrameCoalesced } from "./useFrameCoalesced";
 
 /**
  * The session's conversation, rendered with assistant-ui's primitives (MIT) over Dispatch's own
@@ -112,172 +126,7 @@ import { useFrameCoalesced } from "./useFrameCoalesced";
  * The runtime is supplied by the page above; this file is presentation only.
  */
 
-const preClasses = `mt-2 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
-
-/** What a tool call's two boxes of text are called while each runs past its 16 rem and scrolls:
- *  the arguments the session called the tool with, and what the tool answered. */
-export const TOOL_TEXT_NAMES = {
-  arguments: "Tool call arguments",
-  result: "Tool call result",
-} as const;
-
-/** A tool call and, once it lands, its result. Folded by default: tool traffic is the bulk of a
- *  session's output and a viewer is usually reading the prose around it. */
-const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, isError }) => {
-  const [expanded, setExpanded] = useState(false);
-  const previewAsk = useAuiState(
-    (state) =>
-      toolName === "ask" && result === undefined && state.message.status?.type !== "running"
-  );
-  const question = useMemo(
-    () => (previewAsk ? readNativeQuestion(argsText) : undefined),
-    [previewAsk, argsText]
-  );
-  const failed = isError === true;
-  const output = typeof result === "string" ? result : result === undefined ? "" : String(result);
-  return (
-    <div
-      className={`my-1 rounded-lg border px-3 py-1 ${surfaceBg} ${failed ? calloutDangerBorder : borderDefault}`}
-      data-testid="agent-tool-call"
-    >
-      {question === undefined ? null : (
-        <div className="space-y-2 pt-2 pb-1" data-testid="agent-native-question">
-          <p className="text-xs font-semibold">Question from the agent</p>
-          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question}</p>
-          <p className={`text-xs ${textSecondaryOnCanvas}`}>
-            Reply in the message box with Delivery mode set to <strong>{MODE_LABELS.steer}</strong>.
-            If this question stays here after your message is sent, the form is still open, and the
-            agent reads your message only once the form is answered or closed where the session
-            runs.
-          </p>
-        </div>
-      )}
-      <button
-        aria-expanded={expanded}
-        className={`flex min-h-8 w-full items-center gap-2 text-left text-xs ${textSecondaryOnCanvas}`}
-        onClick={() => setExpanded((open) => !open)}
-        type="button"
-      >
-        <span className="font-semibold">{toolName}</span>
-        {failed ? <span className={dangerText}>failed</span> : null}
-        {result === undefined ? (
-          <span className={textMutedOnCanvas}>running…</span>
-        ) : (
-          <span className={textMutedOnCanvas}>done</span>
-        )}
-        <span className={`ml-auto ${disclosureButtonText}`}>
-          <ChevronIcon expanded={expanded} />
-        </span>
-      </button>
-      {expanded ? (
-        <div className="pb-2">
-          <ScrollingText className={preClasses} name={TOOL_TEXT_NAMES.arguments}>
-            {argsText === "" ? "(no arguments)" : argsText}
-          </ScrollingText>
-          {output === "" ? null : (
-            <ScrollingText
-              className={preClasses}
-              name={TOOL_TEXT_NAMES.result}
-              testId="agent-tool-result"
-            >
-              {output}
-            </ScrollingText>
-          )}
-        </div>
-      ) : null}
-    </div>
-  );
-};
-
-/** A text part of a turn the session wrote, rendered as Markdown - re-parsed as the streamed
- *  text grows, so a heading or a list formats the moment its syntax closes; until then the
- *  partial syntax reads as the literal characters, at the surrounding text's size. A single
- *  newline is a line break here (`softBreaks="line"`): a model's prose puts its lines on lines
- *  rather than hard-wrapping a paragraph, and the document reading (one paragraph, joined by
- *  spaces) made `First, check the config.\nThen, verify the credentials.` one run-on line. Each
- *  re-parse reads the whole turn so far (about 3.6 ms per KB), so the text is read once per
- *  animation frame (`useFrameCoalesced`) rather than once per delta: the publisher sends at most
- *  ten snapshots a second, and a frame is the most anyone can see anyway. A module constant, as
- *  `Reasoning` is: a component minted per render would remount every part. */
-// Resolve references from the settled text prop in the same commit. The coalesced draft can
-// still end in a partial address even when the turn's status is already complete.
-// No `source` here or on the reasoning below: why a session's own turn is no record is the
-// reading list's `agent-turn-text` and `agent-turn-reasoning` (`DISPATCH_READING_SURFACES`).
-const MarkdownText: TextMessagePartComponent = ({ text }) => {
-  const running = useAuiState((state) => state.message.status?.type === "running");
-  const draft = useFrameCoalesced(text);
-  const markdown = running ? draft : text;
-  return (
-    <MarkdownBody
-      taskComments={WHOLE_TEXT}
-      elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
-      markdown={markdown}
-      preservePaintedNodes
-      resolveReferences={!running}
-      softBreaks="line"
-      surface="agent-turn-text"
-      wholeText
-    />
-  );
-};
-
-/** How long this view watched a reasoning part stream, in whole seconds and at least one: from
- *  the render that first drew it streaming to the first that drew it done. No frame carries how
- *  long a session thought, so it is undefined while the part streams and for a part already done
- *  when the view first drew it, as on a replayed or fetched turn. */
-function useThoughtSeconds(thinking: boolean): number | undefined {
-  const [since] = useState(() => (thinking ? Date.now() : undefined));
-  const [seconds, setSeconds] = useState<number>();
-  if (!thinking && since !== undefined && seconds === undefined) {
-    setSeconds(Math.max(1, Math.round((Date.now() - since) / 1000)));
-  }
-  return seconds;
-}
-
-/** A turn's reasoning, open while it streams and folded to one line once it is done, while the
- *  answer below it may still stream, so a long chain of thought does not push the answer off the
- *  screen. Once the reader presses the toggle, their choice holds whatever the turn does. The
- *  words draw only while it is open. */
-const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
-  const running = useAuiState((state) => state.message.status?.type === "running");
-  const thinking = status.type === "running";
-  const seconds = useThoughtSeconds(thinking);
-  const [pressed, setPressed] = useState<boolean>();
-  const expanded = pressed ?? thinking;
-  const wordsId = useId();
-  const draft = useFrameCoalesced(text);
-  const markdown = running ? draft : text;
-  return (
-    <div className="my-1" data-testid="agent-reasoning">
-      <DisclosureToggle
-        controls={wordsId}
-        expanded={expanded}
-        label={
-          thinking ? "Thinking…" : seconds === undefined ? "Reasoning" : `Thought for ${seconds} s`
-        }
-        onToggle={() => setPressed(!expanded)}
-        testId="agent-reasoning-toggle"
-      />
-      <div className={`text-xs ${textMutedOnCanvas}`} id={wordsId}>
-        {expanded ? (
-          <MarkdownBody
-            taskComments={WHOLE_TEXT}
-            elementTiming={
-              rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined
-            }
-            markdown={markdown}
-            preservePaintedNodes
-            resolveReferences={!running}
-            softBreaks="line"
-            surface="agent-turn-reasoning"
-            wholeText
-          />
-        ) : null}
-      </div>
-    </div>
-  );
-};
 
 /**
  * The key this turn keeps across a rebuild of the transcript, which every rendered turn carries in
@@ -301,17 +150,6 @@ function useCorrection(): { deleted: PostDeletion | null; edited: string | undef
   return { deleted: at === undefined ? null : { at, by: by ?? null }, edited };
 }
 
-/** A turn's own text, or the deleted line in its place once its author withdrew the Dispatch
- *  message behind it: what `PostBody` is for a surface that renders a body itself, for the three
- *  turns here whose text assistant-ui's own parts render. */
-function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNode {
-  return deleted === null ? (
-    <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
-  ) : (
-    <DeletedBody deleted={deleted} />
-  );
-}
-
 const EVENT_PREVIEW_CHARS = 480;
 const EVENT_PREVIEW_LINES = 6;
 
@@ -326,28 +164,45 @@ function eventPreviewEnd(body: string): number {
   return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
 }
 
-/** A runtime event's or an Envoy card's words (`AgentEventData`): its sender, and its body, which
- *  folds to a preview past `EVENT_PREVIEW_LINES` lines or `EVENT_PREVIEW_CHARS` characters. */
-const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, code, source } }) => {
+/** An event's words as the stream wrote them: the literal host draws their characters, never
+ *  Markdown read from them. */
+function EventWords({ markdown, cut }: { markdown: string; cut: boolean }): ReactNode {
+  return (
+    <MarkdownBody
+      markdown={markdown}
+      surface="agent-event-words"
+      taskComments={cut ? EMPTY_CUT : WHOLE_TEXT}
+      variant="inline"
+    />
+  );
+}
+
+/** The sender line of a message delivered to the agent: a delivered event's card's, and that of
+ *  a message Dispatch holds (`StoredMessagePart`). */
+const SENDER_LINE = `mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`;
+
+/** A message delivered to the agent, or a runtime notice (`AgentEventData`): its sender, and its
+ *  body, which folds to a preview past `EVENT_PREVIEW_LINES` lines or `EVENT_PREVIEW_CHARS`
+ *  characters. A delivered message reads as a card, a notice as a muted line. */
+function FoldedEvent({ data: { body, code, kind, source } }: { data: AgentEventData }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
   const previewEnd = eventPreviewEnd(body);
   const foldable = previewEnd < body.length;
   const EventBodyTag = code ? "pre" : "div";
+  const delivered = kind === "delivered";
   return (
     <>
-      {/* The stream supplies exact characters, not Markdown to interpret. */}
       <ReferenceHostIs host="diff">
         <p
-          className={`mb-1 text-xs font-semibold whitespace-pre-wrap [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
+          className={
+            delivered
+              ? SENDER_LINE
+              : "mb-1 text-xs font-medium whitespace-pre-wrap [overflow-wrap:anywhere]"
+          }
           data-testid="agent-event-source"
         >
-          <MarkdownBody
-            markdown={source}
-            surface="agent-event-words"
-            taskComments={WHOLE_TEXT}
-            variant="inline"
-          />
+          <EventWords cut={false} markdown={source} />
         </p>
         {body === "" ? null : (
           <EventBodyTag
@@ -355,11 +210,9 @@ const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, cod
             data-testid="agent-event-body"
             id={bodyId}
           >
-            <MarkdownBody
+            <EventWords
+              cut={foldable && !expanded}
               markdown={foldable && !expanded ? `${body.slice(0, previewEnd)}…` : body}
-              surface="agent-event-words"
-              taskComments={foldable && !expanded ? EMPTY_CUT : WHOLE_TEXT}
-              variant="inline"
             />
           </EventBodyTag>
         )}
@@ -371,26 +224,152 @@ const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, cod
           label={expanded ? "Hide full event" : "Show full event"}
           onToggle={() => setExpanded((open) => !open)}
           testId="agent-event-toggle"
-          textClassName={textSecondaryOnSurface}
+          textClassName={delivered ? textSecondaryOnSurface : textMutedOnCanvas}
         />
       ) : null}
     </>
   );
-};
+}
+
+/** A compaction: a divider that names what sent it and opens to the summary the runtime kept;
+ *  one that kept none, as Codex's encrypted one, is the divider alone. */
+function CompactionEvent({ data: { body, source } }: { data: AgentEventData }): ReactNode {
+  const [expanded, setExpanded] = useState(false);
+  const sourceId = useId();
+  const bodyId = useId();
+  return (
+    <ReferenceHostIs host="diff">
+      <div className={`flex items-center gap-2 text-xs ${textMutedOnCanvas}`}>
+        <hr aria-labelledby={sourceId} className={`flex-1 ${borderDefault}`} />
+        <span
+          className="max-w-full shrink-0 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]"
+          data-testid="agent-event-source"
+          id={sourceId}
+        >
+          <EventWords cut={false} markdown={source} />
+        </span>
+        <span aria-hidden="true" className={`flex-1 border-t ${borderDefault}`} />
+      </div>
+      {body === "" ? null : (
+        <div className="flex flex-col items-center">
+          <DisclosureToggle
+            controls={bodyId}
+            expanded={expanded}
+            label={expanded ? "Hide summary" : "Show summary"}
+            onToggle={() => setExpanded((open) => !open)}
+            testId="agent-event-toggle"
+            textClassName={textMutedOnCanvas}
+          />
+          <div
+            className={`w-full text-xs whitespace-pre-wrap [overflow-wrap:anywhere] ${textMutedOnCanvas}`}
+            data-testid={expanded ? "agent-event-body" : undefined}
+            id={bodyId}
+          >
+            {expanded ? <EventWords cut={false} markdown={body} /> : null}
+          </div>
+        </div>
+      )}
+    </ReferenceHostIs>
+  );
+}
+
+/** A runtime event's or an Envoy card's words (`AgentEventData`), drawn by its kind. */
+const EventPart: DataMessagePartComponent<AgentEventData> = ({ data }) =>
+  data.kind === "compaction" ? <CompactionEvent data={data} /> : <FoldedEvent data={data} />;
 
 /** A module constant: `MessagePrimitive.Parts` draws a part again whenever the `data` it is
  *  given is a new object. */
-const EVENT_PARTS = { data: { by_name: { [AGENT_EVENT_PART]: EventPart } } };
+const EVENT_PARTS = {
+  data: { by_name: { [AGENT_EVENT_PART]: EventPart, [AGENT_IMAGES_PART]: ImagesPart } },
+};
 
-function EventMessage({ turn }: { turn: string }): ReactNode {
+/** The card a message delivered to the agent is drawn in: an Envoy card's event row, and a row
+ *  Dispatch's stored message draws under its sender, which keeps its own gap above. */
+const DELIVERED_CARD = `min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`;
+
+/** Each kind of event row's frame: a delivered message is a card, a notice a muted line, and a
+ *  compaction's divider draws its own rule. */
+const EVENT_ROW: Readonly<Record<AgentEventKind, string>> = {
+  compaction: "mt-4 min-w-0",
+  delivered: `mt-4 ${DELIVERED_CARD}`,
+  notice: `mt-2 min-w-0 text-xs ${textMutedOnCanvas}`,
+};
+
+function EventMessage({ kind, turn }: { kind: AgentEventKind; turn: string }): ReactNode {
   return (
     <div
-      className={`mt-4 min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
+      className={EVENT_ROW[kind]}
+      data-event-kind={kind}
       data-message-id={turn}
       data-testid="agent-message-event"
     >
       <MessagePrimitive.Parts components={EVENT_PARTS} />
     </div>
+  );
+}
+
+/** The status a stored body draws with: Dispatch's copy of a message is whole. */
+const STORED = { type: "complete" } as const;
+
+/** A message Dispatch holds, drawn as it stored it (`DispatchMessageData`): the delivered event's
+ *  sender line, where the message has a sender to name, which is the session's own reply through
+ *  Dispatch or an author other than the viewer, with the marks its author's corrections left,
+ *  then the stored body as Markdown, or the deleted line in its place. The body keeps its place
+ *  whether a sender line stands above it or not, so a row keeps its drawn body as a read names
+ *  its author or stops naming it. */
+const StoredMessagePart: DataMessagePartComponent<DispatchMessageData> = ({
+  data: { body, deleted, edited, sender },
+}) => (
+  <>
+    {sender === undefined ? null : (
+      <p className={SENDER_LINE} data-testid="agent-event-source">
+        {"reply" in sender ? (
+          "Reply via Dispatch"
+        ) : (
+          <>
+            <AgentName actor={sender.actor} inline />
+            {sender.issue === undefined ? null : ` · ${sender.issue}`}
+          </>
+        )}
+        <EditedMark at={edited} deleted={deleted ?? null} />
+      </p>
+    )}
+    {deleted === undefined ? (
+      <MarkdownText status={STORED} text={body} type="text" />
+    ) : (
+      <DeletedBody deleted={deleted} />
+    )}
+  </>
+);
+
+/** A module constant, as `EVENT_PARTS` is: a person's words, or the stored message, the output of
+ *  their `!command` in the row that holds its line, and the images their message holds. */
+const PERSON_PARTS = {
+  data: {
+    by_name: {
+      [AGENT_IMAGES_PART]: ImagesPart,
+      [DISPATCH_MESSAGE_PART]: StoredMessagePart,
+      [SHELL_OUTPUT_PART]: ShellOutputPart,
+    },
+  },
+  Text: MarkdownText,
+};
+
+/** A row's parts, or the deleted line in their place once its author withdrew the Dispatch
+ *  message behind it: what `PostBody` is for a surface that renders a body itself. A row that
+ *  draws the stored message (`StoredMessagePart`) draws its deleted line there, under its
+ *  sender. */
+function CorrectedParts(): ReactNode {
+  const { deleted } = useCorrection();
+  const stored = useAuiState((state) =>
+    state.message.content.some(
+      (part) => part.type === "data" && part.name === DISPATCH_MESSAGE_PART
+    )
+  );
+  return stored || deleted === null ? (
+    <MessagePrimitive.Parts components={PERSON_PARTS} />
+  ) : (
+    <DeletedBody deleted={deleted} />
   );
 }
 
@@ -432,30 +411,33 @@ function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNod
 }
 
 /** Runtime events and Pi cards keep the wire's v1 user role for compatibility; what marks one is
- *  its `agent-event` data part (`toThreadMessages`). */
+ *  its `agent-event` data part (`toThreadMessages`), whose kind sets the row it draws as. One
+ *  selector returning the kind's string, for the `Object.is` reason `AssistantMessage` gives. */
 function UserMessage(): ReactNode {
   const turn = useTurnKey();
-  const event = useAuiState((state) =>
-    state.message.content.some((part) => part.type === "data" && part.name === AGENT_EVENT_PART)
+  const event = useAuiState((state) => {
+    for (const part of state.message.content) {
+      if (part.type === "data" && part.name === AGENT_EVENT_PART) {
+        const data: AgentEventData = part.data;
+        return data.kind;
+      }
+    }
+    return undefined;
+  });
+  return event === undefined ? (
+    <PersonMessage turn={turn} />
+  ) : (
+    <EventMessage kind={event} turn={turn} />
   );
-  return event ? <EventMessage turn={turn} /> : <PersonMessage turn={turn} />;
 }
 
 function PersonMessage({ turn }: { turn: string }): ReactNode {
   // A message someone other than the viewer sent the session, stored or taken as its own turn
-  // (AgentRuntimeThread names them): it sits on the session's side of the thread with its author,
-  // never styled as the viewer's own. Both are text a person or an agent wrote (a broadcast, a
-  // targeted message, a reply), so both render as Markdown, as the session's own turns do.
-  // Two selectors, for the reason `AssistantMessage` gives: the `author` mark is a new object on
-  // every rebuild of the transcript (each streamed frame), but its `actor` is the stored message's
-  // own author, which keeps its identity across frames, and its `issue` is a string.
-  const actor = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).author?.actor
+  // (AgentRuntimeThread names them): it sits on the session's side of the thread in a delivered
+  // event's card, under the sender line its stored part draws, never styled as the viewer's own.
+  const other = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).author !== undefined
   );
-  const issue = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).author?.issue
-  );
-  const { deleted, edited } = useCorrection();
   const dispatchTurn = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).dispatchTurn
   );
@@ -463,18 +445,18 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).heldSendRowKey
   );
   const held = heldSendRowKey !== undefined;
-  const testId = actor === undefined ? "agent-message-user" : "agent-message-other";
+  const testId = other ? "agent-message-other" : "agent-message-user";
   const withdrawnBody = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).withdrawnBody
   );
   const withdrawn =
     withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />;
   // Attribution can arrive or disappear after the row is painted. Keep the body in the same
-  // subtree, and change only the alignment, bubble style and byline.
+  // subtree, and change only the alignment and the frame; the stored part draws the sender line.
   return (
     <div
-      className={actor === undefined ? "mt-4 flex flex-col items-end gap-1" : "mt-4"}
-      data-agent-turn={actor === undefined ? "user" : undefined}
+      className={other ? "mt-4" : "mt-4 flex flex-col items-end gap-1"}
+      data-agent-turn={other ? undefined : "user"}
       data-dispatch-turn={dispatchTurn}
       data-message-id={turn}
       // A held row is not yet saved, whatever stored message it names (`browser-timings.ts`).
@@ -483,17 +465,14 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
       {...(held ? ROW_MARKER : {})}
     >
       <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`}
+        className={
+          other
+            ? DELIVERED_CARD
+            : `max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`
+        }
       >
         {held ? <PendingSendLabel /> : null}
-        {actor === undefined ? null : (
-          <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
-            <AgentName actor={actor} inline />
-            {issue === undefined ? null : ` · ${issue}`}
-            <EditedMark at={edited} deleted={deleted} />
-          </p>
-        )}
-        <CorrectedParts deleted={deleted} />
+        <CorrectedParts />
         {withdrawn}
       </div>
       {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
@@ -516,23 +495,16 @@ function AssistantMessage(): ReactNode {
   // Whether the session is still writing this turn: assistant-ui's own message status, which
   // `toThreadMessages` sets to `running` while a message streams and to `complete` once a frame
   // settles it. A third selector returning a boolean, for the `Object.is` reason above. A turn
-  // that calls a tool shows the tool card's own `running…`; this is the mark every other turn
-  // has, including one that writes nothing but prose.
+  // that calls a tool shows the call's own status in its header; this is the mark every other
+  // turn has, including one that writes nothing but prose.
   const running = useAuiState((state) => state.message.status?.type === "running");
-  const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
   if (fromDispatch) {
     return (
-      <div
-        className={`mt-4 rounded-xl border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
-        data-message-id={turn}
-        data-testid="agent-dispatch-reply"
-      >
-        <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
-          Reply via Dispatch
-          <EditedMark at={edited} deleted={deleted} />
-        </p>
-        <CorrectedParts deleted={deleted} />
+      <div className="mt-4" data-message-id={turn} data-testid="agent-dispatch-reply">
+        <div className={DELIVERED_CARD}>
+          <CorrectedParts />
+        </div>
       </div>
     );
   }
@@ -557,9 +529,7 @@ function AssistantMessage(): ReactNode {
           writing…
         </p>
       ) : null}
-      <MessagePrimitive.Parts
-        components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
-      />
+      <SessionTurnParts />
     </div>
   );
 }
@@ -985,6 +955,28 @@ function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
   );
 }
 
+/** The missing-turns line that stands before a turn, by the turn's key. */
+const GapLines = createContext<ReadonlyMap<string, GapControl> | undefined>(undefined);
+
+/** One turn of the thread, after its missing-turns line where it has one. */
+function ThreadTurn(): ReactNode {
+  const role = useAuiState((state) => state.message.role);
+  const turn = useTurnKey();
+  const gap = useContext(GapLines)?.get(turn);
+  if (role !== "user" && role !== "assistant") return null;
+  const Turn = role === "user" ? UserMessage : AssistantMessage;
+  return (
+    <>
+      {gap === undefined ? null : <MissingTurnsControl control={gap} />}
+      <Turn />
+    </>
+  );
+}
+
+/** Module constants, so neither list of turns draws each turn again at every render. */
+const TURN_COMPONENTS = { Message: ThreadTurn };
+const renderTurn = () => <ThreadTurn />;
+
 /** What the rows of the history above and among the turns show, as far as it sets their
  *  height: the top row's kind and error line, and each missing-turns line's. The follow hook
  *  holds the reader's turn in place when it changes (`useLiveFollow`'s `historyRows`). */
@@ -1095,6 +1087,11 @@ export interface StopPresentation {
 /**
  * `resetKey` clears a caught error when the viewer moves to another session.
  *
+ * Above the composer stands the pinned bar (`PinnedBar`): the session's current plan and the
+ * subagents still running. Beside it is the view's one polite live region, which says a change of
+ * the pinned plan's current entry, a subagent that has stopped, a turn that has ended and, once, a
+ * question that waits for the person (`useLiveAnnouncement`).
+ *
  * The composer's groups are the message field, then Attach, the phone keyboard control, Send
  * and optional Stop, in that order. With the keyboard up the field owns a full-width row and
  * the actions wrap below it, so their changing labels never take space from the mode prefix.
@@ -1106,10 +1103,13 @@ export interface StopPresentation {
  * that frame on every visit, so "worse" here means permanently.
  */
 export function AgentThread({
+  announceAs,
+  callTurns,
   commands,
   composer,
   contentIds,
   earlierIds,
+  earlierPages,
   earlierTurns,
   empty,
   firstScreenReady,
@@ -1124,6 +1124,7 @@ export function AgentThread({
   onPlace,
   ownSendCount,
   placeholder,
+  plan,
   replayCount,
   resetKey,
   sendAgain,
@@ -1131,8 +1132,18 @@ export function AgentThread({
   sessionId,
   stop,
   storedPending,
+  subagents,
+  subagentsOmitted,
+  subagentsRunningOmitted,
   submittedAt,
+  turn,
 }: {
+  /** The name each announcement of the live region begins with, where the page shows more than
+   *  one live view: the session's, as its pane's header shows it. */
+  announceAs?: string | undefined;
+  /** The turn that holds each tool call, by call id (`callTurns` in `conversation.ts`), read
+   *  from the transcript the history controls were made with. */
+  callTurns?: ReadonlyMap<string, string> | undefined;
   /** The slash commands the composer completes, beside the delivery modes it always offers;
    *  no command is offered while this is undefined or empty. */
   commands: readonly AgentStreamCommand[] | undefined;
@@ -1142,6 +1153,9 @@ export function AgentThread({
    *  `data-message-id`: what the follow hook counts as new and finds the reader's place in. */
   contentIds: readonly string[];
   earlierIds?: ReadonlySet<string> | undefined;
+  /** The pages "Load earlier turns" read: only once it has read one may the thread window its
+   *  turns (`windowsThread`). */
+  earlierPages?: number | undefined;
   earlierTurns?: EarlierTurns | undefined;
   empty: string;
   /** The empty transcript is real content only after the relay answers. */
@@ -1154,6 +1168,8 @@ export function AgentThread({
   /** Whether a model or thinking switch is pending on this session: Send is held (`busy` in
    *  `RefusableButton`), still reading "Send", until it ends, and `placeholder` is what says why. */
   held: boolean;
+  /** Every page read, a line's or the top control's, whose turns the follow hook keeps the
+   *  reader's place across. */
   historyPages?: number | undefined;
   /** Where this session's reader was when its view last reported, which the view's entry in
    *  `live-views.ts` holds while the view sleeps, or `null` for one that was following. */
@@ -1172,6 +1188,8 @@ export function AgentThread({
   /** Bumped once per message this viewer sent that the session accepted. */
   ownSendCount: number;
   placeholder: string;
+  /** The session's current to-do list, from its newest `plan` frame. */
+  plan?: AgentStreamPlan | undefined;
   /** Bumped once per rebuild of the whole transcript from the session's replay. */
   replayCount: number;
   resetKey: string;
@@ -1183,13 +1201,30 @@ export function AgentThread({
   sessionId: string;
   stop?: StopPresentation;
   storedPending?: boolean;
+  /** The subagents the session started, from its newest `subagents` frame. */
+  subagents?: readonly AgentStreamSubagent[] | undefined;
+  /** The children that frame left out. */
+  subagentsOmitted?: number | undefined;
+  /** Of those, the ones with no recorded end, where the frame counts them. */
+  subagentsRunningOmitted?: number | undefined;
   /** A live send's original click or Enter, handed to the runtime's onNew callback at submit. */
   submittedAt?: RefObject<Event | undefined>;
+  /** The session's newest report of whether a turn runs. */
+  turn?: AgentStreamTurnFrame | undefined;
 }): ReactNode {
   // The element itself, not a ref held once: this viewport is inside the boundary below, which
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
   // listener and its observers to whichever node it is given.
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  // The place the follow hook reports, which a windowed thread keeps drawn wherever it scrolls.
+  const heldPlace = useRef<LivePlace | null>(initialPlace);
+  const reportPlace = useCallback(
+    (place: LivePlace | null) => {
+      heldPlace.current = place;
+      onPlace(place);
+    },
+    [onPlace]
+  );
   const follow = useLiveFollow({
     contentIds,
     earlierIds,
@@ -1197,25 +1232,101 @@ export function AgentThread({
     historyPages,
     historyRows: historyRowsKey(earlierTurns, gapControls),
     initialPlace,
-    onPlace,
+    onPlace: reportPlace,
     ownSendCount,
     replayCount,
     storedPending,
     viewport,
   });
-  const renderMessage = useCallback(
-    ({ message }: { message: MessageState }) => {
-      if (message.role !== "user" && message.role !== "assistant") return null;
-      const gap = gapControls?.get(turnKey(message.metadata.custom, message.id));
-      const Turn = message.role === "user" ? UserMessage : AssistantMessage;
-      return (
-        <>
-          {gap === undefined ? null : <MissingTurnsControl control={gap} />}
-          <Turn />
-        </>
-      );
-    },
-    [gapControls]
+  // The turn whose card the view scrolls to once the turns hold it, the subagent whose starting
+  // call it reads earlier turns for, and the subagent whose own rows the bar shows because no turn
+  // of the history holds that call.
+  const [target, setTarget] = useState<{ subagent: string; turn: string } | null>(null);
+  const [seeking, setSeeking] = useState<AgentStreamSubagent | null>(null);
+  const [transcriptOf, setTranscriptOf] = useState<string | undefined>(undefined);
+  const selectSubagent = (subagent: AgentStreamSubagent) => {
+    setTranscriptOf(undefined);
+    const turn = callTurns?.get(subagent.toolCallId);
+    if (turn === undefined) {
+      setSeeking(subagent);
+    } else {
+      setSeeking(null);
+      setTarget({ subagent: subagent.id, turn });
+    }
+  };
+  // One read at a time, as a press of "Load earlier turns" makes it, each keeping the reader's
+  // place, until the turns hold the call or the history ends. A failed read ends the walk at its
+  // error line, which offers the retry, unless it failed before the walk read anything.
+  const seekReads = useRef({ inFlight: false, made: 0 });
+  useEffect(() => {
+    if (seeking === null) {
+      seekReads.current.made = 0;
+      return;
+    }
+    const turn = callTurns?.get(seeking.toolCallId);
+    if (turn !== undefined) {
+      setSeeking(null);
+      setTarget({ subagent: seeking.id, turn });
+      return;
+    }
+    if (earlierTurns?.kind === "waiting" || seekReads.current.inFlight) return;
+    if (earlierTurns?.kind !== "page") {
+      setSeeking(null);
+      setTranscriptOf(seeking.id);
+      return;
+    }
+    if (earlierTurns.error && seekReads.current.made > 0) {
+      setSeeking(null);
+      return;
+    }
+    if (earlierTurns.disabled) return;
+    const walk = seekReads.current;
+    walk.inFlight = true;
+    walk.made += 1;
+    void earlierTurns.load(follow.keepPlaceForPrepend).finally(() => {
+      walk.inFlight = false;
+    });
+  }, [callTurns, earlierTurns, follow.keepPlaceForPrepend, seeking]);
+  // The target's card, or its turn where the card is not drawn, once the thread draws the turn:
+  // assistant-ui holds a turn a commit after the transcript that named it, so while a target
+  // waits the view renders again as the turns it holds change.
+  useAuiState((state) => (target === null ? 0 : state.thread.messages.length));
+  useEffect(() => {
+    if (target === null || viewport === null) return;
+    const card = [...viewport.querySelectorAll<HTMLElement>("[data-subagent-id]")].find(
+      (element) => element.dataset.subagentId === target.subagent
+    );
+    // A turn the thread's window holds without drawing is an empty element of its height.
+    const turn = [...viewport.querySelectorAll<HTMLElement>("[data-message-id]")].find(
+      (element) => element.dataset.messageId === target.turn && element.childElementCount > 0
+    );
+    const shown = card ?? turn;
+    if (shown === undefined) return;
+    placeInView(shown, { block: "center" });
+    setTarget(null);
+  });
+  // The calls of a question waiting for the person (`AgentToolArtifact.question`), one string so
+  // the selector compares by value.
+  const asking = useAuiState((state) => {
+    const ids: string[] = [];
+    for (const message of state.thread.messages) {
+      if (message.role !== "assistant") continue;
+      for (const part of message.content) {
+        if (part.type !== "tool-call") continue;
+        const artifact = part.artifact as AgentToolArtifact | undefined;
+        if (artifact?.question?.waiting === true) ids.push(part.toolCallId);
+      }
+    }
+    return ids.join("\n");
+  });
+  const questions = useMemo(() => (asking === "" ? [] : asking.split("\n")), [asking]);
+  const announcement = useLiveAnnouncement({ plan, questions, subagents, turn }, announceAs);
+  const reads = useMemo<AgentReads>(
+    () => ({ sessionId, Transcript: SubagentTranscript }),
+    [sessionId]
+  );
+  const windowed = useAuiState((state) =>
+    windowsThread(state.thread.messages.length, earlierPages ?? 0)
   );
   // What `ThreadPrimitive.Empty` below reads, so the line above the transcript and the empty slot
   // turn on the same commit.
@@ -1285,24 +1396,25 @@ export function AgentThread({
   const keyboardLabel = typing ? "Hide keyboard" : "Show keyboard";
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
-      <ErrorBoundary region="this conversation" resetKey={resetKey}>
-        {/* `relative` for the control below, which is the viewport's sibling and out of flow, so
+      <AgentReadsContext.Provider value={reads}>
+        <ErrorBoundary region="this conversation" resetKey={resetKey}>
+          {/* `relative` for the control below, which is the viewport's sibling and out of flow, so
             it changes neither `scrollHeight` nor `scrollTop`, the composer does not move, and it
             can never cover the composer's controls. */}
-        <div className="relative flex min-h-0 flex-1 flex-col">
-          {/* Above the scroller and outside it, so it stays in view however far the reader
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            {/* Above the scroller and outside it, so it stays in view however far the reader
               scrolls, and the viewport's first element child is still the transcript the follow
               hook measures. assistant-ui's own `thread.isEmpty` decides it, as it decides the
               empty slot below, so exactly one of the two says why while the session does not
               answer. `contentIds` would not do: they carry a transcript one commit before
               assistant-ui applies it in a passive effect (`useExternalStoreRuntime`), and for that
               commit the line showed beside the empty slot. */}
-          {notice === undefined || threadEmpty ? null : (
-            <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
-              {notice}
-            </p>
-          )}
-          {/* `mt-3`: the scroller clips a turn at its top edge, and without a gap that clipped
+            {notice === undefined || threadEmpty ? null : (
+              <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
+                {notice}
+              </p>
+            )}
+            {/* `mt-3`: the scroller clips a turn at its top edge, and without a gap that clipped
               line sat against the page's note above it and read as overlapping text. `pl-1`
               matches `pr-1` for the same reason on the left: a turn's numbered list hangs its
               marker outside the list's content box, and the scroller clipped its first digit.
@@ -1326,280 +1438,310 @@ export function AgentThread({
               Firefox's for any such box, and every engine's where the turns hold no control - and
               that stop is how a keyboard reader scrolls turns of prose with no control among
               them. */}
-          <ThreadPrimitive.Viewport
-            aria-label="Transcript"
-            autoScroll={false}
-            className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none] after:pointer-events-none after:invisible after:absolute after:top-0 after:left-0 after:h-[calc(100%_+_var(--live-scroll-floor))] after:w-px after:content-['']"
-            // The scroller whose place the keyboard's switch keeps (`useKeyboardOverlay`).
-            data-live-thread=""
-            data-testid="agent-thread"
-            // iOS Safari takes no focus from a text box on a tap of plain text, so the box keeps
-            // the keyboard up until the tap blurs it.
-            onClick={phone && typing ? () => inputRef.current?.blur() : undefined}
-            ref={setViewport}
-            role="region"
-            scrollToBottomOnInitialize={false}
-            scrollToBottomOnRunStart={false}
-            scrollToBottomOnThreadSwitch={false}
-          >
-            {/* The flow root contains the turns' margins. The viewport's reserve is not part
+            <ThreadPrimitive.Viewport
+              aria-label="Transcript"
+              autoScroll={false}
+              className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none] after:pointer-events-none after:invisible after:absolute after:top-0 after:left-0 after:h-[calc(100%_+_var(--live-scroll-floor))] after:w-px after:content-['']"
+              // The scroller whose place the keyboard's switch keeps (`useKeyboardOverlay`).
+              data-live-thread=""
+              data-testid="agent-thread"
+              // iOS Safari takes no focus from a text box on a tap of plain text, so the box keeps
+              // the keyboard up until the tap blurs it.
+              onClick={phone && typing ? () => inputRef.current?.blur() : undefined}
+              ref={setViewport}
+              role="region"
+              scrollToBottomOnInitialize={false}
+              scrollToBottomOnRunStart={false}
+              scrollToBottomOnThreadSwitch={false}
+            >
+              {/* The flow root contains the turns' margins. The viewport's reserve is not part
                 of the transcript, so it stays outside this wrapper.
                 `atLiveEnd` needs the fractional box difference to match the transcript's
                 `scrollTop` range. Do not add vertical padding, a border or a horizontal
                 scrollbar to the viewport. Do not apply a scale transform to the viewport
                 or its ancestors. */}
-            <div className="flow-root">
-              {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
-                <EarlierTurnsControl
-                  control={earlierTurns}
-                  keepPlace={follow.keepPlaceForPrepend}
-                />
-              ) : earlierTurns?.kind === "unavailable" ? (
-                <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
-                  This session cannot send earlier turns.
-                </p>
-              ) : null}
-              <ThreadPrimitive.Empty>
-                {/* Why there is nothing here is the page's to say: a session that cannot stream
+              <div className="flow-root">
+                {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
+                  <EarlierTurnsControl
+                    control={earlierTurns}
+                    keepPlace={follow.keepPlaceForPrepend}
+                  />
+                ) : earlierTurns?.kind === "unavailable" ? (
+                  <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
+                    This session cannot send earlier turns.
+                  </p>
+                ) : null}
+                <ThreadPrimitive.Empty>
+                  {/* Why there is nothing here is the page's to say: a session that cannot stream
                     never fills this space, and "the next turn appears here" would be a
                     promise. */}
-                <p
-                  className={`mt-6 text-sm ${textMutedOnCanvas}`}
-                  data-testid="agent-thread-empty"
-                  {...{
-                    elementtiming:
-                      firstScreenReady && rumTracking() ? "agent-live-content" : undefined,
-                  }}
-                >
-                  {empty}
-                </p>
-              </ThreadPrimitive.Empty>
-              <SendControls.Provider value={sends}>
-                <SendAgainContext.Provider
-                  value={sendAgain === undefined ? null : { ...sendAgain, held }}
-                >
-                  <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
-                </SendAgainContext.Provider>
-              </SendControls.Provider>
-            </div>
-          </ThreadPrimitive.Viewport>
-          {follow.atEnd ? null : (
-            <button
-              className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              data-testid="jump-to-latest"
-              onClick={follow.jumpToEnd}
-              ref={jumpRef}
-              type="button"
-            >
-              Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
-            </button>
-          )}
-        </div>
-      </ErrorBoundary>
-      {/* The trigger root always wraps the composer, so commands arriving or going never
+                  <p
+                    className={`mt-6 text-sm ${textMutedOnCanvas}`}
+                    data-testid="agent-thread-empty"
+                    {...{
+                      elementtiming:
+                        firstScreenReady && rumTracking() ? "agent-live-content" : undefined,
+                    }}
+                  >
+                    {empty}
+                  </p>
+                </ThreadPrimitive.Empty>
+                <SendControls.Provider value={sends}>
+                  <SendAgainContext.Provider
+                    value={sendAgain === undefined ? null : { ...sendAgain, held }}
+                  >
+                    <GapLines.Provider value={gapControls}>
+                      {windowed ? (
+                        <ThreadWindow
+                          components={TURN_COMPONENTS}
+                          place={heldPlace}
+                          target={target?.turn}
+                          viewport={viewport}
+                        />
+                      ) : (
+                        <ThreadPrimitive.Messages>{renderTurn}</ThreadPrimitive.Messages>
+                      )}
+                    </GapLines.Provider>
+                  </SendAgainContext.Provider>
+                </SendControls.Provider>
+              </div>
+            </ThreadPrimitive.Viewport>
+            {follow.atEnd ? null : (
+              <button
+                className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
+                data-testid="jump-to-latest"
+                onClick={follow.jumpToEnd}
+                ref={jumpRef}
+                type="button"
+              >
+                Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
+              </button>
+            )}
+          </div>
+        </ErrorBoundary>
+        {/* Outside the transcript's boundary and with one of its own, so neither takes the
+            other, nor the composer, with it. */}
+        <ErrorBoundary region="the pinned plan and subagents" resetKey={resetKey}>
+          <PinnedBar
+            loading={seeking?.id}
+            onCloseTranscript={() => setTranscriptOf(undefined)}
+            onSelect={selectSubagent}
+            plan={plan}
+            sessionId={sessionId}
+            subagents={subagents}
+            subagentsOmitted={subagentsOmitted}
+            subagentsRunningOmitted={subagentsRunningOmitted}
+            transcriptOf={transcriptOf}
+          />
+        </ErrorBoundary>
+        <p aria-live="polite" className="sr-only" data-testid="agent-live-announcer" role="status">
+          {announcement}
+        </p>
+        {/* The trigger root always wraps the composer, so commands arriving or going never
           remounts the input under the person's caret. The form stays the composer's one box,
           `relative`, so the command list is anchored to it and the whole composer is what a
           layout measures. */}
-      <ComposerPrimitive.Unstable_TriggerPopoverRoot>
-        <ComposerPrimitive.Root
-          className={`relative mt-3 flex flex-col gap-1 border-t pt-3 ${borderDefault}`}
-          data-testid="agent-composer"
-          onClickCapture={sendPress.onClickCapture}
-          // The input is assistant-ui's own, so the paste and the drop are taken here, where
-          // they bubble to: a file goes to the session's artifacts in place of the paste, and
-          // the text the browser would have pasted never reaches the box. `onDragOver` is what
-          // makes the form a drop target at all - without it the browser opens the file.
-          onDragOver={(event) => event.preventDefault()}
-          onDrop={(event) => upload.drop(event, { session: sessionId }, attachmentTarget)}
-          onKeyDownCapture={sendPress.onKeyDownCapture}
-          onPaste={(event) => upload.paste(event, { session: sessionId }, attachmentTarget)}
-          // Where both ways out of this box arrive - the button's press and Enter, which
-          // assistant-ui's input turns into this form's own submit - so this is the one place an
-          // upload holds the message. The composer root sends only if this handler has not
-          // prevented the default (`composeEventHandlers`).
-          onSubmit={(event) => {
-            const press = sendPress.take(event);
-            if (views.pendingAttachments(sessionId) > 0) {
-              event.preventDefault();
-            } else if (submittedAt !== undefined) {
-              submittedAt.current = press;
-            }
-          }}
-          ref={composerRef}
-        >
-          <SlashCommands
-            commands={commands ?? NO_COMMANDS}
-            input={inputRef}
-            modes={modes}
-            onPickMode={onPickMode}
-          />
-          {/* The three reference doors, beside the `/` above: one input, four triggers. */}
-          <ReferenceTriggers input={inputRef} keys={referenceKeys} />
-          <input
-            hidden
-            multiple
-            onChange={(event) =>
-              upload.selectFiles(event, { session: sessionId }, attachmentTarget)
-            }
-            ref={fileInputRef}
-            type="file"
-          />
-          <div className="flex items-end gap-2 group-data-[keyboard=up]/live:flex-wrap">
-            {/* Never taller than 40% of the screen, scrolling inside past that: after a resize
+        <ComposerPrimitive.Unstable_TriggerPopoverRoot>
+          <ComposerPrimitive.Root
+            className={`relative mt-3 flex flex-col gap-1 border-t pt-3 ${borderDefault}`}
+            data-testid="agent-composer"
+            onClickCapture={sendPress.onClickCapture}
+            // The input is assistant-ui's own, so the paste and the drop are taken here, where
+            // they bubble to: a file goes to the session's artifacts in place of the paste, and
+            // the text the browser would have pasted never reaches the box. `onDragOver` is what
+            // makes the form a drop target at all - without it the browser opens the file.
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => upload.drop(event, { session: sessionId }, attachmentTarget)}
+            onKeyDownCapture={sendPress.onKeyDownCapture}
+            onPaste={(event) => upload.paste(event, { session: sessionId }, attachmentTarget)}
+            // Where both ways out of this box arrive - the button's press and Enter, which
+            // assistant-ui's input turns into this form's own submit - so this is the one place an
+            // upload holds the message. The composer root sends only if this handler has not
+            // prevented the default (`composeEventHandlers`).
+            onSubmit={(event) => {
+              const press = sendPress.take(event);
+              if (views.pendingAttachments(sessionId) > 0) {
+                event.preventDefault();
+              } else if (submittedAt !== undefined) {
+                submittedAt.current = press;
+              }
+            }}
+            ref={composerRef}
+          >
+            <SlashCommands
+              commands={commands ?? NO_COMMANDS}
+              input={inputRef}
+              modes={modes}
+              onPickMode={onPickMode}
+            />
+            {/* The three reference doors, beside the `/` above: one input, four triggers. */}
+            <ReferenceTriggers input={inputRef} keys={referenceKeys} />
+            <input
+              hidden
+              multiple
+              onChange={(event) =>
+                upload.selectFiles(event, { session: sessionId }, attachmentTarget)
+              }
+              ref={fileInputRef}
+              type="file"
+            />
+            <div className="flex items-end gap-2 group-data-[keyboard=up]/live:flex-wrap">
+              {/* Never taller than 40% of the screen, scrolling inside past that: after a resize
                 the textarea's autosize can leave it far taller than its text (a load at a
                 phone's width, then a desktop's, left it 636px tall), and the composer then lay
                 over the row under it, so a press at Send reached that row. With a phone's
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
-            <div className="relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full">
-              <LiveMessageBox
-                aria-label={placeholder}
-                box={inputRef}
-                className={`block max-h-[40dvh] min-h-11 w-full overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
-                composer={composer}
-                // The stable browser-row handle stays independent of the session's current hint.
-                data-agent-message=""
-                // Native textarea placeholders do not reliably draw an ellipsis, so the native
-                // placeholder is empty. The visible hint below truncates as ordinary text, and the
-                // complete hint names this input. Neither can resize an empty box as the pane widens.
-                maxRows={boxTextEmpty ? 1 : undefined}
-                onBlur={() => setTyping(false)}
-                onFocus={() => setTyping(true)}
-                onKeyDownCapture={(event) => {
-                  referenceKeys.current?.(event);
-                  if (event.key !== "Tab" && !armsListTabExit(event)) return;
-                  // assistant-ui takes Tab in an open reference or command list on its bubble handler.
-                  if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
-                    textareaListKey(event, event.currentTarget);
-                  }
-                }}
-                placeholder=""
-                rows={1}
-                // Enter stays the send's key during an upload. The form refuses the send rather
-                // than leaving a stray line break in the draft.
-                submitMode="enter"
-                title={boxTextEmpty ? placeholder : undefined}
-              />
-              {boxTextEmpty ? (
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute inset-0 m-px truncate px-3 py-2 text-sm max-xl:[font-size:1rem] ${textMutedOnCanvas}`}
-                >
-                  {placeholder}
-                </span>
-              ) : null}
-            </div>
-            <button
-              aria-label="Attach file"
-              className={composerIconButton}
-              onClick={() => fileInputRef.current?.click()}
-              onMouseDown={phone ? (event) => event.preventDefault() : undefined}
-              title="Attach file"
-              type="button"
-            >
-              <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 24 24">
-                <path
-                  d="M21.4 11.6 12.2 20.8a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.9-2.9l8.5-8.5"
-                  stroke="currentColor"
-                  strokeLinecap="round"
-                  strokeWidth="2"
+              <div className="relative min-w-0 flex-1 group-data-[keyboard=up]/live:basis-full">
+                <LiveMessageBox
+                  aria-label={placeholder}
+                  box={inputRef}
+                  className={`block max-h-[40dvh] min-h-11 w-full overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
+                  composer={composer}
+                  // The stable browser-row handle stays independent of the session's current hint.
+                  data-agent-message=""
+                  // Native textarea placeholders do not reliably draw an ellipsis, so the native
+                  // placeholder is empty. The visible hint below truncates as ordinary text, and the
+                  // complete hint names this input. Neither can resize an empty box as the pane widens.
+                  maxRows={boxTextEmpty ? 1 : undefined}
+                  onBlur={() => setTyping(false)}
+                  onFocus={() => setTyping(true)}
+                  onKeyDownCapture={(event) => {
+                    referenceKeys.current?.(event);
+                    if (event.key !== "Tab" && !armsListTabExit(event)) return;
+                    // assistant-ui takes Tab in an open reference or command list on its bubble handler.
+                    if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
+                      textareaListKey(event, event.currentTarget);
+                    }
+                  }}
+                  placeholder=""
+                  rows={1}
+                  // Enter stays the send's key during an upload. The form refuses the send rather
+                  // than leaving a stray line break in the draft.
+                  submitMode="enter"
+                  title={boxTextEmpty ? placeholder : undefined}
                 />
-              </svg>
-            </button>
-            {/* The phone's keyboard, put away while the box has focus and brought back while it
-                holds a draft. A focus the script gives a textarea puts its selection back. A press
-                here keeps the box's focus until the click decides. */}
-            {phone && (typing || !boxEmpty) ? (
+                {boxTextEmpty ? (
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-0 m-px truncate px-3 py-2 text-sm max-xl:[font-size:1rem] ${textMutedOnCanvas}`}
+                  >
+                    {placeholder}
+                  </span>
+                ) : null}
+              </div>
               <button
-                aria-label={keyboardLabel}
+                aria-label="Attach file"
                 className={composerIconButton}
-                onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
-                onMouseDown={(event) => event.preventDefault()}
-                title={keyboardLabel}
+                onClick={() => fileInputRef.current?.click()}
+                onMouseDown={phone ? (event) => event.preventDefault() : undefined}
+                title="Attach file"
                 type="button"
               >
-                <ChevronIcon expanded={!typing} />
+                <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 24 24">
+                  <path
+                    d="M21.4 11.6 12.2 20.8a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.9-2.9l8.5-8.5"
+                    stroke="currentColor"
+                    strokeLinecap="round"
+                    strokeWidth="2"
+                  />
+                </svg>
               </button>
-            ) : null}
-            {/* A submit button, so a click and Enter both reach the form's submit, which the
+              {/* The phone's keyboard, put away while the box has focus and brought back while it
+                holds a draft. A focus the script gives a textarea puts its selection back. A press
+                here keeps the box's focus until the click decides. */}
+              {phone && (typing || !boxEmpty) ? (
+                <button
+                  aria-label={keyboardLabel}
+                  className={composerIconButton}
+                  onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                  onMouseDown={(event) => event.preventDefault()}
+                  title={keyboardLabel}
+                  type="button"
+                >
+                  <ChevronIcon expanded={!typing} />
+                </button>
+              ) : null}
+              {/* A submit button, so a click and Enter both reach the form's submit, which the
                 composer root turns into assistant-ui's own send: one way out for a message. On a
                 phone a press keeps the box's focus: Chrome focuses a tapped button, and the
                 keyboard would go down under the finger before the click lands. */}
-            <RefusableButton
-              busy={held ? "Send" : uploading ? "Uploading file…" : undefined}
-              className="min-h-11"
-              describedBy={held ? hintId : undefined}
-              onMouseDown={phone ? (event) => event.preventDefault() : undefined}
-              onRefusedPress={() => setRefusedPress(true)}
-              refusal={refusal}
-              refusalShownBy={shownRefusal === null ? undefined : hintId}
-              type="submit"
-              wordsMark={{
-                "data-dd-action-name": TIMING_ACTION.liveSend,
-                "data-timing-submit": "",
-              }}
-            >
-              Send
-            </RefusableButton>
-            {stop?.control === undefined ? null : (
               <RefusableButton
-                busy={stop.control.busy ? "Stopping…" : undefined}
-                className="min-h-11 shrink-0"
-                look="secondary"
+                busy={held ? "Send" : uploading ? "Uploading file…" : undefined}
+                className="min-h-11"
+                describedBy={held ? hintId : undefined}
                 onMouseDown={phone ? (event) => event.preventDefault() : undefined}
-                onPress={stop.control.press}
-                refusal={null}
+                onRefusedPress={() => setRefusedPress(true)}
+                refusal={refusal}
+                refusalShownBy={shownRefusal === null ? undefined : hintId}
+                type="submit"
+                wordsMark={{
+                  "data-dd-action-name": TIMING_ACTION.liveSend,
+                  "data-timing-submit": "",
+                }}
               >
-                Stop
+                Send
               </RefusableButton>
-            )}
-          </div>
-          {/* A pending upload or its refusal and Retry, below the draft it belongs to. */}
-          <DraftUploadStatus upload={upload} />
-          {interrupted ? (
-            <div className="flex flex-wrap items-center gap-x-3">
-              <p className={`text-sm ${textMutedOnCanvas}`} role="status">
-                The page reloaded before it could add every file reference. Attach any missing files
-                again.
-              </p>
-              <button
-                aria-label="Dismiss attachment notice"
-                className={`min-h-11 text-sm ${linkText} ${linkHoverText}`}
-                onClick={() => views.dismissInterruptedAttachment(sessionId)}
-                type="button"
-              >
-                Dismiss
-              </button>
+              {stop?.control === undefined ? null : (
+                <RefusableButton
+                  busy={stop.control.busy ? "Stopping…" : undefined}
+                  className="min-h-11 shrink-0"
+                  look="secondary"
+                  onMouseDown={phone ? (event) => event.preventDefault() : undefined}
+                  onPress={stop.control.press}
+                  refusal={null}
+                >
+                  Stop
+                </RefusableButton>
+              )}
             </div>
-          ) : null}
-          {/* The Send control's own words, and nothing else: while a switch is pending this line
+            {/* A pending upload or its refusal and Retry, below the draft it belongs to. */}
+            <DraftUploadStatus upload={upload} />
+            {interrupted ? (
+              <div className="flex flex-wrap items-center gap-x-3">
+                <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+                  The page reloaded before it could add every file reference. Attach any missing
+                  files again.
+                </p>
+                <button
+                  aria-label="Dismiss attachment notice"
+                  className={`min-h-11 text-sm ${linkText} ${linkHoverText}`}
+                  onClick={() => views.dismissInterruptedAttachment(sessionId)}
+                  type="button"
+                >
+                  Dismiss
+                </button>
+              </div>
+            ) : null}
+            {/* The Send control's own words, and nothing else: while a switch is pending this line
               says what the box's placeholder says, which the text typed may hide, and once a
               person has pressed Send with nothing typed it says why that press was refused. At
               rest it reads nothing - how to send is a rule of the page, which the question mark
               under the box now holds (INFRA-812, R6), not a word about this press. */}
-          <p
-            className={`text-xs ${textMutedOnCanvas}`}
-            data-testid="agent-composer-hint"
-            id={hintId}
-          >
-            {held ? placeholder : shownRefusal}
-          </p>
-          {stop?.outcome === undefined ? null : (
             <p
               className={`text-xs ${textMutedOnCanvas}`}
-              data-testid="agent-stop-outcome"
-              role="status"
+              data-testid="agent-composer-hint"
+              id={hintId}
             >
-              {stop.outcome}
+              {held ? placeholder : shownRefusal}
             </p>
-          )}
-          {stop?.unavailable === undefined ? null : (
-            <p className={`text-xs ${textMutedOnCanvas}`} data-testid="agent-stop-unavailable">
-              {stop.unavailable}
-            </p>
-          )}
-        </ComposerPrimitive.Root>
-      </ComposerPrimitive.Unstable_TriggerPopoverRoot>
+            {stop?.outcome === undefined ? null : (
+              <p
+                className={`text-xs ${textMutedOnCanvas}`}
+                data-testid="agent-stop-outcome"
+                role="status"
+              >
+                {stop.outcome}
+              </p>
+            )}
+            {stop?.unavailable === undefined ? null : (
+              <p className={`text-xs ${textMutedOnCanvas}`} data-testid="agent-stop-unavailable">
+                {stop.unavailable}
+              </p>
+            )}
+          </ComposerPrimitive.Root>
+        </ComposerPrimitive.Unstable_TriggerPopoverRoot>
+      </AgentReadsContext.Provider>
     </ThreadPrimitive.Root>
   );
 }

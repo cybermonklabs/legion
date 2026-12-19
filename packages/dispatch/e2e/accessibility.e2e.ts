@@ -12,16 +12,12 @@
 import AxeBuilder from "@axe-core/playwright";
 
 import { type AccessibilityExclusion, accessibilityExclusions } from "./accessibility-exclusions";
+import { AXE_TAGS } from "./axe-tags";
 import { expectTimeout } from "./expect-timeout";
 import { listedRequests, scannedRoutes, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
-
-/** WCAG 2.0 and 2.1, levels A and AA: the tags the plan names, and the ones a reviewer of this
- *  dashboard is held to. Axe's best-practice rules are not in it, since a best practice is not a
- *  conformance failure and this gate refuses a pull request. */
-const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 
 /** Both schemes are read inside one row rather than in a row each. Measured on three routes of
  *  differing weight, one row per route costs 15.0 s against 19.2 s for one row per route and

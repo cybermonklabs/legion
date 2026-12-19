@@ -83,6 +83,10 @@
 // (`answers-refresh.lock`, holding its pid), so a burst of SubagentStart hooks runs the command
 // once; a refresher started while envoy.json named another Dispatch answers no hook.
 //
+// With `--host codex`, dispatch-first and answers each record their context in the session's
+// Codex inbox as this plugin's own and keep it under Codex's cap on a hook's context, the rest
+// reaching the session as a later line (`hostContext`).
+//
 // stop-open-asks (every `Stop` of the main conversation, in Claude Code and, with `--host codex`,
 // in Codex): the turn-end stale-ask check, the Claude Code and Codex host of the one Oh My Pi runs
 // (`packages/pi-envoy/src/stale-asks-stop.ts`). It reads the asks the session authored that are
@@ -155,6 +159,7 @@ import {
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
+import { codexInboxDirectory, startContext } from "../src/codex/codex-inbox"
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
 import { shorterInterval } from "../src/shorter-interval"
@@ -183,12 +188,16 @@ const OpenAsksInput = z.object({
   cwd: z.string().optional(),
   session_title: z.string().optional(),
 })
+/** A start hook's input. Codex hands `transcript_path` null for a session that keeps no rollout,
+ *  as its SessionStart hook reads it (`codex-hook.ts`). `session_id` stands first, so a ZodError
+ *  of the answers hook lists its issues in the order it always did. */
 const DispatchFirstInput = z.object({
+  session_id: z.string().optional(),
   hook_event_name: z.enum(["SessionStart", "SubagentStart"]),
   cwd: z.string().optional(),
+  transcript_path: z.string().nullable().optional(),
 })
-// session_id first, as the schema always had it, so a ZodError lists its issues in the same order.
-const AnswersInput = z.object({ session_id: z.string().min(1), ...DispatchFirstInput.shape })
+const AnswersInput = DispatchFirstInput.extend({ session_id: z.string().min(1) })
 
 /** When the answers hook prints, in ms after its process started: the per-request deadline, with
  *  bun's start-up and Dispatch's resolution inside it, so the session waits no longer on it than a
@@ -465,16 +474,40 @@ async function dispatchFirst(raw: unknown): Promise<void> {
   if (pluginRoot === undefined) {
     throw new Error("CLAUDE_PLUGIN_ROOT is unset; Claude Code sets it for every plugin hook")
   }
+  const context = readDispatchFirstContext(dispatchFirstSkillFile(join(pluginRoot, "skills")))
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: input.hook_event_name,
-        additionalContext: readDispatchFirstContext(
-          dispatchFirstSkillFile(join(pluginRoot, "skills")),
+        additionalContext: await hostContext(
+          input.session_id,
+          input.transcript_path ?? undefined,
+          context,
         ),
       },
     }),
   )
+}
+
+/**
+ * The context a start hook hands its host for `text`. Under Codex it is recorded in the session's
+ * inbox as this plugin's own, bound to the session's rollout `rollout`, and kept under Codex's
+ * cap, the rest reaching the session as a later line (`startContext`), so the session's live view
+ * names it; under Claude Code, and where the record cannot be kept, it is `text`.
+ */
+async function hostContext(
+  sessionId: string | undefined,
+  rollout: string | undefined,
+  text: string,
+): Promise<string> {
+  const pluginData = pluginDataDirectory(process.env, "codex")
+  if (HOST !== "codex" || pluginData === undefined || sessionId === undefined) return text
+  try {
+    return await startContext(codexInboxDirectory(pluginData, sessionId), text, rollout)
+  } catch (error) {
+    warnOnStderr(`this session's start context was not recorded — ${messageFor(error)}`)
+    return text
+  }
 }
 
 /** An `envoy:` line on stderr: what a hook says of a variable it refused. */
@@ -796,7 +829,11 @@ async function answers(text: string): Promise<never> {
         JSON.stringify({
           hookSpecificOutput: {
             hookEventName: input.hook_event_name,
-            additionalContext: message,
+            additionalContext: await hostContext(
+              input.session_id,
+              input.transcript_path ?? undefined,
+              message,
+            ),
           },
         }),
       )

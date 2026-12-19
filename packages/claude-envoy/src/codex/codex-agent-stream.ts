@@ -1,14 +1,44 @@
-import { type AgentStreamControlMessage, agentStreamFramesSubject } from "@legion/contracts"
+import { readFile } from "node:fs/promises"
+import {
+  type AgentStreamControlMessage,
+  type AgentStreamHistoryPage,
+  type AgentStreamToolStatus,
+  agentStreamFramesSubject,
+} from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
-import { redactFields } from "../claude-transcript-events"
 import { controlSubscription } from "../control-subscription"
-import type { CodexRollout, CodexRowSource, RolloutRead } from "./codex-history"
+import type { CodexRollout, CodexRowSource, RolloutRead, RowPick } from "./codex-history"
+import { lineImage } from "./codex-pictures"
 import {
-  attachmentNote,
-  type CodexAttachmentNote,
-  type CodexTranscriptEvent,
-} from "./codex-transcript"
+  CODEX_PROVIDER,
+  type CodexCallItemEvent,
+  type CodexRow,
+  type CodexRowContext,
+  type CodexRowFacts,
+  type CodexToolItemEvent,
+  callArguments,
+  codexChildRows,
+  codexRow,
+} from "./codex-rows"
+import { CodexSubagents } from "./codex-subagents"
+import type { CodexToolItem } from "./codex-tool-items"
+import {
+  type CodexCursor,
+  codexCallFields,
+  codexCommandRecordComes,
+  codexCommandStatus,
+  codexCursorBody,
+  codexItemFailed,
+  codexPlan,
+  codexToolDescriber,
+  codexToolKind,
+  isCodexCallItem,
+  isHostedItem,
+  readCodexCursor,
+  readCodexImageLocator,
+} from "./codex-tool-kinds"
+import { attachmentNote, type CodexTranscriptEvent } from "./codex-transcript"
 
 /**
  * The Agents page's live view of a Codex session.
@@ -21,12 +51,29 @@ import {
  * a viewer watches. The viewer's control subject is answered as the Claude Code and Oh My Pi
  * sessions answer it, "Load earlier turns" included: the shared publisher builds each page from
  * the rollout this stream draws (`attachRollout`, `./codex-history`), and each row of a page is
- * drawn again by the one projection the live view draws it with (`codexRow`).
+ * drawn again by the one projection the live view draws it with (`codexRow`, `./codex-rows`).
+ *
+ * Each call carries its kind, title, status, times and view from the table of kinds
+ * (`./codex-tool-kinds`), read from the call's arguments and the record Codex completes for it;
+ * a code-mode script's nested call, which Codex records only as such a record, is a call row and
+ * a result row of its own at the record's place, keyed by the record's id, and a hosted call's
+ * record, which comes first, is read by the hosted call's own rows. A command whose output says
+ * its process runs on, in a rollout that records every command's end, runs until that record
+ * (`codexCommandStatus`), and any command's result drawn before its record is drawn again by it.
+ * The session's to-do list goes out in the `plan` state frame, from its `update_plan` calls, and
+ * the subagents it starts in the `subagents` state frame (`./codex-subagents`), each with a
+ * cursor for a page of its own rows, read from its rollout by the same reader and projection; the
+ * result of a call whose subagent that frame leaves out reads as its subagents do, drawn again as
+ * that status moves. A picture a row holds is listed by its row and part, and its bytes are read
+ * again from the row's line when a viewer asks (`imageData`).
  */
 export interface CodexAgentStream {
   /** Takes the session's next event, in rollout order, with where the rollout's reader read it
    *  (`read`), which a history page reads the row's words from again. */
   event(event: CodexTranscriptEvent, read?: RolloutRead): void
+  /** Takes the next event of the rollout at `path` of the subagent `thread` that the session
+   *  started, read from its first line on (`followRollout`, `./codex-history`). */
+  childEvent(thread: string, path: string, event: CodexTranscriptEvent): void
   /** Draws the conversation of `rollout`, which its follower hands this stream from its first
    *  line on (`followRollout`, `./codex-history`), and answers "Load earlier turns" with pages of
    *  it. What was drawn before goes. */
@@ -58,169 +105,35 @@ export interface CodexAgentStreamOptions {
   readonly liveView?: boolean
 }
 
-/** Codex's models, as the page names a model: `provider/id`. */
-const CODEX_PROVIDER = "openai"
-
-/**
- * What the live view knew of the session when it drew a row, which a history page draws the row
- * with again: a new object at each change, so each row keeps the one it was drawn with and never
- * one the session learned later.
- */
-export interface CodexRowContext {
-  /** Every directory and workspace root the session had named, in the order first named, hidden
-   *  from an event's words: a path stays hidden after the session leaves it, as Claude Code's
-   *  live view keeps a changed directory's old value. */
-  readonly paths: readonly string[]
-  /** The model the session's turns ran on, which an assistant message names. */
-  readonly model: string | undefined
-}
-
-/** An event of the rollout that draws a row of its own. */
-export type CodexRowTranscriptEvent = Extract<
-  CodexTranscriptEvent,
-  { kind: "event" | "user" | "assistant" | "reasoning" | "tool-call" | "tool-result" }
->
-
-/** What a row shows: an event of the rollout, or Codex's note for a local file that the
- *  UserMessage after it told apart (`attachmentNote`). */
-export type CodexRowEvent =
-  | CodexRowTranscriptEvent
-  | { readonly kind: "note"; readonly note: CodexAttachmentNote }
-
-/** A row's message, as the shared publisher reads a host's message. */
-export interface CodexRowMessage {
-  readonly role: "user" | "assistant" | "event" | "toolResult"
-  /** The row's place in the conversation (`at` below). */
-  readonly timestamp: number
-  readonly [field: string]: unknown
-}
-
-/** One conversation row, as the shared publisher records it (`AgentStreamPublisher.record`). */
-export interface CodexRow {
-  readonly message: CodexRowMessage
-  /** The Dispatch message a person's row is, which the publisher keeps beside its message. */
-  readonly dispatchMessageId: string | undefined
-}
-
-/**
- * The row `event` draws at `timestamp`, its place, with what the session knew then (`context`),
- * and for a tool result the tool its call named (`toolName`). This is the one projection of a
- * rollout's rows: the live view records what it gives, and a history page draws a row again with
- * it from the row's line and what the live view kept (`./codex-history`).
- */
-export function codexRow(
-  event: CodexRowEvent,
-  timestamp: number,
-  context: CodexRowContext,
-  toolName?: string,
-): CodexRow {
-  switch (event.kind) {
-    case "event":
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          id: event.id,
-          origin: event.origin,
-          role: "event",
-          timestamp,
-          ...(event.content === undefined
-            ? {}
-            : { content: event.card ? event.content : redactFields(event.content, context.paths) }),
-        },
-      }
-    case "note": {
-      const { note } = event
-      // The path's own place shows `[local path]` already; what Codex filled in may name it too.
-      const filled = redactFields(note.filled, [...context.paths, note.path])
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: `${note.opening}${filled}${note.closing}`,
-          id: note.id,
-          origin: "Codex context",
-          role: "event",
-          timestamp,
-        },
-      }
-    }
-    case "user":
-      return {
-        dispatchMessageId: event.dispatchMessageId,
-        message:
-          event.card === undefined
-            ? {
-                content: [{ text: event.text, type: "text" }],
-                role: "user",
-                streamId: event.id,
-                timestamp,
-              }
-            : {
-                content: [],
-                delivered: { body: event.text, notes: event.card.notes, sender: event.card.sender },
-                role: "user",
-                streamId: event.id,
-                timestamp,
-              },
-      }
-    case "assistant":
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: [{ text: event.text, type: "text" }],
-          ...(context.model === undefined
-            ? {}
-            : { model: context.model, provider: CODEX_PROVIDER }),
-          role: "assistant",
-          streamId: event.id,
-          timestamp,
-        },
-      }
-    case "reasoning":
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: [{ thinking: event.text, type: "thinking" }],
-          role: "assistant",
-          streamId: event.id,
-          timestamp,
-        },
-      }
-    case "tool-call": {
-      let args: unknown = event.arguments
-      try {
-        args = JSON.parse(event.arguments)
-      } catch {
-        // Arguments that are not JSON are shown as the text they are.
-      }
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: [{ arguments: args, id: event.callId, name: event.name, type: "toolCall" }],
-          role: "assistant",
-          streamId: event.id,
-          timestamp,
-        },
-      }
-    }
-    case "tool-result":
-      return {
-        dispatchMessageId: undefined,
-        message: {
-          content: [{ text: event.output, type: "text" }],
-          role: "toolResult",
-          timestamp,
-          toolCallId: event.callId,
-          toolName: toolName ?? "tool",
-        },
-      }
-  }
-}
+/** The most commands this stream keeps redrawing once Codex completes their records: Codex keeps
+ *  that many processes open at once (core/src/unified_exec/mod.rs:77 at rust-v0.171.0). */
+const RUNNING_COMMANDS = 64
 
 /** An event of the rollout, with where the rollout's reader read it. */
 interface Taken<T extends CodexTranscriptEvent = CodexTranscriptEvent> {
   readonly event: T
   readonly read: RolloutRead | undefined
 }
+
+/** A row as the live view drew it, which a later record of its call draws again in its place
+ *  and with what the session knew then. */
+interface Drawn<T extends CodexTranscriptEvent> {
+  readonly taken: Taken<T>
+  readonly place: number
+  readonly context: CodexRowContext
+}
+
+/** The result of a call that started subagents, as the live view drew it: the subagents its
+ *  record names, the status they gave it then (`CodexSubagents.callStatus`), and how to draw it
+ *  again in its place, with what the session knew then and a status they give it later. */
+interface StartedResult {
+  readonly threads: readonly string[]
+  status: AgentStreamToolStatus | undefined
+  readonly draw: (status: AgentStreamToolStatus | undefined) => void
+}
+
+type ToolCallEvent = Extract<CodexTranscriptEvent, { kind: "tool-call" }>
+type ToolResultEvent = Extract<CodexTranscriptEvent, { kind: "tool-result" }>
 
 export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAgentStream {
   const now = options.now ?? Date.now
@@ -235,14 +148,23 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     warn,
     answer: answerControl,
     history: async (request, forSession) => {
-      const page = await publisher.history(forSession, request.before)
+      const page = await publisher.answerHistory(forSession, request.before)
       return page === undefined ? undefined : JSON.stringify(page)
     },
   })
-  const publisher = new AgentStreamPublisher({
+  const mint = (body: string): string | undefined => publisher.mintCursor(body)
+  const publisher: AgentStreamPublisher = new AgentStreamPublisher({
+    answerCursor: (sessionID, body) => answerCursor(sessionID, body),
+    describeTools: codexToolDescriber,
+    imageData: (_sessionID, locator) => imageData(locator),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
   })
+  /** When this process began to follow the session: a record written before it is an earlier
+   *  process's, whose work that ends with no record of its end ended with that process. */
+  const since = now()
+  /** The rollout keeps the record of every call Codex completes (`history`). */
+  let paginated = false
   /** The rollout this stream draws, whose index answers "Load earlier turns", once one is
    *  attached. */
   let rollout: CodexRollout | undefined
@@ -259,6 +181,18 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     if (paths !== undefined) context = { ...context, paths }
   }
   const toolNames = new Map<string, string>()
+  /** The calls of the turn under way that have no result yet, which its end draws again as
+   *  incomplete. */
+  const open = new Map<string, Drawn<ToolCallEvent>>()
+  /** The record Codex completed for a call of the model's own, held until the call's output. */
+  const items = new Map<string, Taken<CodexToolItemEvent>>()
+  /** A command's result drawn before Codex completed its record, running or, where its process
+   *  exited, final, which that record draws again with its exit code. Its output is the record's. */
+  const running = new Map<string, Drawn<ToolResultEvent> & { readonly toolName: string }>()
+  const subagents = new CodexSubagents(since)
+  /** The result of each call that started a subagent the list holds, or left out while it runs,
+   *  which a move of the status its subagents give it draws again (`publishSubagents`). */
+  const started = new Map<string, StartedResult>()
   /** A person's message with an item shaped as Codex's note for a local file, and every event
    *  after it, held until the UserMessage that tells the note apart, so that each row keeps its
    *  place in the rollout. */
@@ -286,6 +220,46 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     if (!publisher.record(framesSubject(), row.message, false, row.dispatchMessageId)) return
     rollout?.drawn(row, source)
   }
+  /** Where the rollout holds a row read at `read`, drawn with `drawnContext`: the event `pick`
+   *  names, and the line of the record Codex completed for its call, where it did. */
+  const sourceOf = (
+    read: RolloutRead | undefined,
+    drawnContext: CodexRowContext,
+    pick: RowPick,
+    facts: {
+      readonly toolName?: string | undefined
+      readonly item?: Taken<CodexToolItemEvent> | undefined
+      readonly incomplete?: true
+      readonly status?: CodexRowFacts["status"]
+    } = {},
+  ): CodexRowSource | undefined => {
+    if (rollout === undefined || read === undefined) return undefined
+    const item = facts.item
+    return {
+      context: drawnContext,
+      pick,
+      read,
+      ...(facts.toolName !== undefined && { toolName: facts.toolName }),
+      ...(item?.read !== undefined && { item: { id: item.event.id, read: item.read } }),
+      ...(facts.incomplete && { incomplete: true }),
+      ...(facts.status !== undefined && { status: facts.status }),
+    }
+  }
+  /** Sends the subagents, and draws again each result whose status they moved. */
+  const publishSubagents = (): void => {
+    const { list, omitted, runningOmitted } = subagents.list(mint)
+    publisher.setSubagents(framesSubject(), list, omitted, runningOmitted)
+    for (const toolCallId of subagents.takeMoved()) {
+      const result = started.get(toolCallId)
+      if (result === undefined) continue
+      const status = subagents.callStatus(toolCallId, result.threads)
+      if (status !== result.status) {
+        result.status = status
+        result.draw(status)
+      }
+      if (status !== undefined && status !== "in_progress") started.delete(toolCallId)
+    }
+  }
 
   const publishSettings = (): void => {
     if (context.model === undefined) {
@@ -308,20 +282,207 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   ): string | undefined {
     const answer =
       request.type === "replay" && replying
-        ? JSON.stringify(publisher.replay(forSession))
+        ? JSON.stringify(publisher.replay(forSession, request.frames))
         : undefined
     const arming = !publisher.watched
     publisher.noteViewer()
     if (arming) publisher.publishState(agentStreamFramesSubject(forSession))
     return answer
   }
+
+  /** The base64 bytes of the picture `locator` names (`codexImageLocator`), read again from the
+   *  line of its row. */
+  const imageData = async (locator: string): Promise<string | undefined> => {
+    const named = readCodexImageLocator(locator)
+    const read = named === undefined ? undefined : rollout?.rowRead(named.key)
+    const line = read === undefined ? undefined : await rollout?.lineText(read)
+    return line === undefined || named === undefined ? undefined : lineImage(line, named.part)?.data
+  }
+
+  /** A page of the rows of the subagent `cursor` names, read from its rollout as it is now. */
+  const childPage = async (
+    sessionID: string,
+    cursor: CodexCursor,
+  ): Promise<AgentStreamHistoryPage | undefined> => {
+    const path = subagents.path(cursor.thread)
+    if (path === undefined) return undefined
+    let raw: string
+    try {
+      raw = await readFile(path, "utf8")
+    } catch {
+      return undefined
+    }
+    const rows = codexChildRows(raw, since)
+    return publisher.adapterPage(
+      sessionID,
+      cursor.end === undefined ? rows : rows.slice(0, cursor.end),
+      (start) => mint(codexCursorBody({ end: start, thread: cursor.thread })),
+    )
+  }
+
+  function answerCursor(
+    sessionID: string,
+    body: string,
+  ): Promise<AgentStreamHistoryPage | undefined> {
+    const cursor = readCodexCursor(body)
+    return cursor === undefined ? Promise.resolve(undefined) : childPage(sessionID, cursor)
+  }
   control.start()
   publishSettings()
+
+  /** Draws the result of the call `toolCallId`, whose record is `item`, with `drawResult`: for a
+   *  call that started subagents, with the status they give it where the list leaves one out, and
+   *  kept to draw again while a later record can move that status (`publishSubagents`). */
+  const drawStarted = (
+    toolCallId: string,
+    item: CodexToolItem,
+    drawResult: (status: AgentStreamToolStatus | undefined) => void,
+  ): void => {
+    const threads = CodexSubagents.started(item)
+    const status = subagents.callStatus(toolCallId, threads)
+    drawResult(status)
+    if (threads.length > 0 && (status === undefined || status === "in_progress")) {
+      started.set(toolCallId, { draw: drawResult, status, threads })
+    }
+  }
+
+  /** Draws a code-mode script's nested call: a call row and a result row from its record. */
+  const nested = ({ event, read }: Taken<CodexCallItemEvent>): void => {
+    draw(
+      codexRow({ item: event, kind: "item-call" }, at(event.at), context),
+      sourceOf(read, context, { id: event.id, kind: "item-call" }),
+    )
+    const place = at(event.at)
+    const drawnContext = context
+    drawStarted(event.id, event.item, (status) =>
+      draw(
+        codexRow(
+          { item: event, kind: "item-result" },
+          place,
+          drawnContext,
+          status === undefined ? {} : { status },
+        ),
+        sourceOf(read, drawnContext, { id: event.id, kind: "item-result" }, { status }),
+      ),
+    )
+  }
+
+  /** Takes the record Codex completed for a call: a nested call's rows, or the record of a call
+   *  of the model's own, which its result reads, or draws a command's result again with. A hosted
+   *  call's record comes before the call's own response item, which reads it in turn. A subagent's
+   *  activity is the record of the call it names, where that call has no result yet, and draws
+   *  nothing of its own. */
+  const recorded = (taken: Taken<CodexToolItemEvent>): void => {
+    const { event } = taken
+    const { item } = event
+    const changed = subagents.item(event, open.get(event.id)?.taken.event)
+    if (isCodexCallItem(item) && !toolNames.has(event.id) && !isHostedItem(item)) {
+      nested({ event: { ...event, item }, read: taken.read })
+    } else {
+      const late = running.get(event.id)
+      if (late !== undefined && item.type === "command") {
+        running.delete(event.id)
+        const facts = { item: taken, toolName: late.toolName }
+        draw(
+          codexRow(late.taken.event, late.place, late.context, {
+            item,
+            toolName: late.toolName,
+          }),
+          sourceOf(late.taken.read, late.context, { id: event.id, kind: "tool-result" }, facts),
+        )
+      } else if (open.has(event.id) || isHostedItem(item)) {
+        items.set(event.id, taken)
+      }
+    }
+    if (changed) publishSubagents()
+  }
+
+  /** Draws a call's result with the record Codex completed for the call, where it did, and the
+   *  call again with that record where it says a call that asked for tasks failed, so that it asks
+   *  for none (`codexCallFields`). A command whose output says its process runs on, in a rollout
+   *  that keeps every command's record, runs until that record comes; one an earlier process ran
+   *  never gets one, so it is incomplete (`codexCommandStatus`). A command's result drawn before
+   *  its record is kept for that record to draw again (`codexCommandRecordComes`). A call that
+   *  started subagents reads as they do where the list leaves one out (`drawStarted`). */
+  const result = ({ event, read }: Taken<ToolResultEvent>): void => {
+    const toolName = toolNames.get(event.callId)
+    const call = open.get(event.callId)
+    open.delete(event.callId)
+    const item = items.get(event.callId)
+    items.delete(event.callId)
+    const place = at(event.at)
+    const drawnContext = context
+    const drawResult = (status: AgentStreamToolStatus | undefined): void =>
+      draw(
+        codexRow(event, place, drawnContext, {
+          ...(toolName !== undefined && { toolName }),
+          ...(item !== undefined && { item: item.event.item }),
+          ...(status !== undefined && { status }),
+        }),
+        sourceOf(
+          read,
+          drawnContext,
+          { id: event.callId, kind: "tool-result" },
+          { item, status, toolName },
+        ),
+      )
+    const status =
+      item === undefined
+        ? codexCommandStatus({ ...event, toolName }, { paginated, since })
+        : undefined
+    if (item === undefined) drawResult(status)
+    else drawStarted(event.callId, item.event.item, drawResult)
+    if (call !== undefined && item !== undefined && codexItemFailed(item.event.item)) {
+      const { taken } = call
+      const asked = codexCallFields(taken.event.name, callArguments(taken.event.arguments), {
+        at: taken.event.at,
+        ...(taken.event.namespace !== undefined && { namespace: taken.event.namespace }),
+      })
+      if (asked.view?.kind === "subagent") {
+        draw(
+          codexRow(taken.event, call.place, call.context, { item: item.event.item }),
+          sourceOf(taken.read, call.context, { id: taken.event.id, kind: "tool-call" }, { item }),
+        )
+      }
+    }
+    if (toolName === undefined) return
+    if (item === undefined && codexCommandRecordComes({ ...event, toolName }, { paginated })) {
+      running.set(event.callId, {
+        context,
+        place,
+        taken: { event: { ...event, output: "" }, read },
+        toolName,
+      })
+      const [oldest] = running.keys()
+      if (running.size > RUNNING_COMMANDS && oldest !== undefined) running.delete(oldest)
+    }
+    if (toolName === "wait_agent" && subagents.waited(event.output, event.at)) publishSubagents()
+  }
+
+  /** Draws each call of the turn that ended with no result again, as incomplete. */
+  const ended = (): void => {
+    for (const { context: drawnContext, place, taken } of open.values()) {
+      draw(
+        codexRow(taken.event, place, drawnContext, { incomplete: true }),
+        sourceOf(
+          taken.read,
+          drawnContext,
+          { id: taken.event.id, kind: "tool-call" },
+          { incomplete: true },
+        ),
+      )
+    }
+    open.clear()
+    items.clear()
+  }
 
   const apply = ({ event, read }: Taken): void => {
     switch (event.kind) {
       case "paths":
         learn(event.values)
+        return
+      case "history":
+        paginated = event.paginated
         return
       case "settings":
         if (event.model !== context.model) {
@@ -329,33 +490,51 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           publishSettings()
         }
         return
+      // A turn that starts while an earlier one has calls with no result ended with none: Codex
+      // wrote no end of that turn, as where its process stopped.
+      case "turn-started":
+      case "turn-ended":
+        ended()
+        return
+      case "tool-call": {
+        toolNames.set(event.callId, event.name)
+        const place = at(event.at)
+        open.set(event.callId, { context, place, taken: { event, read } })
+        draw(
+          codexRow(event, place, context),
+          sourceOf(read, context, { id: event.id, kind: "tool-call" }),
+        )
+        if (codexToolKind(event.name, event.namespace) === "plan") {
+          let args: unknown
+          try {
+            args = JSON.parse(event.arguments)
+          } catch {
+            return
+          }
+          const plan = codexPlan(args)
+          if (plan !== undefined) publisher.setPlan(framesSubject(), plan, event.callId)
+        }
+        return
+      }
+      case "tool-item":
+        recorded({ event, read })
+        return
+      case "tool-result":
+        result({ event, read })
+        return
       case "event":
       case "user":
       case "assistant":
       case "reasoning":
-      case "tool-call":
-      case "tool-result": {
         // A row outside a turn's opening, such as one of a world-state change Codex writes
         // mid-turn (core/src/session/mod.rs:3416-3448), may be the first to name a path; so may
         // an opening row of a turn that writes no `turn_context`.
         if (event.kind === "event" && event.paths !== undefined) learn(event.paths)
-        if (event.kind === "tool-call") toolNames.set(event.callId, event.name)
-        const toolName = event.kind === "tool-result" ? toolNames.get(event.callId) : undefined
-        const row = codexRow(event, at(event.at), context, toolName)
-        const id = event.kind === "tool-result" ? event.callId : event.id
         draw(
-          row,
-          rollout === undefined || read === undefined
-            ? undefined
-            : {
-                context,
-                pick: { id, kind: event.kind },
-                read,
-                ...(toolName === undefined ? {} : { toolName }),
-              },
+          codexRow(event, at(event.at), context),
+          sourceOf(read, context, { id: event.id, kind: event.kind }),
         )
         return
-      }
       default:
         return
     }
@@ -420,15 +599,21 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     apply(taken)
   }
 
-  /** Forgets the conversation drawn so far: its places, the paths and tools it named, the rows it
-   *  holds and the rollout it was drawn from. */
-  const forget = (): void => {
+  /** Forgets the conversation drawn so far: its places, the paths, tools, calls and subagents it
+   *  named, the rows it holds and the rollout it was drawn from; whether it named any subagent. */
+  const forget = (): boolean => {
     toolNames.clear()
+    open.clear()
+    items.clear()
+    running.clear()
+    started.clear()
     allocated = 0
+    paginated = false
     context = { model: context.model, paths: [] }
     held = undefined
     opening = undefined
     rollout = undefined
+    return subagents.clear()
   }
 
   return {
@@ -453,9 +638,13 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       take(taken)
       if (event.kind === "turn-started") opening = []
     },
+    childEvent(thread, path, event) {
+      if (control.stopped) return
+      if (subagents.childEvent(thread, path, event)) publishSubagents()
+    },
     attachRollout(next) {
       if (control.stopped) return
-      forget()
+      if (forget()) publishSubagents()
       publisher.resetConversation()
       rollout = next
       // Every row of the rollout comes through the ring, from its first line on, so a row is

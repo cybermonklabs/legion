@@ -398,7 +398,7 @@ that changes them; an untrusted hook does not run). The session reads the same e
 other session on the machine: the file `ENVOY_CONFIG_FILE` names, else
 `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`. Under the Codex home (`CODEX_HOME`, else
 `~/.codex`) the plugin reads the session's transcript, writes only to the state directory Codex
-gives each plugin (`plugins/data/`), and adds to Codex's message queue through `codex queue`;
+gives each plugin (`plugins/data/`), and adds to Codex's message queue with `thread/queue/add`;
 it never touches Codex's configuration.
 
 Envoy supports Codex sessions in the shared app server, including plain `codex` and
@@ -476,7 +476,8 @@ and does not register.
   Bun's `--no-env-file --config=/dev/null` stops a checkout's `.env` and `bunfig.toml` preload from changing the child before the CLI starts.
   The child's `PATH` keeps only the server's absolute `PATH` entries, else `/usr/local/bin:/usr/bin:/bin`, so an empty or relative entry cannot make a checkout's program run as the `tmux`, `jj` or `git` that the CLI starts.
   On the shared Codex app server, Envoy tools also require `_meta.threadId`; alternate turn metadata no longer supplies a thread.
-- A message reaches an idle session through `codex queue`, which Codex takes as a new turn a few
+- A message reaches an idle session as a line the plugin queues with Codex's `thread/queue/add`,
+  through the local app-server daemon or an app server of its own, which Codex takes as a new turn a few
   seconds later. One that arrives during a turn waits in the plugin's inbox, and the
   `PostToolUse` hook (`hooks/codex-tool-hook.ts`) hands it to the model in the turn's next
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
@@ -530,7 +531,6 @@ modules or changing the expected rows or fixture.
 An older `transcriptEvents` reader reads each line independently; it has no reader-side inbox API.
 The harness reports that limitation for each inbox-fed read and does not simulate the old server's
 `expect` and `delivered` callbacks, so those failures alone do not prove an old server's sender tags.
-The selector refuses a simultaneous `UPDATE_CODEX_FRAMES=1`, which would overwrite the head fixture.
 
 `CODEX_KIND_FRAME_EVIDENCE=<absolute path>`, with or without the selector, writes what the host under test published, from the run's own live and restarted hosts, before any case runs, so a host that fails cases still leaves all of its output:
 
@@ -1021,6 +1021,24 @@ which holds where each row's line is in the file and no words (`src/codex/codex-
 **Load earlier turns** reads only the lines of the rows a page selects, and checks each line's
 digest and the row it draws against what the live view drew. A rollout that was replaced or cut
 short gets no page, and the plugin says why on its standard error.
+
+The live view draws each of a Claude Code session's tool calls by its kind (`src/claude-tool-kinds.ts`): `Read` reads, `Write`, `Edit`, `MultiEdit` and `NotebookEdit` edit, `Bash` executes, `Grep` and `Glob` search, `WebFetch` and `WebSearch` fetch, the task tools and `TodoWrite` update the to-do list, `Task` and `Agent` start a subagent, `AskUserQuestion` asks, and every other tool is `other`.
+A call's title is Claude Code's own description where its arguments give one, else its path, pattern or URL; its view comes from its arguments, and its result's from the result row's `toolUseResult`, such as an edit's `structuredPatch`.
+Claude Code 2.1.310 records no exit code for a `Bash` result, so a command's result carries its output alone.
+The pinned to-do list folds the task tools' updates of the session and of each subagent, in the order Claude Code applied them (`src/claude-session-records.ts`).
+A subagent's create carries no record of its task's id, so the plugin reads it from Claude Code's task store, `<Claude config>/tasks/<native session id>/`, which is also the list a session taken up again pins.
+Each subagent is found by its meta file beside the transcript (`<native session id>/subagents/agent-<agent id>.meta.json`, whose `toolUseId` names its call) or by its call's result (`toolUseResult.agentId`), and its own rows are followed while it runs.
+Its state, outcome and times come from its own records alone, never from its call's result, which stays on the call's row: it ends with its final response (`stop_reason: "end_turn"`), with its meta file's `finished`, or, where it runs in the background, with its task notification, and its outcome is its own last words.
+Claude Code writes each of those at every stop of a background subagent, also where it stops with background work of its own still running (a `Monitor`, or a `Bash` or `Agent` call with `run_in_background`), so they end it only once its own rows, read to their end, hold no such call still open; where none of its rows was read, the notification's summary words (`is waiting on its own background work` against `finished`) decide.
+A subagent with no end record reads running while the session runs, and incomplete once the session's events end; one read from an earlier process's records reads incomplete until a row of its own arrives.
+Its entry carries a cursor that **Load earlier turns** of its transcript sends back, and the plugin answers with pages of the subagent's rows, finding the subagent among the ones the session's records hold.
+An image a prompt or a tool result holds goes out as its type, its size and a cursor, which the plugin answers with its bytes, read from the transcript's row, one piece of a page's budget at a time.
+
+The live view draws each of a Codex session's tool calls by its kind (`src/codex/codex-tool-kinds.ts`); its title and view come from its arguments, and its result's status, end and view from the record Codex completes for it (`item_completed`).
+A code-mode script's nested call is a call and a result of its own at its record's place.
+An output Codex writes with no call, such as the thread goal's objective, shows under the name its record gives.
+Each subagent is followed in its own rollout (`src/codex/codex-subagents.ts`), with a cursor for its rows; its state and outcome come from its own rollout and from later wait or close records, never from the spawn call's record, which only links it to its call.
+A picture carries a cursor for its bytes.
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display

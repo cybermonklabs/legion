@@ -12,7 +12,7 @@ import (
 // context it is given to end.
 type withheldReplay struct{ agentstream.Source }
 
-func (withheldReplay) Replay(ctx context.Context, _ string) (agentstream.Frame, error) {
+func (withheldReplay) Replay(ctx context.Context, _ string, _ []string) (agentstream.Frame, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
@@ -31,7 +31,7 @@ func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 	done := make(chan replayAnswer, 1)
 	started := time.Now()
 	go func() {
-		replay := (&server{}).replayAgentStream(context.Background(), withheldReplay{}, "ses_withheld_replay")
+		replay := (&server{}).replayAgentStream(context.Background(), withheldReplay{}, "ses_withheld_replay", nil)
 		done <- replay.state
 	}()
 	select {

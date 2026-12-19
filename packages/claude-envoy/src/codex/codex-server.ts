@@ -71,7 +71,12 @@ import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stre
 import { askSideQuestion, type CodexCommand, codexProcessEnv } from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
 import { followRollout } from "./codex-history"
-import { type CodexInboxItem, codexInboxDirectory, discardWaiting } from "./codex-inbox"
+import {
+  type CodexInboxItem,
+  codexInboxDirectory,
+  discardWaiting,
+  recordFollowing,
+} from "./codex-inbox"
 import {
   acceptingCodexOwner,
   type CodexServerEntry,
@@ -120,7 +125,7 @@ import { createCodexUserTurnRouter } from "./codex-user-turns"
  * when the plugin's `SessionStart` hook records which session the `codex` process runs
  * (`./codex-session-record`), which Codex does at the session's first prompt. From then on it is
  * the Claude Code plugin's session code (`startChannelSession`) with Codex's parts: a line goes
- * into the session through `codex queue` or the `PostToolUse` hook (`./codex-delivery`), a
+ * into the session as a queued line or through the `PostToolUse` hook (`./codex-delivery`), a
  * person's message through `./codex-user-turns`, and the live view comes from the session's
  * transcript (`./codex-agent-stream`). A `/new` moves it to the new session's id through the same
  * hand-off file a Claude Code `/clear` writes.
@@ -1330,6 +1335,8 @@ function startCodexThreadRuntime(
   let stopNatsKeeper: () => void = () => undefined
   let stopWatchingRecord: () => void = () => undefined
   let follower: TranscriptFollower | undefined
+  /** Records when this server stopped following the session it follows (`recordFollowing`). */
+  let endFollowing: () => void = () => undefined
   let delivery: ReturnType<typeof createCodexDelivery> | undefined
   const stopping = new AbortController()
   const stopped = Promise.withResolvers<void>()
@@ -1441,7 +1448,7 @@ function startCodexThreadRuntime(
       stopping: () => stopping.signal.aborted,
     })
     const clientInstanceID = newClientInstanceID()
-    /** The session the `codex` process runs now, as its record names it: what `codex queue` and the
+    /** The session the `codex` process runs now, as its record names it: what a queued line and the
      *  inbox are addressed by, which moves at `/new` before the Envoy session code adopts the new
      *  id from the hand-off file. */
     const runningSession = (): string => record.session_id
@@ -1514,10 +1521,29 @@ function startCodexThreadRuntime(
     const follow = (sessionId: string, path: string | null): void => {
       follower?.stop()
       follower = undefined
+      endFollowing()
+      endFollowing = () => undefined
       following = sessionId
       if (path === null) return
+      // Kept with the session's delivery records: a line queued while this server follows the
+      // session and named by none of them is a person's hand-run `codex queue`.
+      const started = processStarted(process.pid)
+      try {
+        if (started === undefined) throw new Error("this process's start cannot be read")
+        const end = recordFollowing(codexInboxDirectory(stateDirectory, sessionId), started)
+        endFollowing = () => {
+          try {
+            end()
+          } catch (error) {
+            warn(
+              `the end of following Codex session ${sessionId} was not recorded: ${messageFor(error)}`,
+            )
+          }
+        }
+      } catch (error) {
+        warn(`following Codex session ${sessionId} was not recorded: ${messageFor(error)}`)
+      }
       follower = followRollout({
-        inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
         onEvent: (event) => {
           takes.observe(event)
           if (event.kind === "turn-started") codexDelivery.turnStarted()
@@ -1526,6 +1552,8 @@ function startCodexThreadRuntime(
           }
         },
         path,
+        sessionId,
+        stateDirectory,
         stream,
         warn,
       })
@@ -1684,6 +1712,7 @@ function startCodexThreadRuntime(
       stop()
       stopWatchingRecord()
       follower?.stop()
+      endFollowing()
       stream?.stop()
       stopNatsKeeper()
       // Finish both teardowns before this owner's successor can drain the inbox.

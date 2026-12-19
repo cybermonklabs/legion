@@ -8,19 +8,16 @@ import {
   agentStreamCardOrigin,
   capAgentStreamText,
   compareAgentStreamHistoryPosition,
-  completedShellOutput,
   dispatchEventBody,
   formatAgentStreamDeliveredMessage,
   formatAgentStreamPiCardText,
   isAgentStreamHistoryTie,
   isAgentStreamTurnFrame,
-  isShellCommandReport,
   isTypableCommandName,
   parseAgentStreamInterrupt,
   parseAgentStreamInterruptAnswer,
   readAgentStreamDeliveredMessage,
-  shellCommandFrom,
-  shellCommandReportOutput,
+  readAgentStreamHistoryPage,
   splitAgentStreamPiCardText,
 } from "./agent-stream";
 import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
@@ -37,53 +34,6 @@ test("a command name is one token a person can type", () => {
   expect(isTypableCommandName("nul\u0000name")).toBe(false);
   expect(isTypableCommandName("del\u007f")).toBe(false);
   expect(isTypableCommandName("c1\u0085")).toBe(false);
-});
-
-describe("the command a person's message says to run", () => {
-  test("is the rest of a line whose first character is the mark, trimmed as the CLI trims it", () => {
-    expect(shellCommandFrom("!printf hi")).toBe("printf hi");
-    expect(shellCommandFrom("!!printf hi")).toBe("!printf hi");
-    expect(shellCommandFrom("!   printf hi  ")).toBe("printf hi");
-    expect(shellCommandFrom("!cd /tmp\nls")).toBe("cd /tmp\nls");
-  });
-
-  test("is nothing for a message that is no command, a bare mark included", () => {
-    expect(shellCommandFrom("printf hi")).toBeUndefined();
-    expect(shellCommandFrom(" !printf hi")).toBeUndefined();
-    expect(shellCommandFrom("Where is the dashboard?")).toBeUndefined();
-    expect(shellCommandFrom("")).toBeUndefined();
-    // A mark with nothing after it leaves no command at all, so it is the person's prompt and
-    // starts no empty shell.
-    expect(shellCommandFrom("!")).toBeUndefined();
-    expect(shellCommandFrom("!   ")).toBeUndefined();
-    expect(shellCommandFrom("!\n")).toBeUndefined();
-  });
-});
-
-// The one rule the session writes a `!command`'s report by and the Agents page reads it back by:
-// the person's own line, whole, then a blank line, then what the command printed.
-test("a turn's text is the report of the `!` message whose body it carries", () => {
-  expect(isShellCommandReport("!printf hi\n\n```\nhi\n```", "!printf hi")).toBe(true);
-  expect(isShellCommandReport("!true\n\nThe command printed nothing.", "!true")).toBe(true);
-  expect(isShellCommandReport("printf hi\n\nhi", "printf hi")).toBe(false);
-  expect(isShellCommandReport("!printf hi", "!printf hi")).toBe(false);
-  // One line break is not the separator, and a report of another command is not this one's.
-  expect(isShellCommandReport("!printf hi\nhi", "!printf hi")).toBe(false);
-  expect(isShellCommandReport("!printf bye\n\nbye", "!printf hi")).toBe(false);
-  // The body is the person's line as they sent it and as Dispatch stored it, every space around
-  // the mark kept. A report opening with the trimmed command is the report of no message here,
-  // so the page draws that person's line twice: once as their message, once as the report
-  // (dispatch://INFRA-812, round 2).
-  expect(isShellCommandReport("! ls\n\n```\none.txt\n```", "! ls")).toBe(true);
-  expect(isShellCommandReport("!ls\n\n```\none.txt\n```", "! ls")).toBe(false);
-  expect(
-    isShellCommandReport("!  git status\n\nThe command printed nothing.", "!  git status")
-  ).toBe(true);
-  expect(isShellCommandReport("!git status\n\nThe command printed nothing.", "!  git status")).toBe(
-    false
-  );
-  expect(isShellCommandReport("!ls\t\n\nThe command printed nothing.", "!ls\t")).toBe(true);
-  expect(isShellCommandReport("!ls\n\nThe command printed nothing.", "!ls\t")).toBe(false);
 });
 
 test("stream text cap preserves uncapped text and marks a cut once", () => {
@@ -260,44 +210,21 @@ test("history positions compare the timestamp before the bytewise tie", () => {
   expect(compareAgentStreamHistoryPosition(withoutTie, { ...first, at: at + 1 })).toBeLessThan(0);
 });
 
-test("a shell command report keeps everything after the original command and separator", () => {
-  const output = "```\none.txt\n```\n\nThe command printed one line.";
-  expect(shellCommandReportOutput(`! ls\t\n\n${output}`, "! ls\t")).toBe(output);
-  expect(shellCommandReportOutput(`!ls\n\n${output}`, "! ls\t")).toBeUndefined();
-  expect(shellCommandReportOutput("!true\n\n", "!true")).toBe("");
-});
-
-test.each([
-  ["normal exit", "```\nhello\n```"],
-  ["empty output", "The command printed nothing."],
-  ["nested fences", "````\n```text\nhello\n```\n````"],
-  ["nonzero exit", "The command printed nothing.\n\nThe command ended with exit status 3."],
-  ["stopped", "The command printed nothing.\n\nThe command was stopped."],
-  ["killed", "The command printed nothing.\n\nThe command was killed by SIGTERM."],
-  [
-    "cut, timed out and withheld",
-    [
-      "```\nhello\n```",
-      "The output was cut at 8000 characters.",
-      "The command was stopped after 120000 ms.",
-      "The agent was not handed this output: this session is no longer the one open here.",
-    ].join("\n\n"),
-  ],
-  [
-    "failed to start",
-    "The command printed nothing.\n\nThe command could not start: shell not found.",
-  ],
-])("returns the complete output of a %s report", (_form, output) => {
-  const body = "! printf hello\t";
-  expect(completedShellOutput(`${body}\n\n${output}`, body)).toBe(output);
-});
-
-test("a spawn failure with multiline details is not a completed report", () => {
-  const body = "!pwd";
-  for (const lineBreak of ["\n", "\r", "\r\n"]) {
-    const output = `The command printed nothing.\n\nThe command could not start: shell not found${lineBreak}Check settings.`;
-    expect(completedShellOutput(`${body}\n\n${output}`, body)).toBeUndefined();
-  }
+test("a history page is read for its own session, with its cursor, and an image piece is no page", () => {
+  const page = { frames: [{ kind: "message" }], kind: "history", session_id: "s1", v: 1 };
+  expect(readAgentStreamHistoryPage({ ...page, earlier: "c1" }, "s1")).toEqual({
+    earlier: "c1",
+    frames: page.frames,
+  });
+  expect(readAgentStreamHistoryPage({ ...page, earlier: "" }, "s1")).toEqual({
+    frames: page.frames,
+  });
+  expect(readAgentStreamHistoryPage(page, "s2")).toBeUndefined();
+  expect(readAgentStreamHistoryPage({ ...page, v: 2 }, "s1")).toBeUndefined();
+  expect(readAgentStreamHistoryPage({ ...page, frames: {} }, "s1")).toBeUndefined();
+  expect(
+    readAgentStreamHistoryPage({ ...page, frames: [], image: { data: "QUJD" } }, "s1")
+  ).toBeUndefined();
 });
 
 // The Go readers use the same rows, including values at and just past the wire limits.

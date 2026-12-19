@@ -381,12 +381,12 @@ test("the person's messages waiting in claude-envoy's own queue when the stop ca
     expect(await first).toBe("withdrawn")
     expect(rig.replies).toEqual([])
 
-    for (const [index, id] of [
-      [2, "event-5"],
-      [3, "event-6"],
+    for (const [index, sequence] of [
+      [2, 5],
+      [3, 6],
     ] as const) {
       const request = await rig.next(index)
-      expect(request.line.id).toBe(id)
+      expect(request.line.content).toContain(`envelope text ${sequence}`)
       expect(request.line.message).toBeUndefined()
       request.answer({ ok: true })
     }

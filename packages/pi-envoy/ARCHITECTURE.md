@@ -32,6 +32,10 @@ claude-envoy is the same design for Claude Code.
 
 - A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
 
+- The live view's adapter (`src/agent-stream-tools.ts`) only maps Oh My Pi's records to lifecycle events of work: each child a `task` call starts and its progress and end, each background job a result names and its end, and the end of the session's process (`session_exit`).
+  pi-shared alone derives the state of that work from them (`@legion/pi-shared/agent-work`): each child's state and times, both counts of the children left out, and the status of each call that started work, which its own result decides only where it started none.
+  A record that says a child runs dates the run from the child's start, so a copy of a progress row the journal took before the child's end is older news than that end.
+
 ## Build and deploy
 
 `scripts/pi-plugin-prepack.sh` packs both Oh My Pi plugins: for this one, the entry and the `dispatch` CLI bundled into `dist/` with every dependency but Oh My Pi's host packages, and this plugin's share of `skills/` (root `ARCHITECTURE.md`, "Skills, in `skills/`").

@@ -26,9 +26,11 @@ type shared struct{ http.RoundTripper }
 // which Go runs before TestMain, and cloud.google.com/go/auth reads it so when it loads a GDCH or
 // an X.509 workload credential, which no test binary that calls Install does (the daemon module's
 // cmd/legion and internal/daemon, this module's internal/cipher/oauth). And a client with a Timeout
-// and no transport of its own times out through net/http's Request.Cancel path (net/http's
-// knownRoundTripperImpl), so its error reads "net/http: request canceled (Client.Timeout exceeded
-// ...)", not "context deadline exceeded (Client.Timeout exceeded ...)".
+// and no transport of its own gets two causes set for the same instant, a context deadline and the
+// Request.Cancel timer (net/http's setRequestCancel, for a transport knownRoundTripperImpl does not
+// know), and the first to fire is the error. So its error can read "context deadline exceeded
+// (Client.Timeout exceeded ...)" or "net/http: request canceled (Client.Timeout exceeded ...)", and
+// the first can lack the parenthesis; errors.Is(err, context.DeadlineExceeded) holds for each.
 func Install() { http.DefaultTransport = shared{http.DefaultTransport} }
 
 // RequireCloseLeavesConnectionOpen fails t unless a request on http.DefaultTransport keeps its

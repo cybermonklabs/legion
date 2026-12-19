@@ -260,10 +260,14 @@ function slashHint(hasCommands: boolean): string {
  * from there.
  */
 export function AgentConversationPage({
+  besideAnother = false,
   front,
   paneControls,
   sessionId,
 }: {
+  /** Whether the page shows another live view beside this one, so each announcement of its live
+   *  region begins with the session's name. */
+  besideAnother?: boolean;
   /** A visible pane marks replies read. A mounted view behind it does not. */
   front: boolean;
   paneControls?: ReactNode;
@@ -638,6 +642,7 @@ export function AgentConversationPage({
           what failed. */}
       <ErrorBoundary region="this conversation" resetKey={sessionId}>
         <AgentRuntimeThread
+          announceAs={besideAnother ? label : undefined}
           commands={commands}
           conversation={conversation}
           empty={texts?.empty ?? NOTHING_YET_TEXT}

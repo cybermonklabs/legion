@@ -1,18 +1,23 @@
 import { spawn } from "node:child_process"
-import { randomBytes } from "node:crypto"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
+import { readFileSync } from "node:fs"
+import { messageFor } from "@legion/envoy-client/errors"
+import {
+  type AppServerConnection,
+  appServerControlSocket,
+  connectAppServerDaemon,
+  daemonAnswers,
+  startAppServer,
+} from "./codex-app-server"
 
 /**
  * The two things the Codex plugin asks of Codex itself: put a message into a running
- * session (`codex queue`), and answer a side question in a throwaway copy of the session's
- * conversation (`codex app-server`'s `thread/fork`). Both run the same `codex` binary the session
- * runs, against the session's own Codex home.
+ * session (an app server's `thread/queue/add`), and answer a side question in a throwaway copy of
+ * the session's conversation (`codex app-server`'s `thread/fork`). Both run against the session's
+ * own Codex home, with the same `codex` binary the session runs where they start one.
  */
 export interface CodexCommand {
   readonly executable: string
-  /** The session's Codex home, which `codex queue` and the app server read the session from. */
+  /** The session's Codex home, which the app server reads the session from. */
   readonly codexHome: string
   readonly env: Readonly<Record<string, string | undefined>>
 }
@@ -55,129 +60,74 @@ function childEnv(command: CodexCommand): Record<string, string> {
   return env
 }
 
+/** The longest one queue may take, from its first connection to Codex's answer, before it is
+ *  abandoned and its write refused. */
+const QUEUE_MAX_MS = 30_000
+
+/** What `codex queue` answers where it would write through an app server of its own while the
+ *  daemon, which runs the session's threads, runs beside it (tui/src/session_queue_commands.rs:51). */
+const EMBEDDED_BESIDE_DAEMON =
+  "cannot queue through an embedded app server while a local app-server daemon is running"
+
 /**
- * Queues `message`, one argument `codex queue` can take (`fitArgument`), for the session
- * `threadId`: the Codex terminal running it takes the message as a new turn of its own, a few
- * seconds later when it is idle and once its running turn ends otherwise (measured on Codex CLI
- * 0.154.0). Resolves once Codex has stored it; rejects naming why when `codex queue` fails.
+ * Queues `message`, one input Codex takes (`fitArgument`, `./codex-spill`), for the session `threadId` under the
+ * client id `clientId`, which Codex keeps as the UserMessage's `client_id`: the line Codex later
+ * writes for it names it by that id. It is `codex queue`'s request, `thread/queue/add`, sent as
+ * `codex queue` sends it (tui/src/session_queue_commands.rs at rust-v0.171.0) but with this
+ * plugin's own version-7 id, which `codex queue` makes itself: to the local app-server daemon
+ * where one takes connections, else to a `codex app-server` of the plugin's own, refused where a
+ * daemon came up meanwhile. The request is experimental, so the connection opts into Codex's
+ * experimental API. Resolves once Codex has stored the line; rejects naming why otherwise, or
+ * after `QUEUE_MAX_MS`, so the write is refused and sent again.
  */
-export function queueMessage(
+export async function queueMessage(
   command: CodexCommand,
   threadId: string,
   message: string,
+  clientId: string,
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    // `--message=<text>` and not `--message <text>`: `codex queue` reads a separate value that starts
-    // with `-` (a Markdown list) as an option of its own and exits 2 (measured on 0.154.0).
-    const child = spawn(
-      command.executable,
-      ["queue", "--thread", threadId, `--message=${message}`],
-      {
-        env: childEnv(command),
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    )
-    let output = ""
-    child.stdout.on("data", (chunk: Buffer) => {
-      output += chunk.toString()
+  const socket = appServerControlSocket(command.codexHome)
+  let connection: AppServerConnection | undefined
+  let abandoned = false
+  const queue = async (): Promise<void> => {
+    const daemon = await daemonAnswers(socket)
+    const opened = daemon
+      ? await connectAppServerDaemon(socket)
+      : startAppServer(command.executable, childEnv(command))
+    if (abandoned) {
+      opened.close()
+      return
+    }
+    connection = opened
+    await opened.request("initialize", {
+      capabilities: { experimentalApi: true },
+      clientInfo: { name: "codex-envoy-queue", version: "1" },
     })
-    child.stderr.on("data", (chunk: Buffer) => {
-      output += chunk.toString()
+    opened.notify("initialized")
+    if (!daemon && (await daemonAnswers(socket))) throw new Error(EMBEDDED_BESIDE_DAEMON)
+    await opened.request("thread/queue/add", {
+      clientUserMessageId: clientId,
+      input: [{ text: message, text_elements: [], type: "text" }],
+      threadId,
     })
-    const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_RUN_MAX_MS)
-    child.on("error", (error) => {
-      clearTimeout(timer)
-      reject(new Error(`could not run ${command.executable} queue: ${error.message}`))
-    })
-    child.on("close", (code, signal) => {
-      clearTimeout(timer)
-      if (code === 0) resolve()
-      else {
-        reject(
-          new Error(
-            `${command.executable} queue exited ${signal ?? code}: ${output.trim().slice(-500)}`,
-          ),
-        )
-      }
-    })
-  })
-}
-
-/** The longest message `codex queue` is handed as its argument. Linux refuses a single argument
- *  over 128 KiB (`MAX_ARG_STRLEN`) and the spawn would fail on every resend of the frame. */
-const QUEUE_ARGUMENT_MAX_BYTES = 96 * 1024
-/** How much of a longer message is quoted before the line naming the file holding all of it. */
-const QUEUE_HEAD_CHARS = 8_000
-/** The line `fitArgument` ends a message it cut with, around the message's size in bytes and the
- *  file that holds all of it. */
-const SPILL_LINE = ["[This message is ", " bytes long; the whole of it is in ", ".]"] as const
-
-/** What `fitArgument` writes after the start it keeps of a message it cut: a blank line, then the
- *  line naming the message's size in bytes and the file `file` that holds all of it. */
-export function spilledEnding(bytes: number, file: string): string {
-  return `\n\n${SPILL_LINE[0]}${bytes}${SPILL_LINE[1]}${file}${SPILL_LINE[2]}`
-}
-
-/** Where a text ends with `spilledEnding`: the index its blank line starts at, and the size in
- *  bytes and the file its last line names. */
-export interface SpilledEndingAt {
-  readonly start: number
-  readonly bytes: number
-  readonly file: string
-}
-
-/** The `spilledEnding` `text` ends with, or undefined where it ends with none: a blank line, then
- *  a last line that is the spill line's words around one or more ASCII digits and a file of at
- *  least one character. The last line runs from the last line break to the text's end, so it is
- *  found with one `lastIndexOf` and read forward once: a text that holds many starts of the line
- *  and no end of one is read in time that grows with its length. */
-export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
-  const lineBreak = text.lastIndexOf("\n")
-  if (lineBreak < 1 || text[lineBreak - 1] !== "\n") return undefined
-  if (!text.startsWith(SPILL_LINE[0], lineBreak + 1)) return undefined
-  const digits = lineBreak + 1 + SPILL_LINE[0].length
-  let digitsEnd = digits
-  // The size is ASCII digits only, 0x30 to 0x39, as a pattern's `\d` reads them.
-  while (text.charCodeAt(digitsEnd) >= 0x30 && text.charCodeAt(digitsEnd) <= 0x39) digitsEnd += 1
-  if (digitsEnd === digits || !text.startsWith(SPILL_LINE[1], digitsEnd)) return undefined
-  const file = digitsEnd + SPILL_LINE[1].length
-  const fileEnd = text.length - SPILL_LINE[2].length
-  if (fileEnd <= file || !text.endsWith(SPILL_LINE[2])) return undefined
-  return {
-    bytes: Number(text.slice(digits, digitsEnd)),
-    file: text.slice(file, fileEnd),
-    start: lineBreak - 1,
   }
-}
-
-/** The whole text `fitArgument` wrote to the file `ending` names, where that file still holds a
- *  text of the size `ending` names that opens with `head`, the start the argument kept; undefined
- *  where the file is gone or holds anything else. A caller reads only an ending whose text this
- *  plugin handed `codex queue` itself, since any other names a path of someone else's choosing. */
-export function readSpilledText(ending: SpilledEndingAt, head: string): string | undefined {
-  let text: string
+  const queued = queue()
+  // Settled after the deadline, it answers nobody.
+  queued.catch(() => undefined)
+  const expired = Promise.withResolvers<never>()
+  const timer = setTimeout(
+    () => expired.reject(new Error(`Codex had not answered after ${QUEUE_MAX_MS} ms`)),
+    QUEUE_MAX_MS,
+  )
   try {
-    text = readFileSync(ending.file, "utf8")
-  } catch {
-    return undefined
+    await Promise.race([queued, expired.promise])
+  } catch (error) {
+    throw new Error(`could not queue the message: ${messageFor(error)}`)
+  } finally {
+    abandoned = true
+    clearTimeout(timer)
+    connection?.close()
   }
-  return Buffer.byteLength(text) === ending.bytes && text.startsWith(head) ? text : undefined
-}
-
-/**
- * `text` as one argument `codex queue` can take: itself, or, past the bound, its start and a line
- * naming a file under `spillDirectory` that holds the whole of it. Throws when it is too long and
- * there is nowhere to put it.
- */
-export function fitArgument(text: string, spillDirectory: string | undefined): string {
-  if (Buffer.byteLength(text) <= QUEUE_ARGUMENT_MAX_BYTES) return text
-  if (spillDirectory === undefined) {
-    throw new Error(`the message is ${Buffer.byteLength(text)} bytes, over what codex queue takes`)
-  }
-  mkdirSync(spillDirectory, { mode: 0o700, recursive: true })
-  const file = join(spillDirectory, `${Date.now()}-${randomBytes(4).toString("hex")}.txt`)
-  writeFileSync(file, text, { mode: 0o600 })
-  return `${text.slice(0, QUEUE_HEAD_CHARS)}${spilledEnding(Buffer.byteLength(text), file)}`
 }
 
 /** How long a side question may run before it is abandoned. */

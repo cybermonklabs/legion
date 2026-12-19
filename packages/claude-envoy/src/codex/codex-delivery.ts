@@ -3,6 +3,7 @@ import {
   type CodexInboxItem,
   inboxItemName,
   putInbox,
+  returnToWaiting,
   takeInbox,
   takenBy,
   withdrawWaiting,
@@ -13,16 +14,16 @@ import {
  *
  * Codex has no call that writes into a running conversation, so a line takes one of two ways in:
  *
- * - While the session is idle, `codex queue`, which the Codex terminal takes as a new turn a few
- *   seconds later.
+ * - While the session is idle, a queued line (`queueMessage`, `./codex-cli`, Codex's
+ *   `thread/queue/add`), which the Codex terminal takes as a new turn a few seconds later.
  * - While a turn runs, the plugin's inbox (`./codex-inbox`): the `PostToolUse` hook hands it to
  *   the model at the turn's next tool call, and when the turn ends with it still waiting, this
- *   hands it to `codex queue` for the next turn. A Claude Code session reads a line that arrives
- *   mid-turn at the same point, its next request, or after the turn.
+ *   queues it for the next turn. A Claude Code session reads a line that arrives mid-turn at the
+ *   same point, its next request, or after the turn.
  *
  * Whether a turn runs is what the session's transcript last said (`turnStarted`, `turnEnded`,
  * from `./codex-transcript`). A write resolves once the line is in the session - Codex stored
- * it in its queue, or the hook took it into the turn - and rejects when `codex queue` failed, so
+ * it in its queue, or the hook took it into the turn - and rejects when the queue failed, so
  * the Envoy frame it carries is not answered and the listener sends it again.
  *
  * Every write settles, because the session's frames are written one behind another and one that
@@ -39,8 +40,8 @@ export interface CodexDeliveryOptions {
   /** Refreshes turn state behind prior sweeps and returns a synchronous check that its binding
    *  still owns that state when the delivery resumes to classify and choose its target. */
   readonly synchronize?: () => Promise<() => boolean>
-  /** `codex queue` for the session the process runs now, handed the whole message, so that it
-   *  keeps what it handed Codex for the transcript reader (`recordQueued`, `./codex-inbox`). */
+  /** Queues the whole message for the session the process runs now, keeping what it handed Codex
+   *  for the transcript reader (`recordQueued`, `./codex-inbox`). */
   readonly queue: (item: CodexInboxItem) => Promise<void>
   readonly warn: (text: string) => void
   readonly pollMs?: number
@@ -81,11 +82,41 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   /** Sweeps and delivery reads take turns here; a new card cannot land inside an older sweep. */
   let sweeping: Promise<void> = Promise.resolve()
 
+  /** Puts each of `lines`, which a sweep took from `directory` and did not queue, back among the
+   *  waiting lines in its place, for the next take. A line that cannot go back and that a write
+   *  waits on has that write refused, so its frame is sent again. */
+  const putBack = async (
+    directory: string,
+    lines: readonly { readonly name: string }[],
+    failure: Error,
+  ): Promise<void> => {
+    let back = 0
+    for (const { name } of lines) {
+      try {
+        await returnToWaiting(directory, name)
+        back += 1
+      } catch (error) {
+        options.warn(
+          `a waiting message was not queued, nor put back to wait: ${failure.message}; ${messageFor(error)}`,
+        )
+        const waiter = waiting.get(name)
+        if (waiter === undefined) continue
+        waiting.delete(name)
+        waiter.reject(new Error(`the message could not wait again: ${messageFor(error)}`))
+      }
+    }
+    if (back > 0) {
+      options.warn(
+        `a waiting message could not be queued, and ${back} wait again: ${failure.message}`,
+      )
+    }
+  }
   const sweepOnce = async (): Promise<void> => {
     const directories = new Set([options.inboxDirectory(options.sessionId())])
     for (const waiter of waiting.values()) directories.add(waiter.directory)
     for (const directory of directories) {
-      for (const { name, item } of await takeInbox(directory, "server")) {
+      const lines = await takeInbox(directory, "server")
+      for (const [index, { name, item }] of lines.entries()) {
         const waiter = waiting.get(name)
         waiting.delete(name)
         try {
@@ -93,9 +124,12 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
           waiter?.resolve()
         } catch (error) {
           const failure = error instanceof Error ? error : new Error(messageFor(error))
-          if (waiter === undefined) {
-            options.warn(`a waiting message could not be queued: ${failure.message}`)
-          } else waiter.reject(failure)
+          waiter?.reject(failure)
+          // A later line queued now would reach the session before this one, so every later line
+          // waits again, and this one with them where no write waits on it: no frame brings it
+          // again, as with the rest of a SessionStart context.
+          await putBack(directory, lines.slice(waiter === undefined ? index : index + 1), failure)
+          break
         }
       }
     }

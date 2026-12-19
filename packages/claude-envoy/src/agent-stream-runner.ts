@@ -21,8 +21,15 @@ import {
 } from "./agent-stream-claude"
 import { rememberBounded } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
-import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
+import {
+  AGENT_STREAM_HELD_ROW_MS,
+  AGENT_STREAM_SEEN_ROWS_MAX,
+  ClaudePlacement,
+  type ProjectedRow,
+} from "./claude-placement"
+import { ClaudeSessionRecords } from "./claude-session-records"
 import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
+import { claudeToolDescriber } from "./claude-tool-kinds"
 import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
 import {
   type ClaudeTranscriptFollower,
@@ -96,10 +103,15 @@ export interface AgentStreamOptions {
   /** Whether this session is a Legion pane, whose first command the daemon's bridge writes
    *  rather than a person (`./agent-stream-claude`, `PANE_SEEDED_COMMAND`). */
   readonly isPane?: boolean
-  readonly paneCards?: Pick<PaneCardInbox, "take" | "move">
+  /** The pane's records (`./legion-inbox`, `trackPaneCards`): the card or Send a row is, who put
+   *  in a pane input row, and the wait for an input's report. */
+  readonly paneCards?: Pick<PaneCardInbox, "take" | "senderOf" | "reported">
   /** The bridge or verified tmux controller; without one Stop is unavailable. */
   readonly turnStop?: ClaudeStop
   readonly now?: () => number
+  /** How long a row the mod reports waits for the place the transcript follower gives it before
+   *  it goes out where it arrived (`AGENT_STREAM_HELD_ROW_MS` when absent). */
+  readonly heldRowMs?: number
   /** Where a line of the session's own is written: a failure that must not stop the session, and
    *  the stop line of a press this stream answers without a stop. The server's stderr, through
    *  its tell gate (`./stop-gates`), so a read the link's close at the stop ends says nothing. */
@@ -107,10 +119,9 @@ export interface AgentStreamOptions {
   /**
    * Takes every event this stream reads, before the stream records it. The link's events have one
    * consumer and this is it, so whatever else needs them - the router of a person's messages, and
-   * the turn tracking behind it - is handed them here. A proven pane card is not a candidate
-   * for the Dispatch router's person-message match.
+   * the turn tracking behind it - is handed them here.
    */
-  readonly observe?: (event: ModEvent, paneCard: boolean) => void
+  readonly observe?: (event: ModEvent) => void
   /** The Dispatch message a row of the conversation is, which tags that row so the Agents page
    *  shows a person's own message once rather than beside its stored copy. */
   readonly tagFor?: (row: string) => string | undefined
@@ -169,15 +180,16 @@ export interface AgentStreamRunner {
  * publishes no settings and no commands, and its conversation stays empty.
  */
 export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner {
-  const { link, turnStop, warn } = options
+  const { link, paneCards, turnStop, warn } = options
   const isPane = options.isPane === true
   const now = options.now ?? Date.now
   let session = options.sessionId
   let runtimeSession = options.followsSessionId
     ? session
     : (link.sessionId() ?? options.transcript?.sessionId)
-  options.paneCards?.move(runtimeSession)
   let transcript: ClaudeTranscriptFollower | undefined
+  /** What the followed transcript's own records say: the to-do list, the subagents and images. */
+  let records: ClaudeSessionRecords | undefined
   /** One read-through at a time. Hold only projected rows, never the mod's raw events. */
   let journalRead: { readonly rows: ProjectedRow[]; full: boolean } | undefined
   let awaitsSessionEvent =
@@ -213,17 +225,25 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     warn,
     answer: answerControl,
     history: async (request, forSession) => {
-      const page = await publisher.history(forSession, request.before)
+      const page = await publisher.answerHistory(forSession, request.before)
       return page === undefined ? undefined : JSON.stringify(page)
     },
     interrupt: answerInterrupt,
   })
-  const publisher = new AgentStreamPublisher({
+  const publisher: AgentStreamPublisher = new AgentStreamPublisher({
+    answerCursor: async (sessionID, body) => records?.answerCursor(sessionID, body),
+    describeTools: claudeToolDescriber({
+      planView: (toolCallId) => records?.planView(toolCallId),
+      resultStatus: (toolCallId) => records?.resultStatus(toolCallId),
+      resultView: (toolCallId) => records?.resultView(toolCallId),
+    }),
+    imageData: async (_sessionID, locator) => records?.imageData(locator),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
   })
   const placement = new ClaudePlacement({
     framesSubject,
+    heldRowMs: options.heldRowMs ?? AGENT_STREAM_HELD_ROW_MS,
     noteRow: (identity) => nativeTranscript?.noteRow(identity),
     publisher,
     recordedPlace: (uuid) => nativeTranscript?.placeOf(uuid),
@@ -238,7 +258,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         streaming,
         dispatchId,
         transcript === undefined ? undefined : placement.anchor(message, source),
-        transcript !== undefined && source.kind === "append" && isEngineAttachment(source),
+        source.kind === "append" && isEngineAttachment(source),
       ]
       if (journalRead === undefined || journalRead.full) return placement.publish(row)
       journalRead.rows.push(row)
@@ -257,6 +277,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       ? {}
       : { runsUnreadPrompt: options.runsUnreadPrompt }),
     ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
+    ...(paneCards === undefined ? {} : { paneSender: (row: string) => paneCards.senderOf(row) }),
   })
 
   function attachTranscript(changed = false): void {
@@ -325,13 +346,16 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let primed = false
 
   /** Stops the follower. No follower places a row after it, so the rows that wait for one, for a
-   *  place or for a read through the journal head, go out first at the publisher's own place, under
-   *  the session they were reported in. */
+   *  place or for a read through the journal head, go out first, each where it arrived, under the
+   *  session they were reported in; once the stream has stopped none goes out, and a later
+   *  process's replay draws each row Claude Code wrote at its place. */
   const stopTranscript = (): void => {
     const owner = transcript
     const read = journalRead
     transcript = undefined
     journalRead = undefined
+    records?.stop()
+    records = undefined
     try {
       if (!control.stopped) {
         for (const row of read?.rows ?? []) placement.publish(row)
@@ -349,9 +373,19 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       return
     }
     const current = (): boolean => !control.stopped && transcript === owner
+    const owned = new ClaudeSessionRecords({
+      configDir: options.transcript.configDir,
+      framesSubject,
+      publisher,
+      readThrough: () => (current() ? owner?.flush() : undefined),
+      sessionId: runtimeSession,
+      warn,
+    })
     const owner = followClaudeTranscriptEvents({
       backfill: (rows, through) => {
-        if (current()) placement.backfill(rows, through)
+        if (!current()) return
+        placement.backfill(rows, through)
+        owned.caughtUp()
       },
       configDir: options.transcript.configDir,
       ...(options.transcript.discover === undefined
@@ -359,6 +393,12 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         : { discover: options.transcript.discover }),
       failed: () => {
         if (current()) stopTranscript()
+      },
+      found: (path) => {
+        if (current()) owned.transcript(path)
+      },
+      observe: (row, at) => {
+        if (current()) owned.row(row, at)
       },
       place: (uuid, time, takesPlace, ownEvent) =>
         current() ? placement.place(uuid, time, takesPlace, ownEvent) : undefined,
@@ -370,6 +410,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       warn,
     })
     transcript = owner
+    if (owner === undefined) owned.stop()
+    else records = owned
   }
 
   const readThrough = (): void => {
@@ -583,7 +625,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     // attached a viewer gets an empty history rather than the ring.
     const wantsReplay = request.type === "replay" && replying
     const arming = !publisher.watched
-    const bare = wantsReplay && arming ? JSON.stringify(publisher.replay(forSession)) : undefined
+    const bare =
+      wantsReplay && arming
+        ? JSON.stringify(publisher.replay(forSession, request.frames))
+        : undefined
     publisher.noteViewer()
     viewerAttached = true
     const reader = nativeTranscript
@@ -594,10 +639,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publisher.publishReplacement(agentStreamFramesSubject(forSession))
     }
     if (!wantsReplay || arming) return bare
-    if (attempt === undefined) return JSON.stringify(publisher.replay(forSession))
+    if (attempt === undefined) return JSON.stringify(publisher.replay(forSession, request.frames))
     return attempt.then(() => {
       if (nativeTranscript !== reader) return undefined
-      return JSON.stringify(publisher.replay(forSession))
+      return JSON.stringify(publisher.replay(forSession, request.frames))
     })
   }
 
@@ -608,7 +653,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const sameSubject = !options.followsSessionId
     stopTranscript()
     runtimeSession = next
-    options.paneCards?.move(next)
     if (options.followsSessionId) session = next
     seenRows.clear()
     lastStepTurn = undefined
@@ -664,18 +708,22 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       // Every event, before the gates below: the turn state follows the mod's own order,
       // including the events a `/clear` keeps out of the new conversation.
       if (!isPane && options.liveView !== false) observeTurnEvent(event)
-      const paneCard =
-        control.stopped || awaitsSessionEvent ? undefined : options.paneCards?.take(event)
-      // A pane card that delivered a person's Dispatch message names it on its row's event, as the
-      // mod's stamp names a terminal card's (`ModEvent`'s `dispatchMessageId`): the router
-      // records the row as that message, and the stream draws it as the person's row.
+      // A pane input whose report has not come waits for it, within a bound of its own
+      // (`INPUT_REPORT_WAIT_MS`): the bridge queues the report just before the input, on a writer
+      // of its own, so the report can land just after the row. The events behind it wait too, so
+      // they keep their order.
+      const reporting =
+        control.stopped || awaitsSessionEvent ? undefined : paneCards?.reported(event)
+      if (reporting !== undefined) await reporting
+      const paneCard = control.stopped || awaitsSessionEvent ? undefined : paneCards?.take(event)
+      // A pane card or Send whose record names a person's Dispatch message names it on its row's
+      // event, as the mod's stamp names a terminal one's (`ModEvent`'s `dispatchMessageId`): the
+      // router records the row as that message before the stream draws it.
       const named: ModEvent =
         paneCard?.dispatchMessageId !== undefined && event.kind === "append"
           ? { ...event, dispatchMessageId: paneCard.dispatchMessageId }
           : event
-      // The router tags ordinary rows before the stream records them, including a person's
-      // SDK prompt carrying the same words as a card.
-      options.observe?.(named, paneCard !== undefined)
+      options.observe?.(named)
       if (control.stopped) continue
       if (awaitsSessionEvent) {
         if (
@@ -719,6 +767,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   void reading
     .finally(() => {
       try {
+        // The session's events end with its process: a subagent still running ends with it.
+        records?.ended()
         stopTranscript()
       } finally {
         if (!isPane) {
@@ -747,7 +797,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     stop(): void {
       control.stop()
       stopTranscript()
-      options.paneCards?.move(undefined)
       unwatchTurn?.()
     },
     useConnection(next: ChannelConnection): void {

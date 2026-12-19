@@ -193,11 +193,8 @@ const READING_MOUNTS: Partial<
     "features/activity/EventBody.tsx EventBody": body("activity-event-body"),
   },
   "agent-event-words": {
-    "features/agent-view/AgentThread.tsx EventPart #1": inline(
-      "EventPart's source heading, under the diff host, which paints plain text"
-    ),
-    "features/agent-view/AgentThread.tsx EventPart #2": inline(
-      "EventPart's event words, under the diff host, which paints plain text"
+    "features/agent-view/AgentThread.tsx EventWords": inline(
+      "EventWords: an event's source heading and its words, under the diff host, which paints plain text"
     ),
   },
   "agent-held-send": {

@@ -8,7 +8,7 @@
  * a stand-in that serves the socket's wire and the broker's token exchange on one origin
  * (`@legion/envoy-client/test/relay-socket-stand-in`).
  */
-import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
@@ -18,9 +18,10 @@ import {
   standInDeliverSubject,
   startRelaySocketStandIn,
 } from "@legion/envoy-client/test/relay-socket-stand-in"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import type { ModEvent } from "../hooks/mod-protocol"
 import { startAgentStream } from "../src/agent-stream-runner"
 import { channelReopener, dialChannelInbound } from "../src/channel-connection"
@@ -37,12 +38,9 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS)
-
+standInPodBroker()
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
@@ -145,6 +143,7 @@ test("a relay socket session dials the socket, and neither live view takes a sub
 })
 
 test("trades refused before the session starts are said on stderr once, and the socket opens once one succeeds", async () => {
+  useRowGuard(30_000)
   const server = startRelaySocketStandIn()
   started.push(() => server.stop())
   const settings = await relaySettings(server)
@@ -167,14 +166,19 @@ test("trades refused before the session starts are said on stderr once, and the 
     },
   }
   const warnings: string[] = []
-  const dialled = await dialChannelInbound(
-    refusing,
-    settings.url,
-    () => SESSION,
-    "claude-envoy-channel-test",
-    (text) => void warnings.push(text),
-    undefined,
-    AbortSignal.timeout(15_000),
+  const dial = new AbortController()
+  started.push(() => dial.abort())
+  const dialled = await settled(
+    "the relay socket's open once a trade succeeds after the refused ones",
+    dialChannelInbound(
+      refusing,
+      settings.url,
+      () => SESSION,
+      "claude-envoy-channel-test",
+      (text) => void warnings.push(text),
+      undefined,
+      dial.signal,
+    ),
   )
   started.push(() => dialled.connection.close())
   expect(refusals).toBe(0)
@@ -336,7 +340,7 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
   } finally {
     await session.shutdown()
   }
-}, 30_000)
+})
 
 // A reopen of the socket takes the subject again on the new socket and begins a new delivery
 // epoch, which the session registers, as it does a NATS reconnect's.
@@ -397,4 +401,4 @@ test("a reopen of the relay socket takes the relay subject again and registers a
   } finally {
     await session.shutdown()
   }
-}, 30_000)
+})

@@ -535,7 +535,7 @@ test("the conversation view replays what the session held, streams its next turn
     const tool = page.getByTestId("agent-tool-call");
     await expect(tool).toContainText("read");
     await expect(page.getByTestId("agent-tool-result")).toHaveCount(0);
-    await tool.getByRole("button").click();
+    await tool.getByTestId("agent-tool-header").click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
 
     // The next turn arrives as snapshots of one message. The host delivers a message's last few
@@ -576,9 +576,9 @@ test("the conversation view replays what the session held, streams its next turn
   }
 });
 
-// A turn that calls no tool is still a turn in progress: its tool cards would carry their own
-// `running…`, and prose has none, so the turn itself carries the mark while it streams
-// (INFRA-1026 R3).
+// A turn that calls no tool is still a turn in progress: each tool call's header says how the
+// call stands in words, and prose has no header, so the turn itself carries the mark while it
+// streams.
 test("a turn that only writes prose is marked while it streams, and the mark goes when it ends", async ({
   browser,
 }) => {
@@ -2340,7 +2340,7 @@ test("a reader scrolled back into a live session's transcript keeps their place,
     const tool = page.getByTestId("agent-tool-call");
     await tool.evaluate((element) => element.scrollIntoView({ block: "start" }));
     const before = await topmostTurn(page);
-    await tool.getByRole("button").click();
+    await tool.getByTestId("agent-tool-header").click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
     expect(await topmostTurn(page)).toEqual(before);
 
@@ -2786,7 +2786,8 @@ test("a tool call's arguments that stream in past their box are a Tab stop with 
     await page.goto(`/agents/${session.session_id}/live`);
     const tool = page.getByTestId("agent-tool-call");
     await expect(tool, "the live tool call is not drawn").toBeVisible();
-    await tool.getByRole("button").click();
+    await tool.getByTestId("agent-tool-header").click();
+    await tool.getByTestId("agent-tool-raw-toggle").click();
 
     const args = tool.locator("pre");
     await expect(args, "the tool call arguments box is not drawn").toHaveCount(1);
@@ -2844,7 +2845,7 @@ test("a tool call's arguments that stream in past their box are a Tab stop with 
       await expectBoxIsNamedStop(stops, args, "the tool call arguments box");
     }
     expectNoUnnamedScrollStop({ "streaming tool call arguments at 1280": stops });
-    // Matches `TOOL_TEXT_NAMES.arguments` in `web/src/features/agent-view/AgentThread.tsx`.
+    // Matches `TOOL_TEXT_NAMES.arguments` in `web/src/features/agent-view/parts/tool-fallback.tsx`.
     await expect(args).toHaveRole("region");
     await expect(args).toHaveAccessibleName("Tool call arguments");
   } finally {

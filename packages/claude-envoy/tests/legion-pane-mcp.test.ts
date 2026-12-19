@@ -1,4 +1,4 @@
-import { beforeEach, expect, setDefaultTimeout, test } from "bun:test"
+import { beforeEach, expect, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { join, resolve } from "node:path"
@@ -14,7 +14,7 @@ import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { connectedToServer } from "./mcp-connect"
-import { ROW_GUARD_MS, rowStarted, untilTheGuard } from "./row-deadline"
+import { rowStarted, untilTheGuard } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
@@ -24,7 +24,6 @@ const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
 beforeEach(rowStarted)
-setDefaultTimeout(ROW_GUARD_MS)
 
 // The run's root holds the inbox socket, which stands in for the bridge's: Go binds that one
 // (packages/daemon/internal/claudebridge/inbox.go), so it holds to the 107 bytes a socket path holds
@@ -46,8 +45,8 @@ async function daemonFixture(name: string): Promise<Record<string, unknown>> {
 // ready, offers the `legion` tool beside the Envoy tools, advertises the Send (steer) the bridge
 // serves, and hands an Envoy delivery to the inbox. The server runs with Bun's transpiler cache off
 // (`./transpiler-cache.ts`), and each wait on it, its MCP requests included, gives up by name 5 s
-// inside the row's hang guard, this file's default (`ROW_GUARD_MS`, 120 s; `untilTheGuard`,
-// `./row-deadline.ts`), where a fixed 20 s and
+// inside `ROW_GUARD_MS` (120 s) from the row's start (`untilTheGuard`, `./row-deadline.ts`), so
+// before the command's guard ends the row, where a fixed 20 s and
 // 5 s waits stood before: the start that writes that cache into an empty HOME first is what failed
 // the other server rows (`envoy-channel-mcp.test.ts`).
 test("a Legion pane's server registers on its transcript, claims its role, serves the legion tool and delivers through the inbox", async () => {
@@ -114,7 +113,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     },
   })
   const broker = new FakeNatsServer()
-  const inboxLines: { id: string; content: string }[] = []
+  const inboxLines: { id: string; content?: string; kind?: string }[] = []
   const inboxPath = join(root, "inbox.sock")
   const inbox = createServer((socket: Socket) => {
     let buffered = ""
@@ -122,7 +121,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     socket.on("data", (chunk: string) => {
       buffered += chunk
       for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
-        const line = JSON.parse(buffered.slice(0, end)) as { id: string; content: string }
+        const line = JSON.parse(buffered.slice(0, end)) as (typeof inboxLines)[number]
         buffered = buffered.slice(end + 1)
         inboxLines.push(line)
         socket.write(`${JSON.stringify({ id: line.id, ok: true })}\n`)
@@ -198,7 +197,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       async () => daemonCalls.some(({ path }) => path === "/legion/v1/claims/ready"),
       "the pane to say it is ready",
       () => stderr,
-      untilTheGuard(),
     )
     expect(daemonCalls).toEqual([
       {
@@ -239,7 +237,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       async () => roles.length > 0,
       "the pane to claim its role at its first turn",
       () => stderr,
-      untilTheGuard(),
     )
     // The claim names the process that made it — the one id this server minted and registers
     // with — so the listener holds the role for this `claude` alone (dispatch://INFRA-783).
@@ -293,14 +290,21 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
         payload_summary: "Start implementing",
       }),
     })
+    const deliveries = () => inboxLines.filter((line) => line.kind === undefined)
     await waitFor(
-      async () => inboxLines.length > 0,
+      async () => deliveries().length > 0,
       "the delivery to reach the inbox",
       () => stderr,
-      untilTheGuard(),
     )
-    expect(inboxLines[0]?.id).toBe("evt-legion-1")
-    expect(inboxLines[0]?.content).toContain("Start implementing")
+    // The pane writes each line under an id of its own, never the Envoy event's, which any client
+    // of the bus can write a line under, and asks the bridge for its report of each input.
+    const [delivered] = deliveries()
+    expect(delivered?.id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    )
+    expect(delivered?.id).not.toBe("evt-legion-1")
+    expect(delivered?.content).toContain("Start implementing")
+    expect(inboxLines.filter((line) => line.kind === "inputs")).toHaveLength(1)
   } finally {
     await client.close().catch(() => undefined)
     inbox.close()

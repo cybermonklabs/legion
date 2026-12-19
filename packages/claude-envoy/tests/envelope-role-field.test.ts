@@ -20,7 +20,7 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 
 // Every reader of an envelope a listener delivers in this package, given one that carries `role`:
 // the field the listener stores on a message Dispatch's API sent to a role's holder for a route to
@@ -29,6 +29,7 @@ import { isolatePaneEnvironment } from "./pane-environment"
 // the field: each one parses with the shared renderer, the shared identity schema or the shared
 // transport (`@legion/envoy-client`), whose own rows are in its `transport.test.ts`.
 
+standInPodBroker()
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()

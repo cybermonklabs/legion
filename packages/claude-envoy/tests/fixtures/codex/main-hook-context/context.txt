@@ -1,0 +1,17 @@
+Messages delivered to this session while it worked (Envoy, through the Envoy plugin):
+
+envoy:
+  to: you (01a1d759-0000-7000-8000-0000000c0de5)
+  from: 01a1d759-1111-7000-8000-00000000a6e7 (Reviewer)
+  at: "2026-11-14T00:00:00Z"
+  id: evt-agent-card
+  reply_with:
+    tool: envoy_send
+    args:
+      session_id: 01a1d759-1111-7000-8000-00000000a6e7
+      in_reply_to: evt-agent-card
+      message: ...
+  summary: Build 41 is green; merge it when you are ready.
+
+A person wrote to you from Dispatch (message 01a1d759-2222-7000-8000-00000000d15c):
+Hold the merge until the release notes are in.

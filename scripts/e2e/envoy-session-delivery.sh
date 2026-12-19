@@ -139,7 +139,8 @@
 #   bash scripts/e2e/envoy-session-delivery.sh [--disruptions a,b,c,d,e,f,g,h]
 #       [--build-from <rev> [--expect-lost <agent,issue,role,team>]] [--plugins-from <rev>]
 #       [--resume-plugins-from <rev>]
-#       [--second-followed-issue] [--serve [--log-model-requests] [--conversation-fixtures [--codex]]]
+#       [--second-followed-issue] [--serve [--log-model-requests] [--conversation-fixtures [--codex]]
+#       [--real-sessions [--codex-plugins-from <rev>[,<rev>...]]] [--no-session-persistence]]
 #       [--native-attachments plan|normal|mentions]
 #
 # --build-from <rev> builds the listener, pi-envoy, claude-envoy and the `legion` bridge from <rev>
@@ -169,7 +170,9 @@
 # makes when its image is re-pinned: the session registered on the old plugin's path, went away,
 # the stream stored its events, and the new plugin opens its first consumer. The run judges the
 # table as it always does, so every event of every window must still be counted once. The flag
-# names one tree, as --plugins-from and --build-from do, and is not given with either.
+# names one tree, as --plugins-from and --build-from do, and is not given with either. Nor is it
+# given with --serve, which runs no window: a served Codex thread moves across plugins with
+# --real-sessions --codex-plugins-from instead.
 #
 # --second-followed-issue makes both sessions follow a second Dispatch issue's topic beside the
 # first, and publishes one more comment there in every window. Two followed issue topics and a
@@ -229,6 +232,68 @@
 # It takes --serve and --conversation-fixtures, uses the CI Claude Code pin and a loopback
 # scripted model, and does not read a model key or forward a request to a gateway.
 #
+# --real-sessions, which only --serve takes, makes every session a real one, each with its plugin
+# built from the plugins tree, kept up for a browser and run as a deployed session runs:
+#   pi     Oh My Pi as a deployed pod's `omp --mode rpc` runs it: every built-in tool (no
+#          --no-tools, so todo and task among them), its own thinking, skills, rules and LSP, and
+#          no settings overlay, so async.enabled and bash.autoBackground.enabled are the binary's
+#          own defaults, which the banner reads with `omp config get` in the session's home;
+#          OMP_SESSION_STORAGE=file as always
+#   cc     Claude Code at the worker image's pin, which SESSION_DELIVERY_CLAUDE_CODE may not
+#          change, with what claudelaunch.Environment gives a deployed pane: background tasks on
+#          (no CLAUDE_CODE_DISABLE_BACKGROUND_TASKS) and CLAUDE_CODE_DISABLE_CRON=1; nothing sets
+#          CLAUDE_CODE_ENABLE_TASKS or CLAUDE_CODE_ENABLE_TODO_TOOLS, since the run clears every
+#          CLAUDE_* variable of its caller, so the model keeps its own to-do tools
+#   codex  the Codex CLI .codex-pin names: its platform package, downloaded from the npm registry
+#          and held to the sha512 integrity MODULE.bazel (linux-x64) or .codex-pin (linux-arm64)
+#          holds, as bazel/ci_tools.bzl's npm_pinned_tarball fetches it; codex-envoy built from the
+#          plugins tree, packed as the release packs it and installed with `codex plugin add` from
+#          a marketplace of the run's own, its hooks trusted through Codex's app server, as a
+#          person trusts them, in a Codex home of its own under the evidence directory
+#          (lib/session-delivery-codex.sh). Its config.toml names a model provider whose base_url
+#          is ANTHROPIC_BASE_URL's /v1 (the logging proxy's under --log-model-requests) with
+#          wire_api responses, the model SESSION_DELIVERY_CODEX_MODEL names, approval_policy never
+#          and sandbox_mode danger-full-access, and no tool or feature setting, so Codex keeps its
+#          default tools; it holds Codex's own answer to its model-upgrade prompt, and the
+#          daemon's settings turn its self-update off, so the thread stays on the pinned release;
+#          the model key reaches Codex alone, in SESSION_DELIVERY_CODEX_MODEL_KEY,
+#          which the provider's env_key names. Its ENVOY_CONFIG_FILE names listener `shared`,
+#          natsd and this run's own Dispatch with its agent token. Codex runs its own terminal in
+#          a tmux server of its own (lib/build-tmux.sh builds a tmux where none is on PATH),
+#          started as `codex "<first prompt>"`: the first prompt makes Codex run the plugin's
+#          SessionStart hook, which records the thread for the plugin to register. The terminal
+#          runs as a person runs Codex with codex-envoy, so a line typed there is the person's
+#          own, it takes what `codex queue` queues, and the plugin's hooks and MCP server run
+#          under it as they do for a person; an app-server client of the run's own would give
+#          neither a typed line nor a person's terminal.
+# Each session's system note asks it to do what each message asks, with the tools it needs. The
+# banner names each session's model and settings, how to send each one a prompt (Oh My Pi and
+# Claude Code through their stdin fifos, Codex by typing in its terminal), Codex's thread id,
+# rollout, CODEX_HOME and plugin state directory, and the commands for a hand-run `codex queue`
+# and for an agent's card to the Codex thread. It is not given with --conversation-fixtures,
+# --native-attachments or --codex, and needs ANTHROPIC_BASE_URL. With --plugins-from <rev> every
+# session's plugin, codex-envoy's too, is built from <rev>.
+#
+# --codex-plugins-from <rev>[,<rev>...], which only --real-sessions takes, runs the one Codex
+# thread, in one Codex home with one plugin state directory, on several codex-envoy plugins in
+# turn: first the one built from the first <rev>, then each later one, then the plugins tree's,
+# each built before anything starts from `git archive <rev> | tar -x`. `touch
+# <evidence>/codex-next` stops Codex as a person quits it (two ^Cs), stops its app server daemon
+# and SIGKILLs any process still carrying its Codex home 15 s later, then installs and trusts the
+# next plugin and leaves Codex stopped, so the plugin state directory can be changed between two
+# plugins. `touch <evidence>/codex-resume` then runs `codex resume <thread>` in a new tmux server
+# on the same socket, done at `Codex restart complete:`, which says whether the plugin registered
+# the thread again within 90 s; one that has not registers it when Codex next runs the plugin's
+# SessionStart hook, at the thread's next prompt.
+#
+# --no-session-persistence, which only --serve takes, starts Claude Code with its own
+# --no-session-persistence, so Claude Code writes no transcript and claude-envoy's transcript
+# follower keeps looking for one that never comes: each row the plugin reports then goes out by a
+# path other than the follower's read of its line. The run refuses to serve if a transcript appears
+# for the session by the end of setup, waits for none, and the banner names none. `kill -USR1`
+# restarts nothing, since Claude Code cannot resume a session it did not save. It is not given with
+# --conversation-fixtures, whose driver reads the Claude Code transcript.
+#
 # --issue-topic-form old|new names the form of the issue topic each session is told to follow: old
 # (the default) is notifications.dispatch.issue.<KEY>.>, new is the form that names the key's
 # project first, notifications.dispatch.issue.<PROJECT>.<KEY>.>. Dispatch
@@ -242,14 +307,19 @@
 #   SESSION_DELIVERY_MODEL_KEY_FILE  the model key's file (default /var/run/model-gateway-key/key,
 #                                 where every role pod mounts the model gateway's key); the run
 #                                 reads it into no variable it exports, hands it to Oh My Pi and
-#                                 Claude Code alone as their ANTHROPIC_API_KEY, and never prints it
+#                                 Claude Code alone as their ANTHROPIC_API_KEY, and under
+#                                 --real-sessions to Codex alone as
+#                                 SESSION_DELIVERY_CODEX_MODEL_KEY, and never prints it
 #   ANTHROPIC_BASE_URL            when set, passed to Oh My Pi and Claude Code only, beside the key
 #                                 (a model gateway, such as an issue pod's, whose key it is);
-#                                 required with --log-model-requests, which proxies it
+#                                 required with --log-model-requests, which proxies it, and with
+#                                 --real-sessions, whose Codex calls its /v1 (Responses API)
 #   SESSION_DELIVERY_OMP          Oh My Pi (default: omp on PATH, else /opt/omp/bin/omp)
 #   SESSION_DELIVERY_MODEL        default claude-haiku-4-5 (Oh My Pi gets anthropic/<model>)
 #   SESSION_DELIVERY_CLAUDE_CODE  the Claude Code version bunx runs (default: the worker image's
-#                                 pin, packages/daemon/docker/claude-code/package.json)
+#                                 pin, packages/daemon/docker/claude-code/package.json); with
+#                                 --real-sessions, only that pin
+#   SESSION_DELIVERY_CODEX_MODEL  --real-sessions: Codex's model (default gpt-5.5)
 #   SESSION_DELIVERY_HEARTBEAT_MS the sessions' ENVOY_HEARTBEAT_MS (default 10000)
 #   SESSION_DELIVERY_SETTLE_S     per-window wait for every marker (default 60)
 #   SESSION_DELIVERY_HOLD_S       wait after that for a repeat (default 15)
@@ -306,9 +376,11 @@
 # anything the run starts but ENVOY_CONSUMER_NAMES, which the run reads and hands to its
 # listeners. Every service and session gets PATH and what the script sets.
 # The sessions alone get ANTHROPIC_API_KEY (read from SESSION_DELIVERY_MODEL_KEY_FILE) and
-# ANTHROPIC_BASE_URL when set. Only bunx gets BUN_INSTALL_CACHE_DIR when set.
-# Everything started is stopped on exit by the pid it was started as; the database is dropped; the
-# evidence directory is kept. Manual only, never CI: it needs a model provider.
+# ANTHROPIC_BASE_URL when set, and Codex alone SESSION_DELIVERY_CODEX_MODEL_KEY. Only bunx gets
+# BUN_INSTALL_CACHE_DIR when set.
+# Everything started is stopped on exit by the pid it was started as, and the Codex session of
+# --real-sessions as codex-next stops it; the database is dropped; the evidence directory is kept.
+# Manual only, never CI: it needs a model provider.
 #
 # Exit status: 0 every count as expected and the order held (or, with --expect-lost, every named
 # kind lost under a); 1 a count or the order is wrong, or a step failed (`FAIL <step>: …`); 2
@@ -367,6 +439,9 @@ log_model_requests=""
 conversation_fixtures=""
 native_attachments=""
 codex=""
+real_sessions=""
+codex_plugins_from=""
+no_session_persistence=""
 issue_topic_form=old
 while (($#)); do
   case $1 in
@@ -380,6 +455,9 @@ while (($#)); do
   --log-model-requests) log_model_requests=1; shift ;;
   --conversation-fixtures) conversation_fixtures=1; shift ;;
   --codex) codex=1; shift ;;
+  --real-sessions) real_sessions=1; shift ;;
+  --codex-plugins-from) [ $# -ge 2 ] || refuse "--codex-plugins-from needs revisions separated by commas"; codex_plugins_from=$2; shift 2 ;;
+  --no-session-persistence) no_session_persistence=1; shift ;;
   --native-attachments)
     [[ $# -ge 2 && ($2 == plan || $2 == normal || $2 == mentions) ]] || refuse "--native-attachments needs plan, normal or mentions"
     native_attachments=$2
@@ -411,7 +489,7 @@ done
 [[ -z "$serve" || -z "$expect_lost" ]] ||
   refuse "--serve runs no disruption window, and --expect-lost judges window a; give one"
 [[ -z "$serve" || -z "$resume_plugins_from" ]] ||
-  refuse "--serve runs no disruption window, and --resume-plugins-from upgrades the sessions at window a; give one"
+  refuse "--serve runs no disruption window, and --resume-plugins-from upgrades the sessions at window a; to restart a served Codex thread on other plugins, give --serve --real-sessions --codex-plugins-from"
 [[ -z "$log_model_requests" || -n "$serve" ]] ||
   refuse "--log-model-requests logs what the served sessions ask the model; give it with --serve"
 [[ -z "$log_model_requests" || -n "${ANTHROPIC_BASE_URL:-}" ]] ||
@@ -422,6 +500,20 @@ done
   refuse "--native-attachments needs --conversation-fixtures and uses its own loopback model"
 [[ -z "$codex" || ( -n "$conversation_fixtures" && -z "$native_attachments" ) ]] ||
   refuse "--codex adds a session to the conversation driver's stack: give it with --conversation-fixtures and without --native-attachments"
+[[ -z "$real_sessions" || -n "$serve" ]] ||
+  refuse "--real-sessions keeps real sessions up for a browser; give it with --serve"
+[[ -z "$real_sessions" || ( -z "$conversation_fixtures" && -z "$native_attachments" && -z "$codex" ) ]] ||
+  refuse "--real-sessions runs every session real and with no fixture; do not give it with --conversation-fixtures, --native-attachments or --codex"
+[[ -z "$real_sessions" || -n "${ANTHROPIC_BASE_URL:-}" ]] ||
+  refuse "--real-sessions needs ANTHROPIC_BASE_URL: the Codex session's model provider is that gateway's /v1"
+[[ -z "$codex_plugins_from" || -n "$real_sessions" ]] ||
+  refuse "--codex-plugins-from moves the real Codex thread across plugins; give it with --serve --real-sessions"
+[[ -z "$codex_plugins_from" || "$codex_plugins_from" =~ ^[^,[:space:]]+(,[^,[:space:]]+)*$ ]] ||
+  refuse "--codex-plugins-from takes revisions separated by commas, not '$codex_plugins_from'"
+[[ -z "$no_session_persistence" || -n "$serve" ]] ||
+  refuse "--no-session-persistence starts the served Claude Code session with no transcript; give it with --serve"
+[[ -z "$no_session_persistence" || -z "$conversation_fixtures" ]] ||
+  refuse "--no-session-persistence leaves Claude Code no transcript, which the --conversation-fixtures driver reads; give one"
 [[ "$consumer_names" == fixed || "$consumer_names" == fresh ]] ||
   refuse "ENVOY_CONSUMER_NAMES is '$consumer_names': set fixed or fresh (unset means fixed)"
 # Test only whether a setting is present, so bash -x sees no RUM values.
@@ -515,6 +607,8 @@ omp=${SESSION_DELIVERY_OMP:-$(command -v omp || true)}
 if [ -z "$omp" ] && [ -x /opt/omp/bin/omp ]; then omp=/opt/omp/bin/omp; fi
 [[ -n "$omp" && -x "$omp" ]] || refuse "no Oh My Pi: set SESSION_DELIVERY_OMP (omp is not on PATH and /opt/omp/bin/omp is absent)"
 model=${SESSION_DELIVERY_MODEL:-claude-haiku-4-5}
+# shellcheck disable=SC2034 # read by real_codex_prepare (lib/session-delivery-codex.sh)
+real_codex_model=${SESSION_DELIVERY_CODEX_MODEL:-gpt-5.5}
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 readonly repo_root
 # The worker image's pin, which is the Claude Code a Legion pane runs, so the proof runs the same
@@ -525,6 +619,8 @@ claude_pin=$(jq -r '.dependencies["@anthropic-ai/claude-code"]' \
 [[ "$claude_pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
   refuse "the worker image's Claude Code pin is '$claude_pin', not a version: packages/daemon/docker/claude-code/package.json"
 claude_version=${SESSION_DELIVERY_CLAUDE_CODE:-$claude_pin}
+[[ -z "$real_sessions" || "$claude_version" == "$claude_pin" ]] ||
+  refuse "--real-sessions runs the Claude Code deployed sessions run, the worker image's pin $claude_pin, not the $claude_version SESSION_DELIVERY_CLAUDE_CODE names"
 if [[ -n "$native_attachments" ]]; then
   claude_pin=$(<"$repo_root/.claude-code-pin")
   [[ "$claude_pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "invalid Claude Code CI pin"
@@ -588,6 +684,7 @@ declare -A pid=()        # service or session label -> pid
 declare -A fd=()         # session label -> the write end of its stdin fifo
 cc_runtime_dir=""
 keeper_socket_dir=""
+real_codex_socket_dir=""
 # The run has its database's name from the setup step, before it creates it, so the drop in
 # cleanup reads this, which the `create database` sets, and never names a database that is not
 # there.
@@ -632,6 +729,10 @@ cleanup() {
   trap - EXIT
   set +e
   for label in pi cc codex; do close_fd "$label"; stop_label "$label"; done
+  # The real Codex session runs under its own tmux server and Codex's app server, under no pid of
+  # this script (real_codex_stop, lib/session-delivery-codex.sh), and goes while its listener is
+  # still up.
+  [[ -z "${real_codex_base:-}" ]] || real_codex_stop
   stop_label native-model
   for label in proxy-pi proxy-cc dispatch proxy-dispatch listener-shared listener-dispatch \
     dev-oidc-issuer natsd model-proxy keep-proxy-pi keep-proxy-cc keep-proxy-dispatch keep-dispatch \
@@ -642,6 +743,7 @@ cleanup() {
   rm -f "$identity_token_file"
   [[ -z "$cc_runtime_dir" ]] || rm -rf -- "$cc_runtime_dir"
   [[ -z "$keeper_socket_dir" ]] || rm -rf -- "$keeper_socket_dir"
+  [[ -z "$real_codex_socket_dir" ]] || rm -rf -- "$real_codex_socket_dir"
   if [[ -n "$database_created" ]]; then
     if ! PGCONNECT_TIMEOUT=5 PGOPTIONS='-c statement_timeout=10000' \
       psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 \
@@ -667,6 +769,13 @@ readonly cc_runtime_dir
 keeper_socket_dir=$(umask 077 && mktemp -d /tmp/envoy-keep.XXXXXXXX) ||
   fail "could not create a private keeper socket directory in /tmp"
 readonly keeper_socket_dir
+
+# The real Codex session's tmux socket, in a short private directory too.
+if [[ -n "$real_sessions" ]]; then
+  real_codex_socket_dir=$(umask 077 && mktemp -d /tmp/envoy-codex.XXXXXXXX) ||
+    fail "could not create a private tmux socket directory in /tmp"
+fi
+readonly real_codex_socket_dir
 
 # isolated_exec KEEP NAME=VALUE... -- COMMAND...: replaces this subshell with COMMAND, run with no
 # variable of this shell but PATH, the names KEEP lists and the assignments, which are exported
@@ -908,6 +1017,27 @@ if [[ -n "$codex" ]]; then
   . "$repo_root/scripts/e2e/lib/codex-host.sh"
   codex_pack
 fi
+# --real-sessions: a tmux for Codex's terminal, the Codex release and every codex-envoy the thread
+# runs, all before anything starts (lib/session-delivery-codex.sh).
+real_codex_tmux_bin=""
+if [[ -n "$real_sessions" ]]; then
+  real_codex_tmux_bin=$(command -v tmux || true)
+  if [[ -z "$real_codex_tmux_bin" ]]; then
+    note "no tmux on PATH; building one (scripts/e2e/lib/build-tmux.sh), which takes about nine minutes the first time"
+    real_codex_tmux_bin=$(bash "$repo_root/scripts/e2e/lib/build-tmux.sh")/tmux ||
+      fail "tmux could not be built: scripts/e2e/lib/build-tmux.sh named its own failure above"
+  fi
+  # shellcheck source-path=SCRIPTDIR source=lib/session-delivery-codex.sh
+  . "$repo_root/scripts/e2e/lib/session-delivery-codex.sh"
+  real_codex_fetch
+  real_codex_build_stages
+  # shellcheck disable=SC2154 # set by real_codex_fetch (lib/session-delivery-codex.sh)
+  note "Codex: $real_codex_reported, @openai/codex@$real_codex_version-$real_codex_platform held to $real_codex_integrity, at $real_codex_bin; $("$real_codex_tmux_bin" -V) at $real_codex_tmux_bin"
+  # shellcheck disable=SC2154 # set by real_codex_build_stages (lib/session-delivery-codex.sh)
+  for stage in "${!real_codex_stage_label[@]}"; do
+    note "the Codex thread's codex-envoy $((stage + 1)) of ${#real_codex_stage_label[@]}: ${real_codex_stage_label[$stage]}"
+  done
+fi
 # Dispatch's web app, for --serve alone: a run that drives the windows needs no page, and the
 # build takes a minute. It is the caller's build SESSION_DELIVERY_WEB_DIST names, served where it
 # is, or else `bun run build:web` here: from this checkout into packages/dispatch/web/dist, or,
@@ -1029,6 +1159,9 @@ claude_reported=$(XDG_RUNTIME_DIR="$cc_runtime_dir" "$work/bin/claude" --version
   fail "could not run Claude Code $claude_version; see $work/logs/claude-version.log"
 if [[ -n "$native_attachments" && "$claude_reported" != "$claude_version (Claude Code)" ]]; then
   fail "focused proof requires Claude Code $claude_version; observed $claude_reported"
+fi
+if [[ -n "$real_sessions" && "$claude_reported" != "$claude_version (Claude Code)" ]]; then
+  fail "--real-sessions runs Claude Code $claude_version, the worker image's pin; bunx ran $claude_reported"
 fi
 # A listener that takes ENVOY_LISTEN_FD serves on a keeper's socket; an earlier revision's binds the
 # number it is given (PORT), so it gets a picked one.
@@ -1409,6 +1542,10 @@ if [[ -n "$conversation_fixtures" ]]; then
   # The fixture's answer can start a Pi turn without a separate user prompt.
   pi_note+=" If Dispatch reports that the 'Which fixture color?' ask was answered, reply only CONVERSATION-PI-ANSWER-ACK. Do not quote the card or call tools."
 fi
+if [[ -n "$real_sessions" ]]; then
+  pi_note="This session runs on a local test stack, and a person watches it in Dispatch's live view. Do what the user's first message says, using the Envoy tools it names. After that, do what each message asks, with the tools it needs."
+  cc_note=$pi_note
+fi
 # The caller's native-module cache (omp_natives_dir, lib/omp-home.sh), which each session's home links.
 natives=$(omp_natives_dir)
 
@@ -1490,19 +1627,20 @@ base_url_env=()
 [[ -z "$native_model_url" ]] || base_url_env=(ANTHROPIC_BASE_URL="$native_model_url")
 
 # start_pi [RESUME_FILE]: omp in rpc mode with this run's pi-envoy as its only extension, in a
-# process group of its own; sets sid[pi] and transcript[pi] from its get_state answer.
+# process group of its own; sets sid[pi] and transcript[pi] from its get_state answer. Under
+# --real-sessions it runs as a deployed pod's `omp --mode rpc` does, with its own thinking, rules,
+# LSP, skills and built-in tools, and no settings overlay.
 start_pi() {
   local resume=${1:-}
   launches[pi]=$((launches[pi] + 1))
   open_stdin pi
-  local -a args=(--mode rpc --no-ui --model "anthropic/$model" --thinking off --cwd "${home[pi]}/cwd"
-    --session-dir "${home[pi]}/sessions" --no-extensions --no-rules --no-lsp
-    --no-title --append-system-prompt "$pi_note" -e "$pi_plugin")
+  local -a args=(--mode rpc --no-ui --model "anthropic/$model" --cwd "${home[pi]}/cwd"
+    --session-dir "${home[pi]}/sessions" --no-extensions --no-title --append-system-prompt "$pi_note" -e "$pi_plugin")
   if [[ -n "$conversation_fixtures" ]]; then
-    args+=(--skills=conversation-test-fixture --tools bash -e "$repo_root/scripts/e2e/lib/live-conversation-pi.ts"
-      --config "${home[pi]}/config/settings.yaml")
-  else
-    args+=(--no-skills --no-tools)
+    args+=(--thinking off --no-rules --no-lsp --skills=conversation-test-fixture --tools bash
+      -e "$repo_root/scripts/e2e/lib/live-conversation-pi.ts" --config "${home[pi]}/config/settings.yaml")
+  elif [[ -z "$real_sessions" ]]; then
+    args+=(--thinking off --no-rules --no-lsp --no-skills --no-tools)
   fi
   [[ -z "$resume" ]] || args+=(--resume "$resume")
   (isolated_exec ANTHROPIC_BASE_URL HOME="${home[pi]}/home" TMPDIR="${home[pi]}/tmp" OMP_SESSION_STORAGE=file "${base_url_env[@]}" \
@@ -1537,6 +1675,9 @@ start_cc() {
   local -a runtime_args=()
   local -a runtime_env=(CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1)
   [[ -z "$conversation_fixtures" ]] || runtime_env=(CLAUDE_CODE_TOTAL_TOKENS_REMINDER=padded-countdown)
+  # A deployed pane leaves background tasks on: claudelaunch.Environment sets only CLAUDE_CONFIG_DIR
+  # and CLAUDE_CODE_DISABLE_CRON, which every launch here sets too.
+  [[ -z "$real_sessions" ]] || runtime_env=()
   if [[ -n "$native_attachments" ]]; then
     runtime_env=(DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1)
     if [[ "$native_attachments" == plan ]]; then
@@ -1549,6 +1690,7 @@ start_cc() {
         --plugin-dir "${home[cc]}/diagnostics")
     fi
   fi
+  [[ -z "$no_session_persistence" ]] || runtime_args+=(--no-session-persistence)
   # Restore the session's TMPDIR for Claude Code so its temporary files stay on the issue volume.
   (cd "${home[cc]}/cwd" && isolated_exec "$keep" HOME="${home[cc]}/home" TMPDIR="$cc_runtime_dir" \
     XDG_RUNTIME_DIR="$cc_runtime_dir" CLAUDE_CONFIG_DIR="${home[cc]}/config" "${base_url_env[@]}" \
@@ -1733,9 +1875,14 @@ else
   note "pi: $(session_view pi)"
   await cc "$(err_log cc)" 300 follows_and_holds cc
 fi
-cc_file=$(cc_transcript) || fail "Claude Code wrote no transcript for ${sid[cc]} under ${home[cc]}/config/projects"
-add_transcript cc "$cc_file"
-note "cc: $(session_view cc); transcript ${transcript[cc]}"
+if [[ -n "$no_session_persistence" ]]; then
+  ! cc_file=$(cc_transcript) || fail "Claude Code wrote a transcript under --no-session-persistence: $cc_file"
+  note "cc: $(session_view cc); no transcript (--no-session-persistence)"
+else
+  cc_file=$(cc_transcript) || fail "Claude Code wrote no transcript for ${sid[cc]} under ${home[cc]}/config/projects"
+  add_transcript cc "$cc_file"
+  note "cc: $(session_view cc); transcript ${transcript[cc]}"
+fi
 session_delivery_shown "both sessions registered"
 
 # ---- the Codex session (--codex) --------------------------------------------------------------
@@ -1777,6 +1924,15 @@ start_codex() {
   note "stand-in codex (pid ${pid[codex]}) session ${sid[codex]}, codex-envoy $codex_plugin_version from $plugins_label; rollout ${transcript[codex]}"
 }
 [[ -z "$codex" ]] || start_codex
+
+# ---- the real Codex session (--real-sessions) -------------------------------------------------
+# Codex's model provider is the model gateway's Responses API, through the logging proxy under
+# --log-model-requests, as the other sessions reach the gateway.
+if [[ -n "$real_sessions" ]]; then
+  # shellcheck disable=SC2034 # read by real_codex_prepare (lib/session-delivery-codex.sh)
+  real_codex_base_url="${model_proxy_url:-${ANTHROPIC_BASE_URL%/}}/v1"
+  real_codex_session
+fi
 
 # ---- serve ------------------------------------------------------------------------------------
 # instance_id LABEL [PREVIOUS]: the client instance ID of that served session's registration.
@@ -1844,6 +2000,12 @@ write_manifest() {
     >"$work/conversation.json.tmp"
   mv -- "$work/conversation.json.tmp" "$work/conversation.json"
 }
+# pi_setting KEY: what the Oh My Pi session's own omp reads for KEY in its home and working
+# directory, the read of a deployed pod's agent, which runs with no settings overlay.
+pi_setting() {
+  { (cd "${home[pi]}/cwd" && isolated_exec "" HOME="${home[pi]}/home" TMPDIR="${home[pi]}/tmp" -- \
+    "$omp" config get "$1" --json) 2>/dev/null | jq -r '.value' 2>/dev/null; } || printf 'unread'
+}
 if [[ -n "$serve" ]]; then
   begin serve
   restart_cc_requested=0 restart_pi_requested=0
@@ -1861,13 +2023,37 @@ if [[ -n "$serve" ]]; then
   printf 'the page is          %s, %s\n' "$web_dist" "$page_origin"
   printf 'Oh My Pi session     %s\n' "${sid[pi]}"
   printf '  transcript         %s\n' "${transcript[pi]}"
+  if [[ -n "$real_sessions" ]]; then
+    # shellcheck disable=SC2016 # jq's variable, in a command a person runs
+    prompt_jq='{type: "prompt", message: $m}'
+    printf '  model              anthropic/%s, with every built-in tool (todo and task among them),\n' "$model"
+    printf '                     its own thinking, skills, rules and LSP, and no settings overlay:\n'
+    printf '                     async.enabled %s, bash.autoBackground.enabled %s (omp config get)\n' \
+      "$(pi_setting async.enabled)" "$(pi_setting bash.autoBackground.enabled)"
+    printf "  send a prompt      jq -nc --arg m '<words>' '%s' >%s\n" "$prompt_jq" "$(stdin_path pi)"
+  fi
   printf 'Claude Code session  %s\n' "${sid[cc]}"
   printf '  CLAUDE_CONFIG_DIR  %s\n' "${home[cc]}/config"
-  printf '  transcript         %s\n' "${transcript[cc]}"
+  if [[ -n "$no_session_persistence" ]]; then
+    printf '  transcript         none: Claude Code runs with --no-session-persistence\n'
+  else
+    printf '  transcript         %s\n' "${transcript[cc]}"
+  fi
+  if [[ -n "$real_sessions" ]]; then
+    printf '  model              %s on %s, with no to-do setting (no\n' "$model" "$claude_reported"
+    printf '                     CLAUDE_CODE_ENABLE_TASKS or CLAUDE_CODE_ENABLE_TODO_TOOLS),\n'
+    printf '                     background tasks on and CLAUDE_CODE_DISABLE_CRON=1, as a deployed pane\n'
+    printf "  send a prompt      jq -nc --arg m '<words>' '%s' >%s   (the bridge's stdin)\n" "$prompt_jq" "$(stdin_path cc)"
+  fi
   [[ -z "${sid[codex]:-}" ]] ||
     printf 'Codex session        %s, rollout %s\n' "${sid[codex]}" "${transcript[codex]}"
+  [[ -z "$real_sessions" ]] || real_codex_banner
   printf 'Dispatch issues      %s (followed) and %s (direct messages)\n' "$followed_issue" "$message_issue"
-  printf 'both sessions have   Dispatch on, at %s with this run'"'"'s agent token\n' "$dispatch_url"
+  if [[ -n "$real_sessions" ]]; then
+    printf 'every session has    Dispatch on, at %s with this run'"'"'s agent token\n' "$dispatch_url"
+  else
+    printf 'both sessions have   Dispatch on, at %s with this run'"'"'s agent token\n' "$dispatch_url"
+  fi
   printf 'Dispatch database    %s\n' "$database"
   printf 'evidence             %s\n' "$work"
   if [[ -n "$conversation_fixtures" ]]; then
@@ -1879,11 +2065,19 @@ if [[ -n "$serve" ]]; then
     printf '                     configuration, no header value and no message text); both sessions\n'
     printf '                     reach the gateway through %s\n' "$model_proxy_url"
   fi
-  printf 'restart Claude Code  kill -USR1 %s\n' "$$"
+  if [[ -n "$no_session_persistence" ]]; then
+    printf 'restart Claude Code  not offered: Claude Code cannot resume a session it did not save\n'
+  else
+    printf 'restart Claude Code  kill -USR1 %s\n' "$$"
+  fi
   printf 'restart Oh My Pi     kill -USR2 %s\n' "$$"
   printf 'stop it with         Ctrl-C, or kill %s: the teardown stops every process and drops the database\n' "$$"
   note "serving; this run publishes nothing and judges nothing until it is stopped"
   while true; do
+    if ((restart_cc_requested)) && [[ -n "$no_session_persistence" ]]; then
+      note "kill -USR1 ignored: Claude Code cannot resume a session it did not save (--no-session-persistence)"
+      restart_cc_requested=0
+    fi
     if ((restart_cc_requested)); then
       previous_cc_instance=$(instance_id cc) ||
         fail "could not read the client instance ID for Claude Code session ${sid[cc]}"
@@ -1910,6 +2104,14 @@ if [[ -n "$serve" ]]; then
       restart_pi_requested=0
       [[ -z "$conversation_fixtures" ]] || write_manifest
       note "Oh My Pi restart complete: session ${sid[pi]} registered again (omp pid ${pid[pi]})"
+    fi
+    if [[ -n "$real_sessions" && -e "$work/codex-next" ]]; then
+      rm -f -- "$work/codex-next"
+      real_codex_next_plugin
+    fi
+    if [[ -n "$real_sessions" && -e "$work/codex-resume" ]]; then
+      rm -f -- "$work/codex-resume"
+      real_codex_resume
     fi
     sleep 1
   done

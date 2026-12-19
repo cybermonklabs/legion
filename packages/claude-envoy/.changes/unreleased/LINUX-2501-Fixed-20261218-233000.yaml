@@ -1,0 +1,32 @@
+kind: Fixed
+body: |-
+  A Claude Code call whose work runs on in the background no longer reads "completed" the moment it
+  returns. A `Bash` command run with `run_in_background` reads in progress until Claude Code's task
+  notification of it, then completed or failed as that notification says, at its time; a subagent
+  Claude Code launched to run on (`async_launched`) reads as its child does, in progress while the
+  child runs. Work the session's process outlives reads incomplete. A task notification Claude Code
+  queues as a command mid-turn, as for a task a person stopped, or stores with no origin or as text
+  blocks, now ends the background subagent it names, so a child stopped mid-turn reads failed and
+  its file is no longer followed. A question call now sends every question of its form, not only the
+  first, with a count of the choices and questions past their caps. A subagent's task-list entry no
+  longer takes the task of the session's own create of the same subject. A pane row is named as a
+  person's Send only when its whole text is that Send under this plugin's own name, never another
+  plugin's prompt or one that quotes the Send's words; and a line a program writes to the bridge's
+  inbox under the id of a line this plugin wrote shows as "sender not recorded", while the first row
+  of that id keeps its sender. The edit diff cap and the rule for which subagents a long list leaves
+  out are now the ones every Legion publisher shares: a diff stops at its first line past the cap,
+  and the list drops ended children before running ones and counts every child it leaves out, so a
+  child of an earlier session process that no record ended can now be dropped before a running one.
+  A child it left out is counted once: neither its meta file nor its call's result brings it back,
+  in a Claude Code session or, for a later record of its start, a Codex one. A background subagent
+  that stops with background work of its own still running, such as a `Monitor` watch, now reads
+  running, and its call in progress, until it stops with none left, where Claude Code's notification
+  that it completed, which comes at each such stop, and its meta file's `finished` drew it
+  "completed" and dropped it from the pinned bar; each such call of the subagent's own, and a
+  `Monitor` watch of the session's own, reads in progress until the notice that ends it. A subagent
+  the list leaves out while it runs is now counted as running beside the ones it lists, until its
+  task notification, or for one run in the foreground its meta file's `finished`, says it ended,
+  or the session's process ends; the pinned bar counted it as ended.
+time: 2026-12-18T23:30:00Z
+custom:
+  Issue: LINUX-2501

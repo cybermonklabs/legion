@@ -31,10 +31,10 @@ func TestResetAnswersLeavesNoSessionAnswering(t *testing.T) {
 	m.SetHistory("s1", "c1", frame)
 	m.SetInterrupt("s1", frame)
 
-	if replay, err := m.Replay(ctx, "s1"); err != nil || !slices.Equal(replay, frame) {
+	if replay, err := m.Replay(ctx, "s1", nil); err != nil || !slices.Equal(replay, frame) {
 		t.Fatalf("Replay(s1) before reset = %q, %v; want %q and no error", replay, err, frame)
 	}
-	if replay, err := m.Replay(ctx, "s2"); err != nil || len(replay) != 0 {
+	if replay, err := m.Replay(ctx, "s2", nil); err != nil || len(replay) != 0 {
 		t.Fatalf("Replay(s2) before reset = %q, %v; want an empty answer and no error", replay, err)
 	}
 	if history, err := m.History(ctx, "s1", "c1"); err != nil || !slices.Equal(history, frame) {
@@ -47,7 +47,7 @@ func TestResetAnswersLeavesNoSessionAnswering(t *testing.T) {
 	m.ResetAnswers()
 
 	for _, sessionID := range []string{"s1", "s2"} {
-		if replay, err := m.Replay(ctx, sessionID); !errors.Is(err, agentstream.ErrNoResponder) {
+		if replay, err := m.Replay(ctx, sessionID, nil); !errors.Is(err, agentstream.ErrNoResponder) {
 			t.Errorf("Replay(%q) after reset = %q, %v; want ErrNoResponder", sessionID, replay, err)
 		}
 	}
@@ -61,7 +61,7 @@ func TestResetAnswersLeavesNoSessionAnswering(t *testing.T) {
 	// A responder the next row seeds without a replay answers with no frame, not the one the
 	// reset cleared.
 	m.SetResponder("s1", true)
-	if replay, err := m.Replay(ctx, "s1"); err != nil || len(replay) != 0 {
+	if replay, err := m.Replay(ctx, "s1", nil); err != nil || len(replay) != 0 {
 		t.Errorf("Replay(s1) after reset and a new responder = %q, %v; want an empty answer and no error", replay, err)
 	}
 }
@@ -72,6 +72,7 @@ type controlResponder struct {
 	replies atomic.Int32
 	mu      sync.Mutex
 	reply   string
+	request string
 	refused []string
 }
 
@@ -93,6 +94,7 @@ func startControlResponder(t *testing.T, uri, seed, sessionID string, history []
 		}
 		responder.mu.Lock()
 		responder.reply = msg.Reply
+		responder.request = string(msg.Data)
 		responder.mu.Unlock()
 		responder.replies.Add(1)
 		_ = msg.Respond(history)
@@ -124,9 +126,15 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	replay, err := agentstream.NewNATS(dispatch).Replay(ctx, sessionID)
+	replay, err := agentstream.NewNATS(dispatch).Replay(ctx, sessionID, []string{"plan", "subagents"})
 	if err != nil || string(replay) != string(history) {
 		t.Fatalf("Replay answered %q, %v; want the session's history %q", replay, err, history)
+	}
+	responder.mu.Lock()
+	request := responder.request
+	responder.mu.Unlock()
+	if want := `{"v":1,"type":"replay","frames":["plan","subagents"]}`; request != want {
+		t.Fatalf("the replay request was %s, want %s: the viewer's state frames named", request, want)
 	}
 	responder.mu.Lock()
 	reply := responder.reply
@@ -174,23 +182,29 @@ func TestAReplayDistinguishesNoResponderTimeoutAndEmptyReply(t *testing.T) {
 	if err := silent.Flush(); err != nil {
 		t.Fatalf("flush the silent session: %v", err)
 	}
-	startControlResponder(t, uri, seeds["ses_empty"], "ses_empty", nil)
+	responder := startControlResponder(t, uri, seeds["ses_empty"], "ses_empty", nil)
 	source := agentstream.NewNATS(dispatch)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if replay, err := source.Replay(ctx, "ses_nobody"); !errors.Is(err, agentstream.ErrNoResponder) || errors.Is(err, context.DeadlineExceeded) || replay != nil {
+	if replay, err := source.Replay(ctx, "ses_nobody", nil); !errors.Is(err, agentstream.ErrNoResponder) || errors.Is(err, context.DeadlineExceeded) || replay != nil {
 		t.Fatalf("a replay nobody listens for answered %q, %v; want ErrNoResponder and not the deadline", replay, err)
 	}
 
 	silentCtx, silentCancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer silentCancel()
-	if replay, err := source.Replay(silentCtx, "ses_silent"); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, agentstream.ErrNoResponder) || len(replay) != 0 {
+	if replay, err := source.Replay(silentCtx, "ses_silent", nil); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, agentstream.ErrNoResponder) || len(replay) != 0 {
 		t.Fatalf("a replay a silent session holds answered %q, %v; want no history and the deadline error, not ErrNoResponder", replay, err)
 	}
 
-	if replay, err := source.Replay(ctx, "ses_empty"); err != nil || len(replay) != 0 {
+	if replay, err := source.Replay(ctx, "ses_empty", nil); err != nil || len(replay) != 0 {
 		t.Fatalf("an explicitly empty replay answered %q, %v; want empty history and no error", replay, err)
+	}
+	responder.mu.Lock()
+	request := responder.request
+	responder.mu.Unlock()
+	if want := `{"v":1,"type":"replay"}`; request != want {
+		t.Fatalf("a replay that names no state frame asked %s, want %s, as an older relay asks", request, want)
 	}
 }
 
@@ -322,6 +336,25 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 	}
 	if _, ok := agentstream.ParseInterruptAnswer(agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop","extension":null}`)); !ok {
 		t.Fatal("an unrelated extension made the answer invalid")
+	}
+}
+
+// A session answers the history request for an image's cursor with one piece of the image's bytes,
+// as each publisher writes it (`AgentStreamImagePiece`, packages/contracts/src/agent-stream-tools.ts):
+// at its largest, the base64 the publishers fit in a history page's budget and a cursor at the
+// cursor bound. The relay answers 409 to anything ValidHistoryPage refuses, so a piece it refuses
+// is a picture no viewer can draw.
+func TestAnImagePieceIsAHistoryPageTheRelayPasses(t *testing.T) {
+	const sessionID = "ses_picture"
+	data := strings.Repeat("QUJD", (contracts.AgentStreamHistoryBytes-1024)/4)
+	next := strings.Repeat("c", contracts.AgentStreamHistoryCursorBytes)
+	for name, piece := range map[string]string{
+		"a piece before another": `{"frames":[],"image":{"data":"` + data + `","next":"` + next + `"},"kind":"history","session_id":"` + sessionID + `","v":1}`,
+		"the last piece":         `{"frames":[],"image":{"data":"` + data + `"},"kind":"history","session_id":"` + sessionID + `","v":1}`,
+	} {
+		if !agentstream.ValidHistoryPage(agentstream.Frame(piece), sessionID) {
+			t.Errorf("%s: ValidHistoryPage refuses the piece a publisher writes", name)
+		}
 	}
 }
 

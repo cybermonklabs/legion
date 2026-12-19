@@ -1,0 +1,51 @@
+import type { DataMessagePartComponent } from "@assistant-ui/react";
+import type { ShellCommandReport } from "@legion/contracts";
+import { shellCommandFrom } from "@legion/contracts/shell-command-report";
+import type { ReactNode } from "react";
+
+import { TerminalBlock } from "./terminal-block";
+
+/** The name of the data part a person's `!command` report becomes in their row
+ *  (`AgentRuntimeThread`'s `shellContent`). */
+export const SHELL_OUTPUT_PART = "shell-output";
+
+/** A completed report as `readShellCommandReport` reads it, and the command the person's own line
+ *  ran (`shellCommandFrom`). */
+export interface ShellOutputData extends ShellCommandReport {
+  readonly command: string | undefined;
+}
+
+/** The part for `report`, the report of the person's `!` line `line`. */
+export function shellOutputPart(report: ShellCommandReport, line: string) {
+  return {
+    data: { ...report, command: shellCommandFrom(line) } satisfies ShellOutputData,
+    name: SHELL_OUTPUT_PART,
+    type: "data" as const,
+  };
+}
+
+/** The report a row's part holds where it is a `shellOutputPart`, as the session wrote it. */
+export function shellReportOf(part: {
+  readonly type: string;
+  readonly name?: string;
+  readonly data?: unknown;
+}): string | undefined {
+  if (part.type !== "data" || part.name !== SHELL_OUTPUT_PART) return undefined;
+  const { data } = part;
+  if (typeof data !== "object" || data === null || !("report" in data)) return undefined;
+  return typeof data.report === "string" ? data.report : undefined;
+}
+
+/** A person's `!command` output, in the row that holds their line: the command at its prompt,
+ *  what it printed, its exit code, and how else it ended in the session's own words. */
+export const ShellOutputPart: DataMessagePartComponent<ShellOutputData> = ({ data }): ReactNode => (
+  <div className="mt-2">
+    <TerminalBlock
+      command={data.command}
+      done
+      exitCode={data.exitCode}
+      notes={data.notes}
+      output={data.output}
+    />
+  </div>
+);

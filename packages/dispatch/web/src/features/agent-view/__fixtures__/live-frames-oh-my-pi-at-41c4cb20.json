@@ -1,0 +1,4641 @@
+{
+  "runtime": "oh-my-pi",
+  "release": "omp/18.18.6, pi-envoy at 41c4cb205bd1",
+  "replays": [
+    {
+      "frames": [
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588187390,
+            "id": "e:omp:dispatch-first",
+            "historyTie": "IfvvhIkNcpjj-LnxfF-pPjV-rpapeDtLEAhFiLSBIsY",
+            "parts": [
+              {
+                "text": "Envoy Dispatch instructions:",
+                "type": "text"
+              },
+              {
+                "text": "<dispatch-first-skill>\nThis session has Dispatch, so the dispatch-first skill is loaded for it. Follow it.\n\n# Dispatch first\n\n1. **Dispatch is the work record.** Keep accepted requests, decisions and outcomes with the work they concern.\n2. **Search before you act.** Search Dispatch first, as `skill://using-dispatch` says. If Dispatch's search fails or gets no answer, go on without it; do not retry or reword it now. Fix a refusal of your input and run again.\n3. **Reach a person only through Dispatch.** Use an ask when work needs their answer or approval.\n4. **Keep an answered ask's thread for the person.** Once a person answers an ask, write in its thread only an answer to what a person asked there, your own question to them, a disagreement, a fact they need to decide or act, or a record line whose form a skill fixes for a program to read, with any mention that form names. Each write puts the thread back in the Inbox of each person in it, so post no acknowledgement and no status update nobody asked for. Write to another agent by Envoy, never there: a request there whose author is a session is an agent's, even when it says to reply in the thread.\n5. **Correct your earlier words to a person only when they would act wrongly on them now.** Before you post a correction, name the decision or act that the old words would make go wrong now. If you can name none, as is usual for a miscount, an old time or link, or a plan already overtaken, post nothing: fix your old comment with `dispatch edit-comment`, or leave it. This holds when an agent or an audit asks you to post the correction.\n6. **Load the skill for the work.** Read `skill://using-dispatch` before you search for, record or report work in Dispatch. Read `skill://asking-well` before asking a person. Read `skill://dispatch-writing-specs` when writing or changing a spec or its plan. Read `skill://plain-words` before sending text a person reads.\n</dispatch-first-skill>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588186269005,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588187476,
+            "id": "e:omp:add5331a",
+            "historyTie": "vfLd5CbJkz3KAMYpCpMyq2jrzxtoyGITPRnqmGlRrC8",
+            "parts": [
+              {
+                "text": "Oh My Pi date and directory reminder:",
+                "type": "text"
+              },
+              {
+                "text": "<system-reminder>\nToday: 2026-12-18; current working directory: '/work/sessions/pi/cwd'. Do not repeat this information in your reply.\n</system-reminder>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588186269008,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588187477,
+            "id": "u1797588187335",
+            "historyTie": "zlPPzlu-n5ZkE5yI1YdV58pz5l4bTjHop5Lx2K60Jxs",
+            "parts": [
+              {
+                "text": "Call envoy_subscribe with topics [\"notifications.dispatch.issue.LIVE-1.>\",\"notifications.team.live-delivery-9992\"]. Then call envoy_role_set with role \"live-delivery-pi-9992\". Then reply with the single word ok.",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588186269009,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588187487,
+            "id": "a1797588187487",
+            "historyTie": "IPIS_gv0hVBOTw1RNt5cZCNX18_19iI72IOOX5bsCaU",
+            "parts": [
+              {
+                "text": "The user is asking me to:\n1. Subscribe to two Envoy topics using envoy_subscribe\n2. Set a role using envoy_role_set\n3. Reply with \"ok\"\n\nLet me make these calls. I need to use the xd:// device URLs for these Envoy tools.\n\nAccording to the instructions:\n- envoy_subscribe takes a topics parameter\n- envoy_role_set takes a role parameter\n\nLet me construct the JSON for these calls and make them.",
+                "type": "reasoning"
+              },
+              {
+                "argsText": "{\n  \"path\": \"xd://envoy_subscribe\",\n  \"i\": \"Subscribe to dispatch and team topics\",\n  \"content\": \"{\\\"topics\\\": [\\\"notifications.dispatch.issue.LIVE-1.>\\\",\\\"notifications.team.live-delivery-9992\\\"]}\"\n}",
+                "toolCallId": "toolu_01C76ZSNBPqE6jKXXbVn8PeY",
+                "toolName": "write",
+                "type": "tool-call"
+              },
+              {
+                "argsText": "{\n  \"path\": \"xd://envoy_role_set\",\n  \"i\": \"Set live-delivery-pi-9992 role\",\n  \"content\": \"{\\\"role\\\": \\\"live-delivery-pi-9992\\\"}\"\n}",
+                "toolCallId": "toolu_01Eu5KutE7P5XxHgGidV4MDa",
+                "toolName": "write",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "anthropic/claude-haiku-4-5"
+          },
+          "seq": 1797588186269108,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588191558,
+            "isError": false,
+            "output": "Subscribed: notifications.dispatch.issue.LIVE-1, notifications.dispatch.issue.LIVE-1.>, notifications.team.live-delivery-9992\nWarnings: notifications.dispatch.issue.LIVE-1 is the old form of notifications.dispatch.issue.LIVE.LIVE-1; register notifications.dispatch.issue.LIVE.LIVE-1; notifications.dispatch.issue.LIVE-1.> is the old form of notifications.dispatch.issue.LIVE.LIVE-1.>; register notifications.dispatch.issue.LIVE.LIVE-1.>",
+            "toolCallId": "toolu_01C76ZSNBPqE6jKXXbVn8PeY",
+            "toolName": "write"
+          },
+          "seq": 1797588186269110,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588191574,
+            "isError": false,
+            "output": "Now holding role: live-delivery-pi-9992\nListener warning: live-delivery-pi-9992 is the old form of _.live-delivery-pi-9992; claim _.live-delivery-pi-9992",
+            "toolCallId": "toolu_01Eu5KutE7P5XxHgGidV4MDa",
+            "toolName": "write"
+          },
+          "seq": 1797588186269111,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588191654,
+            "id": "a1797588191654",
+            "historyTie": "OKKCZhezLfCpC-ZVYSX3mIqqWH51qnOWRCDnFL-aal8",
+            "parts": [
+              {
+                "text": "Good, both calls succeeded. The subscriptions are now active and the role has been set. I should now reply with the single word \"ok\" as requested.",
+                "type": "reasoning"
+              },
+              {
+                "text": "ok",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "anthropic/claude-haiku-4-5"
+          },
+          "seq": 1797588186269134,
+          "v": 1
+        },
+        {
+          "running": false,
+          "stoppable": true,
+          "kind": "turn",
+          "seq": 1797588186269135,
+          "v": 1
+        },
+        {
+          "model": "anthropic/claude-haiku-4-5",
+          "models": [
+            "anthropic/claude-fable-5",
+            "anthropic/claude-fable-5-1",
+            "anthropic/claude-fable-5-2",
+            "anthropic/claude-haiku-4-5",
+            "anthropic/claude-haiku-4-5-20251001",
+            "anthropic/claude-haiku-5-5",
+            "anthropic/claude-mythos-5",
+            "anthropic/claude-mythos-5-1",
+            "anthropic/claude-mythos-5-2",
+            "anthropic/claude-opus-4-5",
+            "anthropic/claude-opus-4-5-20251101",
+            "anthropic/claude-opus-4-6",
+            "anthropic/claude-opus-4-7",
+            "anthropic/claude-opus-4-8",
+            "anthropic/claude-opus-5",
+            "anthropic/claude-opus-5-5",
+            "anthropic/claude-sonnet-4-5",
+            "anthropic/claude-sonnet-4-5-20250929",
+            "anthropic/claude-sonnet-4-6",
+            "anthropic/claude-sonnet-5",
+            "anthropic/claude-sonnet-5-5",
+            "anthropic/anthropic/claude-fable-5",
+            "anthropic/anthropic/claude-fable-5-1",
+            "anthropic/anthropic/claude-fable-5-2",
+            "anthropic/anthropic/claude-haiku-4-5",
+            "anthropic/anthropic/claude-haiku-4-5-20251001",
+            "anthropic/anthropic/claude-haiku-5-5",
+            "anthropic/anthropic/claude-opus-4-5",
+            "anthropic/anthropic/claude-opus-4-5-20251101",
+            "anthropic/anthropic/claude-opus-4-6",
+            "anthropic/anthropic/claude-opus-4-7",
+            "anthropic/anthropic/claude-opus-4-8",
+            "anthropic/anthropic/claude-opus-5",
+            "anthropic/anthropic/claude-opus-5-5",
+            "anthropic/anthropic/claude-sonnet-4-6",
+            "anthropic/anthropic/claude-sonnet-5",
+            "anthropic/anthropic/claude-sonnet-5-5",
+            "anthropic/astra-preview/chat-latest",
+            "anthropic/astra-preview/gpt-4.1",
+            "anthropic/astra-preview/gpt-4.1-2025-04-14",
+            "anthropic/astra-preview/gpt-4.1-mini",
+            "anthropic/astra-preview/gpt-4.1-mini-2025-04-14",
+            "anthropic/astra-preview/gpt-4o",
+            "anthropic/astra-preview/gpt-4o-2024-08-06",
+            "anthropic/astra-preview/gpt-4o-2024-11-20",
+            "anthropic/astra-preview/gpt-4o-mini",
+            "anthropic/astra-preview/gpt-4o-mini-2024-07-18",
+            "anthropic/astra-preview/gpt-5-search-api",
+            "anthropic/astra-preview/gpt-5-search-api-2025-10-14",
+            "anthropic/astra-preview/gpt-5.1",
+            "anthropic/astra-preview/gpt-5.1-2025-11-13",
+            "anthropic/astra-preview/gpt-5.2",
+            "anthropic/astra-preview/gpt-5.2-2025-12-11",
+            "anthropic/astra-preview/gpt-5.2-pro",
+            "anthropic/astra-preview/gpt-5.2-pro-2025-12-11",
+            "anthropic/astra-preview/gpt-5.3-codex",
+            "anthropic/astra-preview/gpt-5.4",
+            "anthropic/astra-preview/gpt-5.4-2026-03-05",
+            "anthropic/astra-preview/gpt-5.4-mini",
+            "anthropic/astra-preview/gpt-5.4-mini-2026-03-17",
+            "anthropic/astra-preview/gpt-5.4-nano",
+            "anthropic/astra-preview/gpt-5.4-nano-2026-03-17",
+            "anthropic/astra-preview/gpt-5.4-pro",
+            "anthropic/astra-preview/gpt-5.4-pro-2026-03-05",
+            "anthropic/astra-preview/gpt-5.5",
+            "anthropic/astra-preview/gpt-5.5-2026-04-23",
+            "anthropic/astra-preview/gpt-5.5-pro",
+            "anthropic/astra-preview/gpt-5.5-pro-2026-04-23",
+            "anthropic/astra-preview/gpt-5.6-luna",
+            "anthropic/astra-preview/gpt-5.6-sol",
+            "anthropic/astra-preview/gpt-5.6-terra",
+            "anthropic/astra-preview/gpt-6-astra",
+            "anthropic/astra-preview/gpt-6-astra-healthcare",
+            "anthropic/astra-preview/gpt-6-luna",
+            "anthropic/astra-preview/gpt-6-luna-healthcare",
+            "anthropic/astra-preview/gpt-6-sol",
+            "anthropic/astra-preview/gpt-6.1-sol",
+            "anthropic/astra-preview/gpt-6.1-sol-healthcare",
+            "anthropic/astra-preview/gpt-6.1-terra",
+            "anthropic/astra-preview/gpt-6.1-terra-healthcare",
+            "anthropic/astra-preview/gpt-6.2-astra",
+            "anthropic/astra-preview/gpt-6.2-astra-healthcare",
+            "anthropic/astra-preview/gpt-6.2-sol",
+            "anthropic/astra-preview/gpt-6.2-sol-healthcare",
+            "anthropic/astra-preview/gpt-6.3-astra",
+            "anthropic/astra-preview/gpt-6.3-astra-healthcare",
+            "anthropic/astra-preview/gpt-audio",
+            "anthropic/astra-preview/gpt-audio-1.5",
+            "anthropic/astra-preview/gpt-audio-2025-08-28",
+            "anthropic/astra-preview/gpt-audio-mini",
+            "anthropic/astra-preview/gpt-audio-mini-2025-12-15",
+            "anthropic/claude-fable-5-2-write-priced",
+            "anthropic/claude-opus-5-5-cvp",
+            "anthropic/claude-opus-5-5-hdo-v2-write-priced",
+            "anthropic/claude-sonnet-5-5-hdo-v2-uncached",
+            "anthropic/claude-sonnet-5-5-hdo-v2-write-priced",
+            "anthropic/deep-research-pro-preview-12-2025",
+            "anthropic/gateway-probe/stream",
+            "anthropic/gemini-3.1-pro-preview-customtools",
+            "anthropic/gemini-4-argon",
+            "anthropic/gemini-4-carbon",
+            "anthropic/gemini-4-hydrogen",
+            "anthropic/gemini-4-neon",
+            "anthropic/gemini-robotics-er-2-preview",
+            "anthropic/google/gemma-4-26b-a4b-it-maas",
+            "anthropic/gpt-5.6",
+            "anthropic/gpt-5.6-sol",
+            "anthropic/gpt-6-astra",
+            "anthropic/gpt-6-luna",
+            "anthropic/gpt-6.1-sol",
+            "anthropic/gpt-6.1-sol-flex",
+            "anthropic/gpt-6.1-sol-flex-only",
+            "anthropic/gpt-6.1-terra",
+            "anthropic/gpt-6.2-astra",
+            "anthropic/gpt-6.2-sol",
+            "anthropic/kimi-k3.1-pro",
+            "anthropic/kimi-k3.1-pro-billed-priced",
+            "anthropic/medlm-large",
+            "anthropic/medlm-medium",
+            "anthropic/openai/chat-latest",
+            "anthropic/openai/gpt-4.1",
+            "anthropic/openai/gpt-4.1-2025-04-14",
+            "anthropic/openai/gpt-4.1-mini",
+            "anthropic/openai/gpt-4.1-mini-2025-04-14",
+            "anthropic/openai/gpt-4o",
+            "anthropic/openai/gpt-4o-2024-08-06",
+            "anthropic/openai/gpt-4o-2024-11-20",
+            "anthropic/openai/gpt-4o-mini",
+            "anthropic/openai/gpt-4o-mini-2024-07-18",
+            "anthropic/openai/gpt-5-search-api",
+            "anthropic/openai/gpt-5-search-api-2025-10-14",
+            "anthropic/openai/gpt-5.1",
+            "anthropic/openai/gpt-5.1-2025-11-13",
+            "anthropic/openai/gpt-5.2",
+            "anthropic/openai/gpt-5.2-2025-12-11",
+            "anthropic/openai/gpt-5.2-pro",
+            "anthropic/openai/gpt-5.2-pro-2025-12-11",
+            "anthropic/openai/gpt-5.3-codex",
+            "anthropic/openai/gpt-5.4",
+            "anthropic/openai/gpt-5.4-2026-03-05",
+            "anthropic/openai/gpt-5.4-mini",
+            "anthropic/openai/gpt-5.4-mini-2026-03-17",
+            "anthropic/openai/gpt-5.4-nano",
+            "anthropic/openai/gpt-5.4-nano-2026-03-17",
+            "anthropic/openai/gpt-5.4-pro",
+            "anthropic/openai/gpt-5.4-pro-2026-03-05",
+            "anthropic/openai/gpt-5.5",
+            "anthropic/openai/gpt-5.5-2026-04-23",
+            "anthropic/openai/gpt-5.5-pro",
+            "anthropic/openai/gpt-5.5-pro-2026-04-23",
+            "anthropic/openai/gpt-5.6",
+            "anthropic/openai/gpt-5.6-luna",
+            "anthropic/openai/gpt-5.6-sol",
+            "anthropic/openai/gpt-5.6-terra",
+            "anthropic/openai/gpt-6-astra",
+            "anthropic/openai/gpt-6-astra-healthcare",
+            "anthropic/openai/gpt-6-luna",
+            "anthropic/openai/gpt-6-luna-healthcare",
+            "anthropic/openai/gpt-6-sol",
+            "anthropic/openai/gpt-6.1-sol",
+            "anthropic/openai/gpt-6.1-sol-flex",
+            "anthropic/openai/gpt-6.1-sol-flex-only",
+            "anthropic/openai/gpt-6.1-sol-healthcare",
+            "anthropic/openai/gpt-6.1-terra",
+            "anthropic/openai/gpt-6.1-terra-healthcare",
+            "anthropic/openai/gpt-6.2-astra",
+            "anthropic/openai/gpt-6.2-astra-healthcare",
+            "anthropic/openai/gpt-6.2-astra-write-priced",
+            "anthropic/openai/gpt-6.2-sol",
+            "anthropic/openai/gpt-6.2-sol-healthcare",
+            "anthropic/openai/gpt-6.2-sol-write-priced",
+            "anthropic/openai/gpt-6.3-astra",
+            "anthropic/openai/gpt-6.3-astra-healthcare",
+            "anthropic/openai/gpt-audio",
+            "anthropic/openai/gpt-audio-1.5",
+            "anthropic/openai/gpt-audio-2025-08-28",
+            "anthropic/openai/gpt-audio-mini",
+            "anthropic/openai/gpt-audio-mini-2025-12-15",
+            "anthropic/openai/gpt-live-1.1",
+            "anthropic/pbc/claude-fable-5",
+            "anthropic/pbc/claude-fable-5-1",
+            "anthropic/pbc/claude-fable-5-2",
+            "anthropic/pbc/claude-haiku-4-5",
+            "anthropic/pbc/claude-haiku-4-5-20251001",
+            "anthropic/pbc/claude-haiku-5-5",
+            "anthropic/pbc/claude-mythos-5-1",
+            "anthropic/pbc/claude-mythos-5-2",
+            "anthropic/pbc/claude-opus-4-5",
+            "anthropic/pbc/claude-opus-4-5-20251101",
+            "anthropic/pbc/claude-opus-4-6",
+            "anthropic/pbc/claude-opus-4-7",
+            "anthropic/pbc/claude-opus-4-8",
+            "anthropic/pbc/claude-opus-5",
+            "anthropic/pbc/claude-opus-5-5",
+            "anthropic/pbc/claude-sonnet-4-6",
+            "anthropic/pbc/claude-sonnet-5",
+            "anthropic/pbc/claude-sonnet-5-5",
+            "anthropic/pbc/default/claude-fable-5",
+            "anthropic/pbc/default/claude-fable-5-1",
+            "anthropic/pbc/default/claude-fable-5-2",
+            "anthropic/pbc/default/claude-haiku-4-5",
+            "anthropic/pbc/default/claude-haiku-4-5-20251001",
+            "anthropic/pbc/default/claude-haiku-5-5",
+            "anthropic/pbc/default/claude-opus-4-5",
+            "anthropic/pbc/default/claude-opus-4-5-20251101",
+            "anthropic/pbc/default/claude-opus-4-6",
+            "anthropic/pbc/default/claude-opus-4-7",
+            "anthropic/pbc/default/claude-opus-4-8",
+            "anthropic/pbc/default/claude-opus-5",
+            "anthropic/pbc/default/claude-opus-5-5",
+            "anthropic/pbc/default/claude-sonnet-4-6",
+            "anthropic/pbc/default/claude-sonnet-5",
+            "anthropic/pbc/default/claude-sonnet-5-5",
+            "anthropic/vertex_ai/deep-research-pro-preview-12-2025",
+            "anthropic/vertex_ai/gemini-2.5-computer-use-preview-10-2025",
+            "anthropic/vertex_ai/gemini-3-flash-preview",
+            "anthropic/vertex_ai/gemini-3-pro-preview",
+            "anthropic/vertex_ai/gemini-3.1-flash-lite",
+            "anthropic/vertex_ai/gemini-3.1-pro-preview",
+            "anthropic/vertex_ai/gemini-3.1-pro-preview-customtools",
+            "anthropic/vertex_ai/gemini-3.5-flash",
+            "anthropic/vertex_ai/gemini-3.5-flash-lite",
+            "anthropic/vertex_ai/gemini-3.6-flash",
+            "anthropic/vertex_ai/gemini-3.7-flash",
+            "anthropic/vertex_ai/gemini-3.8-flash",
+            "anthropic/vertex_ai/gemini-4-argon",
+            "anthropic/vertex_ai/gemini-4-carbon",
+            "anthropic/vertex_ai/gemini-4-hydrogen",
+            "anthropic/vertex_ai/gemini-4-neon",
+            "anthropic/vertex_ai/gemini-robotics-er-2-preview",
+            "anthropic/vertex_ai/google/gemma-4-26b-a4b-it-maas",
+            "anthropic/vertex_ai/medlm-large",
+            "anthropic/vertex_ai/medlm-medium"
+          ],
+          "reported": true,
+          "thinking": {
+            "level": "high",
+            "levels": ["off", "auto", "minimal", "low", "medium", "high", "xhigh"]
+          },
+          "kind": "settings",
+          "seq": 1797588186269112,
+          "v": 1
+        },
+        {
+          "kind": "context",
+          "contextWindow": 200000,
+          "tokens": 12114,
+          "interval": 4,
+          "at": 1797588193521,
+          "readAt": 1797588193270,
+          "seq": 1797588186269136,
+          "v": 1
+        },
+        {
+          "commands": [
+            {
+              "name": "security",
+              "source": "builtin",
+              "description": "Plan, run, inspect, import, and compare OMP-native security scans"
+            },
+            {
+              "name": "settings",
+              "source": "builtin",
+              "description": "Open settings menu",
+              "terminalOnly": true
+            },
+            {
+              "name": "setup",
+              "source": "builtin",
+              "description": "Open provider setup",
+              "terminalOnly": true
+            },
+            {
+              "name": "plan",
+              "source": "builtin",
+              "description": "Toggle plan mode (agent plans before executing)",
+              "terminalOnly": true
+            },
+            {
+              "name": "plan-review",
+              "source": "builtin",
+              "description": "Re-open the plan review for the latest plan (plan mode only)",
+              "terminalOnly": true
+            },
+            {
+              "name": "vibe",
+              "source": "builtin",
+              "description": "Toggle vibe mode (direct persistent fast/good worker sessions; read-only toolset)",
+              "terminalOnly": true
+            },
+            {
+              "name": "goal",
+              "source": "builtin",
+              "description": "Toggle goal mode (persistent autonomous objective for this session)",
+              "terminalOnly": true
+            },
+            {
+              "name": "guided-goal",
+              "source": "builtin",
+              "description": "Have the agent interview you in chat, then set up goal mode",
+              "terminalOnly": true
+            },
+            {
+              "name": "loop",
+              "source": "builtin",
+              "description": "Toggle loop mode. While enabled, the next prompt you send re-submits after every yield. Bound it with a count/duration, or gate it with `--until '<cmd>'` / `--while '<cmd>'` — the command's exit statu\n… truncated",
+              "terminalOnly": true
+            },
+            {
+              "name": "queue",
+              "source": "builtin",
+              "description": "Queue a message for after the agent yields",
+              "terminalOnly": true
+            },
+            {
+              "name": "model",
+              "source": "builtin",
+              "description": "Show current model selection"
+            },
+            {
+              "name": "switch",
+              "source": "builtin",
+              "description": "Switch model for this session only"
+            },
+            {
+              "name": "fast",
+              "source": "builtin",
+              "description": "Toggle fast mode"
+            },
+            {
+              "name": "slow",
+              "source": "builtin",
+              "description": "Toggle slow mode"
+            },
+            {
+              "name": "skillful",
+              "source": "builtin",
+              "description": "Toggle skill listing"
+            },
+            {
+              "name": "extended-context",
+              "source": "builtin",
+              "description": "Toggle extended context"
+            },
+            {
+              "name": "computer",
+              "source": "builtin",
+              "description": "Toggle computer use"
+            },
+            {
+              "name": "ratchet",
+              "source": "builtin",
+              "description": "Build (or reuse) an eval for an LLM flow, then hillclimb it unattended"
+            },
+            {
+              "name": "prewalk",
+              "source": "builtin",
+              "description": "Arm, restart, or cancel prewalk"
+            },
+            {
+              "name": "modelpreset",
+              "source": "builtin",
+              "description": "Manage model presets"
+            },
+            {
+              "name": "effort",
+              "source": "builtin",
+              "description": "Set or show reasoning effort (thinking level, intelligence)"
+            },
+            {
+              "name": "advisor",
+              "source": "builtin",
+              "description": "Toggle advisor"
+            },
+            {
+              "name": "export",
+              "source": "builtin",
+              "description": "Export session to HTML file"
+            },
+            {
+              "name": "trace",
+              "source": "builtin",
+              "description": "Open this session's trace in the stats dashboard"
+            },
+            {
+              "name": "dump",
+              "source": "builtin",
+              "description": "Return full transcript as plain text, with LLM request JSON path"
+            },
+            {
+              "name": "share",
+              "source": "builtin",
+              "description": "Share session via an encrypted link (share server or secret gist)"
+            },
+            {
+              "name": "collab",
+              "source": "builtin",
+              "description": "Share this session live via a relay",
+              "terminalOnly": true
+            },
+            {
+              "name": "join",
+              "source": "builtin",
+              "description": "Join a shared collab session",
+              "terminalOnly": true
+            },
+            {
+              "name": "leave",
+              "source": "builtin",
+              "description": "Leave the collab session",
+              "terminalOnly": true
+            },
+            {
+              "name": "browser",
+              "source": "builtin",
+              "description": "Toggle browser eval-prelude headless vs visible mode"
+            },
+            {
+              "name": "copy",
+              "source": "builtin",
+              "description": "Pick text or code from the conversation to copy",
+              "terminalOnly": true
+            },
+            {
+              "name": "open",
+              "source": "builtin",
+              "description": "Open the last link from the conversation in your browser (or pick one with /copy)",
+              "terminalOnly": true
+            },
+            {
+              "name": "todo",
+              "source": "builtin",
+              "description": "Manage todos"
+            },
+            {
+              "name": "session",
+              "source": "builtin",
+              "description": "Show or configure the current session"
+            },
+            {
+              "name": "jobs",
+              "source": "builtin",
+              "description": "Show background jobs"
+            },
+            {
+              "name": "usage",
+              "source": "builtin",
+              "description": "Show token usage"
+            },
+            {
+              "name": "stats",
+              "source": "builtin",
+              "description": "Launch the local stats dashboard"
+            },
+            {
+              "name": "changelog",
+              "source": "builtin",
+              "description": "Show changelog"
+            },
+            {
+              "name": "hotkeys",
+              "source": "builtin",
+              "description": "Show all keyboard shortcuts",
+              "terminalOnly": true
+            },
+            {
+              "name": "tools",
+              "source": "builtin",
+              "description": "Show available tools"
+            },
+            {
+              "name": "context",
+              "source": "builtin",
+              "description": "Show context usage"
+            },
+            {
+              "name": "extensions",
+              "source": "builtin",
+              "description": "Open Extension Control Center dashboard",
+              "terminalOnly": true
+            },
+            {
+              "name": "agents",
+              "source": "builtin",
+              "description": "Open the agents hub (per-agent model, prewalk, and advisor)",
+              "terminalOnly": true
+            },
+            {
+              "name": "git",
+              "source": "builtin",
+              "description": "Open the git UI (split diff viewer, staging, commit composer)",
+              "terminalOnly": true
+            },
+            {
+              "name": "local",
+              "source": "builtin",
+              "description": "Open a session local:// file in $EDITOR (picker when no name given)",
+              "terminalOnly": true
+            },
+            {
+              "name": "hub",
+              "source": "builtin",
+              "description": "Open the live Agent Hub (subagents, including finished ones)",
+              "terminalOnly": true
+            },
+            {
+              "name": "branch",
+              "source": "builtin",
+              "description": "Rewind to a previous message, keeping the old path as a branch",
+              "terminalOnly": true
+            },
+            {
+              "name": "fork",
+              "source": "builtin",
+              "description": "Fork this session, or open it in a multiplexer pane or window",
+              "terminalOnly": true
+            },
+            {
+              "name": "tree",
+              "source": "builtin",
+              "description": "Navigate session tree (switch branches)",
+              "terminalOnly": true
+            },
+            {
+              "name": "login",
+              "source": "builtin",
+              "description": "Login with OAuth provider",
+              "terminalOnly": true
+            },
+            {
+              "name": "logout",
+              "source": "builtin",
+              "description": "Logout from OAuth provider",
+              "terminalOnly": true
+            },
+            {
+              "name": "mcp",
+              "source": "builtin",
+              "description": "Manage MCP servers"
+            },
+            {
+              "name": "ssh",
+              "source": "builtin",
+              "description": "Manage SSH connections"
+            },
+            {
+              "name": "new",
+              "source": "builtin",
+              "description": "Start a new session",
+              "terminalOnly": true
+            },
+            {
+              "name": "fresh",
+              "source": "builtin",
+              "description": "Reset provider stream state without changing the local transcript"
+            },
+            {
+              "name": "clear",
+              "source": "builtin",
+              "description": "Clear the conversation context in place, keeping the session",
+              "terminalOnly": true
+            },
+            {
+              "name": "delete",
+              "source": "builtin",
+              "description": "Delete the current session and start a new one",
+              "terminalOnly": true
+            },
+            {
+              "name": "compact",
+              "source": "builtin",
+              "description": "Compact the conversation"
+            },
+            {
+              "name": "shake",
+              "source": "builtin",
+              "description": "Shake heavy content out of the conversation context"
+            },
+            {
+              "name": "handoff",
+              "source": "builtin",
+              "description": "Summarize the session into a handoff document and compact in place"
+            },
+            {
+              "name": "seance",
+              "source": "builtin",
+              "description": "Consult a saved session without resuming it",
+              "terminalOnly": true
+            },
+            {
+              "name": "resume",
+              "source": "builtin",
+              "description": "Resume a different session",
+              "terminalOnly": true
+            },
+            {
+              "name": "pin",
+              "source": "builtin",
+              "description": "Pin or unpin a session at the top of the resume list"
+            },
+            {
+              "name": "unpin",
+              "source": "builtin",
+              "description": "Unpin a session from the top of the resume list"
+            },
+            {
+              "name": "btw",
+              "source": "builtin",
+              "description": "Ask a side question, or browse this session's BTW history",
+              "terminalOnly": true
+            },
+            {
+              "name": "tan",
+              "source": "builtin",
+              "description": "Run a full background agent on tangential work",
+              "terminalOnly": true
+            },
+            {
+              "name": "omfg",
+              "source": "builtin",
+              "description": "Forge a TTSR rule from a complaint to stop a recurring behavior",
+              "terminalOnly": true
+            },
+            {
+              "name": "cleanse",
+              "source": "builtin",
+              "description": "Detect and fix project diagnostics with weighted parallel subagents",
+              "terminalOnly": true
+            },
+            {
+              "name": "retry",
+              "source": "builtin",
+              "description": "Retry the last failed agent turn"
+            },
+            {
+              "name": "debug",
+              "source": "builtin",
+              "description": "Open debug tools selector",
+              "terminalOnly": true
+            },
+            {
+              "name": "memory",
+              "source": "builtin",
+              "description": "Manage memory"
+            },
+            {
+              "name": "rename",
+              "source": "builtin",
+              "description": "Rename the current session (omit title to generate)"
+            },
+            {
+              "name": "move",
+              "source": "builtin",
+              "description": "Move the current session to a different directory"
+            },
+            {
+              "name": "wt",
+              "source": "builtin",
+              "description": "Move this session into a new worktree, changes included"
+            },
+            {
+              "name": "add-dir",
+              "source": "builtin",
+              "description": "Add a workspace directory to this session"
+            },
+            {
+              "name": "remove-dir",
+              "source": "builtin",
+              "description": "Remove a workspace directory from this session"
+            },
+            {
+              "name": "dirs",
+              "source": "builtin",
+              "description": "List this session's workspace directories"
+            },
+            {
+              "name": "exit",
+              "source": "builtin",
+              "description": "Exit the application",
+              "terminalOnly": true
+            },
+            {
+              "name": "restart",
+              "source": "builtin",
+              "description": "Restart omp with the same launch flags, resuming this session and its running subagents",
+              "terminalOnly": true
+            },
+            {
+              "name": "marketplace",
+              "source": "builtin",
+              "description": "Manage plugins from marketplaces"
+            },
+            {
+              "name": "plugins",
+              "source": "builtin",
+              "description": "Manage plugins"
+            },
+            {
+              "name": "reload-plugins",
+              "source": "builtin",
+              "description": "Reload all plugins"
+            },
+            {
+              "name": "skills",
+              "source": "builtin",
+              "description": "Search, install, and update skills from the skills.omp.sh registry",
+              "terminalOnly": true
+            },
+            {
+              "name": "force",
+              "source": "builtin",
+              "description": "Force next turn to use a specific tool"
+            },
+            {
+              "name": "live",
+              "source": "builtin",
+              "description": "Realtime voice mode: the terminal's /live opens it; on, off or status where a host runs calls"
+            },
+            {
+              "name": "record",
+              "source": "builtin",
+              "description": "Start or stop recording this screen to a replayable file (omp play)",
+              "terminalOnly": true
+            },
+            {
+              "name": "pause",
+              "source": "builtin",
+              "description": "Freeze all agents (main, subagents, advisor) until resumed",
+              "terminalOnly": true
+            },
+            {
+              "name": "forget-approvals",
+              "source": "builtin",
+              "description": "Forget every file and folder approval Ask and remember has recorded"
+            },
+            {
+              "name": "quit",
+              "source": "builtin",
+              "description": "Quit the application",
+              "terminalOnly": true
+            },
+            {
+              "name": "whoami",
+              "source": "extension",
+              "description": "Copy session ID"
+            },
+            {
+              "name": "autoresearch",
+              "source": "extension",
+              "description": "Toggle builtin autoresearch mode, or pass off / clear, or a goal message."
+            },
+            {
+              "name": "skill:agent-secrets",
+              "source": "skill",
+              "description": "Use when a command needs a token, a key or a password, when you store a secret for agents, before you say that a service or an API is out of reach, and when an instruction names `agent-secrets`."
+            },
+            {
+              "name": "skill:asd-ste100",
+              "source": "skill",
+              "description": "Use when English text must be read with no human to resolve ambiguity (tool descriptions, error messages, agent instructions, system prompts, status reports), reads as dense or easy to misparse, or ne\n… truncated"
+            },
+            {
+              "name": "skill:asking-well",
+              "source": "skill",
+              "description": "Use when preparing a question, approval request or required action for a person in Dispatch, or deciding whether their answer is needed."
+            },
+            {
+              "name": "skill:dispatch-first",
+              "source": "skill",
+              "description": "Use when a session has the dispatch command."
+            },
+            {
+              "name": "skill:dispatch-writing-specs",
+              "source": "skill",
+              "description": "Use when writing or changing a spec or its implementation plan in a session with Dispatch."
+            },
+            {
+              "name": "skill:envoy",
+              "source": "skill",
+              "description": "Use when you message or reply to another agent session, find a session id or whether a session is live, subscribe to a topic (pull request, CI, Dispatch, Slack), publish to a role or team, or wait for\n… truncated"
+            },
+            {
+              "name": "skill:plain-words",
+              "source": "skill",
+              "description": "Use when you are about to send or publish text a person reads (an ask, spec, comment, message, pull-request body, commit message, report or status update), answer a person's question, or hand a draft \n… truncated"
+            },
+            {
+              "name": "skill:thermonuclear-code-quality",
+              "source": "skill",
+              "description": "Use when asked for a thermonuclear code-quality review or a deep maintainability audit of a branch or PR diff, or to review abstraction quality, oversized files or ad-hoc branching growth."
+            },
+            {
+              "name": "skill:thermonuclear-deep-review",
+              "source": "skill",
+              "description": "Use when asked for a thermonuclear or deep review, or for a security and correctness audit, of a branch or PR diff."
+            },
+            {
+              "name": "skill:using-dispatch",
+              "source": "skill",
+              "description": "Use when searching Dispatch for existing work, recording accepted work, choosing a record, reporting results, keeping a wait visible or checking who a write notifies."
+            },
+            {
+              "name": "init",
+              "source": "prompt",
+              "description": "Generate AGENTS.md for current codebase"
+            }
+          ],
+          "kind": "commands",
+          "seq": 1797588186269137,
+          "v": 1
+        }
+      ],
+      "session_id": "01a2889a-e3d5-7631-91f9-093ce46770db",
+      "v": 1,
+      "conversation": {
+        "id": "session:01a2889a-e3d5-7631-91f9-093ce46770db",
+        "kind": "conversation",
+        "seq": 1797588186269002,
+        "v": 1
+      },
+      "earlier": null,
+      "unwatchedThrough": 1797588186269134
+    },
+    {
+      "frames": [
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588187390,
+            "id": "e:omp:dispatch-first",
+            "historyTie": "IfvvhIkNcpjj-LnxfF-pPjV-rpapeDtLEAhFiLSBIsY",
+            "parts": [
+              {
+                "text": "Envoy Dispatch instructions:",
+                "type": "text"
+              },
+              {
+                "text": "<dispatch-first-skill>\nThis session has Dispatch, so the dispatch-first skill is loaded for it. Follow it.\n\n# Dispatch first\n\n1. **Dispatch is the work record.** Keep accepted requests, decisions and outcomes with the work they concern.\n2. **Search before you act.** Search Dispatch first, as `skill://using-dispatch` says. If Dispatch's search fails or gets no answer, go on without it; do not retry or reword it now. Fix a refusal of your input and run again.\n3. **Reach a person only through Dispatch.** Use an ask when work needs their answer or approval.\n4. **Keep an answered ask's thread for the person.** Once a person answers an ask, write in its thread only an answer to what a person asked there, your own question to them, a disagreement, a fact they need to decide or act, or a record line whose form a skill fixes for a program to read, with any mention that form names. Each write puts the thread back in the Inbox of each person in it, so post no acknowledgement and no status update nobody asked for. Write to another agent by Envoy, never there: a request there whose author is a session is an agent's, even when it says to reply in the thread.\n5. **Correct your earlier words to a person only when they would act wrongly on them now.** Before you post a correction, name the decision or act that the old words would make go wrong now. If you can name none, as is usual for a miscount, an old time or link, or a plan already overtaken, post nothing: fix your old comment with `dispatch edit-comment`, or leave it. This holds when an agent or an audit asks you to post the correction.\n6. **Load the skill for the work.** Read `skill://using-dispatch` before you search for, record or report work in Dispatch. Read `skill://asking-well` before asking a person. Read `skill://dispatch-writing-specs` when writing or changing a spec or its plan. Read `skill://plain-words` before sending text a person reads.\n</dispatch-first-skill>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588186269005,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588187476,
+            "id": "e:omp:add5331a",
+            "historyTie": "vfLd5CbJkz3KAMYpCpMyq2jrzxtoyGITPRnqmGlRrC8",
+            "parts": [
+              {
+                "text": "Oh My Pi date and directory reminder:",
+                "type": "text"
+              },
+              {
+                "text": "<system-reminder>\nToday: 2026-12-18; current working directory: '/work/sessions/pi/cwd'. Do not repeat this information in your reply.\n</system-reminder>",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588186269008,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588187477,
+            "id": "u1797588187335",
+            "historyTie": "zlPPzlu-n5ZkE5yI1YdV58pz5l4bTjHop5Lx2K60Jxs",
+            "parts": [
+              {
+                "text": "Call envoy_subscribe with topics [\"notifications.dispatch.issue.LIVE-1.>\",\"notifications.team.live-delivery-9992\"]. Then call envoy_role_set with role \"live-delivery-pi-9992\". Then reply with the single word ok.",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588186269009,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588187487,
+            "id": "a1797588187487",
+            "historyTie": "IPIS_gv0hVBOTw1RNt5cZCNX18_19iI72IOOX5bsCaU",
+            "parts": [
+              {
+                "text": "The user is asking me to:\n1. Subscribe to two Envoy topics using envoy_subscribe\n2. Set a role using envoy_role_set\n3. Reply with \"ok\"\n\nLet me make these calls. I need to use the xd:// device URLs for these Envoy tools.\n\nAccording to the instructions:\n- envoy_subscribe takes a topics parameter\n- envoy_role_set takes a role parameter\n\nLet me construct the JSON for these calls and make them.",
+                "type": "reasoning"
+              },
+              {
+                "argsText": "{\n  \"path\": \"xd://envoy_subscribe\",\n  \"i\": \"Subscribe to dispatch and team topics\",\n  \"content\": \"{\\\"topics\\\": [\\\"notifications.dispatch.issue.LIVE-1.>\\\",\\\"notifications.team.live-delivery-9992\\\"]}\"\n}",
+                "toolCallId": "toolu_01C76ZSNBPqE6jKXXbVn8PeY",
+                "toolName": "write",
+                "type": "tool-call"
+              },
+              {
+                "argsText": "{\n  \"path\": \"xd://envoy_role_set\",\n  \"i\": \"Set live-delivery-pi-9992 role\",\n  \"content\": \"{\\\"role\\\": \\\"live-delivery-pi-9992\\\"}\"\n}",
+                "toolCallId": "toolu_01Eu5KutE7P5XxHgGidV4MDa",
+                "toolName": "write",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "anthropic/claude-haiku-4-5"
+          },
+          "seq": 1797588186269108,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588191558,
+            "isError": false,
+            "output": "Subscribed: notifications.dispatch.issue.LIVE-1, notifications.dispatch.issue.LIVE-1.>, notifications.team.live-delivery-9992\nWarnings: notifications.dispatch.issue.LIVE-1 is the old form of notifications.dispatch.issue.LIVE.LIVE-1; register notifications.dispatch.issue.LIVE.LIVE-1; notifications.dispatch.issue.LIVE-1.> is the old form of notifications.dispatch.issue.LIVE.LIVE-1.>; register notifications.dispatch.issue.LIVE.LIVE-1.>",
+            "toolCallId": "toolu_01C76ZSNBPqE6jKXXbVn8PeY",
+            "toolName": "write"
+          },
+          "seq": 1797588186269110,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588191574,
+            "isError": false,
+            "output": "Now holding role: live-delivery-pi-9992\nListener warning: live-delivery-pi-9992 is the old form of _.live-delivery-pi-9992; claim _.live-delivery-pi-9992",
+            "toolCallId": "toolu_01Eu5KutE7P5XxHgGidV4MDa",
+            "toolName": "write"
+          },
+          "seq": 1797588186269111,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588191654,
+            "id": "a1797588191654",
+            "historyTie": "OKKCZhezLfCpC-ZVYSX3mIqqWH51qnOWRCDnFL-aal8",
+            "parts": [
+              {
+                "text": "Good, both calls succeeded. The subscriptions are now active and the role has been set. I should now reply with the single word \"ok\" as requested.",
+                "type": "reasoning"
+              },
+              {
+                "text": "ok",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "anthropic/claude-haiku-4-5"
+          },
+          "seq": 1797588186269134,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588256837,
+            "id": "u1797588256837",
+            "historyTie": "9VrdQ0gSbX4tITsYs17OgTFo2EUfAnfwo9VYdX9f--Q",
+            "parts": [
+              {
+                "text": "Make a to-do list of three items with your own to-do tool: 1) print the date, 2) count the files in this directory, 3) write a one-line summary. Then, in one call, start two subagents at once: one runs `date`, the other counts the files here with `ls | wc -l`. Mark each item done as it finishes, then answer with the one-line summary.",
+                "type": "text"
+              }
+            ],
+            "role": "user",
+            "streaming": false
+          },
+          "seq": 1797588186269140,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588257078,
+            "id": "a1797588257078",
+            "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+            "parts": [
+              {
+                "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.\n\nThe three items are:\n1) print the date\n2) count the files in this directory\n3) write a one-line summary\n\nI should init the todo list first, then spawn the two subagents in parallel.",
+                "type": "reasoning"
+              },
+              {
+                "argsText": "{\n  \"op\": \"init\",\n  \"i\": \"Initialize work items\",\n  \"list\": [\n    {\n      \"phase\": \"Tasks\",\n      \"items\": [\n        \"print the date\",\n        \"count the files in this directory\",\n        \"write a one-line summary\"\n      ]\n    }\n  ]\n}",
+                "toolCallId": "toolu_01SButmnYoj5snVQ4W7CF6RD",
+                "toolName": "todo",
+                "type": "tool-call"
+              },
+              {
+                "argsText": "{\n  \"i\": \"Run date and file count in parallel\",\n  \"context\": \"# Goal\\nRun two independent shell commands in parallel subagents and report results.\\n\\n# Tasks\\n1. Run `date` command\\n2. Count files in current directory with `ls | wc -l`\",\n  \"tasks\": [\n    {\n      \"task\": \"Execute `date` command and return the output\",\n      \"solutionSpace\": \"one fix: run date command\"\n    },\n    {\n      \"task\": \"Count files in current directory using `ls | wc -l` and return the count\",\n      \"solutionSpace\": \"one fix: count files in current directory\"\n    }\n  ]\n}",
+                "toolCallId": "toolu_01JV2y9bCWGBNBPU5qgYZP7J",
+                "toolName": "task",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "anthropic/claude-haiku-4-5"
+          },
+          "seq": 1797588186269298,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588262482,
+            "isError": false,
+            "output": "Remaining items (3):\n  - print the date [in_progress] (Tasks)\n  - count the files in this directory [pending] (Tasks)\n  - write a one-line summary [pending] (Tasks)\nOverall: 0/3 done, 3 open.\nActive phase 1/1 \"Tasks\" (0/3).\n  Tasks:\n    - [ ] print the date (in progress)\n    - [ ] count the files in this directory\n    - [ ] write a one-line summary",
+            "toolCallId": "toolu_01SButmnYoj5snVQ4W7CF6RD",
+            "toolName": "todo"
+          },
+          "seq": 1797588186269300,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588262503,
+            "isError": false,
+            "output": "Spawned 2 background agents using task.\n- `EnviousWorm` (job `EnviousWorm`)\n- `CourageousWarbler` (job `CourageousWarbler`)\n\nTip: this call spawned 2 generic `task` workers. Check the agent list for a closer specialist type — e.g. read-only research belongs on `agent: \"scout\"`, which runs on a faster model.\n\n2 siblings run together. Overlapping files? Give each file one owner via `write agent://<id>`; siblings message only to unblock, never to announce edits. `read proc://` shows running jobs and agents.",
+            "toolCallId": "toolu_01JV2y9bCWGBNBPU5qgYZP7J",
+            "toolName": "task"
+          },
+          "seq": 1797588186269301,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588262590,
+            "id": "a1797588262590",
+            "historyTie": "WE5ehiIeMJgJvDSq4s7r9cw19qtUsp_G_sHlmZn-Mfo",
+            "parts": [
+              {
+                "text": "Good, the todo list is initialized and the two subagents have been spawned. Now I need to wait for them to complete and then mark the items as done. Let me wait for the results.",
+                "type": "reasoning"
+              },
+              {
+                "argsText": "{\n  \"i\": \"Wait for subagent results\"\n}",
+                "toolCallId": "toolu_01Pcw4c931Yrd5oDZtGCc67d",
+                "toolName": "wait",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "anthropic/claude-haiku-4-5"
+          },
+          "seq": 1797588186269329,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588269095,
+            "isError": false,
+            "output": "## Completed (2)\n\n### EnviousWorm [task] — completed\nLabel: EnviousWorm\nDelivery: delivered by this wait — it finished while you were waiting.\n```\n<task-result id=\"EnviousWorm\" agent=\"task\" status=\"completed\" duration=\"6.6s\">\n\n<output>\n**Date command output:**\n```\nFri Dec 18 10:04:27 UTC 2026\n```\n</output>\n</task-result>\n\nEnviousWorm is now idle — message it via `write agent://EnviousWorm` to follow up; transcript at history://EnviousWorm\n```\n\n### CourageousWarbler [task] — completed\nLabel: CourageousWarbler\nDelivery: delivered by this wait — it finished while you were waiting.\n```\n<task-result id=\"CourageousWarbler\" agent=\"task\" status=\"completed\" duration=\"5.9s\">\n\n<output>\n**Result:** File count in current directory = **0**\n</output>\n</task-result>\n\nCourageousWarbler is now idle — message it via `write agent://CourageousWarbler` to follow up; transcript at history://CourageousWarbler\n```",
+            "toolCallId": "toolu_01Pcw4c931Yrd5oDZtGCc67d",
+            "toolName": "wait"
+          },
+          "seq": 1797588186269331,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588269159,
+            "id": "a1797588269159",
+            "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+            "parts": [
+              {
+                "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this in sequence. First, mark the first two items done.",
+                "type": "reasoning"
+              },
+              {
+                "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark print the date complete\",\n  \"task\": \"print the date\"\n}",
+                "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+                "toolName": "todo",
+                "type": "tool-call"
+              },
+              {
+                "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark count the files complete\",\n  \"task\": \"count the files in this directory\"\n}",
+                "toolCallId": "toolu_016pE5Gx9cpuhChpioAtUign",
+                "toolName": "todo",
+                "type": "tool-call"
+              },
+              {
+                "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark write a one-line summary complete\",\n  \"task\": \"write a one-line summary\"\n}",
+                "toolCallId": "toolu_01DVztQLqbm1BMqVwkdDdo2k",
+                "toolName": "todo",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "anthropic/claude-haiku-4-5"
+          },
+          "seq": 1797588186269419,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588272859,
+            "isError": false,
+            "output": "Remaining items (2):\n  - count the files in this directory [in_progress] (Tasks)\n  - write a one-line summary [pending] (Tasks)\nOverall: 1/3 done, 2 open.\nActive phase 1/1 \"Tasks\" (1/3).\n  Tasks:\n    - [X] print the date\n    - [ ] count the files in this directory (in progress)\n    - [ ] write a one-line summary",
+            "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+            "toolName": "todo"
+          },
+          "seq": 1797588186269420,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588272864,
+            "isError": false,
+            "output": "Remaining items (1):\n  - write a one-line summary [in_progress] (Tasks)\nOverall: 2/3 done, 1 open.\nActive phase 1/1 \"Tasks\" (2/3).\n  Tasks:\n    - [X] print the date\n    - [X] count the files in this directory\n    - [ ] write a one-line summary (in progress)",
+            "toolCallId": "toolu_016pE5Gx9cpuhChpioAtUign",
+            "toolName": "todo"
+          },
+          "seq": 1797588186269421,
+          "v": 1
+        },
+        {
+          "kind": "tool-result",
+          "result": {
+            "at": 1797588272868,
+            "isError": false,
+            "output": "Remaining items: none.\nOverall: 3/3 done, 0 open.\nActive phase 1/1 \"Tasks\" (3/3).\n  Tasks:\n    - [X] print the date\n    - [X] count the files in this directory\n    - [X] write a one-line summary",
+            "toolCallId": "toolu_01DVztQLqbm1BMqVwkdDdo2k",
+            "toolName": "todo"
+          },
+          "seq": 1797588186269422,
+          "v": 1
+        },
+        {
+          "kind": "message",
+          "message": {
+            "at": 1797588272931,
+            "id": "a1797588272931",
+            "historyTie": "vMkcDCUEWbuS_EnPW60Y4KykX7-g3wF0LHHnjdw3UpY",
+            "parts": [
+              {
+                "text": "Perfect! All three items are now marked done. Now I need to provide the one-line summary as requested. The two subagents ran in parallel: one got the date (Fri Dec 18 10:04:27 UTC 2026) and the other counted 0 files in the current directory.",
+                "type": "reasoning"
+              },
+              {
+                "text": "Parallel execution completed: date is Fri Dec 18 10:04:27 UTC 2026 and there are 0 files in the current directory.",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "streaming": false,
+            "model": "anthropic/claude-haiku-4-5"
+          },
+          "seq": 1797588186269474,
+          "v": 1
+        },
+        {
+          "running": false,
+          "stoppable": true,
+          "kind": "turn",
+          "seq": 1797588186269476,
+          "v": 1
+        },
+        {
+          "model": "anthropic/claude-haiku-4-5",
+          "models": [
+            "anthropic/claude-fable-5",
+            "anthropic/claude-fable-5-1",
+            "anthropic/claude-fable-5-2",
+            "anthropic/claude-haiku-4-5",
+            "anthropic/claude-haiku-4-5-20251001",
+            "anthropic/claude-haiku-5-5",
+            "anthropic/claude-mythos-5",
+            "anthropic/claude-mythos-5-1",
+            "anthropic/claude-mythos-5-2",
+            "anthropic/claude-opus-4-5",
+            "anthropic/claude-opus-4-5-20251101",
+            "anthropic/claude-opus-4-6",
+            "anthropic/claude-opus-4-7",
+            "anthropic/claude-opus-4-8",
+            "anthropic/claude-opus-5",
+            "anthropic/claude-opus-5-5",
+            "anthropic/claude-sonnet-4-5",
+            "anthropic/claude-sonnet-4-5-20250929",
+            "anthropic/claude-sonnet-4-6",
+            "anthropic/claude-sonnet-5",
+            "anthropic/claude-sonnet-5-5",
+            "anthropic/anthropic/claude-fable-5",
+            "anthropic/anthropic/claude-fable-5-1",
+            "anthropic/anthropic/claude-fable-5-2",
+            "anthropic/anthropic/claude-haiku-4-5",
+            "anthropic/anthropic/claude-haiku-4-5-20251001",
+            "anthropic/anthropic/claude-haiku-5-5",
+            "anthropic/anthropic/claude-opus-4-5",
+            "anthropic/anthropic/claude-opus-4-5-20251101",
+            "anthropic/anthropic/claude-opus-4-6",
+            "anthropic/anthropic/claude-opus-4-7",
+            "anthropic/anthropic/claude-opus-4-8",
+            "anthropic/anthropic/claude-opus-5",
+            "anthropic/anthropic/claude-opus-5-5",
+            "anthropic/anthropic/claude-sonnet-4-6",
+            "anthropic/anthropic/claude-sonnet-5",
+            "anthropic/anthropic/claude-sonnet-5-5",
+            "anthropic/astra-preview/chat-latest",
+            "anthropic/astra-preview/gpt-4.1",
+            "anthropic/astra-preview/gpt-4.1-2025-04-14",
+            "anthropic/astra-preview/gpt-4.1-mini",
+            "anthropic/astra-preview/gpt-4.1-mini-2025-04-14",
+            "anthropic/astra-preview/gpt-4o",
+            "anthropic/astra-preview/gpt-4o-2024-08-06",
+            "anthropic/astra-preview/gpt-4o-2024-11-20",
+            "anthropic/astra-preview/gpt-4o-mini",
+            "anthropic/astra-preview/gpt-4o-mini-2024-07-18",
+            "anthropic/astra-preview/gpt-5-search-api",
+            "anthropic/astra-preview/gpt-5-search-api-2025-10-14",
+            "anthropic/astra-preview/gpt-5.1",
+            "anthropic/astra-preview/gpt-5.1-2025-11-13",
+            "anthropic/astra-preview/gpt-5.2",
+            "anthropic/astra-preview/gpt-5.2-2025-12-11",
+            "anthropic/astra-preview/gpt-5.2-pro",
+            "anthropic/astra-preview/gpt-5.2-pro-2025-12-11",
+            "anthropic/astra-preview/gpt-5.3-codex",
+            "anthropic/astra-preview/gpt-5.4",
+            "anthropic/astra-preview/gpt-5.4-2026-03-05",
+            "anthropic/astra-preview/gpt-5.4-mini",
+            "anthropic/astra-preview/gpt-5.4-mini-2026-03-17",
+            "anthropic/astra-preview/gpt-5.4-nano",
+            "anthropic/astra-preview/gpt-5.4-nano-2026-03-17",
+            "anthropic/astra-preview/gpt-5.4-pro",
+            "anthropic/astra-preview/gpt-5.4-pro-2026-03-05",
+            "anthropic/astra-preview/gpt-5.5",
+            "anthropic/astra-preview/gpt-5.5-2026-04-23",
+            "anthropic/astra-preview/gpt-5.5-pro",
+            "anthropic/astra-preview/gpt-5.5-pro-2026-04-23",
+            "anthropic/astra-preview/gpt-5.6-luna",
+            "anthropic/astra-preview/gpt-5.6-sol",
+            "anthropic/astra-preview/gpt-5.6-terra",
+            "anthropic/astra-preview/gpt-6-astra",
+            "anthropic/astra-preview/gpt-6-astra-healthcare",
+            "anthropic/astra-preview/gpt-6-luna",
+            "anthropic/astra-preview/gpt-6-luna-healthcare",
+            "anthropic/astra-preview/gpt-6-sol",
+            "anthropic/astra-preview/gpt-6.1-sol",
+            "anthropic/astra-preview/gpt-6.1-sol-healthcare",
+            "anthropic/astra-preview/gpt-6.1-terra",
+            "anthropic/astra-preview/gpt-6.1-terra-healthcare",
+            "anthropic/astra-preview/gpt-6.2-astra",
+            "anthropic/astra-preview/gpt-6.2-astra-healthcare",
+            "anthropic/astra-preview/gpt-6.2-sol",
+            "anthropic/astra-preview/gpt-6.2-sol-healthcare",
+            "anthropic/astra-preview/gpt-6.3-astra",
+            "anthropic/astra-preview/gpt-6.3-astra-healthcare",
+            "anthropic/astra-preview/gpt-audio",
+            "anthropic/astra-preview/gpt-audio-1.5",
+            "anthropic/astra-preview/gpt-audio-2025-08-28",
+            "anthropic/astra-preview/gpt-audio-mini",
+            "anthropic/astra-preview/gpt-audio-mini-2025-12-15",
+            "anthropic/claude-fable-5-2-write-priced",
+            "anthropic/claude-opus-5-5-cvp",
+            "anthropic/claude-opus-5-5-hdo-v2-write-priced",
+            "anthropic/claude-sonnet-5-5-hdo-v2-uncached",
+            "anthropic/claude-sonnet-5-5-hdo-v2-write-priced",
+            "anthropic/deep-research-pro-preview-12-2025",
+            "anthropic/gateway-probe/stream",
+            "anthropic/gemini-3.1-pro-preview-customtools",
+            "anthropic/gemini-4-argon",
+            "anthropic/gemini-4-carbon",
+            "anthropic/gemini-4-hydrogen",
+            "anthropic/gemini-4-neon",
+            "anthropic/gemini-robotics-er-2-preview",
+            "anthropic/google/gemma-4-26b-a4b-it-maas",
+            "anthropic/gpt-5.6",
+            "anthropic/gpt-5.6-sol",
+            "anthropic/gpt-6-astra",
+            "anthropic/gpt-6-luna",
+            "anthropic/gpt-6.1-sol",
+            "anthropic/gpt-6.1-sol-flex",
+            "anthropic/gpt-6.1-sol-flex-only",
+            "anthropic/gpt-6.1-terra",
+            "anthropic/gpt-6.2-astra",
+            "anthropic/gpt-6.2-sol",
+            "anthropic/kimi-k3.1-pro",
+            "anthropic/kimi-k3.1-pro-billed-priced",
+            "anthropic/medlm-large",
+            "anthropic/medlm-medium",
+            "anthropic/openai/chat-latest",
+            "anthropic/openai/gpt-4.1",
+            "anthropic/openai/gpt-4.1-2025-04-14",
+            "anthropic/openai/gpt-4.1-mini",
+            "anthropic/openai/gpt-4.1-mini-2025-04-14",
+            "anthropic/openai/gpt-4o",
+            "anthropic/openai/gpt-4o-2024-08-06",
+            "anthropic/openai/gpt-4o-2024-11-20",
+            "anthropic/openai/gpt-4o-mini",
+            "anthropic/openai/gpt-4o-mini-2024-07-18",
+            "anthropic/openai/gpt-5-search-api",
+            "anthropic/openai/gpt-5-search-api-2025-10-14",
+            "anthropic/openai/gpt-5.1",
+            "anthropic/openai/gpt-5.1-2025-11-13",
+            "anthropic/openai/gpt-5.2",
+            "anthropic/openai/gpt-5.2-2025-12-11",
+            "anthropic/openai/gpt-5.2-pro",
+            "anthropic/openai/gpt-5.2-pro-2025-12-11",
+            "anthropic/openai/gpt-5.3-codex",
+            "anthropic/openai/gpt-5.4",
+            "anthropic/openai/gpt-5.4-2026-03-05",
+            "anthropic/openai/gpt-5.4-mini",
+            "anthropic/openai/gpt-5.4-mini-2026-03-17",
+            "anthropic/openai/gpt-5.4-nano",
+            "anthropic/openai/gpt-5.4-nano-2026-03-17",
+            "anthropic/openai/gpt-5.4-pro",
+            "anthropic/openai/gpt-5.4-pro-2026-03-05",
+            "anthropic/openai/gpt-5.5",
+            "anthropic/openai/gpt-5.5-2026-04-23",
+            "anthropic/openai/gpt-5.5-pro",
+            "anthropic/openai/gpt-5.5-pro-2026-04-23",
+            "anthropic/openai/gpt-5.6",
+            "anthropic/openai/gpt-5.6-luna",
+            "anthropic/openai/gpt-5.6-sol",
+            "anthropic/openai/gpt-5.6-terra",
+            "anthropic/openai/gpt-6-astra",
+            "anthropic/openai/gpt-6-astra-healthcare",
+            "anthropic/openai/gpt-6-luna",
+            "anthropic/openai/gpt-6-luna-healthcare",
+            "anthropic/openai/gpt-6-sol",
+            "anthropic/openai/gpt-6.1-sol",
+            "anthropic/openai/gpt-6.1-sol-flex",
+            "anthropic/openai/gpt-6.1-sol-flex-only",
+            "anthropic/openai/gpt-6.1-sol-healthcare",
+            "anthropic/openai/gpt-6.1-terra",
+            "anthropic/openai/gpt-6.1-terra-healthcare",
+            "anthropic/openai/gpt-6.2-astra",
+            "anthropic/openai/gpt-6.2-astra-healthcare",
+            "anthropic/openai/gpt-6.2-astra-write-priced",
+            "anthropic/openai/gpt-6.2-sol",
+            "anthropic/openai/gpt-6.2-sol-healthcare",
+            "anthropic/openai/gpt-6.2-sol-write-priced",
+            "anthropic/openai/gpt-6.3-astra",
+            "anthropic/openai/gpt-6.3-astra-healthcare",
+            "anthropic/openai/gpt-audio",
+            "anthropic/openai/gpt-audio-1.5",
+            "anthropic/openai/gpt-audio-2025-08-28",
+            "anthropic/openai/gpt-audio-mini",
+            "anthropic/openai/gpt-audio-mini-2025-12-15",
+            "anthropic/openai/gpt-live-1.1",
+            "anthropic/pbc/claude-fable-5",
+            "anthropic/pbc/claude-fable-5-1",
+            "anthropic/pbc/claude-fable-5-2",
+            "anthropic/pbc/claude-haiku-4-5",
+            "anthropic/pbc/claude-haiku-4-5-20251001",
+            "anthropic/pbc/claude-haiku-5-5",
+            "anthropic/pbc/claude-mythos-5-1",
+            "anthropic/pbc/claude-mythos-5-2",
+            "anthropic/pbc/claude-opus-4-5",
+            "anthropic/pbc/claude-opus-4-5-20251101",
+            "anthropic/pbc/claude-opus-4-6",
+            "anthropic/pbc/claude-opus-4-7",
+            "anthropic/pbc/claude-opus-4-8",
+            "anthropic/pbc/claude-opus-5",
+            "anthropic/pbc/claude-opus-5-5",
+            "anthropic/pbc/claude-sonnet-4-6",
+            "anthropic/pbc/claude-sonnet-5",
+            "anthropic/pbc/claude-sonnet-5-5",
+            "anthropic/pbc/default/claude-fable-5",
+            "anthropic/pbc/default/claude-fable-5-1",
+            "anthropic/pbc/default/claude-fable-5-2",
+            "anthropic/pbc/default/claude-haiku-4-5",
+            "anthropic/pbc/default/claude-haiku-4-5-20251001",
+            "anthropic/pbc/default/claude-haiku-5-5",
+            "anthropic/pbc/default/claude-opus-4-5",
+            "anthropic/pbc/default/claude-opus-4-5-20251101",
+            "anthropic/pbc/default/claude-opus-4-6",
+            "anthropic/pbc/default/claude-opus-4-7",
+            "anthropic/pbc/default/claude-opus-4-8",
+            "anthropic/pbc/default/claude-opus-5",
+            "anthropic/pbc/default/claude-opus-5-5",
+            "anthropic/pbc/default/claude-sonnet-4-6",
+            "anthropic/pbc/default/claude-sonnet-5",
+            "anthropic/pbc/default/claude-sonnet-5-5",
+            "anthropic/vertex_ai/deep-research-pro-preview-12-2025",
+            "anthropic/vertex_ai/gemini-2.5-computer-use-preview-10-2025",
+            "anthropic/vertex_ai/gemini-3-flash-preview",
+            "anthropic/vertex_ai/gemini-3-pro-preview",
+            "anthropic/vertex_ai/gemini-3.1-flash-lite",
+            "anthropic/vertex_ai/gemini-3.1-pro-preview",
+            "anthropic/vertex_ai/gemini-3.1-pro-preview-customtools",
+            "anthropic/vertex_ai/gemini-3.5-flash",
+            "anthropic/vertex_ai/gemini-3.5-flash-lite",
+            "anthropic/vertex_ai/gemini-3.6-flash",
+            "anthropic/vertex_ai/gemini-3.7-flash",
+            "anthropic/vertex_ai/gemini-3.8-flash",
+            "anthropic/vertex_ai/gemini-4-argon",
+            "anthropic/vertex_ai/gemini-4-carbon",
+            "anthropic/vertex_ai/gemini-4-hydrogen",
+            "anthropic/vertex_ai/gemini-4-neon",
+            "anthropic/vertex_ai/gemini-robotics-er-2-preview",
+            "anthropic/vertex_ai/google/gemma-4-26b-a4b-it-maas",
+            "anthropic/vertex_ai/medlm-large",
+            "anthropic/vertex_ai/medlm-medium"
+          ],
+          "reported": true,
+          "thinking": {
+            "level": "high",
+            "levels": ["off", "auto", "minimal", "low", "medium", "high", "xhigh"]
+          },
+          "kind": "settings",
+          "seq": 1797588186269112,
+          "v": 1
+        },
+        {
+          "kind": "context",
+          "contextWindow": 200000,
+          "tokens": 14233,
+          "interval": 43,
+          "at": 1797588275178,
+          "readAt": 1797588275178,
+          "seq": 1797588186269475,
+          "v": 1
+        },
+        {
+          "commands": [
+            {
+              "name": "security",
+              "source": "builtin",
+              "description": "Plan, run, inspect, import, and compare OMP-native security scans"
+            },
+            {
+              "name": "settings",
+              "source": "builtin",
+              "description": "Open settings menu",
+              "terminalOnly": true
+            },
+            {
+              "name": "setup",
+              "source": "builtin",
+              "description": "Open provider setup",
+              "terminalOnly": true
+            },
+            {
+              "name": "plan",
+              "source": "builtin",
+              "description": "Toggle plan mode (agent plans before executing)",
+              "terminalOnly": true
+            },
+            {
+              "name": "plan-review",
+              "source": "builtin",
+              "description": "Re-open the plan review for the latest plan (plan mode only)",
+              "terminalOnly": true
+            },
+            {
+              "name": "vibe",
+              "source": "builtin",
+              "description": "Toggle vibe mode (direct persistent fast/good worker sessions; read-only toolset)",
+              "terminalOnly": true
+            },
+            {
+              "name": "goal",
+              "source": "builtin",
+              "description": "Toggle goal mode (persistent autonomous objective for this session)",
+              "terminalOnly": true
+            },
+            {
+              "name": "guided-goal",
+              "source": "builtin",
+              "description": "Have the agent interview you in chat, then set up goal mode",
+              "terminalOnly": true
+            },
+            {
+              "name": "loop",
+              "source": "builtin",
+              "description": "Toggle loop mode. While enabled, the next prompt you send re-submits after every yield. Bound it with a count/duration, or gate it with `--until '<cmd>'` / `--while '<cmd>'` — the command's exit statu\n… truncated",
+              "terminalOnly": true
+            },
+            {
+              "name": "queue",
+              "source": "builtin",
+              "description": "Queue a message for after the agent yields",
+              "terminalOnly": true
+            },
+            {
+              "name": "model",
+              "source": "builtin",
+              "description": "Show current model selection"
+            },
+            {
+              "name": "switch",
+              "source": "builtin",
+              "description": "Switch model for this session only"
+            },
+            {
+              "name": "fast",
+              "source": "builtin",
+              "description": "Toggle fast mode"
+            },
+            {
+              "name": "slow",
+              "source": "builtin",
+              "description": "Toggle slow mode"
+            },
+            {
+              "name": "skillful",
+              "source": "builtin",
+              "description": "Toggle skill listing"
+            },
+            {
+              "name": "extended-context",
+              "source": "builtin",
+              "description": "Toggle extended context"
+            },
+            {
+              "name": "computer",
+              "source": "builtin",
+              "description": "Toggle computer use"
+            },
+            {
+              "name": "ratchet",
+              "source": "builtin",
+              "description": "Build (or reuse) an eval for an LLM flow, then hillclimb it unattended"
+            },
+            {
+              "name": "prewalk",
+              "source": "builtin",
+              "description": "Arm, restart, or cancel prewalk"
+            },
+            {
+              "name": "modelpreset",
+              "source": "builtin",
+              "description": "Manage model presets"
+            },
+            {
+              "name": "effort",
+              "source": "builtin",
+              "description": "Set or show reasoning effort (thinking level, intelligence)"
+            },
+            {
+              "name": "advisor",
+              "source": "builtin",
+              "description": "Toggle advisor"
+            },
+            {
+              "name": "export",
+              "source": "builtin",
+              "description": "Export session to HTML file"
+            },
+            {
+              "name": "trace",
+              "source": "builtin",
+              "description": "Open this session's trace in the stats dashboard"
+            },
+            {
+              "name": "dump",
+              "source": "builtin",
+              "description": "Return full transcript as plain text, with LLM request JSON path"
+            },
+            {
+              "name": "share",
+              "source": "builtin",
+              "description": "Share session via an encrypted link (share server or secret gist)"
+            },
+            {
+              "name": "collab",
+              "source": "builtin",
+              "description": "Share this session live via a relay",
+              "terminalOnly": true
+            },
+            {
+              "name": "join",
+              "source": "builtin",
+              "description": "Join a shared collab session",
+              "terminalOnly": true
+            },
+            {
+              "name": "leave",
+              "source": "builtin",
+              "description": "Leave the collab session",
+              "terminalOnly": true
+            },
+            {
+              "name": "browser",
+              "source": "builtin",
+              "description": "Toggle browser eval-prelude headless vs visible mode"
+            },
+            {
+              "name": "copy",
+              "source": "builtin",
+              "description": "Pick text or code from the conversation to copy",
+              "terminalOnly": true
+            },
+            {
+              "name": "open",
+              "source": "builtin",
+              "description": "Open the last link from the conversation in your browser (or pick one with /copy)",
+              "terminalOnly": true
+            },
+            {
+              "name": "todo",
+              "source": "builtin",
+              "description": "Manage todos"
+            },
+            {
+              "name": "session",
+              "source": "builtin",
+              "description": "Show or configure the current session"
+            },
+            {
+              "name": "jobs",
+              "source": "builtin",
+              "description": "Show background jobs"
+            },
+            {
+              "name": "usage",
+              "source": "builtin",
+              "description": "Show token usage"
+            },
+            {
+              "name": "stats",
+              "source": "builtin",
+              "description": "Launch the local stats dashboard"
+            },
+            {
+              "name": "changelog",
+              "source": "builtin",
+              "description": "Show changelog"
+            },
+            {
+              "name": "hotkeys",
+              "source": "builtin",
+              "description": "Show all keyboard shortcuts",
+              "terminalOnly": true
+            },
+            {
+              "name": "tools",
+              "source": "builtin",
+              "description": "Show available tools"
+            },
+            {
+              "name": "context",
+              "source": "builtin",
+              "description": "Show context usage"
+            },
+            {
+              "name": "extensions",
+              "source": "builtin",
+              "description": "Open Extension Control Center dashboard",
+              "terminalOnly": true
+            },
+            {
+              "name": "agents",
+              "source": "builtin",
+              "description": "Open the agents hub (per-agent model, prewalk, and advisor)",
+              "terminalOnly": true
+            },
+            {
+              "name": "git",
+              "source": "builtin",
+              "description": "Open the git UI (split diff viewer, staging, commit composer)",
+              "terminalOnly": true
+            },
+            {
+              "name": "local",
+              "source": "builtin",
+              "description": "Open a session local:// file in $EDITOR (picker when no name given)",
+              "terminalOnly": true
+            },
+            {
+              "name": "hub",
+              "source": "builtin",
+              "description": "Open the live Agent Hub (subagents, including finished ones)",
+              "terminalOnly": true
+            },
+            {
+              "name": "branch",
+              "source": "builtin",
+              "description": "Rewind to a previous message, keeping the old path as a branch",
+              "terminalOnly": true
+            },
+            {
+              "name": "fork",
+              "source": "builtin",
+              "description": "Fork this session, or open it in a multiplexer pane or window",
+              "terminalOnly": true
+            },
+            {
+              "name": "tree",
+              "source": "builtin",
+              "description": "Navigate session tree (switch branches)",
+              "terminalOnly": true
+            },
+            {
+              "name": "login",
+              "source": "builtin",
+              "description": "Login with OAuth provider",
+              "terminalOnly": true
+            },
+            {
+              "name": "logout",
+              "source": "builtin",
+              "description": "Logout from OAuth provider",
+              "terminalOnly": true
+            },
+            {
+              "name": "mcp",
+              "source": "builtin",
+              "description": "Manage MCP servers"
+            },
+            {
+              "name": "ssh",
+              "source": "builtin",
+              "description": "Manage SSH connections"
+            },
+            {
+              "name": "new",
+              "source": "builtin",
+              "description": "Start a new session",
+              "terminalOnly": true
+            },
+            {
+              "name": "fresh",
+              "source": "builtin",
+              "description": "Reset provider stream state without changing the local transcript"
+            },
+            {
+              "name": "clear",
+              "source": "builtin",
+              "description": "Clear the conversation context in place, keeping the session",
+              "terminalOnly": true
+            },
+            {
+              "name": "delete",
+              "source": "builtin",
+              "description": "Delete the current session and start a new one",
+              "terminalOnly": true
+            },
+            {
+              "name": "compact",
+              "source": "builtin",
+              "description": "Compact the conversation"
+            },
+            {
+              "name": "shake",
+              "source": "builtin",
+              "description": "Shake heavy content out of the conversation context"
+            },
+            {
+              "name": "handoff",
+              "source": "builtin",
+              "description": "Summarize the session into a handoff document and compact in place"
+            },
+            {
+              "name": "seance",
+              "source": "builtin",
+              "description": "Consult a saved session without resuming it",
+              "terminalOnly": true
+            },
+            {
+              "name": "resume",
+              "source": "builtin",
+              "description": "Resume a different session",
+              "terminalOnly": true
+            },
+            {
+              "name": "pin",
+              "source": "builtin",
+              "description": "Pin or unpin a session at the top of the resume list"
+            },
+            {
+              "name": "unpin",
+              "source": "builtin",
+              "description": "Unpin a session from the top of the resume list"
+            },
+            {
+              "name": "btw",
+              "source": "builtin",
+              "description": "Ask a side question, or browse this session's BTW history",
+              "terminalOnly": true
+            },
+            {
+              "name": "tan",
+              "source": "builtin",
+              "description": "Run a full background agent on tangential work",
+              "terminalOnly": true
+            },
+            {
+              "name": "omfg",
+              "source": "builtin",
+              "description": "Forge a TTSR rule from a complaint to stop a recurring behavior",
+              "terminalOnly": true
+            },
+            {
+              "name": "cleanse",
+              "source": "builtin",
+              "description": "Detect and fix project diagnostics with weighted parallel subagents",
+              "terminalOnly": true
+            },
+            {
+              "name": "retry",
+              "source": "builtin",
+              "description": "Retry the last failed agent turn"
+            },
+            {
+              "name": "debug",
+              "source": "builtin",
+              "description": "Open debug tools selector",
+              "terminalOnly": true
+            },
+            {
+              "name": "memory",
+              "source": "builtin",
+              "description": "Manage memory"
+            },
+            {
+              "name": "rename",
+              "source": "builtin",
+              "description": "Rename the current session (omit title to generate)"
+            },
+            {
+              "name": "move",
+              "source": "builtin",
+              "description": "Move the current session to a different directory"
+            },
+            {
+              "name": "wt",
+              "source": "builtin",
+              "description": "Move this session into a new worktree, changes included"
+            },
+            {
+              "name": "add-dir",
+              "source": "builtin",
+              "description": "Add a workspace directory to this session"
+            },
+            {
+              "name": "remove-dir",
+              "source": "builtin",
+              "description": "Remove a workspace directory from this session"
+            },
+            {
+              "name": "dirs",
+              "source": "builtin",
+              "description": "List this session's workspace directories"
+            },
+            {
+              "name": "exit",
+              "source": "builtin",
+              "description": "Exit the application",
+              "terminalOnly": true
+            },
+            {
+              "name": "restart",
+              "source": "builtin",
+              "description": "Restart omp with the same launch flags, resuming this session and its running subagents",
+              "terminalOnly": true
+            },
+            {
+              "name": "marketplace",
+              "source": "builtin",
+              "description": "Manage plugins from marketplaces"
+            },
+            {
+              "name": "plugins",
+              "source": "builtin",
+              "description": "Manage plugins"
+            },
+            {
+              "name": "reload-plugins",
+              "source": "builtin",
+              "description": "Reload all plugins"
+            },
+            {
+              "name": "skills",
+              "source": "builtin",
+              "description": "Search, install, and update skills from the skills.omp.sh registry",
+              "terminalOnly": true
+            },
+            {
+              "name": "force",
+              "source": "builtin",
+              "description": "Force next turn to use a specific tool"
+            },
+            {
+              "name": "live",
+              "source": "builtin",
+              "description": "Realtime voice mode: the terminal's /live opens it; on, off or status where a host runs calls"
+            },
+            {
+              "name": "record",
+              "source": "builtin",
+              "description": "Start or stop recording this screen to a replayable file (omp play)",
+              "terminalOnly": true
+            },
+            {
+              "name": "pause",
+              "source": "builtin",
+              "description": "Freeze all agents (main, subagents, advisor) until resumed",
+              "terminalOnly": true
+            },
+            {
+              "name": "forget-approvals",
+              "source": "builtin",
+              "description": "Forget every file and folder approval Ask and remember has recorded"
+            },
+            {
+              "name": "quit",
+              "source": "builtin",
+              "description": "Quit the application",
+              "terminalOnly": true
+            },
+            {
+              "name": "whoami",
+              "source": "extension",
+              "description": "Copy session ID"
+            },
+            {
+              "name": "autoresearch",
+              "source": "extension",
+              "description": "Toggle builtin autoresearch mode, or pass off / clear, or a goal message."
+            },
+            {
+              "name": "skill:agent-secrets",
+              "source": "skill",
+              "description": "Use when a command needs a token, a key or a password, when you store a secret for agents, before you say that a service or an API is out of reach, and when an instruction names `agent-secrets`."
+            },
+            {
+              "name": "skill:asd-ste100",
+              "source": "skill",
+              "description": "Use when English text must be read with no human to resolve ambiguity (tool descriptions, error messages, agent instructions, system prompts, status reports), reads as dense or easy to misparse, or ne\n… truncated"
+            },
+            {
+              "name": "skill:asking-well",
+              "source": "skill",
+              "description": "Use when preparing a question, approval request or required action for a person in Dispatch, or deciding whether their answer is needed."
+            },
+            {
+              "name": "skill:dispatch-first",
+              "source": "skill",
+              "description": "Use when a session has the dispatch command."
+            },
+            {
+              "name": "skill:dispatch-writing-specs",
+              "source": "skill",
+              "description": "Use when writing or changing a spec or its implementation plan in a session with Dispatch."
+            },
+            {
+              "name": "skill:envoy",
+              "source": "skill",
+              "description": "Use when you message or reply to another agent session, find a session id or whether a session is live, subscribe to a topic (pull request, CI, Dispatch, Slack), publish to a role or team, or wait for\n… truncated"
+            },
+            {
+              "name": "skill:plain-words",
+              "source": "skill",
+              "description": "Use when you are about to send or publish text a person reads (an ask, spec, comment, message, pull-request body, commit message, report or status update), answer a person's question, or hand a draft \n… truncated"
+            },
+            {
+              "name": "skill:thermonuclear-code-quality",
+              "source": "skill",
+              "description": "Use when asked for a thermonuclear code-quality review or a deep maintainability audit of a branch or PR diff, or to review abstraction quality, oversized files or ad-hoc branching growth."
+            },
+            {
+              "name": "skill:thermonuclear-deep-review",
+              "source": "skill",
+              "description": "Use when asked for a thermonuclear or deep review, or for a security and correctness audit, of a branch or PR diff."
+            },
+            {
+              "name": "skill:using-dispatch",
+              "source": "skill",
+              "description": "Use when searching Dispatch for existing work, recording accepted work, choosing a record, reporting results, keeping a wait visible or checking who a write notifies."
+            },
+            {
+              "name": "init",
+              "source": "prompt",
+              "description": "Generate AGENTS.md for current codebase"
+            }
+          ],
+          "kind": "commands",
+          "seq": 1797588186269137,
+          "v": 1
+        }
+      ],
+      "session_id": "01a2889a-e3d5-7631-91f9-093ce46770db",
+      "v": 1,
+      "conversation": {
+        "id": "session:01a2889a-e3d5-7631-91f9-093ce46770db",
+        "kind": "conversation",
+        "seq": 1797588186269002,
+        "v": 1
+      },
+      "earlier": null,
+      "unwatchedThrough": 1797588186269134
+    }
+  ],
+  "live": [
+    {
+      "id": "session:01a2889a-e3d5-7631-91f9-093ce46770db",
+      "kind": "conversation",
+      "seq": 1797588186269002,
+      "v": 1
+    },
+    {
+      "running": false,
+      "stoppable": true,
+      "kind": "turn",
+      "seq": 1797588186269135,
+      "v": 1
+    },
+    {
+      "model": "anthropic/claude-haiku-4-5",
+      "models": [
+        "anthropic/claude-fable-5",
+        "anthropic/claude-fable-5-1",
+        "anthropic/claude-fable-5-2",
+        "anthropic/claude-haiku-4-5",
+        "anthropic/claude-haiku-4-5-20251001",
+        "anthropic/claude-haiku-5-5",
+        "anthropic/claude-mythos-5",
+        "anthropic/claude-mythos-5-1",
+        "anthropic/claude-mythos-5-2",
+        "anthropic/claude-opus-4-5",
+        "anthropic/claude-opus-4-5-20251101",
+        "anthropic/claude-opus-4-6",
+        "anthropic/claude-opus-4-7",
+        "anthropic/claude-opus-4-8",
+        "anthropic/claude-opus-5",
+        "anthropic/claude-opus-5-5",
+        "anthropic/claude-sonnet-4-5",
+        "anthropic/claude-sonnet-4-5-20250929",
+        "anthropic/claude-sonnet-4-6",
+        "anthropic/claude-sonnet-5",
+        "anthropic/claude-sonnet-5-5",
+        "anthropic/anthropic/claude-fable-5",
+        "anthropic/anthropic/claude-fable-5-1",
+        "anthropic/anthropic/claude-fable-5-2",
+        "anthropic/anthropic/claude-haiku-4-5",
+        "anthropic/anthropic/claude-haiku-4-5-20251001",
+        "anthropic/anthropic/claude-haiku-5-5",
+        "anthropic/anthropic/claude-opus-4-5",
+        "anthropic/anthropic/claude-opus-4-5-20251101",
+        "anthropic/anthropic/claude-opus-4-6",
+        "anthropic/anthropic/claude-opus-4-7",
+        "anthropic/anthropic/claude-opus-4-8",
+        "anthropic/anthropic/claude-opus-5",
+        "anthropic/anthropic/claude-opus-5-5",
+        "anthropic/anthropic/claude-sonnet-4-6",
+        "anthropic/anthropic/claude-sonnet-5",
+        "anthropic/anthropic/claude-sonnet-5-5",
+        "anthropic/astra-preview/chat-latest",
+        "anthropic/astra-preview/gpt-4.1",
+        "anthropic/astra-preview/gpt-4.1-2025-04-14",
+        "anthropic/astra-preview/gpt-4.1-mini",
+        "anthropic/astra-preview/gpt-4.1-mini-2025-04-14",
+        "anthropic/astra-preview/gpt-4o",
+        "anthropic/astra-preview/gpt-4o-2024-08-06",
+        "anthropic/astra-preview/gpt-4o-2024-11-20",
+        "anthropic/astra-preview/gpt-4o-mini",
+        "anthropic/astra-preview/gpt-4o-mini-2024-07-18",
+        "anthropic/astra-preview/gpt-5-search-api",
+        "anthropic/astra-preview/gpt-5-search-api-2025-10-14",
+        "anthropic/astra-preview/gpt-5.1",
+        "anthropic/astra-preview/gpt-5.1-2025-11-13",
+        "anthropic/astra-preview/gpt-5.2",
+        "anthropic/astra-preview/gpt-5.2-2025-12-11",
+        "anthropic/astra-preview/gpt-5.2-pro",
+        "anthropic/astra-preview/gpt-5.2-pro-2025-12-11",
+        "anthropic/astra-preview/gpt-5.3-codex",
+        "anthropic/astra-preview/gpt-5.4",
+        "anthropic/astra-preview/gpt-5.4-2026-03-05",
+        "anthropic/astra-preview/gpt-5.4-mini",
+        "anthropic/astra-preview/gpt-5.4-mini-2026-03-17",
+        "anthropic/astra-preview/gpt-5.4-nano",
+        "anthropic/astra-preview/gpt-5.4-nano-2026-03-17",
+        "anthropic/astra-preview/gpt-5.4-pro",
+        "anthropic/astra-preview/gpt-5.4-pro-2026-03-05",
+        "anthropic/astra-preview/gpt-5.5",
+        "anthropic/astra-preview/gpt-5.5-2026-04-23",
+        "anthropic/astra-preview/gpt-5.5-pro",
+        "anthropic/astra-preview/gpt-5.5-pro-2026-04-23",
+        "anthropic/astra-preview/gpt-5.6-luna",
+        "anthropic/astra-preview/gpt-5.6-sol",
+        "anthropic/astra-preview/gpt-5.6-terra",
+        "anthropic/astra-preview/gpt-6-astra",
+        "anthropic/astra-preview/gpt-6-astra-healthcare",
+        "anthropic/astra-preview/gpt-6-luna",
+        "anthropic/astra-preview/gpt-6-luna-healthcare",
+        "anthropic/astra-preview/gpt-6-sol",
+        "anthropic/astra-preview/gpt-6.1-sol",
+        "anthropic/astra-preview/gpt-6.1-sol-healthcare",
+        "anthropic/astra-preview/gpt-6.1-terra",
+        "anthropic/astra-preview/gpt-6.1-terra-healthcare",
+        "anthropic/astra-preview/gpt-6.2-astra",
+        "anthropic/astra-preview/gpt-6.2-astra-healthcare",
+        "anthropic/astra-preview/gpt-6.2-sol",
+        "anthropic/astra-preview/gpt-6.2-sol-healthcare",
+        "anthropic/astra-preview/gpt-6.3-astra",
+        "anthropic/astra-preview/gpt-6.3-astra-healthcare",
+        "anthropic/astra-preview/gpt-audio",
+        "anthropic/astra-preview/gpt-audio-1.5",
+        "anthropic/astra-preview/gpt-audio-2025-08-28",
+        "anthropic/astra-preview/gpt-audio-mini",
+        "anthropic/astra-preview/gpt-audio-mini-2025-12-15",
+        "anthropic/claude-fable-5-2-write-priced",
+        "anthropic/claude-opus-5-5-cvp",
+        "anthropic/claude-opus-5-5-hdo-v2-write-priced",
+        "anthropic/claude-sonnet-5-5-hdo-v2-uncached",
+        "anthropic/claude-sonnet-5-5-hdo-v2-write-priced",
+        "anthropic/deep-research-pro-preview-12-2025",
+        "anthropic/gateway-probe/stream",
+        "anthropic/gemini-3.1-pro-preview-customtools",
+        "anthropic/gemini-4-argon",
+        "anthropic/gemini-4-carbon",
+        "anthropic/gemini-4-hydrogen",
+        "anthropic/gemini-4-neon",
+        "anthropic/gemini-robotics-er-2-preview",
+        "anthropic/google/gemma-4-26b-a4b-it-maas",
+        "anthropic/gpt-5.6",
+        "anthropic/gpt-5.6-sol",
+        "anthropic/gpt-6-astra",
+        "anthropic/gpt-6-luna",
+        "anthropic/gpt-6.1-sol",
+        "anthropic/gpt-6.1-sol-flex",
+        "anthropic/gpt-6.1-sol-flex-only",
+        "anthropic/gpt-6.1-terra",
+        "anthropic/gpt-6.2-astra",
+        "anthropic/gpt-6.2-sol",
+        "anthropic/kimi-k3.1-pro",
+        "anthropic/kimi-k3.1-pro-billed-priced",
+        "anthropic/medlm-large",
+        "anthropic/medlm-medium",
+        "anthropic/openai/chat-latest",
+        "anthropic/openai/gpt-4.1",
+        "anthropic/openai/gpt-4.1-2025-04-14",
+        "anthropic/openai/gpt-4.1-mini",
+        "anthropic/openai/gpt-4.1-mini-2025-04-14",
+        "anthropic/openai/gpt-4o",
+        "anthropic/openai/gpt-4o-2024-08-06",
+        "anthropic/openai/gpt-4o-2024-11-20",
+        "anthropic/openai/gpt-4o-mini",
+        "anthropic/openai/gpt-4o-mini-2024-07-18",
+        "anthropic/openai/gpt-5-search-api",
+        "anthropic/openai/gpt-5-search-api-2025-10-14",
+        "anthropic/openai/gpt-5.1",
+        "anthropic/openai/gpt-5.1-2025-11-13",
+        "anthropic/openai/gpt-5.2",
+        "anthropic/openai/gpt-5.2-2025-12-11",
+        "anthropic/openai/gpt-5.2-pro",
+        "anthropic/openai/gpt-5.2-pro-2025-12-11",
+        "anthropic/openai/gpt-5.3-codex",
+        "anthropic/openai/gpt-5.4",
+        "anthropic/openai/gpt-5.4-2026-03-05",
+        "anthropic/openai/gpt-5.4-mini",
+        "anthropic/openai/gpt-5.4-mini-2026-03-17",
+        "anthropic/openai/gpt-5.4-nano",
+        "anthropic/openai/gpt-5.4-nano-2026-03-17",
+        "anthropic/openai/gpt-5.4-pro",
+        "anthropic/openai/gpt-5.4-pro-2026-03-05",
+        "anthropic/openai/gpt-5.5",
+        "anthropic/openai/gpt-5.5-2026-04-23",
+        "anthropic/openai/gpt-5.5-pro",
+        "anthropic/openai/gpt-5.5-pro-2026-04-23",
+        "anthropic/openai/gpt-5.6",
+        "anthropic/openai/gpt-5.6-luna",
+        "anthropic/openai/gpt-5.6-sol",
+        "anthropic/openai/gpt-5.6-terra",
+        "anthropic/openai/gpt-6-astra",
+        "anthropic/openai/gpt-6-astra-healthcare",
+        "anthropic/openai/gpt-6-luna",
+        "anthropic/openai/gpt-6-luna-healthcare",
+        "anthropic/openai/gpt-6-sol",
+        "anthropic/openai/gpt-6.1-sol",
+        "anthropic/openai/gpt-6.1-sol-flex",
+        "anthropic/openai/gpt-6.1-sol-flex-only",
+        "anthropic/openai/gpt-6.1-sol-healthcare",
+        "anthropic/openai/gpt-6.1-terra",
+        "anthropic/openai/gpt-6.1-terra-healthcare",
+        "anthropic/openai/gpt-6.2-astra",
+        "anthropic/openai/gpt-6.2-astra-healthcare",
+        "anthropic/openai/gpt-6.2-astra-write-priced",
+        "anthropic/openai/gpt-6.2-sol",
+        "anthropic/openai/gpt-6.2-sol-healthcare",
+        "anthropic/openai/gpt-6.2-sol-write-priced",
+        "anthropic/openai/gpt-6.3-astra",
+        "anthropic/openai/gpt-6.3-astra-healthcare",
+        "anthropic/openai/gpt-audio",
+        "anthropic/openai/gpt-audio-1.5",
+        "anthropic/openai/gpt-audio-2025-08-28",
+        "anthropic/openai/gpt-audio-mini",
+        "anthropic/openai/gpt-audio-mini-2025-12-15",
+        "anthropic/openai/gpt-live-1.1",
+        "anthropic/pbc/claude-fable-5",
+        "anthropic/pbc/claude-fable-5-1",
+        "anthropic/pbc/claude-fable-5-2",
+        "anthropic/pbc/claude-haiku-4-5",
+        "anthropic/pbc/claude-haiku-4-5-20251001",
+        "anthropic/pbc/claude-haiku-5-5",
+        "anthropic/pbc/claude-mythos-5-1",
+        "anthropic/pbc/claude-mythos-5-2",
+        "anthropic/pbc/claude-opus-4-5",
+        "anthropic/pbc/claude-opus-4-5-20251101",
+        "anthropic/pbc/claude-opus-4-6",
+        "anthropic/pbc/claude-opus-4-7",
+        "anthropic/pbc/claude-opus-4-8",
+        "anthropic/pbc/claude-opus-5",
+        "anthropic/pbc/claude-opus-5-5",
+        "anthropic/pbc/claude-sonnet-4-6",
+        "anthropic/pbc/claude-sonnet-5",
+        "anthropic/pbc/claude-sonnet-5-5",
+        "anthropic/pbc/default/claude-fable-5",
+        "anthropic/pbc/default/claude-fable-5-1",
+        "anthropic/pbc/default/claude-fable-5-2",
+        "anthropic/pbc/default/claude-haiku-4-5",
+        "anthropic/pbc/default/claude-haiku-4-5-20251001",
+        "anthropic/pbc/default/claude-haiku-5-5",
+        "anthropic/pbc/default/claude-opus-4-5",
+        "anthropic/pbc/default/claude-opus-4-5-20251101",
+        "anthropic/pbc/default/claude-opus-4-6",
+        "anthropic/pbc/default/claude-opus-4-7",
+        "anthropic/pbc/default/claude-opus-4-8",
+        "anthropic/pbc/default/claude-opus-5",
+        "anthropic/pbc/default/claude-opus-5-5",
+        "anthropic/pbc/default/claude-sonnet-4-6",
+        "anthropic/pbc/default/claude-sonnet-5",
+        "anthropic/pbc/default/claude-sonnet-5-5",
+        "anthropic/vertex_ai/deep-research-pro-preview-12-2025",
+        "anthropic/vertex_ai/gemini-2.5-computer-use-preview-10-2025",
+        "anthropic/vertex_ai/gemini-3-flash-preview",
+        "anthropic/vertex_ai/gemini-3-pro-preview",
+        "anthropic/vertex_ai/gemini-3.1-flash-lite",
+        "anthropic/vertex_ai/gemini-3.1-pro-preview",
+        "anthropic/vertex_ai/gemini-3.1-pro-preview-customtools",
+        "anthropic/vertex_ai/gemini-3.5-flash",
+        "anthropic/vertex_ai/gemini-3.5-flash-lite",
+        "anthropic/vertex_ai/gemini-3.6-flash",
+        "anthropic/vertex_ai/gemini-3.7-flash",
+        "anthropic/vertex_ai/gemini-3.8-flash",
+        "anthropic/vertex_ai/gemini-4-argon",
+        "anthropic/vertex_ai/gemini-4-carbon",
+        "anthropic/vertex_ai/gemini-4-hydrogen",
+        "anthropic/vertex_ai/gemini-4-neon",
+        "anthropic/vertex_ai/gemini-robotics-er-2-preview",
+        "anthropic/vertex_ai/google/gemma-4-26b-a4b-it-maas",
+        "anthropic/vertex_ai/medlm-large",
+        "anthropic/vertex_ai/medlm-medium"
+      ],
+      "reported": true,
+      "thinking": {
+        "level": "high",
+        "levels": ["off", "auto", "minimal", "low", "medium", "high", "xhigh"]
+      },
+      "kind": "settings",
+      "seq": 1797588186269112,
+      "v": 1
+    },
+    {
+      "kind": "context",
+      "contextWindow": 200000,
+      "tokens": 12114,
+      "interval": 4,
+      "at": 1797588193521,
+      "readAt": 1797588193270,
+      "seq": 1797588186269136,
+      "v": 1
+    },
+    {
+      "commands": [
+        {
+          "name": "security",
+          "source": "builtin",
+          "description": "Plan, run, inspect, import, and compare OMP-native security scans"
+        },
+        {
+          "name": "settings",
+          "source": "builtin",
+          "description": "Open settings menu",
+          "terminalOnly": true
+        },
+        {
+          "name": "setup",
+          "source": "builtin",
+          "description": "Open provider setup",
+          "terminalOnly": true
+        },
+        {
+          "name": "plan",
+          "source": "builtin",
+          "description": "Toggle plan mode (agent plans before executing)",
+          "terminalOnly": true
+        },
+        {
+          "name": "plan-review",
+          "source": "builtin",
+          "description": "Re-open the plan review for the latest plan (plan mode only)",
+          "terminalOnly": true
+        },
+        {
+          "name": "vibe",
+          "source": "builtin",
+          "description": "Toggle vibe mode (direct persistent fast/good worker sessions; read-only toolset)",
+          "terminalOnly": true
+        },
+        {
+          "name": "goal",
+          "source": "builtin",
+          "description": "Toggle goal mode (persistent autonomous objective for this session)",
+          "terminalOnly": true
+        },
+        {
+          "name": "guided-goal",
+          "source": "builtin",
+          "description": "Have the agent interview you in chat, then set up goal mode",
+          "terminalOnly": true
+        },
+        {
+          "name": "loop",
+          "source": "builtin",
+          "description": "Toggle loop mode. While enabled, the next prompt you send re-submits after every yield. Bound it with a count/duration, or gate it with `--until '<cmd>'` / `--while '<cmd>'` — the command's exit statu\n… truncated",
+          "terminalOnly": true
+        },
+        {
+          "name": "queue",
+          "source": "builtin",
+          "description": "Queue a message for after the agent yields",
+          "terminalOnly": true
+        },
+        {
+          "name": "model",
+          "source": "builtin",
+          "description": "Show current model selection"
+        },
+        {
+          "name": "switch",
+          "source": "builtin",
+          "description": "Switch model for this session only"
+        },
+        {
+          "name": "fast",
+          "source": "builtin",
+          "description": "Toggle fast mode"
+        },
+        {
+          "name": "slow",
+          "source": "builtin",
+          "description": "Toggle slow mode"
+        },
+        {
+          "name": "skillful",
+          "source": "builtin",
+          "description": "Toggle skill listing"
+        },
+        {
+          "name": "extended-context",
+          "source": "builtin",
+          "description": "Toggle extended context"
+        },
+        {
+          "name": "computer",
+          "source": "builtin",
+          "description": "Toggle computer use"
+        },
+        {
+          "name": "ratchet",
+          "source": "builtin",
+          "description": "Build (or reuse) an eval for an LLM flow, then hillclimb it unattended"
+        },
+        {
+          "name": "prewalk",
+          "source": "builtin",
+          "description": "Arm, restart, or cancel prewalk"
+        },
+        {
+          "name": "modelpreset",
+          "source": "builtin",
+          "description": "Manage model presets"
+        },
+        {
+          "name": "effort",
+          "source": "builtin",
+          "description": "Set or show reasoning effort (thinking level, intelligence)"
+        },
+        {
+          "name": "advisor",
+          "source": "builtin",
+          "description": "Toggle advisor"
+        },
+        {
+          "name": "export",
+          "source": "builtin",
+          "description": "Export session to HTML file"
+        },
+        {
+          "name": "trace",
+          "source": "builtin",
+          "description": "Open this session's trace in the stats dashboard"
+        },
+        {
+          "name": "dump",
+          "source": "builtin",
+          "description": "Return full transcript as plain text, with LLM request JSON path"
+        },
+        {
+          "name": "share",
+          "source": "builtin",
+          "description": "Share session via an encrypted link (share server or secret gist)"
+        },
+        {
+          "name": "collab",
+          "source": "builtin",
+          "description": "Share this session live via a relay",
+          "terminalOnly": true
+        },
+        {
+          "name": "join",
+          "source": "builtin",
+          "description": "Join a shared collab session",
+          "terminalOnly": true
+        },
+        {
+          "name": "leave",
+          "source": "builtin",
+          "description": "Leave the collab session",
+          "terminalOnly": true
+        },
+        {
+          "name": "browser",
+          "source": "builtin",
+          "description": "Toggle browser eval-prelude headless vs visible mode"
+        },
+        {
+          "name": "copy",
+          "source": "builtin",
+          "description": "Pick text or code from the conversation to copy",
+          "terminalOnly": true
+        },
+        {
+          "name": "open",
+          "source": "builtin",
+          "description": "Open the last link from the conversation in your browser (or pick one with /copy)",
+          "terminalOnly": true
+        },
+        {
+          "name": "todo",
+          "source": "builtin",
+          "description": "Manage todos"
+        },
+        {
+          "name": "session",
+          "source": "builtin",
+          "description": "Show or configure the current session"
+        },
+        {
+          "name": "jobs",
+          "source": "builtin",
+          "description": "Show background jobs"
+        },
+        {
+          "name": "usage",
+          "source": "builtin",
+          "description": "Show token usage"
+        },
+        {
+          "name": "stats",
+          "source": "builtin",
+          "description": "Launch the local stats dashboard"
+        },
+        {
+          "name": "changelog",
+          "source": "builtin",
+          "description": "Show changelog"
+        },
+        {
+          "name": "hotkeys",
+          "source": "builtin",
+          "description": "Show all keyboard shortcuts",
+          "terminalOnly": true
+        },
+        {
+          "name": "tools",
+          "source": "builtin",
+          "description": "Show available tools"
+        },
+        {
+          "name": "context",
+          "source": "builtin",
+          "description": "Show context usage"
+        },
+        {
+          "name": "extensions",
+          "source": "builtin",
+          "description": "Open Extension Control Center dashboard",
+          "terminalOnly": true
+        },
+        {
+          "name": "agents",
+          "source": "builtin",
+          "description": "Open the agents hub (per-agent model, prewalk, and advisor)",
+          "terminalOnly": true
+        },
+        {
+          "name": "git",
+          "source": "builtin",
+          "description": "Open the git UI (split diff viewer, staging, commit composer)",
+          "terminalOnly": true
+        },
+        {
+          "name": "local",
+          "source": "builtin",
+          "description": "Open a session local:// file in $EDITOR (picker when no name given)",
+          "terminalOnly": true
+        },
+        {
+          "name": "hub",
+          "source": "builtin",
+          "description": "Open the live Agent Hub (subagents, including finished ones)",
+          "terminalOnly": true
+        },
+        {
+          "name": "branch",
+          "source": "builtin",
+          "description": "Rewind to a previous message, keeping the old path as a branch",
+          "terminalOnly": true
+        },
+        {
+          "name": "fork",
+          "source": "builtin",
+          "description": "Fork this session, or open it in a multiplexer pane or window",
+          "terminalOnly": true
+        },
+        {
+          "name": "tree",
+          "source": "builtin",
+          "description": "Navigate session tree (switch branches)",
+          "terminalOnly": true
+        },
+        {
+          "name": "login",
+          "source": "builtin",
+          "description": "Login with OAuth provider",
+          "terminalOnly": true
+        },
+        {
+          "name": "logout",
+          "source": "builtin",
+          "description": "Logout from OAuth provider",
+          "terminalOnly": true
+        },
+        {
+          "name": "mcp",
+          "source": "builtin",
+          "description": "Manage MCP servers"
+        },
+        {
+          "name": "ssh",
+          "source": "builtin",
+          "description": "Manage SSH connections"
+        },
+        {
+          "name": "new",
+          "source": "builtin",
+          "description": "Start a new session",
+          "terminalOnly": true
+        },
+        {
+          "name": "fresh",
+          "source": "builtin",
+          "description": "Reset provider stream state without changing the local transcript"
+        },
+        {
+          "name": "clear",
+          "source": "builtin",
+          "description": "Clear the conversation context in place, keeping the session",
+          "terminalOnly": true
+        },
+        {
+          "name": "delete",
+          "source": "builtin",
+          "description": "Delete the current session and start a new one",
+          "terminalOnly": true
+        },
+        {
+          "name": "compact",
+          "source": "builtin",
+          "description": "Compact the conversation"
+        },
+        {
+          "name": "shake",
+          "source": "builtin",
+          "description": "Shake heavy content out of the conversation context"
+        },
+        {
+          "name": "handoff",
+          "source": "builtin",
+          "description": "Summarize the session into a handoff document and compact in place"
+        },
+        {
+          "name": "seance",
+          "source": "builtin",
+          "description": "Consult a saved session without resuming it",
+          "terminalOnly": true
+        },
+        {
+          "name": "resume",
+          "source": "builtin",
+          "description": "Resume a different session",
+          "terminalOnly": true
+        },
+        {
+          "name": "pin",
+          "source": "builtin",
+          "description": "Pin or unpin a session at the top of the resume list"
+        },
+        {
+          "name": "unpin",
+          "source": "builtin",
+          "description": "Unpin a session from the top of the resume list"
+        },
+        {
+          "name": "btw",
+          "source": "builtin",
+          "description": "Ask a side question, or browse this session's BTW history",
+          "terminalOnly": true
+        },
+        {
+          "name": "tan",
+          "source": "builtin",
+          "description": "Run a full background agent on tangential work",
+          "terminalOnly": true
+        },
+        {
+          "name": "omfg",
+          "source": "builtin",
+          "description": "Forge a TTSR rule from a complaint to stop a recurring behavior",
+          "terminalOnly": true
+        },
+        {
+          "name": "cleanse",
+          "source": "builtin",
+          "description": "Detect and fix project diagnostics with weighted parallel subagents",
+          "terminalOnly": true
+        },
+        {
+          "name": "retry",
+          "source": "builtin",
+          "description": "Retry the last failed agent turn"
+        },
+        {
+          "name": "debug",
+          "source": "builtin",
+          "description": "Open debug tools selector",
+          "terminalOnly": true
+        },
+        {
+          "name": "memory",
+          "source": "builtin",
+          "description": "Manage memory"
+        },
+        {
+          "name": "rename",
+          "source": "builtin",
+          "description": "Rename the current session (omit title to generate)"
+        },
+        {
+          "name": "move",
+          "source": "builtin",
+          "description": "Move the current session to a different directory"
+        },
+        {
+          "name": "wt",
+          "source": "builtin",
+          "description": "Move this session into a new worktree, changes included"
+        },
+        {
+          "name": "add-dir",
+          "source": "builtin",
+          "description": "Add a workspace directory to this session"
+        },
+        {
+          "name": "remove-dir",
+          "source": "builtin",
+          "description": "Remove a workspace directory from this session"
+        },
+        {
+          "name": "dirs",
+          "source": "builtin",
+          "description": "List this session's workspace directories"
+        },
+        {
+          "name": "exit",
+          "source": "builtin",
+          "description": "Exit the application",
+          "terminalOnly": true
+        },
+        {
+          "name": "restart",
+          "source": "builtin",
+          "description": "Restart omp with the same launch flags, resuming this session and its running subagents",
+          "terminalOnly": true
+        },
+        {
+          "name": "marketplace",
+          "source": "builtin",
+          "description": "Manage plugins from marketplaces"
+        },
+        {
+          "name": "plugins",
+          "source": "builtin",
+          "description": "Manage plugins"
+        },
+        {
+          "name": "reload-plugins",
+          "source": "builtin",
+          "description": "Reload all plugins"
+        },
+        {
+          "name": "skills",
+          "source": "builtin",
+          "description": "Search, install, and update skills from the skills.omp.sh registry",
+          "terminalOnly": true
+        },
+        {
+          "name": "force",
+          "source": "builtin",
+          "description": "Force next turn to use a specific tool"
+        },
+        {
+          "name": "live",
+          "source": "builtin",
+          "description": "Realtime voice mode: the terminal's /live opens it; on, off or status where a host runs calls"
+        },
+        {
+          "name": "record",
+          "source": "builtin",
+          "description": "Start or stop recording this screen to a replayable file (omp play)",
+          "terminalOnly": true
+        },
+        {
+          "name": "pause",
+          "source": "builtin",
+          "description": "Freeze all agents (main, subagents, advisor) until resumed",
+          "terminalOnly": true
+        },
+        {
+          "name": "forget-approvals",
+          "source": "builtin",
+          "description": "Forget every file and folder approval Ask and remember has recorded"
+        },
+        {
+          "name": "quit",
+          "source": "builtin",
+          "description": "Quit the application",
+          "terminalOnly": true
+        },
+        {
+          "name": "whoami",
+          "source": "extension",
+          "description": "Copy session ID"
+        },
+        {
+          "name": "autoresearch",
+          "source": "extension",
+          "description": "Toggle builtin autoresearch mode, or pass off / clear, or a goal message."
+        },
+        {
+          "name": "skill:agent-secrets",
+          "source": "skill",
+          "description": "Use when a command needs a token, a key or a password, when you store a secret for agents, before you say that a service or an API is out of reach, and when an instruction names `agent-secrets`."
+        },
+        {
+          "name": "skill:asd-ste100",
+          "source": "skill",
+          "description": "Use when English text must be read with no human to resolve ambiguity (tool descriptions, error messages, agent instructions, system prompts, status reports), reads as dense or easy to misparse, or ne\n… truncated"
+        },
+        {
+          "name": "skill:asking-well",
+          "source": "skill",
+          "description": "Use when preparing a question, approval request or required action for a person in Dispatch, or deciding whether their answer is needed."
+        },
+        {
+          "name": "skill:dispatch-first",
+          "source": "skill",
+          "description": "Use when a session has the dispatch command."
+        },
+        {
+          "name": "skill:dispatch-writing-specs",
+          "source": "skill",
+          "description": "Use when writing or changing a spec or its implementation plan in a session with Dispatch."
+        },
+        {
+          "name": "skill:envoy",
+          "source": "skill",
+          "description": "Use when you message or reply to another agent session, find a session id or whether a session is live, subscribe to a topic (pull request, CI, Dispatch, Slack), publish to a role or team, or wait for\n… truncated"
+        },
+        {
+          "name": "skill:plain-words",
+          "source": "skill",
+          "description": "Use when you are about to send or publish text a person reads (an ask, spec, comment, message, pull-request body, commit message, report or status update), answer a person's question, or hand a draft \n… truncated"
+        },
+        {
+          "name": "skill:thermonuclear-code-quality",
+          "source": "skill",
+          "description": "Use when asked for a thermonuclear code-quality review or a deep maintainability audit of a branch or PR diff, or to review abstraction quality, oversized files or ad-hoc branching growth."
+        },
+        {
+          "name": "skill:thermonuclear-deep-review",
+          "source": "skill",
+          "description": "Use when asked for a thermonuclear or deep review, or for a security and correctness audit, of a branch or PR diff."
+        },
+        {
+          "name": "skill:using-dispatch",
+          "source": "skill",
+          "description": "Use when searching Dispatch for existing work, recording accepted work, choosing a record, reporting results, keeping a wait visible or checking who a write notifies."
+        },
+        {
+          "name": "init",
+          "source": "prompt",
+          "description": "Generate AGENTS.md for current codebase"
+        }
+      ],
+      "kind": "commands",
+      "seq": 1797588186269137,
+      "v": 1
+    },
+    {
+      "kind": "replay-needed",
+      "seq": 1797588186269134,
+      "v": 1
+    },
+    {
+      "running": true,
+      "turnId": "7ce47788-358c-4039-9ff7-b1dd1dcb4692",
+      "stoppable": true,
+      "kind": "turn",
+      "seq": 1797588186269138,
+      "v": 1
+    },
+    {
+      "kind": "context",
+      "contextWindow": 200000,
+      "tokens": 12275,
+      "interval": 35,
+      "at": 1797588257061,
+      "readAt": 1797588257061,
+      "seq": 1797588186269139,
+      "v": 1
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588256837,
+        "id": "u1797588256837",
+        "historyTie": "9VrdQ0gSbX4tITsYs17OgTFo2EUfAnfwo9VYdX9f--Q",
+        "parts": [
+          {
+            "text": "Make a to-do list of three items with your own to-do tool: 1) print the date, 2) count the files in this directory, 3) write a one-line summary. Then, in one call, start two subagents at once: one runs `date`, the other counts the files here with `ls | wc -l`. Mark each item done as it finishes, then answer with the one-line summary.",
+            "type": "text"
+          }
+        ],
+        "role": "user",
+        "streaming": false
+      },
+      "seq": 1797588186269140,
+      "v": 1,
+      "publishedAt": 1797588257068,
+      "relayedAt": 1797588257068
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269141,
+      "v": 1,
+      "publishedAt": 1797588258330,
+      "relayedAt": 1797588258331
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269144,
+      "v": 1,
+      "publishedAt": 1797588258463,
+      "relayedAt": 1797588258466
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269154,
+      "v": 1,
+      "publishedAt": 1797588258577,
+      "relayedAt": 1797588258577
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269159,
+      "v": 1,
+      "publishedAt": 1797588258691,
+      "relayedAt": 1797588258693
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269162,
+      "v": 1,
+      "publishedAt": 1797588258875,
+      "relayedAt": 1797588258876
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269171,
+      "v": 1,
+      "publishedAt": 1797588258992,
+      "relayedAt": 1797588258993
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel.",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269175,
+      "v": 1,
+      "publishedAt": 1797588259102,
+      "relayedAt": 1797588259103
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269180,
+      "v": 1,
+      "publishedAt": 1797588259205,
+      "relayedAt": 1797588259205
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.\n\nThe three items are:\n1) print the date",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269184,
+      "v": 1,
+      "publishedAt": 1797588259338,
+      "relayedAt": 1797588259342
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.\n\nThe three items are:\n1) print the date\n2) count the files in this directory\n3) write a on",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269189,
+      "v": 1,
+      "publishedAt": 1797588259448,
+      "relayedAt": 1797588259449
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.\n\nThe three items are:\n1) print the date\n2) count the files in this directory\n3) write a one-line summary\n\nI should init the todo list first",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269193,
+      "v": 1,
+      "publishedAt": 1797588259578,
+      "relayedAt": 1797588259581
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.\n\nThe three items are:\n1) print the date\n2) count the files in this directory\n3) write a one-line summary\n\nI should init the todo list first, then spawn the two subagents in paralle",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269195,
+      "v": 1,
+      "publishedAt": 1797588259729,
+      "relayedAt": 1797588259731
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.\n\nThe three items are:\n1) print the date\n2) count the files in this directory\n3) write a one-line summary\n\nI should init the todo list first, then spawn the two subagents in parallel.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_01SButmnYoj5snVQ4W7CF6RD",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269198,
+      "v": 1,
+      "publishedAt": 1797588259853,
+      "relayedAt": 1797588259854
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.\n\nThe three items are:\n1) print the date\n2) count the files in this directory\n3) write a one-line summary\n\nI should init the todo list first, then spawn the two subagents in parallel.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_01SButmnYoj5snVQ4W7CF6RD",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269200,
+      "v": 1,
+      "publishedAt": 1797588260043,
+      "relayedAt": 1797588260044
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.\n\nThe three items are:\n1) print the date\n2) count the files in this directory\n3) write a one-line summary\n\nI should init the todo list first, then spawn the two subagents in parallel.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_01SButmnYoj5snVQ4W7CF6RD",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269202,
+      "v": 1,
+      "publishedAt": 1797588260253,
+      "relayedAt": 1797588260254
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.\n\nThe three items are:\n1) print the date\n2) count the files in this directory\n3) write a one-line summary\n\nI should init the todo list first, then spawn the two subagents in parallel.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_01SButmnYoj5snVQ4W7CF6RD",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269207,
+      "v": 1,
+      "publishedAt": 1797588260640,
+      "relayedAt": 1797588260642
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.\n\nThe three items are:\n1) print the date\n2) count the files in this directory\n3) write a one-line summary\n\nI should init the todo list first, then spawn the two subagents in parallel.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{\n  \"op\": \"init\",\n  \"i\": \"Initialize work items\",\n  \"list\": [\n    {\n      \"phase\": \"Tasks\",\n      \"items\": [\n        \"print the date\",\n        \"count the files in this directory\",\n        \"write a one-line summary\"\n      ]\n    }\n  ]\n}",
+            "toolCallId": "toolu_01SButmnYoj5snVQ4W7CF6RD",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{\n  \"i\": \"\"\n}",
+            "toolCallId": "toolu_01JV2y9bCWGBNBPU5qgYZP7J",
+            "toolName": "task",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269226,
+      "v": 1,
+      "publishedAt": 1797588260965,
+      "relayedAt": 1797588260968
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.\n\nThe three items are:\n1) print the date\n2) count the files in this directory\n3) write a one-line summary\n\nI should init the todo list first, then spawn the two subagents in parallel.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{\n  \"op\": \"init\",\n  \"i\": \"Initialize work items\",\n  \"list\": [\n    {\n      \"phase\": \"Tasks\",\n      \"items\": [\n        \"print the date\",\n        \"count the files in this directory\",\n        \"write a one-line summary\"\n      ]\n    }\n  ]\n}",
+            "toolCallId": "toolu_01SButmnYoj5snVQ4W7CF6RD",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{\n  \"i\": \"\"\n}",
+            "toolCallId": "toolu_01JV2y9bCWGBNBPU5qgYZP7J",
+            "toolName": "task",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269233,
+      "v": 1,
+      "publishedAt": 1797588261516,
+      "relayedAt": 1797588261517
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.\n\nThe three items are:\n1) print the date\n2) count the files in this directory\n3) write a one-line summary\n\nI should init the todo list first, then spawn the two subagents in parallel.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{\n  \"op\": \"init\",\n  \"i\": \"Initialize work items\",\n  \"list\": [\n    {\n      \"phase\": \"Tasks\",\n      \"items\": [\n        \"print the date\",\n        \"count the files in this directory\",\n        \"write a one-line summary\"\n      ]\n    }\n  ]\n}",
+            "toolCallId": "toolu_01SButmnYoj5snVQ4W7CF6RD",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{\n  \"i\": \"\"\n}",
+            "toolCallId": "toolu_01JV2y9bCWGBNBPU5qgYZP7J",
+            "toolName": "task",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269260,
+      "v": 1,
+      "publishedAt": 1797588262464,
+      "relayedAt": 1797588262465
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588257078,
+        "id": "a1797588257078",
+        "historyTie": "Zwz1F34B7mxBUK0W2_pZQgPmKvxap6l5iFUHhDTG_1o",
+        "parts": [
+          {
+            "text": "The user wants me to:\n1. Create a to-do list with 3 items using the todo tool\n2. Start two subagents in parallel using the task tool\n3. Mark items done as they finish\n4. Answer with a one-line summary\n\nLet me start by initializing the todo list with init, then spawn the two subagents in parallel. I'll need to coordinate marking items done as results come in.\n\nThe three items are:\n1) print the date\n2) count the files in this directory\n3) write a one-line summary\n\nI should init the todo list first, then spawn the two subagents in parallel.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{\n  \"op\": \"init\",\n  \"i\": \"Initialize work items\",\n  \"list\": [\n    {\n      \"phase\": \"Tasks\",\n      \"items\": [\n        \"print the date\",\n        \"count the files in this directory\",\n        \"write a one-line summary\"\n      ]\n    }\n  ]\n}",
+            "toolCallId": "toolu_01SButmnYoj5snVQ4W7CF6RD",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{\n  \"i\": \"Run date and file count in parallel\",\n  \"context\": \"# Goal\\nRun two independent shell commands in parallel subagents and report results.\\n\\n# Tasks\\n1. Run `date` command\\n2. Count files in current directory with `ls | wc -l`\",\n  \"tasks\": [\n    {\n      \"task\": \"Execute `date` command and return the output\",\n      \"solutionSpace\": \"one fix: run date command\"\n    },\n    {\n      \"task\": \"Count files in current directory using `ls | wc -l` and return the count\",\n      \"solutionSpace\": \"one fix: count files in current directory\"\n    }\n  ]\n}",
+            "toolCallId": "toolu_01JV2y9bCWGBNBPU5qgYZP7J",
+            "toolName": "task",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269298,
+      "v": 1,
+      "publishedAt": 1797588262477,
+      "relayedAt": 1797588262479
+    },
+    {
+      "kind": "context",
+      "contextWindow": 200000,
+      "tokens": 12751,
+      "interval": 37,
+      "at": 1797588262478,
+      "readAt": 1797588262478,
+      "seq": 1797588186269299,
+      "v": 1
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588262482,
+        "isError": false,
+        "output": "Remaining items (3):\n  - print the date [in_progress] (Tasks)\n  - count the files in this directory [pending] (Tasks)\n  - write a one-line summary [pending] (Tasks)\nOverall: 0/3 done, 3 open.\nActive phase 1/1 \"Tasks\" (0/3).\n  Tasks:\n    - [ ] print the date (in progress)\n    - [ ] count the files in this directory\n    - [ ] write a one-line summary",
+        "toolCallId": "toolu_01SButmnYoj5snVQ4W7CF6RD",
+        "toolName": "todo"
+      },
+      "seq": 1797588186269300,
+      "v": 1,
+      "publishedAt": 1797588262482,
+      "relayedAt": 1797588262483
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588262503,
+        "isError": false,
+        "output": "Spawned 2 background agents using task.\n- `EnviousWorm` (job `EnviousWorm`)\n- `CourageousWarbler` (job `CourageousWarbler`)\n\nTip: this call spawned 2 generic `task` workers. Check the agent list for a closer specialist type — e.g. read-only research belongs on `agent: \"scout\"`, which runs on a faster model.\n\n2 siblings run together. Overlapping files? Give each file one owner via `write agent://<id>`; siblings message only to unblock, never to announce edits. `read proc://` shows running jobs and agents.",
+        "toolCallId": "toolu_01JV2y9bCWGBNBPU5qgYZP7J",
+        "toolName": "task"
+      },
+      "seq": 1797588186269301,
+      "v": 1,
+      "publishedAt": 1797588262503,
+      "relayedAt": 1797588262504
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588262590,
+        "id": "a1797588262590",
+        "historyTie": "WE5ehiIeMJgJvDSq4s7r9cw19qtUsp_G_sHlmZn-Mfo",
+        "parts": [
+          {
+            "text": "Good",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269302,
+      "v": 1,
+      "publishedAt": 1797588263813,
+      "relayedAt": 1797588263814
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588262590,
+        "id": "a1797588262590",
+        "historyTie": "WE5ehiIeMJgJvDSq4s7r9cw19qtUsp_G_sHlmZn-Mfo",
+        "parts": [
+          {
+            "text": "Good, the todo list is",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269305,
+      "v": 1,
+      "publishedAt": 1797588263926,
+      "relayedAt": 1797588263928
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588262590,
+        "id": "a1797588262590",
+        "historyTie": "WE5ehiIeMJgJvDSq4s7r9cw19qtUsp_G_sHlmZn-Mfo",
+        "parts": [
+          {
+            "text": "Good, the todo list is initialized and the two subagents have been spawned. Now I need to wait for them to complete",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269313,
+      "v": 1,
+      "publishedAt": 1797588264047,
+      "relayedAt": 1797588264048
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588262590,
+        "id": "a1797588262590",
+        "historyTie": "WE5ehiIeMJgJvDSq4s7r9cw19qtUsp_G_sHlmZn-Mfo",
+        "parts": [
+          {
+            "text": "Good, the todo list is initialized and the two subagents have been spawned. Now I need to wait for them to complete and then mark the items as done. Let me wait for the",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269317,
+      "v": 1,
+      "publishedAt": 1797588264149,
+      "relayedAt": 1797588264150
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588262590,
+        "id": "a1797588262590",
+        "historyTie": "WE5ehiIeMJgJvDSq4s7r9cw19qtUsp_G_sHlmZn-Mfo",
+        "parts": [
+          {
+            "text": "Good, the todo list is initialized and the two subagents have been spawned. Now I need to wait for them to complete and then mark the items as done. Let me wait for the results.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_01Pcw4c931Yrd5oDZtGCc67d",
+            "toolName": "wait",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269320,
+      "v": 1,
+      "publishedAt": 1797588264376,
+      "relayedAt": 1797588264377
+    },
+    {
+      "kind": "context",
+      "contextWindow": 200000,
+      "tokens": 13028,
+      "interval": 38,
+      "at": 1797588264478,
+      "readAt": 1797588262588,
+      "seq": 1797588186269322,
+      "v": 1
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588262590,
+        "id": "a1797588262590",
+        "historyTie": "WE5ehiIeMJgJvDSq4s7r9cw19qtUsp_G_sHlmZn-Mfo",
+        "parts": [
+          {
+            "text": "Good, the todo list is initialized and the two subagents have been spawned. Now I need to wait for them to complete and then mark the items as done. Let me wait for the results.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{\n  \"i\": \"\"\n}",
+            "toolCallId": "toolu_01Pcw4c931Yrd5oDZtGCc67d",
+            "toolName": "wait",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269323,
+      "v": 1,
+      "publishedAt": 1797588264667,
+      "relayedAt": 1797588264669
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588262590,
+        "id": "a1797588262590",
+        "historyTie": "WE5ehiIeMJgJvDSq4s7r9cw19qtUsp_G_sHlmZn-Mfo",
+        "parts": [
+          {
+            "text": "Good, the todo list is initialized and the two subagents have been spawned. Now I need to wait for them to complete and then mark the items as done. Let me wait for the results.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{\n  \"i\": \"Wait for subagent results\"\n}",
+            "toolCallId": "toolu_01Pcw4c931Yrd5oDZtGCc67d",
+            "toolName": "wait",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269329,
+      "v": 1,
+      "publishedAt": 1797588264670,
+      "relayedAt": 1797588264676
+    },
+    {
+      "kind": "context",
+      "contextWindow": 200000,
+      "tokens": 13134,
+      "interval": 39,
+      "at": 1797588266478,
+      "readAt": 1797588264671,
+      "seq": 1797588186269330,
+      "v": 1
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588269095,
+        "isError": false,
+        "output": "## Completed (2)\n\n### EnviousWorm [task] — completed\nLabel: EnviousWorm\nDelivery: delivered by this wait — it finished while you were waiting.\n```\n<task-result id=\"EnviousWorm\" agent=\"task\" status=\"completed\" duration=\"6.6s\">\n\n<output>\n**Date command output:**\n```\nFri Dec 18 10:04:27 UTC 2026\n```\n</output>\n</task-result>\n\nEnviousWorm is now idle — message it via `write agent://EnviousWorm` to follow up; transcript at history://EnviousWorm\n```\n\n### CourageousWarbler [task] — completed\nLabel: CourageousWarbler\nDelivery: delivered by this wait — it finished while you were waiting.\n```\n<task-result id=\"CourageousWarbler\" agent=\"task\" status=\"completed\" duration=\"5.9s\">\n\n<output>\n**Result:** File count in current directory = **0**\n</output>\n</task-result>\n\nCourageousWarbler is now idle — message it via `write agent://CourageousWarbler` to follow up; transcript at history://CourageousWarbler\n```",
+        "toolCallId": "toolu_01Pcw4c931Yrd5oDZtGCc67d",
+        "toolName": "wait"
+      },
+      "seq": 1797588186269331,
+      "v": 1,
+      "publishedAt": 1797588269096,
+      "relayedAt": 1797588269098
+    },
+    {
+      "kind": "context",
+      "contextWindow": 200000,
+      "tokens": 13461,
+      "interval": 40,
+      "at": 1797588269100,
+      "readAt": 1797588269100,
+      "seq": 1797588186269332,
+      "v": 1
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both sub",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269333,
+      "v": 1,
+      "publishedAt": 1797588270236,
+      "relayedAt": 1797588270237
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269336,
+      "v": 1,
+      "publishedAt": 1797588270355,
+      "relayedAt": 1797588270356
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269345,
+      "v": 1,
+      "publishedAt": 1797588270491,
+      "relayedAt": 1797588270492
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269349,
+      "v": 1,
+      "publishedAt": 1797588270632,
+      "relayedAt": 1797588270634
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269355,
+      "v": 1,
+      "publishedAt": 1797588270749,
+      "relayedAt": 1797588270750
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269359,
+      "v": 1,
+      "publishedAt": 1797588270850,
+      "relayedAt": 1797588270856
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269363,
+      "v": 1,
+      "publishedAt": 1797588270952,
+      "relayedAt": 1797588270954
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this in sequence. First, mark the first two items done",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269368,
+      "v": 1,
+      "publishedAt": 1797588271074,
+      "relayedAt": 1797588271075
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this in sequence. First, mark the first two items done.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269370,
+      "v": 1,
+      "publishedAt": 1797588271334,
+      "relayedAt": 1797588271335
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this in sequence. First, mark the first two items done.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269372,
+      "v": 1,
+      "publishedAt": 1797588271531,
+      "relayedAt": 1797588271533
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this in sequence. First, mark the first two items done.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269374,
+      "v": 1,
+      "publishedAt": 1797588271676,
+      "relayedAt": 1797588271677
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this in sequence. First, mark the first two items done.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269380,
+      "v": 1,
+      "publishedAt": 1797588271849,
+      "relayedAt": 1797588271850
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this in sequence. First, mark the first two items done.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark print the date complete\",\n  \"task\": \"print the date\"\n}",
+            "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_016pE5Gx9cpuhChpioAtUign",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269386,
+      "v": 1,
+      "publishedAt": 1797588272027,
+      "relayedAt": 1797588272028
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this in sequence. First, mark the first two items done.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark print the date complete\",\n  \"task\": \"print the date\"\n}",
+            "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_016pE5Gx9cpuhChpioAtUign",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269388,
+      "v": 1,
+      "publishedAt": 1797588272148,
+      "relayedAt": 1797588272149
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this in sequence. First, mark the first two items done.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark print the date complete\",\n  \"task\": \"print the date\"\n}",
+            "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_016pE5Gx9cpuhChpioAtUign",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269394,
+      "v": 1,
+      "publishedAt": 1797588272379,
+      "relayedAt": 1797588272382
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this in sequence. First, mark the first two items done.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark print the date complete\",\n  \"task\": \"print the date\"\n}",
+            "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark count the files complete\",\n  \"task\": \"count the files in this directory\"\n}",
+            "toolCallId": "toolu_016pE5Gx9cpuhChpioAtUign",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_01DVztQLqbm1BMqVwkdDdo2k",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269403,
+      "v": 1,
+      "publishedAt": 1797588272536,
+      "relayedAt": 1797588272537
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this in sequence. First, mark the first two items done.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark print the date complete\",\n  \"task\": \"print the date\"\n}",
+            "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark count the files complete\",\n  \"task\": \"count the files in this directory\"\n}",
+            "toolCallId": "toolu_016pE5Gx9cpuhChpioAtUign",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_01DVztQLqbm1BMqVwkdDdo2k",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269405,
+      "v": 1,
+      "publishedAt": 1797588272695,
+      "relayedAt": 1797588272706
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this in sequence. First, mark the first two items done.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark print the date complete\",\n  \"task\": \"print the date\"\n}",
+            "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark count the files complete\",\n  \"task\": \"count the files in this directory\"\n}",
+            "toolCallId": "toolu_016pE5Gx9cpuhChpioAtUign",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{}",
+            "toolCallId": "toolu_01DVztQLqbm1BMqVwkdDdo2k",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269412,
+      "v": 1,
+      "publishedAt": 1797588272849,
+      "relayedAt": 1797588272853
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588269159,
+        "id": "a1797588269159",
+        "historyTie": "a5n11uGCeEezYqBAdw0l0sNu3Cj1Xbbi8kwh-jCmiPs",
+        "parts": [
+          {
+            "text": "Perfect! Both subagents have completed. Now I need to:\n1. Mark \"print the date\" as done (it got Fri Dec 18 10:04:27 UTC 2026)\n2. Mark \"count the files in this directory\" as done (it got 0 files)\n3. Write a one-line summary\n4. Mark \"write a one-line summary\" as done\n\nLet me do this in sequence. First, mark the first two items done.",
+            "type": "reasoning"
+          },
+          {
+            "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark print the date complete\",\n  \"task\": \"print the date\"\n}",
+            "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark count the files complete\",\n  \"task\": \"count the files in this directory\"\n}",
+            "toolCallId": "toolu_016pE5Gx9cpuhChpioAtUign",
+            "toolName": "todo",
+            "type": "tool-call"
+          },
+          {
+            "argsText": "{\n  \"op\": \"done\",\n  \"i\": \"Mark write a one-line summary complete\",\n  \"task\": \"write a one-line summary\"\n}",
+            "toolCallId": "toolu_01DVztQLqbm1BMqVwkdDdo2k",
+            "toolName": "todo",
+            "type": "tool-call"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269419,
+      "v": 1,
+      "publishedAt": 1797588272855,
+      "relayedAt": 1797588272856
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588272859,
+        "isError": false,
+        "output": "Remaining items (2):\n  - count the files in this directory [in_progress] (Tasks)\n  - write a one-line summary [pending] (Tasks)\nOverall: 1/3 done, 2 open.\nActive phase 1/1 \"Tasks\" (1/3).\n  Tasks:\n    - [X] print the date\n    - [ ] count the files in this directory (in progress)\n    - [ ] write a one-line summary",
+        "toolCallId": "toolu_013mqEquSK5ivMLB2ugjtgR8",
+        "toolName": "todo"
+      },
+      "seq": 1797588186269420,
+      "v": 1,
+      "publishedAt": 1797588272859,
+      "relayedAt": 1797588272861
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588272864,
+        "isError": false,
+        "output": "Remaining items (1):\n  - write a one-line summary [in_progress] (Tasks)\nOverall: 2/3 done, 1 open.\nActive phase 1/1 \"Tasks\" (2/3).\n  Tasks:\n    - [X] print the date\n    - [X] count the files in this directory\n    - [ ] write a one-line summary (in progress)",
+        "toolCallId": "toolu_016pE5Gx9cpuhChpioAtUign",
+        "toolName": "todo"
+      },
+      "seq": 1797588186269421,
+      "v": 1,
+      "publishedAt": 1797588272864,
+      "relayedAt": 1797588272865
+    },
+    {
+      "kind": "tool-result",
+      "result": {
+        "at": 1797588272868,
+        "isError": false,
+        "output": "Remaining items: none.\nOverall: 3/3 done, 0 open.\nActive phase 1/1 \"Tasks\" (3/3).\n  Tasks:\n    - [X] print the date\n    - [X] count the files in this directory\n    - [X] write a one-line summary",
+        "toolCallId": "toolu_01DVztQLqbm1BMqVwkdDdo2k",
+        "toolName": "todo"
+      },
+      "seq": 1797588186269422,
+      "v": 1,
+      "publishedAt": 1797588272868,
+      "relayedAt": 1797588272869
+    },
+    {
+      "kind": "context",
+      "contextWindow": 200000,
+      "tokens": 14119,
+      "interval": 42,
+      "at": 1797588273101,
+      "readAt": 1797588272930,
+      "seq": 1797588186269423,
+      "v": 1
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588272931,
+        "id": "a1797588272931",
+        "historyTie": "vMkcDCUEWbuS_EnPW60Y4KykX7-g3wF0LHHnjdw3UpY",
+        "parts": [
+          {
+            "text": "Perfect! All three",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269424,
+      "v": 1,
+      "publishedAt": 1797588274007,
+      "relayedAt": 1797588274010
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588272931,
+        "id": "a1797588272931",
+        "historyTie": "vMkcDCUEWbuS_EnPW60Y4KykX7-g3wF0LHHnjdw3UpY",
+        "parts": [
+          {
+            "text": "Perfect! All three items are",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269427,
+      "v": 1,
+      "publishedAt": 1797588274121,
+      "relayedAt": 1797588274124
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588272931,
+        "id": "a1797588272931",
+        "historyTie": "vMkcDCUEWbuS_EnPW60Y4KykX7-g3wF0LHHnjdw3UpY",
+        "parts": [
+          {
+            "text": "Perfect! All three items are now marked done. Now I need to provide the one-line summary as",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269436,
+      "v": 1,
+      "publishedAt": 1797588274228,
+      "relayedAt": 1797588274230
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588272931,
+        "id": "a1797588272931",
+        "historyTie": "vMkcDCUEWbuS_EnPW60Y4KykX7-g3wF0LHHnjdw3UpY",
+        "parts": [
+          {
+            "text": "Perfect! All three items are now marked done. Now I need to provide the one-line summary as requested. The two sub",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269440,
+      "v": 1,
+      "publishedAt": 1797588274339,
+      "relayedAt": 1797588274342
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588272931,
+        "id": "a1797588272931",
+        "historyTie": "vMkcDCUEWbuS_EnPW60Y4KykX7-g3wF0LHHnjdw3UpY",
+        "parts": [
+          {
+            "text": "Perfect! All three items are now marked done. Now I need to provide the one-line summary as requested. The two subagents ran in parallel: one got",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269445,
+      "v": 1,
+      "publishedAt": 1797588274453,
+      "relayedAt": 1797588274454
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588272931,
+        "id": "a1797588272931",
+        "historyTie": "vMkcDCUEWbuS_EnPW60Y4KykX7-g3wF0LHHnjdw3UpY",
+        "parts": [
+          {
+            "text": "Perfect! All three items are now marked done. Now I need to provide the one-line summary as requested. The two subagents ran in parallel: one got the date (Fri Dec 18 10:04:27 ",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269449,
+      "v": 1,
+      "publishedAt": 1797588274554,
+      "relayedAt": 1797588274555
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588272931,
+        "id": "a1797588272931",
+        "historyTie": "vMkcDCUEWbuS_EnPW60Y4KykX7-g3wF0LHHnjdw3UpY",
+        "parts": [
+          {
+            "text": "Perfect! All three items are now marked done. Now I need to provide the one-line summary as requested. The two subagents ran in parallel: one got the date (Fri Dec 18 10:04:27 UTC 2026) and the other counted ",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269453,
+      "v": 1,
+      "publishedAt": 1797588274673,
+      "relayedAt": 1797588274679
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588272931,
+        "id": "a1797588272931",
+        "historyTie": "vMkcDCUEWbuS_EnPW60Y4KykX7-g3wF0LHHnjdw3UpY",
+        "parts": [
+          {
+            "text": "Perfect! All three items are now marked done. Now I need to provide the one-line summary as requested. The two subagents ran in parallel: one got the date (Fri Dec 18 10:04:27 UTC 2026) and the other counted 0 files in the current directory.",
+            "type": "reasoning"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269457,
+      "v": 1,
+      "publishedAt": 1797588274811,
+      "relayedAt": 1797588274813
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588272931,
+        "id": "a1797588272931",
+        "historyTie": "vMkcDCUEWbuS_EnPW60Y4KykX7-g3wF0LHHnjdw3UpY",
+        "parts": [
+          {
+            "text": "Perfect! All three items are now marked done. Now I need to provide the one-line summary as requested. The two subagents ran in parallel: one got the date (Fri Dec 18 10:04:27 UTC 2026) and the other counted 0 files in the current directory.",
+            "type": "reasoning"
+          },
+          {
+            "text": "Parallel execution completed: date is Fri Dec 18 ",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269464,
+      "v": 1,
+      "publishedAt": 1797588274918,
+      "relayedAt": 1797588274919
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588272931,
+        "id": "a1797588272931",
+        "historyTie": "vMkcDCUEWbuS_EnPW60Y4KykX7-g3wF0LHHnjdw3UpY",
+        "parts": [
+          {
+            "text": "Perfect! All three items are now marked done. Now I need to provide the one-line summary as requested. The two subagents ran in parallel: one got the date (Fri Dec 18 10:04:27 UTC 2026) and the other counted 0 files in the current directory.",
+            "type": "reasoning"
+          },
+          {
+            "text": "Parallel execution completed: date is Fri Dec 18 10:04:27 UTC 2026 ",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269468,
+      "v": 1,
+      "publishedAt": 1797588275043,
+      "relayedAt": 1797588275044
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588272931,
+        "id": "a1797588272931",
+        "historyTie": "vMkcDCUEWbuS_EnPW60Y4KykX7-g3wF0LHHnjdw3UpY",
+        "parts": [
+          {
+            "text": "Perfect! All three items are now marked done. Now I need to provide the one-line summary as requested. The two subagents ran in parallel: one got the date (Fri Dec 18 10:04:27 UTC 2026) and the other counted 0 files in the current directory.",
+            "type": "reasoning"
+          },
+          {
+            "text": "Parallel execution completed: date is Fri Dec 18 10:04:27 UTC 2026 and there are 0 files in the current directory.",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "streaming": true,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269472,
+      "v": 1,
+      "publishedAt": 1797588275159,
+      "relayedAt": 1797588275160
+    },
+    {
+      "kind": "message",
+      "message": {
+        "at": 1797588272931,
+        "id": "a1797588272931",
+        "historyTie": "vMkcDCUEWbuS_EnPW60Y4KykX7-g3wF0LHHnjdw3UpY",
+        "parts": [
+          {
+            "text": "Perfect! All three items are now marked done. Now I need to provide the one-line summary as requested. The two subagents ran in parallel: one got the date (Fri Dec 18 10:04:27 UTC 2026) and the other counted 0 files in the current directory.",
+            "type": "reasoning"
+          },
+          {
+            "text": "Parallel execution completed: date is Fri Dec 18 10:04:27 UTC 2026 and there are 0 files in the current directory.",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "streaming": false,
+        "model": "anthropic/claude-haiku-4-5"
+      },
+      "seq": 1797588186269474,
+      "v": 1,
+      "publishedAt": 1797588275177,
+      "relayedAt": 1797588275179
+    },
+    {
+      "kind": "context",
+      "contextWindow": 200000,
+      "tokens": 14233,
+      "interval": 43,
+      "at": 1797588275178,
+      "readAt": 1797588275178,
+      "seq": 1797588186269475,
+      "v": 1
+    },
+    {
+      "running": false,
+      "stoppable": true,
+      "kind": "turn",
+      "seq": 1797588186269476,
+      "v": 1
+    }
+  ]
+}

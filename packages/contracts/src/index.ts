@@ -1,5 +1,6 @@
 export * from "./actor-label";
 export * from "./agent-stream";
+export * from "./agent-stream-tools";
 export * from "./block-schema.generated";
 export * from "./check-results-words";
 export * from "./claim-holds";
@@ -27,6 +28,7 @@ export * from "./legion-roles";
 export * from "./reference-spans";
 export * from "./related-forms";
 export * from "./repo";
+export * from "./shell-command-report";
 export * from "./slack";
 export * from "./step-answers";
 export * from "./subject";

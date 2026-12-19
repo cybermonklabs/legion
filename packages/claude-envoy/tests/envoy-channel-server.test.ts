@@ -1,4 +1,4 @@
-import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { beforeEach, expect, spyOn, test } from "bun:test"
 import { closeSync, constants, existsSync, openSync, writeSync } from "node:fs"
 import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -26,6 +26,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Server, Subprocess } from "bun"
@@ -85,21 +86,12 @@ import {
   waitFor,
 } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
-import {
-  beforeTheGuard,
-  collected,
-  NAMED_BEFORE_GUARD_MS,
-  ROW_GUARD_MS,
-  rowStarted,
-} from "./row-deadline"
+import { beforeTheGuard, collected, NAMED_BEFORE_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-// Every row's hang guard (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`), set above the first row:
-// Bun holds `setDefaultTimeout` only for the rows registered after it.
-setDefaultTimeout(ROW_GUARD_MS)
-
+standInPodBroker()
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
@@ -532,7 +524,7 @@ async function paneSendHarness(
                   deliver: async ({ content, dispatchMessageId }) => {
                     await notifier.notification({
                       content,
-                      ...(dispatchMessageId === undefined ? {} : { eventId: dispatchMessageId }),
+                      ...(dispatchMessageId === undefined ? {} : { messageId: dispatchMessageId }),
                     })
                   },
                 })
@@ -607,6 +599,14 @@ async function paneSendHarness(
 const FIRST_SEND = "11111111-1111-4111-8111-111111111111"
 const SECOND_SEND = "22222222-2222-4222-8222-222222222222"
 
+/** What each write names its line by: a card its Envoy event, and a person's Send its Dispatch
+ *  message alone (`ChannelNotification`). */
+function writtenIds(
+  writes: readonly ChannelNotification[],
+): { readonly eventId?: string | undefined; readonly messageId?: string | undefined }[] {
+  return writes.map(({ eventId, messageId }) => ({ eventId, messageId }))
+}
+
 for (const first of ["Send", "card"] as const) {
   test(`a Send reaches Dispatch while an earlier ${first} waits for Claude Code`, async () => {
     const { accepts, firstWrite, nats, secondWrite, stateDirectory, stop, writes } =
@@ -614,7 +614,7 @@ for (const first of ["Send", "card"] as const) {
     const recipient = "ses_claude"
     const replayFile = replayStateFile(stateDirectory, recipient)
     const firstEvent = first === "Send" ? "evt-first" : "evt-42"
-    const firstWriteId = first === "Send" ? FIRST_SEND : firstEvent
+    const firstLine = first === "Send" ? { messageId: FIRST_SEND } : { eventId: firstEvent }
     const messageIds = first === "Send" ? [FIRST_SEND, SECOND_SEND] : [SECOND_SEND]
     try {
       const firstStoredAt = relayed(
@@ -648,7 +648,7 @@ for (const first of ["Send", "card"] as const) {
           handled: messageIds.slice(0, i + 1).map((id) => handledAttemptKey(id, 1)),
         })),
       )
-      expect(writes.map(({ eventId }) => eventId)).toEqual([firstWriteId])
+      expect(writtenIds(writes)).toEqual([firstLine])
       expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
       expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
       expect((await readReplayState(replayFile)).ledger).toEqual([])
@@ -659,7 +659,7 @@ for (const first of ["Send", "card"] as const) {
         async () => nats.repliesOn("_INBOX.1").includes("done"),
         "the first frame's done",
       )
-      expect(writes.map(({ eventId }) => eventId)).toEqual([firstWriteId, SECOND_SEND])
+      expect(writtenIds(writes)).toEqual([firstLine, { messageId: SECOND_SEND }])
       expect(writes[1]?.content).toBe(`stored ${SECOND_SEND}`)
       expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
       expect((await readReplayState(replayFile)).ledger.map((entry) => entry.event_id)).toEqual([
@@ -746,9 +746,9 @@ for (const host of ["Claude Code", "Codex"] as const) {
       expect(accepts.map(({ messageId, handled }) => ({ messageId, handled }))).toEqual([
         { messageId: FIRST_SEND, handled: [handledAttemptKey(FIRST_SEND, 1)] },
       ])
-      expect(writes.map(({ content, eventId }) => ({ content, eventId }))).toEqual([
-        { content: `stored ${FIRST_SEND}`, eventId: FIRST_SEND },
-      ])
+      expect(
+        writes.map(({ content, eventId, messageId }) => ({ content, eventId, messageId })),
+      ).toEqual([{ content: `stored ${FIRST_SEND}`, eventId: undefined, messageId: FIRST_SEND }])
       expect(relayTakenFirst, "the relay subject was taken before the record was read").toBe(false)
     } finally {
       await stop()
@@ -927,7 +927,7 @@ async function sendsAcrossClear(host: "Claude Code" | "Codex"): Promise<void> {
 
     firstWrite.resolve()
     await waitFor(async () => writes.length === 2, "the new session's Send to reach the host")
-    expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42", newSend])
+    expect(writtenIds(writes)).toEqual([{ eventId: "evt-42" }, { messageId: newSend }])
     secondWrite.resolve()
     await waitFor(async () => nats.repliesOn("_INBOX.5").includes("done"), "the new frame's done")
     expect((await readReplayState(replayStateFile(stateDirectory, oldId))).ledger).toEqual([])
@@ -942,11 +942,11 @@ async function sendsAcrossClear(host: "Claude Code" | "Codex"): Promise<void> {
     relayed(nats, 7, acceptingSend, oldId, 2)
     expect(await nats.settled("_INBOX.6")).toBe("done")
     expect(await nats.settled("_INBOX.7")).toBe("done")
-    expect(writes.map(({ eventId }) => eventId)).toEqual([
-      "evt-42",
-      newSend,
-      "evt-prepared",
-      "evt-accepting",
+    expect(writtenIds(writes)).toEqual([
+      { eventId: "evt-42" },
+      { messageId: newSend },
+      { eventId: "evt-prepared" },
+      { eventId: "evt-accepting" },
     ])
     expect(writes[2]?.content).toContain("Run the migration")
     expect(writes[3]?.content).toContain("Run the migration")
@@ -1285,7 +1285,7 @@ test("an accepted Send whose host write fails returns without a moved reply", as
     relayed(nats, 2, frame, recipient, 2)
     secondWrite.resolve()
     expect(await nats.settled("_INBOX.2")).toBe("done")
-    expect(writes.map(({ eventId }) => eventId)).toEqual([FIRST_SEND, "evt-failed"])
+    expect(writtenIds(writes)).toEqual([{ messageId: FIRST_SEND }, { eventId: "evt-failed" }])
     expect(replies).toEqual([])
   } finally {
     await stop()
@@ -1701,6 +1701,7 @@ const NEVER_ENDING_START_GUARD_MS = 10_000
 test(
   "a held row whose latch failed and whose start never ends fails with its own errors before the row's guard",
   async () => {
+    useRowGuard(NEVER_ENDING_START_GUARD_MS)
     const record = join(scratchState(), "turn-record.json")
     expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
     const refused = Object.assign(new Error("too many open files"), { code: "EMFILE" })
@@ -2889,16 +2890,7 @@ test("drops a malformed targeted frame that has no reply address", async () => {
   expect(replies).toEqual([])
 })
 
-/** The variables a pod's broker trade reads beside DISPATCH_URL, which `isolatePaneEnvironment`
- *  leaves alone: each test that sets one restores the process's own value after it. They are
- *  cipher-client's own list, less the home directories every process keeps. */
-const brokerVariables = [
-  "DISPATCH_TOKEN_BROKER",
-  ...BROKER_VARIABLES.filter((name) => name !== "HOME" && name !== "XDG_STATE_HOME"),
-]
-
 test("the user-turn router's Dispatch client trades under the session's id", async () => {
-  const original = brokerVariables.map((name) => [name, process.env[name]] as const)
   const servers: Server<undefined>[] = []
   try {
     const trades: string[] = []
@@ -2936,7 +2928,6 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
     const home = temporaryHome("router-dispatch")
     const projected = join(home, "token")
     await writeFile(projected, "projected.service.account.token\n")
-    for (const name of brokerVariables) delete process.env[name]
     process.env["DISPATCH_URL"] = `http://127.0.0.1:${dispatch?.port}`
     process.env["DISPATCH_TOKEN_BROKER"] = "1"
     process.env["AGENT_SECRETS_URL"] = `http://127.0.0.1:${broker?.port}`
@@ -2958,10 +2949,6 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
   } finally {
     forgetBrokerClients()
     for (const server of servers) server.stop(true)
-    for (const [name, value] of original) {
-      if (value === undefined) delete process.env[name]
-      else process.env[name] = value
-    }
   }
 })
 

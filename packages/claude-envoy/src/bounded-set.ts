@@ -1,4 +1,4 @@
-// The bounded, insertion-ordered records this plugin keeps (INFRA-1026): a session remembers
+// The bounded, insertion-ordered records this plugin keeps: a session remembers
 // several things for its whole life — the rows it claimed, the deliveries it answered, the
 // attempts it handled, the Dispatch message each delivered row is — and each drops its oldest
 // entry at a bound of its own. Two shapes carry them, a `Set` for a record that is its values
@@ -6,9 +6,9 @@
 // in each, so a fix to how the oldest is dropped is made once.
 //
 // What is not here is a queue: a list of work still in flight, where the oldest entry is dropped
-// as the cap that keeps a reply nobody sent from growing for ever, not as the record of
-// something seen. `user-turn-router`'s `awaited` is the one such list, and it drops its own with
-// `shift()` where it is kept.
+// as the cap that keeps it from growing for ever, not as the record of something seen.
+// `ClaudePlacement`'s `#held` is such a list: it sends its oldest row past its cap
+// (`AGENT_STREAM_HELD_ROWS_MAX`) where it is kept, rather than forgetting it.
 
 /**
  * Remember `value`, dropping the oldest entries until the record is back inside `max`.

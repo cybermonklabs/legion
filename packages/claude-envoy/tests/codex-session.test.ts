@@ -1,7 +1,9 @@
 import { describe, expect, spyOn, test } from "bun:test"
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
+import { createServer } from "node:net"
 import { join } from "node:path"
 import {
   AGENT_STREAM_PROTOCOL,
@@ -14,13 +16,17 @@ import type {
   RenderInboundResult,
 } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
+import { type CodexCommand, codexProcessEnv, queueMessage } from "../src/codex/codex-cli"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { callingThread } from "../src/codex/codex-server"
@@ -48,6 +54,7 @@ import {
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
+import { fitArgument } from "../src/codex/codex-spill"
 import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { processStarted } from "../src/session-identity"
 import { recordTakenMessage } from "../src/taken-messages"
@@ -197,7 +204,7 @@ describe("the Codex session record", () => {
   test("a message too long for one argument is spilled to a file the queued line names", () => {
     expect(fitArgument("short", undefined)).toBe("short")
     const long = "x".repeat(200_000)
-    expect(() => fitArgument(long, undefined)).toThrow("over what codex queue takes")
+    expect(() => fitArgument(long, undefined)).toThrow("over what one queue takes")
     const fitted = fitArgument(long, join(directory, "spill"))
     expect(Buffer.byteLength(fitted)).toBeLessThan(10_000)
     const file = /the whole of it is in (.+)\.\]$/.exec(fitted)?.[1]
@@ -313,7 +320,7 @@ function fakeConnection() {
   const control = (type: string, reply?: string): void => {
     for (const queue of queues) {
       queue.push({
-        data: new TextEncoder().encode(JSON.stringify({ type })),
+        data: new TextEncoder().encode(JSON.stringify({ type, v: 1 })),
         ...(reply === undefined ? {} : { reply }),
       })
     }
@@ -384,9 +391,14 @@ describe("the Codex live view", () => {
     expect(messages[2]?.["parts"]).toEqual([
       {
         argsText: '{\n  "cmd": "ls"\n}',
+        kind: "execute",
+        startedAt: 13,
+        status: "in_progress",
+        title: "ls",
         toolCallId: "c1",
         toolName: "exec_command",
         type: "tool-call",
+        view: { command: "ls", kind: "execute" },
       },
     ])
     expect(messages[3]).toMatchObject({ dispatchMessageId: "message-2" })
@@ -612,7 +624,7 @@ describe("the Codex live view", () => {
     await Bun.sleep(1_500)
     expect(takes(renewed)).toBe(1)
     expect(nats.liveSubscriptions(renewed)).toBe(0)
-  }, 15_000)
+  })
 })
 
 /** The Dispatch message every frame of these rows delivers. */
@@ -960,20 +972,174 @@ describe("the environment a side question and codex queue run in", () => {
   })
 })
 
-describe("codex queue", () => {
-  const root = temporaryDirectory("codex-queue-argv")
-  test("gets the message as one --message= argument, so a text that starts with - is not an option", async () => {
-    const argvFile = join(root, "argv")
-    const fake = join(root, "codex")
-    writeFileSync(fake, `#!/bin/sh\nfor a in "$@"; do printf '%s\\0' "$a"; done > '${argvFile}'\n`)
-    chmodSync(fake, 0o755)
-    await queueMessage({ codexHome: root, env: {}, executable: fake }, "thread-1", "- item\n- two")
-    expect(readFileSync(argvFile, "utf8").split("\0").slice(0, -1)).toEqual([
-      "queue",
-      "--thread",
-      "thread-1",
-      "--message=- item\n- two",
-    ])
+// The plugin queues a line with `codex queue`'s own request, `thread/queue/add`, sent as `codex
+// queue` sends it but with a client id of the plugin's: to the local app-server daemon where one
+// takes connections on its control socket, else to a `codex app-server` of the plugin's own.
+describe("a queued line", () => {
+  const prefix = "codex-queue"
+  const homes = temporaryDirectories(prefix, {
+    root: socketRoot("codex-session.test.ts's app-server daemon", (root) =>
+      socketPathRefusal(
+        join(root, `${prefix}-XXXXXX`, "app-server-control", "app-server-control.sock"),
+      ),
+    ),
+  })
+  const controlSocket = (home: string): string =>
+    join(home, "app-server-control", "app-server-control.sock")
+
+  /** A stand-in `codex` in `home` whose `app-server` speaks the app server's stdio protocol: it
+   *  answers each request, `thread/queue/add` with `refusal` where it is given one, and keeps its
+   *  arguments and every message it was sent, one JSON line each, in `kept`. With `daemon`, it
+   *  first binds the daemon's control socket, as a daemon that came up meanwhile would. */
+  function standIn(
+    home: string,
+    options: { readonly refusal?: string; readonly daemon?: boolean } = {},
+  ): { readonly command: CodexCommand; readonly kept: () => Record<string, unknown>[] } {
+    const kept = join(home, "kept.jsonl")
+    const executable = join(home, "codex")
+    writeFileSync(
+      executable,
+      `#!${process.execPath}
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { createServer } from 'node:net';
+const keep = (value) => appendFileSync(${JSON.stringify(kept)}, JSON.stringify(value) + "\\n");
+keep({ argv: process.argv.slice(2) });
+if (${options.daemon === true}) {
+  mkdirSync(${JSON.stringify(join(home, "app-server-control"))}, { recursive: true });
+  await new Promise((bound) => createServer().listen(${JSON.stringify(controlSocket(home))}, bound));
+}
+let buffer = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  for (let at = buffer.indexOf("\\n"); at >= 0; at = buffer.indexOf("\\n")) {
+    const message = JSON.parse(buffer.slice(0, at));
+    buffer = buffer.slice(at + 1);
+    keep(message);
+    if (message.id === undefined) continue;
+    const refusal = ${JSON.stringify(options.refusal ?? null)};
+    const answer = message.method === "thread/queue/add" && refusal !== null
+      ? { error: { code: -32600, message: refusal } }
+      : { result: {} };
+    process.stdout.write(JSON.stringify({ id: message.id, jsonrpc: "2.0", ...answer }) + "\\n");
+  }
+});
+`,
+    )
+    chmodSync(executable, 0o755)
+    return {
+      command: { codexHome: home, env: {}, executable },
+      kept: () =>
+        existsSync(kept)
+          ? readFileSync(kept, "utf8")
+              .split("\n")
+              .filter((line) => line !== "")
+              .map((line) => JSON.parse(line))
+          : [],
+    }
+  }
+
+  test("goes to an app server of the plugin's own as thread/queue/add, whole, under the plugin's own client id, opting into the experimental API", async () => {
+    const { command, kept } = standIn(homes())
+    const clientId = Bun.randomUUIDv7()
+    await queueMessage(command, "thread-1", "- item\n- two", clientId)
+    const [started, initialize, initialized, add] = kept()
+    expect(started).toEqual({ argv: ["app-server"] })
+    expect(initialize).toMatchObject({
+      method: "initialize",
+      params: { capabilities: { experimentalApi: true } },
+    })
+    expect(initialized).toMatchObject({ method: "initialized" })
+    expect(add).toMatchObject({
+      method: "thread/queue/add",
+      params: {
+        clientUserMessageId: clientId,
+        input: [{ text: "- item\n- two", text_elements: [], type: "text" }],
+        threadId: "thread-1",
+      },
+    })
+  })
+
+  test("goes to the local app-server daemon where one takes connections, and starts no app server", async () => {
+    const home = homes()
+    const { command, kept } = standIn(home)
+    mkdirSync(join(home, "app-server-control"))
+    const received: { method?: string; params?: unknown }[] = []
+    const daemon = Bun.serve({
+      unix: controlSocket(home),
+      fetch: (request, server) =>
+        server.upgrade(request) ? undefined : new Response("not an upgrade", { status: 400 }),
+      websocket: {
+        message(socket, data) {
+          const message = JSON.parse(String(data))
+          received.push(message)
+          if (message.id !== undefined) socket.send(JSON.stringify({ id: message.id, result: {} }))
+        },
+      },
+    })
+    try {
+      const clientId = Bun.randomUUIDv7()
+      await queueMessage(command, "thread-1", "Daemon words", clientId)
+      expect(received.map((message) => message.method)).toEqual([
+        "initialize",
+        "initialized",
+        "thread/queue/add",
+      ])
+      expect(received[0]?.params).toMatchObject({ capabilities: { experimentalApi: true } })
+      expect(received[2]?.params).toMatchObject({ clientUserMessageId: clientId })
+      expect(kept()).toEqual([])
+    } finally {
+      daemon.stop(true)
+    }
+  })
+
+  test("is refused through an app server of the plugin's own once a daemon takes connections beside it", async () => {
+    const { command, kept } = standIn(homes(), { daemon: true })
+    await expect(queueMessage(command, "thread-1", "words", Bun.randomUUIDv7())).rejects.toThrow(
+      "cannot queue through an embedded app server while a local app-server daemon is running",
+    )
+    expect(kept().map((message) => message["method"])).not.toContain("thread/queue/add")
+  })
+
+  test("is refused, naming why, when Codex refuses it, so its frame is sent again", async () => {
+    const { command } = standIn(homes(), { refusal: "thread not found: thread-1" })
+    await expect(queueMessage(command, "thread-1", "words", Bun.randomUUIDv7())).rejects.toThrow(
+      "thread/queue/add: thread not found: thread-1",
+    )
+  })
+
+  // A frame that says it is longer than any message Codex sends would leave the queue waiting
+  // for bytes that never come until its deadline.
+  test("is refused at once, naming why, when the daemon sends a frame longer than any Codex message", async () => {
+    const home = homes()
+    const { command } = standIn(home)
+    mkdirSync(join(home, "app-server-control"))
+    const daemon = createServer((socket) => {
+      socket.once("data", (request) => {
+        const key = /Sec-WebSocket-Key: (\S+)/i.exec(request.toString("latin1"))?.[1] ?? ""
+        const accept = createHash("sha1")
+          .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+          .digest("base64")
+        socket.write(
+          `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+        )
+        const header = Buffer.alloc(10)
+        header[0] = 0x81
+        header[1] = 127
+        header.writeBigUInt64BE(1n << 40n, 2)
+        socket.write(header)
+      })
+    })
+    const listening = Promise.withResolvers<void>()
+    daemon.listen(controlSocket(home), listening.resolve)
+    await listening.promise
+    try {
+      await expect(queueMessage(command, "thread-1", "words", Bun.randomUUIDv7())).rejects.toThrow(
+        "the app-server daemon sent a message longer than 67108864 bytes",
+      )
+    } finally {
+      daemon.close()
+    }
   })
 })
 

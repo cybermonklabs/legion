@@ -41,6 +41,14 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
+- An agent's live view: `features/agent-view/parts/` holds assistant-ui's elements, each copied with its source address, commit and licence so the view keeps the standard library's behaviour, beside Dispatch's own modules that hand them a call's fields by its kind.
+  A part reads only the structured fields a publisher sends (`@legion/contracts`, `agent-stream-tools.ts`) and never parses a call's raw arguments, which show only behind its raw toggle, so a call from an older publisher, which sends none of those fields, draws the generic box.
+  The one exception is an older Oh My Pi plugin's `ask` call, which sends no kind: while it waits, its question is read from its arguments (`native-question.ts`).
+  The view decides no state of its own: a call reads the status its frames send, except a status-less call of an older publisher, which reads incomplete once its turn ended with no result (`callStatus` in `conversation.ts`).
+  A message Dispatch stores, a reply the session sent through it or a message to the session, draws its stored body through one data part under its sender line, so a row keeps its body when a read names its author; a held Send and the mark of a message a Stop withdrew exist only in Dispatch.
+  Where the session's row of a stored message lists as many pictures as the stored body embeds, the row draws the session's copy of them and the body's words alone, as the live row does (`stored-message-rows.ts`).
+  A copy that lists fewer cannot say which pictures it holds, since a delivery shows a session at most 8 pictures within a byte bound and its images name no address, so the row then draws every picture the stored body embeds.
+
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   A control held while its write is out keeps the press's hand-off live, and one held with nothing to do keeps none.
 

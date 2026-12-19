@@ -643,9 +643,9 @@ export const layoutRoutes: readonly LayoutRoute[] = [
   {
     minElements: shortPage(45),
     name: "agent-live",
-    // Excluded from the review table because its frames land over a live socket and the view
-    // scrolls as they do, so no two shots match; a layout reading taken once the replayed turns
-    // are drawn reads the same boxes every time.
+    // Excluded from the review table, whose corpus streams no session (review-routes.ts says
+    // where the view's parts are shot instead); a layout reading taken once the replayed turns are
+    // drawn reads the same boxes every time.
     path: (seed) => `/agents/${seed.agentSession}/live`,
     pattern: "/agents/:sessionId/live",
     ready: (page) => [

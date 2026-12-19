@@ -1,0 +1,30 @@
+kind: Fixed
+body: |-
+  The Codex live view follows multi-agent V2 subagents from Codex's activity records, and the
+  terminal's `create_thread` tasks, as subagents with their own state. A V2 subagent is named by its
+  place in the agent tree and its nickname, never by the task Codex keeps encrypted, and a forked
+  subagent is read from its own history, not the parent's turns its file copies. It titles MCP and
+  task-tool calls, draws `update_plan` as the session's to-do list where Codex has it on, and shows
+  nested MCP, client tool, web search, picture and sleep calls; a hosted web search or picture
+  is one call, titled by its words. A command stays in progress only while Codex's output says its
+  process runs, so a command Codex refused reads final, in the session's rows, a subagent's rows
+  and its card alike, and a new turn marks the earlier turn's open calls incomplete. A subagent
+  whose turn failed reads failed, and a `send_message_to_thread`, a `wait_threads`, a `fork_thread`
+  or a failed `create_thread` is a call titled by its tool's name that asks for no task. A queued line is named only when its words match the record kept for its client id,
+  a spill file's path is hidden only once the plugin's own file confirms it, and a SessionStart
+  line whose queueing fails waits to be queued again. A hook context's record names only the
+  context it was written for, so a context with the same words that an older plugin wrote earlier
+  shows under "senders not recorded"; a record an earlier release wrote names no context. A
+  subagent the list leaves out while it runs is now counted as running beside the ones it lists,
+  and the call that started it reads in progress, until a record ends it (an activity, a `wait`,
+  `close_agent` or `wait_agent` report, or the end of its own turn), where the pinned bar counted
+  it as ended and its call read completed. One an earlier process ran is left out as ended, and
+  its call reads incomplete. A command whose output says its process exited before Codex wrote its
+  record now takes that record's status and exit code once it comes, where it read completed with
+  no exit code. A tool result that lists a picture now holds the `[image]` line in the picture's
+  place for viewers older than the list, as the other publishers write it, so a line `[image]` of
+  the tool's own stays shown. A code-mode script's nested picture view is titled by the picture's
+  path, not the `file:` URI Codex 0.171.0 records.
+time: 2026-12-18T23:35:00Z
+custom:
+  Issue: LINUX-2501

@@ -248,7 +248,8 @@ func TestMain(m *testing.M) {
 		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
 		main()
 	}
-	// After the run as `legion` above, which keeps the default transport as it is.
+	// After the run as `legion` above, which exits in main, so that run sends on the plain default
+	// transport, as the legion binary does.
 	testtransport.Install()
 	// The package's default -parallel (cmdTestParallelism), set before testwait.BinaryDeadline
 	// below parses the command line, so a -parallel there still replaces it.

@@ -32,6 +32,8 @@ bun_test(
         # daemon-go-job.test.ts reads the Postgres service's max_connections from its command.
         "//.github/scripts:postgres-service-settings.sh",
         "//docs/site:reads_scripts_e2e_lib",
+        # live-conversation-sender-check.test.ts reads the Codex host's frames.
+        "//packages/claude-envoy:reads_scripts_e2e_lib_tests",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
         "//packages/daemon:docker/worker.Dockerfile",

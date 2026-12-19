@@ -1,4 +1,8 @@
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import {
+  AGENT_STREAM_LIMITS,
+  type AgentStreamQuestion,
+  type AgentStreamToolCallView,
+} from "@legion/contracts";
 
 const NON_ANSWER_INPUTS: Record<string, true> = {
   button: true,
@@ -171,4 +175,30 @@ export function readNativeQuestion(argsText: string): string | undefined {
   readChildren(false, false);
   flush(false);
   return hasField && blocks.length > 0 ? blocks.join("\n") : undefined;
+}
+
+/** A form's questions in its order, and how many more its publisher left out. */
+export interface QuestionForm {
+  readonly questions: readonly AgentStreamQuestion[];
+  readonly omitted?: number;
+}
+
+/**
+ * The form a call puts to the person: its `question` view, or, for an older Oh My Pi plugin's
+ * `ask` call (`byName`, `AgentToolArtifact.question`), which sends no kind, the words its terminal
+ * draws of the form in its arguments (`readNativeQuestion`), whose choices are among those words.
+ */
+export function callQuestions(call: {
+  readonly argsText: string;
+  readonly byName: boolean;
+  readonly view: AgentStreamToolCallView | undefined;
+}): QuestionForm | undefined {
+  const { view } = call;
+  if (view?.kind === "question") {
+    const { more = [], omitted, question } = view;
+    return { questions: [question, ...more], ...(omitted === undefined ? {} : { omitted }) };
+  }
+  if (!call.byName) return undefined;
+  const words = readNativeQuestion(call.argsText);
+  return words === undefined ? undefined : { questions: [{ choices: [], question: words }] };
 }

@@ -20,7 +20,8 @@
 # session's own, under a stand-in `codex` (role-takeover/codex-client.ts, compiled into a binary
 # named codex): it starts the plugin's MCP server from the installed manifest with only that
 # manifest's env_vars and the variables Codex hands every server, runs the plugin's hooks, keeps
-# the transcript the plugin reads, and answers the plugin's `codex queue`. The Oh My Pi session is
+# the transcript the plugin reads, and answers the plugin's `thread/queue/add` as its app server
+# (`codex app-server`), and an older plugin's `codex queue`. The Oh My Pi session is
 # told NATS_AUTH=broker in its environment and the Claude Code session `natsAuth: broker` in its
 # envoy.json, so both ways of naming it run; a Codex session can be told either way, so each runs
 # in a session of its own: codex-env by NATS_AUTH=broker in its environment alone, which reaches
@@ -45,7 +46,7 @@
 # before it did, and the last line says how many passed; the run exits 0 only when all did. A
 # message has reached a session when the session's own consumer (`s-<id>`, read from the hub's
 # /jsz) acks the stream sequence it was delivered: the listener acks only on the host's `done`,
-# which a host sends once the message is in its turn (a Codex session's once `codex queue` has
+# which a host sends once the message is in its turn (a Codex session's once Codex has
 # stored it), so no model reply is read. A receive that fails says which step it stopped at:
 # `not admitted` when the hub's connection list (/connz?auth=true) names no connection by the user
 # the auth service admits the session as, `session/<id>`; `not acked` when the host shows the
@@ -87,7 +88,8 @@
 #                 the Oh My Pi and Codex ones and every probe row pass - the ack check failing for
 #                 the one reason a transcript check is blind to.
 #   withhold-ack-codex  (default mode) each Codex stand-in takes each message its plugin's
-#                 `codex queue` hands it and never answers, so that command does not return while
+#                 `thread/queue/add` (or an older plugin's `codex queue`) hands it and never
+#                 answers, so that request does not return while
 #                 the session runs, the plugin never sends `done` and the listener never acks: the
 #                 first receive of each Codex session FAILs `not acked`, the later ones FAIL `not
 #                 acked` or held behind it, and the Oh My Pi and Claude Code ones and every probe
@@ -111,7 +113,7 @@
 #                 the run's own (`codex plugin marketplace add`, `codex plugin add`) into a fresh
 #                 Codex home under ${XDG_CACHE_HOME:-$HOME/.cache}, outside TMPDIR, since Codex
 #                 refuses its helper binaries under a temporary directory; the plugin puts each
-#                 delivery into the session with `codex queue`. Each delivery may start a model
+#                 delivery into the session with `thread/queue/add`. Each delivery may start a model
 #                 turn, so this mode needs model routes and the pins:
 #     LEGION_E2E_MODEL_BASE_URL   the Anthropic-compatible endpoint Oh My Pi and Claude Code call
 #     LEGION_E2E_MODEL_KEY_FILE   a file holding that endpoint's key, preflighted

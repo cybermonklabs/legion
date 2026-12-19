@@ -89,10 +89,13 @@ type DeliveryLiveRevChanges struct {
 }
 
 // LiveView is one view a subscription follows: a delivery view, by DeliveryLiveView's fields; the
-// events view, by its kind alone; or an agent view, which names the session it watches.
+// events view, by its kind alone; or an agent view, which names the session it watches and the
+// state frames its page reads (Frames). Frames is held raw, as Issue is and for the same reason:
+// only the agent view's parse reads it (agentViewStateFrames), and every other kind ignores it.
 type LiveView struct {
 	DeliveryLiveView
-	SessionID *string `json:"session_id,omitempty"`
+	SessionID *string         `json:"session_id,omitempty"`
+	Frames    json.RawMessage `json:"frames,omitempty"`
 }
 
 // LiveSubscribe starts the subscription Sub names, following View, in place of any the socket

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The agent stream carries what a tool call is: its kind, a one-line title, its status, its start
+  and end times and a view of its kind (a command and its exit code, a diff, a search, a question,
+  the subagents it started), the session's to-do list in a `plan` frame and its subagents in a
+  `subagents` frame, and pictures with cursors for their bytes. Every field is optional, so a
+  viewer and a publisher of an older release keep working; an agent view names the state frames
+  it reads, and a replay carries them only to a view that names them.
+time: 2026-12-18T10:28:38Z
+custom:
+    Issue: LINUX-2501

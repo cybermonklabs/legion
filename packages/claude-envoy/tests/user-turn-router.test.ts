@@ -1565,7 +1565,12 @@ test("an accept that landed with no answer back keeps the card, saying the accep
   }
 })
 
-test("in a Legion pane the person's message goes to the bridge's inbox and its row is recognised", async () => {
+// A pane's row is named by the record of who put it in: the pane's inbox names the row of the line
+// it wrote by the bridge's report of that line's input, and the stream's runner puts the Send's
+// Dispatch message on the row's event (`../src/legion-inbox.ts`, `trackPaneCards`). A row of the
+// Send's very words that no record names, as a line any client of the inbox can write, is no row
+// of the Send's.
+test("in a Legion pane the person's message goes to the bridge's inbox, and only the row its record names is that message", async () => {
   const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
   const mod = fakeMod({})
   const session = await harness({
@@ -1579,53 +1584,56 @@ test("in a Legion pane the person's message goes to the bridge's inbox and its r
   try {
     expect(await session.router.route(frame(personSends("have a look")))).toBe(true)
 
-    expect(lines).toEqual([{ content: "have a look", eventId: MESSAGE, messageId: MESSAGE }])
+    expect(lines).toEqual([{ content: "have a look", messageId: MESSAGE }])
     expect(mod.calls).toEqual([])
 
-    session.observe({
+    const row = {
       kind: "append",
-      uuid: "row-9",
       door: "prompt",
-      origin: { kind: "user" },
+      origin: { kind: "unclassified" },
       message: { type: "user", content: [{ type: "text", text: "have a look" }] },
+    } as const
+    session.observe({ ...row, uuid: "row-same-words" })
+    expect(session.state.messageOf("row-same-words")).toBeUndefined()
+    // The row a record names is the message, whatever words Claude Code wrote it with: a picture's
+    // markdown is gone from the row of a message that embeds one.
+    session.observe({
+      ...row,
+      dispatchMessageId: MESSAGE,
+      message: { type: "user", content: [{ type: "text", text: "have a" }] },
+      uuid: "row-named",
     })
-    expect(session.state.messageOf("row-9")).toBe(MESSAGE)
+    expect(session.state.messageOf("row-named")).toBe(MESSAGE)
   } finally {
     await session.close()
   }
 })
 
-// A person's message that embeds a picture reaches the session as its text and the picture
-// beside it, and the row written back for it holds the text alone - measured live on a Legion
-// pane (Claude Code 2.1.310), with the picture's markdown gone from it, the picture having become
-// a block of its own. Read against the stored body as it stands, that row is recognised as no
-// message at all, so nothing records which Dispatch message it is and the Agents page draws its
-// stored copy beside it (INFRA-1026).
-test("in a Legion pane the row of a message embedding a picture is recognised without its markdown", async () => {
-  const body =
-    "What colour is this picture? ![blue](dispatch://agent/ses_claude/artifact/i3-blue96-png@v1)"
-  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
-  const mod = fakeMod({})
-  const session = await harness({
-    link: mod.link,
-    accept: () => accepted(body),
-    inbox: async (line) => {
-      lines.push(line)
-      return "taken"
-    },
-  })
+// An idle terminal session takes a person's Send as the prompt of a new turn, and the mod's write
+// answers with no row (`../src/mod-session.ts`, `deliver`). The mod stamps the prompt's row with the
+// Send it wrote (`../hooks/mod-writer.ts`, `RowStamp`), and that stamp alone names it: a prompt row
+// of the same words that no record names is not the Send.
+test("a terminal prompt row of a Send's words that no record names is not tagged as that Send", async () => {
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+  const session = await harness({ link: mod.link, accept: () => accepted("look at this") })
   try {
-    expect(await session.router.route(frame(personSends(body)))).toBe(true)
-    expect(lines.map((line) => line.content)).toEqual([body])
-
-    session.observe({
+    expect(await session.router.route(frame(personSends("look at this")))).toBe(true)
+    const row = {
       kind: "append",
-      uuid: "row-picture",
       door: "prompt",
-      origin: { kind: "user" },
-      message: { type: "user", content: [{ type: "text", text: "What colour is this picture? " }] },
+      origin: { asUser: true, kind: "plugin", name: "claude-envoy" },
+      message: { type: "user", content: [{ type: "text", text: "look at this" }] },
+    } as const
+    session.observe({ ...row, uuid: "prompt-unstamped" })
+    expect(session.state.messageOf("prompt-unstamped")).toBeUndefined()
+    session.observe({
+      ...row,
+      dispatchMessageId: MESSAGE,
+      person: true,
+      uuid: "prompt-stamped",
+      wrote: "message",
     })
-    expect(session.state.messageOf("row-picture")).toBe(MESSAGE)
+    expect(session.state.messageOf("prompt-stamped")).toBe(MESSAGE)
   } finally {
     await session.close()
   }
@@ -2499,12 +2507,16 @@ for (const [body, mode] of [
       // The prompt API can resolve undefined before any row exists.
       expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
       expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+      // The mod stamps the prompt's row with the Send it wrote (`../hooks/mod-writer.ts`).
       session.observe({
         kind: "append",
         uuid: `actual-${mode}`,
         door: "prompt",
-        origin: { kind: "user" },
+        origin: { asUser: true, kind: "plugin", name: "claude-envoy" },
         message: { type: "user", content: [{ type: "text", text: body }] },
+        dispatchMessageId: MESSAGE,
+        person: true,
+        wrote: "message",
       })
       await session.state.idle()
       expect((await readUserTurnState(session.stateFile)).rows).toEqual([

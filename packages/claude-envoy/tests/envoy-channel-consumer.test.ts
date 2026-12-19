@@ -32,8 +32,9 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 
+standInPodBroker()
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
@@ -334,7 +335,10 @@ test("bridge mode answers done once the inbox says Claude Code took the message,
       delivered: 2,
     })
     await waitFor(async () => inbox.lines.length === 3, "the redelivered inbox line")
-    expect(inbox.lines[2]?.id).toBe(refused.id)
+    // The redelivery is the refused card again, written as a line of its own: the inbox answers a
+    // line by its id, so the refused line's answer can settle no later one.
+    expect(inbox.lines[2]?.content).toBe(inbox.lines[1]?.content)
+    expect(inbox.lines[2]?.id).not.toBe(inbox.lines[1]?.id)
     inbox.lines[2]?.answer(true)
     await waitFor(async () => nats.repliesOn("_INBOX.again").includes("done"), "done again")
     // Taking the frame ends the refusal episode its inbox error opened (a failed write, `busy`).

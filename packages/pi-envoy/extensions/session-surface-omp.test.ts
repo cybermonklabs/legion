@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
-import { SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
+import { SHELL_OUTPUT_MAX } from "@legion/contracts/shell-command-report";
 import {
   type Block,
   type Cleanup,

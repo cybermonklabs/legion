@@ -51,7 +51,8 @@ import {
   SHELL_INPUT_CAPABILITY,
   uncapturedTopicWarning,
 } from "@legion/contracts";
-import { MOVED_ACCEPTED_SEND_REPLY, SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
+import { SHELL_OUTPUT_MAX } from "@legion/contracts/shell-command-report";
 import { brokerTokenFor, forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery";
@@ -23505,9 +23506,11 @@ describe("envoy OMP extension", () => {
     });
 
     /**
-     * `entry` with its body, a message entry's `message` or a custom message entry's `content`,
-     * behind a getter: while `cut` answers true (always, by default) the entry stands before the
-     * live context's cut, and a read of its body is recorded in `reads` and throws.
+     * `entry` with its body behind a getter, as Oh My Pi keeps an entry before a compaction's cut
+     * (`convertToColdEntry` in its `cold-entries.ts`): a custom message entry's `content`, and a
+     * message entry's message whose `role` stays in memory and whose `content` and `details` are
+     * read back from the store. While `cut` answers true (always, by default) the entry stands
+     * before the live context's cut, and a read of its body is recorded in `reads` and throws.
      */
     const withBody = (
       entry: Record<string, unknown>,
@@ -23515,15 +23518,23 @@ describe("envoy OMP extension", () => {
       body: unknown,
       reads: string[],
       cut: () => boolean = () => true
-    ): Record<string, unknown> =>
-      Object.defineProperty(entry, field, {
-        enumerable: true,
-        get: () => {
-          if (!cut()) return body;
-          reads.push(`${String(entry.id)}.${field}`);
-          throw new Error(`the ${field} of ${String(entry.id)}, before the cut, was read`);
-        },
-      });
+    ): Record<string, unknown> => {
+      const behind = (target: Record<string, unknown>, key: string, value: unknown) =>
+        Object.defineProperty(target, key, {
+          enumerable: true,
+          get: () => {
+            if (!cut()) return value;
+            reads.push(`${String(entry.id)}.${key}`);
+            throw new Error(`the ${key} of ${String(entry.id)}, before the cut, was read`);
+          },
+        });
+      if (field === "content") return behind(entry, "content", body);
+      const { content, details, ...inMemory } = body as Record<string, unknown>;
+      const message: Record<string, unknown> = { ...inMemory };
+      behind(message, "content", content);
+      if (details !== undefined) behind(message, "details", details);
+      return Object.assign(entry, { message });
+    };
 
     /** A person's turn whose image block shows `address`, as Oh My Pi keeps it. */
     const pictureTurn = (address: string) => ({

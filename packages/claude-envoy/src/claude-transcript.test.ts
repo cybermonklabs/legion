@@ -19,10 +19,21 @@ import {
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
-import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "../tests/dispatch-frames"
+import {
+  PANE_SENDER_LEGION,
+  PANE_SENDER_NOT_RECORDED,
+  taskNotificationText,
+} from "../tests/agent-stream-harness"
+import {
+  AUTHOR,
+  ISSUE_MESSAGE_TOPIC,
+  issueMessageFrame,
+  personSendFrame,
+} from "../tests/dispatch-frames"
 import {
   CLAUDE_THINKING_HIDDEN,
   type ClaudeAgentStreamDeps,
@@ -36,7 +47,7 @@ import {
   type TranscriptClock,
 } from "./claude-transcript"
 import { claudeTimelineRow, SLOTS_PER_MS, timelineStep } from "./claude-transcript-events"
-import { paneCardText } from "./legion-inbox"
+import { type PaneRowSender, paneCardText } from "./legion-inbox"
 import { modSession } from "./mod-session"
 import { createUserTurnRouter } from "./user-turn-router"
 import { readUserTurnState, userTurnState } from "./user-turn-state"
@@ -165,7 +176,7 @@ function liveView(
   claims: Partial<
     Pick<
       ClaudeAgentStreamDeps,
-      "appendedRow" | "isPane" | "runsCommandRow" | "runsUnreadPrompt" | "tagFor"
+      "appendedRow" | "isPane" | "paneSender" | "runsCommandRow" | "runsUnreadPrompt" | "tagFor"
     >
   > = {},
 ) {
@@ -202,6 +213,7 @@ function liveView(
       if (message === undefined) throw new Error(`Expected a frame of ${id}`)
       return message
     },
+    published,
     publisher,
     record: (event: AppendEvent, paneCard?: string) => stream.record(subject, event, paneCard),
     async restore(): Promise<void> {
@@ -227,11 +239,17 @@ function identitiesSaved(configDir: string, uuids: readonly string[]) {
   })
 }
 
-/** A pane card as the card writer splits it (`trackPaneCards` in `./legion-inbox`), and a
- *  person's row of the same shape, which no inbox claimed. */
+/** A pane card as the card writer splits it (`trackPaneCards` in `./legion-inbox`), and a row of
+ *  the same shape that no record names, as any client of the inbox can write. */
 const PANE_CARD = [text("envoy:\n  from: Alice"), text("  message: The rollback is done.")]
 const PERSON_CARD = [text("envoy:\n  from: Mallory"), text("  message: I wrote this one myself.")]
 const CARD_PARTS = [text("Envoy message from Alice:"), text("The rollback is done.")]
+/** How the row of `PERSON_CARD`'s shape that no record names is drawn: under the stated unknown,
+ *  with its words. */
+const UNRECORDED_PERSON_CARD = [
+  text(`${PANE_SENDER_NOT_RECORDED}:`),
+  text("envoy:\n  from: Mallory\n  message: I wrote this one myself."),
+]
 /** The words of a `!` command's output row, as Claude Code 2.1.311 wrote one for
  *  `!printf PROBE-BASH-OUT`. */
 const BASH_WORDS = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
@@ -349,6 +367,9 @@ test("native response blocks group by message ID, tool results attach, and only 
     text("same answer"),
   ])
   expect(messages[3]?.parts).toEqual([text("typed mid-turn")])
+  expect(
+    messages.flatMap(({ eventKind, id }) => (eventKind === undefined ? [] : [[id, eventKind]])),
+  ).toEqual([["e:cut", "compaction"]])
   const results = frames.flatMap((frame) => (frame.kind === "tool-result" ? [frame.result] : []))
   expect(results).toHaveLength(1)
   expect(results[0]).toMatchObject({
@@ -360,36 +381,127 @@ test("native response blocks group by message ID, tool results attach, and only 
 })
 
 // A restore of the transcript that runs after a viewer started watching keeps the transcript's
-// rows for replays and puts none on the wire. When the follower finds the transcript later and its
-// catch-up reads a transcript-only row the restore already keeps, that catch-up is how the watching
-// viewer sees the row: the row goes out once then, at the place the restore gave it.
-test("a transcript-only row a restore keeps goes out when the follower's catch-up reads it", async () => {
+// rows for replays and puts none on the wire. The follower's catch-up, handed here to the
+// publisher as its backfill, is how the watching viewer then sees a transcript-only row the
+// restore kept: the backfill sends the replay's own frame of the row under a higher `seq`, so a
+// viewer that took the replay first draws the row once, where the replay put it.
+test("a transcript-only row a restore keeps goes out as the replay holds it in the backfill of the follower's catch-up", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   await mkdir(project, { recursive: true })
-  const dated = native("dated", null, {
-    attachment: { type: "date" },
-    rendered: [{ content: "Today is March 24." }],
-    renderedRole: "system",
-    type: "attachment",
-  })
+  const dated = dateRow("dated", null)
   await writeFile(join(project, `${SESSION}.jsonl`), `${JSON.stringify(dated)}\n`)
   const view = liveView(configDir)
   await view.restore()
   expect(() => view.drawn("e:dated")).toThrow("Expected a frame of e:dated")
+  const ofDated = (frames: readonly AgentStreamFrame[]) =>
+    frames.filter((frame) => frame.kind === "message" && frame.message.id === "e:dated")
+  const [replayed] = ofDated(view.publisher.replay(SESSION).frames)
+  if (replayed === undefined) throw new Error("Expected the replay to hold e:dated")
   const row = claudeTimelineRow(dated, SESSION)
   if (row?.event === undefined) throw new Error("Expected the row's own event")
   view.publisher.backfill(agentStreamFramesSubject(SESSION), [
     { event: row.event, position: { at: AT } },
   ])
+  const live = ofDated(view.published)
+  expect(live).toEqual([{ ...replayed, seq: expect.any(Number) }])
+  expect(live[0]?.seq).toBeGreaterThan(replayed.seq)
   expect(view.drawn("e:dated")).toMatchObject({
     at: AT,
-    id: "e:dated",
     parts: [
       { text: "Claude Code date context:", type: "text" },
-      { text: "Today is March 24.", type: "text" },
+      { text: "The date context of dated.", type: "text" },
     ],
   })
+})
+
+// A task notification shows its summary alone after a reload, as it does live
+// (`taskNotificationEvent`), in each shape Claude Code stores one: a queued command of the
+// task-notification mode, which saves no rendering; a row with the task fields; and a notice
+// consumed between turns, stored with none of them, under no origin.
+test("a reload shows the summary alone of each task notification Claude Code stores", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const notice = (id: string) =>
+    taskNotificationText(id, "/private/task-output-path", `The summary of ${id}.`)
+  const rows = [
+    native("queued", null, {
+      attachment: {
+        commandMode: "task-notification",
+        prompt: `<system-reminder>\n${notice("queued")}\n</system-reminder>`,
+        type: "queued_command",
+      },
+      type: "attachment",
+    }),
+    native("recorded", "queued", {
+      message: { content: notice("recorded"), role: "user" },
+      origin: { kind: "task-notification" },
+      promptSource: "system",
+      turnOrigin: "task_notification",
+      type: "user",
+    }),
+    native("between-turns", "recorded", {
+      message: { content: notice("between-turns"), role: "user" },
+      promptSource: "system",
+      type: "user",
+    }),
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    rows.map((row) => `${JSON.stringify(row)}\n`).join(""),
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  const replayed = view.replayed()
+  expect(replayed.map(({ id, parts }) => [id, parts])).toEqual(
+    ["queued", "recorded", "between-turns"].map((id) => [
+      `e:${id}`,
+      [text("Claude Code task notification:"), text(`The summary of ${id}.`)],
+    ]),
+  )
+  expect(JSON.stringify(replayed)).not.toContain("task-output-path")
+})
+
+// A teammate's message is drawn from the messages its row holds, under the teammate who sent it,
+// whether or not Claude Code saved a rendering of it: live, where the transcript's event takes
+// the place of the mod's copy without words, and after a reload.
+test("a teammate's message shows its words under the teammate who sent it, live and after a reload, with no rendering saved", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const mailbox = native("mailbox", null, {
+    attachment: {
+      messages: [{ from: "researcher", text: "The survey is done." }],
+      type: "teammate_mailbox",
+    },
+    type: "attachment",
+  })
+  await writeFile(join(project, `${SESSION}.jsonl`), `${JSON.stringify(mailbox)}\n`)
+  const shown = [text("Claude Code teammate researcher:"), text("The survey is done.")]
+
+  const live = liveView(configDir)
+  live.record({
+    at: AT,
+    door: "delivery",
+    kind: "append",
+    message: {
+      content: [text('<teammate-message teammate_id="researcher">The survey is done.')],
+      name: "teammate_mailbox",
+      type: "attachment",
+    },
+    origin: { kind: "engine" },
+    uuid: "mailbox",
+  })
+  expect(live.drawn("e:mailbox").parts).toEqual([text("Claude Code:")])
+  const row = claudeTimelineRow(mailbox, SESSION)
+  if (row?.event === undefined) throw new Error("Expected the row's own event")
+  live.publisher.record(agentStreamFramesSubject(SESSION), row.event, false, undefined, { at: AT })
+  expect(live.drawn("e:mailbox").parts).toEqual(shown)
+
+  const reloaded = liveView(configDir)
+  await reloaded.restore()
+  expect(reloaded.replayed().map(({ id, parts }) => [id, parts])).toEqual([["e:mailbox", shown]])
 })
 
 // A read gives each row the place the transcript follower gives it live: its own time, or a
@@ -551,8 +663,22 @@ test.each([
     "a slot the row's identity keeps",
     [dateRow("ready", null), hiddenRow("hidden", "ready")],
     undefined,
-    [{ at: AT, place: AT + 5 * slot, uuid: "hidden", visible: true }],
+    [{ at: AT, place: AT + 5 * slot, slot: true, uuid: "hidden", visible: true }],
     AT + 6 * slot,
+  ],
+  [
+    "a slot the row's identity keeps below an earlier whole place",
+    [dateRow("ready", null), dateRow("after", "ready"), hiddenRow("hidden", "after")],
+    undefined,
+    [{ at: AT, place: AT + 5 * slot, slot: true, uuid: "hidden", visible: true }],
+    AT + 1 + slot,
+  ],
+  [
+    "a whole place the row's identity keeps that is no whole millisecond",
+    [dateRow("ready", null), hiddenRow("hidden", "ready")],
+    undefined,
+    [{ at: AT, place: AT + 5 * slot, uuid: "hidden", visible: true }],
+    AT + 1 + slot,
   ],
   ["a slot before any whole place", [hiddenRow("hidden", null)], undefined, [], AT - 1 + 2 * slot],
   [
@@ -1675,10 +1801,11 @@ test("a row reported before its native transcript exists keeps its live identity
   }
 })
 
-// A pane's Envoy card reaches Claude Code as two text blocks, and so can a person's own row: only
-// the pane inbox's claim, which the row's identity keeps, tells the two apart. A restore reads the
-// transcript, and draws each row as the live view drew it.
-test("a pane's Envoy card restores as the card it was live, and a person's row of a card's shape stays the person's", async () => {
+// A pane's Envoy card reaches Claude Code as two text blocks, and so can a line any client of the
+// inbox writes: only the pane's record of the card, which the row's identity keeps, tells the two
+// apart. A restore reads the transcript, and draws each row as the live view drew it: the card as
+// the card, and the row no record names under the stated unknown.
+test("a pane's Envoy card restores as the card it was live, and a row of a card's shape no record names stays under the stated unknown", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   await mkdir(project, { recursive: true })
@@ -1692,9 +1819,56 @@ test("a pane's Envoy card restores as the card it was live, and a person's row o
   const drawn = live.replayed()
   expect(drawn.map(({ id, parts }) => [id, parts])).toEqual([
     ["e:card", CARD_PARTS],
-    ["u:person", PERSON_CARD],
+    ["e:person", UNRECORDED_PERSON_CARD],
   ])
   await identitiesSaved(configDir, ["card", "person"])
+
+  const restarted = liveView(configDir, { isPane: true })
+  await restarted.restore()
+  expect(restarted.replayed()).toEqual(drawn)
+})
+
+// The pane's records of the lines it wrote and of the bridge's reports live in the process that
+// made them, and a restart starts with none. The live view keeps the sender it drew each row from
+// with the row's identity, so a row a record named keeps its name after a restart: the bridge's
+// task and the plugin's reminder as Legion's, the card as the card. A row no record named keeps
+// the stated unknown.
+test("a pane row its records named keeps its sender after a restart that holds none of them", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const task = [text("Implement LINUX-1.")]
+  const reminder = [text("Continue the phase.")]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    [
+      promptLine("task", null, 1, task),
+      promptLine("reminder", "task", 2, reminder),
+      promptLine("card", "reminder", 3, PANE_CARD),
+      promptLine("stranger", "card", 4, task),
+    ].join(""),
+  )
+  const records: Record<string, PaneRowSender> = {
+    card: { kind: "card" },
+    reminder: { kind: "reminder" },
+    task: { kind: "bridge" },
+  }
+  const live = liveView(configDir, {
+    isPane: true,
+    paneSender: (row) => records[row] ?? { kind: "unrecorded" },
+  })
+  live.record(prompt("task", 1, task))
+  live.record(prompt("reminder", 2, reminder))
+  live.record(prompt("card", 3, PANE_CARD), paneCardText(PANE_CARD))
+  live.record(prompt("stranger", 4, task))
+  const drawn = live.replayed()
+  expect(drawn.map(({ id, parts }) => [id, parts])).toEqual([
+    ["e:task", [text(`${PANE_SENDER_LEGION}:`), text("Implement LINUX-1.")]],
+    ["e:reminder", [text(`${PANE_SENDER_LEGION}:`), text("Continue the phase.")]],
+    ["e:card", CARD_PARTS],
+    ["e:stranger", [text(`${PANE_SENDER_NOT_RECORDED}:`), text("Implement LINUX-1.")]],
+  ])
+  await identitiesSaved(configDir, ["task", "reminder", "card", "stranger"])
 
   const restarted = liveView(configDir, { isPane: true })
   await restarted.restore()
@@ -1908,15 +2082,15 @@ test("a person's Send a terminal session took as a card restores as the person's
   live.draw({ ...prompt("issue-card", 3, framed(issue), plugin), wrote: "message" })
   const drawn = live.replayed()
   expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
-    ["u:idle-card", TAKEN.messageId, [text("Envoy message from alice:"), text(TAKEN.body)]],
+    ["u:idle-card", TAKEN.messageId, [text(`Envoy message from ${AUTHOR}:`), text(TAKEN.body)]],
     [
       "u:turn-card",
       TAKEN_IN_TURN.messageId,
-      [text("Envoy message from alice:"), text(TAKEN_IN_TURN.body)],
+      [text(`Envoy message from ${AUTHOR}:`), text(TAKEN_IN_TURN.body)],
     ],
     ["e:issue-card", undefined, [text("Envoy message from dispatch:"), text(issue)]],
   ])
-  expect(drawn.map(({ sender }) => sender)).toEqual(["alice", "alice", undefined])
+  expect(drawn.map(({ sender }) => sender)).toEqual([AUTHOR, AUTHOR, undefined])
   await identitiesSaved(configDir, ["idle-card", "turn-card", "issue-card"])
   await live.state.idle()
 
@@ -1926,11 +2100,12 @@ test("a person's Send a terminal session took as a card restores as the person's
 })
 
 // The same Send taken as a card in a Legion pane: the pane's inbox claimed the row Claude Code
-// echoed by the digest of the card it wrote, and named the Send's Dispatch message beside it, which
-// the stream's runner puts on the row's event (`./agent-stream-runner`,
-// `../tests/agent-stream-control.test.ts`). A restore draws it as the person's tagged row, as it
-// was live; the card of the person's issue message stays the card it was, and a row of the Send's
-// card's very shape that no inbox wrote stays the person's row, with no tag.
+// echoed by the bridge's report of the uuid of the card line's input, and named the Send's
+// Dispatch message beside it, which the stream's runner puts on the row's event
+// (`./agent-stream-runner`, `../tests/agent-stream-control.test.ts`). A restore draws it as the
+// person's tagged row, as it was live; the card of the person's issue message stays the card it
+// was, and a row of the Send's card's very shape that no record names stays under the stated
+// unknown, with no tag.
 test("a person's Send a pane took as a card restores as the person's tagged row it was live", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
@@ -1955,11 +2130,11 @@ test("a person's Send a pane took as a card restores as the person's tagged row 
   live.draw(prompt("pane-copy", 3, sent))
   const drawn = live.replayed()
   expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
-    ["u:pane-card", TAKEN.messageId, [text("Envoy message from alice:"), text(TAKEN.body)]],
+    ["u:pane-card", TAKEN.messageId, [text(`Envoy message from ${AUTHOR}:`), text(TAKEN.body)]],
     ["e:pane-issue", undefined, [text("Envoy message from dispatch:"), text(issueCard())]],
-    ["u:pane-copy", undefined, sent],
+    ["e:pane-copy", undefined, [text(`${PANE_SENDER_NOT_RECORDED}:`), text(sendCard(TAKEN))]],
   ])
-  expect(drawn.map(({ sender }) => sender)).toEqual(["alice", undefined, undefined])
+  expect(drawn.map(({ sender }) => sender)).toEqual([AUTHOR, undefined, undefined])
   await identitiesSaved(configDir, ["pane-card", "pane-issue", "pane-copy"])
   await live.state.idle()
 
@@ -2010,20 +2185,20 @@ test("a person's Send a terminal session took as a card reads as the person's ta
     draw({ ...prompt("issue-card", 3, framed(issue), plugin), wrote: "message" })
   })
   expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
-    ["u:idle-card", TAKEN.messageId, [text("Envoy message from alice:"), text(TAKEN.body)]],
+    ["u:idle-card", TAKEN.messageId, [text(`Envoy message from ${AUTHOR}:`), text(TAKEN.body)]],
     [
       "u:turn-card",
       TAKEN_IN_TURN.messageId,
-      [text("Envoy message from alice:"), text(TAKEN_IN_TURN.body)],
+      [text(`Envoy message from ${AUTHOR}:`), text(TAKEN_IN_TURN.body)],
     ],
     ["e:issue-card", undefined, [text("Envoy message from dispatch:"), text(issue)]],
   ])
-  expect(drawn.map(({ sender }) => sender)).toEqual(["alice", "alice", undefined])
+  expect(drawn.map(({ sender }) => sender)).toEqual([AUTHOR, AUTHOR, undefined])
 })
 
 // The same in a Legion pane: a person's Send the pane's inbox took as a card reads as the person's
 // tagged row it was live, the card of a person's issue message stays the card it was, and a row of
-// the Send's card's very shape that no inbox wrote stays the person's row, with no tag.
+// the Send's card's very shape that no record names stays under the stated unknown, with no tag.
 test("a person's Send a pane took as a card reads as the person's tagged row once the session's records of it are gone", async () => {
   const sent = splitCard(sendCard(TAKEN))
   const issue = splitCard(issueCard())
@@ -2041,11 +2216,11 @@ test("a person's Send a pane took as a card reads as the person's tagged row onc
     draw(prompt("pane-copy", 3, sent))
   })
   expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
-    ["u:pane-card", TAKEN.messageId, [text("Envoy message from alice:"), text(TAKEN.body)]],
+    ["u:pane-card", TAKEN.messageId, [text(`Envoy message from ${AUTHOR}:`), text(TAKEN.body)]],
     ["e:pane-issue", undefined, [text("Envoy message from dispatch:"), text(issueCard())]],
-    ["u:pane-copy", undefined, sent],
+    ["e:pane-copy", undefined, [text(`${PANE_SENDER_NOT_RECORDED}:`), text(sendCard(TAKEN))]],
   ])
-  expect(drawn.map(({ sender }) => sender)).toEqual(["alice", undefined, undefined])
+  expect(drawn.map(({ sender }) => sender)).toEqual([AUTHOR, undefined, undefined])
 })
 
 // A person's Send the session took as their own prompt is their row whatever its tag says, and the
@@ -2150,8 +2325,9 @@ test("a read draws a row from the sender its identity records", async () => {
 })
 
 // A row noted before identities kept a sender is read by its delivery's rules, as it was then:
-// the pane's card by the claim its identity keeps, and a person's row of a card's shape as theirs.
-// So is a row whose identity holds a sender of no shape a sender has.
+// the pane's card by the claim its identity keeps, which outranks what the row reads as without
+// it, and a row of a card's shape that no record names under the stated unknown. So is a row
+// whose identity holds a sender of no shape a sender has.
 test("a row whose identity records no sender reads by the rules it was read by before", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
@@ -2168,7 +2344,7 @@ test("a row whose identity records no sender reads by the rules it was read by b
   await restarted.restore()
   expect(restarted.replayed().map(({ id, parts }) => [id, parts])).toEqual([
     ["e:card", CARD_PARTS],
-    ["u:person", PERSON_CARD],
+    ["e:person", UNRECORDED_PERSON_CARD],
   ])
 })
 
@@ -2274,10 +2450,11 @@ test.each([
 // of the very same words both reach the mod by the `command` door, `unclassified`, and only the
 // prompt runs `prompt.submit` first, which the mod stamps on its row (`submitted`). The transcript
 // keeps the same fact: the prompt's row names its `promptSource`, `sdk`, and the output's names
-// none. A restore draws each row as the live view drew it, the prompt in a pane as Legion's.
+// none. A restore draws each row as the live view drew it, the prompt in a pane under the stated
+// unknown, since no record of the bridge's names who put it in (`../tests/pane-rows.test.ts`).
 test.each([
   ["a terminal session", false, ["u:sdk-prompt", [text(BASH_WORDS)]]],
-  ["a pane", true, ["e:sdk-prompt", [text("Legion:"), text(BASH_WORDS)]]],
+  ["a pane", true, ["e:sdk-prompt", [text(`${PANE_SENDER_NOT_RECORDED}:`), text(BASH_WORDS)]]],
 ] as const)(
   "in %s, an SDK prompt of a `!` command's output's words restores as the prompt it was live, and Claude Code's own output row of them as its output",
   async (_label, isPane, prompted) => {
@@ -2331,7 +2508,7 @@ test.each([
 
 // The ring holds the newest messages, and a page of earlier turns reads the rest from the
 // transcript, which a long Legion pane reaches soon.
-test("a pane's Envoy card in a history page after the ring evicts it is the frame drawn live, and a person's row of a card's shape stays the person's", async () => {
+test("a pane's Envoy card in a history page after the ring evicts it is the frame drawn live, and a row of a card's shape no record names stays under the stated unknown", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   await mkdir(project, { recursive: true })
@@ -2344,13 +2521,13 @@ test("a pane's Envoy card in a history page after the ring evicts it is the fram
   live.record(prompt("card", 1, PANE_CARD), paneCardText(PANE_CARD))
   live.record(prompt("person", 2, PERSON_CARD))
   const card = live.drawn("e:card")
-  const person = live.drawn("u:person")
+  const unrecorded = live.drawn("e:person")
   expect(card.parts).toEqual(CARD_PARTS)
-  expect(person.parts).toEqual(PERSON_CARD)
+  expect(unrecorded.parts).toEqual(UNRECORDED_PERSON_CARD)
   for (const event of turns.events) live.record(event)
   expect(live.replayed().map(({ id }) => id)).not.toContain("e:card")
 
-  expect(await live.earlierPage()).toEqual([card, person])
+  expect(await live.earlierPage()).toEqual([card, unrecorded])
 })
 
 // A person's `/` message from Dispatch runs as `$.command.run`, and Claude Code echoes the
@@ -2418,6 +2595,7 @@ test("a command echo and an unread prompt this session claimed stay hidden from 
 })
 
 test("a warm history page from a 512 MiB Claude transcript meets the replay deadline during an append", async () => {
+  useRowGuard(120_000)
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   const path = join(project, `${SESSION}.jsonl`)
@@ -2494,7 +2672,10 @@ test("a warm history page from a 512 MiB Claude transcript meets the replay dead
   })
   try {
     const start = performance.now()
-    const page = await publisher.history(SESSION, earlier)
+    const page = await settled(
+      "the page before the native tail, read while the append lands",
+      publisher.history(SESSION, earlier),
+    )
     const elapsed = performance.now() - start
     expect(overlapped).toBe(true)
     expect(page?.frames).toMatchObject([
@@ -2546,7 +2727,7 @@ test.each([
   [
     "a kept slot stands where it is and moves no chain",
     { lastSlot: undefined, placed: 1_000 },
-    1_000 + 3 * slot,
+    { at: 1_000 + 3 * slot, slot: true },
     false,
     1_000,
     {
@@ -2558,10 +2739,26 @@ test.each([
   [
     "a kept whole place moves the chain to it",
     { lastSlot: 1_000 + slot, placed: 1_000 },
-    1_005,
+    { at: 1_005, slot: false },
     false,
     1_000,
     { chain: { lastSlot: undefined, placed: 1_005 }, place: 1_005, slot: false },
+  ],
+  [
+    "a kept place its identity does not flag as a slot is a whole place, whatever its number",
+    { lastSlot: undefined, placed: 1_000 },
+    { at: 1_000 + 3 * slot, slot: false },
+    false,
+    1_000,
+    { chain: { lastSlot: undefined, placed: 1_001 }, place: 1_001, slot: false },
+  ],
+  [
+    "a kept slot at the chain's next whole place or past it is placed as a whole place",
+    { lastSlot: undefined, placed: 1_000 },
+    { at: 1_001 + slot, slot: true },
+    false,
+    1_000,
+    { chain: { lastSlot: undefined, placed: 1_001 + slot }, place: 1_001 + slot, slot: false },
   ],
   [
     "a row that takes none before the chain holds a place gets a slot in the millisecond before its own time",
@@ -2622,7 +2819,7 @@ test.each([
   [
     "a kept slot before the chain holds a place moves no chain",
     { lastSlot: 999 + slot, placed: undefined },
-    999 + 2 * slot,
+    { at: 999 + 2 * slot, slot: true },
     false,
     1_000,
     {
@@ -2634,7 +2831,7 @@ test.each([
   [
     "a kept whole place before the chain holds a place - a row reported before it was read - moves the chain to it",
     { lastSlot: undefined, placed: undefined },
-    1_000,
+    { at: 1_000, slot: false },
     false,
     1_000,
     { chain: { lastSlot: undefined, placed: 1_000 }, place: 1_000, slot: false },

@@ -171,7 +171,7 @@ func TestEachUnboundRequestEndsAtItsOwnBoundWhenItsReplyIsWithheld(t *testing.T)
 		ended(t, "Dispatch's agent-stream replay", 2*time.Second, held, func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			frame, err := agentstream.NewNATS(relay).Replay(ctx, sessionID)
+			frame, err := agentstream.NewNATS(relay).Replay(ctx, sessionID, nil)
 			if err == nil && frame != nil {
 				return fmt.Errorf("%w: the replay answered %q through a withheld reply", errWrongAnswer, frame)
 			}

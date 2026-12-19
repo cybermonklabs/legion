@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { inboxDeliveries } from "../src/codex/codex-inbox"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -20,7 +21,7 @@ async function runHook(
   input: Record<string, unknown> = sessionStart,
   mode = "dispatch-first",
 ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
-  const run = Bun.spawn(["bun", hookEntry, mode], {
+  const run = Bun.spawn(["bun", hookEntry, ...mode.split(" ")], {
     env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
     stdin: new TextEncoder().encode(JSON.stringify(input)),
     stdout: "pipe",
@@ -49,6 +50,31 @@ test("with Dispatch configured, puts the plugin's dispatch-first skill into the 
     expect(context.startsWith(DISPATCH_FIRST_MARKER)).toBe(true)
     // Claude Code keeps an additionalContext string whole only up to 10,000 characters.
     expect(context.length).toBeLessThan(10_000)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+// In a Codex session the skill is one of the plugin's own SessionStart contexts: it is recorded in
+// the session's inbox, bound to the rollout the hook is handed, so the live view shows it as the
+// plugin's hook's rather than under a label.
+test("under Codex, records the skill's context in the session's inbox as the plugin's own", async () => {
+  const home = await mkdtemp(join(tmpdir(), "claude-envoy-dispatch-first-codex-"))
+  try {
+    const pluginData = join(home, "plugin-data")
+    const rollout = join(home, "rollout.jsonl")
+    await writeFile(rollout, `${"x".repeat(99)}\n`)
+    const result = await runHook(
+      { HOME: home, CLAUDE_PLUGIN_ROOT: packageRoot, PLUGIN_DATA: pluginData, ...withDispatch },
+      { ...sessionStart, transcript_path: rollout },
+      "dispatch-first --host codex",
+    )
+
+    expect(result.exitCode).toBe(0)
+    const context: string = JSON.parse(result.stdout).hookSpecificOutput.additionalContext
+    expect(context.startsWith(DISPATCH_FIRST_MARKER)).toBe(true)
+    expect(inboxDeliveries(pluginData, "s-1").context(context, 0)).toBeUndefined()
+    expect(inboxDeliveries(pluginData, "s-1").context(context, 100)).toBe("start")
   } finally {
     await rm(home, { recursive: true, force: true })
   }

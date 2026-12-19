@@ -21,9 +21,10 @@ import {
 } from "./lib/live-conversation-native-pi";
 import { type Rig, waitFor } from "./lib/live-conversation-runtime";
 
-const mainRevision = "ea1a15a6dd7ff40fe98228008d979e5071fe235e";
-// The first `main` with the live view's Stop of a Claude Code turn, which the pin above predates:
-// the control of the focused Claude Code runs.
+// `main` before the first change this proof judges, which each case's baseline describes.
+const mainRevision = "b29a7d9a77a56035638243b50edeec6829a8f2cc";
+// The first `main` with the live view's Stop of a Claude Code turn: the control of the focused
+// Claude Code runs.
 const claudeMainRevision = "f038551e7c3440bf5c3a087b4471834a6b65f95a";
 // The first `main` whose sessions answer a view's "Load earlier turns" with history pages:
 // the control of the earlier-turns step.
@@ -42,16 +43,23 @@ async function drive(): Promise<number> {
       chromium: { type: "string" },
       "claude-commands": { type: "boolean" },
       "claude-stop": { type: "boolean" },
+      "codex-bin": { type: "string" },
       "codex-history": { type: "boolean" },
       "codex-old-plugin": { type: "boolean" },
+      "codex-stages": { type: "string" },
+      "codex-thread": { type: "string" },
+      "codex-tmux": { type: "string" },
       "codex-reference": { type: "string" },
       "copied-rows": { type: "boolean" },
+      dispatch: { type: "string" },
       help: { short: "h", type: "boolean" },
       "history-page": { type: "boolean" },
+      listener: { type: "string" },
       "main-reference": { type: "string" },
       "native-attachments": { type: "string" },
       "native-codex": { type: "string" },
       "older-dispatch": { type: "boolean" },
+      person: { type: "string" },
       "plugins-from": { type: "string" },
       "send-order": { type: "boolean" },
       "send-order-case": { type: "string" },
@@ -65,6 +73,8 @@ async function drive(): Promise<number> {
                                         | --sender-origin [--native-codex PATH] --send-order [--send-order-case 1|3] --codex-history
                                         | --codex-old-plugin (--codex-reference FILE | --older-dispatch)]
                                        [--older-dispatch] [--main-reference FILE]
+       bun scripts/e2e/live-conversation.ts --codex-stages DIR --dispatch URL --listener URL --codex-thread ID
+                                       --codex-tmux "TMUX -S SOCKET" --codex-bin PATH [--person NAME] [--chromium PATH]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
 --claude-stop: only the step that presses the live view's Stop on a Claude Code turn.
 --claude-commands: only a Send in a command-output shape and a model pick, each from Dispatch.
@@ -84,7 +94,7 @@ steps. --sender-origin's --baseline defaults to ${orderBaseRevision}, --codex-hi
 merge base, git merge-base origin/main HEAD with main fetched from origin first; a baseline of
 --codex-history with --sender-origin names --plugins-from.
 --send-order's --baseline names --plugins-from and --web-dist, the head and its patched web.
---sender-origin uses unmodified native Codex 0.154.0, the installed plugin and a local scripted
+--sender-origin uses the unmodified native Codex release .codex-pin names, the installed plugin and a local scripted
 Responses/realtime backend. --native-codex PATH (or SESSION_DELIVERY_NATIVE_CODEX,
 LEGION_TEST_CODEX, then codex on PATH) selects that binary, not the other steps' stand-in.
 --codex-old-plugin (c-codex-old-plugin) runs alone, on the Codex host built from that merge base
@@ -108,9 +118,43 @@ The exposure guard still judges a legacy person's row of an event frame as that 
 control is the head with each accepted Send kept at its press place until a reload; case 3's is the
 head with the restored Send placed at its stored time. The guide's patch makes each, on its own
 web.
+The regular run asks a Claude Code terminal's model for an AskUserQuestion form and answers it in
+the terminal; --sender-origin's head run pastes its blocks into a Claude Code terminal and an
+interactive Oh My Pi (SESSION_DELIVERY_OMP). Those terminals run on the served model:
+ANTHROPIC_BASE_URL, SESSION_DELIVERY_MODEL_KEY_FILE and SESSION_DELIVERY_MODEL, as the stack's
+sessions do. A turn any session's model refused for its window fails the run.
 Exit 0: head passed, a reference recorded, or the drawing matched the reference. Exit 1: baseline
 omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     return 0;
+  }
+  if (values["codex-stages"] !== undefined) {
+    // c-sender-origin step 6 drives a stack already served with --real-sessions and
+    // --codex-plugins-from, whose evidence directory DIR is, and whose banner names the rest.
+    const named = (flag: string, value: string | undefined) => {
+      if (!value)
+        throw new Error(`--codex-stages needs --${flag}, as the served stack's banner names it`);
+      return value;
+    };
+    const scratch = process.env.TMPDIR;
+    if (!scratch) throw new Error("Set TMPDIR to the evidence volume");
+    // Loaded once the arguments are read, as the driver's other modules are: it brings in
+    // Playwright, which `--help` and a refused argument must not need.
+    const { runCodexStages } = await import("./lib/live-conversation-codex-stages");
+    return runCodexStages(
+      {
+        work: resolve(values["codex-stages"]),
+        dispatch: named("dispatch", values.dispatch),
+        person: values.person ?? "live-delivery",
+        thread: named("codex-thread", values["codex-thread"]),
+        listener: named("listener", values.listener),
+        tmux: named("codex-tmux", values["codex-tmux"])
+          .split(" ")
+          .filter((part) => part !== ""),
+        codex: named("codex-bin", values["codex-bin"]),
+      },
+      await realpath(scratch),
+      values.chromium ?? process.env.SESSION_SETTINGS_CHROMIUM
+    );
   }
   const profile = values["native-attachments"];
   if (
@@ -204,7 +248,12 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     );
   }
   const omp = process.env.SESSION_DELIVERY_OMP ?? "";
-  if ((profile === "normal" || focused.includes("copied-rows")) && !isAbsolute(omp)) {
+  if (
+    (profile === "normal" ||
+      focused.includes("copied-rows") ||
+      (codexSteps.includes("sender-origin") && !values.baseline)) &&
+    !isAbsolute(omp)
+  ) {
     throw new Error("Set SESSION_DELIVERY_OMP to the absolute path of the Oh My Pi in .omp-pin");
   }
   const scratch = process.env.TMPDIR;
@@ -239,12 +288,19 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   }
   const [
     { withBrowser },
-    { claudeCommandScenario, claudeStopScenario, historyPageScenario, scenarios },
+    {
+      claudeCommandScenario,
+      claudeStopScenario,
+      historyPageScenario,
+      scenarios,
+      servesHistoryPages,
+    },
     { codexHistoryScenario, codexOldPluginScenario, driverMergeBase },
     { senderOriginScenario },
     { sendOrderScenario },
     { copiedRowsScenario },
-    { dispatchLogRefusals, historyProbeExcused, MainReference },
+    { dispatchLogRefusals, historyProbeExcused, MainReference, sessionWindows },
+    { claudeQuestionScenario },
   ] = await Promise.all([
     import("./lib/live-conversation-browser"),
     import("./lib/live-conversation-scenarios"),
@@ -253,6 +309,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     import("./lib/live-conversation-send-order"),
     import("./lib/live-conversation-copied-rows"),
     import("./lib/live-conversation-check"),
+    import("./lib/live-conversation-terminal-cases"),
   ]);
   const mergeBase = await driverMergeBase(
     {
@@ -287,6 +344,13 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       throw new Error(`${path} records the plugins of ${mainReference.revision}, not ${rev}`);
     }
   }
+  // A Claude Code step's earlier turns: its sessions answer history pages at the head, and on a
+  // baseline only where its plugins are built from the first `main` whose sessions do, or later.
+  const claudeHistory =
+    !values.baseline ||
+    (rev !== undefined &&
+      (focused.includes("claude-stop") || focused.includes("claude-commands")) &&
+      (await servesHistoryPages(rev, historyMainRevision, resolve(import.meta.dir, "../.."))));
   // The head's plugins on `main`'s server and web (c-old-clients step 2): Dispatch's log, read
   // before the stack stops, must refuse nothing they or the view asked of it. c-codex-old-plugin
   // reads its own step's part of the log the same way (`codexOldPluginScenario`).
@@ -432,6 +496,14 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         historyProbeResponses = view.historyProbeResponses;
         historyProbeFailures = view.historyProbeFailures;
         view.olderDispatch = values["older-dispatch"] === true;
+        // The driver's Claude Code terminal, as `historyPageScenario` starts it, for the cases a
+        // person types or answers there.
+        const claudeTerminal = {
+          scratch: temp,
+          cli: join(work, "bin/claude"),
+          plugin: join(work, "claude-envoy"),
+          envoyConfig: join(checkedRig.cc.home, "config/envoy.json"),
+        };
         if (oldPlugin) {
           if (mergeBase === undefined) throw new Error("The older Codex host has no merge base");
           return codexOldPluginScenario(view, checkedRig, reference, mergeBase);
@@ -443,11 +515,26 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
           // last case; the Codex history fills the Codex session last.
           if (codexSteps.includes("sender-origin")) {
             reports.push(
-              ...(await senderOriginScenario(view, checkedRig, baseline, {
-                scratch: temp,
-                evidence: join(evidence, "native-sender-origin"),
-                cli: values["native-codex"],
-              }))
+              ...(await senderOriginScenario(
+                view,
+                checkedRig,
+                baseline,
+                {
+                  scratch: temp,
+                  evidence: join(evidence, "native-sender-origin"),
+                  cli: values["native-codex"],
+                },
+                {
+                  claude: claudeTerminal,
+                  pi: {
+                    scratch: temp,
+                    omp,
+                    plugin: join(work, "pi-envoy/dist/envoy.js"),
+                    envoyConfig: join(checkedRig.pi.home, "home/.config/legion/envoy.json"),
+                  },
+                  evidence: join(evidence, "terminal-senders"),
+                }
+              ))
             );
           }
           if (codexSteps.includes("send-order")) {
@@ -464,7 +551,14 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
           // The Stop first and the commands last: their model pick ends them, and no turn may run
           // on the model it picked, as the pane turns of the history page would.
           if (focused.includes("claude-stop")) {
-            reports.push(...(await claudeStopScenario(view, checkedRig, values.baseline === true)));
+            reports.push(
+              ...(await claudeStopScenario(
+                view,
+                checkedRig,
+                values.baseline === true,
+                claudeHistory
+              ))
+            );
           }
           if (focused.includes("history-page")) {
             reports.push(
@@ -488,13 +582,33 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
           }
           if (focused.includes("claude-commands")) {
             reports.push(
-              ...(await claudeCommandScenario(view, checkedRig, values.baseline === true))
+              ...(await claudeCommandScenario(
+                view,
+                checkedRig,
+                values.baseline === true,
+                claudeHistory
+              ))
             );
           }
           return reports;
         }
         if (profile === undefined) {
-          return scenarios(view, checkedRig, values.baseline === true, mainReference);
+          const regular = await scenarios(
+            view,
+            checkedRig,
+            values.baseline === true,
+            mainReference
+          );
+          regular.push(
+            ...(await claudeQuestionScenario(
+              view,
+              values.baseline === true,
+              claudeTerminal,
+              join(evidence, "claude-question"),
+              mainReference
+            ))
+          );
+          return regular;
         }
         const terminalOptions = checkedRig.nativeModelUrl
           ? {
@@ -583,6 +697,15 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       process.removeListener("SIGTERM", interrupt);
     }
   }
+  // Each session's largest prompt, and a turn its model refused for its window, which leaves
+  // every case after it unproved: the stack's sessions keep their transcripts under its evidence.
+  const windows = await sessionWindows(join(work, "sessions")).catch((error: unknown) => {
+    failures.push(`The sessions' transcripts could not be read: ${String(error)}`);
+    return [];
+  });
+  for (const { transcript, refusals } of windows) {
+    for (const refusal of refusals) failures.push(`${transcript}: ${refusal}`);
+  }
   if (signal.aborted && failures.length === 0) failures.push("Conversation proof interrupted");
   if (mainReference !== undefined && mainReference.untaken() > 0) {
     failures.push(
@@ -668,6 +791,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
         plugins: rig?.plugins,
         nativePiProvider,
         nativeMentionProvider,
+        sessionWindows: windows,
         ...(profile !== undefined && {
           nativeAttachments: {
             profile,

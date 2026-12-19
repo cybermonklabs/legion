@@ -264,7 +264,19 @@ export function historyCursor(secret: Uint8Array, entry: OrderedHistoryEntry | u
   return `${body}.${signHistory(secret, body)}`;
 }
 
-export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBoundary | undefined {
+/** The mark an adapter's own cursor body starts with (`adapterCursor`), which no conversation
+ *  cursor's body does. */
+const ADAPTER_CURSOR_MARK = "!";
+
+/** The mark an image piece's cursor body starts with (`imageCursor`). */
+const IMAGE_CURSOR_MARK = "~";
+
+/** The most digits an image cursor's offset can take, so every later piece's cursor fits when the
+ *  first does. */
+const IMAGE_OFFSET_ROOM = String(Number.MAX_SAFE_INTEGER);
+
+/** The signed body of `before`, or undefined for a cursor this secret did not sign. */
+function signedBody(secret: Uint8Array, before: string): string | undefined {
   if (before.length > AGENT_STREAM_HISTORY_CURSOR_BYTES) return undefined;
   const end = before.lastIndexOf(".");
   if (end === -1) return undefined;
@@ -273,14 +285,80 @@ export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBo
   const expected = Buffer.from(signHistory(secret, body));
   const received = Buffer.from(before.slice(end + 1));
   if (expected.length !== received.length || !timingSafeEqual(expected, received)) return undefined;
+  return body;
+}
+
+export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBoundary | undefined {
+  const body = signedBody(secret, before);
+  if (
+    body === undefined ||
+    body.startsWith(ADAPTER_CURSOR_MARK) ||
+    body.startsWith(IMAGE_CURSOR_MARK)
+  ) {
+    return undefined;
+  }
   if (body === "tail") return body;
   const separator = body.indexOf(":");
   return { at: Number(body.slice(0, separator)), tie: body.slice(separator + 1) };
 }
 
+/**
+ * A cursor for a page the runtime's adapter answers itself, such as a subagent's own transcript or
+ * an image's bytes: `body` signed, so a request can name only a cursor this process handed out,
+ * and never a path or an id the adapter did not mint. Undefined when the cursor would pass the
+ * contract's bound.
+ */
+export function adapterCursor(secret: Uint8Array, body: string): string | undefined {
+  const marked = `${ADAPTER_CURSOR_MARK}${body}`;
+  const cursor = `${marked}.${signHistory(secret, marked)}`;
+  return encoder.encode(cursor).length <= AGENT_STREAM_HISTORY_CURSOR_BYTES ? cursor : undefined;
+}
+
+/** The body `adapterCursor` signed into `before`, or undefined for any other cursor. */
+export function readAdapterCursor(secret: Uint8Array, before: string): string | undefined {
+  const body = signedBody(secret, before);
+  return body?.startsWith(ADAPTER_CURSOR_MARK) ? body.slice(ADAPTER_CURSOR_MARK.length) : undefined;
+}
+
+function signedCursor(secret: Uint8Array, body: string): string {
+  return `${body}.${signHistory(secret, body)}`;
+}
+
+/**
+ * A cursor for the piece at `offset` of the image the adapter names `locator`: signed, so a
+ * request can name only an image this process listed. Undefined when the cursor of some later
+ * piece of the same image would pass the contract's bound, so an image is never cut short at a
+ * piece whose cursor could not be made.
+ */
+export function imageCursor(
+  secret: Uint8Array,
+  locator: string,
+  offset: number
+): string | undefined {
+  const widest = `${IMAGE_CURSOR_MARK}${IMAGE_OFFSET_ROOM}:${locator}`;
+  if (encoder.encode(signedCursor(secret, widest)).length > AGENT_STREAM_HISTORY_CURSOR_BYTES) {
+    return undefined;
+  }
+  return signedCursor(secret, `${IMAGE_CURSOR_MARK}${offset}:${locator}`);
+}
+
+/** The image and offset `imageCursor` signed into `before`, or undefined for any other cursor. */
+export function readImageCursor(
+  secret: Uint8Array,
+  before: string
+): { readonly locator: string; readonly offset: number } | undefined {
+  const body = signedBody(secret, before);
+  if (!body?.startsWith(IMAGE_CURSOR_MARK)) return undefined;
+  const separator = body.indexOf(":");
+  const offset = Number(body.slice(IMAGE_CURSOR_MARK.length, separator));
+  return separator === -1 || !Number.isSafeInteger(offset) || offset < 0
+    ? undefined
+    : { locator: body.slice(separator + 1), offset };
+}
+
 const encoder = new TextEncoder();
 export const JSON_ARRAY_BYTES = 2;
-const MAX_HISTORY_FRAME_BYTES = AGENT_STREAM_LIMITS.historyBytes - JSON_ARRAY_BYTES;
+export const MAX_HISTORY_FRAME_BYTES = AGENT_STREAM_LIMITS.historyBytes - JSON_ARRAY_BYTES;
 
 /** The UTF-8 bytes `value` serialises to, which is what NATS measures. */
 export function jsonBytes(value: unknown): number {
@@ -346,7 +424,10 @@ export class HistoryFrames {
 
 /** Keep a single large message pageable even if its individually capped parts together exceed
  *  the array budget. Replay and live frames keep their existing behavior. */
-function fitHistoryFrame(frame: AgentStreamFrame): { frame: AgentStreamFrame; bytes: number } {
+export function fitHistoryFrame(frame: AgentStreamFrame): {
+  frame: AgentStreamFrame;
+  bytes: number;
+} {
   const bytes = jsonBytes(frame);
   if (bytes <= MAX_HISTORY_FRAME_BYTES || frame.kind !== "message") {
     return { frame, bytes };

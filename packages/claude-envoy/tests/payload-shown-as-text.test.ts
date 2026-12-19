@@ -2,13 +2,14 @@ import { expect, spyOn, test } from "bun:test"
 import { createChannelDelivery } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import { FakeNotifier, openDelivery, useScratchState } from "./channel-session-harness"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 
 // A peer's message whose JSON payload is nested past the depth the card's TOON encoder reaches
 // made the shared renderer throw, so every copy of the frame failed and went back to the stream.
 // The card shows such a payload as the text its sender sent, and the server says so once on
 // stderr, naming the message.
 
+standInPodBroker()
 isolatePaneEnvironment()
 useScratchState()
 

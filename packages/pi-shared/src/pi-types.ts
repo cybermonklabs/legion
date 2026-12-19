@@ -506,11 +506,24 @@ export interface ToolExecutionStartEvent {
   readonly toolCallId: string;
   readonly toolName: string;
   readonly args: unknown;
+  /** The one-line intent the model gave the call, where it gave one. */
+  readonly intent?: unknown;
+}
+
+/** A running call's partial result, as its tool streams it. */
+export interface ToolExecutionUpdateEvent {
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly args: unknown;
+  readonly partialResult: unknown;
 }
 
 /** A tool's execution ended, whatever its result; the stall watch closes the call's record by it. */
 export interface ToolExecutionEndEvent {
   readonly toolCallId: string;
+  readonly toolName?: unknown;
+  readonly result?: unknown;
+  readonly isError?: unknown;
 }
 
 /**
@@ -629,6 +642,10 @@ export interface PiEventContract {
   /** A call handed to its tool, which is where the stall watch starts that call's clock. */
   readonly tool_execution_start: {
     readonly event: ToolExecutionStartEvent;
+    readonly result: undefined;
+  };
+  readonly tool_execution_update: {
+    readonly event: ToolExecutionUpdateEvent;
     readonly result: undefined;
   };
   readonly tool_execution_end: {

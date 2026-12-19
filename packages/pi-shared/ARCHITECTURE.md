@@ -54,6 +54,12 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - During a worker's declared wait, the phase reminder stays quiet only while the daemon's owed answer names that wait and the session has had no news of it: news ends the quiet whether or not its report reached the daemon, and news the session could not send is kept and sent after a relaunch.
   A tool call written as text still gets its correction during the wait, with no completion ask, and the architect's notice names that cause rather than an unanswered completion.
 
+- The live view's publisher signs every cursor it hands out, its own and those an adapter mints (`mintCursor`), with a key of its process, so a history request reaches only a page or an image the session listed, never a path or an id the request names.
+  It answers each image's pieces itself from the bytes the adapter reads again (`imageData`), so no adapter keeps a piece size of its own.
+
+- A runtime's adapter only maps its records to lifecycle events of work, the start, end or link of a subagent or a background job and the end of the session's process, and pi-shared alone derives the state of work from them (`src/agent-work.ts`): the status of each call that started work, each child's state, both counts of the children left out, and the fit of the `subagents` frame with the ids it dropped.
+  The publisher alone gives a call whose turn ended with no result the status `incomplete` (`src/agent-stream.ts`), so a viewer draws the state of work as the frames carry it.
+
 ## Build and deploy
 
 Each plugin's bundle inlines this package; nothing builds it alone.

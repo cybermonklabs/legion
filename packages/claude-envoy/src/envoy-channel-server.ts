@@ -298,7 +298,8 @@ export function sessionCapabilities(session: {
  */
 export interface ChannelNotification {
   readonly content: string
-  /** The envelope this line is, where it is one: the id the Legion bridge answers it by. */
+  /** The envelope this line is, where it is one: what the mod writes it once by in a terminal
+   *  session. A pane's inbox writes each line under an id of its own (`./legion-inbox`). */
   readonly eventId?: string
   /** The Dispatch id of a person's accepted user turn, never the id of a card or notice. */
   readonly messageId?: string
@@ -3592,7 +3593,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const claudeRuntimeId = claudeSessionId({
     CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
   })
-  const paneCards = inbox === undefined ? undefined : trackPaneCards(inbox, claudeRuntimeId)
+  const paneCards = inbox === undefined ? undefined : trackPaneCards(inbox)
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
@@ -3669,7 +3670,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
             inbox === undefined
               ? undefined
               : async (text) => {
-                  await inbox.notification({ content: text })
+                  await inbox.reminder(text)
                 },
           publish: client.publish,
           env: process.env,
@@ -3768,6 +3769,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
   const booting = new AbortController()
+  // The bridge's report of each input it puts in names the pane's rows (`InboxNotifier`'s
+  // `senderOf`); a watch opened after the first inputs gets their reports as its backlog.
+  inbox?.watchInputs(booting.signal)
 
   const stopped = Promise.withResolvers<void>()
   let session: ChannelSession | undefined
@@ -3784,8 +3788,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     // A reminder waiting on a 15-minute WAITING wait holds no shutting-down server open.
     phaseHook?.stop()
     void modLink?.close().catch(() => undefined)
-    if (agentStream === undefined) paneCards?.move(undefined)
-    else agentStream.stop()
+    agentStream?.stop()
     if (session === undefined) {
       stopped.resolve()
       return
@@ -3981,8 +3984,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           : { reportOutagesTo: dialled.reportOutagesTo }),
         // The live view follows a `/clear` the mod reported before it began listening.
         adopted: (previous, next) => {
-          if (agentStream === undefined) paneCards?.move(next)
-          else agentStream.sessionAdopted(previous, next)
+          agentStream?.sessionAdopted(previous, next)
         },
         reopen,
         startSignal: booting.signal,
@@ -4023,15 +4025,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
               configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
             sessionId: claudeRuntimeId,
           },
-          // Track Claude's turn regardless of whether this id has a Dispatch router. A proven
-          // pane card is not a candidate for the router's text match of a person's message; one
-          // that delivered a person's Dispatch message names it as the mod's stamp does, and the
-          // router records the row as that message before any match (`./user-turn-router`).
-          observe: (event, paneCard) => {
+          // Track Claude's turn regardless of whether this id has a Dispatch router. The router
+          // records a row as the Dispatch message its writer names (`./user-turn-router`).
+          observe: (event) => {
             claude.observe(event)
-            if (!paneCard || (event.kind === "append" && event.dispatchMessageId !== undefined)) {
-              live.observe(event)
-            }
+            live.observe(event)
           },
           // The rows this session claims as its own, each asked by the row's own id and each
           // drawn by what it is (`./agent-stream-claude`). The `observe` above runs

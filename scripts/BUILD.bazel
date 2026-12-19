@@ -394,6 +394,24 @@ ts_control_test(
     patch = "e2e/testdata/send-order-case3-stored-time.patch",
 )
 
+# Job test-arm64: live-conversation.ts's control of c-shown-local's history pages, applied to a
+# copy of the tree and pi-shared type-checked, as its typecheck does (scripts/e2e/docs/
+# live-conversation.md, scripts/e2e/docs/control-patches.md).
+ts_control_test(
+    name = "control_live_conversation_history_page_omits_python",
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "--noEmit",
+    ],
+    data = ["//packages/pi-shared:typecheck_files"],
+    directory = "packages/pi-shared",
+    driver = "e2e/live-conversation.ts",
+    patch = "e2e/testdata/history-page-omits-python.patch",
+)
+
 # Job test-arm64: every control patch under scripts/e2e/testdata and scripts/e2e/controls, at any
 # depth, has one control test, which applies it to a copy of the package it mutates and builds the
 # copy, or a reason here that it has none (scripts/e2e/docs/control-patches.md).
@@ -403,6 +421,7 @@ control_inventory_test(
     controls = [
         ":control_issue_create_clients_settings_drops_patch",
         ":control_issue_create_clients_signin_scopes_patch",
+        ":control_live_conversation_history_page_omits_python_patch",
         ":control_live_conversation_send_order_case1_patch",
         ":control_live_conversation_send_order_case3_patch",
         "//packages/daemon/internal/config:control_controller_exchange_no_account_accepted",

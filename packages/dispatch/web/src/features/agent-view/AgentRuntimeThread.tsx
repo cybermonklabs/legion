@@ -9,14 +9,18 @@ import type {
   AgentStreamCommand,
   MessageDeliveryMode,
 } from "@legion/contracts";
+import { shellCommandFrom } from "@legion/contracts/shell-command-report";
 import {
-  completedShellOutput,
-  MOVED_ACCEPTED_SEND_REPLY,
-  SHELL_COMMAND_REPORT_SEPARATOR,
-  shellCommandFrom,
-} from "@legion/contracts/agent-stream";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
+import { REQUEST_DEADLINE_MS } from "../../api/client";
 import type { Message } from "../../api/types";
 import {
   DISPATCH_TURN_PREFIX,
@@ -28,208 +32,44 @@ import {
 import { compareTimestamps } from "../../lib/timestamps";
 import { withdrawnFromSession } from "../agents/attempts";
 import type { SessionSends } from "../conversation/useSessionSends";
-import { isViewer } from "../refs/actor";
-import { postDeletion } from "../refs/post-marks";
 import { AgentThread, type SendAgainControl, type StopPresentation } from "./AgentThread";
 import {
   type AgentConversation,
-  type DispatchTurn,
-  dispatchTurns,
-  matchTurnBody,
+  callTurns,
   type StreamMessage,
   type StreamPosition,
   toThreadMessages,
 } from "./conversation";
-import {
-  type DispatchAuthor,
-  type DispatchMarks,
-  dispatchMetadata,
-  type KeyedMessage,
-  messageKey,
-} from "./dispatch-marks";
+import { type DispatchMarks, dispatchMetadata, messageKey } from "./dispatch-marks";
+import { type DispatchTurn, dispatchTurns, matchTurnBody } from "./dispatch-turns";
 import { type LivePlace, useLiveViews } from "./live-views";
 import { type SendTake, sendTakes } from "./send-takes";
+import {
+  closedBeforeTurn,
+  collectStoredShellReports,
+  correctionMarks,
+  localSendContent,
+  otherAuthor,
+  type ShellEcho,
+  type StoredShellReports,
+  sendRow,
+  shellContent,
+  storedContent,
+  taggedTurn,
+  withShellReports,
+} from "./stored-message-rows";
 import { storedMessages } from "./stored-messages";
 import {
   placeSendRows,
   type ReconciledRows,
   type SendRowsCommit,
-  type SendSlot,
   sendMessageId,
   sendSlotBody,
   type TranscriptMessage,
   type TranscriptSend,
-  takesTurn,
   useSendRows,
 } from "./use-send-rows";
 import type { AgentHistoryView, AgentStreamStatus, GapControl } from "./useAgentStream";
-
-/** Who wrote a stored message, when it was not the viewer: its author as Dispatch recorded it
- *  (a session's stamped title with it, for `AgentName` to name it by), and its issue if any. */
-function otherAuthor(message: Message, viewer: string | undefined): DispatchAuthor | undefined {
-  return isViewer(message.author, viewer)
-    ? undefined
-    : { actor: message.author, issue: message.issue_key ?? undefined };
-}
-
-/** The marks a stored message carries once its author corrected it, wherever it is drawn: at its
- *  own time or at the turn that took it. */
-function correctionMarks(message: Message): DispatchMarks {
-  return { deleted: postDeletion(message) ?? undefined, edited: message.edited_at ?? undefined };
-}
-
-/** An exact takeover uses the original Markdown part, with shell output in a separate part.
- *  When the stream represents part of the body differently (e.g. pictures as placeholders),
- *  leave that content as the stream supplied it. */
-function localSendContent(
-  content: KeyedMessage["content"],
-  body: string,
-  exact: boolean,
-  report: string | undefined
-): KeyedMessage["content"] {
-  if (report === undefined && !exact) return content;
-  const original = { text: body, type: "text" as const };
-  return report === undefined ? [original] : [original, { text: report, type: "text" }];
-}
-
-/** Whether this session answered its accepted attempt of `source` with the reply it posts when its
- *  relay closed before the host took the message (`MOVED_ACCEPTED_SEND_REPLY`): no direct turn of
- *  this session follows that reply, though the session can still take the message as a card. A
- *  session also replies before a turn it does take (a `/force` command's output, say), so only
- *  that exact text from this session to `source` counts. */
-function closedBeforeTurn(
-  source: Message,
-  storedById: ReconciledRows["storedById"],
-  sessionId: string
-): boolean {
-  return (
-    source.deliveries?.some((attempt) => {
-      if (
-        attempt.session_id !== sessionId ||
-        attempt.accepted_as !== "user_turn" ||
-        attempt.reply_id === null
-      ) {
-        return false;
-      }
-      const reply = storedById.get(attempt.reply_id);
-      return (
-        reply?.author.kind === "session" &&
-        reply.author.id === sessionId &&
-        reply.in_reply_to === source.id &&
-        reply.body === MOVED_ACCEPTED_SEND_REPLY
-      );
-    }) === true
-  );
-}
-
-/** `noTurn`: the stored message shows that no direct turn of the session will take this Send (the
- *  session's moved reply, or a Stop's withdrawal). That ends the wait of a Send still in its
- *  pre-binding window. A bound Send waits on for a take, which only an observed take gives it. */
-function sendRow(
-  slot: SendSlot,
-  message: Omit<TranscriptMessage, "id">,
-  marks: DispatchMarks,
-  storedAt?: string,
-  stream?: StreamPosition,
-  noTurn = false
-): TranscriptSend {
-  const held = slot.kind === "held" || (slot.kind === "bound" && slot.held);
-  // The stored message is drawn, and no write of it is out to keep its controls on screen.
-  const bound = slot.kind === "bound" && !slot.held;
-  return {
-    awaitsTurn: stream === undefined && (bound || !noTurn) && takesTurn(slot) ? true : undefined,
-    bound: bound ? true : undefined,
-    message: {
-      ...message,
-      id: sendRowId(slot.rowKey),
-      metadata: dispatchMetadata({ ...marks, heldSendRowKey: held ? slot.rowKey : undefined }),
-    },
-    restored: slot.restored,
-    storedAt,
-    stream,
-  };
-}
-
-interface StoredShellReport {
-  firstAt: string;
-  readonly outputs: Set<string>;
-}
-
-interface StoredShellReports {
-  readonly byCommand: ReadonlyMap<string, StoredShellReport>;
-  readonly replies: ReadonlySet<string>;
-}
-
-/** Reuse the parts that are already drawn, including a replay's single full report part. */
-function shellContent(
-  body: string,
-  outputs: Iterable<string>,
-  previous: KeyedMessage["content"] | undefined
-): KeyedMessage["content"] {
-  const content = [{ text: body, type: "text" as const }];
-  for (const text of outputs) content.push({ text, type: "text" });
-  if (previous === undefined || typeof previous === "string") return content;
-  const priorReport = previous[0];
-  const output = content.length === 2 ? content[1]?.text : undefined;
-  if (previous.length === 1 && priorReport?.type === "text" && output !== undefined) {
-    const outputAt = body.length + SHELL_COMMAND_REPORT_SEPARATOR.length;
-    if (
-      priorReport.text.length === outputAt + output.length &&
-      priorReport.text.startsWith(body) &&
-      priorReport.text.startsWith(SHELL_COMMAND_REPORT_SEPARATOR, body.length) &&
-      priorReport.text.startsWith(output, outputAt)
-    ) {
-      return previous;
-    }
-  }
-  let unchanged = previous.length === content.length;
-  for (const [index, part] of content.entries()) {
-    const before = previous[index];
-    if (before?.type === "text" && before.text === part.text) content[index] = before;
-    else unchanged = false;
-  }
-  return unchanged ? previous : content;
-}
-
-interface ShellEcho {
-  readonly frame: StreamMessage;
-  readonly drawn: TranscriptMessage | undefined;
-  readonly output: string | undefined;
-}
-
-/** Only a reply from this session to the exact stored command can supply its output. A reply's
- *  parent is the Dispatch id it names, not necessarily the root read that contains it. */
-function collectStoredShellReports(
-  stored: readonly AgentConversationMessage[],
-  storedById: ReconciledRows["storedById"],
-  sessionId: string
-): StoredShellReports {
-  const byCommand = new Map<string, StoredShellReport>();
-  const replies = new Set<string>();
-  for (const reply of stored) {
-    if (
-      reply.author.kind !== "session" ||
-      reply.author.id !== sessionId ||
-      reply.in_reply_to === null
-    ) {
-      continue;
-    }
-    const command = storedById.get(reply.in_reply_to);
-    if (command?.author.kind !== "user") continue;
-    const output = completedShellOutput(reply.body, command.body);
-    if (output === undefined) continue;
-    const report = byCommand.get(command.id);
-    if (report === undefined) {
-      byCommand.set(command.id, { firstAt: reply.created_at, outputs: new Set([output]) });
-    } else {
-      if (compareTimestamps(reply.created_at, report.firstAt) < 0)
-        report.firstAt = reply.created_at;
-      report.outputs.add(output);
-    }
-    replies.add(reply.id);
-  }
-  return { byCommand, replies };
-}
 
 function indexDrawnRows(previous: readonly TranscriptMessage[] | undefined) {
   if (previous === undefined) return undefined;
@@ -289,6 +129,59 @@ function borrowStreamIds(
   }
 }
 
+/** The stored message a tagged turn names: the one a read holds, else the viewer's own Send that
+ *  Dispatch has made but no read holds yet. */
+function turnSource(turn: DispatchTurn, rows: ReconciledRows): Message | undefined {
+  const slot = rows.byMessage.get(turn.dispatchMessageId);
+  return (
+    rows.storedById.get(turn.dispatchMessageId) ??
+    (slot?.kind === "posted" ? slot.message : undefined)
+  );
+}
+
+/**
+ * The cards whose stored message no read holds, while the view has no stored read yet: with
+ * `hold`, they are left out of `stream`, so each is drawn once, in the form that read gives it;
+ * once the wait for the read has passed its bound or failed, they are drawn under their sender
+ * and named in `kept`, so each keeps that form when its stored message comes later. A frame a
+ * Send row holds back (`ReconciledRows.deferred`) is that row's, never a waiting card.
+ */
+function waitingCards(
+  stream: readonly StreamMessage[],
+  turns: ReadonlyMap<string, DispatchTurn>,
+  rows: ReconciledRows,
+  hold: boolean
+): {
+  readonly heldCard: boolean;
+  readonly kept: readonly string[];
+  readonly stream: readonly StreamMessage[];
+} {
+  const waiting = (frame: StreamMessage) => {
+    const turn = turns.get(frame.id);
+    return (
+      !rows.deferred.has(frame.id) && turn?.via === "card" && turnSource(turn, rows) === undefined
+    );
+  };
+  if (!hold) return { heldCard: false, kept: stream.filter(waiting).map(({ id }) => id), stream };
+  const shown = stream.filter((frame) => !waiting(frame));
+  return { heldCard: shown.length < stream.length, kept: [], stream: shown };
+}
+
+interface TranscriptInputs {
+  readonly stream: readonly StreamMessage[];
+  readonly turns: ReadonlyMap<string, DispatchTurn>;
+  readonly stored: readonly AgentConversationMessage[];
+  readonly knownTakes: ReadonlyMap<string, SendTake>;
+  readonly previous: readonly TranscriptMessage[] | undefined;
+  readonly shellReports: StoredShellReports;
+  readonly rows: ReconciledRows;
+  /** The cards drawn under their sender while the view waited for its first stored read
+   *  (`waitingCards`), by raw frame id, which keep that form. */
+  readonly keptCards: ReadonlySet<string>;
+  readonly sessionId: string;
+  readonly viewer: string | undefined;
+}
+
 /** Match stored user messages with the streamed turns that reproduce their text or report
  *  their shell output. A tag alone is not enough: any bus client can publish one.
  *
@@ -296,17 +189,18 @@ function borrowStreamIds(
  *  or the row that shows it in its stead - the Send row that holds it back or took its message,
  *  or the stored command whose report it repeats. History names turns by raw id, so a gap's line
  *  and a fetched turn's mark find their row here, whichever row that is. */
-function mergeTranscript(
-  stream: readonly StreamMessage[],
-  turns: ReadonlyMap<string, DispatchTurn>,
-  stored: readonly AgentConversationMessage[],
-  knownTakes: ReadonlyMap<string, SendTake>,
-  previous: readonly TranscriptMessage[] | undefined,
-  shellReports: StoredShellReports,
-  rows: ReconciledRows,
-  sessionId: string,
-  viewer: string | undefined
-) {
+function mergeTranscript({
+  keptCards,
+  knownTakes,
+  previous,
+  rows,
+  sessionId,
+  shellReports,
+  stored,
+  stream,
+  turns,
+  viewer,
+}: TranscriptInputs) {
   const { byMessage, deferred, posted, slots, storedById } = rows;
   const timeline: TranscriptMessage[] = [];
   const local = new Map<string, TranscriptSend>();
@@ -315,7 +209,6 @@ function mergeTranscript(
   const priorRows = indexDrawnRows(previous);
   const holders = new Map<string, string>();
   const observedTakes = new Map<string, StreamPosition>();
-
   let streamIds: Set<string> | undefined;
   function hasStreamRow(id: string): boolean {
     if (streamIds === undefined) {
@@ -332,12 +225,18 @@ function mergeTranscript(
     return slot === undefined ? dispatchId(source.id) : sendRowId(slot.rowKey);
   }
 
+  /** A row of `source`: in the viewer's own Send row where the message is one of theirs, else as
+   *  the stored message (`storedContent`), under its author where that is not the viewer. */
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
     const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
     const sourceMarks = withdrawn ? { ...marks, withdrawnBody: source.body } : marks;
     const slot = byMessage.get(source.id);
     if (slot === undefined) {
-      timeline.push({ ...message, metadata: dispatchMetadata(sourceMarks) });
+      timeline.push({
+        ...message,
+        content: storedContent(message.content, source, marks.author),
+        metadata: dispatchMetadata(sourceMarks),
+      });
       return;
     }
     local.set(
@@ -366,7 +265,7 @@ function mergeTranscript(
     const corrected = correctionMarks(message);
     if (message.author.kind === "session" && message.author.id === sessionId) {
       timeline.push({
-        content: [{ text: message.body, type: "text" }],
+        content: storedContent([], message, { reply: true }),
         createdAt: new Date(storedAt),
         id,
         metadata: dispatchMetadata({ ...corrected, dispatch: true }),
@@ -404,7 +303,7 @@ function mergeTranscript(
         ? [{ text: message.body, type: "text" as const }]
         : shellContent(
             message.body,
-            outputs ?? (echo?.output === undefined ? [] : [echo.output]),
+            outputs?.values() ?? (echo?.output === undefined ? [] : [echo.output]),
             first?.content
           );
     addUser(
@@ -447,19 +346,23 @@ function mergeTranscript(
       continue;
     }
     const slot = byMessage.get(turn.dispatchMessageId);
-    const source =
-      storedById.get(turn.dispatchMessageId) ??
-      (slot?.kind === "posted" ? slot.message : undefined);
+    const source = turnSource(turn, rows);
     const match = source === undefined ? undefined : matchTurnBody(turn, source.body);
     if (source === undefined || match === undefined) {
       // Any bus client can tag any words with a message id, so only words that say the stored
       // message take its place and its author. Any other tagged turn, and one no read names yet,
       // is drawn where the session took it, as the frame says: a card as an event row under the
       // sender it names (`toThreadMessages`).
-      timeline.push(message);
+      timeline.push(taggedTurn(message));
       continue;
     }
     if (!observedTakes.has(source.id)) observedTakes.set(source.id, frame.stream);
+    if (slot === undefined && keptCards.has(frame.id)) {
+      // It says its message, so it stands for the stored copy, in the form it was first drawn.
+      timeline.push(message);
+      taken.add(source.id);
+      continue;
+    }
     const report = match === true ? undefined : match;
     const outputs = shellReports.byCommand.get(source.id)?.outputs;
     if (
@@ -471,10 +374,10 @@ function mergeTranscript(
       const differs =
         report !== undefined &&
         (outputs !== undefined
-          ? !outputs.has(report)
-          : echo?.output !== undefined && echo.output !== report);
+          ? !outputs.has(report.report)
+          : echo?.output !== undefined && echo.output.report !== report.report);
       if (differs) {
-        timeline.push(message);
+        timeline.push(taggedTurn(message));
         continue;
       }
       const prior = priorRows?.drawn.get(message.id);
@@ -494,8 +397,8 @@ function mergeTranscript(
     }
     if (outputs !== undefined) {
       // A matching local echo is placement evidence; report text comes from the stored read.
-      if (report !== undefined && !outputs.has(report)) {
-        timeline.push(message);
+      if (report !== undefined && !outputs.has(report.report)) {
+        timeline.push(taggedTurn(message));
       } else {
         holders.set(frame.id, storedRowKey(source));
         if (slot !== undefined && !taken.has(source.id)) {
@@ -571,6 +474,8 @@ function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
   return message;
 }
 
+const NO_KEPT_CARDS: ReadonlySet<string> = new Set();
+
 /**
  * Everything that reads the conversation, in one component so a boundary can be put around it.
  *
@@ -581,6 +486,7 @@ function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
  * component does catch it, and the page's own render never touches a frame.
  */
 export function AgentRuntimeThread({
+  announceAs,
   commands,
   conversation,
   empty,
@@ -606,6 +512,9 @@ export function AgentRuntimeThread({
   streamStatus,
   viewer,
 }: {
+  /** The name the live region's announcements begin with, where the page shows more than one
+   *  live view (`AgentThread`). */
+  announceAs?: string | undefined;
   /** The slash commands the composer completes, or undefined to offer none. */
   commands: readonly AgentStreamCommand[] | undefined;
   conversation: AgentConversation;
@@ -648,13 +557,17 @@ export function AgentRuntimeThread({
    *  author. */
   viewer: string | undefined;
 }): ReactNode {
-  const { messages: streamedMessages, results } = conversation;
+  const { messages: streamedMessages, plan, results, subagents, turn } = conversation;
   const storedRows = useMemo(() => (stored === undefined ? [] : storedMessages(stored)), [stored]);
-  const stream = useMemo(
-    () => toThreadMessages({ messages: streamedMessages, results }),
-    [results, streamedMessages]
-  );
   const turns = useMemo(() => dispatchTurns({ messages: streamedMessages }), [streamedMessages]);
+  const stream = useMemo(
+    () =>
+      withShellReports(
+        toThreadMessages({ messages: streamedMessages, results, subagents, turn }),
+        turns
+      ),
+    [results, streamedMessages, subagents, turn, turns]
+  );
   const previous = useRef<SendRowsCommit | null>(null);
   const rows = useSendRows(previous, sends.pending, storedRows, turns, sessionId, viewer);
   const shellReports = useMemo(
@@ -662,20 +575,32 @@ export function AgentRuntimeThread({
     [rows.storedById, sessionId, storedRows]
   );
   const takes = useMemo(() => sendTakes(sessionId, viewer), [sessionId, viewer]);
+  const [cardBoundPassed, setCardBoundPassed] = useState(false);
+  // The cards drawn before their stored read came. Only a commit adds to them, so a render React
+  // throws away keeps none.
+  const [keptCards, setKeptCards] = useState<ReadonlySet<string>>(NO_KEPT_CARDS);
+  const cards = useMemo(
+    () =>
+      stored === undefined
+        ? waitingCards(stream, turns, rows, storedPending && !cardBoundPassed)
+        : undefined,
+    [cardBoundPassed, rows, stored, storedPending, stream, turns]
+  );
   const merged = useMemo(
     () =>
-      mergeTranscript(
-        stream,
-        turns,
-        storedRows,
-        takes.positions,
-        previous.current?.transcript.messages,
-        shellReports,
+      mergeTranscript({
+        keptCards,
+        knownTakes: takes.positions,
+        previous: previous.current?.transcript.messages,
         rows,
         sessionId,
-        viewer
-      ),
-    [rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer]
+        shellReports,
+        stored: storedRows,
+        stream: cards?.stream ?? stream,
+        turns,
+        viewer,
+      }),
+    [cards, keptCards, rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer]
   );
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
   const transcript = useMemo(
@@ -693,8 +618,23 @@ export function AgentRuntimeThread({
     previous.current = { rows, transcript };
     takes.remember(merged.observedTakes);
   }, [merged.observedTakes, rows, takes, transcript]);
+  const kept = cards?.kept;
+  useLayoutEffect(() => {
+    if (kept === undefined || kept.every((id) => keptCards.has(id))) return;
+    setKeptCards(new Set([...keptCards, ...kept]));
+  }, [kept, keptCards]);
+  // A card waits for the first stored read no longer than the request deadline, the bound the app
+  // puts on every wait for a read (`readWithinBound`): a read out that long may be paused offline
+  // or failing, and until it lands every row it brings is missing as well.
+  const heldCard = cards?.heldCard === true;
+  useEffect(() => {
+    if (!heldCard) return;
+    const bound = window.setTimeout(() => setCardBoundPassed(true), REQUEST_DEADLINE_MS);
+    return () => window.clearTimeout(bound);
+  }, [heldCard]);
   const { slots } = rows;
   const { messages } = transcript;
+  const calls = useMemo(() => callTurns(messages), [messages]);
 
   // `MountedLiveViews` keys each view by its session, so this component never outlives a move to
   // another session - the shell mounts one of it per session - and a view that sleeps is
@@ -814,10 +754,13 @@ export function AgentRuntimeThread({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
+        announceAs={announceAs}
+        callTurns={calls}
         commands={commands}
         composer={runtime.thread.composer}
         contentIds={contentIds}
         earlierIds={earlierIds}
+        earlierPages={history.earlierPages}
         earlierTurns={history.control}
         empty={empty}
         firstScreenReady={firstScreenReady}
@@ -832,6 +775,7 @@ export function AgentRuntimeThread({
         onPlace={onPlace}
         ownSendCount={ownSendCount}
         placeholder={placeholder}
+        plan={plan?.plan}
         replayCount={replayCount}
         resetKey={resetKey}
         sendAgain={sendAgain}
@@ -839,7 +783,11 @@ export function AgentRuntimeThread({
         sessionId={sessionId}
         stop={stop}
         storedPending={storedPending}
+        subagents={subagents?.subagents}
+        subagentsOmitted={subagents?.omitted}
+        subagentsRunningOmitted={subagents?.runningOmitted}
         submittedAt={submittedAt}
+        turn={turn}
       />
     </AssistantRuntimeProvider>
   );

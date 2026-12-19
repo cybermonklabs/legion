@@ -1,10 +1,10 @@
 import { basename } from "node:path";
+import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
 import {
-  MOVED_SESSION_REASON,
   SHELL_COMMAND_REPORT_SEPARATOR,
   SHELL_COMMAND_REPORT_TEXT,
   SHELL_OUTPUT_MAX,
-} from "@legion/contracts/agent-stream";
+} from "@legion/contracts/shell-command-report";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import { killGroup, spawnWatched } from "@legion/envoy-client/process-group";
@@ -391,7 +391,7 @@ function fenced(output: string): string {
  * reply on Dispatch and the agent's transcript all carry. A command that printed nothing says so,
  * so every `!` message has an answer. The person's line is the first paragraph and the separator
  * follows it, which is the rule the Agents page reads this text back by
- * (`completedShellOutput`, `@legion/contracts/agent-stream`).
+ * (`readShellCommandReport`, `@legion/contracts/shell-command-report`).
  *
  * `line` is that message as the person sent it and as Dispatch stored it, the mark and every
  * space around it kept: `! ls` opens with `! ls` and `!ls\t` with `!ls\t`, while `ls` is what
@@ -412,7 +412,7 @@ export function shellCommandReport(line: string, result: ShellCommandResult): st
  *  `runShellCommandTurn`), so the person reading the reply, and the live view of the session
  *  that ran the command, are told that rather than left to assume the agent read it. The
  *  sentence goes last, so the text still opens with the person's line and the live view still
- *  reads it back (`completedShellOutput`, `@legion/contracts/agent-stream`). */
+ *  reads it back (`readShellCommandReport`, `@legion/contracts/shell-command-report`). */
 export function shellCommandWithheldReport(report: string): string {
   return `${report}${SHELL_COMMAND_REPORT_SEPARATOR}${SHELL_COMMAND_REPORT_TEXT.withheld}`;
 }

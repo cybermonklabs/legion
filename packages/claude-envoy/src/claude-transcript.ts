@@ -3,7 +3,11 @@ import { constants, type Stats } from "node:fs"
 import { type FileHandle, lstat, open, readdir, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
+import {
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_REPLAY_TIMEOUT_MS,
+  type AgentStreamToolResultView,
+} from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
@@ -23,11 +27,14 @@ import {
 } from "./agent-stream-claude"
 import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
+import { claudeResultView } from "./claude-tool-kinds"
 import {
   claudeResponseRow,
   claudeTimelineRow,
+  type KeptPlace,
   readClaudeTranscriptEvent,
   responseBlockShows,
+  SLOTS_PER_MS,
   type TimelineChain,
   timelineStep,
 } from "./claude-transcript-events"
@@ -73,9 +80,9 @@ export interface ClaudeTranscriptRead extends TranscriptRead {
 export interface ClaudeTranscript {
   read(): Promise<ClaudeTranscriptRead | undefined>
   noteRow(identity: ClaudeRowIdentity): void
-  /** The place the row's identity keeps (`ClaudeRowIdentity`'s `place`): one this process noted,
-   *  or one on disk as the last read of the identities found it. */
-  placeOf(uuid: string): number | undefined
+  /** The place the row's identity keeps (`ClaudeRowIdentity`'s `place` and `slot`): one this
+   *  process noted, or one on disk as the last read of the identities found it. */
+  placeOf(uuid: string): KeptPlace | undefined
   /** Reads the identities on disk, so `placeOf` answers for earlier processes' rows. It settles
    *  once the read ends, and a failed read is warned of. */
   readIdentities(): Promise<void>
@@ -736,11 +743,19 @@ function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
   return chain.sort((left, right) => left.start - right.start)
 }
 
-/** Where a read of the transcript places its rows: each row's place, and the follower's chain
- *  after each row (`TimelineChain`), by the byte the row starts at, in file order. */
+/** Where a read of the transcript places its rows: each row's place, and by the byte each row
+ *  starts at, in file order, the follower's chain after it (`TimelineChain`) and the highest place
+ *  a row up to it took. */
 interface TimelinePlaces {
   readonly places: ReadonlyMap<string, number>
-  readonly chains: readonly (readonly [start: number, chain: TimelineChain])[]
+  readonly chains: readonly (readonly [start: number, chain: TimelineChain, top: number])[]
+}
+
+/** The place `identity` keeps, and whether the follower gave it as a slot. */
+function keptPlace(identity: ClaudeRowIdentity | undefined): KeptPlace | undefined {
+  return identity?.place === undefined
+    ? undefined
+    : { at: identity.place, slot: identity.slot === true }
 }
 
 /**
@@ -758,14 +773,18 @@ function timelinePlaces(
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
 ): TimelinePlaces {
   const places = new Map<string, number>()
-  const chains: (readonly [start: number, chain: TimelineChain])[] = []
+  const chains: (readonly [start: number, chain: TimelineChain, top: number])[] = []
   let chain: TimelineChain = { lastSlot: undefined, placed: undefined }
+  let top = Number.NEGATIVE_INFINITY
   for (const row of native.rows.values()) {
-    const kept = identityOf(row.uuid)?.place
+    const kept = keptPlace(identityOf(row.uuid))
     const step = timelineStep(chain, kept, row.takesPlace, row.time)
     chain = step.chain
-    if (kept !== undefined || row.takesPlace) places.set(row.uuid, step.place)
-    chains.push([row.start, chain])
+    if (kept !== undefined || row.takesPlace) {
+      places.set(row.uuid, step.place)
+      top = Math.max(top, step.place)
+    }
+    chains.push([row.start, chain, top])
   }
   return { chains, places }
 }
@@ -849,11 +868,13 @@ function transcriptMessages(
     // shape. One a Dispatch message names is a person's Send the session took as a card: the tag
     // outranks the card claim, so it is the person's row, as the live view drew it. The tag is the
     // router's, or the one the row's identity keeps once the router's record of the row is gone
-    // (`ClaudeRowIdentity`, `dispatchMessageId`). Every other claimed card is drawn as a card.
+    // (`ClaudeRowIdentity`, `dispatchMessageId`). Every other claimed card is drawn as a card, and
+    // the claim outranks what the row reads as unclaimed: a pane's card no live record names any
+    // more reads as the stated unknown without it (`./agent-stream-claude`, `paneSender`).
     const claimed = append?.claimable === true && identityOf(row.uuid)?.card === true
     const delivered = claimed && tagOf(row.uuid) !== undefined
     const cardOrigin = claimed && !delivered ? append?.cardOrigin : undefined
-    if (row.eventOrigin !== undefined && !delivered) {
+    if (row.eventOrigin !== undefined && !delivered && cardOrigin === undefined) {
       // A row drawn as an event is still a row a claim holds or the live view noted hidden.
       if (
         append !== undefined &&
@@ -998,7 +1019,14 @@ function indexedBodies(
   options: TranscriptOptions,
   tagOf: (uuid: string) => string | undefined,
 ) {
-  let lastAppend: { readonly row: NativeRow; readonly event: AppendEvent } | undefined
+  let lastAppend:
+    | {
+        readonly row: NativeRow
+        readonly event: AppendEvent
+        /** The row's `toolUseResult`, where the row holds one result, which it records. */
+        readonly record: unknown
+      }
+    | undefined
   return async (message: NativeMessage): Promise<StreamInput> => {
     if (message.role === "assistant") {
       const { group, role, streamId, timestamp } = message
@@ -1022,6 +1050,7 @@ function indexedBodies(
         return {
           role: "event",
           id: message.id,
+          eventKind: "compaction",
           origin: message.origin,
           timestamp,
           ...(content === undefined ? {} : { content }),
@@ -1039,9 +1068,15 @@ function indexedBodies(
       if (data["uuid"] !== row.uuid || input === undefined) {
         throw new Error("an indexed append could not be read")
       }
-      lastAppend = { event: input.event, row }
+      const results = input.event.message.content.filter((block) => block.type === "tool_result")
+      lastAppend = {
+        event: input.event,
+        record: results.length === 1 ? data["toolUseResult"] : undefined,
+        row,
+      }
     }
     let { event } = lastAppend
+    let resultView: AgentStreamToolResultView | undefined
     if (message.role === "toolResult") {
       const block = event.message.content[message.index]
       if (block === undefined || block["tool_use_id"] !== message.toolCallId) {
@@ -1053,6 +1088,7 @@ function indexedBodies(
         message: { ...event.message, content: [block] },
         origin: { kind: "tool", ...(tool === undefined ? {} : { tool }) },
       }
+      resultView = claudeResultView(tool, lastAppend.record)
     }
     const claimedCard =
       message.role !== "toolResult" && message.card === true
@@ -1066,7 +1102,7 @@ function indexedBodies(
       tagOf(row.uuid),
       message.role === "toolResult" ? undefined : message.sender,
     )) {
-      return body
+      return resultView === undefined || body.role !== "toolResult" ? body : { ...body, resultView }
     }
     throw new Error("an indexed append no longer produces a message")
   }
@@ -1083,16 +1119,18 @@ function readSender(value: unknown): ClaudeRowSender | undefined {
 }
 
 function describeIdentity(data: JsonObject): readonly [string, ClaudeRowIdentity] | undefined {
-  const { at, card, dispatchMessageId, place, stepId, uuid, visible } = data
+  const { at, card, dispatchMessageId, place, slot, stepId, uuid, visible } = data
   if (typeof uuid !== "string" || typeof at !== "number" || !Number.isFinite(at)) return undefined
   const sender = readSender(data["sender"])
+  const kept = typeof place === "number" && Number.isFinite(place) ? place : undefined
   return [
     uuid,
     {
       at,
       ...(card === true && { card }),
       ...(typeof dispatchMessageId === "string" && { dispatchMessageId }),
-      ...(typeof place === "number" && Number.isFinite(place) && { place }),
+      ...(kept !== undefined && { place: kept }),
+      ...(kept !== undefined && slot === true && { slot }),
       ...(sender !== undefined && { sender }),
       ...(typeof stepId === "string" && { stepId }),
       uuid,
@@ -1315,13 +1353,16 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
         return at === undefined ? undefined : { at }
       },
       // The place the next row that takes none of its own would take after the last row that
-      // starts before `through` (`timelineStep`).
+      // starts before `through` (`timelineStep`), and above every place a row before it took.
       liveFrom: (through) => {
-        let before: TimelineChain | undefined
-        for (const [start, chain] of chains) if (start < through) before = chain
+        let before: readonly [chain: TimelineChain, top: number] | undefined
+        for (const [start, chain, top] of chains) if (start < through) before = [chain, top]
         return before === undefined
           ? Number.NEGATIVE_INFINITY
-          : timelineStep(before, undefined, false, undefined).place
+          : Math.max(
+              timelineStep(before[0], undefined, false, undefined).place,
+              before[1] + 1 / SLOTS_PER_MS,
+            )
       },
       messages: transcriptMessages(snapshot, identityOf, tagOf, options),
       async withMessageBodies(use) {
@@ -1360,7 +1401,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       if (writing === undefined) void flush()
     },
     placeOf(uuid) {
-      return identityIn(uuid, identitiesInFlight, identities)?.place
+      return keptPlace(identityIn(uuid, identitiesInFlight, identities))
     },
     readIdentities() {
       return refreshIdentities(changeWait(clock)).catch(warnRead)

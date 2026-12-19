@@ -1,8 +1,12 @@
+import { existsSync } from "node:fs";
 import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
+  type AgentStreamToolKind,
   agentStreamCardOrigin,
   isAgentStreamEventId,
   isAgentStreamPiCardId,
+  PICTURE_PLACEHOLDER,
+  pictureSyntax,
 } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
 import {
@@ -14,6 +18,8 @@ import {
 } from "./live-conversation-attachments";
 import type {
   ConversationPage,
+  FormQuestion,
+  HistoryProbeResponse,
   ReaderPlace,
   Row,
   SendBinding,
@@ -29,18 +35,18 @@ import {
   fields,
   fixturePng,
   isPiModeKind,
-  type Journal,
+  Journal,
   type PiModeKind,
   piInstructionMarker,
   piLongTail,
   piModePrefixChars,
   piRawMarker,
   readObject,
+  render,
   type TranscriptRow,
   text,
   WaitTimeout,
   waitFor,
-  within,
 } from "./live-conversation-runtime";
 
 export type Baseline = "shown" | "missing" | "wrong source" | "withheld" | "wrong order";
@@ -82,10 +88,21 @@ export type HookWitness =
       modelJournalEntries: number;
     };
 type NativeWitness = { kind: "journal"; line: number; id?: string; type: string };
-type Tool = { name: string; command: string; id: string } & (
-  | { kind: "call" }
-  | { kind: "result"; output: string }
-);
+/**
+ * A tool call a case names by its tool's name, its `command` argument where it runs a command,
+ * and `toolKind`, the kind a plugin of this checkout sends it as, whose words head its card, then
+ * `title`, the title its case expects, never one read from a frame. A question names the questions
+ * it asks and each one's choices, in their order (`form`), which its frame's form and the form
+ * its opened card draws must hold.
+ */
+type Tool = {
+  name: string;
+  command?: string;
+  id: string;
+  toolKind: AgentStreamToolKind;
+  title: string;
+  form?: readonly FormQuestion[];
+} & ({ kind: "call" } | { kind: "result"; output: string });
 type QueueWitness = { eventId: string; callId: string; callRow: string; bridgeLogLine: number };
 /**
  * A Pi Send pressed while a held Bash call kept the turn running: `get_state` once the session
@@ -105,7 +122,7 @@ export type Check = {
   select?: (rows: TranscriptRow[]) => TranscriptRow | undefined;
   hook?: (rows: TranscriptRow[]) => Promise<HookWitness | undefined>;
   id?: string | ((row: TranscriptRow) => string);
-  baselinePersonId?: (row: TranscriptRow, at: unknown) => string;
+  baselinePersonId?: (row: TranscriptRow) => string;
   eventBody?: (row: TranscriptRow) => string[] | undefined;
   attachment?: AttachmentExpectation;
   bodyRow?: (row: TranscriptRow, rows: TranscriptRow[]) => TranscriptRow | undefined;
@@ -120,6 +137,10 @@ export type Check = {
   testId?: string;
   tool?: (row: TranscriptRow, rows: TranscriptRow[]) => Tool | undefined;
   dispatch?: StoredSend;
+  /** The case is a person's whole input typed or pasted at a Claude Code or Oh My Pi terminal,
+   *  `personText`: its own row only, by its id, and its words the person's literal input
+   *  (`typedTerminal`). */
+  typed?: boolean;
   /**
    * Each row of the transcript that carries the case's delivery, a redelivery among them: each
    * must be drawn by one row, and, for a Send, as the person's own (`carrierProblems`).
@@ -128,6 +149,10 @@ export type Check = {
   queue?: QueueWitness;
   heldTurn?: HeldTurnWitness;
   reasoning?: boolean;
+  /** Whether the case is a picture: on the head its row must draw the picture's bytes
+   *  (`Row.pictures`), since the row's words stand also where every picture draws its failed
+   *  state. */
+  picture?: boolean;
   nativeOrder?: number;
 };
 
@@ -139,6 +164,9 @@ type Selected = {
   attachment?: ExpectedClaudeAttachment;
   bodyRow?: TranscriptRow;
   carriers?: TranscriptRow[];
+  /** For a reply's case that names its row by an id (`Check.id`), the id that gives each other
+   *  row of the phase: a row drawn under one is another reply, never the case's. */
+  others?: ReadonlySet<string>;
 };
 type Captured = { messages: Map<string, Fields>; results: Map<string, Fields> };
 type Observation = {
@@ -154,10 +182,13 @@ type Observation = {
    *  knows it (`drawnLines`); empty without one. */
   lines: (number | undefined)[];
 };
+/** The size of the replay a document opened on (`replaySize`). */
+export type ReplaySize = { frames: number; messages: number; bytes: number };
 /** One observation's presses of the thread's "Load earlier turns" (`checkPhase`'s `pages`). */
 type EarlierTurns = {
   /** The opening replay before the first press, each case expected absent from it. */
   opening: Observation;
+  replay: ReplaySize;
   presses: number;
   /** A page answered with no older page: the presses reached the conversation's start. */
   start: boolean;
@@ -200,6 +231,19 @@ const personRow = "agent-message-user";
 
 const LEGACY_TASK = "<task-notification>";
 const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
+/** What this checkout's web calls each kind of tool call in the call's header (`KIND_WORDS` in
+ *  `packages/dispatch/web/src/features/agent-view/parts/tool-parts.tsx`). */
+const KIND_WORDS: Readonly<Record<AgentStreamToolKind, string>> = {
+  edit: "Edit",
+  execute: "Run",
+  fetch: "Fetch",
+  other: "Tool",
+  plan: "To-do list",
+  question: "Question from the agent",
+  read: "Read",
+  search: "Search",
+  subagent: "Subagents",
+};
 const asText = (parts: Fields[]) =>
   parts.filter((part) => part.type === "text").map((part) => text(part.text));
 
@@ -438,16 +482,16 @@ function currentFrames(wires: Wire[], mode: "frame" | "replay", liveReplay = fal
   return { messages, results };
 }
 
-/** A person's whole input typed at a native Codex terminal: the selected rollout row is Codex's
- *  own UserMessage, and Codex recorded the terminal's client id on it. A queued Dispatch Send
- *  also has a client id, but it is judged by its Dispatch message instead. */
+/** A person's whole input typed or pasted at a terminal: the selected row is a Claude Code or Oh
+ *  My Pi terminal's row of it, which its case declares (`Check.typed`), or Codex's own
+ *  UserMessage, on which Codex recorded the terminal's client id. A queued Dispatch Send also has
+ *  a client id, but it is judged by its Dispatch message instead. */
 function typedTerminal(check: Check, row: TranscriptRow | undefined): boolean {
   const item = fields(fields(row?.payload).item);
   return (
     check.dispatch === undefined &&
     check.personText !== undefined &&
-    item.type === "UserMessage" &&
-    text(item.client_id) !== ""
+    (check.typed === true || (item.type === "UserMessage" && text(item.client_id) !== ""))
   );
 }
 
@@ -576,8 +620,25 @@ export function assess(
       : undefined;
   const matchesMarker = (part: string): boolean =>
     marker !== undefined && (check.exactPart === marker ? part === marker : part.includes(marker));
+  // A row of the case's words under another reply's id is that reply; an omission guard still
+  // counts every row of them.
+  const others = expected === "missing" || expected === "withheld" ? undefined : selected.others;
   const label = check.source === undefined ? undefined : `${check.source}:`;
   const modeEnd = hook?.kind === "native message_end" ? hook : undefined;
+  // The head's web draws a message's pictures in place of the `[image]` part its publisher writes
+  // for older viewers (`toThreadMessages`); an older web keeps that part among the row's words,
+  // and so does any web for a baseline's older plugins, which send no picture.
+  const picturesDrawn = !baseline && !olderWeb;
+  const drawnPart = (part: string) => !picturesDrawn || part !== PICTURE_PLACEHOLDER;
+  // A compaction's summary can quote any earlier row's words, and its row is no case's but its own.
+  const summaries = new Set(
+    [...frames.messages.values()].flatMap(({ message: value }) => {
+      const message = fields(value);
+      return message.eventKind === "compaction" && message.id !== nativeId
+        ? [text(message.id)]
+        : [];
+    })
+  );
   // Still refuse the old generic heading in the baseline, even under a different row ID.
   const oldAttachmentLabel =
     baseline && check.attachment?.version !== undefined
@@ -596,13 +657,14 @@ export function assess(
     digest(value.slice(0, piModePrefixChars)) === modeEnd.prefixDigest;
   const matches = [...frames.messages.values()].filter(({ message: value }) => {
     const message = fields(value);
+    if (summaries.has(text(message.id))) return false;
     const parts = blocks(message.parts);
     if (tool) {
       return parts.some((part) => part.type === "tool-call" && part.toolCallId === tool.id);
     }
     const nativeMatch =
       (nativeId !== undefined && message.id === nativeId) ||
-      (row && baselinePersonId && message.id === baselinePersonId(row, message.at)) ||
+      (row && baselinePersonId && message.id === baselinePersonId(row)) ||
       // Where the row is expected missing, any frame of it counts, whatever sender it names.
       ((event || expected === "missing") && uuid !== "" && text(message.id).endsWith(`:${uuid}`));
     // A typed terminal input is its own native row only: equal words elsewhere are another input.
@@ -637,6 +699,7 @@ export function assess(
       message.role === check.role &&
       // A separate runtime event can quote the input, such as a file mention or an answer context.
       (event || !isAgentStreamEventId(text(message.id))) &&
+      others?.has(text(message.id)) !== true &&
       asText(parts).some(matchesMarker)
     );
   });
@@ -650,17 +713,19 @@ export function assess(
   const call = callParts[slot];
   const resultFrame = tool?.kind === "result" ? frames.results.get(tool.id) : undefined;
   const result = fields(resultFrame?.result);
+  const taken =
+    dispatch !== undefined &&
+    matches.some(({ message }) => fields(message).dispatchMessageId === dispatch.id);
   const matchesDom = rows.flatMap((shown, index) => {
     if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
+    if (summaries.has(shown.id)) return [];
     // The page draws Dispatch's own copy of a stored Send whatever the session does, so where the
-    // session's row of it is expected missing or absent (`withheld`), that copy is not counted.
-    if (
-      dispatch &&
-      expected !== "missing" &&
-      expected !== "withheld" &&
-      dispatchKey(shown) === `dispatch:${dispatch.id}`
-    ) {
-      return [index];
+    // session's row of it is expected missing, that copy is not counted, and where it must be
+    // absent (`withheld`), as before any press of "Load earlier turns", it is counted only once a
+    // frame of the session's row takes it over (`replayedRowIds`).
+    if (dispatch && dispatchKey(shown) === `dispatch:${dispatch.id}`) {
+      if (expected === "withheld") return taken ? [index] : [];
+      if (expected !== "missing") return [index];
     }
     if (typed) return [];
     if (
@@ -690,6 +755,7 @@ export function assess(
     const separateEvent = !event && isAgentStreamEventId(shown.id);
     if (
       (marker !== undefined &&
+        others?.has(shown.id) !== true &&
         ((shown.testId === check.testId && !separateEvent && shown.text.some(matchesMarker)) ||
           (event && shown.event.body?.includes(marker)))) ||
       (dispatch !== undefined && expected === "missing" && shown.event.body === dispatch.body)
@@ -738,18 +804,50 @@ export function assess(
     dom.testId === (styledEvent ? eventRow : check.testId)
   ) {
     if (tool) {
-      // The card has no call-ID attribute. Join by the exact wire turn and its tool-part slot,
-      // and check that the card at that slot renders that call's name, command and result.
+      // Join by the exact wire turn and its tool-part slot, and check that the card at that slot
+      // renders that call's name, command and result. A plugin of this checkout sends the call as
+      // the case's kind, with the title the session's record gives it, and this checkout's card
+      // names the call and heads it with that kind's words and then that title. A baseline runs
+      // an older release's plugins, which send no kind and no title, so the card heads the call
+      // with its tool's name. `main`'s older card names no call and names its tool, and passes
+      // only on a run whose web may be that old: an older Dispatch's, or a baseline's, which is
+      // `main`'s unless the run names another.
       const card = dom.tools[slot];
       const args = text(call?.argsText);
+      const title = normalize(tool.title);
+      const sent =
+        baseline ||
+        (call?.kind === tool.toolKind && title !== "" && normalize(text(call?.title)) === title);
+      const named =
+        card?.callId === null
+          ? (olderWeb || baseline) && card.name === tool.name
+          : card?.callId === tool.id &&
+            (baseline
+              ? card.name === tool.name
+              : card.name === KIND_WORDS[tool.toolKind] && normalize(card.title) === title);
+      const view = fields(call?.view);
+      const formWords = (form: readonly FormQuestion[]) =>
+        JSON.stringify(form.map(({ question, choices }) => [question, ...choices].map(normalize)));
+      const asked = [fields(view.question), ...blocks(view.more)].map((question) => ({
+        question: text(question.question),
+        choices: Array.isArray(question.choices) ? question.choices.map(text) : [],
+      }));
       source =
         ids.has(dom.id) &&
         dom.model !== "" &&
         dom.model === message.model &&
         callParts.filter((part) => part.toolCallId === tool.id).length === 1 &&
         call?.toolName === tool.name &&
-        readObject(args).command === tool.command &&
-        card?.name === tool.name &&
+        (tool.command === undefined || readObject(args).command === tool.command) &&
+        (tool.form === undefined ||
+          baseline ||
+          (view.kind === "question" &&
+            card !== undefined &&
+            formWords(asked) === formWords(tool.form) &&
+            formWords(card.form) === formWords(tool.form))) &&
+        card !== undefined &&
+        sent &&
+        named &&
         normalize(card.args) === normalize(args) &&
         (tool.kind === "call" ||
           (isRenderableFrame(resultFrame) &&
@@ -774,16 +872,19 @@ export function assess(
       // the frame's source heading.
       source = isEventFrame() && dom.id === nativeId && firstLine(dom) === label;
     } else if (baselinePersonId && row) {
+      // The person's row of the case's words: a text part for each line of the body, as main's
+      // publisher sends a person's text and the `[image]` a picture becomes.
+      const said = body?.join("\n");
       source =
         message.role === "user" &&
         message.dispatchMessageId === undefined &&
-        message.id === baselinePersonId(row, message.at) &&
+        message.id === baselinePersonId(row) &&
         dom.id === message.id &&
-        parts.length === 1 &&
-        parts[0]?.type === "text" &&
-        body?.length === 1 &&
-        first === body[0] &&
-        domText.join(" ") === normalize(check.personText ?? body[0] ?? "");
+        parts.length > 0 &&
+        parts.every((part) => part.type === "text") &&
+        said !== undefined &&
+        wireText.join("\n") === said &&
+        domText.join(" ") === normalize(check.personText ?? said);
     } else if (expected === "wrong source") {
       const actualFirst = parts[0]?.type === "text" ? first : undefined;
       source =
@@ -794,15 +895,25 @@ export function assess(
         actualFirst === fields(row?.message).content &&
         domText[0] === normalize(text(actualFirst));
     } else if (dispatch) {
+      // The session's row of the Send carries the stored body as its one text part, or, where the
+      // case reads the row's own parts (`body`), those: a picture Send's text, then the `[image]`
+      // its image block became. The row draws a picture's line as the picture, with no words, and
+      // that `[image]` as words only where the web does not draw the picture in its place.
+      const said = body ?? [dispatch.body];
       source =
         message.role === "user" &&
         message.dispatchMessageId === dispatch.id &&
         (nativeId === undefined || message.id === nativeId) &&
-        parts.length === 1 &&
-        parts[0]?.type === "text" &&
-        first === dispatch.body &&
+        parts.length === said.length &&
+        parts.every((part, at) => part.type === "text" && part.text === said[at]) &&
         dispatchKey(dom) === `dispatch:${dispatch.id}` &&
-        domText.join(" ") === normalize(dispatch.body);
+        normalize(domText.join(" ")) ===
+          normalize(
+            said
+              .filter(drawnPart)
+              .map((words) => words.replace(pictureSyntax(), ""))
+              .join(" ")
+          );
     } else {
       source =
         ids.has(dom.id) &&
@@ -814,7 +925,8 @@ export function assess(
         wireText.some((part) => part.includes(marker)) &&
         domText.some((part) => part.includes(normalize(marker))) &&
         (check.exactPart === undefined ||
-          (wireText.includes(check.exactPart) && domText.includes(normalize(check.exactPart)))) &&
+          (wireText.includes(check.exactPart) &&
+            domText.includes(normalize(check.exactPart)) === drawnPart(check.exactPart))) &&
         (check.personText === undefined ||
           (parts.length === 1 &&
             first === check.personText &&
@@ -827,6 +939,10 @@ export function assess(
                 parts.some((part) => part.type === "reasoning" && text(part.text) !== "")))));
     }
   }
+  const pictureDrawn =
+    check.picture === true && picturesDrawn && dom !== undefined
+      ? dom.pictures.length > 0 && dom.pictures.every((drawn) => drawn)
+      : undefined;
   const projected = dom
     ? JSON.stringify({
         text: domText,
@@ -866,6 +982,7 @@ export function assess(
       }),
     ...(projected && { domDigest: digest(projected) }),
     ...(carried !== undefined && { carried }),
+    ...(pictureDrawn !== undefined && { pictureDrawn }),
   };
 }
 
@@ -889,6 +1006,8 @@ type Result = {
   words?: { frame: string; drawn: string; own: boolean };
   /** Why the rows drawn of the case's carriers (`Check.carriers`) fail it, by `carrierProblems`. */
   carried?: string[];
+  /** For a picture case on the head, whether its row drew each picture's bytes. */
+  pictureDrawn?: boolean;
 };
 
 function nativeWitness(row: TranscriptRow): NativeWitness {
@@ -932,10 +1051,11 @@ export type Report = {
   /** A row older than the replay window: what each opening replay showed of it before the first
    *  press of "Load earlier turns". */
   openingReplay?: { beforeReload?: Result; afterReload?: Result };
-  /** A phase of such rows: each observation's presses, and whether they reached the start. */
+  /** A phase of such rows: each observation's presses, whether they reached the start, the rows
+   *  the opening drew and the size of the replay it opened on. */
   earlierTurns?: Record<
     "beforeReload" | "afterReload",
-    { presses: number; start: boolean; openingRows: number } | undefined
+    (Pick<EarlierTurns, "presses" | "start" | "replay"> & { openingRows: number }) | undefined
   >;
   /** A phase of such rows: the rows that pushed them out of the replay window, their characters,
    *  and the model calls made while they were written. */
@@ -990,30 +1110,10 @@ export function problems(observed: Result, expected: Baseline): string[] {
   if (observed.carried === undefined && observed.wireKeys.length > 1) {
     failures.push("duplicate wire identities");
   }
+  if (observed.pictureDrawn === false) {
+    failures.push("the row did not draw its picture's bytes");
+  }
   return failures;
-}
-
-/**
- * Whether "Load earlier turns" must still be pressed for `check`: the phase's journal holds its
- * native witness (`selected`), and `assess` finds no row of the thread (`rows`, drawn from
- * `frames`) that draws the case under `expected`. Dispatch draws its own copy of a stored Send
- * whatever the session does, and `assess` can count that copy as the Send's row, so a Send is
- * drawn only once a frame of it has come too (`Result.transport`): the session's own row of the
- * Send comes as a frame, and the copy never does.
- */
-export function stillUndrawn(
-  check: Check,
-  selected: Selected,
-  rows: Row[],
-  frames: Captured,
-  expected: Baseline,
-  modeIds: ReadonlySet<string>,
-  baseline: boolean,
-  olderWeb: boolean
-): boolean {
-  if (selected.row === undefined && selected.hook === undefined) return false;
-  const result = assess(check, selected, rows, frames, expected, modeIds, baseline, olderWeb);
-  return result.count === 0 || (check.dispatch !== undefined && !result.transport);
 }
 
 /**
@@ -1175,17 +1275,25 @@ export type HistoryProbeRecord = Pick<
 >;
 
 /**
+ * How many console errors Chromium logs of `answers`, a page's answers to its history support
+ * probe: one for each answer of 400 or more, after the answer itself.
+ */
+function historyProbeErrorsLogged(answers: readonly HistoryProbeResponse[]): number {
+  return answers.filter(({ status }) => status >= 400).length;
+}
+
+/**
  * Whether every browser error of `page` is a 409 answer to its history support probe, which an
  * older web sends and its Dispatch answers 409 for a session with no history responder: every
- * error at the probe's address, as many 409 answers as those errors, every other answer a 2xx, and
- * no probe request failed, whether or not Chromium logged it. The address alone excuses nothing: a
- * probe answered 400, 403 or 500, a failed probe, a page error or any other error excuses none.
+ * error at the probe's address, as many as the probe's answers Chromium logs, every answer a 409
+ * or a 2xx, and no probe request failed, whether or not Chromium logged it. The address alone
+ * excuses nothing: a probe answered 400, 403 or 500, a failed probe, a page error or any other
+ * error excuses none.
  */
 export function historyProbeExcused(page: Omit<HistoryProbeRecord, "session">): boolean {
-  const refusals = page.historyProbeResponses.filter(({ status }) => status === 409).length;
   return (
     page.errors.length === page.historyProbeErrors.length &&
-    page.historyProbeErrors.length === refusals &&
+    page.historyProbeErrors.length === historyProbeErrorsLogged(page.historyProbeResponses) &&
     page.historyProbeFailures.length === 0 &&
     page.historyProbeResponses.every(
       ({ status }) => status === 409 || (status >= 200 && status < 300)
@@ -1194,17 +1302,18 @@ export function historyProbeExcused(page: Omit<HistoryProbeRecord, "session">): 
 }
 
 /**
- * What a page has not yet recorded of the history support probes it sent: each probe still in
- * flight (`inFlight`, by address), with no answer and no failure, and the console errors still to
- * come of its probes answered 400 or more, since Chromium logs each such answer as one, after the
- * answer itself. `historyProbeExcused` reads both the answers and those errors.
+ * What a page's document has not yet recorded of the history support probes it sent: each probe
+ * still in flight (`inFlight`, by address), with no answer and no failure, and, by their count,
+ * the console errors still to come of `document`'s answers (`historyProbeErrorsLogged`).
+ * `document` holds only what that document recorded of its own probes, since a probe an earlier
+ * document sent owes it nothing. `historyProbeExcused` reads both the answers and those errors.
  */
 export function historyProbesOwed(
   inFlight: readonly string[],
-  page: Pick<HistoryProbeRecord, "historyProbeErrors" | "historyProbeResponses">
+  document: Pick<HistoryProbeRecord, "historyProbeErrors" | "historyProbeResponses">
 ): string[] {
-  const logged = page.historyProbeResponses.filter(({ status }) => status >= 400).length;
-  const errorsToCome = logged - page.historyProbeErrors.length;
+  const errorsToCome =
+    historyProbeErrorsLogged(document.historyProbeResponses) - document.historyProbeErrors.length;
   return [
     ...inFlight.map((url) => `the history probe ${url} has no answer and no failure`),
     ...(errorsToCome > 0
@@ -1275,6 +1384,137 @@ function stringLeaves(value: unknown): string {
  *  empty or the operation threw something other than an error. */
 export function failureStatus(error: unknown): string {
   return (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
+}
+
+// What a refusal of a prompt past the model's window says: Claude Code's own words for it ("Prompt
+// is too long", which its 2.1.310 bundle reads an API error row by), the model API's and the
+// gateway's error names, and Codex's ContextWindowExceeded message and error kind.
+const windowRefusal =
+  /prompt is too long|context ?window|context_window_exceeded|context_length_exceeded|context limit reached/i;
+
+/** The words of a runtime's error record on `row`, or undefined for any other row: Claude Code's
+ *  API error row (`isApiErrorMessage`), an Oh My Pi reply that stopped on an error, and a Codex
+ *  turn that completed with one. */
+function errorRecord(row: TranscriptRow): string | undefined {
+  const message = fields(row.message);
+  if (row.isApiErrorMessage === true) {
+    const { content } = message;
+    return typeof content === "string" ? content : asText(blocks(content)).join("\n");
+  }
+  if (message.role === "assistant" && message.stopReason === "error") {
+    return text(message.errorMessage);
+  }
+  const payload = fields(row.payload);
+  if (row.type === "event_msg" && payload.type === "task_complete" && payload.error != null) {
+    const error = fields(payload.error);
+    return `${text(error.message)} ${render(error.codex_error_info)}`.trim();
+  }
+  return undefined;
+}
+
+/** The input tokens of the model call `row` records: Claude Code's usage, its cache reads and
+ *  writes among them, Oh My Pi's, and Codex's last token count; 0 for any other row. */
+function promptTokens(row: TranscriptRow): number {
+  const count = (value: unknown) => (typeof value === "number" ? value : 0);
+  const usage = fields(fields(row.message).usage);
+  if (row.type === "assistant") {
+    return (
+      count(usage.input_tokens) +
+      count(usage.cache_creation_input_tokens) +
+      count(usage.cache_read_input_tokens)
+    );
+  }
+  if (fields(row.message).role === "assistant") {
+    return count(usage.input) + count(usage.cacheRead) + count(usage.cacheWrite);
+  }
+  const payload = fields(row.payload);
+  return row.type === "event_msg" && payload.type === "token_count"
+    ? count(fields(fields(payload.info).last_token_usage).input_tokens)
+    : 0;
+}
+
+/** Whether `row` is an input that opens a turn: a person's or a session's prompt row of Claude
+ *  Code, a user message of Oh My Pi, or a user message Codex completed. */
+function opensTurn(row: TranscriptRow): boolean {
+  const message = fields(row.message);
+  if (row.type === "user") {
+    const parts = blocks(message.content);
+    return row.isMeta !== true && !parts.some((part) => part.type === "tool_result");
+  }
+  if (row.type === "message") return message.role === "user";
+  const payload = fields(row.payload);
+  return payload.type === "item_completed" && fields(payload.item).type === "UserMessage";
+}
+
+/**
+ * What transcript `rows` says of its model's window: its largest prompt, in input tokens, and each
+ * turn its model refused for the window, named by the error record's line, the line and first
+ * words of the input that opened the turn, and the error's words. A run whose session holds such a
+ * refusal proves only what happened before it.
+ */
+export function transcriptWindow(rows: readonly TranscriptRow[]): {
+  largestPrompt: number;
+  refusals: string[];
+} {
+  let largestPrompt = 0;
+  let turn: TranscriptRow | undefined;
+  const refusals: string[] = [];
+  for (const row of rows) {
+    largestPrompt = Math.max(largestPrompt, promptTokens(row));
+    if (opensTurn(row)) turn = row;
+    const error = errorRecord(row);
+    if (error === undefined || !windowRefusal.test(error)) continue;
+    const content = fields(turn?.message).content ?? fields(fields(turn?.payload).item).content;
+    const words = typeof content === "string" ? content : asText(blocks(content)).join(" ");
+    const opened =
+      turn === undefined
+        ? "no input before it"
+        : `the turn of line ${turn.line} (${normalize(words).slice(0, 80)})`;
+    refusals.push(
+      `line ${row.line}, ${opened}: the model refused it for its window: ${normalize(error).slice(0, 200)}`
+    );
+  }
+  return { largestPrompt, refusals };
+}
+
+/** `transcriptWindow` of each JSONL transcript under `directory` that records a model call or a
+ *  refusal, by its path; none where a stack that stopped early made no such directory. */
+export async function sessionWindows(
+  directory: string
+): Promise<{ transcript: string; largestPrompt: number; refusals: string[] }[]> {
+  const windows: { transcript: string; largestPrompt: number; refusals: string[] }[] = [];
+  if (!existsSync(directory)) return windows;
+  const found = new Bun.Glob("**/*.jsonl").scan({
+    cwd: directory,
+    absolute: true,
+    onlyFiles: true,
+  });
+  for await (const transcript of found) {
+    const { largestPrompt, refusals } = transcriptWindow(await new Journal(transcript).read());
+    if (largestPrompt > 0 || refusals.length > 0) {
+      windows.push({ transcript, largestPrompt, refusals });
+    }
+  }
+  return windows.sort((a, b) => a.transcript.localeCompare(b.transcript));
+}
+
+/** The report of `phase`'s session (`transcript` names it) on its model's window: its largest
+ *  prompt, and each turn its model refused for the window (`transcriptWindow`), which fails it. */
+export function windowReport(
+  phase: string,
+  transcript: string,
+  rows: readonly TranscriptRow[]
+): Report {
+  const { largestPrompt, refusals } = transcriptWindow(rows);
+  return {
+    baseline: "shown",
+    evidence: { transcript, largestPrompt },
+    failures: refusals,
+    kind: "the model's window",
+    operation: "every turn under the model's window",
+    phase,
+    ...(refusals.length === 0 && { verdict: "shown" as const }),
+  };
 }
 
 /** A report for each failed operation of `phase` that no report of `reports` names, so an
@@ -1476,8 +1716,8 @@ export function sendWatchProblems(watch: SendWatch, heldTurn: boolean): string[]
 
 /**
  * Why one observation's presses of "Load earlier turns" (`when`) fail, where the session offers
- * history pages (`historyOffered`) or answers none, as a baseline's does. `undrawn`: some case
- * with a native witness is drawn nowhere in the settled observation.
+ * history pages (`historyOffered`), which the presses must read back to its start, or answers
+ * none, as a baseline's does.
  */
 export function earlierTurnsProblems(
   when: string,
@@ -1489,8 +1729,7 @@ export function earlierTurnsProblems(
   }: Pick<EarlierTurns, "failure" | "presses" | "start"> & {
     opening: Pick<Observation, "ids" | "replayed">;
   },
-  historyOffered: boolean,
-  undrawn: boolean
+  historyOffered: boolean
 ): string[] {
   const failures: string[] = [];
   if (failure !== undefined) failures.push(`${when}: ${failure}`);
@@ -1505,10 +1744,70 @@ export function earlierTurnsProblems(
     if (presses > 0) failures.push(`${when}: a press of Load earlier turns read a page`);
   } else if (presses === 0) {
     failures.push(`${when}: no press of Load earlier turns read a page`);
-  } else if (!start && undrawn) {
+  } else if (!start) {
     failures.push(`${when}: earlier turns were still offered after ${presses} presses`);
   }
   return failures;
+}
+
+/** The size of the replay a document opened on: the frames its replays carried, those that are
+ *  messages, which the replay keeps at most `AGENT_STREAM_LIMITS.historyMessages` of, and their
+ *  bytes as JSON, which it keeps at most `historyBytes` of. */
+export function replaySize(wires: readonly Wire[]): ReplaySize {
+  const frames = wires.filter(({ mode }) => mode === "replay").map(({ frame }) => frame);
+  return {
+    frames: frames.length,
+    messages: frames.filter((frame) => frame.kind === "message").length,
+    bytes: frames.reduce((sum, frame) => sum + Buffer.byteLength(JSON.stringify(frame)), 0),
+  };
+}
+
+/**
+ * One phase's cases as its check judged them: `scope` keeps the session's rows that check read,
+ * and `failed` names each of the phase's native operations that failed, by operation.
+ */
+export type JudgedPhase = {
+  cases: readonly Check[];
+  scope: (rows: TranscriptRow[]) => TranscriptRow[];
+  failed: ReadonlyMap<string, string>;
+};
+
+/**
+ * The cases of `phases`, one session's, to be judged again once their rows are older than the
+ * session's replay, each with the failure of its own native operation where its phase recorded
+ * one. Each case selects from its own phase's rows, as that phase's check did. A baseline that drew
+ * a Send out of transcript order live draws it at its journal place in a replay, and the earlier
+ * turns read replays and their pages alone, so there that Send is expected in its place. A host
+ * that answers no history page (`historyOffered` false), as a baseline older than history pages,
+ * draws no case there, so each is expected missing, and a withheld one stays withheld.
+ */
+export function earlierTurnsCases(
+  phases: readonly JudgedPhase[],
+  historyOffered = true
+): { check: Check; failed?: string }[] {
+  return phases.flatMap(({ cases, scope, failed }) =>
+    cases.map((check) => {
+      const { select, hook, bodyRow, tool, carriers } = check;
+      const failure = failed.get(check.operation);
+      return {
+        check: {
+          ...check,
+          ...(check.baseline === "wrong order" && { baseline: "shown" as const }),
+          ...(!historyOffered && check.baseline !== "withheld" && { baseline: "missing" as const }),
+          ...(select && { select: (rows: TranscriptRow[]) => select(scope(rows)) }),
+          ...(hook && { hook: (rows: TranscriptRow[]) => hook(scope(rows)) }),
+          ...(bodyRow && {
+            bodyRow: (row: TranscriptRow, rows: TranscriptRow[]) => bodyRow(row, scope(rows)),
+          }),
+          ...(tool && {
+            tool: (row: TranscriptRow, rows: TranscriptRow[]) => tool(row, scope(rows)),
+          }),
+          ...(carriers && { carriers: (rows: TranscriptRow[]) => carriers(scope(rows)) }),
+        },
+        ...(failure !== undefined && { failed: failure }),
+      };
+    })
+  );
 }
 
 export async function checkPhase({
@@ -1606,6 +1905,13 @@ export async function checkPhase({
             const bodyInput = check.bodyRow ? bodyRow : row;
             const attachment =
               row && check.attachment ? expectedClaudeAttachment(row, check.attachment) : undefined;
+            const { id } = check;
+            const own = row !== undefined && typeof id === "function" ? id(row) : undefined;
+            // Two replies of the same words are two messages of the model's, never a copy of one.
+            const others =
+              check.role === "assistant" && typeof id === "function" && own !== undefined
+                ? new Set(rows.map(id).filter((other) => other !== "" && other !== own))
+                : undefined;
             return {
               hook: await check.hook?.(rows),
               row,
@@ -1614,6 +1920,7 @@ export async function checkPhase({
               attachment,
               bodyRow,
               carriers: check.carriers?.(rows),
+              ...(others !== undefined && { others }),
             };
           })
         );
@@ -1884,11 +2191,10 @@ export async function checkPhase({
   // Absent from what the view opened on: no frame of the row's own identity and no row of it or
   // of its words (`withheld`). Its heading alone does not count, as a newer row can share it.
   const absent = cases.map((): Baseline => "withheld");
-  /** The opening replay without the rows, then presses of "Load earlier turns" until the thread
-   *  draws each case from its native row (`stillUndrawn`) or reaches the conversation's start
-   *  (`pages`). */
+  /** The opening replay without the rows, then presses of "Load earlier turns" back to the
+   *  conversation's start, at most `limit`. */
   const observeEarlier = async (transport: "frame" | "replay", limit: number) => {
-    const earlier: Omit<EarlierTurns, "opening"> = { presses: 0, start: false };
+    const earlier: Omit<EarlierTurns, "opening" | "replay"> = { presses: 0, start: false };
     try {
       // The thread draws the replay before a row can be absent from what it drew.
       await waitFor(
@@ -1902,28 +2208,9 @@ export async function checkPhase({
       if (!(error instanceof WaitTimeout)) throw error;
     }
     const opening = await inspect(transport, absent);
+    const opened = replaySize(view.frames);
     try {
       while (earlier.presses < limit) {
-        const frames = currentFrames(view.frames, transport);
-        const rows = await within(
-          "the thread's rows",
-          (budget) => view.rows(budget, false, new Set()),
-          15000,
-          view.signal
-        );
-        const undrawn = cases.some((check, index) =>
-          stillUndrawn(
-            check,
-            selected[index] ?? {},
-            rows,
-            frames,
-            expected[index] ?? "shown",
-            modeIds,
-            baseline,
-            olderWeb
-          )
-        );
-        if (!undrawn) break;
         const more = await view.loadEarlier();
         if (more === undefined) break;
         earlier.presses++;
@@ -1936,7 +2223,7 @@ export async function checkPhase({
       view.signal.throwIfAborted();
       earlier.failure = failureStatus(error);
     }
-    return { ...earlier, opening };
+    return { ...earlier, opening, replay: opened };
   };
 
   const liveEarlier = pages === undefined ? undefined : await observeEarlier(mode, pages);
@@ -2066,10 +2353,12 @@ export async function checkPhase({
         failures.push("reload changed a settled wire identity or rendered row");
       }
       // A live Send keeps its local key, so its place, not its key, shows it settled where the
-      // replay draws it.
+      // replay draws it. A baseline that draws it out of order live and then at its journal place
+      // moves it on the reload as part of the defect it witnesses.
       if (
         sendPlacement &&
         check.kind === "Dispatch Send" &&
+        wants !== "wrong order" &&
         before &&
         after &&
         before.index !== after.index
@@ -2141,13 +2430,6 @@ export async function checkPhase({
         report?.failures.push(`${label}: transcript order reversed against ${against}`);
       }
     }
-    for (const report of reports) {
-      if (report.orderInversions?.[key].length === 0) {
-        report.failures.push(
-          `${label}: the baseline was expected to draw this row out of journal order`
-        );
-      }
-    }
     // Mode metadata can be appended before its host predecessor has been written.
     const nativeOrder = cases
       .flatMap(({ nativeOrder }, index) => {
@@ -2162,6 +2444,14 @@ export async function checkPhase({
           `${label}: native message_end order reversed against ${cases[previous.index]?.kind}`
         );
       }
+    }
+  }
+  for (const report of reports) {
+    const inversions = report.orderInversions;
+    if (inversions && inversions.beforeReload.length + inversions.afterReload.length === 0) {
+      report.failures.push(
+        "the baseline was expected to draw this row out of journal order, live or after the reload"
+      );
     }
   }
   // Each Send at its native place among every drawn row whose native row the journal holds, the
@@ -2205,21 +2495,17 @@ export async function checkPhase({
       beforeReload: undefined,
       afterReload: undefined,
     };
-    for (const [key, when, earlier, settledView] of [
-      ["beforeReload", "opening replay", liveEarlier, live],
-      ["afterReload", "reload replay", replayEarlier, replay],
+    for (const [key, when, earlier] of [
+      ["beforeReload", "opening replay", liveEarlier],
+      ["afterReload", "reload replay", replayEarlier],
     ] as const) {
       if (!earlier) {
         failures.push(`${when}: no observation`);
         continue;
       }
-      const { opening, presses, start } = earlier;
-      earlierTurns[key] = { presses, start, openingRows: opening.ids.length };
-      const undrawn =
-        settledView?.results.some(
-          (result, index) => (selected[index]?.row || selected[index]?.hook) && result.count === 0
-        ) ?? false;
-      failures.push(...earlierTurnsProblems(when, earlier, historyOffered, undrawn));
+      const { opening, presses, start, replay: opened } = earlier;
+      earlierTurns[key] = { presses, start, openingRows: opening.ids.length, replay: opened };
+      failures.push(...earlierTurnsProblems(when, earlier, historyOffered));
     }
     reports.push({
       baseline: historyOffered ? "shown" : "missing",

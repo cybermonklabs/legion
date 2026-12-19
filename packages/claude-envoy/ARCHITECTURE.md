@@ -24,6 +24,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - Every message into a terminal session goes through the mod's `session.message`.
 
+- A live view's row names a sender only from a record of who put the row in, never from its words, its shape or by elimination.
+  The records are the plugin's own record of each inbox line it writes, under an id only it holds; the bridge's report of the uuid Claude Code keeps for each input it puts in; the mod's stamp on a person's Send; and, in Codex, the version-7 client id the plugin gives each line it queues with `thread/queue/add`, and its record of each hook context it writes, bound to the byte the rollout ended at when the hook wrote it.
+  Each record names only the first row it fits, so a later row that copies a recorded line's id or words is not named by it.
+  A row no record names shows a stated unknown that lists every possible sender.
+
+- The bridge's report crosses its inbox socket (`packages/daemon/internal/claudebridge/inbox.go`), a wire between the daemon and the plugin, which deploy apart.
+  An older plugin never asks for the report and works as before, and a plugin beside a bridge that sends none names no pane row from it.
+
 - Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
 

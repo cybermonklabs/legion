@@ -65,11 +65,12 @@ var (
 
 // event is one input to the bridge's loop from the shim or the inbox.
 type event struct {
-	daemon   []byte    // a frame from the shim
-	delivery *delivery // an Envoy delivery from the inbox
-	stop     *stopRequest
-	watch    *turnWatch
-	unwatch  *turnWatch
+	daemon     []byte    // a frame from the shim
+	delivery   *delivery // an Envoy delivery from the inbox
+	stop       *stopRequest
+	turnWatch  *inboxWatch // a turns line's watch to open
+	inputWatch *inboxWatch // an inputs line's watch to open
+	unwatch    *inboxWatch // a watch of either kind whose connection ended
 }
 
 // delivery is one Envoy delivery waiting to be a user turn. answer, buffered, is answered once:
@@ -134,7 +135,8 @@ type bridge struct {
 	claudeExited    bool
 	pendingStop     *turnStop
 	interrupts      uint64
-	watches         map[*turnWatch]struct{}
+	turnWatches     watchSet
+	inputs          inputWatches
 	// reports is this backend's producer of turn outcomes, nil for a pane that names no daemon
 	// (turnoutcome.go).
 	reports *turnReports
@@ -402,10 +404,12 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 				b.deliver(*ev.delivery)
 			case ev.stop != nil:
 				b.requestStop(*ev.stop, claudeIn == nil)
-			case ev.watch != nil:
-				b.addWatch(ev.watch)
+			case ev.turnWatch != nil:
+				b.openTurnWatch(ev.turnWatch)
+			case ev.inputWatch != nil:
+				b.openInputWatch(ev.inputWatch)
 			case ev.unwatch != nil:
-				b.removeWatch(ev.unwatch)
+				b.closeWatch(ev.unwatch)
 			}
 		case <-done:
 			done, stopping = nil, true
@@ -550,7 +554,9 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 			Code: shimwire.CodeSessionBusy})
 		return
 	}
-	b.startRun(p.Message, nil, p.ID, uuid.NewString())
+	input := uuid.NewString()
+	b.reportInput(InboxInputReport{UUID: input, Source: inputFromBridge})
+	b.startRun(p.Message, nil, p.ID, input)
 }
 
 // deliver queues Envoy deliveries in arrival order. Startup holds deliveries.
@@ -572,6 +578,7 @@ func (b *bridge) deliver(d delivery) {
 func (b *bridge) sendQueued() {
 	d := b.queue[0]
 	d.uuid = uuid.NewString()
+	b.reportInput(InboxInputReport{UUID: d.uuid, Source: inputFromInbox, Line: d.id})
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
 	b.taking = append(b.taking, d)

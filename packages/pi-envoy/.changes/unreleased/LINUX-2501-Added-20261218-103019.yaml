@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  An Oh My Pi session's live view gets each tool call's kind, title, status, start and end times
+  and a view of its kind (a command and its exit code, an edit's diff, a search, a question, the
+  tasks a `task` call started), the session's to-do list from its `todo` tool, its subagents
+  with their state, activity and outcome, a compaction as one, and pictures. A subagent's own
+  transcript and a picture's bytes come as pages of the history control. A session started on a
+  compacted transcript restores its newest to-do list from behind the cut but reads no subagent's
+  record there, so a subagent only those records name is not listed.
+time: 2026-12-18T10:30:19Z
+custom:
+    Issue: LINUX-2501

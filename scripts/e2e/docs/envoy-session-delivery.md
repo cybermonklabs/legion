@@ -17,6 +17,7 @@
   To restart only Claude Code, run the printed `kill -USR1 <pid>` command, including when you run `--serve --plugins-from <rev>`.
   The script resumes Claude Code with the same session ID and transcript, without publishing test events or restarting Oh My Pi or Dispatch.
   Wait for `Claude Code restart complete:` before reopening its live view.
+  `--serve --real-sessions` runs every session real and as a deployed session runs, a Codex CLI session among them, and `--codex-plugins-from` moves that Codex thread across plugins; see [below](#envoy-session-deliverysh).
   See the [full guide](#envoy-session-deliverysh) for browser sign-in, request logs, and socket paths.
 
   The browser those checks drive is Playwright's own, kept on the issue's own volume rather than on the container's disk, which is small enough that filling it evicts the pod.
@@ -75,7 +76,28 @@ Its `envoy.json` names listener `shared`, natsd and the run's own Dispatch with 
 `conversation.json` names the session's ID, its rollout, its Codex home, the installed plugin and the plugin's state directory, and the stand-in's input, output and logs, so a driver can write rollout lines and run the plugin's `PostToolUse` hook as Codex does.
 The stand-in stops with the other sessions.
 
-It runs in an issue pod: no Docker, tmux or root.
+`--real-sessions`, which only `--serve` takes, makes every session a real one, kept up for a browser, each with its plugin built from the plugins tree and run as a deployed session runs:
+
+- Oh My Pi as a deployed pod's `omp --mode rpc` runs it: every built-in tool, `todo` and `task` among them, its own thinking, skills, rules and LSP, and no settings overlay, so `async.enabled` and `bash.autoBackground.enabled` are the binary's own defaults, which the banner reads with `omp config get` in the session's home;
+
+- Claude Code at the worker image's pin, which `SESSION_DELIVERY_CLAUDE_CODE` may not change, on `SESSION_DELIVERY_MODEL`, with what `claudelaunch.Environment` gives a deployed pane: background tasks on and `CLAUDE_CODE_DISABLE_CRON=1`.
+  Nothing sets `CLAUDE_CODE_ENABLE_TASKS` or `CLAUDE_CODE_ENABLE_TODO_TOOLS`, since the run clears every `CLAUDE_*` variable of its caller, so the model keeps its own to-do tools;
+
+- the Codex CLI `.codex-pin` names, on `SESSION_DELIVERY_CODEX_MODEL` through the model gateway's Responses API, with its default tools and features, in its own terminal under tmux, with codex-envoy installed as [`lib/session-delivery-codex.sh`](./lib/session-delivery-codex.md#libsession-delivery-codexsh) says.
+
+Each session's system note asks it to do what each message asks, with the tools it needs.
+The banner names each session's model and settings and how to send each one a prompt: a `{"type":"prompt","message":…}` line into Oh My Pi's standard input fifo or into the Claude Code bridge's, and a line typed in Codex's terminal.
+For Codex it also prints the thread's id and rollout, `CODEX_HOME`, the plugin's state directory, how to attach to the terminal, a hand-run `codex queue` and a `curl` that sends the thread an agent's card.
+It needs `ANTHROPIC_BASE_URL`, and it is not given with `--conversation-fixtures`, `--native-attachments` or `--codex`.
+With `--plugins-from <rev>`, every session's plugin is built from `<rev>`, codex-envoy's too.
+
+`--codex-plugins-from <rev>[,<rev>...]`, which only `--real-sessions` takes, runs the one Codex thread, in one Codex home with one plugin state directory, on several codex-envoy plugins in turn: the one built from each `<rev>` in order, then the plugins tree's.
+`touch <evidence>/codex-next` stops Codex and installs the next plugin, leaving Codex stopped so that the state directory can be changed between two plugins.
+Each install, the first among them, writes which stage's build is installed, and why it failed where it did, to `<evidence>/codex-plugins.json` ([lib/session-delivery-codex.sh](./lib/session-delivery-codex.md#libsession-delivery-codexsh)).
+`touch <evidence>/codex-resume` then runs `codex resume <thread>` on it, done at `Codex restart complete:`.
+`--resume-plugins-from` drives the windows and is not given with `--serve`.
+
+It runs in an issue pod: no Docker or root, and no tmux but under `--real-sessions`, which builds one with `lib/build-tmux.sh` where none is on `PATH`.
 It needs `go` (only to build a Go part that no prebuilt input below names), `bun`, `jq`, `curl`, `socat` 1.8.0 or later (its `ACCEPT-FD` address), `setsid`, `psql`, `git`, `tar`, `mkfifo` and `python3` (for [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)), and the checkout's `node_modules` (`bun install`).
 Everything is built from the checkout, by the script itself unless a prebuilt input in the table below names its caller's build of that part:
 
@@ -209,11 +231,12 @@ It says so only on the evidence of its own `events.jsonl`, read back and holding
 | input | default | meaning |
 | :--- | :--- | :--- |
 | `LEGION_TEST_PG_DSN` | required | a loopback Postgres with pgvector; the run creates and force-drops a database of its own there with `psql`, gives Dispatch the connection string [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `run_database_url` rebuilds for that database, and refuses the DSN in `setup`, before any build or service, when [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) refuses the host or the rebuild |
-| `SESSION_DELIVERY_MODEL_KEY_FILE` | `/var/run/model-gateway-key/key` | the file holding the sessions' model key, handed to Oh My Pi and Claude Code alone as their `ANTHROPIC_API_KEY` and never printed; the default is where every role pod mounts its model gateway's key |
-| `ANTHROPIC_BASE_URL` | unset | when set, passed to Oh My Pi and Claude Code only, beside the key: a model gateway whose key the key file holds; an issue pod has no Anthropic key of its own; its `ANTHROPIC_BASE_URL` names its model gateway, and `/var/run/model-gateway-key/key` holds that gateway's key |
+| `SESSION_DELIVERY_MODEL_KEY_FILE` | `/var/run/model-gateway-key/key` | the file holding the sessions' model key, handed to Oh My Pi and Claude Code alone as their `ANTHROPIC_API_KEY`, under `--real-sessions` to Codex alone as `SESSION_DELIVERY_CODEX_MODEL_KEY`, and never printed; the default is where every role pod mounts its model gateway's key |
+| `ANTHROPIC_BASE_URL` | unset | when set, passed to Oh My Pi and Claude Code only, beside the key: a model gateway whose key the key file holds; an issue pod has no Anthropic key of its own; its `ANTHROPIC_BASE_URL` names its model gateway, and `/var/run/model-gateway-key/key` holds that gateway's key; required with `--log-model-requests` and with `--real-sessions`, whose Codex calls its `/v1` |
 | `SESSION_DELIVERY_OMP` | `omp` on `PATH`, else `/opt/omp/bin/omp` | the Oh My Pi to run |
 | `SESSION_DELIVERY_MODEL` | `claude-haiku-4-5` | both sessions' model (Oh My Pi gets `anthropic/<model>`) |
-| `SESSION_DELIVERY_CLAUDE_CODE` | the worker image's pin (`packages/daemon/docker/claude-code/package.json`) | the Claude Code version `bunx` runs |
+| `SESSION_DELIVERY_CLAUDE_CODE` | the worker image's pin (`packages/daemon/docker/claude-code/package.json`) | the Claude Code version `bunx` runs; `--real-sessions` takes only that pin |
+| `SESSION_DELIVERY_CODEX_MODEL` | `gpt-5.5` | `--real-sessions` only: the Codex session's model |
 | `SESSION_DELIVERY_HEARTBEAT_MS` | `10000` | the sessions' `ENVOY_HEARTBEAT_MS` |
 | `SESSION_DELIVERY_SETTLE_S`, `SESSION_DELIVERY_HOLD_S` | `60`, `15` | the per-window waits above; window e waits 60 s longer, the outbox's claim window |
 | `SESSION_DELIVERY_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `table.txt` (its first line names the listener tree and the plugins' tree, and, when a prebuilt input is given, each part's source, an input by its path and SHA-256), `events.jsonl` (each event's marker, window, kind, the publisher's answer and the expected count), `logs/` (the builds, natsd, fixturebuckets, both listeners, Dispatch, `dev-oidc-issuer`, the proxies and each port's keeper, `keep-<server>.log`), `ports/` (the keepers' port files) and `sessions/<pi\|cc>/` (each launch's RPC output and stderr, and the transcripts) |

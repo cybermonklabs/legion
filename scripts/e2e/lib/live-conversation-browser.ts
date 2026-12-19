@@ -4,9 +4,11 @@ import {
   type AgentStreamTurnFrame,
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   isAgentStreamTurnFrame,
+  pictureCaption,
+  pictureSyntax,
 } from "@legion/contracts";
-import type { BrowserType, Page, Request, Route } from "@playwright/test";
-import { historyProbesOwed, noteWatchedRows, type RowWatch } from "./live-conversation-check";
+import type { BrowserType, Locator, Page, Request, Route } from "@playwright/test";
+import { noteWatchedRows, type RowWatch } from "./live-conversation-check";
 import {
   type Budget,
   blocks,
@@ -25,6 +27,9 @@ const require = createRequire(new URL("../../../packages/dispatch/package.json",
 const { chromium }: { chromium: BrowserType } = require("@playwright/test");
 /** `DISPATCH_AGENT_HISTORY_PROBE_HEADER` as `Request.headers()` names it: lower-cased. */
 const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
+/** How long a turn the thread's window holds undrawn may take to draw once it is scrolled into
+ *  view: the window draws it on the scroll's next frame. */
+const WINDOWED_TURN_DRAW_MS = 5000;
 
 /** A frame the page's socket carried live (`frame`) or in a replay, or one a history page held. */
 export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
@@ -38,6 +43,8 @@ export type HistoryRead = { status: number; frames: number; earlier: boolean };
 export type HistoryProbeResponse = { url: string; status: number; probeHeader: boolean };
 /** The delivery mode the composer sends in: a Send, or an Aside. */
 export type SendMode = "steer" | "aside";
+/** A picture the composer's file input attaches, as Playwright hands a file to it. */
+export type ComposerPicture = { name: string; mimeType: string; buffer: Buffer };
 /**
  * A Send whose POST answer the page is not given (`ConversationPage.holdSendAnswer`): Dispatch
  * stores the message and delivers it, while the page's write stays out, as one whose answer is
@@ -176,6 +183,8 @@ type SendWatchWindow = Window & {
   };
 };
 export type StoredSend = { id: string; body: string; watch?: SendWatch };
+/** A question a call asks the person, and the choices it offers, in their order. */
+export type FormQuestion = { question: string; choices: string[] };
 export type Row = {
   dispatchTurn: string | null;
   event: { source: string | null; body: string | null; expanded: string | null };
@@ -183,10 +192,27 @@ export type Row = {
   id: string;
   model: string;
   pending: boolean;
+  /** Each picture the row draws from its frame's image cursor (`agent-image`): whether it drew
+   *  its bytes, a loaded `img`, rather than its waiting or failed state. */
+  pictures: boolean[];
   reasoning: string[];
   testId: string;
   text: string[];
-  tools: { name: string; args: string; output: string }[];
+  /**
+   * Each call's card: the call it names (`data-tool-call-id`), what its header calls it and the
+   * title its header shows after that, its raw arguments, what it answered or printed, and the
+   * questions an opened question card draws above its answer, each with its list of choices.
+   * `main`'s older card names no call (`callId` null) and names its tool in its button, with no
+   * title.
+   */
+  tools: {
+    callId: string | null;
+    name: string;
+    title: string;
+    args: string;
+    output: string;
+    form: FormQuestion[];
+  }[];
 };
 
 /** Observe the socket used by the page, not an auxiliary replay subscription. */
@@ -211,8 +237,17 @@ export class ConversationPage {
    * arrived before the transfer failed. No other request data is kept.
    */
   readonly historyProbeFailures: string[] = [];
-  /** Each history probe the page sent with no answer and no failure yet, and its document. */
-  private readonly probesInFlight = new Map<Request, number>();
+  /** Each history probe this document sent with no answer and no failure yet. */
+  private readonly probesInFlight = new Set<Request>();
+  /**
+   * What this document recorded of the history probes it sent: the answer to each, and each
+   * console error at a probe's address. A probe an earlier document sent owes this one nothing
+   * (`historyProbesOwed`), though its answer still joins `historyProbeResponses`.
+   */
+  readonly documentProbes = {
+    historyProbeErrors: [] as string[],
+    historyProbeResponses: [] as HistoryProbeResponse[],
+  };
   /** The history pages this document's thread read for its session, in the order they came. */
   readonly pages: HistoryRead[] = [];
   readonly page: Page;
@@ -237,7 +272,20 @@ export class ConversationPage {
       if (message.type() !== "error") return;
       this.errors.push("browser console error");
       const at = message.location().url;
-      if (this.isHistoryProbe(at)) this.historyProbeErrors.push(at);
+      if (!this.isHistoryProbe(at)) return;
+      this.historyProbeErrors.push(at);
+      this.documentProbes.historyProbeErrors.push(at);
+    });
+    // Playwright delivers the main frame's navigation in order with the requests, answers and
+    // console messages around it, so each event after it is the new document's.
+    page.on("framenavigated", (frame) => {
+      if (frame !== page.mainFrame()) return;
+      this.document++;
+      this.foldedBodies.clear();
+      this.clearCapture();
+      this.probesInFlight.clear();
+      this.documentProbes.historyProbeErrors.length = 0;
+      this.documentProbes.historyProbeResponses.length = 0;
     });
     page.on("websocket", (socket) => {
       if (new URL(socket.url()).pathname !== "/ws/live") return;
@@ -268,7 +316,7 @@ export class ConversationPage {
       });
     });
     page.on("request", (request) => {
-      if (this.isHistoryProbe(request.url())) this.probesInFlight.set(request, this.document);
+      if (this.isHistoryProbe(request.url())) this.probesInFlight.add(request);
     });
     // A history page the thread read (`/stream/history?before=<cursor>`): its frames join the
     // capture, so a row drawn from a page is checked against the frame that drew it. The support
@@ -276,12 +324,15 @@ export class ConversationPage {
     // join `historyProbeResponses`, and none of the request's other headers is kept.
     page.on("response", (response) => {
       if (this.isHistoryProbe(response.url())) {
-        this.probesInFlight.delete(response.request());
-        this.historyProbeResponses.push({
+        const answer = {
           probeHeader: response.request().headers()[probeHeader] === "true",
           status: response.status(),
           url: response.url(),
-        });
+        };
+        this.historyProbeResponses.push(answer);
+        if (this.probesInFlight.delete(response.request())) {
+          this.documentProbes.historyProbeResponses.push(answer);
+        }
         return;
       }
       const url = new URL(response.url());
@@ -308,18 +359,9 @@ export class ConversationPage {
     });
   }
 
-  /**
-   * What the page has not yet recorded of its history probes (`historyProbesOwed`): each one its
-   * document sent that is still in flight, and the console error of each answer of 400 or more.
-   * A probe an earlier document sent, which the page's own navigation abandoned, is owed no
-   * answer, since the page may get neither an answer nor a failure of it; an answer that does come
-   * is recorded all the same, and one of 400 or more still owes its console error.
-   */
-  historyProbesOwed(): string[] {
-    const inFlight = [...this.probesInFlight]
-      .filter(([, document]) => document === this.document)
-      .map(([request]) => request.url());
-    return historyProbesOwed(inFlight, this);
+  /** The address of each history probe this document sent that has no answer and no failure yet. */
+  historyProbesInFlight(): string[] {
+    return [...this.probesInFlight].map((request) => request.url());
   }
 
   /** Whether `address` is this page's history support probe for the session it shows: the web
@@ -349,9 +391,6 @@ export class ConversationPage {
   }
 
   async open(session: string, responding = true): Promise<void> {
-    this.document++;
-    this.foldedBodies.clear();
-    this.clearCapture();
     this.session = session;
     await this.page.goto(`${this.url}/agents/${encodeURIComponent(session)}/live`, {
       waitUntil: "domcontentloaded",
@@ -373,9 +412,6 @@ export class ConversationPage {
   }
 
   async reload(): Promise<void> {
-    this.document++;
-    this.foldedBodies.clear();
-    this.clearCapture();
     await this.page.reload({ waitUntil: "domcontentloaded" });
     await this.waitResponder(0);
     await this.replayed();
@@ -444,16 +480,25 @@ export class ConversationPage {
    * Send `message` from the composer, in Dispatch's Send mode or as an Aside (`mode`), and watch
    * the rows drawn while it is pending. The watch puts the reader in older history by default, or
    * inside the pending Send itself (`inside-send`). With `held`, the page is given no answer
-   * (`holdSendAnswer`), and Dispatch's answer is the one the driver read.
+   * (`holdSendAnswer`), and Dispatch's answer is the one the driver read. With `picture`, the
+   * composer attaches it after the words, and the Send's body is what the composer writes then
+   * (`attachPicture`).
    */
   async send(
     message: string,
     reader: ReaderTarget = "history",
-    { mode = "steer", held }: { mode?: SendMode; held?: HeldAnswer } = {}
+    {
+      mode = "steer",
+      held,
+      picture,
+    }: { mode?: SendMode; held?: HeldAnswer; picture?: ComposerPicture } = {}
   ): Promise<StoredSend> {
     const composer = this.page.getByTestId("agent-composer");
     await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption(mode);
-    await composer.locator("textarea").fill(message);
+    const box = composer.locator("textarea");
+    await box.fill(message);
+    const written =
+      picture === undefined ? message : await this.attachPicture(composer, box, message, picture);
     const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
     await this.page.getByTestId("agent-thread").evaluate(
       (viewport, { url, reader }) => {
@@ -797,7 +842,7 @@ export class ConversationPage {
           (response) =>
             response.url() === url &&
             response.request().method() === "POST" &&
-            fields(response.request().postDataJSON()).body === message,
+            fields(response.request().postDataJSON()).body === written,
           { timeout: 60000 }
         );
         return {
@@ -815,7 +860,7 @@ export class ConversationPage {
         throw new Error(`The live page did not send in the ${mode} delivery mode`);
       }
       const { id, body, author } = stored.answer;
-      if (fields(author).kind !== "user" || typeof id !== "string" || !id || body !== message) {
+      if (fields(author).kind !== "user" || typeof id !== "string" || !id || body !== written) {
         throw new Error("Dispatch did not store the fixture user's exact Send text");
       }
       return { body, id };
@@ -824,6 +869,34 @@ export class ConversationPage {
       await this.endSendWatch().catch(() => {});
       throw error;
     }
+  }
+
+  /**
+   * Attaches `picture` through the composer's file input after `words`, and answers the draft once
+   * the upload has landed in it: `words`, a space, and the picture's line the composer appends,
+   * `![<caption>](dispatch://agent/<session>/artifact/<slug>@v<n>)` (`uploadedFileText`,
+   * packages/dispatch/web/src/features/artifacts/ArtifactUpload.tsx).
+   */
+  private async attachPicture(
+    composer: Locator,
+    box: Locator,
+    words: string,
+    picture: ComposerPicture
+  ): Promise<string> {
+    await composer.locator('input[type="file"]').setInputFiles(picture);
+    const opening = `${words} ![${pictureCaption(picture.name)}](dispatch://agent/${this.session}/artifact/`;
+    return waitFor(
+      "the composer to add the uploaded picture's line",
+      async () => {
+        const draft = await box.inputValue();
+        return draft.startsWith(opening) &&
+          draft.slice(words.length + 1).replace(pictureSyntax(), "") === ""
+          ? draft
+          : undefined;
+      },
+      60000,
+      this.signal
+    );
   }
 
   /** Send `message` as `send` does by default, and end its watch once Dispatch stored it, for a
@@ -1089,58 +1162,35 @@ export class ConversationPage {
     return true;
   }
 
+  /**
+   * The thread's rows in its order, each with its folds open. Once "Load earlier turns" has added
+   * pages to more than a replay of turns, the thread draws only the turns around the reader and
+   * holds every other one in its place undrawn; each such turn is scrolled into view, read once it
+   * has drawn there, and never read as a row while held. A held turn that does not draw, or that
+   * draws away from its placeholder's place among the thread's turns, fails the read with its id.
+   * Its folds open with a click in the page, and so do those of a drawn turn whose fold the read
+   * opens is still closed, as a turn the window drew after the browser's clicks looked: before each
+   * click the read makes the checks Playwright waits on before its own click, that the fold is
+   * visible, is enabled and takes the pointer, and a fold that still fails one at the read's bound
+   * fails the read with its turn's id and that check. Such a turn is read once each picture it
+   * draws has loaded or failed, and one still loading at the read's bound fails the read with its id.
+   */
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
-    // Open only collapsed cards. Use the same deadline for all the clicks and the DOM read.
     const thread = this.page.getByTestId("agent-thread");
-    if (expandTools) {
-      const collapsed = thread
-        .getByTestId("agent-tool-call")
-        .locator('button[aria-expanded="false"]');
-      while ((await collapsed.count()) > 0) {
-        await collapsed.first().click({ timeout: budget.remaining() });
-      }
-    }
-    if (eventIds.size > 0) {
-      const collapsed = thread
-        .getByTestId("agent-event-toggle")
-        .and(thread.locator('button[aria-expanded="false"]'));
-      const ids = await collapsed.evaluateAll((buttons) =>
-        buttons.map((button) =>
-          button.closest("[data-message-id]")?.getAttribute("data-message-id")
-        )
-      );
-      for (const id of ids) {
-        if (!id || !eventIds.has(id)) continue;
-        const row = thread.locator(`[data-message-id=${JSON.stringify(id)}]`);
-        const preview = await row.getByTestId("agent-event-body").textContent({
-          timeout: budget.remaining(),
-        });
-        if (preview !== null && !this.foldedBodies.has(id)) this.foldedBodies.set(id, preview);
-        await row.getByTestId("agent-event-toggle").click({ timeout: budget.remaining() });
-      }
-    }
-    // A finished reasoning part draws its words only while its toggle is open. A web that never
-    // folds one draws no toggle, so there is none to open.
-    const foldedReasoning = thread
-      .getByTestId("agent-reasoning-toggle")
-      .and(thread.locator('[aria-expanded="false"]'));
-    while ((await foldedReasoning.count()) > 0) {
-      await foldedReasoning.first().click({ timeout: budget.remaining() });
-    }
-    const rows = await thread.evaluate(
-      (root) => {
-        const visibleText = (element: Element | null) =>
-          element instanceof HTMLElement && element.getClientRects().length > 0
-            ? element.innerText
-            : "";
-        const exactText = (element: Element | null) =>
-          element !== null && element.getClientRects().length > 0 ? element.textContent : null;
-        return Array.from(root.querySelectorAll("[data-message-id]")).flatMap((node) => {
-          if (node.getClientRects().length === 0) return [];
-          const prose = Array.from(node.querySelectorAll(".dispatch-markdown"));
-          const reasoning = '[data-testid="agent-reasoning"]';
-          return [
-            {
+    for (;;) {
+      await this.#openFolds(thread, budget, expandTools, eventIds);
+      const read = await thread.evaluate(
+        async (root, { drawMs, ms, openEvents, openTools }) => {
+          const visibleText = (element: Element | null) =>
+            element instanceof HTMLElement && element.getClientRects().length > 0
+              ? element.innerText
+              : "";
+          const exactText = (element: Element | null) =>
+            element !== null && element.getClientRects().length > 0 ? element.textContent : null;
+          const rowOf = (node: Element): Row => {
+            const prose = Array.from(node.querySelectorAll(".dispatch-markdown"));
+            const reasoning = '[data-testid="agent-reasoning"]';
+            return {
               dispatchTurn: node.getAttribute("data-dispatch-turn"),
               event: {
                 source: exactText(node.querySelector('[data-testid="agent-event-source"]')),
@@ -1153,25 +1203,365 @@ export class ConversationPage {
               id: node.getAttribute("data-message-id") ?? "",
               model: visibleText(node.querySelector('[data-testid="agent-message-model"]')),
               pending: node.querySelector("[data-markdown-pending]") !== null,
+              pictures: Array.from(
+                node.querySelectorAll('[data-testid="agent-image"]'),
+                (picture) => {
+                  const image = picture.querySelector("img");
+                  return image?.complete === true && image.naturalWidth > 0;
+                }
+              ),
               reasoning: prose.filter((part) => part.closest(reasoning)).map(visibleText),
               testId: node.getAttribute("data-testid") ?? "",
               text: prose.filter((part) => !part.closest(reasoning)).map(visibleText),
               tools: Array.from(
                 node.querySelectorAll('[data-testid="agent-tool-call"]'),
-                (card) => ({
-                  args: visibleText(card.querySelector("pre")),
-                  name: visibleText(card.querySelector("button > span:first-child")),
-                  output: visibleText(card.querySelector('[data-testid="agent-tool-result"]')),
-                })
+                (card) => {
+                  const header = card.querySelector('[data-testid="agent-tool-header"]');
+                  if (header === null) {
+                    return {
+                      callId: null,
+                      args: visibleText(card.querySelector("pre")),
+                      name: visibleText(card.querySelector("button > span:first-child")),
+                      title: "",
+                      output: visibleText(card.querySelector('[data-testid="agent-tool-result"]')),
+                      form: [],
+                    };
+                  }
+                  // What the call is and its title: the header's first two spans, after the kind's
+                  // glyph.
+                  const [name, title] = Array.from(header.querySelectorAll(":scope > span"));
+                  return {
+                    callId: card.getAttribute("data-tool-call-id"),
+                    args: visibleText(card.querySelector('[data-slot="tool-fallback-args"] pre')),
+                    name: visibleText(name ?? null),
+                    title: visibleText(title ?? null),
+                    output: visibleText(
+                      card.querySelector('[data-testid="agent-tool-result"]') ??
+                        card.querySelector('[data-testid="agent-terminal"] pre')
+                    ),
+                    // An answered question's form, as `FormWords` in packages/dispatch/web/src/
+                    // features/agent-view/parts/tool-parts.tsx draws it in the opened card: each
+                    // question a paragraph, its choices the list after it. The answer is a `pre`.
+                    form: Array.from(
+                      card.querySelectorAll(':scope > [data-slot="tool-fallback-content"] > p'),
+                      (question) => {
+                        const list = question.nextElementSibling;
+                        return {
+                          question: visibleText(question),
+                          choices:
+                            list?.tagName === "UL" ? Array.from(list.children, visibleText) : [],
+                        };
+                      }
+                    ),
+                  };
+                }
               ),
-            },
-          ];
-        });
-      },
-      undefined,
-      { timeout: budget.remaining() }
-    );
-    return rows.map((row) => ({ ...row, foldedBody: this.foldedBodies.get(row.id) }));
+            };
+          };
+          // A turn the window holds undrawn (`ThreadWindow`, packages/dispatch/web/src/features/
+          // agent-view/thread-window.tsx): an empty element under the turn's key, at the height
+          // the turn takes, hidden from assistive technology.
+          const held = (node: Element) =>
+            node.getAttribute("aria-hidden") === "true" && node.childElementCount === 0;
+          // Each turn keyed by its id and the number of turns before it of the same id, so a
+          // turn drawn twice is read twice.
+          const turns = () => {
+            const seen = new Map<string, number>();
+            return Array.from(root.querySelectorAll("[data-message-id]"), (node) => {
+              const id = node.getAttribute("data-message-id") ?? "";
+              const nth = seen.get(id) ?? 0;
+              seen.set(id, nth + 1);
+              return { id, key: `${nth} ${id}`, node };
+            });
+          };
+          const events = new Set(openEvents);
+          const eventFold = 'button[data-testid="agent-event-toggle"][aria-expanded="false"]';
+          const folds = [
+            '[data-testid="agent-reasoning-toggle"][aria-expanded="false"]',
+            ...(openTools
+              ? [
+                  'button[data-testid="agent-tool-group-toggle"][aria-expanded="false"]',
+                  '[data-testid="agent-tool-call"] button[aria-expanded="false"]',
+                ]
+              : []),
+          ].join(", ");
+          // Each fold of drawn turn `node` that the read opens and that is still closed: its
+          // event's (`event`), where the read opens that, among them.
+          const closedFolds = (id: string, node: Element) => {
+            const event = events.has(id) ? node.querySelector(eventFold) : null;
+            return {
+              event,
+              all: [...node.querySelectorAll(folds), ...(event === null ? [] : [event])],
+            };
+          };
+          const opening = turns().filter(
+            ({ node }) => held(node) || node.getClientRects().length > 0
+          );
+          const order = opening.map(({ key }) => key);
+          const places = new Map(order.map((key, index) => [key, index]));
+          const rows = new Map<string, Row>();
+          const pending = new Set<string>();
+          for (const { id, key, node } of opening) {
+            if (held(node) || closedFolds(id, node).all.length > 0) pending.add(key);
+            else rows.set(key, rowOf(node));
+          }
+          const previews: [string, string][] = [];
+          if (pending.size === 0) {
+            return { kind: "read" as const, order, rows: [...rows], previews };
+          }
+          // A fold's state is its turn's own and goes when the window lets the turn go, so each
+          // read opens every held turn's folds again, and those of a turn the window drew after
+          // `#openFolds` looked. They open here, in the page, the folds `#openFolds` opens with
+          // the browser's clicks, which on every held turn of a long thread would outlast an
+          // observation's bound. So before each click it makes the checks Playwright waits on
+          // before its own: the fold has a box, is enabled, and is what the pointer finds at its
+          // centre once scrolled into view, first as little as that takes and then centred, as
+          // Playwright scrolls again where something covers the fold. Answers the check it fails,
+          // and a later pass clicks the fold once it passes them.
+          const unclickable = (fold: HTMLElement): string | undefined => {
+            if (fold.getClientRects().length === 0) return "is visible";
+            if (fold.hasAttribute("disabled") || fold.getAttribute("aria-disabled") === "true") {
+              return "is enabled";
+            }
+            for (const block of ["nearest", "center"] as const) {
+              fold.scrollIntoView({ block, inline: "nearest" });
+              const box = fold.getBoundingClientRect();
+              const hit = root.ownerDocument.elementFromPoint(
+                box.left + box.width / 2,
+                box.top + box.height / 2
+              );
+              if (hit !== null && fold.contains(hit)) return undefined;
+            }
+            return "takes the pointer";
+          };
+          const end = performance.now() + ms;
+          const tick = () => {
+            const { promise, resolve } = Promise.withResolvers<void>();
+            setTimeout(resolve, 16);
+            return promise;
+          };
+          const find = (key: string) => turns().find((turn) => turn.key === key);
+          // Whether turn `node` draws a picture that still loads: its `img` neither loaded nor
+          // failed, or its bytes still on their way, where `ImageGenerating` (packages/dispatch/
+          // web/src/features/agent-view/parts/image.tsx) says so to a screen reader alone; its
+          // failed state shows words of its own instead and loads no further.
+          const picturesLoading = (node: Element) =>
+            node.querySelector('[data-slot="image-preview-loading"]') !== null ||
+            Array.from(node.querySelectorAll('[data-slot="image-generating"]')).some(
+              (slot) => slot.querySelector(".sr-only") !== null
+            );
+          const top = root.scrollTop;
+          try {
+            for (const key of order) {
+              while (pending.has(key)) {
+                const turn = find(key);
+                if (turn === undefined) return { kind: "changed" as const };
+                if (held(turn.node)) {
+                  turn.node.scrollIntoView({ block: "start" });
+                  const asked = performance.now();
+                  for (let drawn = turn; held(drawn.node); ) {
+                    if (performance.now() >= end) return { kind: "late" as const, id: turn.id };
+                    if (performance.now() - asked >= drawMs) {
+                      return { kind: "undrawn" as const, id: turn.id };
+                    }
+                    await tick();
+                    const now = find(key);
+                    if (now === undefined) return { kind: "changed" as const };
+                    drawn = now;
+                  }
+                }
+                let opened = false;
+                // A fold that fails a check this pass: Playwright would wait on it, and so the
+                // read waits, until its bound.
+                let refused: { id: string; check: string } | undefined;
+                // A turn this pass found still loading a picture.
+                let loading: string | undefined;
+                const drawnTurns = turns();
+                // Each of the opening's turns by its place among them alone, so a turn drawn since
+                // the opening moves none of them.
+                const standing = drawnTurns.flatMap(({ key: drawnKey }) =>
+                  places.has(drawnKey) ? [drawnKey] : []
+                );
+                if (standing.length !== order.length) return { kind: "changed" as const };
+                for (const { id, key: drawnKey, node } of drawnTurns) {
+                  if (!pending.has(drawnKey) || held(node)) continue;
+                  if (standing.indexOf(drawnKey) !== places.get(drawnKey)) {
+                    return { kind: "misplaced" as const, id };
+                  }
+                  // A turn the window let go as a fold's check scrolled: the next pass reads it.
+                  if (!node.isConnected) {
+                    opened = true;
+                    continue;
+                  }
+                  if (node.getClientRects().length === 0) {
+                    pending.delete(drawnKey);
+                    continue;
+                  }
+                  const { event: eventClosed, all: closed } = closedFolds(id, node);
+                  if (closed.length === 0) {
+                    // The window draws a picture again from its cached bytes each time it draws
+                    // the turn, and the picture loads a moment later: a reader sees it then. Each
+                    // pass looks at the element the window draws the turn as now, so a turn it
+                    // let go and drew again waits on its new element's pictures.
+                    if (picturesLoading(node)) {
+                      loading = id;
+                      opened = true;
+                      continue;
+                    }
+                    rows.set(drawnKey, rowOf(node));
+                    pending.delete(drawnKey);
+                    continue;
+                  }
+                  const preview = node.querySelector('[data-testid="agent-event-body"]');
+                  if (eventClosed !== null && preview !== null) {
+                    previews.push([id, preview.textContent ?? ""]);
+                  }
+                  for (const fold of closed) {
+                    // A fold an earlier click took out of the turn, or opened, is not one to click
+                    // now: the next pass finds what the turn holds then.
+                    if (
+                      !(fold instanceof HTMLElement) ||
+                      !node.contains(fold) ||
+                      fold.getAttribute("aria-expanded") !== "false"
+                    ) {
+                      continue;
+                    }
+                    const check = unclickable(fold);
+                    if (check === undefined) fold.click();
+                    else refused = { id, check };
+                  }
+                  opened = true;
+                }
+                if (opened) {
+                  if (performance.now() >= end) {
+                    if (refused !== undefined) return { kind: "unclickable" as const, ...refused };
+                    return loading === undefined
+                      ? { kind: "late" as const, id: turn.id }
+                      : { kind: "loading" as const, id: loading };
+                  }
+                  await tick();
+                }
+              }
+            }
+          } finally {
+            root.scrollTop = top;
+          }
+          return { kind: "read" as const, order, rows: [...rows], previews };
+        },
+        {
+          drawMs: WINDOWED_TURN_DRAW_MS,
+          ms: budget.remaining(),
+          openEvents: [...eventIds],
+          openTools: expandTools,
+        },
+        { timeout: budget.remaining() }
+      );
+      // The thread lost a turn under the read: read it again as it stands now.
+      if (read.kind === "changed") continue;
+      if (read.kind === "late") {
+        throw new WaitTimeout(`Timed out waiting for the thread's turn ${read.id} to draw`);
+      }
+      if (read.kind === "loading") {
+        throw new WaitTimeout(
+          `Timed out waiting for the pictures of the thread's turn ${read.id} to load`
+        );
+      }
+      if (read.kind === "undrawn") {
+        throw new Error(
+          `The thread's turn ${read.id} did not draw within ${WINDOWED_TURN_DRAW_MS} ms of being scrolled into view`
+        );
+      }
+      if (read.kind === "misplaced") {
+        throw new Error(
+          `The thread's turn ${read.id} drew away from the place its placeholder held among the thread's turns`
+        );
+      }
+      if (read.kind === "unclickable") {
+        throw new Error(
+          `A fold of the thread's turn ${read.id} still failed, at the read's bound, the check Playwright waits on before a click: that it ${read.check}`
+        );
+      }
+      for (const [id, preview] of read.previews) {
+        if (!this.foldedBodies.has(id)) this.foldedBodies.set(id, preview);
+      }
+      const rows = new Map(read.rows);
+      return read.order.flatMap((key) => {
+        const row = rows.get(key);
+        return row === undefined ? [] : [{ ...row, foldedBody: this.foldedBodies.get(row.id) }];
+      });
+    }
+  }
+
+  /** Open the collapsed cards of the turns the thread draws, each with the browser's click, all
+   *  on one deadline. */
+  async #openFolds(
+    thread: Locator,
+    budget: Budget,
+    expandTools: boolean,
+    eventIds: ReadonlySet<string>
+  ): Promise<void> {
+    if (expandTools) {
+      // A run of calls of one kind hides each call, and its own fold, until the run opens.
+      const runs = thread
+        .getByTestId("agent-tool-group-toggle")
+        .and(thread.locator('button[aria-expanded="false"]'));
+      await openEach(runs, budget);
+      // A card's header opens its result, and then its raw arguments' toggle and an execute
+      // call's lines past its terminal's first twenty each open their own.
+      const collapsed = thread
+        .getByTestId("agent-tool-call")
+        .locator('button[aria-expanded="false"]');
+      await openEach(collapsed, budget);
+    }
+    if (eventIds.size > 0) {
+      const collapsed = thread
+        .getByTestId("agent-event-toggle")
+        .and(thread.locator('button[aria-expanded="false"]'));
+      // A row's preview is read in the pass that finds its fold closed: a compaction draws no
+      // body until its fold opens, so it has none to wait for.
+      const folded = await collapsed.evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const row = button.closest("[data-message-id]");
+          return {
+            id: row?.getAttribute("data-message-id"),
+            preview: row?.querySelector('[data-testid="agent-event-body"]')?.textContent ?? null,
+          };
+        })
+      );
+      for (const { id, preview } of folded) {
+        if (!id || !eventIds.has(id)) continue;
+        if (preview !== null && !this.foldedBodies.has(id)) this.foldedBodies.set(id, preview);
+        await thread
+          .locator(`[data-message-id=${JSON.stringify(id)}]`)
+          .getByTestId("agent-event-toggle")
+          .click({ timeout: budget.remaining() });
+      }
+    }
+    // A finished reasoning part draws its words only while its toggle is open. A web that never
+    // folds one draws no toggle, so there is none to open.
+    const foldedReasoning = thread
+      .getByTestId("agent-reasoning-toggle")
+      .and(thread.locator('[aria-expanded="false"]'));
+    await openEach(foldedReasoning, budget);
+  }
+}
+
+/** How long one click of a fold's toggle may wait for its target before the fold is counted again. */
+const FOLD_CLICK_MS = 1_000;
+
+/**
+ * Clicks the first of `folded` while any is on the page, on `budget`'s deadline. A toggle can leave
+ * the page between the count and the click, as the thread draws a row again or windows it out, and
+ * a click whose target never comes would wait out the whole budget: so each click waits a second at
+ * most, and a click that times out counts the folds again.
+ */
+async function openEach(folded: Locator, budget: Budget): Promise<void> {
+  while ((await folded.count()) > 0) {
+    try {
+      await folded.first().click({ timeout: Math.min(FOLD_CLICK_MS, budget.remaining()) });
+    } catch (error) {
+      if (!(error instanceof Error && error.name === "TimeoutError")) throw error;
+    }
   }
 }
 

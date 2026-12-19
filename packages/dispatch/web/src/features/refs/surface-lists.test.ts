@@ -2198,6 +2198,24 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "option.label",
   },
   {
+    file: `${FEATURES}/agent-view/parts/code-diff.tsx`,
+    holds:
+      "a run of one line of an edit's diff, which the session's publisher read from its runtime's record of the edit; Dispatch stores none of it",
+    written: "text",
+  },
+  {
+    file: `${FEATURES}/agent-view/parts/terminal-block.tsx`,
+    holds:
+      "a run of a tool's or a person's `!command` output, as the session printed it; Dispatch stores none of it",
+    written: "segment.text",
+  },
+  {
+    file: `${FEATURES}/agent-view/parts/tool-parts.tsx`,
+    holds:
+      "the words of a form that waits for the person in the session's own terminal, from the call's `question` view; Dispatch stores none of it",
+    written: "question.question",
+  },
+  {
     file: `${FEATURES}/agents/AgentsPage.tsx`,
     holds: "a count of the sessions the reader selected",
     written: "selectionSummary(selection)",

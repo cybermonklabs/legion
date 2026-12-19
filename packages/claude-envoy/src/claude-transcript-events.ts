@@ -8,6 +8,8 @@ import {
   type PositionedAgentStreamEvent,
 } from "@legion/pi-shared/agent-stream"
 import { rememberBoundedEntry } from "./bounded-set"
+import { claudeRenderedText } from "./claude-rows"
+import { taskNotificationEvent, transcriptTaskNotification } from "./claude-task-notifications"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
 import { waitForTranscript } from "./legion-claim"
 
@@ -193,26 +195,6 @@ function nativeMentionText(
   return text
 }
 
-/** Claude's recorded rendering is an array of string or text-only message bodies (qbs / Xbs). */
-function renderedText(value: unknown): string | undefined {
-  if (!Array.isArray(value)) return undefined
-  let content = ""
-  for (const block of value as readonly unknown[]) {
-    const body = fields(block)?.["content"]
-    if (typeof body === "string" && body !== "") {
-      content = content === "" ? body : `${content}\n${body}`
-    } else if (Array.isArray(body) && body.length > 0) {
-      for (const rawPart of body as readonly unknown[]) {
-        const part = fields(rawPart)
-        const text = part?.["text"]
-        if (part?.["type"] !== "text" || typeof text !== "string" || text === "") return undefined
-        content = content === "" ? text : `${content}\n${text}`
-      }
-    } else return undefined
-  }
-  return content === "" ? undefined : content
-}
-
 function items(value: unknown): readonly unknown[] {
   return Array.isArray(value) ? value : []
 }
@@ -381,63 +363,32 @@ function publicText(type: string, attachment: Record<string, unknown>, text: str
   }
 }
 
-/** The tags a task notification's summary stands between (`taskSummary`). */
-const SUMMARY_OPEN = "<summary>"
-const SUMMARY_CLOSE = "</summary>"
+/** A teammate's name as an event's source may hold it: a short name, not markup or a path. */
+const TEAMMATE_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$/
 
-/** Whether the character at `at` ends a line: `\n`, `\r`, U+2028 or U+2029, the characters a
- *  pattern's `^` and `$` take for a line's end under its `m` flag. */
-function endsLine(text: string, at: number): boolean {
-  const code = text.charCodeAt(at)
-  return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029
-}
-
-/** The summary a task notification's text holds, read between its open and close tags where it
- *  has both, so words after the close tag, such as a shell's output, never become it: the words
- *  after the first line that starts with `<summary>`, up to the first `</summary>` after them that
- *  a line's end or the end follows, across lines; `undefined` where no such close follows. Each
- *  search starts where the last one ended, so the time grows with the text's length. No later
- *  `<summary>` line is tried, since a close that would end its summary is after the first line
- *  too. */
-export function taskSummary(notification: string): string | undefined {
-  const wrapperOpen = notification.indexOf(TASK_NOTIFICATION_OPEN)
-  const wrapperClose =
-    wrapperOpen === -1 ? -1 : notification.indexOf(TASK_NOTIFICATION_CLOSE, wrapperOpen)
-  const text =
-    wrapperClose === -1
-      ? notification
-      : notification.slice(wrapperOpen + TASK_NOTIFICATION_OPEN.length, wrapperClose)
-  let open = text.indexOf(SUMMARY_OPEN)
-  while (open > 0 && !endsLine(text, open - 1)) {
-    open = text.indexOf(SUMMARY_OPEN, open + SUMMARY_OPEN.length)
+/** The event of a `teammate_mailbox` row: the messages it delivers, under the teammates who sent
+ *  them, each named once; undefined for a row that holds no message with words. */
+function teammateEvent(
+  attachment: Record<string, unknown>,
+  base: Pick<AgentStreamEvent, "id" | "role" | "timestamp">,
+): AgentStreamEvent | undefined {
+  const messages = items(attachment["messages"]).flatMap((value) => {
+    const message = fields(value)
+    const text = message?.["text"]
+    if (typeof text !== "string" || text === "") return []
+    const from = message?.["from"]
+    return [{ from: typeof from === "string" && TEAMMATE_NAME.test(from) ? from : "", text }]
+  })
+  if (messages.length === 0) return undefined
+  const senders = [...new Set(messages.map(({ from }) => from).filter((from) => from !== ""))]
+  const words = messages
+    .map(({ from, text }) => (senders.length > 1 && from !== "" ? `${from}: ${text}` : text))
+    .join("\n\n")
+  return {
+    ...base,
+    content: capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars),
+    origin: `Claude Code teammate${senders.length === 0 ? "" : ` ${senders.join(", ")}`}`,
   }
-  if (open === -1) return undefined
-  const start = open + SUMMARY_OPEN.length
-  let close = text.indexOf(SUMMARY_CLOSE, start)
-  while (close !== -1) {
-    const end = close + SUMMARY_CLOSE.length
-    if (end === text.length || endsLine(text, end)) return text.slice(start, close)
-    close = text.indexOf(SUMMARY_CLOSE, end)
-  }
-  return undefined
-}
-
-/** The tags a task notification opens and closes with, and the fields only Claude Code's own
- *  notification holds. */
-const TASK_NOTIFICATION_OPEN = "<task-notification>"
-const TASK_NOTIFICATION_CLOSE = "</task-notification>"
-const TASK_NOTIFICATION_FIELD = /<(?:task-id|tool-use-id|output-file|status)>/
-
-/** Whether `text` holds a task notification Claude Code wrote, in whatever it is wrapped and
- *  whatever follows it: its fields, such as its output file's local path, are task bookkeeping,
- *  and its summary is all of it the transcript shows (`readClaudeTranscriptEvent`). */
-export function carriesTaskNotification(text: string): boolean {
-  const open = text.indexOf(TASK_NOTIFICATION_OPEN)
-  return (
-    open !== -1 &&
-    text.indexOf(TASK_NOTIFICATION_CLOSE, open) !== -1 &&
-    TASK_NOTIFICATION_FIELD.test(text.slice(open))
-  )
 }
 
 /** Project only main-loop events whose conversation record is not supplied by the mod. */
@@ -450,24 +401,9 @@ export function readClaudeTranscriptEvent(
 
   if (row["type"] === "user") {
     // Claude persists the input to the follow-up turn here. The raw queue and SDK notice are
-    // transport records of the same event. A person can type the same words, but not this origin.
-    const message = fields(row["message"])
-    if (
-      row["promptSource"] === "system" &&
-      row["turnOrigin"] === "task_notification" &&
-      fields(row["origin"])?.["kind"] === "task-notification" &&
-      message?.["role"] === "user" &&
-      typeof message["content"] === "string"
-    ) {
-      // The other fields in this wrapper are task bookkeeping, including a local output path.
-      const summary = taskSummary(message["content"])
-      return {
-        ...base,
-        origin: "Claude Code task notification",
-        ...(summary !== undefined && { content: summary }),
-      }
-    }
-    return undefined
+    // transport records of the same event.
+    const text = transcriptTaskNotification(row)
+    return text === undefined ? undefined : taskNotificationEvent(id, time, text)
   }
 
   if (row["type"] !== "attachment") return undefined
@@ -500,8 +436,17 @@ export function readClaudeTranscriptEvent(
       content: nativeMentionText(type, attachment),
     }
   }
-  // The admitted queue delivery is already projected by the mod, with the person's attribution.
-  if (isPrivateAttachment(type) || type === "queued_command") return undefined
+  if (type === "queued_command") {
+    // Any other queued command is the admitted queue delivery, which the mod projects with the
+    // person's attribution.
+    const text = transcriptTaskNotification(row)
+    return text === undefined ? undefined : taskNotificationEvent(id, time, text)
+  }
+  if (isPrivateAttachment(type)) return undefined
+  if (type === "teammate_mailbox") {
+    const event = teammateEvent(attachment, base)
+    if (event !== undefined) return event
+  }
   if (type === "hook_success") {
     const event = attachment["hookEvent"]
     if (
@@ -532,7 +477,7 @@ export function readClaudeTranscriptEvent(
     hookLabel !== undefined && typeof event === "string" && HOOK_EVENT_NAME.test(event)
       ? `Claude Code ${event} ${hookLabel}`
       : `Claude Code ${name ?? (type === "hook_additional_context" ? "hook context" : type)}`
-  const rendered = renderedText(row["rendered"])
+  const rendered = claudeRenderedText(row["rendered"])
   if (rendered !== undefined) {
     const text = publicText(type, attachment, rendered)
     return { ...base, origin, content: capAgentStreamText(text, AGENT_STREAM_LIMITS.partChars) }
@@ -586,6 +531,13 @@ export interface TimelineStep {
   readonly slot: boolean
 }
 
+/** A place a row's identity keeps (`ClaudeRowIdentity`'s `place`), and whether the follower gave
+ *  it as a slot (`ClaudeRowIdentity`'s `slot`). */
+export interface KeptPlace {
+  readonly at: number
+  readonly slot: boolean
+}
+
 /**
  * The one rule the transcript follower (`ClaudePlacement`) and the transcript reader
  * (`timelinePlaces` in `./claude-transcript`) place each row of the timeline by, in file order,
@@ -598,26 +550,20 @@ export interface TimelineStep {
  * file order whatever the times - and past the last slot of that millisecond the next whole place;
  * only a report of the row after the follower read it draws the slot, and the row's identity then
  * keeps it. So such a row moves no row after it, but for one past the last slot of a millisecond,
- * which takes a whole place as a row that takes one does, so later rows rise from it. A kept place
- * that is no whole millisecond is a slot: the row stands there and the chain stays. Every whole
- * place is a whole millisecond, since every time it rises from is (`Date.parse`, the mod's
- * `Date.now()`), and every slot is not. The first whole place stands after the millisecond of the
- * slots before it. So the reader, which takes the same steps over the same rows, keeps the
- * follower's chain row for row.
+ * which takes a whole place as a row that takes one does, so later rows rise from it. A kept slot
+ * below the chain's next whole place stands where it was kept, and the chain stays. The first
+ * whole place stands after the millisecond of the slots before it. So the reader, which takes the
+ * same steps over the same rows, keeps the follower's chain row for row.
  */
 export function timelineStep(
   chain: TimelineChain,
-  kept: number | undefined,
+  kept: KeptPlace | undefined,
   takesPlace: boolean,
   time: number | undefined,
 ): TimelineStep {
   const { lastSlot, placed } = chain
-  if (
-    kept !== undefined &&
-    !Number.isInteger(kept) &&
-    (placed === undefined || kept < placed + 1)
-  ) {
-    return { chain: { lastSlot: kept, placed }, place: kept, slot: true }
+  if (kept?.slot === true && (placed === undefined || kept.at < placed + 1)) {
+    return { chain: { lastSlot: kept.at, placed }, place: kept.at, slot: true }
   }
   if (kept === undefined && !takesPlace) {
     const from =
@@ -630,7 +576,7 @@ export function timelineStep(
     }
   }
   const newest = placed ?? (lastSlot === undefined ? undefined : Math.floor(lastSlot))
-  const place = conversationPlace(newest, kept ?? time)
+  const place = conversationPlace(newest, kept?.at ?? time)
   return { chain: { lastSlot: undefined, placed: place }, place, slot: false }
 }
 
@@ -791,6 +737,15 @@ export interface ClaudeTranscriptFollowing {
   ) => AgentStreamPosition | undefined
   readonly record: (row: PositionedAgentStreamEvent) => void
   readonly backfill: (rows: readonly PositionedAgentStreamEvent[], through: number) => void
+  /** Takes the path the follower found the transcript at, before it reads the first line. */
+  readonly found?: (path: string) => void
+  /** Takes each row of the transcript, in file order, with where it is in the file, before the
+   *  follower places it: what a row's records say is known when a row waiting for its place goes
+   *  out. */
+  readonly observe?: (
+    row: Record<string, unknown>,
+    at: { readonly start: number; readonly length: number },
+  ) => void
   readonly warn: (message: string) => void
   /** Called once if the search for the transcript fails, after which the follower places no row. */
   readonly failed: () => void
@@ -807,6 +762,8 @@ export function followClaudeTranscriptEvents({
   configDir,
   discover = waitForTranscript,
   failed,
+  found,
+  observe,
   place,
   ready,
   record,
@@ -834,9 +791,17 @@ export function followClaudeTranscriptEvents({
     compaction = undefined
     emit({ event: text === undefined ? event : { ...event, content: text }, position })
   }
-  void Promise.all([discover(configDir, sessionId, abort.signal), ready])
+  const search = discover(configDir, sessionId, abort.signal).catch((error: unknown) => {
+    if (!abort.signal.aborted) {
+      warn(`could not find this Claude Code session's transcript: ${messageFor(error)}`)
+      failed()
+    }
+    return undefined
+  })
+  void Promise.all([search, ready])
     .then(([path]) => {
-      if (abort.signal.aborted) return
+      if (path === undefined || abort.signal.aborted) return
+      found?.(path)
       follower = followTranscript(
         path,
         (line, at) => {
@@ -849,6 +814,7 @@ export function followClaudeTranscriptEvents({
             return
           }
           const row = fields(raw)
+          if (row !== undefined) observe?.(row, { length: at.body.length, start: at.start })
           const timeline = row === undefined ? undefined : claudeTimelineRow(row, sessionId)
           if (row === undefined || timeline === undefined) return
           const { event, time, uuid: id } = timeline
@@ -876,7 +842,13 @@ export function followClaudeTranscriptEvents({
             // Claude writes the summary separately. Publish once, with the boundary's position
             // and timestamp, even when the summary is written later or stamped earlier.
             compaction = {
-              event: { id, origin: "Claude Code compaction", role: "event", timestamp: time },
+              event: {
+                eventKind: "compaction",
+                id,
+                origin: "Claude Code compaction",
+                role: "event",
+                timestamp: time,
+              },
               position,
             }
             return
@@ -901,9 +873,9 @@ export function followClaudeTranscriptEvents({
       })
     })
     .catch((error: unknown) => {
-      if (abort.signal.aborted) return
-      warn(`could not find this Claude Code session's transcript: ${messageFor(error)}`)
-      if (follower === undefined) failed()
+      if (!abort.signal.aborted) {
+        warn(`could not read this Claude Code session's transcript: ${messageFor(error)}`)
+      }
     })
   return {
     stop() {

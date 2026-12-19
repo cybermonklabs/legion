@@ -1,0 +1,507 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import {
+  AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_TOOL_LIMITS,
+  type AgentStreamFrame,
+  type AgentStreamHistoryPage,
+  type AgentStreamStateFrameName,
+  agentStreamControlSubject,
+  agentStreamFramesSubject,
+} from "@legion/contracts";
+import { until } from "@legion/test-fixtures/wait";
+import type { EnvoyModule } from "../test/envoy-module";
+import { createPi, sessionContext, useExtensionHarness } from "../test/extension-harness";
+import { natsState, responseWithRegistration } from "../test/listener-stand-in";
+import type { SessionContext } from "../test/stand-in-host";
+
+useExtensionHarness();
+
+// Cut from a recorded Oh My Pi 18.18.6 session (see src/agent-stream-tools.test.ts).
+const SESSION_FILE = path.join(import.meta.dir, "../test/fixtures/omp-subagents/session.jsonl");
+const TASK = "toolu_0139ELP6Uw79tYSxqVy41nYw";
+const TODO_LAST = "toolu_01V9e2UFJd7RhFog6ZUVxzzX";
+
+const decoder = new TextDecoder();
+
+function answerOn(inbox: string): Promise<unknown> {
+  return until(`the answer on ${inbox}`, () => {
+    const answer = natsState.published.find(({ subject }) => subject === inbox);
+    return answer === undefined ? undefined : JSON.parse(decoder.decode(answer.data));
+  });
+}
+
+/** Arms `session` and asks for its replay, naming `frames` as a viewer that reads them does. */
+async function replay(
+  session: string,
+  inbox: string,
+  frames?: readonly AgentStreamStateFrameName[]
+): Promise<readonly AgentStreamFrame[]> {
+  const control = natsState.controls.get(agentStreamControlSubject(session));
+  if (control === undefined) throw new Error("no control subscription");
+  control.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
+  control.push(
+    JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL, ...(frames && { frames }) }),
+    inbox
+  );
+  const answer = (await answerOn(inbox)) as { readonly frames: readonly AgentStreamFrame[] };
+  return answer.frames;
+}
+
+function published(session: string): AgentStreamFrame[] {
+  return natsState.published
+    .filter(({ subject }) => subject === agentStreamFramesSubject(session))
+    .map(({ data }) => JSON.parse(decoder.decode(data)) as AgentStreamFrame);
+}
+
+/** A journal entry as a test's host holds it. */
+interface BranchEntry {
+  readonly id: string;
+  readonly [field: string]: unknown;
+}
+
+function managed(session: string, read: () => readonly BranchEntry[]): SessionContext {
+  const base = sessionContext(session);
+  return {
+    ...base,
+    sessionManager: {
+      ...base.sessionManager,
+      getBranch: read,
+      getEntries: read,
+      getEntry: (id: string) => read().find((entry) => entry.id === id),
+      getLeafId: () => read().at(-1)?.id ?? null,
+      getSessionFile: () => SESSION_FILE,
+    },
+  };
+}
+
+describe("envoy OMP extension", () => {
+  test("a resumed session's to-do list and subagents ride a replay that names them, and a child's cursor pages its own file", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-restored"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_restored";
+    const branch = readFileSync(SESSION_FILE, "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as BranchEntry);
+    const context = managed(session, () => branch);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    try {
+      const plain = await replay(session, "inbox-tools-plain");
+      expect(plain.some(({ kind }) => kind === "plan" || kind === "subagents")).toBe(false);
+      const parts = plain.flatMap((frame) =>
+        frame.kind === "message"
+          ? frame.message.parts.filter((part) => part.type === "tool-call")
+          : []
+      );
+      expect(parts.find((part) => part.toolCallId === TASK)).toMatchObject({
+        kind: "subagent",
+        status: "completed",
+        title: "Running parallel subagents for date and hostname",
+      });
+
+      const named = await replay(session, "inbox-tools-named", ["plan", "subagents"]);
+      expect(named.filter(({ kind }) => kind === "plan")).toMatchObject([
+        {
+          plan: {
+            entries: [
+              { content: "read a.txt", phase: "Tasks", status: "completed" },
+              { content: "count its letters", phase: "Tasks", status: "completed" },
+              { content: "report", phase: "Tasks", status: "completed" },
+            ],
+          },
+          toolCallId: TODO_LAST,
+        },
+      ]);
+      const children = named.flatMap((frame) =>
+        frame.kind === "subagents" ? frame.subagents : []
+      );
+      expect(children.map(({ id, state, toolCallId }) => [id, state, toolCallId])).toEqual([
+        ["ChronicPerch", "completed", TASK],
+        ["DefiniteSparrow", "completed", TASK],
+      ]);
+
+      const transcript = children[0]?.transcript;
+      if (transcript === undefined) throw new Error("the child carries no transcript cursor");
+      natsState.controls
+        .get(agentStreamControlSubject(session))
+        ?.push(
+          JSON.stringify({ before: transcript, type: "history", v: AGENT_STREAM_PROTOCOL }),
+          "inbox-tools-child"
+        );
+      const page = (await answerOn("inbox-tools-child")) as AgentStreamHistoryPage;
+      expect(
+        page.frames.map((frame) => (frame.kind === "message" ? frame.message.role : frame.kind))
+      ).toEqual(["user", "assistant", "tool-result", "assistant"]);
+      expect(JSON.stringify(page.frames.at(-1))).toContain("Current date");
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a resumed session whose task's children the host still runs keeps the task call and its result in progress, and each child running", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-running"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_running";
+    const recorded = readFileSync(SESSION_FILE, "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as BranchEntry);
+    const branch = recorded.slice(
+      0,
+      recorded.findIndex((entry) => entry["customType"] === "async-result")
+    );
+    const running = ["ChronicPerch", "DefiniteSparrow"].map((id) => ({
+      agentId: id,
+      id,
+      label: id,
+      startTime: 0,
+      status: "running",
+      type: "task",
+    }));
+    const context = {
+      ...managed(session, () => branch),
+      getAsyncJobSnapshot: () => ({
+        delivery: { delivering: false, pendingJobIds: [], queued: 0 },
+        recent: [],
+        running,
+      }),
+    };
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    try {
+      const frames = await replay(session, "inbox-tools-running", ["subagents"]);
+      const task = frames
+        .flatMap((frame) => (frame.kind === "message" ? frame.message.parts : []))
+        .find((part) => part.type === "tool-call" && part.toolCallId === TASK);
+      expect(task).toMatchObject({ status: "in_progress" });
+      const result = frames.find(
+        (frame) => frame.kind === "tool-result" && frame.result.toolCallId === TASK
+      );
+      expect(result).toMatchObject({ result: { status: "in_progress" } });
+      expect(
+        frames
+          .flatMap((frame) => (frame.kind === "subagents" ? frame.subagents : []))
+          .map(({ id, state }) => [id, state])
+      ).toEqual([
+        ["ChronicPerch", "running"],
+        ["DefiniteSparrow", "running"],
+      ]);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a live call's start and end give its status and times, a todo's end the plan and a task's progress its children", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-live"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_live";
+    let branch: BranchEntry[] = [];
+    const context = managed(session, () => branch);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const hook = (name: string, event: unknown) => fixture.handlers.get(name)?.(event, context);
+    try {
+      await replay(session, "inbox-tools-live-watch", ["plan", "subagents"]);
+
+      const call = {
+        content: [
+          {
+            arguments: { command: "ls", cwd: "/work", i: "Listing files" },
+            id: "b1",
+            intent: "Listing files",
+            name: "bash",
+            type: "toolCall",
+          },
+        ],
+        role: "assistant",
+        timestamp: 1_000,
+      };
+      await hook("message_start", { message: call });
+      branch = [...branch, { id: "e1", message: call, parentId: null, type: "message" }];
+      await hook("message_end", { message: call });
+      const before = Date.now();
+      await hook("tool_execution_start", {
+        args: call.content[0]?.arguments,
+        intent: "Listing files",
+        toolCallId: "b1",
+        toolName: "bash",
+      });
+      const running = (await replay(session, "inbox-tools-live-running")).flatMap((frame) =>
+        frame.kind === "message" ? frame.message.parts : []
+      );
+      expect(running).toMatchObject([
+        {
+          kind: "execute",
+          status: "in_progress",
+          title: "Listing files",
+          toolCallId: "b1",
+          view: { command: "ls", cwd: "/work", kind: "execute" },
+        },
+      ]);
+      const started = running[0]?.type === "tool-call" ? running[0].startedAt : undefined;
+      expect(started).toBeGreaterThanOrEqual(before);
+
+      await hook("tool_execution_end", {
+        isError: true,
+        result: { content: [{ text: "ls: no access", type: "text" }], details: { exitCode: 2 } },
+        toolCallId: "b1",
+        toolName: "bash",
+      });
+      const failed = {
+        content: [{ text: "ls: no access", type: "text" }],
+        details: { exitCode: 2 },
+        isError: true,
+        role: "toolResult",
+        timestamp: 1_500,
+        toolCallId: "b1",
+        toolName: "bash",
+      };
+      await hook("message_start", { message: failed });
+      branch = [...branch, { id: "e2", message: failed, parentId: "e1", type: "message" }];
+      await hook("message_end", { message: failed });
+      const result = (await replay(session, "inbox-tools-live-ended")).find(
+        (frame) => frame.kind === "tool-result"
+      );
+      expect(result).toMatchObject({
+        result: { status: "failed", toolCallId: "b1", view: { exitCode: 2, kind: "execute" } },
+      });
+      const ended = result?.kind === "tool-result" ? result.result.endedAt : undefined;
+      expect(ended).toBeGreaterThanOrEqual(started ?? Number.POSITIVE_INFINITY);
+
+      // A call that put its job in the background returns with the job running, as Oh My Pi's
+      // `details.async` records it, and stays in progress until the job's end comes.
+      const sleep = {
+        content: [
+          {
+            arguments: { command: "sleep 2400" },
+            id: "b2",
+            intent: "Sleeping for 2400 seconds",
+            name: "bash",
+            type: "toolCall",
+          },
+        ],
+        role: "assistant",
+        timestamp: 2_000,
+      };
+      await hook("message_start", { message: sleep });
+      branch = [...branch, { id: "e3", message: sleep, parentId: "e2", type: "message" }];
+      await hook("message_end", { message: sleep });
+      const background = (state: string) => ({ async: { jobId: "bg_1", state, type: "bash" } });
+      const backgrounded = {
+        content: [{ text: "Backgrounded as job bg_1", type: "text" }],
+        details: background("running"),
+        isError: false,
+        role: "toolResult",
+        timestamp: 2_500,
+        toolCallId: "b2",
+        toolName: "bash",
+      };
+      await hook("tool_execution_end", {
+        isError: false,
+        result: { content: backgrounded.content, details: backgrounded.details },
+        toolCallId: "b2",
+        toolName: "bash",
+      });
+      await hook("message_start", { message: backgrounded });
+      branch = [...branch, { id: "e4", message: backgrounded, parentId: "e3", type: "message" }];
+      await hook("message_end", { message: backgrounded });
+      expect(
+        (await replay(session, "inbox-tools-live-backgrounded")).find(
+          (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "b2"
+        )
+      ).toMatchObject({ result: { status: "in_progress" } });
+      await hook("tool_execution_update", {
+        args: {},
+        partialResult: { content: [], details: background("completed") },
+        toolCallId: "b2",
+        toolName: "bash",
+      });
+      await until("the backgrounded call's result shown again as completed", () =>
+        published(session).findLast(
+          (frame) =>
+            frame.kind === "tool-result" &&
+            frame.result.toolCallId === "b2" &&
+            frame.result.status === "completed"
+        )
+      );
+
+      await hook("tool_execution_end", {
+        isError: false,
+        result: {
+          content: [],
+          details: {
+            op: "init",
+            phases: [{ name: "Tasks", tasks: [{ content: "one", status: "in_progress" }] }],
+          },
+        },
+        toolCallId: "t1",
+        toolName: "todo",
+      });
+      const plan = await until("the plan frame the todo wrote", () =>
+        published(session).findLast((frame) => frame.kind === "plan" && frame.toolCallId === "t1")
+      );
+      expect(plan).toMatchObject({
+        plan: { entries: [{ content: "one", phase: "Tasks", status: "in_progress" }] },
+      });
+
+      // Each child reports its progress about every 150 ms; the subagents frame goes out at
+      // most once in each of the extension's intervals, the newest progress last.
+      const progress = (toolCount: number) => ({
+        args: {},
+        partialResult: {
+          details: {
+            progress: [
+              { agent: "task", assignment: "Do it", id: "Kid", status: "running", toolCount },
+            ],
+          },
+        },
+        toolCallId: "k1",
+        toolName: "task",
+      });
+      const sentBefore = published(session).length;
+      const updates = 20;
+      for (let count = 1; count <= updates; count += 1) {
+        await hook("tool_execution_update", progress(count));
+      }
+      const subagents = await until("the subagents frame of the newest progress", () =>
+        published(session).findLast(
+          (frame) =>
+            frame.kind === "subagents" &&
+            frame.subagents.some((child) => child.toolCount === updates)
+        )
+      );
+      expect(subagents).toMatchObject({
+        subagents: [
+          { id: "Kid", state: "running", title: "Do it", toolCallId: "k1", toolCount: updates },
+        ],
+      });
+      expect(
+        published(session)
+          .slice(sentBefore)
+          .filter((frame) => frame.kind === "subagents").length
+      ).toBeLessThan(updates / 2);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a move to another branch publishes each of its calls with the status that branch's records give it", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-moved"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_moved";
+    const recorded = readFileSync(SESSION_FILE, "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as BranchEntry);
+    const running = recorded.slice(
+      0,
+      recorded.findIndex((entry) => entry["customType"] === "async-result")
+    );
+    let branch: readonly BranchEntry[] = recorded.slice(0, 1);
+    const context = managed(session, () => branch);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    try {
+      await replay(session, "inbox-tools-moved-watch");
+      const sentBefore = published(session).length;
+      branch = running;
+      await fixture.handlers.get("session_tree")?.({ newLeafId: running.at(-1)?.id }, context);
+      const result = await until("the moved branch's task result", () =>
+        published(session)
+          .slice(sentBefore)
+          .find((frame) => frame.kind === "tool-result" && frame.result.toolCallId === TASK)
+      );
+      expect(result).toMatchObject({ result: { status: "in_progress" } });
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  // More children run at once than a subagents frame lists, so the session forgets the first
+  // while it runs; once the others end, the frame must still count it as running.
+  test("a task's child forgotten while it runs stays counted running in the subagents frame until a record ends it", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-forgotten"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_forgotten";
+    const context = managed(session, () => []);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const update = (ended: (index: number) => boolean) =>
+      fixture.handlers.get("tool_execution_update")?.(
+        {
+          args: {},
+          partialResult: {
+            details: {
+              progress: Array.from(
+                { length: AGENT_STREAM_TOOL_LIMITS.subagents + 1 },
+                (_, index) => ({
+                  assignment: `Task ${index}`,
+                  id: `Kid${index}`,
+                  status: ended(index) ? "completed" : "running",
+                })
+              ),
+            },
+          },
+          toolCallId: "k1",
+          toolName: "task",
+        },
+        context
+      );
+    const listing = (label: string, running: boolean) =>
+      until(label, () =>
+        published(session).findLast(
+          (frame) =>
+            frame.kind === "subagents" &&
+            frame.subagents.length > 0 &&
+            frame.subagents.every((child) => (child.state === "running") === running)
+        )
+      );
+    try {
+      await replay(session, "inbox-tools-forgotten-watch", ["subagents"]);
+      await update(() => false);
+      expect(await listing("the frame of children all running", true)).toMatchObject({
+        omitted: 1,
+        runningOmitted: 1,
+      });
+      await update((index) => index > 0);
+      const kept = await listing("the frame of the kept children all ended", false);
+      expect(kept).toMatchObject({ omitted: 1, runningOmitted: 1 });
+      expect(kept?.kind === "subagents" ? kept.subagents.map(({ id }) => id) : []).not.toContain(
+        "Kid0"
+      );
+      await update(() => true);
+      expect(
+        await until("the frame that counts no child left out running", () =>
+          published(session).findLast(
+            (frame) => frame.kind === "subagents" && frame.runningOmitted === 0
+          )
+        )
+      ).toMatchObject({ omitted: 1 });
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+});

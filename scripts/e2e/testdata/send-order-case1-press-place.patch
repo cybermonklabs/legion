@@ -1,8 +1,8 @@
-diff --git a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx b/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
-index ac0a397..3f82fa7 100644
---- a/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
-+++ b/packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx
-@@ -132,7 +132,10 @@ function sendRow(
+diff --git a/packages/dispatch/web/src/features/agent-view/stored-message-rows.ts b/packages/dispatch/web/src/features/agent-view/stored-message-rows.ts
+index 3c5e74e..7e5d2bc 100644
+--- a/packages/dispatch/web/src/features/agent-view/stored-message-rows.ts
++++ b/packages/dispatch/web/src/features/agent-view/stored-message-rows.ts
+@@ -156,7 +156,10 @@
    const bound = slot.kind === "bound" && !slot.held;
    return {
      awaitsTurn: stream === undefined && (bound || !noTurn) && takesTurn(slot) ? true : undefined,

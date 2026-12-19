@@ -59,6 +59,34 @@ export function claudeRowText(value: unknown): string {
   return pieces.join("\n")
 }
 
+/** The words of the rendering Claude Code records beside an attachment row (`rendered`): an array
+ *  of message bodies, each a string or text blocks alone, a line each; undefined for any other
+ *  shape. */
+export function claudeRenderedText(value: unknown): string | undefined {
+  if (!Array.isArray(value)) return undefined
+  let content = ""
+  for (const block of value as readonly unknown[]) {
+    const body =
+      typeof block === "object" && block !== null
+        ? (block as Record<string, unknown>)["content"]
+        : undefined
+    if (typeof body === "string" && body !== "") {
+      content = content === "" ? body : `${content}\n${body}`
+    } else if (Array.isArray(body) && body.length > 0) {
+      for (const rawPart of body as readonly unknown[]) {
+        const part =
+          typeof rawPart === "object" && rawPart !== null
+            ? (rawPart as Record<string, unknown>)
+            : undefined
+        const text = part?.["text"]
+        if (part?.["type"] !== "text" || typeof text !== "string" || text === "") return undefined
+        content = content === "" ? text : `${content}\n${text}`
+      }
+    } else return undefined
+  }
+  return content === "" ? undefined : content
+}
+
 /** The value one of a row's tags holds, trimmed: the recorded row indents every tag after the
  *  first, so the whitespace around a value is the row's layout and not part of it. */
 function taggedValue(text: string, tag: string): string | undefined {

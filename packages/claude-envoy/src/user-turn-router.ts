@@ -16,7 +16,6 @@
 // bus holds that token, so a frame saying a person wrote it proves nothing: what makes a turn
 // is Dispatch recording that this session accepted that very attempt, and what it injects is
 // the body Dispatch answers with, never the frame's own text.
-import { comparableLines } from "@legion/contracts"
 import { mayHaveReachedServer } from "@legion/contracts/http-status"
 import type {
   DeliveryReplyArgs,
@@ -77,11 +76,6 @@ export const COMMAND_WAITING_MS = 10_000
  *  router (`shorterInterval`): the real-binary row whose command is still running waits for the
  *  notice it sends. */
 export const COMMAND_WAITING_VARIABLE = "CLAUDE_ENVOY_COMMAND_WAITING_MS"
-
-/** The most messages whose row of the conversation has not arrived yet. A person's messages are
- *  delivered one at a time and the row follows within a moment; this is the bound that keeps a
- *  message whose row never came from being matched against a much later one. */
-const AWAITED_ROWS_MAX = 16
 
 /** The most answered deliveries this session remembers, so a second answer to one asks Dispatch
  *  to post it. A delivery is answered twice at most, within one command's run, and messages are
@@ -288,14 +282,6 @@ export function answerBtw(
   })
 }
 
-/** A message whose row of the conversation has not arrived yet: the person's own words, which
- *  is what the row will say, and the Dispatch message that row is. A `/` message has no such
- *  row: Claude Code echoes the command it ran in a row of the run's own (`runsCommandRow`). */
-interface AwaitedRow {
-  readonly body: string
-  readonly messageId: string
-}
-
 export interface UserTurnRouterOptions {
   /** This session as Dispatch knows it: the actor the accept names, and the author of its
    *  replies. Read at each use, since a `/clear` moves it. */
@@ -438,17 +424,6 @@ export function routerWrites(
   }
 }
 
-/** The text a row's content holds, so a row can be recognised by the message it carries: its text
- *  blocks alone, since a picture crosses as an image block that carries no text of its own. */
-function rowText(content: readonly ModContentBlock[]): string {
-  const pieces: string[] = []
-  for (const block of content) {
-    const text = block["text"]
-    if (block.type === "text" && typeof text === "string") pieces.push(text)
-  }
-  return pieces.join("\n")
-}
-
 /** A delivery's content as Claude Code's own blocks: the text, and one image block per picture,
  *  as the Messages API shapes them (`@legion/pi-shared/delivery-pictures` answers an Oh My Pi
  *  host's blocks, whose images carry their bytes and type under other names). */
@@ -480,25 +455,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
   /** The pictures this session has been shown, so one is sent once (`withDeliveredPictures`). */
   const shownPictures = new Set<string>()
-  const awaited: AwaitedRow[] = []
   /** The deliveries this session has already answered, oldest first: every answer after the
    *  first has to ask Dispatch to post it (`post`). */
   const answered = new Set<string>()
-
-  /** Expects the row a message is about to become, so the row is recorded as that message as soon
-   *  as the session reports it - which it may do before the call that delivered it answers. */
-  const expectRow = (body: string, messageId: string): AwaitedRow => {
-    const row = { body, messageId }
-    awaited.push(row)
-    while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()
-    return row
-  }
-
-  const forgetRow = (row: AwaitedRow): void => {
-    const index = awaited.indexOf(row)
-    if (index >= 0) awaited.splice(index, 1)
-  }
-
   const writes = routerWrites(options.taken, state, warn)
   const record = (row: string, messageId: string): void => {
     void writes.track(
@@ -574,9 +533,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const write = async (): Promise<PersonWriteOutcome> => {
       startHandoff()
       const blocks = claudeContentBlocks(pictures.content)
-      // Set the match before handing the message over: its transcript event may arrive before
-      // the delivery answers. A Stop can still withdraw it before this callback runs.
-      const expected = expectRow(turn.body, turn.messageId)
       if (!inPane) {
         let row: string | undefined
         try {
@@ -586,7 +542,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             messageId: turn.messageId,
             text: turn.body,
             recordRecovered: async (uuid) => {
-              forgetRow(expected)
               const landed = state.delivered(uuid, turn.messageId)
               // The record and the take after it are one write the router keeps (`idle`).
               void writes.track(
@@ -598,12 +553,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               await landed
             },
             failed: (error) => {
-              forgetRow(expected)
               void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
             },
           })
         } catch (error) {
-          forgetRow(expected)
           if (!(error instanceof ComposerSendRefused)) throw error
           try {
             await post(delivery, { error: error.message })
@@ -617,14 +570,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       } else {
         const outcome = await options.inbox({
           content: turn.body,
-          eventId: turn.messageId,
           messageId: turn.messageId,
           ...(blocks.length > 1 ? { blocks } : {}),
         })
-        if (outcome !== "taken") {
-          forgetRow(expected)
-          return outcome
-        }
+        if (outcome !== "taken") return outcome
         void writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
       }
       for (const address of pictures.shown) shownPictures.add(address)
@@ -878,43 +827,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // The Claude Code session was handed this event before the router was (`startAgentStream`,
       // `./envoy-channel-server`): its turn tracking must not depend on a router existing.
       if (event.kind !== "append") return
-      // A row its writer names as a Dispatch message is that message: the prompt the composer
-      // took for a person's Send, and the card a person's Send arrived as, which the mod stamps
-      // in a terminal session and the pane's inbox names in a pane, from the card's delivery
-      // and never from its words (`../hooks/mod-protocol.ts`, `ModEvent`'s `dispatchMessageId`).
-      if (event.dispatchMessageId !== undefined) {
-        record(event.uuid, event.dispatchMessageId)
-        return
-      }
-      // A composer row belongs to Dispatch only when the mod matched the armed marker.
-      if (awaited.length === 0 || (!inPane && event.origin.kind === "composer")) return
-      const { message } = event
-      if (message.type !== "user" && message.role !== "user") return
-      // Every row is read as the text it carries. A command a person sent writes no row that
-      // is theirs - Claude Code echoes the command it ran, in a row the live view draws
-      // nothing of (`./agent-stream-claude`, `runsCommandRow`) - so nothing here waits for one
-      // and nothing tags one.
-      //
-      // A row and a body are compared by the shared line rule (`comparableLines`,
-      // `@legion/contracts`), each side joined back into one string to match on. A message
-      // carrying a picture reaches the session as its text and one image block per picture
-      // (`claudeContentBlocks`), and the row it becomes holds the text alone - either as the
-      // person wrote it, markdown and all (measured on 2.1.310:
-      // `/legion/scratch/tmp/i3-k5-pane/config/projects/-legion-scratch-tmp-i3-k5-pane-cwd/f376a3a9-6e75-461b-806b-22dea4e83ddf.jsonl:121`),
-      // or with the markdown gone, as the live view measured it, since the picture is a block
-      // of its own and no longer a word of the text. Taking the markdown off both sides
-      // recognises the row either way, so the message is tagged with its Dispatch id and the
-      // page shows it once. Both sides here are this session's own, which is why both are read
-      // by the rule alone: the page reads a stored body by this same rule and so must not
-      // drift from it, but it reads the streamed row - a frame any client of the bus can
-      // publish - by a check of its own first (`turnSaysBody` and `rowLines`,
-      // `packages/dispatch/web/src/features/agent-view/conversation.ts`).
-      const said = comparableLines(rowText(message.content)).join("\n")
-      const index = awaited.findIndex((row) => comparableLines(row.body).join("\n") === said)
-      const row = awaited[index]
-      if (row === undefined) return
-      awaited.splice(index, 1)
-      record(event.uuid, row.messageId)
+      // A row its writer names as a Dispatch message is that message, and no other row is one,
+      // whatever its words: the prompt the composer took for a person's Send, the Send and the
+      // card a person's Send arrived as that the mod wrote, which it stamps in a terminal session,
+      // and a pane's Send and card, which the pane's inbox names by the bridge's report of the
+      // row's input (`../hooks/mod-protocol.ts`, `ModEvent`'s `dispatchMessageId`;
+      // `./legion-inbox`, `trackPaneCards`). A command a person sent writes no row that is theirs:
+      // Claude Code echoes the command it ran, in a row the live view draws nothing of
+      // (`./agent-stream-claude`, `runsCommandRow`).
+      if (event.dispatchMessageId !== undefined) record(event.uuid, event.dispatchMessageId)
     },
   }
 }

@@ -1214,6 +1214,11 @@ const (
 // at all, without reading turns.
 const AgentStreamHistoryProbe = "probe"
 
+// AgentStreamStateFrames are the state frames a viewer names for its replay, which a session sends
+// in a replay only when named. Generated from AGENT_STREAM_STATE_FRAMES in packages/contracts so
+// the Dispatch relay passes on exactly the names the page and the publishers know.
+var AgentStreamStateFrames = []string{"plan", "subagents"}
+
 // DispatchAgentHistoryProbeHeader is the request header a history probe sends as "true" to be
 // answered 200 with supported:false, rather than 409 AGENT_HISTORY_NO_ANSWER, when the session's
 // reply is missing, timed out or invalid. Generated from DISPATCH_AGENT_HISTORY_PROBE_HEADER in

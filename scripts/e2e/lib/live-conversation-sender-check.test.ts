@@ -1,51 +1,114 @@
 import { expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import type {
-  HistoryProbeResponse,
-  Row,
-  SendBinding,
-  SendOrder,
-  Wire,
+import { until } from "@legion/test-fixtures/wait";
+import type { Page } from "@playwright/test";
+import {
+  ConversationPage,
+  type Row,
+  type SendBinding,
+  type SendOrder,
+  type Wire,
 } from "./live-conversation-browser";
 import {
   assess,
+  type Baseline,
   bindingProblems,
   type Check,
+  checkPhase,
   dispatchLogRefusals,
   drawnBelowReplay,
   drawnLines,
+  earlierTurnsCases,
   earlierTurnsProblems,
   frameBody,
   type HistoryProbeRecord,
-  historyProbesOwed,
   journalOrderInversions,
   literalTagsExposed,
   MainReference,
   misplacedAmongRows,
   noteWatchedRows,
   problems,
+  type Report,
   type RowWatch,
   referenceProblems,
   replayedRowIds,
+  replaySize,
   rowWatchProblems,
   type SendTake,
-  stillUndrawn,
+  sessionWindows,
   takePlaceInversions,
+  transcriptWindow,
+  windowReport,
 } from "./live-conversation-check";
 import {
+  codexFixtureFrames,
   codexMergeBase,
   driverMergeBase,
+  earlierQueuedRecord,
   OLD_HOST_FRAME_SHAPE,
   oldHostWitness,
   oldPluginRefusals,
   personLiveSocket,
+  sessionStartContexts,
   settledOldPluginRefusals,
 } from "./live-conversation-codex";
-import { blocks, type Fields, fields, type TranscriptRow, text } from "./live-conversation-runtime";
-import { taskReminder } from "./live-conversation-scenarios";
+import { contextRecord, inboxItems, removeTaken } from "./live-conversation-codex-inbox";
+import {
+  installedPluginProblem,
+  judgeEarlier,
+  judgeLive,
+  pairContextProblems,
+  pairContexts,
+  rolloutLines,
+  type StageFacts,
+  soleCarrier,
+  stagesDriven,
+  stepSixCases,
+  typePrompt,
+} from "./live-conversation-codex-stages";
+import { nativeTurnEnd } from "./live-conversation-native-codex";
+import { appendixAnswer } from "./live-conversation-native-pi";
+import {
+  type DrawnTerminal,
+  type NativeTerminal,
+  parsedRows,
+  pasteLanded,
+  personInputs,
+  Screen,
+  servedModelProvider,
+  terminalSettings,
+} from "./live-conversation-native-terminal";
+import { modelWords } from "./live-conversation-pi-terminal";
+import {
+  blocks,
+  type Fields,
+  fields,
+  Journal,
+  type TranscriptRow,
+  text,
+  watchPaneInputs,
+} from "./live-conversation-runtime";
+import {
+  bashTitle,
+  piAssistantId,
+  pictureSendRow,
+  servesHistoryPages,
+  taskReminder,
+  words,
+} from "./live-conversation-scenarios";
 import {
   bridgeWaiting,
   cardBoundProblems,
@@ -58,10 +121,29 @@ import {
   peerLanding,
   unansweredReplies,
 } from "./live-conversation-send-order";
-import { busyPaneFailure, paneDelivery, paneSendRow } from "./live-conversation-sender-origin";
+import {
+  busyPaneFailure,
+  countedReports,
+  paneCardRow,
+  paneDelivery,
+  paneSendRow,
+} from "./live-conversation-sender-origin";
+import {
+  answerQuestionForm,
+  formPage,
+  pasteBlock,
+  questionCases,
+  reached,
+  terminalEvidence,
+  turnEnded,
+  turnOver,
+  typedBlockCase,
+} from "./live-conversation-terminal-cases";
 import { liveSocketURL } from "./live-socket";
 
 const temporary = temporaryDirectories("live-conversation-sender-check");
+// A socket's path holds at most 107 bytes, which a test's TMPDIR can pass on its own.
+const sockets = temporaryDirectories("pane-watch", { root: "/tmp" });
 
 function frame(id: string, body: string, dispatchMessageId?: string): Fields {
   return {
@@ -88,6 +170,7 @@ function row(id: string, body: string, dispatchMessageId?: string): Row {
     event: { source: null, body: null, expanded: null },
     model: "",
     pending: false,
+    pictures: [],
     reasoning: [],
     testId: "agent-message-user",
     text: [body.replaceAll("\n", " ")],
@@ -115,7 +198,7 @@ function inspect(
   frames: Fields[],
   rows: Row[],
   selected: Fields & { line: number } = { line: 1, type: "event_msg" },
-  expected: "shown" | "missing" = "shown",
+  expected: Baseline = "shown",
   baseline = false,
   olderWeb = false
 ) {
@@ -204,6 +287,145 @@ test("Dispatch identity keeps equal words distinct and rejects duplicate message
   expect(problems(omitted, "missing")).toEqual([
     "the baseline was expected to omit this native event",
   ]);
+});
+
+test("A tool card is judged by the header that names its call, the case's kind and then the call's title, or its tool's name on a baseline's older plugins, and main's older card only on a run whose web may be main's", () => {
+  const argsText = JSON.stringify({ command: "printf hi" }, null, 2);
+  const turn = (kind?: string, title?: string): Fields => ({
+    v: 1,
+    kind: "message",
+    seq: 2,
+    publishedAt: 1794614360000,
+    message: {
+      id: "a1",
+      at: 1794614355037,
+      order: 2,
+      role: "assistant",
+      streaming: false,
+      model: "anthropic/model-a",
+      parts: [
+        {
+          type: "tool-call",
+          toolCallId: "call-1",
+          toolName: "bash",
+          argsText,
+          ...(kind === undefined ? {} : { kind }),
+          ...(title === undefined ? {} : { title }),
+        },
+      ],
+    },
+  });
+  const answered: Fields = {
+    v: 1,
+    kind: "tool-result",
+    seq: 3,
+    publishedAt: 1794614360001,
+    result: {
+      toolCallId: "call-1",
+      toolName: "bash",
+      at: 1794614355040,
+      output: "hi\n",
+      isError: false,
+    },
+  };
+  const check: Check = {
+    baseline: "shown",
+    kind: "tool result",
+    operation: "Pi bash",
+    testId: "agent-message-assistant",
+  };
+  // The session's record of the call gives it its title, which no frame decides.
+  const tool = {
+    command: "printf hi",
+    id: "call-1",
+    kind: "result" as const,
+    name: "bash",
+    output: "hi\n",
+    title: "Print hi",
+    toolKind: "execute" as const,
+  };
+  const judge = (
+    frame: Fields,
+    card: Row["tools"][number],
+    { baseline = false, olderWeb = false }: { baseline?: boolean; olderWeb?: boolean } = {}
+  ) =>
+    problems(
+      assess(
+        check,
+        { row: { line: 1, type: "message" }, tool },
+        [
+          {
+            ...row("a1", ""),
+            model: "anthropic/model-a",
+            testId: "agent-message-assistant",
+            text: [],
+            tools: [card],
+          },
+        ],
+        { messages: new Map([["a1", frame]]), results: new Map([["call-1", answered]]) },
+        "shown",
+        new Set(),
+        baseline,
+        olderWeb
+      ),
+      "shown"
+    );
+  const wrong = ["wrong frame shape, source or rendered content"];
+  // This checkout's card of an execute call: its header names the call, calls it Run and then
+  // shows the call's title, and its terminal prints the output without its last newline.
+  const sent = turn("execute", "Print hi");
+  const head = {
+    callId: "call-1",
+    name: "Run",
+    title: "Print hi",
+    args: argsText,
+    output: "hi",
+    form: [],
+  };
+  expect(judge(sent, head)).toEqual([]);
+  expect(judge(sent, { ...head, name: "bash" })).toEqual(wrong);
+  expect(judge(sent, { ...head, callId: "call-2" })).toEqual(wrong);
+  expect(judge(sent, { ...head, args: "hi" })).toEqual(wrong);
+  expect(judge(sent, { ...head, output: "" })).toEqual(wrong);
+  // The header shows the call's own title after the kind's words: a header with no title, with the
+  // tool's name where the call has a title, or with another title fails.
+  for (const title of ["", "bash", "Print bye"]) {
+    expect(judge(sent, { ...head, title })).toEqual(wrong);
+  }
+  // A frame and a card that agree on a title other than the record's fail too, and so does a
+  // card headed by the record's title over a frame that carries another.
+  expect(judge(turn("execute", "Print bye"), { ...head, title: "Print bye" })).toEqual(wrong);
+  expect(judge(turn("execute", "Print bye"), head)).toEqual(wrong);
+  // A head run's plugin titles every call, with its tool's name where it has nothing better: a
+  // call sent with no title fails, whatever the header shows.
+  for (const title of ["", "bash"]) {
+    expect(judge(turn("execute"), { ...head, title })).toEqual(wrong);
+  }
+  // A head run's plugin must send the shell call as the case's kind: sent as `other`, with no kind
+  // or with one the web does not know, it fails under the header the web draws for it, and under
+  // the case's.
+  expect(judge(turn("other", "Print hi"), { ...head, name: "Tool" })).toEqual(wrong);
+  for (const frame of [turn(undefined, "Print hi"), turn("shell", "Print hi")]) {
+    expect(judge(frame, { ...head, name: "bash" })).toEqual(wrong);
+  }
+  for (const kind of ["other", undefined, "shell"]) {
+    expect(judge(turn(kind, "Print hi"), head)).toEqual(wrong);
+  }
+  // A baseline runs an older release's plugins, which send no kind and no title: the card heads
+  // the call with its tool's name.
+  expect(judge(turn(), { ...head, name: "bash", title: "" }, { baseline: true })).toEqual([]);
+  expect(judge(turn(), { ...head, title: "" }, { baseline: true })).toEqual(wrong);
+  // `main`'s older card names no call and names its tool, with no title: a run on this checkout's
+  // web refuses it, and a run on an older web or a baseline's passes it.
+  const older = { callId: null, name: "bash", title: "", args: argsText, output: "hi\n", form: [] };
+  expect(judge(sent, older)).toEqual(wrong);
+  expect(judge(sent, older, { olderWeb: true })).toEqual([]);
+  expect(judge(sent, older, { baseline: true })).toEqual([]);
+  expect(judge(sent, { ...older, name: "Run" }, { olderWeb: true })).toEqual(wrong);
+  // The head's plugins on an older web still send the case's kind and the call's title.
+  for (const frame of [turn(undefined, "Print hi"), turn("execute")]) {
+    expect(judge(frame, older, { olderWeb: true })).toEqual(wrong);
+  }
 });
 
 test("Literal terminal tags stay in their own native row and reject other tags, including a 1,000,000-character row within 1,000 ms", () => {
@@ -693,65 +915,223 @@ test("Transcript order compares every pair of cases, and a bundle's items on the
   ).toEqual([]);
 });
 
-/**
- * Whether the checker presses "Load earlier turns" again for `check`, whose native row the journal
- * wrote at `line`, while the thread draws `drawn` from the frames `sent`.
- */
-function pressesAgain(check: Check, line: number, sent: Fields[], drawn: Row[]) {
-  return stillUndrawn(
-    check,
-    { row: { line, type: "event_msg" } },
-    drawn,
-    {
-      messages: new Map(sent.map((value) => [String(fields(value.message).id), value])),
-      results: new Map(),
-    },
-    "shown",
-    new Set(),
-    false,
-    false
-  );
-}
-
-test("Load earlier turns presses again while only Dispatch's copy of a stored Send is drawn, and stops once the session's row of it is", () => {
+test("Before any press of Load earlier turns, Dispatch's own copy of a stored Send that no frame of the session's row takes over is no row of the Send, on the head's web and on main's", () => {
   const replayed = replayWires.map(({ frame }) => frame);
-  // The opening draws Send a's copy above the replay's rows, and the assessor counts that copy as
-  // the Send's row, but no frame of the session's row of it has come: its page is still unread.
-  const copy = inspect(sendCase, replayed, opening, { line: 20, type: "event_msg" });
-  expect(copy.count).toBe(1);
-  expect(copy.transport).toBe(false);
-  expect(pressesAgain(sendCase, 20, replayed, opening)).toBe(true);
-  // The page that holds the session's row of Send a is in, and the thread draws that row.
-  const paged = [older, p1, sendA, p2, sendB, p3, r1, sendC, r2];
-  expect(pressesAgain(sendCase, 20, historyFrames, paged)).toBe(false);
+  // The Send's case also reads its row by its words, as each Dispatch Send's does.
+  const send: Check = { ...sendCase, marker: wordsA };
+  const opened = (frames: Fields[], rows: Row[], baseline: boolean, olderWeb: boolean) => {
+    const { count, transport } = inspect(
+      send,
+      frames,
+      rows,
+      { line: 20, type: "event_msg" },
+      "withheld",
+      baseline,
+      olderWeb
+    );
+    return { count, transport };
+  };
+  for (const [baseline, olderWeb] of [
+    [false, false],
+    [true, true],
+  ] as const) {
+    // The opening draws Send a's copy above the replay's rows, and no frame of the session's row.
+    expect(opened(replayed, opening, baseline, olderWeb)).toEqual({ count: 0, transport: false });
+    // The opening replay holds the session's row of the Send, which takes the copy's place.
+    const taken = [...replayed, frame("native-a", wordsA, "send-a")];
+    expect(opened(taken, opening, baseline, olderWeb)).toEqual({ count: 1, transport: true });
+    // A row of the Send's words under a key of its own.
+    const another = [row("u-another", wordsA), ...opening];
+    expect(opened(replayed, another, baseline, olderWeb)).toEqual({ count: 1, transport: false });
+  }
 });
 
 test("Load earlier turns requires the session's replay rows of a baseline that answers no page too", () => {
-  const observation = (ids: string[], replayed: string[], presses: number) => ({
+  const observation = (ids: string[], replayed: string[], presses: number, start = false) => ({
     opening: { ids, replayed },
     presses,
-    start: false,
+    start,
   });
   // A baseline view that drew Dispatch's own copy of a Send and none of the session's replay.
   expect(
-    earlierTurnsProblems("opening replay", observation(["dispatch:send-a"], [], 0), false, true)
+    earlierTurnsProblems("opening replay", observation(["dispatch:send-a"], [], 0), false)
   ).toEqual(["opening replay: the thread drew no row of the session's replay"]);
   // One that drew the replay and read no page: only the pages are missing.
   expect(
-    earlierTurnsProblems(
-      "opening replay",
-      observation(["dispatch:send-a", "r1"], ["r1"], 0),
-      false,
-      true
-    )
+    earlierTurnsProblems("opening replay", observation(["dispatch:send-a", "r1"], ["r1"], 0), false)
   ).toEqual([]);
-  expect(
-    earlierTurnsProblems("reload replay", observation(["r1"], ["r1"], 1), false, true)
-  ).toEqual(["reload replay: a press of Load earlier turns read a page"]);
+  expect(earlierTurnsProblems("reload replay", observation(["r1"], ["r1"], 1), false)).toEqual([
+    "reload replay: a press of Load earlier turns read a page",
+  ]);
   // The head, which offers pages, is held to the replay as before.
   expect(
-    earlierTurnsProblems("reload replay", observation(["dispatch:send-a"], [], 2), true, false)
+    earlierTurnsProblems("reload replay", observation(["dispatch:send-a"], [], 2, true), true)
   ).toEqual(["reload replay: the thread drew no row of the session's replay"]);
+});
+
+test("Load earlier turns presses back to the session's start, though every case is drawn before it", () => {
+  const observation = (presses: number, start: boolean) => ({
+    opening: { ids: ["dispatch:send-a", "r1"], replayed: ["r1"] },
+    presses,
+    start,
+  });
+  expect(earlierTurnsProblems("opening replay", observation(2, true), true)).toEqual([]);
+  expect(earlierTurnsProblems("opening replay", observation(1, false), true)).toEqual([
+    "opening replay: earlier turns were still offered after 1 presses",
+  ]);
+});
+
+test("Each phase's cases are judged again in the earlier turns from that phase's own rows, a baseline's Send out of order live there in its place", () => {
+  const reply = (line: number, said: string): TranscriptRow => ({
+    line,
+    type: "message",
+    message: { role: "assistant", content: [{ type: "text", text: said }] },
+  });
+  // Two phases of one session reply in the same words; each phase's check read its own rows.
+  const rows = [
+    reply(1, "CONVERSATION-ACK"),
+    reply(2, "CONVERSATION-OTHER"),
+    reply(3, "CONVERSATION-ACK"),
+    reply(4, "CONVERSATION-ACK"),
+  ];
+  const acks = (rows: TranscriptRow[]) => rows.filter((row) => row.line !== 2);
+  const between =
+    (floor: number, ceiling: number) =>
+    (rows: TranscriptRow[]): TranscriptRow[] =>
+      rows.filter((row) => row.line > floor && row.line <= ceiling);
+  const taken = earlierTurnsCases([
+    {
+      cases: [words("reply", "first prompt", "assistant", "CONVERSATION-ACK")],
+      failed: new Map([["first prompt", "the prompt timed out"]]),
+      scope: between(0, 2),
+    },
+    {
+      cases: [
+        words("reply", "second prompt", "assistant", "CONVERSATION-ACK"),
+        {
+          ...words("Dispatch Send", "second prompt", "user", "CONVERSATION-SEND"),
+          baseline: "wrong order",
+          carriers: acks,
+        },
+      ],
+      failed: new Map(),
+      scope: between(2, 3),
+    },
+  ]);
+  expect(taken.map(({ check }) => check.select?.(rows)?.line)).toEqual([1, 3, undefined]);
+  expect(taken[2]?.check.carriers?.(rows).map(({ line }) => line)).toEqual([3]);
+  expect(taken.map(({ check }) => check.baseline)).toEqual(["shown", "shown", "shown"]);
+  expect(taken.map(({ failed }) => failed)).toEqual(["the prompt timed out", undefined, undefined]);
+});
+
+test("An Oh My Pi reply's case takes its row by the id its stream gives the reply its turn selects, so another reply of the same words is that reply's row, while a copy under an id no reply has still fails it, on the head and on a baseline", async () => {
+  const said = "CONVERSATION-PI-REPLY";
+  const [first, second] = [1797681596651, 1797681639163];
+  const line = (role: "user" | "assistant", body: string, timestamp: number) =>
+    JSON.stringify({
+      type: "message",
+      message: { role, content: [{ type: "text", text: body }], timestamp },
+    });
+  const journal = join(temporary(), "pi.jsonl");
+  writeFileSync(
+    journal,
+    `${[
+      line("user", `Read the file. Reply ${said} only.`, first - 3_000),
+      line("assistant", said, first),
+      line("user", "Say it again.", second - 3_000),
+      line("assistant", said, second),
+    ].join("\n")}\n`
+  );
+  const reply: Check = {
+    baseline: "shown",
+    id: piAssistantId,
+    kind: "assistant response",
+    marker: said,
+    operation: "Pi @file input",
+    role: "assistant",
+    select: (rows) => rows.find((taken) => taken.line === 2),
+    testId: "agent-message-assistant",
+  };
+  const drawn = (ids: readonly string[], mode: "frame" | "replay"): Reading => ({
+    frames: ids.map((id) => ({
+      frame: {
+        ...frame(id, said),
+        message: { ...fields(frame(id, said).message), role: "assistant", model: "model-a" },
+      },
+      mode,
+    })),
+    rows: ids.map((id) => ({
+      ...row(id, said),
+      model: "model-a",
+      testId: "agent-message-assistant",
+    })),
+  });
+  const judged = async (ids: readonly string[], baseline: boolean) => {
+    const [report] = await checkPhase({
+      baseline,
+      cases: [reply],
+      journal: new Journal(journal),
+      mode: "frame",
+      phase: "Oh My Pi, Load earlier turns",
+      scope: (rows) => rows,
+      view: snapshotView([{ opening: drawn(ids, "frame") }, { opening: drawn(ids, "replay") }]),
+    });
+    return report?.failures;
+  };
+  const both = [`a${first}`, `a${second}`];
+  // Each judgement waits its bound for the rows it fails, so they wait side by side.
+  const [head, base, secondOnly, copied] = await Promise.all([
+    judged(both, false),
+    judged(both, true),
+    judged([`a${second}`], true),
+    judged([...both, "a1797681700000"], false),
+  ]);
+  expect(head).toEqual([]);
+  expect(base).toEqual([]);
+  // The second reply alone is no row of the case's.
+  expect(secondOnly).toContain("live: 0 matching rendered rows, expected one");
+  expect(copied).toEqual(
+    expect.arrayContaining([
+      "live: 2 matching rendered rows, expected one",
+      "live: duplicate wire identities",
+    ])
+  );
+}, 90_000);
+
+test("A host that answers no history page draws no case in the earlier turns: each is expected missing there, and a withheld one stays withheld", () => {
+  const phase = {
+    cases: [
+      words("reply", "first prompt", "assistant", "CONVERSATION-ACK"),
+      {
+        ...words("notice", "first prompt", "user", "CONVERSATION-NOTICE"),
+        baseline: "withheld" as const,
+      },
+    ],
+    failed: new Map<string, string>(),
+    scope: (rows: TranscriptRow[]) => rows,
+  };
+  expect(earlierTurnsCases([phase], false).map(({ check }) => check.baseline)).toEqual([
+    "missing",
+    "withheld",
+  ]);
+  expect(earlierTurnsCases([phase]).map(({ check }) => check.baseline)).toEqual([
+    "shown",
+    "withheld",
+  ]);
+});
+
+test("The replay's size counts the frames and messages the opening replay carried, and their bytes, and no live frame or page", () => {
+  const replayed = [frame("r1", "a reply"), { v: 1, kind: "plan", seq: 2, plan: { entries: [] } }];
+  const wires: Wire[] = [
+    ...replayed.map((sent) => ({ frame: sent, mode: "replay" as const })),
+    { frame: frame("live", "a later reply"), mode: "frame" },
+    { frame: frame("p1", "an older reply"), mode: "page" },
+  ];
+  expect(replaySize(wires)).toEqual({
+    frames: 2,
+    messages: 1,
+    bytes: replayed.reduce((sum, sent) => sum + Buffer.byteLength(JSON.stringify(sent)), 0),
+  });
 });
 
 /**
@@ -935,6 +1315,76 @@ test("A person's input quoted by a separate event, which an older web draws as a
   );
   expect(problems(doubled, "shown")).toContain("2 matching rendered rows, expected one");
   expect(problems(doubled, "shown")).toContain("duplicate wire identities");
+});
+
+test("A case's row is its own by its id and kind, never a compaction whose summary quotes its words", () => {
+  const source = "Legion";
+  const words = "CONVERSATION-CC-FG: run the held Bash call, then reply.";
+  const id = "e:a1a663cc-882a-45ca-8b3e-6cee1e6ad436";
+  const prompt: Check = {
+    baseline: "shown",
+    eventBody: () => [words],
+    id,
+    kind: "bridge RPC prompt",
+    marker: "CONVERSATION-CC-FG",
+    operation: "Claude Code native foreground Bash",
+    role: "user",
+    source,
+    testId: "agent-message-user",
+  };
+  // An event's frame: its source heading, then its body, and a compaction's names its kind.
+  const eventFrame = (frameId: string, heading: string, body: string, eventKind?: string) => {
+    const sent = frame(frameId, "");
+    const parts = [`${heading}:`, body].map((part) => ({ text: part, type: "text" }));
+    return {
+      ...sent,
+      message: { ...fields(sent.message), parts, ...(eventKind && { eventKind }) },
+    };
+  };
+  const eventRow = (rowId: string, heading: string, body: string, olderWeb: boolean): Row =>
+    olderWeb
+      ? { ...row(rowId, ""), text: [`${heading}:`, body] }
+      : {
+          ...row(rowId, ""),
+          event: { source: `${heading}:`, body, expanded: "true" },
+          testId: "agent-message-event",
+        };
+  const compactionId = "e:b560788c-b772-4f38-849d-c131bd000894";
+  const summary = `The person asked: ${words} The session ran the call and replied.`;
+  const heading = "Claude Code compaction";
+  const judged = (sent: Fields[], drawn: Row[], olderWeb: boolean) =>
+    problems(
+      assess(
+        prompt,
+        { row: { line: 67, type: "user", uuid: id.slice(2) }, body: [words] },
+        drawn,
+        {
+          messages: new Map(sent.map((value) => [String(fields(value.message).id), value])),
+          results: new Map(),
+        },
+        "shown",
+        new Set(),
+        false,
+        olderWeb
+      ),
+      "shown"
+    );
+  for (const olderWeb of [false, true]) {
+    const own = eventRow(id, source, words, olderWeb);
+    // The compaction's opened summary quotes the prompt.
+    const compacted = [
+      eventFrame(id, source, words),
+      eventFrame(compactionId, heading, summary, "compaction"),
+    ];
+    expect(
+      judged(compacted, [own, eventRow(compactionId, heading, summary, olderWeb)], olderWeb)
+    ).toEqual([]);
+    // Another event of its words is the case drawn twice.
+    const again = [eventFrame(id, source, words), eventFrame("e:another", source, words)];
+    const twice = judged(again, [own, eventRow("e:another", source, words, olderWeb)], olderWeb);
+    expect(twice).toContain("2 matching rendered rows, expected one");
+    expect(twice).toContain("duplicate wire identities");
+  }
 });
 
 /** The record that bound a pending Send to its stored message `to`, by a record of its own
@@ -1200,7 +1650,7 @@ const otherWords = "drawn in other words than main's web draws";
 test("Against main's drawing, a case is drawn once in main's style and words", () => {
   const prompt = "CONVERSATION-CC-FG: run the held Bash call, then reply.";
   // The bridge prompt as `main`'s plugin sends it: the person's row of the native words, under a
-  // `u:` id that the case's baseline expectation does not name, so that expectation fails both.
+  // `u:` id for which this check names no person's id, so that expectation fails both.
   const bridge: Check = {
     baseline: "wrong source",
     eventBody: () => [prompt],
@@ -1259,6 +1709,195 @@ test("Against main's drawing, a case is drawn once in main's style and words", (
   };
   expect(taskJudge(second)).toEqual([]);
   expect(taskJudge("<task-notification>")).toContain(otherWords);
+});
+
+test("On main, a picture is the person's row of its words and `[image]`, under its row's own id", () => {
+  const words = "CONVERSATION-CLAUDE-IMAGE: reply with OK only.";
+  const uuid = "1834d526-ce6f-4ff2-b63f-9d87eab08fc2";
+  const body = `${words}\n[image]`;
+  const picture: Check = {
+    baseline: "wrong source",
+    baselinePersonId: (row) => `u:${text(row.uuid)}`,
+    eventBody: () => [body],
+    id: (row) => `e:${text(row.uuid)}`,
+    kind: "user picture",
+    marker: words,
+    operation: "Claude Code image input",
+    role: "user",
+    source:
+      "sender not recorded: Claude Code, Legion, a person, another session, Dispatch, a notice or a program the session runs",
+    testId: "agent-message-user",
+  };
+  const judged = (id: string, parts: string[]) => {
+    const sent = frame(id, "");
+    const message = {
+      ...fields(sent.message),
+      parts: parts.map((part) => ({ text: part, type: "text" })),
+    };
+    const observed = assess(
+      picture,
+      { row: { line: 184, type: "user", uuid }, body: [body] },
+      [{ ...row(id, ""), text: parts }],
+      { messages: new Map([[id, { ...sent, message }]]), results: new Map() },
+      "wrong source",
+      new Set(),
+      true,
+      true
+    );
+    return problems(observed, "wrong source");
+  };
+  const unattributed = "expected the exact native text under the old user attribution";
+  expect(judged(`u:${uuid}`, [words, "[image]"])).toEqual([]);
+  // The words without the picture are another row, and so is the same row under another id.
+  expect(judged(`u:${uuid}`, [words])).toContain(unattributed);
+  expect(judged(`u1794614355037:${uuid}`, [words, "[image]"])).toContain(unattributed);
+});
+
+test("A person's picture Send is the session's row under the Send's stored message, its words alone on a web that draws the picture and with `[image]` on one that does not, never beside Dispatch's own copy", () => {
+  const words = "Reply CONVERSATION-CLAUDE-PICTURE-SEND-ACK. Do not call tools.";
+  const body = `${words} ![conversation-picture.png](dispatch://agent/0f3c2f4e-5b0a-4d47-9a51-0c6a1c8e7d21/artifact/conversation-picture-png@v1)`;
+  const uuid = "6a1f3e2b-8c4d-4e5f-9a0b-1c2d3e4f5a6b";
+  const id = `u:${uuid}`;
+  const stored = { id: "send-picture", body };
+  const picture: Check = {
+    baseline: "shown",
+    dispatch: stored,
+    kind: "user picture (Dispatch Send)",
+    marker: "CONVERSATION-CLAUDE-PICTURE-SEND",
+    operation: "Dispatch picture Send to Claude Code",
+    role: "user",
+    testId: "agent-message-user",
+  };
+  // The row Claude Code wrote of the Send: the stored body as its text, then the picture.
+  const crossed = [body, "[image]"];
+  const judged = (
+    parts: string[],
+    drawn: Row[],
+    { tag = stored.id, check = picture, olderWeb = false } = {}
+  ) => {
+    const sent = frame(id, "", tag);
+    const message = {
+      ...fields(sent.message),
+      parts: parts.map((part) => ({ text: part, type: "text" })),
+    };
+    const observed = assess(
+      check,
+      { row: { line: 120, type: "user", uuid }, body: crossed },
+      drawn,
+      { messages: new Map([[id, { ...sent, message }]]), results: new Map() },
+      "shown",
+      new Set(),
+      false,
+      olderWeb
+    );
+    return problems(observed, "shown");
+  };
+  const drawn = (text: string[], dispatchTurn: string | null = `dispatch:${stored.id}`): Row => ({
+    ...row(id, ""),
+    dispatchTurn,
+    text,
+  });
+  const wrong = "wrong frame shape, source or rendered content";
+  // The head's web draws the picture's line as the picture, which has no words, and the picture
+  // again in the place of the `[image]` part the frame keeps for older viewers.
+  expect(judged(crossed, [drawn([words])])).toEqual([]);
+  expect(judged(crossed, [drawn([words, "[image]"])])).toContain(wrong);
+  // An older web draws that part as words.
+  expect(judged(crossed, [drawn([words, "[image]"])], { olderWeb: true })).toEqual([]);
+  expect(judged(crossed, [drawn([words])], { olderWeb: true })).toContain(wrong);
+  // A frame without the `[image]` the picture became, or without the line the row holds.
+  expect(judged([body], [drawn([words])])).toContain(wrong);
+  expect(judged([words, "[image]"], [drawn([words])])).toContain(wrong);
+  // The picture's line drawn as words.
+  expect(judged(crossed, [drawn([body])])).toContain(wrong);
+  // Under another stored message's key, or from a frame tagged with another message.
+  expect(judged(crossed, [drawn([words], "dispatch:send-other")])).toContain(wrong);
+  expect(judged(crossed, [drawn([words])], { tag: "send-other" })).toContain(wrong);
+  // The session's row drawn on its own beside Dispatch's own copy of the Send.
+  const copy: Row = { ...row(`dispatch:${stored.id}`, ""), text: [words] };
+  expect(judged(crossed, [copy, drawn([words], null)])).toContain(
+    "2 matching rendered rows, expected one"
+  );
+  // On the head the row must draw the picture's bytes too: its words stand also where the picture
+  // drew its failed state.
+  const check = { ...picture, picture: true };
+  const undrawn = "the row did not draw its picture's bytes";
+  const withPictures = (pictures: boolean[]) => [{ ...drawn([words]), pictures }];
+  expect(judged(crossed, withPictures([true]), { check })).toEqual([]);
+  expect(judged(crossed, withPictures([false]), { check })).toEqual([undrawn]);
+  expect(judged(crossed, withPictures([]), { check })).toEqual([undrawn]);
+});
+
+test("A person's picture is drawn as its words alone on a web that draws the picture in its `[image]` part's place, and with that part on one that does not", () => {
+  const input = "CONVERSATION-PI-IMAGE: describe the picture, then reply OK.";
+  const id = "u1797636081431";
+  const picture: Check = {
+    baseline: "shown",
+    exactPart: "[image]",
+    kind: "user picture",
+    marker: input,
+    operation: "Pi image input",
+    picture: true,
+    role: "user",
+    testId: "agent-message-user",
+  };
+  // The publisher keeps the `[image]` part for older viewers beside the picture itself.
+  const sent = frame(id, "");
+  const message = {
+    ...fields(sent.message),
+    parts: [input, "[image]"].map((part) => ({ text: part, type: "text" })),
+  };
+  const judged = (text: string[], baseline: boolean, olderWeb: boolean) =>
+    problems(
+      inspect(
+        picture,
+        [{ ...sent, message }],
+        [{ ...row(id, ""), text, pictures: [true] }],
+        { line: 31, type: "message" },
+        "shown",
+        baseline,
+        olderWeb
+      ),
+      "shown"
+    );
+  // The head's plugins on the head's web.
+  expect(judged([input], false, false)).toEqual([]);
+  expect(judged([input, "[image]"], false, false)).toContain(wrongShape);
+  // The head's plugins on main's web, and main's plugins, which send no picture, on either web.
+  for (const [baseline, olderWeb] of [
+    [false, true],
+    [true, true],
+    [true, false],
+  ] as const) {
+    expect(judged([input, "[image]"], baseline, olderWeb)).toEqual([]);
+    expect(judged([input], baseline, olderWeb)).toContain(wrongShape);
+  }
+});
+
+test("A picture Send's row in Claude Code's journal is a person's row whose text says the Send's words and that holds an image block", () => {
+  const words = "Reply CONVERSATION-CLAUDE-PICTURE-SEND-ACK. Do not call tools.";
+  const body = `${words} ![conversation-picture.png](dispatch://agent/0f3c2f4e-5b0a-4d47-9a51-0c6a1c8e7d21/artifact/conversation-picture-png@v1)`;
+  const image = {
+    source: { data: "iVBORw0KGgo", media_type: "image/png", type: "base64" },
+    type: "image",
+  };
+  const written = (content: Fields[], role = "user"): TranscriptRow => ({
+    line: 1,
+    message: { content, role },
+    type: role,
+  });
+  // The body as the person wrote it, and with its picture's line gone, the picture a block of
+  // its own.
+  expect(pictureSendRow(written([{ text: body, type: "text" }, image]), body)).toBe(true);
+  expect(pictureSendRow(written([{ text: words, type: "text" }, image]), body)).toBe(true);
+  // No picture crossed, other words, or the model's own row.
+  expect(pictureSendRow(written([{ text: body, type: "text" }]), body)).toBe(false);
+  expect(pictureSendRow(written([{ text: `${words} And this.`, type: "text" }, image]), body)).toBe(
+    false
+  );
+  expect(pictureSendRow(written([{ text: body, type: "text" }, image], "assistant"), body)).toBe(
+    false
+  );
 });
 
 test("Against main's drawing, a row not the person's may be an event row", () => {
@@ -1486,102 +2125,476 @@ test("The older Codex host's step refuses each 4xx or 5xx answer in its part of 
   }
 });
 
-test("The older Codex host's step reads Dispatch's log only once the page recorded every history probe it sent, and names a probe still owed at its bound", async () => {
+/**
+ * A `ConversationPage` for `session` on a Playwright page that raises only the events the test
+ * raises: a history probe's request, its answer and its console error, and the main frame's
+ * navigation to a new document. At each of the step's reads of the probes in flight, the page
+ * first takes the next of `arrivals`.
+ */
+function probedPage(session: string) {
+  const origin = "http://127.0.0.1:41867";
+  const probe = `${origin}/api/v1/agents/${session}/stream/history?before=probe`;
+  const events = new EventEmitter();
+  const mainFrame = {};
+  const arrivals: (() => void)[] = [];
+  class PolledPage extends ConversationPage {
+    override historyProbesInFlight(): string[] {
+      arrivals.shift()?.();
+      return super.historyProbesInFlight();
+    }
+  }
+  const view = new PolledPage(
+    Object.assign(events, { mainFrame: () => mainFrame }) as unknown as Page,
+    origin,
+    new AbortController().signal
+  );
+  view.session = session;
+  return {
+    view,
+    arrivals,
+    probe,
+    send: () => {
+      const request = { url: () => probe, headers: () => ({}) };
+      events.emit("request", request);
+      return request;
+    },
+    navigate: () => events.emit("framenavigated", mainFrame),
+    answer: (request: object, status: number) =>
+      events.emit("response", { url: () => probe, status: () => status, request: () => request }),
+    consoleError: () =>
+      events.emit("console", { type: () => "error", location: () => ({ url: probe }) }),
+  };
+}
+
+test("The older Codex host's step reads Dispatch's log only once the page's document recorded every history probe it sent, and names a probe still owed at its bound", async () => {
   const session = "33966982-53a2-4130-952b-c87843be7ac8";
-  const probe = `http://127.0.0.1:41867/api/v1/agents/${session}/stream/history?before=probe`;
   const line = (status: number) =>
     `level=INFO msg="dispatch: request" method=GET route=/api/v1/agents/{session_id}/stream/history path=/api/v1/agents/${session}/stream/history caller_kind=user status=${status} elapsed_ms=2002`;
-  // A probe a reload abandoned, which Dispatch logged 200, and the reloaded page's probe, answered
-  // 409.
-  const log = [line(200), line(409)].join("\n");
-  // A page whose record of its one probe gains, at each of the step's reads of what it owes, the
-  // next of `arrivals`: the probe's answer, then its console error.
-  const page = (arrivals: ("answer" | "console error")[]) => {
-    const inFlight = [probe];
-    const record = {
-      session,
-      errors: [] as string[],
-      historyProbeErrors: [] as string[],
-      historyProbeResponses: [] as HistoryProbeResponse[],
-      historyProbeFailures: [] as string[],
-      historyProbesOwed: () => {
-        const owed = historyProbesOwed(inFlight, record);
-        arrive(arrivals.shift());
-        return owed;
-      },
-    };
-    const arrive = (arrival: (typeof arrivals)[number] | undefined) => {
-      if (arrival === "answer") {
-        inFlight.length = 0;
-        record.historyProbeResponses.push({ url: probe, status: 409, probeHeader: false });
-      } else if (arrival === "console error") {
-        record.errors.push("browser console error");
-        record.historyProbeErrors.push(probe);
-      }
-    };
-    return { record, arrive };
-  };
   const signal = new AbortController().signal;
-  // The 409 line is there before the page records the probe's answer and, after it, its console
-  // error: the step reads the log once both are recorded.
-  const early = page(["answer", "console error"]);
-  expect(await settledOldPluginRefusals(async () => log, true, early.record, 5000, signal)).toEqual(
-    { refused: [], owed: [] }
+  // The first document sends a probe, which Dispatch logs 200 and the reload abandons with no
+  // answer and no failure, and the reloaded document sends its own, which Dispatch answers 409.
+  // At the step's reads the page records nothing, then that answer, then its console error, as
+  // Dispatch writes a refusal of its own that only a read after the wait finds.
+  const early = probedPage(session);
+  early.send();
+  early.navigate();
+  const reloaded = early.send();
+  const later = 'level=ERROR msg="dispatch: agent stream relay failed" error="closed"';
+  const log = [line(200), line(409)];
+  early.arrivals.push(
+    () => {},
+    () => early.answer(reloaded, 409),
+    () => {
+      early.consoleError();
+      log.push(later);
+    }
   );
+  expect(
+    await settledOldPluginRefusals(async () => log.join("\n"), true, early.view, 5000, signal)
+  ).toEqual({ refused: [later], owed: [] });
   // The page recorded both before the step reads the log.
-  const late = page([]);
-  late.arrive("answer");
-  late.arrive("console error");
-  expect(await settledOldPluginRefusals(async () => log, true, late.record, 5000, signal)).toEqual({
-    refused: [],
-    owed: [],
-  });
+  const late = probedPage(session);
+  late.answer(late.send(), 409);
+  late.consoleError();
+  expect(
+    await settledOldPluginRefusals(async () => line(409), true, late.view, 5000, signal)
+  ).toEqual({ refused: [], owed: [] });
   // At the bound, here one already past, the step names a probe still unanswered and counts the
   // answers whose console error never came; each fails it, and the 409 it would excuse stays refused.
-  const silent = page([]);
-  expect(await settledOldPluginRefusals(async () => log, true, silent.record, 0, signal)).toEqual({
+  const silent = probedPage(session);
+  silent.send();
+  expect(
+    await settledOldPluginRefusals(async () => line(409), true, silent.view, 0, signal)
+  ).toEqual({
     refused: [line(409)],
-    owed: [`the history probe ${probe} has no answer and no failure`],
+    owed: [`the history probe ${silent.probe} has no answer and no failure`],
   });
-  const mute = page([]);
-  mute.arrive("answer");
-  expect(await settledOldPluginRefusals(async () => log, true, mute.record, 0, signal)).toEqual({
-    refused: [line(409)],
-    owed: ["history probe answers of 400 or more with no console error: 1"],
-  });
+  const mute = probedPage(session);
+  mute.answer(mute.send(), 409);
+  expect(await settledOldPluginRefusals(async () => line(409), true, mute.view, 0, signal)).toEqual(
+    {
+      refused: [line(409)],
+      owed: ["history probe answers of 400 or more with no console error: 1"],
+    }
+  );
+  // The first document's probe is answered 409 once the reloaded document began, so no console
+  // error of it ever comes: the step names nothing owed of it, even at its bound, and that answer,
+  // with no console error beside it, excuses no line.
+  const abandoned = probedPage(session);
+  const first = abandoned.send();
+  abandoned.navigate();
+  const second = abandoned.send();
+  abandoned.answer(first, 409);
+  abandoned.answer(second, 409);
+  abandoned.consoleError();
+  const both = [line(409), line(409)];
+  expect(
+    await settledOldPluginRefusals(async () => both.join("\n"), true, abandoned.view, 0, signal)
+  ).toEqual({ refused: both, owed: [] });
 });
 
-test("The older Codex host's step counts frames named by their host's time, which the head's host never writes, from a host built from the merge base", () => {
-  const mergeBase = "0ba29150f1a6c816d40dc334862d9d62fc20564a";
-  const wire = (id: string, mode: Wire["mode"] = "frame"): Wire => ({
-    frame: frame(id, "CONVERSATION-CODEX-OLD-PLUGIN-OPENED"),
-    mode,
-  });
+/** happy-dom, the DOM Dispatch's web tests draw on, from that package's own install. */
+const happyDom: {
+  Window: new () => {
+    document: Document;
+    HTMLElement: typeof HTMLElement;
+    happyDOM: { close: () => Promise<void> };
+  };
+} = createRequire(new URL("../../../packages/dispatch/package.json", import.meta.url))("happy-dom");
+
+/**
+ * The rows `ConversationPage.rows` reads of a thread of three turns whose window holds the second,
+ * `a2`, in its place undrawn, on happy-dom's DOM standing for the page's. Scrolled into view, `a2`
+ * draws with its reasoning folded, in its placeholder's place or, with `elsewhere`, below the
+ * third turn, and a click of its fold opens it. `fold` sets up that fold, and `pointer` answers
+ * what the pointer finds at a point: by default a part of the fold. `bound` is the read's bound in
+ * ms, which the page function keeps on the page's own clock, so a case that must reach it waits
+ * that long.
+ */
+async function readHeld({
+  elsewhere = false,
+  fold = () => {},
+  pointer = (toggle) => toggle.firstElementChild,
+  bound = 5000,
+}: {
+  elsewhere?: boolean;
+  fold?: (toggle: HTMLElement) => void;
+  pointer?: (toggle: HTMLElement, document: Document) => Element | null;
+  bound?: number;
+} = {}): Promise<Row[]> {
+  const window = new happyDom.Window();
+  const { document } = window;
+  // The page function's own globals, which Bun has none of.
+  const globals = globalThis as { HTMLElement?: typeof HTMLElement };
+  globals.HTMLElement = window.HTMLElement;
+  try {
+    document.body.innerHTML = [
+      '<div data-testid="agent-thread">',
+      '<div data-message-id="a1" data-testid="agent-message-assistant"><div class="dispatch-markdown">first</div></div>',
+      '<div data-message-id="a2" aria-hidden="true"></div>',
+      '<div data-message-id="a3" data-testid="agent-message-assistant"><div class="dispatch-markdown">third</div></div>',
+      "</div>",
+    ].join("");
+    const root = document.querySelector('[data-testid="agent-thread"]') as HTMLElement;
+    const placeholder = document.querySelector('[data-message-id="a2"]') as HTMLElement;
+    const drawn = document.createElement("div");
+    drawn.setAttribute("data-message-id", "a2");
+    drawn.setAttribute("data-testid", "agent-message-assistant");
+    drawn.innerHTML =
+      '<button data-testid="agent-reasoning-toggle" aria-expanded="false"><span>Thinking</span></button><div class="dispatch-markdown">second</div>';
+    const toggle = drawn.querySelector("button") as HTMLElement;
+    toggle.addEventListener("click", () => {
+      toggle.setAttribute("aria-expanded", "true");
+      const reasoning = document.createElement("div");
+      reasoning.setAttribute("data-testid", "agent-reasoning");
+      reasoning.innerHTML = '<div class="dispatch-markdown">reasoned</div>';
+      toggle.after(reasoning);
+    });
+    fold(toggle);
+    Object.assign(document, { elementFromPoint: () => pointer(toggle, document) });
+    placeholder.scrollIntoView = () => {
+      if (!elsewhere) return placeholder.replaceWith(drawn);
+      placeholder.remove();
+      root.append(drawn);
+    };
+    const thread = {
+      evaluate: (read: (root: Element, arg: unknown) => unknown, arg: unknown) => read(root, arg),
+      // No fold of a turn drawn at the opening is closed, so the browser's clicks find none.
+      getByTestId: () => ({ and: () => ({ count: async () => 0 }) }),
+      locator: () => ({}),
+    };
+    const view = new ConversationPage(
+      Object.assign(new EventEmitter(), { getByTestId: () => thread }) as unknown as Page,
+      "http://127.0.0.1:41867",
+      new AbortController().signal
+    );
+    const budget = { signal: new AbortController().signal, remaining: () => bound };
+    return await view.rows(budget, false, new Set());
+  } finally {
+    delete globals.HTMLElement;
+    await window.happyDOM.close();
+  }
+}
+
+test("A turn read from its held place must draw where its placeholder stood among the thread's turns, or the read fails naming it", async () => {
+  const rows = await readHeld();
+  expect(rows.map(({ id }) => id)).toEqual(["a1", "a2", "a3"]);
+  expect(rows[1]?.reasoning).toEqual(["reasoned"]);
+  await expect(readHeld({ elsewhere: true })).rejects.toThrow(
+    "The thread's turn a2 drew away from the place its placeholder held among the thread's turns"
+  );
+});
+
+test("A held turn's fold opens only once a person could click it, or the read fails at its bound naming the turn and the check", async () => {
+  const refused = (check: string) =>
+    `A fold of the thread's turn a2 still failed, at the read's bound, the check Playwright waits on before a click: that it ${check}`;
+  await expect(
+    readHeld({ bound: 50, fold: (toggle) => Object.assign(toggle, { getClientRects: () => [] }) })
+  ).rejects.toThrow(refused("is visible"));
+  await expect(
+    readHeld({ bound: 50, fold: (toggle) => toggle.setAttribute("disabled", "") })
+  ).rejects.toThrow(refused("is enabled"));
+  await expect(
+    readHeld({ bound: 50, fold: (toggle) => toggle.setAttribute("aria-disabled", "true") })
+  ).rejects.toThrow(refused("is enabled"));
+  // Another turn covers the fold's centre.
+  await expect(
+    readHeld({
+      bound: 50,
+      pointer: (_toggle, document) => document.querySelector('[data-message-id="a3"]'),
+    })
+  ).rejects.toThrow(refused("takes the pointer"));
+  // The fold itself under the pointer, as well as a part of it, takes the click.
+  expect((await readHeld({ pointer: (toggle) => toggle }))[1]?.reasoning).toEqual(["reasoned"]);
+  // A fold hidden at its first check, as a call's fold is inside a run of calls until the run
+  // opens, is waited on, and clicked once it shows.
+  const shownLater = (toggle: HTMLElement) => {
+    let checks = 0;
+    Object.assign(toggle, {
+      getClientRects: () => (checks++ === 0 ? [] : [toggle.getBoundingClientRect()]),
+    });
+  };
+  expect((await readHeld({ fold: shownLater }))[1]?.reasoning).toEqual(["reasoned"]);
+});
+
+test("A turn the window drew after the browser's clicks looked, with a fold the read opens still closed, is opened before it is read", async () => {
+  const window = new happyDom.Window();
+  const { document } = window;
+  const globals = globalThis as { HTMLElement?: typeof HTMLElement };
+  globals.HTMLElement = window.HTMLElement;
+  try {
+    // Two long event rows drawn with their folds closed: the read opens e:1's, a case's, and
+    // leaves e:2's, which no case reads.
+    const event = (id: string) =>
+      `<div data-message-id="${id}" data-testid="agent-message-event"><p data-testid="agent-event-source">Claude Code skill list change:</p><div data-testid="agent-event-body">${id} preview…</div><button data-testid="agent-event-toggle" aria-expanded="false"><span>Show full event</span></button></div>`;
+    document.body.innerHTML = `<div data-testid="agent-thread">${event("e:1")}${event("e:2")}</div>`;
+    const root = document.querySelector('[data-testid="agent-thread"]') as HTMLElement;
+    let pointed: Element | null = null;
+    Object.assign(document, { elementFromPoint: () => pointed });
+    for (const toggle of root.querySelectorAll<HTMLElement>('[data-testid="agent-event-toggle"]')) {
+      toggle.scrollIntoView = () => {
+        pointed = toggle.firstElementChild;
+      };
+      toggle.addEventListener("click", () => {
+        toggle.setAttribute("aria-expanded", "true");
+        const body = toggle.parentElement?.querySelector('[data-testid="agent-event-body"]');
+        if (body)
+          body.textContent = `${toggle.parentElement?.getAttribute("data-message-id")} whole body`;
+      });
+    }
+    const thread = {
+      evaluate: (read: (root: Element, arg: unknown) => unknown, arg: unknown) => read(root, arg),
+      // The browser's clicks found no closed fold: the window drew both rows after they looked.
+      getByTestId: () => ({ and: () => ({ count: async () => 0, evaluateAll: async () => [] }) }),
+      locator: () => ({}),
+    };
+    const view = new ConversationPage(
+      Object.assign(new EventEmitter(), { getByTestId: () => thread }) as unknown as Page,
+      "http://127.0.0.1:41867",
+      new AbortController().signal
+    );
+    const budget = { signal: new AbortController().signal, remaining: () => 5000 };
+    const rows = await view.rows(budget, false, new Set(["e:1"]));
+    expect(
+      rows.map(({ id, event, foldedBody }) => [id, event.body, event.expanded, foldedBody])
+    ).toEqual([
+      ["e:1", "e:1 whole body", "true", "e:1 preview…"],
+      ["e:2", "e:2 preview…", "false", undefined],
+    ]);
+  } finally {
+    delete globals.HTMLElement;
+    await window.happyDOM.close();
+  }
+});
+
+/** A picture's state as the web draws it (`AgentImage`): its `img` still loading, its bytes still
+ *  on their way, or its bytes failed. */
+type PictureState = "loading" | "fetching" | "failed";
+const pictureSlots: Record<PictureState, string> = {
+  loading:
+    '<div data-slot="image-preview"><div data-slot="image-preview-loading"></div><img alt="PNG"></div>',
+  fetching:
+    '<div data-slot="image-generating"><span class="sr-only">Loading the image…</span></div>',
+  failed:
+    '<div data-slot="image-generating"><span class="text-xs">Could not load the image.</span></div>',
+};
+
+/**
+ * The rows `ConversationPage.rows` reads of a thread of three turns whose window holds the second,
+ * `a2`, undrawn, on happy-dom's DOM standing for the page's. Scrolled into view, `a2` draws one
+ * picture in state `picture`; `redrawAt` ms later the window lets it go and draws it again as a
+ * new element whose picture loads anew, and `loadAt` ms after the first draw the picture of the
+ * element drawn then loads. `bound` is the read's bound in ms. The read waits on real time in the
+ * page function, so the picture loads that long after in real time.
+ */
+async function readHeldPicture({
+  picture,
+  redrawAt,
+  loadAt,
+  bound = 5000,
+}: {
+  picture: PictureState;
+  redrawAt?: number;
+  loadAt?: number;
+  bound?: number;
+}): Promise<Row[]> {
+  const window = new happyDom.Window();
+  const { document } = window;
+  const globals = globalThis as { HTMLElement?: typeof HTMLElement };
+  globals.HTMLElement = window.HTMLElement;
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  try {
+    document.body.innerHTML = [
+      '<div data-testid="agent-thread">',
+      '<div data-message-id="a1" data-testid="agent-message-assistant"><div class="dispatch-markdown">first</div></div>',
+      '<div data-message-id="a2" aria-hidden="true"></div>',
+      '<div data-message-id="a3" data-testid="agent-message-assistant"><div class="dispatch-markdown">third</div></div>',
+      "</div>",
+    ].join("");
+    const root = document.querySelector('[data-testid="agent-thread"]') as HTMLElement;
+    const turn = (state: PictureState) => {
+      const node = document.createElement("div");
+      node.setAttribute("data-message-id", "a2");
+      node.setAttribute("data-testid", "agent-message-assistant");
+      node.innerHTML = `<div class="dispatch-markdown">second</div><div data-testid="agent-image">${pictureSlots[state]}</div>`;
+      return node;
+    };
+    let drawn = turn(picture);
+    const placeholder = document.querySelector('[data-message-id="a2"]') as HTMLElement;
+    placeholder.scrollIntoView = () => {
+      placeholder.replaceWith(drawn);
+      if (redrawAt !== undefined) {
+        timers.push(
+          setTimeout(() => {
+            const again = turn("loading");
+            drawn.replaceWith(again);
+            drawn = again;
+          }, redrawAt)
+        );
+      }
+      if (loadAt !== undefined) {
+        timers.push(
+          setTimeout(() => {
+            const holder = drawn.querySelector('[data-testid="agent-image"]') as HTMLElement;
+            holder.innerHTML = '<div data-slot="image-preview"><img alt="PNG"></div>';
+            Object.defineProperties(holder.querySelector("img"), {
+              complete: { value: true },
+              naturalWidth: { value: 1 },
+            });
+          }, loadAt)
+        );
+      }
+    };
+    const thread = {
+      evaluate: (read: (root: Element, arg: unknown) => unknown, arg: unknown) => read(root, arg),
+      getByTestId: () => ({ and: () => ({ count: async () => 0 }) }),
+      locator: () => ({}),
+    };
+    const view = new ConversationPage(
+      Object.assign(new EventEmitter(), { getByTestId: () => thread }) as unknown as Page,
+      "http://127.0.0.1:41867",
+      new AbortController().signal
+    );
+    const budget = { signal: new AbortController().signal, remaining: () => bound };
+    return await view.rows(budget, false, new Set());
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+    delete globals.HTMLElement;
+    await window.happyDOM.close();
+  }
+}
+
+test("A drawn turn's picture is read once it has loaded, however long that takes, and a turn the window draws again waits on its new element's picture", async () => {
+  // Past the 2 s a fixed settle gave the picture from the new element's draw.
+  const redrawn = await readHeldPicture({ picture: "loading", redrawAt: 300, loadAt: 2_500 });
+  expect(redrawn.map(({ id, pictures }) => [id, pictures])).toEqual([
+    ["a1", []],
+    ["a2", [true]],
+    ["a3", []],
+  ]);
+  // Bytes still on their way are a picture still loading too.
+  expect((await readHeldPicture({ picture: "fetching", loadAt: 200 }))[1]?.pictures).toEqual([
+    true,
+  ]);
+});
+
+test("A drawn turn whose picture failed is read at once in its failed state, and one still loading at the read's bound fails the read naming its turn", async () => {
+  expect((await readHeldPicture({ picture: "failed", bound: 500 }))[1]?.pictures).toEqual([false]);
+  await expect(readHeldPicture({ picture: "loading", bound: 300 })).rejects.toThrow(
+    "Timed out waiting for the pictures of the thread's turn a2 to load"
+  );
+});
+
+test("The older Codex host's step counts frames with a tool call that names no kind or a result that names no status, which the merge base's host writes and the head's never does, from a host built from the merge base", () => {
+  const mergeBase = "41c4cb205bd10c29ca5af3219fbe3de985dc4195";
   const host = { revision: mergeBase, mergeBase };
-  // The merge base's host hands its publisher no row id, so each frame takes the row's time.
+  // Two frames of 41c4cb20's packages/claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json,
+  // copied, since CI's checkout does not hold that commit.
+  const olderCall: Fields = {
+    kind: "message",
+    message: {
+      at: 1794614358668,
+      id: "fc_20",
+      parts: [
+        {
+          argsText: '{\n  "cmd": "echo step"\n}',
+          toolCallId: "call_20",
+          toolName: "exec_command",
+          type: "tool-call",
+        },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1794614360000067,
+    v: 1,
+    publishedAt: 1794614360000,
+  };
+  const olderResult: Fields = {
+    kind: "tool-result",
+    result: {
+      at: 1794614358858,
+      isError: false,
+      output:
+        "Chunk ID: 26f548\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nstep\n",
+      toolCallId: "call_20",
+      toolName: "exec_command",
+    },
+    seq: 1794614360000070,
+    v: 1,
+    publishedAt: 1794614360000,
+  };
   const older = oldHostWitness(
-    [wire("a1796614355037"), wire("u1796614355040:019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c")],
-    [wire("u1796614355001", "replay")],
+    [{ frame: olderCall, mode: "frame" }],
+    [{ frame: olderResult, mode: "replay" }],
     host
   );
   expect(older.failures).toEqual([]);
-  expect(older.shaped).toEqual({
-    live: ["a1796614355037", "u1796614355040:019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c"],
-    replay: ["u1796614355001"],
-  });
-  // The head's host names each row by the rollout's own id, so a run on it fails the step.
+  expect(older.shaped).toEqual({ live: ["fc_20"], replay: ["call_20"] });
+  // The head's host names every call's kind and every result's status in the frames its own test
+  // reads, which hold both.
+  const headFrames = blocks(JSON.parse(readFileSync(codexFixtureFrames, "utf8")));
+  const calls = headFrames.flatMap((frame) =>
+    frame.kind === "message"
+      ? blocks(fields(frame.message).parts).filter((part) => part.type === "tool-call")
+      : []
+  );
+  expect(calls.length).toBeGreaterThan(0);
+  expect(headFrames.filter((frame) => frame.kind === "tool-result").length).toBeGreaterThan(0);
   const head = oldHostWitness(
-    [wire("msg_0a1b2c"), wire("e:msg_0a1b2c:0")],
-    [wire("019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c", "replay")],
+    headFrames.map((frame): Wire => ({ frame, mode: "frame" })),
+    headFrames.map((frame): Wire => ({ frame, mode: "replay" })),
     host
   );
+  expect(head.shaped).toEqual({ live: [], replay: [] });
   expect(head.failures).toEqual([
     `no frame in the shape the merge base's Codex host writes and the head's does not (${OLD_HOST_FRAME_SHAPE}) crossed the transport`,
   ]);
   // So does a host the stack built from another revision.
   const other = "bc78528942a7c1f03e2d5b6a4c8e9f0d1a2b3c4d";
   expect(
-    oldHostWitness([wire("a1796614355037")], [], { revision: other, mergeBase }).failures
+    oldHostWitness([{ frame: olderCall, mode: "frame" }], [], { revision: other, mergeBase })
+      .failures
   ).toEqual([`the Codex host was built from ${other}, not the merge base ${mergeBase}`]);
 });
 
@@ -1756,10 +2769,29 @@ test("The Codex host's revision is the merge base with origin's main of now, not
   expect(await codexMergeBase(clone, gitEnvironment(home))).toBe(main);
 });
 
-test("A pasted card's case reads the pane's row written after the Send, never the card's own row", () => {
+test("Plugins answer history pages where they are built from the first revision that does, or a later one, and an unknown revision is refused by name", async () => {
+  const directory = temporary();
+  const home = join(directory, "home");
+  mkdirSync(home);
+  const repository = join(directory, "repository");
+  git(home, ["init", "--quiet", "--initial-branch=main", repository]);
+  const stop = commit(home, repository, "the live view's Stop\n");
+  const pages = commit(home, repository, "history pages\n", stop);
+  const later = commit(home, repository, "a later main\n", pages);
+  const env = gitEnvironment(home);
+  expect(await servesHistoryPages(later, pages, repository, env)).toBe(true);
+  expect(await servesHistoryPages(pages, pages, repository, env)).toBe(true);
+  expect(await servesHistoryPages(stop, pages, repository, env)).toBe(false);
+  await expect(servesHistoryPages("no-such-revision", pages, repository, env)).rejects.toThrow(
+    "Cannot tell whether no-such-revision answers history pages"
+  );
+});
+
+test("A pasted card's case reads the pane's row written after the Send, never the card's own row or a row the card's inbox line put in, nor a row of the card's words no inbox line names", () => {
+  const event = "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c";
   const card = [
     "Envoy message from conversation-driver",
-    "  id: 019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c",
+    `  id: ${event}`,
     "CONVERSATION-ORIGIN-PANE-CARD-1a2b3c4d",
   ].join("\n");
   const userRow = (line: number, uuid: string, words: string): TranscriptRow => ({
@@ -1770,17 +2802,41 @@ test("A pasted card's case reads the pane's row written after the Send, never th
   });
   const cardRow = userRow(4, "card-row", card);
   const pasted = userRow(9, "pasted-row", card);
+  // The bridge's inputs watch: the inbox line that put each row in.
+  const lines: Record<string, string> = {
+    "card-row": "card-line",
+    "pasted-row": "send-line",
+    "redelivered-row": "card-line",
+  };
+  const owner = { uuid: "card-row", event, line: "card-line" };
   // The journal held 6 lines when the person sent the card's words.
-  const select = (rows: TranscriptRow[]) =>
-    rows.find((row) => paneSendRow(row, card, 6, "card-row"));
+  const select = (
+    rows: TranscriptRow[],
+    known: { uuid: string; event: string; line: string | undefined } = owner,
+    watched: Record<string, string> = lines
+  ) => rows.find((row) => paneSendRow(row, card, 6, known, watched[text(row.uuid)]));
   // Before the pane writes the paste, the case has no native witness.
   expect(select([cardRow])).toBeUndefined();
   expect(select([cardRow, pasted])).toBe(pasted);
-  // A row of those words written before the Send, or the card's own row however late, is no row
-  // of the Send.
+  // A row of those words written before the Send, the card's own row however late, or a row its
+  // inbox line put in again, as the bridge's redelivery of the card does, is no row of the Send.
   expect(select([userRow(5, "earlier-row", card)])).toBeUndefined();
   expect(select([userRow(8, "card-row", card)])).toBeUndefined();
   expect(select([userRow(8, "other-words", `${card} and more`)])).toBeUndefined();
+  const redelivered = userRow(8, "redelivered-row", card);
+  expect(select([cardRow, redelivered, pasted])).toBe(pasted);
+  // That redelivery carries the card, as its own row does, and the person's paste does not.
+  const ofCard = (row: TranscriptRow) =>
+    paneCardRow(row, event, 6, "card-line", lines[text(row.uuid)]);
+  expect([cardRow, redelivered, pasted].filter(ofCard)).toEqual([cardRow, redelivered]);
+  // Where the watch mapped the card's own row to no line, a row of the card's words that no line
+  // names is still the card's redelivery, and the paste the watch mapped to its own line is the
+  // Send's; where the watch mapped nothing at all, no row is the Send's.
+  const unmapped = { uuid: "card-row", event, line: undefined };
+  const pasteOnly = { "pasted-row": "send-line" };
+  expect(select([cardRow, redelivered], unmapped, pasteOnly)).toBeUndefined();
+  expect(select([cardRow, redelivered, pasted], unmapped, pasteOnly)).toBe(pasted);
+  expect(select([cardRow, redelivered, pasted], unmapped, {})).toBeUndefined();
 });
 
 // A pane Send of a Claude Code block, which main's bridge redelivers, and its two transcript rows.
@@ -1801,15 +2857,21 @@ const paneCarriers = [
   paneRow(7, "first-delivery"),
   paneRow(9, "second-delivery"),
   paneRow(10, "meta-row", { isMeta: true }),
-].filter((row) => paneSendRow(row, paneSend.body, 5, undefined));
+].filter((row) => paneSendRow(row, paneSend.body, 5, undefined, undefined));
 
-test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's accepts and the transcript, and fail nothing by themselves", () => {
+test("A pane Send's deliveries are counted from the bridge's logs of the plugin's inbox lines that carried it, Dispatch's accepts and the transcript", () => {
   const line = (id: string, form: string) => `[claude-bridge] Envoy delivery ${id} ${form}`;
-  // The launch before the restart started a turn with the Send, and the one after it got the Send
-  // again during a turn.
+  // The plugin wrote the Send in two inbox lines, each under an id of its own, which the bridge
+  // logs: the launch before the restart started a turn with the first, and the one after it got
+  // the second during a turn. Another delivery's line sits between them.
+  const [first, second, other] = [
+    "0b9e7a52-8c1d-4f6a-9e3b-1d2c3b4a5f60",
+    "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",
+    "c0ffee00-1111-4222-8333-444455556666",
+  ];
   const bridge = [
-    `${line(paneSend.id, "starts a turn")}\n${line("019b2c4e-0000-7000-8000-000000000001", "starts a turn")}\n`,
-    `[claude-bridge] resumed session\n${line(paneSend.id, "waits for the next step")}\n`,
+    `${line(first, "starts a turn")}\n${line(other, "starts a turn")}\n`,
+    `[claude-bridge] resumed session\n${line(second, "waits for the next step")}\n`,
   ];
   const accept = (id: string, attempt: number, status: number) =>
     `time=2026-12-16T10:00:0${attempt}Z level=INFO msg="dispatch: request" method=POST route=/api/v1/messages/{id}/deliveries/{attempt}/accept path=/api/v1/messages/${id}/deliveries/${attempt}/accept caller_kind=shared-token status=${status} elapsed_ms=3`;
@@ -1819,21 +2881,133 @@ test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's ac
     accept(paneSend.id, 2, 409),
   ].join("\n");
   expect(paneCarriers.map(({ uuid }) => uuid)).toEqual(["first-delivery", "second-delivery"]);
-  expect(paneDelivery(paneSend.id, bridge, dispatch, paneCarriers.length)).toEqual({
-    deliveryId: paneSend.id,
-    bridgeDeliveries: 2,
-    accepts: [
-      [1, 200],
-      [2, 409],
-    ],
-    transcriptRows: 2,
-  });
+  expect(paneDelivery(paneSend.id, [first, second], bridge, dispatch, paneCarriers.length)).toEqual(
+    {
+      deliveryId: paneSend.id,
+      lines: [first, second],
+      bridgeDeliveries: 2,
+      accepts: [
+        [1, 200],
+        [2, 409],
+      ],
+      transcriptRows: 2,
+    }
+  );
+  // A Send the plugin wrote once is one delivery of the bridge's, and a line the bridge logged
+  // under the Send's Dispatch message, which no line of the plugin's is written under, is none.
+  const once = [`${line(first, "starts a turn")}\n${line(paneSend.id, "starts a turn")}\n`];
+  expect(paneDelivery(paneSend.id, [first], once, dispatch, 1).bridgeDeliveries).toBe(1);
+  // A row that carried the Send but whose inbox line the watch never mapped leaves the count
+  // unknown, never 0 or the other rows' count alone.
+  expect(paneDelivery(paneSend.id, [], bridge, dispatch, 1).bridgeDeliveries).toBe("unknown");
+  expect(paneDelivery(paneSend.id, [first], bridge, dispatch, 2).bridgeDeliveries).toBe("unknown");
   // A card records no accepts.
-  expect(paneDelivery("evt-card", [line("evt-card", "starts a turn")], undefined, 1)).toEqual({
+  expect(paneDelivery("evt-card", [other], bridge, undefined, 1)).toEqual({
     deliveryId: "evt-card",
+    lines: [other],
     bridgeDeliveries: 1,
     transcriptRows: 1,
   });
+});
+
+test("Each report of a pane Send whose bridge deliveries are unknown fails, naming the rows that carry it and the lines the watch mapped, and a counted Send's or the card's does not, each keeping its delivery as evidence", () => {
+  const id = "0b9e7a52-8c1d-4f6a-9e3b-1d2c3b4a5f60";
+  const bridge = [`[claude-bridge] Envoy delivery ${id} starts a turn\n`];
+  const report = (operation: string, phase = "Claude Code senders from the delivery"): Report => ({
+    baseline: "missing",
+    failures: [],
+    kind: operation,
+    operation,
+    phase,
+    verdict: "shown",
+  });
+  const unknownSend = "person's realtime delegation block to the pane";
+  const countedSend = "person's Claude Code command-output block to the pane";
+  const card = "Envoy card to the Claude Code pane";
+  // Two rows carry the first Send, and the watch mapped one of them to the plugin's inbox line.
+  const recorded = new Map([
+    [unknownSend, paneDelivery(paneSend.id, [id], bridge, "", 2)],
+    [countedSend, paneDelivery("019b2c4e-0000-7000-8000-000000000001", [id], bridge, "", 1)],
+    [card, paneDelivery("evt-card", [], bridge, undefined, 1)],
+  ]);
+  const evidence = { listenerEventId: "evt-card", paneCardText: "card", transcript: "pane.jsonl" };
+  const reports = countedReports(
+    [
+      report(unknownSend),
+      report(unknownSend, "Claude Code senders from the delivery after a restart"),
+      report(countedSend),
+      report(card),
+    ],
+    recorded,
+    evidence
+  );
+  const unknown = `the bridge's deliveries of the Send ${paneSend.id} are unknown: 2 transcript rows carry it, and the inputs watch mapped 1 of them to an inbox line of the plugin's`;
+  expect(reports.map(({ failures, verdict }) => [failures, verdict])).toEqual([
+    [[unknown], undefined],
+    [[unknown], undefined],
+    [[], "shown"],
+    [[], "shown"],
+  ]);
+  expect(reports.map((counted) => counted.evidence)).toEqual(
+    reports.map(({ operation }) => ({ ...evidence, delivery: recorded.get(operation) }))
+  );
+});
+
+test("An inputs watch on the bridge's inbox maps each row an inbox line put in to that line's id", async () => {
+  const path = join(sockets(), "inbox");
+  const asked: Fields[] = [];
+  const server = createServer((socket) => {
+    socket.setEncoding("utf8");
+    socket.once("data", (chunk: string) => {
+      const watch = fields(JSON.parse(chunk));
+      asked.push(watch);
+      const answer = (line: Fields) => socket.write(`${JSON.stringify(line)}\n`);
+      answer({ id: watch.id, ok: true });
+      answer({ id: watch.id, uuid: "row-of-a-send", source: "inbox", line: "line-of-the-send" });
+      answer({ id: watch.id, uuid: "row-of-a-task", source: "bridge" });
+      answer({ id: "another-watch", uuid: "row-elsewhere", source: "inbox", line: "line-other" });
+      answer({ id: watch.id, uuid: "row-of-a-card", source: "inbox", line: "line-of-the-card" });
+    });
+  });
+  const listening = Promise.withResolvers<void>();
+  server.listen(path, () => listening.resolve());
+  await listening.promise;
+  try {
+    const watch = await watchPaneInputs(path, new AbortController().signal);
+    try {
+      await until("the watch to read each report", () => watch.lines.size >= 2);
+      expect(asked).toEqual([{ id: expect.any(String), kind: "inputs" }]);
+      expect([...watch.lines]).toEqual([
+        ["row-of-a-send", "line-of-the-send"],
+        ["row-of-a-card", "line-of-the-card"],
+      ]);
+    } finally {
+      watch.close();
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test("An inputs watch the bridge refuses fails, naming the refusal", async () => {
+  const path = join(sockets(), "inbox");
+  const server = createServer((socket) => {
+    socket.setEncoding("utf8");
+    socket.once("data", (chunk: string) => {
+      const watch = fields(JSON.parse(chunk));
+      socket.write(`${JSON.stringify({ id: watch.id, error: "unknown kind" })}\n`);
+    });
+  });
+  const listening = Promise.withResolvers<void>();
+  server.listen(path, () => listening.resolve());
+  await listening.promise;
+  try {
+    await expect(watchPaneInputs(path, new AbortController().signal)).rejects.toThrow(
+      "The Claude Code bridge refused the inputs watch"
+    );
+  } finally {
+    server.close();
+  }
 });
 
 test("Each transcript row that carries a pane Send is drawn by one row of its own, as the person's", () => {
@@ -1902,6 +3076,7 @@ test("A pane left busy after the bridge's deliveries fails naming each Send it r
       kind: "pasted Claude Code command-output block",
       delivery: {
         deliveryId: paneSend.id,
+        lines: ["line-1", "line-2", "line-3", "line-4", "line-5", "line-6", "line-7"],
         bridgeDeliveries: 7,
         accepts: [
           [1, 200],
@@ -1914,6 +3089,7 @@ test("A pane left busy after the bridge's deliveries fails naming each Send it r
       kind: "typed Dispatch item header inside a message",
       delivery: {
         deliveryId: "019b2c4e-0000-7000-8000-000000000002",
+        lines: ["line-8"],
         bridgeDeliveries: 1,
         accepts: [[1, 200]] as [number, number][],
         transcriptRows: 1,
@@ -2022,20 +3198,17 @@ function caseTwoRows() {
     [`dispatch:${stored.id}`, 284],
     ["a1797413000293", 293],
   ]);
+  const c = {
+    stored,
+    peer,
+    peerLine: 283,
+    after: (shown: Row) => shown.id === after.id,
+    lines,
+    card: 284,
+  };
   const judge = (when: string, drawn: Row[], withPeer = true) =>
-    namedOrder(
-      when,
-      drawn,
-      cardTakeOrder(
-        stored,
-        peer,
-        withPeer ? 283 : undefined,
-        (shown) => shown.id === after.id,
-        lines,
-        284
-      )(drawn)
-    );
-  return { held, card, send, answer, after, lines, judge };
+    namedOrder(when, drawn, cardTakeOrder(withPeer ? c : { ...c, peerLine: undefined })(drawn));
+  return { held, card, send, answer, after, c, judge };
 }
 
 test("After a reload, case 2's Send stands below the peer's Envoy message, at its card", () => {
@@ -2068,29 +3241,9 @@ test("Case 2's Send stands above the first row the session wrote after its card,
   ]);
 });
 
-test("Where the driver's row is the first the session wrote after the card, case 2 names it once", () => {
-  const { held, card, send, after, lines } = caseTwoRows();
-  // Claude Code's /effort echo has a journal line, and the session wrote no drawn row before it.
-  const withAfter = new Map([...lines, [after.id, 300]]);
-  withAfter.delete("a1797413000293");
-  const named = cardTakeOrder(
-    { id: "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c", body: "Reply CASE2-ACK." },
-    "CONVERSATION-PI-ORDER-CASE2-PEER",
-    283,
-    (shown) => shown.id === after.id,
-    withAfter,
-    284
-  );
-  expect(
-    namedOrder("live", [held, card, send, after], named([held, card, send, after])).failures
-  ).toEqual([]);
-  expect(
-    namedOrder("live", [held, card, after, send], named([held, card, after, send])).failures
-  ).toEqual(["live: the row written after the card is drawn above the Send"]);
-});
-
 /** Case 2's drawn rows on Claude Code's pane: the held turn's prompt, the peer's card at line 718,
- *  two event rows and the reply to the peer before the card at 730, the Send, the reply to the
+ *  two event rows and the reply to the peer before the card at 730, the Send as a reload draws it
+ *  (`send`) and as the live view draws it under its press's key (`liveSend`), the reply to the
  *  card's turn, and the driver's `/effort` echo, with the journal lines `nativeLines` gives them. */
 function paneCaseTwoRows() {
   const stored = { id: "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c", body: "Reply CASE2-ACK." };
@@ -2107,6 +3260,7 @@ function paneCaseTwoRows() {
   };
   const peerReply = { ...reply("a:149c2eef-0000-4000-8000-000000000724:0"), text: [`${peer}-ACK`] };
   const send = row(`dispatch:${stored.id}`, stored.body);
+  const liveSend = row("send:6f1c2b9e-3d4a-4e5f-8a7b-9c0d1e2f3a4b", stored.body, stored.id);
   const cardReply = { ...reply("a:5e1f0c3b-0000-4000-8000-000000000735:0"), text: ["OK"] };
   const after = row("u:7c1d0a52-0000-4000-8000-000000000740", "/effort high");
   const lines = new Map<string, number>([
@@ -2119,44 +3273,97 @@ function paneCaseTwoRows() {
     [cardReply.id, 735],
     [after.id, 740],
   ]);
-  const isAfter = (shown: Row) => shown.id === after.id;
+  const c = {
+    stored,
+    peer,
+    peerLine: 718,
+    after: (shown: Row) => shown.id === after.id,
+    lines,
+    card: 730,
+  };
   const judge = (when: string, drawn: Row[]) => [
-    ...namedOrder(when, drawn, cardTakeOrder(stored, peer, 718, isAfter, lines, 730)(drawn))
-      .failures,
-    ...cardBoundProblems(when, cardBounds(drawn, stored, peer, 718, isAfter, lines, 730)),
+    ...namedOrder(when, drawn, cardTakeOrder(c)(drawn)).failures,
+    ...cardBoundProblems(when, cardBounds(drawn, c)),
   ];
-  return { held, peerRow, first, second, peerReply, send, cardReply, after, lines, judge };
+  return { held, peerRow, first, second, peerReply, send, liveSend, cardReply, after, c, judge };
 }
 
 test("Case 2's Send stands below the last row the session wrote before its card, live and after a reload", () => {
-  const { held, peerRow, first, second, peerReply, send, cardReply, after, judge } =
+  const { held, peerRow, first, second, peerReply, send, liveSend, cardReply, after, judge } =
     paneCaseTwoRows();
-  for (const when of ["live", "after a reload"]) {
-    expect(judge(when, [held, peerRow, first, second, peerReply, send, cardReply, after])).toEqual(
+  for (const [when, sent] of [
+    ["live", liveSend],
+    ["after a reload", send],
+  ] as const) {
+    expect(judge(when, [held, peerRow, first, second, peerReply, sent, cardReply, after])).toEqual(
       []
     );
     // Drawn just below the peer's message, the Send is at neither its press time nor its card.
-    expect(judge(when, [held, peerRow, send, first, second, peerReply, cardReply, after])).toEqual([
+    expect(judge(when, [held, peerRow, sent, first, second, peerReply, cardReply, after])).toEqual([
       `${when}: the Send is drawn above the last row the session wrote before the card`,
     ]);
   }
 });
 
+test("Where the driver's row is the first the session wrote after the card, case 2 names it once", () => {
+  const { held, peerRow, first, second, peerReply, liveSend, after, judge } = paneCaseTwoRows();
+  // With no row of the card's turn drawn, Claude Code's /effort echo is both the first row the
+  // session wrote after the card and the driver's row.
+  expect(judge("live", [held, peerRow, first, second, peerReply, liveSend, after])).toEqual([]);
+  expect(judge("live", [held, peerRow, first, second, peerReply, after, liveSend])).toEqual([
+    "live: the row written after the card is drawn above the Send",
+  ]);
+});
+
 test("Case 2 fails where the thread draws a row near the card that no journal line keys, rather than drop a bound", () => {
-  const { held, peerRow, first, second, peerReply, send, after, judge } = paneCaseTwoRows();
+  const { held, peerRow, first, second, peerReply, send, liveSend, after, judge } =
+    paneCaseTwoRows();
   const unknown = { ...reply("a:0d9b7c11-0000-4000-8000-000000000999:0"), text: ["OK"] };
   const cannot = (when: string) =>
     `${when}: the thread draws ${unknown.id} between the held turn's prompt and the row written after the card under an id no journal line names, so the Send's place at its card cannot be told`;
-  for (const when of ["live", "after a reload"]) {
+  for (const [when, sent] of [
+    ["live", liveSend],
+    ["after a reload", send],
+  ] as const) {
     // The reply to the card's turn under an id `nativeLines` does not give: no lower bound is
     // left but the driver's row, so a Send drawn below that reply would pass on order alone.
-    expect(judge(when, [held, peerRow, first, second, peerReply, send, unknown, after])).toEqual([
+    expect(judge(when, [held, peerRow, first, second, peerReply, sent, unknown, after])).toEqual([
       cannot(when),
     ]);
-    expect(judge(when, [held, peerRow, first, second, peerReply, unknown, send, after])).toEqual([
+    expect(judge(when, [held, peerRow, first, second, peerReply, unknown, sent, after])).toEqual([
       cannot(when),
     ]);
   }
+});
+
+test("Case 2 records both of the Send's bounds, naming the peer's message, the held turn's prompt or the driver's row where one bounds it", () => {
+  const pi = caseTwoRows();
+  // On Oh My Pi the peer's card is the card's upper neighbour, and the reply to the card's turn
+  // its lower one.
+  expect(cardBounds([pi.held, pi.card, pi.send, pi.answer, pi.after], pi.c)).toEqual({
+    above: { by: "the peer's Envoy message", id: pi.card.id, line: 283 },
+    below: { id: pi.answer.id, line: 293 },
+    unkeyed: [],
+  });
+  // Where the peer's message landed anywhere but between the press and the card, the held turn's
+  // prompt bounds the Send from above; with no row the session wrote after the card drawn, the
+  // driver's card, which has no journal line, bounds it from below.
+  expect(
+    cardBounds([pi.held, pi.card, pi.send, pi.after], { ...pi.c, peerLine: undefined })
+  ).toEqual({
+    above: { by: "the held turn's prompt", id: pi.held.id, line: 270 },
+    below: { by: "the row written after the card", id: pi.after.id },
+    unkeyed: [],
+  });
+  // On the pane the reply to the peer bounds the Send from above and, with no row of the card's
+  // turn drawn, the driver's /effort echo from below, at its own line.
+  const pane = paneCaseTwoRows();
+  const drawn = [pane.held, pane.peerRow, pane.first, pane.second, pane.peerReply, pane.liveSend];
+  expect(cardBounds([...drawn, pane.after], pane.c)).toEqual({
+    above: { id: pane.peerReply.id, line: 724 },
+    below: { by: "the row written after the card", id: pane.after.id, line: 740 },
+    unkeyed: [],
+  });
 });
 
 test("Case 2's peer message must land in the journal between the press and the card, or the run is invalid", () => {
@@ -2347,4 +3554,1749 @@ test("The driver's own live socket names a page build, as Dispatch requires of a
   expect(liveSocketURL("http://127.0.0.1:41000", undefined).href).toBe(
     "ws://127.0.0.1:41000/ws/live"
   );
+});
+
+// The plugin of an earlier release kept, for each line it handed `codex queue` with a take, the
+// rollout's size before the run and the record's place; it named a row by those, never by the
+// row's words alone. A hand-run line of the same words written before the record was kept takes
+// none of it, and two records of the same words go to their rows in order.
+test("The earlier release's queued record names a line by its position and order, never the earlier line of the same words", () => {
+  const rows = [
+    { line: 3, start: 100, words: "Words W" },
+    { line: 9, start: 300, words: "  Words W  " },
+    { line: 12, start: 400, words: "Words W" },
+    { line: 15, start: 500, words: "Words W" },
+  ];
+  const records = [
+    { afterByte: 250, argument: "Words W", order: 1, take: { messageId: "send-2" } },
+    { afterByte: 200, argument: "Words W", order: 0, take: { messageId: "send-1" } },
+  ];
+  expect(earlierQueuedRecord(rows, records, 3)).toBeUndefined();
+  expect(earlierQueuedRecord(rows, records, 9)?.take).toEqual({ messageId: "send-1" });
+  expect(earlierQueuedRecord(rows, records, 12)?.take).toEqual({ messageId: "send-2" });
+  expect(earlierQueuedRecord(rows, records, 15)).toBeUndefined();
+});
+
+test("A hook context's record is the earliest of its words' records written at or before its first byte that no earlier context of those words named, as the plugin names them", async () => {
+  const directory = temporary();
+  const inbox = join(directory, "codex-inbox", "a-thread");
+  const cardWords = "Messages delivered to this session while it worked:\n\nSO6 MAIN-1 card.";
+  const startWords = "Envoy is connected for this session.";
+  const context = (id: string, said: string) =>
+    JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "message",
+        id,
+        role: "developer",
+        content: [{ type: "input_text", text: said }],
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: ["hooks.additional_context"],
+        },
+      },
+    });
+  const output = (said: string) =>
+    JSON.stringify({
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "call-1", output: said },
+    });
+  const lines = [
+    JSON.stringify({ type: "session_meta", payload: { id: "a-thread" } }),
+    context("ctx-card-1", cardWords),
+    // Two-byte characters, so a start counted in characters falls short of the bytes.
+    output("café crème"),
+    context("ctx-card-2", cardWords),
+    output(""),
+    context("ctx-start", startWords),
+  ];
+  const rollout = join(directory, "rollout.jsonl");
+  writeFileSync(rollout, `${lines.join("\n")}\n`);
+  const startOf = (line: number) =>
+    lines.slice(0, line - 1).reduce((sum, earlier) => sum + Buffer.byteLength(earlier) + 1, 0);
+  const keep = (words: string, name: string, record: Fields) => {
+    const folder = join(
+      inbox,
+      "contexts",
+      new Bun.CryptoHasher("sha256").update(words).digest("hex")
+    );
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, name), JSON.stringify(record));
+  };
+  // Both hooks of the card's words ran before the first context of them was written.
+  keep(cardWords, "10-0a1b2c3d.json", {
+    items: [{ content: "SO6 MAIN-1 card.", eventId: "first" }],
+  });
+  keep(cardWords, "20-4e5f6a7b.json", {
+    items: [{ content: "SO6 MAIN-1 card.", eventId: "second" }],
+  });
+  keep(startWords, `${startOf(6)}-11223344.json`, { start: true });
+  keep(startWords, `${startOf(6) + 1}-55667788.json`, { start: true, late: true });
+  // No plugin of this checkout writes a record beside a digest's folder.
+  const digestOf = new Bun.CryptoHasher("sha256").update(cardWords).digest("hex");
+  writeFileSync(join(inbox, "contexts", `${digestOf}.json`), JSON.stringify({ eventId: "beside" }));
+  const journal = new Journal(rollout);
+  await journal.read();
+  expect(await contextRecord(inbox, journal, 2, cardWords)).toEqual([{ eventId: "first" }]);
+  expect(await contextRecord(inbox, journal, 4, cardWords)).toEqual([{ eventId: "second" }]);
+  expect(await contextRecord(inbox, journal, 6, startWords)).toEqual([{ start: true }]);
+  expect(await contextRecord(inbox, journal, 3, cardWords)).toEqual([]);
+  expect(await contextRecord(inbox, journal, 2, startWords)).toEqual([]);
+});
+
+// The stand-in runs the plugin's SessionStart hooks and logs each one's command, exit status and
+// output; c-codex-history writes into the rollout each context Codex takes from them.
+test("The session's SessionStart contexts are a JSON hook's additionalContext word for word and a plain hook's output trimmed, in their order, and none of a hook that failed or printed nothing", async () => {
+  const log = join(temporary(), "hooks.jsonl");
+  const ran = (event: string, command: string, code: number, stdout: string) =>
+    JSON.stringify({ event, command, code, stdout, stderr: "" });
+  const start = "bun dist/codex-hook.js session-start";
+  const first = "bun dist/session-hook.js dispatch-first --host codex";
+  const answers = "bun dist/session-hook.js answers --host codex";
+  const json = (additionalContext: string) =>
+    JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
+  writeFileSync(
+    log,
+    [
+      ran("SessionStart", start, 0, "\nThis Codex session reaches Dispatch.\n\nNo asks.\n"),
+      ran("SessionStart", first, 0, json("<dispatch-first-skill>\nwords\n")),
+      ran("SessionStart", answers, 0, ""),
+      ran("SessionStart", answers, 1, json("printed before it failed")),
+      ran("PostToolUse", "bun dist/codex-tool-hook.js", 0, json("a tool call's context")),
+      "",
+    ].join("\n")
+  );
+  expect(await sessionStartContexts(log)).toEqual([
+    { command: start, context: "This Codex session reaches Dispatch.\n\nNo asks." },
+    { command: first, context: "<dispatch-first-skill>\nwords\n" },
+  ]);
+});
+
+test("The native Oh My Pi appendix's scripted provider answers each padding prompt in turn after its two turns, and refuses any other request", () => {
+  const asked = (prompt: string, model = "gpt-6.2-sol") => ({
+    model,
+    input: [{ role: "user", content: [{ type: "input_text", text: prompt }] }],
+  });
+  expect(appendixAnswer(3, asked("Native Pi appendix padding prompt 1."))).toEqual({
+    reply: "Native Pi appendix padding reply 1.",
+  });
+  expect(appendixAnswer(103, asked("Native Pi appendix padding prompt 101."))).toEqual({
+    reply: "Native Pi appendix padding reply 101.",
+  });
+  // Another prompt than the turn's, another model, and a request past the padding.
+  expect(appendixAnswer(3, asked("Native Pi appendix padding prompt 2."))).toHaveProperty("error");
+  expect(appendixAnswer(3, asked("Native Pi appendix padding prompt 1.", "other"))).toHaveProperty(
+    "error"
+  );
+  expect(appendixAnswer(104, asked("Native Pi appendix padding prompt 102."))).toHaveProperty(
+    "error"
+  );
+});
+
+test("A native turn ends at its turn/completed, and at its rollout's task_complete only where the app server never started it", () => {
+  const thread = "thread-1";
+  const turn = "turn-1";
+  const started = { method: "turn/started", params: { threadId: thread, turn: { id: turn } } };
+  const finished = (status: string) => ({
+    method: "turn/completed",
+    params: { threadId: thread, turn: { id: turn, status } },
+  });
+  const taskComplete = (error: unknown = null) => ({
+    type: "event_msg",
+    payload: { type: "task_complete", turn_id: turn, error },
+  });
+  expect(nativeTurnEnd([started, finished("completed")], [], thread, turn)).toBe("completed");
+  expect(nativeTurnEnd([started, finished("failed")], [taskComplete()], thread, turn)).toBe(
+    "failed"
+  );
+  // A turn the app server started ends only at its notification, whatever the rollout holds.
+  expect(nativeTurnEnd([started], [taskComplete()], thread, turn)).toBeUndefined();
+  // A turn the app server never advertised, as the realtime transcript tail of an explicit stop.
+  expect(nativeTurnEnd([], [taskComplete()], thread, turn)).toBe("completed");
+  expect(nativeTurnEnd([], [taskComplete({ message: "x" })], thread, turn)).toBe("failed");
+  expect(nativeTurnEnd([], [], thread, turn)).toBeUndefined();
+  const otherThread = {
+    method: "turn/started",
+    params: { threadId: "thread-2", turn: { id: turn } },
+  };
+  expect(nativeTurnEnd([otherThread], [taskComplete()], thread, turn)).toBe("completed");
+  expect(
+    nativeTurnEnd(
+      [],
+      [{ type: "event_msg", payload: { type: "task_complete", turn_id: "turn-2" } }],
+      thread,
+      turn
+    )
+  ).toBeUndefined();
+});
+
+test("An inbox directory the plugin has not made yet holds no delivery", async () => {
+  const missing = join(temporary(), "codex-inbox", "a-thread");
+  expect(await inboxItems(missing, "waiting")).toEqual([]);
+  mkdirSync(join(missing, "waiting"), { recursive: true });
+  writeFileSync(join(missing, "waiting", "card.json"), JSON.stringify({ eventId: "event-card" }));
+  expect(await inboxItems(missing, "waiting")).toEqual([{ eventId: "event-card" }]);
+});
+
+test("Each delivery of a step-6 pair lands in a hook context of its own, or fails naming its id, the contexts and its timings", () => {
+  const card = {
+    path: "card" as const,
+    id: "ae2722629f376f55b8be9b274f7fd33c",
+    words: "SO6 MAIN-1 card. No reply needed.",
+    sent: 1500,
+    waited: 14000,
+    taken: 30000,
+  };
+  const message = {
+    path: "message" as const,
+    id: "3bef1d7a-8259-433e-bf81-02dc48de8784",
+    words: "SO6 MAIN-1 person message. No reply needed.",
+    sent: 30500,
+    waited: 41000,
+    taken: 52000,
+  };
+  const pair = [card, message];
+  const context = (offset: number, ...said: string[]) => ({
+    offset,
+    part: 0,
+    words: ["Messages delivered to this session while it worked:", ...said].join("\n\n"),
+  });
+  // The run at 02ed0243: the card's context at byte 91186 and the message's at 96040.
+  const apart = [context(91186, card.words), context(96040, message.words)];
+  expect(pairContextProblems(card, pair, apart)).toEqual([]);
+  expect(pairContextProblems(message, pair, apart)).toEqual([]);
+  // Both in one context.
+  expect(pairContextProblems(card, pair, [context(91186, card.words, message.words)])).toEqual([
+    "the card ae2722629f376f55b8be9b274f7fd33c: its hook context, at byte 91186 part 0, also carries the message 3bef1d7a-8259-433e-bf81-02dc48de8784 (made at 1500 ms, waiting at 14000 ms, taken at 30000 ms)",
+  ]);
+  // In no context, as where the turn ended first, and in two.
+  const late = { ...message, taken: undefined };
+  expect(pairContextProblems(late, pair, [context(91186, card.words)])).toEqual([
+    "the message 3bef1d7a-8259-433e-bf81-02dc48de8784: 0 hook contexts carry it, not one (made at 30500 ms, waiting at 41000 ms, taken at never ms)",
+  ]);
+  expect(
+    pairContextProblems(card, pair, [context(91186, card.words), context(96040, card.words)])
+  ).toEqual([
+    "the card ae2722629f376f55b8be9b274f7fd33c: 2 hook contexts carry it, not one (made at 1500 ms, waiting at 14000 ms, taken at 30000 ms)",
+  ]);
+});
+
+test("A pair's hook contexts are counted by part, so a row with two parts that each carry a delivery fails the delivery and builds no case of its sender, as two rows do", () => {
+  const card = {
+    path: "card" as const,
+    id: "ae2722629f376f55b8be9b274f7fd33c",
+    words: "SO6 MAIN-1 card. No reply needed.",
+    sent: 1500,
+    waited: 14000,
+    taken: 30000,
+  };
+  const message = {
+    path: "message" as const,
+    id: "3bef1d7a-8259-433e-bf81-02dc48de8784",
+    words: "SO6 MAIN-1 person message. No reply needed.",
+    sent: 30500,
+    waited: 41000,
+    taken: 52000,
+  };
+  const developer = (offset: number, line: number, ...said: string[]) => ({
+    offset,
+    row: {
+      line,
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "developer",
+        id: `msg_${line}`,
+        content: said.map((words) => ({
+          type: "input_text",
+          text: `Messages delivered to this session while it worked:\n\n${words}`,
+        })),
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: said.map(() => "hooks.additional_context"),
+        },
+      },
+    },
+  });
+  const twice = pairContexts([
+    developer(91186, 40, card.words, card.words),
+    developer(96040, 52, message.words),
+  ]);
+  expect(twice.map(({ offset, part }) => [offset, part])).toEqual([
+    [91186, 0],
+    [91186, 1],
+    [96040, 0],
+  ]);
+  expect(pairContextProblems(card, [card, message], twice)).toEqual([
+    "the card ae2722629f376f55b8be9b274f7fd33c: 2 hook contexts carry it, not one (made at 1500 ms, waiting at 14000 ms, taken at 30000 ms)",
+  ]);
+  expect(soleCarrier(twice, card.words)).toBeUndefined();
+  expect(soleCarrier(twice, message.words)).toEqual({ offset: 96040, part: 0 });
+  // The card's words in the second part of a row alone are carried there, by that part.
+  const once = pairContexts([developer(91186, 40, "an earlier card's words", card.words)]);
+  expect(pairContextProblems(card, [card, message], once)).toEqual([]);
+  expect(soleCarrier(once, card.words)).toEqual({ offset: 91186, part: 1 });
+});
+
+test("A prompt typed at Codex's terminal goes with Return only once the terminal shows it, wrapped and framed as its composer draws it, and never where it never shows", async () => {
+  const words = "SO6 H typed line. Do not call a tool. Reply only ACK-HT.";
+  const sent: string[][] = [];
+  const atReturn: string[] = [];
+  let screen = "› Ask Codex to do anything";
+  const pane = {
+    keys: async (...keys: string[]) => {
+      sent.push(keys);
+      if (keys[0] === "Enter") atReturn.push(screen);
+      // The composer draws the words a second later, past a fixed 800 ms, wrapped in its frame.
+      // The driver's wait runs on real timers, so the words come that long after in real time.
+      if (keys[0] === "-l") {
+        setTimeout(() => {
+          screen =
+            "╭────╮\n│ › SO6 H typed line. Do not call │\n│   a tool. Reply only ACK-HT. │\n╰────╯";
+        }, 1_000);
+      }
+    },
+    capture: async () => screen,
+  };
+  await typePrompt(pane, words, AbortSignal.timeout(10_000));
+  expect(sent).toEqual([["-l", words], ["Enter"]]);
+  expect(atReturn[0]).toContain("ACK-HT");
+  const silent: string[][] = [];
+  await expect(
+    typePrompt(
+      {
+        keys: async (...keys: string[]) => {
+          silent.push(keys);
+        },
+        capture: async () => "› Ask Codex to do anything",
+      },
+      words,
+      AbortSignal.timeout(400)
+    )
+  ).rejects.toThrow();
+  expect(silent).toEqual([["-l", words]]);
+});
+
+test("A pair's taken files are removed by its deliveries' ids, never by their words", async () => {
+  const inbox = join(temporary(), "inbox");
+  mkdirSync(join(inbox, "taken"), { recursive: true });
+  const taken = (name: string, item: Fields) =>
+    writeFileSync(join(inbox, "taken", `${name}.json`), JSON.stringify(item));
+  for (const pair of [1, 2]) {
+    taken(`card-${pair}`, { content: `card-${pair} words`, eventId: `event-card-${pair}` });
+    taken(`message-${pair}`, {
+      content: `message-${pair} words`,
+      dispatchMessageId: `dispatch-message-${pair}`,
+      eventId: `event-carrying-message-${pair}`,
+    });
+  }
+  // An earlier pair's card that quotes the second pair's words stays.
+  taken("quoting", { content: "card-2 words, message-2 words", eventId: "event-card-0" });
+  const removed = join(inbox, "..", "removed-taken");
+  const moved = await removeTaken(
+    inbox,
+    { card: "event-card-2", message: "dispatch-message-2" },
+    removed
+  );
+  expect(moved.sort()).toEqual(["card-2.json", "message-2.json"]);
+  expect(existsSync(join(inbox, "taken", "quoting.json"))).toBe(true);
+  expect(existsSync(join(inbox, "taken", "card-1.json"))).toBe(true);
+  expect(existsSync(join(removed, "message-2.json"))).toBe(true);
+});
+
+// The step-6 run at c0855107, whose rows the head drew as the step expects: what its operations
+// knew of the lines they made, those lines of its rollout, and its snapshots' rows and frames of
+// them, live (the head host's frames alone), in the opening replay after the padding (Dispatch's
+// own copies of the Sends and the replay's last two rows), and from the page "Load earlier turns"
+// read.
+const stagesData = join(import.meta.dir, "testdata", "codex-stages");
+type Reading = { rows: Row[]; frames: Wire[] };
+const stagesRun = JSON.parse(readFileSync(join(stagesData, "readings.json"), "utf8")) as {
+  facts: StageFacts;
+  live: Reading;
+  opening: Reading;
+  earlier: Reading;
+};
+
+/**
+ * A view of the thread that draws, one document after another, the readings of a run's
+ * snapshots: each document opens on `opening` and, at a press of "Load earlier turns", draws
+ * `earlier` and takes its page frames, answering that the page names no older one; a document
+ * with no `earlier` offers no press.
+ */
+function snapshotView(
+  documents: readonly { opening: Reading; earlier?: Reading }[]
+): ConversationPage {
+  const frames: Wire[] = [];
+  let document = -1;
+  let drawn: Row[] = [];
+  let pressed = false;
+  const open = () => {
+    document++;
+    const shown = documents[document];
+    if (shown === undefined) {
+      throw new Error(`the check opened document ${document + 1} of ${documents.length}`);
+    }
+    frames.splice(0, frames.length, ...shown.opening.frames);
+    drawn = shown.opening.rows;
+    pressed = false;
+  };
+  open();
+  const view = {
+    frames,
+    olderDispatch: false,
+    signal: new AbortController().signal,
+    clearCapture: () => {
+      frames.length = 0;
+    },
+    rows: async () => drawn,
+    reload: async () => open(),
+    loadEarlier: async () => {
+      const earlier = documents[document]?.earlier;
+      if (earlier === undefined || pressed) return undefined;
+      pressed = true;
+      frames.push(...earlier.frames);
+      drawn = earlier.rows;
+      return false;
+    },
+  };
+  // checkPhase reads no other member of the page where it guards no private value.
+  return view as unknown as ConversationPage;
+}
+
+/** Each observation the step's two judgements make, by its reading. */
+type StageReadings = Record<
+  "live" | "reload" | "opening" | "pages" | "reopening" | "repages",
+  Reading
+>;
+
+function stagesReadings(): StageReadings {
+  const { live, opening, earlier } = structuredClone(stagesRun);
+  return {
+    live,
+    // A reload before the padding draws each line from the replay. The run kept no snapshot of
+    // one, so this reload draws the same lines from the page's frames, which the thread draws
+    // from as it draws from a replay's.
+    reload: { rows: [...earlier.rows], frames: [...opening.frames, ...earlier.frames] },
+    opening,
+    pages: earlier,
+    reopening: structuredClone(opening),
+    repages: structuredClone(earlier),
+  };
+}
+
+/** The run's cases (`stepSixCases`) judged as the driver judges them, on `readings`, after a
+ *  report of each case it could not build. */
+async function judgeStages(readings: StageReadings): Promise<Report[]> {
+  const journal = new Journal(join(stagesData, "rollout.jsonl"));
+  const reports: Report[] = [];
+  const cases = stepSixCases(stagesRun.facts, await rolloutLines(journal), reports);
+  const live = snapshotView([{ opening: readings.live }, { opening: readings.reload }]);
+  const earlier = snapshotView([
+    { opening: readings.opening, earlier: readings.pages },
+    { opening: readings.reopening, earlier: readings.repages },
+  ]);
+  return [
+    ...reports,
+    ...(await judgeLive(live, journal, cases)),
+    ...(await judgeEarlier(earlier, journal, cases)),
+  ];
+}
+
+const frameId = ({ frame }: Wire) => text(fields(frame.message).id);
+
+test("Step 6's cases of the run at c0855107 pass on its rows, live, after a reload and in the earlier turns, each line under the sender the step names", async () => {
+  const reports = await judgeStages(stagesReadings());
+  expect(
+    reports
+      .filter(({ failures }) => failures.length > 0)
+      .map(({ kind, failures }) => [kind, failures])
+  ).toEqual([]);
+  const live = reports.filter(({ phase }) => phase === "c-sender-origin step 6");
+  const senders: Record<string, number> = {};
+  for (const { source } of live) {
+    const sender = source ?? "the person's own row";
+    senders[sender] = (senders[sender] ?? 0) + 1;
+  }
+  expect(senders).toEqual({
+    "sender not recorded: a person, another session, Dispatch or a notice": 4,
+    "senders not recorded: a hook, a person, another session, Dispatch or a notice": 2,
+    "Codex hook": 3,
+    "Envoy message from live-delivery-tester": 3,
+    "the person's own row": 9,
+  });
+  const earlier = reports.filter(({ phase }) => phase.endsWith(", Load earlier turns"));
+  expect(earlier.map(({ kind }) => kind)).toEqual([
+    ...live.map(({ kind }) => kind),
+    "earlier turns",
+  ]);
+  // A judgement waits 12 s for each observation it fails, of the four, so a failing run names its
+  // cases inside this bound.
+}, 90_000);
+
+test("Step 6 is driven by its six pair deliveries alone, though its sender cases of a hook context end their kind in the same words", async () => {
+  const cases = await judgeStages(stagesReadings());
+  expect(cases.filter(({ kind }) => kind.endsWith("hook context")).length).toBeGreaterThan(0);
+  const delivery = (label: string, path: string) => ({
+    baseline: "shown" as const,
+    failures: [],
+    kind: `${label} ${path} event-1 hook context`,
+    operation: `deliver the ${label} pair while a turn runs`,
+    phase: "c-sender-origin step 6",
+    verdict: "shown" as const,
+  });
+  const pairs = ["main", "main second", "head"].flatMap((label) => [
+    delivery(label, "card"),
+    delivery(label, "message"),
+  ]);
+  expect(stagesDriven([...pairs, ...cases])).toBe(true);
+  expect(stagesDriven([...pairs.slice(1), ...cases])).toBe(false);
+  const [first, ...rest] = cases;
+  if (first === undefined) throw new Error("no step-6 case");
+  expect(
+    stagesDriven([...pairs, { ...first, failures: ["drawn under another sender"] }, ...rest])
+  ).toBe(false);
+}, 90_000);
+
+test("Step 6's cases refuse a fact whose byte starts no line, a hook context's fact at a user message and a line's at a hook context, naming the case", async () => {
+  const rows = await rolloutLines(new Journal(join(stagesData, "rollout.jsonl")));
+  const { p2, main2 } = stagesRun.facts;
+  const context = main2?.card.context;
+  if (p2 === undefined || main2 === undefined || context === undefined) {
+    throw new Error("the run's facts hold no #6995 stage or no second pair's card context");
+  }
+  const refusal = (facts: StageFacts) => {
+    try {
+      stepSixCases(facts, rows, []);
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+    return "built";
+  };
+  expect(refusal({ p2: { ...p2, handRun: p2.handRun + 1 } })).toBe(
+    `#6995's plugin: the hand-run line: the rollout holds no line at byte ${p2.handRun + 1}`
+  );
+  expect(
+    refusal({
+      main2: { ...main2, card: { ...main2.card, context: { offset: p2.handRun, part: 0 } } },
+    })
+  ).toBe(
+    `MAIN-2 card ${main2.card.id}'s hook context: byte ${p2.handRun} starts no hook context of part 0`
+  );
+  expect(refusal({ p2: { ...p2, handRun: context.offset } })).toBe(
+    `#6995's plugin: the hand-run line: byte ${context.offset} starts no user message`
+  );
+});
+
+test("A pair's delivery that no one hook context carries leaves its case unbuilt, and that case's report among the step's reports fails the step", async () => {
+  const rows = await rolloutLines(new Journal(join(stagesData, "rollout.jsonl")));
+  const { main2 } = stagesRun.facts;
+  if (main2 === undefined) throw new Error("the run's facts hold no second pair");
+  const pairs = ["MAIN-1", "MAIN-2", "HEAD"].flatMap((label) =>
+    (["card", "message"] as const).map((path) => ({
+      baseline: "shown" as const,
+      failures: [],
+      kind: `${label} ${path} event-1 hook context`,
+      operation: `deliver the ${label} pair while a turn runs`,
+      phase: "c-sender-origin step 6",
+      verdict: "shown" as const,
+    }))
+  );
+  const reports: Report[] = [...pairs];
+  expect(stagesDriven(reports)).toBe(true);
+  const cases = stepSixCases(
+    { main2: { ...main2, card: { ...main2.card, context: undefined } } },
+    rows,
+    reports
+  );
+  expect(cases.map(({ kind }) => kind)).toEqual([
+    `MAIN-2 person's message ${main2.message.stored.id}'s hook context`,
+  ]);
+  expect(reports.slice(pairs.length)).toEqual([
+    {
+      baseline: "shown",
+      failures: [
+        "no one hook context of the pair's turn carries it, so the step built no case of its sender",
+      ],
+      kind: `MAIN-2 card ${main2.card.id}'s hook context`,
+      operation: "main's plugin: the second pair",
+      phase: "c-sender-origin step 6",
+    },
+  ]);
+  expect(stagesDriven(reports)).toBe(false);
+});
+
+test("Step 6's judgement fails a line drawn under another sender live, one lost after the reload, one drawn twice in the earlier turns and lines the opening replay holds, each under its case's name", async () => {
+  const failed = (reports: Report[]) =>
+    reports.filter(({ failures }) => failures.length > 0).map(({ kind }) => kind);
+  const failuresOf = (reports: Report[], kind: string) =>
+    reports.find((report) => report.kind === kind && report.failures.length > 0)?.failures ?? [];
+
+  // The card main's plugin queued, which no record names, drawn under the card's sender.
+  const card = "main's plugin: the card 8f7cc71f0492a57bf8512a16a438bd3f it queued";
+  const cardId = "e:01a28c1a-5909-73e1-8371-91f78a55cd20";
+  const definite = "Envoy message from live-delivery-tester:";
+  const relabeled = stagesReadings();
+  relabeled.live = {
+    rows: relabeled.live.rows.map((row) =>
+      row.id === cardId ? { ...row, event: { ...row.event, source: definite } } : row
+    ),
+    frames: relabeled.live.frames.map((wire) => {
+      if (frameId(wire) !== cardId) return wire;
+      const message = fields(wire.frame.message);
+      const [, ...body] = blocks(message.parts);
+      const parts = [{ type: "text", text: definite }, ...body];
+      return { ...wire, frame: { ...wire.frame, message: { ...message, parts } } };
+    }),
+  };
+
+  // The head pair's card, gone from the reload.
+  const headCard = "HEAD card b6746e8a4579802c9271a2b3c653e86b's hook context";
+  const headCardId = "e:msg_01a28c1f-15b6-7e60-918b-760a961f5ab1:0";
+  const lost = stagesReadings();
+  lost.reload = {
+    rows: lost.reload.rows.filter((row) => row.id !== headCardId),
+    frames: lost.reload.frames.filter((wire) => frameId(wire) !== headCardId),
+  };
+
+  // The typed line, drawn twice from the page.
+  const typed = "the head's plugin: the typed line";
+  const doubled = stagesReadings();
+  doubled.pages = {
+    ...doubled.pages,
+    rows: doubled.pages.rows.flatMap((row) =>
+      row.id === "01a28c20-cf8e-7772-8f20-2afdb8eb2d2a" ? [row, row] : [row]
+    ),
+  };
+
+  // The opening replay after the padding still holds the last two lines, the person's message of
+  // words X and the hand-run line after it.
+  const sameSend = "the person's message 06103408-bd69-4096-a10f-a96c237654f3 of words X";
+  const sameAfter = "the hand-run line of words X after the person's message";
+  const held = ["01a28c21-0c2b-7692-b080-5e5b1e7649b4", "01a28c21-1759-7f70-b747-0b801c3f7ac1"];
+  const replayed = stagesReadings();
+  replayed.opening = {
+    rows: [...replayed.opening.rows, ...replayed.pages.rows.filter((row) => row.id === held[1])],
+    frames: [
+      ...replayed.pages.frames
+        .filter((wire) => held.includes(frameId(wire)))
+        .map((wire) => ({ ...wire, mode: "replay" as const })),
+      ...replayed.opening.frames,
+    ],
+  };
+
+  // Each judgement waits its bound for the rows it fails, so the four wait side by side.
+  const [wrongSender, lostReload, twice, inReplay] = await Promise.all(
+    [relabeled, lost, doubled, replayed].map(judgeStages)
+  );
+  expect(failed(wrongSender)).toEqual([card, "settled conversation"]);
+  expect(failuresOf(wrongSender, card)).toContain(
+    "live: wrong frame shape, source or rendered content"
+  );
+  expect(failed(lostReload)).toEqual([headCard, "settled conversation"]);
+  expect(failuresOf(lostReload, headCard)).toEqual(
+    expect.arrayContaining([
+      "reload replay: no matching frame",
+      "reload replay: 0 matching rendered rows, expected one",
+    ])
+  );
+  expect(failed(twice)).toEqual([typed, "settled conversation"]);
+  expect(failuresOf(twice, typed)).toContain(
+    "opening replay and its pages: 2 matching rendered rows, expected one"
+  );
+  expect(failed(inReplay)).toEqual([sameSend, sameAfter]);
+  for (const kind of [sameSend, sameAfter]) {
+    expect(failuresOf(inReplay, kind)).toContain(
+      "opening replay: drawn or sent before Load earlier turns"
+    );
+  }
+}, 90_000);
+
+/**
+ * The library's install of the first of `commits`' codex-envoy builds and its move to each next
+ * one, in `work`, and the `codex-plugins.json` it wrote after each, by stage. Each build is one
+ * version with a manifest, one command hook and the files `files` gives it. Codex's `plugin add`
+ * copies the marketplace's plugin into the Codex home's cache, except at stage `add.stage`, where
+ * it fails, or exits 0 and leaves the cache as it was (`keeps`); the hook trust answers one hook
+ * trusted, and Codex's stop is a no-op.
+ */
+function codexMoves(
+  work: string,
+  commits: readonly string[],
+  files: (commit: string) => Record<string, string>,
+  add: { stage: number; outcome: "fails" | "keeps" }
+): Fields[] {
+  for (const [stage, commit] of commits.entries()) {
+    const plugin = join(work, "codex-plugins", String(stage), "plugin");
+    const written = {
+      ".codex-plugin/plugin.json": JSON.stringify({ name: "codex-envoy", version: "1.0.0" }),
+      "hooks/hooks.json": JSON.stringify({
+        hooks: { PostToolUse: [{ hooks: [{ type: "command", command: "true" }] }] },
+      }),
+      ...files(commit),
+    };
+    for (const [name, content] of Object.entries(written)) {
+      mkdirSync(join(plugin, name, ".."), { recursive: true });
+      writeFileSync(join(plugin, name), content);
+    }
+  }
+  const moves = commits
+    .slice(1)
+    .map((_, index) => {
+      const stage = index + 1;
+      return `real_codex_running=1
+${stage === add.stage ? `touch "$work/add-${add.outcome}"` : ""}
+real_codex_next_plugin
+cp "$work/codex-plugins.json" "$work/after-${stage}.json"`;
+    })
+    .join("\n");
+  const script = `set -u
+. "$LIB"
+note() { printf '%s\\n' "$*" >>"$work/notes"; }
+isolated_exec() { echo 1; }
+instance_id() { echo the-earlier-instance; }
+real_codex_stop() { real_codex_running=""; }
+real_codex_run() {
+  [[ "$1 $2" == "plugin add" ]] || return 0
+  [[ ! -e "$work/add-fails" ]] || return 1
+  [[ ! -e "$work/add-keeps" ]] || return 0
+  local cache=$real_codex_home/plugins/cache/$real_codex_market_name/codex-envoy/1.0.0
+  rm -rf -- "$cache" && mkdir -p "$cache" && cp -R -- "$real_codex_market/plugins/codex-envoy/." "$cache"
+}
+declare -A sid=([codex]=the-thread)
+real_codex_market=$work/market real_codex_market_name=legion-plugins real_codex_home=$work/codex-home
+real_codex_log=$work/codex.log real_codex_cwd=$work real_codex_base=$work real_codex_bin=codex
+real_codex_state=$work/state
+for ((stage = 0; stage < ${commits.length}; stage++)); do
+  real_codex_stage_dir+=("$work/codex-plugins/$stage")
+  real_codex_stage_label+=("plugin $((stage + 1))")
+done
+real_codex_stage_commit=(${commits.join(" ")})
+real_codex_install 0
+cp "$work/codex-plugins.json" "$work/after-0.json"
+${moves}
+`;
+  const run = Bun.spawnSync(["bash", "-c", script], {
+    env: {
+      PATH: process.env.PATH ?? "",
+      LIB: join(import.meta.dir, "session-delivery-codex.sh"),
+      work,
+    },
+  });
+  expect({ status: run.exitCode, stderr: run.stderr.toString() }).toEqual({
+    status: 0,
+    stderr: "",
+  });
+  return commits.map((_, stage) =>
+    JSON.parse(readFileSync(join(work, `after-${stage}.json`), "utf8"))
+  );
+}
+
+test("A move whose plugin install fails leaves the earlier stage's build installed, and the stage fails naming both commits", () => {
+  const work = temporary();
+  const commits = ["a", "b", "c"].map((digit) => digit.repeat(40));
+  // Three builds of one version, each with a channel server of its own.
+  const records = codexMoves(
+    work,
+    commits,
+    (commit) => ({ "dist/envoy-channel.js": `// built from ${commit}\n` }),
+    { stage: 2, outcome: "fails" }
+  );
+  expect(installedPluginProblem(records[0] ?? {}, 0)).toBeUndefined();
+  expect(installedPluginProblem(records[1] ?? {}, 1)).toBeUndefined();
+  const failure = `codex plugin add failed for codex-envoy from plugin 3; see ${join(work, "codex.log")}`;
+  expect(records[2]).toEqual({
+    installed: commits[1],
+    problem: failure,
+    stages: commits.map((commit, stage) => ({ commit, label: `plugin ${stage + 1}` })),
+  });
+  expect(installedPluginProblem(records[2] ?? {}, 2)).toBe(
+    `the plugin built from ${commits[1]} is installed, not the one built from ${commits[2]} (plugin 3): ${failure}`
+  );
+});
+
+test("An installed copy is a stage's build only where it holds every file of it, so a move that leaves an earlier build with the same manifest and channel server fails naming both commits", () => {
+  const work = temporary();
+  const commits = ["a", "b", "c"].map((digit) => digit.repeat(40));
+  // The second and third builds differ only in their hook script.
+  const records = codexMoves(
+    work,
+    commits,
+    (commit) => ({
+      "dist/envoy-channel.js": `// built from ${commit === commits[0] ? commit : commits[1]}\n`,
+      "dist/codex-hook.js": `// built from ${commit}\n`,
+    }),
+    { stage: 2, outcome: "keeps" }
+  );
+  expect(installedPluginProblem(records[1] ?? {}, 1)).toBeUndefined();
+  const installed = join(work, "codex-home/plugins/cache/legion-plugins/codex-envoy/1.0.0");
+  const failure = `codex plugin add installed no copy of codex-envoy from plugin 3 at ${installed}; see ${join(work, "codex.log")}`;
+  expect(records[2]).toEqual({
+    installed: commits[1],
+    problem: failure,
+    stages: commits.map((commit, stage) => ({ commit, label: `plugin ${stage + 1}` })),
+  });
+  expect(installedPluginProblem(records[2] ?? {}, 2)).toBe(
+    `the plugin built from ${commits[1]} is installed, not the one built from ${commits[2]} (plugin 3): ${failure}`
+  );
+});
+
+test("A person's block pasted at a Claude Code or Oh My Pi terminal is judged by its own row only, under the id its plugin gives it, and a Dispatch row of the same words is another input", () => {
+  const body =
+    "<realtime_delegation>\n  <input>CONVERSATION-TYPED: pasted.</input>\n</realtime_delegation>";
+  const claudeRow = {
+    line: 7,
+    type: "user",
+    uuid: "c0ffee",
+    message: { role: "user", content: body },
+  };
+  const piRow = {
+    line: 4,
+    type: "message",
+    id: "p1",
+    message: { role: "user", content: [{ type: "text", text: body }], timestamp: 1794614355037 },
+  };
+  for (const [runtime, typed, id] of [
+    ["cc", claudeRow, "u:c0ffee"],
+    ["pi", piRow, "u1794614355037"],
+  ] as const) {
+    const check = typedBlockCase(runtime, "pasted realtime delegation block", "paste", body, 3);
+    // The case's row is the session's first row of exactly those words past the line it names.
+    const earlier = { ...typed, line: 2 };
+    expect(check.select?.([earlier, typed])).toBe(typed);
+    expect(
+      typedBlockCase(runtime, "block", "paste", body, 7).select?.([earlier, typed])
+    ).toBeUndefined();
+    const native = frame(id, body);
+    expect(problems(inspect(check, [native], [row(id, body)], typed), "shown")).toEqual([]);
+    const besideSend = inspect(
+      check,
+      [native, frame("dispatch-copy", body, "send-x")],
+      [row(id, body), row("dispatch-copy", body, "send-x")],
+      typed
+    );
+    expect(problems(besideSend, "shown")).toEqual([]);
+    expect(besideSend.wireKeys).toEqual([id]);
+    // Drawn under another id, as an event row's or another person's, the block is not shown.
+    expect(
+      problems(inspect(check, [frame("e:other", body)], [row("e:other", body)], typed), "shown")
+    ).not.toEqual([]);
+  }
+});
+
+test("A terminal session answered an input once a reply after it ends the turn or the person interrupted it, never at a tool call", () => {
+  const rows = [
+    { line: 1, type: "user", message: { role: "user", content: "words" } },
+    { line: 2, type: "assistant", message: { role: "assistant", stop_reason: "tool_use" } },
+    { line: 3, type: "message", message: { role: "assistant", stopReason: "toolUse" } },
+  ];
+  expect(turnEnded(rows, 1)).toBe(false);
+  for (const end of [
+    { line: 4, type: "assistant", message: { role: "assistant", stop_reason: "end_turn" } },
+    { line: 4, type: "assistant", isApiErrorMessage: true, message: { role: "assistant" } },
+    { line: 4, type: "message", message: { role: "assistant", stopReason: "stop" } },
+    { line: 4, type: "message", message: { role: "assistant", stopReason: "aborted" } },
+    // Claude Code's record of the person's Escape, on a reply and on a call.
+    {
+      line: 4,
+      type: "user",
+      message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] },
+    },
+    {
+      line: 4,
+      type: "user",
+      message: { role: "user", content: "[Request interrupted by user for tool use]" },
+    },
+  ]) {
+    expect(turnEnded([...rows, end], 1)).toBe(true);
+    // A reply before the input answers an earlier one.
+    expect(turnEnded([...rows, end], 4)).toBe(false);
+  }
+  // A person's next input, or a tool's result that quotes the interrupt's words, ends no turn.
+  for (const row of [
+    { line: 4, type: "user", message: { role: "user", content: "next words" } },
+    {
+      line: 4,
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: "t1", content: "[Request interrupted by user]" },
+        ],
+      },
+    },
+  ]) {
+    expect(turnEnded([...rows, row], 1)).toBe(false);
+  }
+});
+
+test("A question case holds the call to the questions and choices the prompt asked, never those of the session's own record, in its frame's form and in the form its opened card draws, and takes its answer from the record", () => {
+  const asked = [
+    { question: "Which color should Q use?\nPick one.", choices: ["Blue", "Green"] },
+    { question: "Which size should Q use?", choices: ["Small", "Large"] },
+  ];
+  const input = (form: readonly { question: string; choices: readonly string[] }[]) => ({
+    questions: form.map(({ question, choices }, index) => ({
+      question,
+      header: index === 0 ? "Color" : "Size",
+      options: choices.map((label) => ({ label })),
+      multiSelect: false,
+    })),
+  });
+  const answer = 'User has answered your questions: "Which color should Q use?"="Blue".';
+  const callOf = (form: readonly { question: string; choices: readonly string[] }[]) => ({
+    line: 10,
+    type: "assistant",
+    message: {
+      role: "assistant",
+      content: [{ type: "tool_use", id: "toolu_1", name: "AskUserQuestion", input: input(form) }],
+      stop_reason: "tool_use",
+    },
+  });
+  const call = callOf(asked);
+  const result = {
+    line: 11,
+    type: "user",
+    message: {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: "toolu_1", content: answer }],
+    },
+  };
+  const rows = [call, result];
+  const [callCase, resultCase] = questionCases("ask", 9, asked);
+  if (callCase === undefined || resultCase === undefined) throw new Error("two cases expected");
+  expect(callCase.select?.(rows)).toBe(call);
+  expect(resultCase.select?.(rows)).toBe(result);
+  expect(questionCases("ask", 10, asked)[0]?.select?.(rows)).toBeUndefined();
+  const expected = {
+    form: asked,
+    id: "toolu_1",
+    name: "AskUserQuestion",
+    title: "Which color should Q use?",
+    toolKind: "question" as const,
+  };
+  expect(callCase.tool?.(call, rows)).toEqual({ ...expected, kind: "call" });
+  expect(resultCase.tool?.(result, rows)).toEqual({ ...expected, kind: "result", output: answer });
+  // A record that asks one question still holds the call to the two the prompt asked.
+  const one = callOf(asked.slice(0, 1));
+  expect(callCase.tool?.(one, [one, result])).toEqual({ ...expected, kind: "call" });
+
+  const argsText = JSON.stringify(input(asked));
+  const turn = (title: string, view: Fields): Fields => ({
+    v: 1,
+    kind: "message",
+    seq: 2,
+    publishedAt: 1794614360000,
+    message: {
+      id: "a1",
+      at: 1794614355037,
+      order: 2,
+      role: "assistant",
+      streaming: false,
+      model: "anthropic/model-a",
+      parts: [
+        {
+          type: "tool-call",
+          toolCallId: "toolu_1",
+          toolName: "AskUserQuestion",
+          argsText,
+          kind: "question",
+          title,
+          view,
+        },
+      ],
+    },
+  });
+  const form = (questions: readonly { question: string; choices: readonly string[] }[]): Fields => {
+    const [first, ...more] = questions;
+    return {
+      kind: "question",
+      question: first,
+      ...(more.length > 0 ? { more } : {}),
+    };
+  };
+  const tool = callCase.tool?.(call, rows);
+  const judge = (frame: Fields, card: Row["tools"][number]) =>
+    problems(
+      assess(
+        callCase,
+        { row: { line: 1, type: "message" }, tool },
+        [
+          {
+            ...row("a1", ""),
+            model: "anthropic/model-a",
+            testId: "agent-message-assistant",
+            text: [],
+            tools: [card],
+          },
+        ],
+        { messages: new Map([["a1", frame]]), results: new Map() },
+        "shown",
+        new Set(),
+        false,
+        false
+      ),
+      "shown"
+    );
+  // The opened card draws each question's words, its lines joined as the page's text joins them,
+  // and its choices.
+  const drawn = asked.map(({ question, choices }) => ({
+    question: question.replace("\n", " "),
+    choices: [...choices],
+  }));
+  const head = {
+    callId: "toolu_1",
+    name: "Question from the agent",
+    title: "Which color should Q use?",
+    args: argsText,
+    output: "",
+    form: drawn,
+  };
+  const wrong = ["wrong frame shape, source or rendered content"];
+  expect(judge(turn(head.title, form(asked)), head)).toEqual([]);
+  // The frame's form holds every question the prompt asked, with its choices, in order.
+  expect(judge(turn(head.title, form([...asked].reverse())), head)).toEqual(wrong);
+  expect(judge(turn(head.title, form(asked.slice(0, 1))), head)).toEqual(wrong);
+  expect(
+    judge(turn(head.title, form(asked.map(({ question }) => ({ question, choices: [] })))), head)
+  ).toEqual(wrong);
+  expect(judge(turn(head.title, { kind: "other" }), head)).toEqual(wrong);
+  // So does the form the opened card draws: a page that draws the first question alone, the
+  // questions without their choices, or no form at all fails.
+  for (const shown of [
+    drawn.slice(0, 1),
+    drawn.map(({ question }) => ({ question, choices: [] })),
+    [],
+  ]) {
+    expect(judge(turn(head.title, form(asked)), { ...head, form: shown })).toEqual(wrong);
+  }
+  // A frame and a card that agree on a title other than the asked question's fail.
+  expect(judge(turn("Pick one.", form(asked)), { ...head, title: "Pick one." })).toEqual(wrong);
+});
+
+test("A shell call's expected title comes from the session's own record: Claude Code's description, else its command's first line, and Oh My Pi's intent, else the tool's name", () => {
+  const claude = (input: Fields) => ({
+    line: 1,
+    type: "assistant",
+    message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input }] },
+  });
+  expect(bashTitle(claude({ command: "printf hi", description: "Print hi" }), "cc", "t1")).toBe(
+    "Print hi"
+  );
+  expect(bashTitle(claude({ command: "\n  printf hi\nprintf bye" }), "cc", "t1")).toBe("printf hi");
+  expect(bashTitle(claude({}), "cc", "t1")).toBe("Bash");
+  const pi = (intent?: string) => ({
+    line: 1,
+    type: "message",
+    message: {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "t1", name: "bash", arguments: {}, ...(intent ? { intent } : {}) },
+      ],
+    },
+  });
+  expect(bashTitle(pi("Print hi"), "pi", "t1")).toBe("Print hi");
+  expect(bashTitle(pi(), "pi", "t1")).toBe("bash");
+});
+
+test("A person's paste at a terminal is one bracketed paste, and Return follows only once the composer shows the block or its placeholder, each input once", async () => {
+  const written: string[] = [];
+  let shown = "";
+  let echo = (data: string) => data;
+  let stopped = false;
+  const terminal: DrawnTerminal = {
+    tty: {
+      write: (data: string) => {
+        written.push(data);
+        shown += echo(data);
+        return data.length;
+      },
+    } as unknown as Bun.Terminal,
+    drawn: () => shown,
+    clear: () => {
+      shown = "";
+    },
+    ready: () => true,
+    capture: async () => shown,
+  };
+  const check = () => {
+    if (stopped) throw new Error("the test terminal stopped");
+  };
+  const inputs = personInputs(terminal, check, "the test terminal", AbortSignal.timeout(10_000));
+  const block = "<realtime_delegation>\n  <input>pasted</input>\n</realtime_delegation>";
+  await inputs.paste(block);
+  expect(written).toEqual([`\x1b[200~${block}\x1b[201~`, "\r"]);
+  await expect(inputs.paste(block)).rejects.toThrow("already given this input");
+  // A long paste stands in the composer as its placeholder.
+  echo = () => "[Pasted text #1 +3 lines]";
+  written.length = 0;
+  await inputs.paste(`${block}\nmore`);
+  expect(written.at(-1)).toBe("\r");
+  // Oh My Pi 18.18.6 stands a long paste in its composer as an attachment card, with neither the
+  // text nor a `[Paste` marker.
+  echo = () => "╭── 📄 #1 ───╮\r\n│envoy:     │\r\n╰ +12 lines ─╯";
+  written.length = 0;
+  const card = `envoy:\n  to: you\n${"  field: value\n".repeat(11)}`;
+  const chipped = personInputs(terminal, check, "the test terminal", AbortSignal.timeout(2_000));
+  await chipped.paste(card);
+  expect(written).toEqual([`\x1b[200~${card}\x1b[201~`, "\r"]);
+  // A block the composer never shows is never sent.
+  echo = () => "";
+  written.length = 0;
+  const silent = personInputs(terminal, check, "the test terminal", AbortSignal.timeout(400));
+  await expect(silent.paste("never drawn")).rejects.toThrow();
+  expect(written).toEqual(["\x1b[200~never drawn\x1b[201~"]);
+  stopped = true;
+  expect(() => inputs.keys("\r")).toThrow("the test terminal stopped");
+});
+
+test("A terminal on the served model takes the stack's base URL, key file and model, and refuses a missing URL or an empty key", async () => {
+  const work = temporary();
+  const key = join(work, "key");
+  const empty = join(work, "empty");
+  writeFileSync(key, "gateway-key\n");
+  writeFileSync(empty, "\n");
+  const url = "http://model-gateway.example:4000";
+  expect(
+    await servedModelProvider({ ANTHROPIC_BASE_URL: url, SESSION_DELIVERY_MODEL_KEY_FILE: key })
+  ).toEqual({ url, key: "gateway-key", model: "claude-haiku-4-5" });
+  expect(
+    await servedModelProvider({
+      ANTHROPIC_BASE_URL: url,
+      SESSION_DELIVERY_MODEL_KEY_FILE: key,
+      SESSION_DELIVERY_MODEL: "claude-sonnet-4-6",
+    })
+  ).toEqual({ url, key: "gateway-key", model: "claude-sonnet-4-6" });
+  await expect(servedModelProvider({ SESSION_DELIVERY_MODEL_KEY_FILE: key })).rejects.toThrow(
+    "ANTHROPIC_BASE_URL"
+  );
+  await expect(
+    servedModelProvider({ ANTHROPIC_BASE_URL: url, SESSION_DELIVERY_MODEL_KEY_FILE: empty })
+  ).rejects.toThrow(`The model key file ${empty} is empty`);
+  // Oh My Pi's status line names the model by these words once its terminal is ready.
+  expect(modelWords("claude-haiku-4-5")).toEqual(["haiku"]);
+  expect(modelWords("claude-sonnet-4-6")).toEqual(["sonnet"]);
+});
+
+test("A session's window: its largest prompt, and each turn its model refused for the window, named by the turn, in each runtime's own record, never another error", () => {
+  const claude = [
+    { line: 1, type: "user", message: { role: "user", content: "CC-TURN-ONE please" } },
+    {
+      line: 2,
+      type: "assistant",
+      message: {
+        role: "assistant",
+        stop_reason: "end_turn",
+        usage: {
+          input_tokens: 10,
+          cache_creation_input_tokens: 2_000,
+          cache_read_input_tokens: 150_000,
+        },
+      },
+    },
+    {
+      line: 3,
+      type: "user",
+      message: { role: "user", content: [{ type: "text", text: "CC-TURN-TWO" }] },
+    },
+    {
+      line: 4,
+      type: "assistant",
+      isApiErrorMessage: true,
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "API Error: 529 Overloaded" }],
+      },
+    },
+    {
+      line: 5,
+      type: "assistant",
+      isApiErrorMessage: true,
+      message: { role: "assistant", content: [{ type: "text", text: "Prompt is too long" }] },
+    },
+  ];
+  expect(transcriptWindow(claude)).toEqual({
+    largestPrompt: 152_010,
+    refusals: [
+      "line 5, the turn of line 3 (CC-TURN-TWO): the model refused it for its window: Prompt is too long",
+    ],
+  });
+  const pi = [
+    {
+      line: 1,
+      type: "message",
+      message: { role: "user", content: [{ type: "text", text: "PI-TURN" }] },
+    },
+    {
+      line: 2,
+      type: "message",
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        usage: { input: 5, cacheRead: 900, cacheWrite: 95 },
+      },
+    },
+    {
+      line: 3,
+      type: "message",
+      message: { role: "assistant", stopReason: "error", errorMessage: "rate limited" },
+    },
+    {
+      line: 4,
+      type: "message",
+      message: {
+        role: "assistant",
+        stopReason: "error",
+        errorMessage:
+          '400 {"type":"error","error":{"message":"prompt is too long: 201234 tokens > 200000 maximum"}}',
+      },
+    },
+  ];
+  const piWindow = transcriptWindow(pi);
+  expect(piWindow.largestPrompt).toBe(1_000);
+  expect(piWindow.refusals).toEqual([
+    'line 4, the turn of line 1 (PI-TURN): the model refused it for its window: 400 {"type":"error","error":{"message":"prompt is too long: 201234 tokens > 200000 maximum"}}',
+  ]);
+  const codex = [
+    {
+      line: 1,
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: { type: "UserMessage", content: [{ type: "text", text: "CODEX-TURN" }] },
+      },
+    },
+    {
+      line: 2,
+      type: "event_msg",
+      payload: { type: "token_count", info: { last_token_usage: { input_tokens: 33_168 } } },
+    },
+    { line: 3, type: "event_msg", payload: { type: "task_complete", error: null } },
+    {
+      line: 4,
+      type: "event_msg",
+      payload: {
+        type: "task_complete",
+        error: {
+          message: "Codex ran out of room in the model's context window.",
+          codex_error_info: "context_window_exceeded",
+        },
+      },
+    },
+  ];
+  expect(transcriptWindow(codex)).toEqual({
+    largestPrompt: 33_168,
+    refusals: [
+      "line 4, the turn of line 1 (CODEX-TURN): the model refused it for its window: Codex ran out of room in the model's context window. context_window_exceeded",
+    ],
+  });
+  // A refusal fails the session's report; a window the model never refused passes it.
+  const refused = windowReport("phase", "cc.jsonl", claude);
+  expect(refused.failures).toHaveLength(1);
+  expect(refused.verdict).toBeUndefined();
+  const kept = windowReport("phase", "cc.jsonl", claude.slice(0, 4));
+  expect({ failures: kept.failures, verdict: kept.verdict, evidence: kept.evidence }).toEqual({
+    failures: [],
+    verdict: "shown",
+    evidence: { transcript: "cc.jsonl", largestPrompt: 152_010 },
+  });
+});
+
+test("The stack's session windows are read from every transcript under its sessions directory that records a model call, and from none where the stack made no such directory", async () => {
+  const sessions = join(temporary(), "sessions");
+  mkdirSync(join(sessions, "cc", "projects", "cwd"), { recursive: true });
+  mkdirSync(join(sessions, "pi"), { recursive: true });
+  const refused = join(sessions, "cc", "projects", "cwd", "a.jsonl");
+  writeFileSync(
+    refused,
+    `${[
+      { type: "user", message: { role: "user", content: "CC-TURN" } },
+      {
+        type: "assistant",
+        isApiErrorMessage: true,
+        message: { role: "assistant", content: [{ type: "text", text: "Prompt is too long" }] },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n")}\n`
+  );
+  const called = join(sessions, "pi", "b.jsonl");
+  writeFileSync(
+    called,
+    `${JSON.stringify({ type: "message", message: { role: "assistant", stopReason: "stop", usage: { input: 42 } } })}\n`
+  );
+  writeFileSync(join(sessions, "pi", "c.jsonl"), `${JSON.stringify({ type: "session" })}\n`);
+  expect(await sessionWindows(sessions)).toEqual([
+    {
+      transcript: refused,
+      largestPrompt: 0,
+      refusals: [
+        "line 2, the turn of line 1 (CC-TURN): the model refused it for its window: Prompt is too long",
+      ],
+    },
+    { transcript: called, largestPrompt: 42, refusals: [] },
+  ]);
+  expect(await sessionWindows(join(sessions, "missing"))).toEqual([]);
+});
+
+test("live-conversation.ts --help prints its usage and exits 0, starting nothing", () => {
+  const run = Bun.spawnSync(
+    [process.execPath, join(import.meta.dir, "..", "live-conversation.ts"), "--help"],
+    {
+      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect({ exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ exit: 0, stderr: "" });
+  expect(run.stdout.toString()).toStartWith("bun scripts/e2e/live-conversation.ts");
+});
+
+test("A paste has landed where the terminal drew its whole text or the placeholder it stands in for it, Claude Code's marker or Oh My Pi's attachment card", () => {
+  const card = `envoy:\n  to: you\n${"  field: value\n".repeat(11)}`;
+  expect(pasteLanded(card.replaceAll("\n", "\n  "), card)).toBe(true);
+  expect(pasteLanded("> [Pasted text #1 +12 lines]", card)).toBe(true);
+  expect(pasteLanded("╭── 📄 #1 ───╮\n│envoy:     │\n╰ +12 lines ─╯", card)).toBe(true);
+  // An empty composer, or one holding other words, holds no paste.
+  expect(pasteLanded("╭──────────────╮\n│ >            │\n╰──────────────╯", card)).toBe(false);
+  expect(pasteLanded("envoy:\n  to: you", card)).toBe(false);
+});
+
+test("A pasted block is confirmed from the session's transcript, its own row of exactly its words, and a paste joined to a block the composer still held fails naming what reached the session", async () => {
+  const file = join(temporary(), "session.jsonl");
+  const person = (content: string) =>
+    `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
+  writeFileSync(file, person("earlier words"));
+  const journal = new Journal(file);
+  const all = (rows: TranscriptRow[]) => rows;
+  // The bounds are waitFor's own deadlines on the platform clock, which this test runs out.
+  const bounds = { reach: 300, turn: 300, interrupt: 300 };
+  const signal = AbortSignal.timeout(10_000);
+  const card = "envoy:\n  to: you\n  summary: the person pasted this card.";
+  const delegation =
+    "<realtime_delegation>\n  <input>the person pasted this block.</input>\n</realtime_delegation>";
+  await expect(reached(journal, all, delegation, 1, bounds, signal)).rejects.toThrow(
+    "no input reached it"
+  );
+  appendFileSync(file, person(`${card}\n${delegation}`));
+  await expect(reached(journal, all, delegation, 1, bounds, signal)).rejects.toThrow(
+    `the inputs that reached it: line 2: ${JSON.stringify(`${card}\n${delegation}`.slice(0, 120))}`
+  );
+  appendFileSync(file, person(delegation));
+  expect((await reached(journal, all, delegation, 1, bounds, signal)).line).toBe(3);
+});
+
+test("A terminal takes no input while a turn runs: a turn still running at its bound is interrupted with Escape and fails, naming it", async () => {
+  const signal = AbortSignal.timeout(10_000);
+  const all = (rows: TranscriptRow[]) => rows;
+  // The bounds are waitFor's own deadlines on the platform clock, which this test runs out.
+  const bounds = { reach: 300, turn: 300, interrupt: 300 };
+  const row = (value: Fields) => `${JSON.stringify(value)}\n`;
+  const input = row({ type: "user", message: { role: "user", content: "the block" } });
+  const call = row({
+    type: "assistant",
+    message: { role: "assistant", stop_reason: "tool_use", content: [] },
+  });
+  const interrupt = row({
+    type: "user",
+    message: {
+      role: "user",
+      content: [{ type: "text", text: "[Request interrupted by user for tool use]" }],
+    },
+  });
+  const session = (rows: string) => {
+    const file = join(temporary(), "session.jsonl");
+    writeFileSync(file, rows);
+    return { file, journal: new Journal(file) };
+  };
+  const pressed: string[] = [];
+  const ended = session(
+    input + row({ type: "assistant", message: { role: "assistant", stop_reason: "end_turn" } })
+  );
+  await turnOver({ keys: (keys) => pressed.push(keys) }, ended.journal, all, 1, bounds, signal);
+  expect(pressed).toEqual([]);
+  // A call that waits on a dialog holds the turn: Escape interrupts it, and Claude Code records so.
+  const held = session(input + call);
+  const stops = {
+    keys: (keys: string) => {
+      pressed.push(keys);
+      appendFileSync(held.file, interrupt);
+    },
+  };
+  const failure = turnOver(stops, held.journal, all, 1, bounds, signal);
+  await expect(failure).rejects.toThrow(
+    /^The turn of line 1 did not end within 0\.3 s; Escape interrupted it$/
+  );
+  expect(pressed).toEqual(["\x1b"]);
+  const stuck = session(input + call);
+  await expect(
+    turnOver({ keys: (keys) => pressed.push(keys) }, stuck.journal, all, 1, bounds, signal)
+  ).rejects.toThrow("Escape interrupted it, and it had not ended 0.3 s later");
+});
+
+test("A paste step keeps the screen before the paste and after the turn, and returns only once the turn the block opened ended", async () => {
+  const file = join(temporary(), "session.jsonl");
+  const append = (value: Fields) => appendFileSync(file, `${JSON.stringify(value)}\n`);
+  writeFileSync(file, "");
+  append({ type: "user", message: { role: "user", content: "start" } });
+  const events: string[] = [];
+  // The session ends the block's turn only at the third read after the paste: once the step found
+  // the block's row and then saw the turn still running.
+  let readsAfterPaste: number | undefined;
+  class Session extends Journal {
+    override read() {
+      if (readsAfterPaste !== undefined && ++readsAfterPaste === 3) {
+        events.push("turn ends");
+        append({ type: "assistant", message: { role: "assistant", stop_reason: "end_turn" } });
+      }
+      return super.read();
+    }
+  }
+  const journal = new Session(file);
+  const all = (rows: TranscriptRow[]) => rows;
+  const signal = AbortSignal.timeout(10_000);
+  const bounds = { reach: 5_000, turn: 5_000, interrupt: 5_000 };
+  const block = "<local-command-stdout>the person pasted this block.</local-command-stdout>";
+  const keep = async (moment: string) => {
+    events.push(moment);
+  };
+  const terminal = {
+    paste: async (body: string) => {
+      events.push("paste");
+      append({ type: "user", message: { role: "user", content: body } });
+      readsAfterPaste = 0;
+    },
+    keys: (keys: string) => {
+      events.push(`keys ${JSON.stringify(keys)}`);
+    },
+  };
+  const row = await pasteBlock(terminal, journal, all, block, 1, keep, signal, bounds);
+  expect(row.line).toBe(2);
+  expect(events).toEqual(["before", "paste", "turn ends", "after"]);
+  // A paste the terminal never showed keeps the screen after it too, and fails with its reason.
+  events.length = 0;
+  const unshown = {
+    paste: async () => {
+      events.push("paste");
+      throw new Error("Timed out waiting for the test terminal to show the pasted block");
+    },
+    keys: terminal.keys,
+  };
+  await expect(pasteBlock(unshown, journal, all, block, 3, keep, signal, bounds)).rejects.toThrow(
+    "Timed out waiting for the test terminal to show the pasted block"
+  );
+  expect(events).toEqual(["before", "paste", "after"]);
+});
+
+test("A terminal phase keeps each screen it captures, numbered in order, and the session's transcript", async () => {
+  const directory = join(temporary(), "evidence");
+  let screen = "first screen";
+  const kept = terminalEvidence(directory, { capture: async () => screen });
+  await kept.screen("pasted Envoy card before");
+  screen = "second screen";
+  await kept.screen("pasted Envoy card after");
+  const transcript = join(temporary(), "0e3c.jsonl");
+  writeFileSync(transcript, '{"type":"user"}\n');
+  await kept.transcript(new Journal(transcript));
+  // A session that never wrote its file leaves none to keep.
+  await kept.transcript(new Journal(join(temporary(), "never-written.jsonl")));
+  expect(readdirSync(directory).sort()).toEqual([
+    "01-pasted-Envoy-card-before.txt",
+    "02-pasted-Envoy-card-after.txt",
+    "0e3c.jsonl",
+  ]);
+  expect(readFileSync(join(directory, "01-pasted-Envoy-card-before.txt"), "utf8")).toBe(
+    "first screen\n"
+  );
+  expect(readFileSync(join(directory, "0e3c.jsonl"), "utf8")).toBe('{"type":"user"}\n');
+});
+
+test("The question form's page is read from the terminal's emulated screen: each question where it offers its choices, then its review page, and never the prompt's words above it", async () => {
+  const screen = new Screen({ cols: 120, rows: 44, allowProposedApi: true });
+  const questions = ["Which color should Q-7 use?", "Which size should Q-7 use?"];
+  const prompt = `> Call AskUserQuestion: first "${questions[0]}", then "${questions[1]}".`;
+  screen.write(`\x1b[2J\x1b[H${prompt}\r\n\r\n`);
+  expect(formPage(await parsedRows(screen), questions)).toBeUndefined();
+  // Claude Code 2.1.310's form, as the terminal drew it in the standard run.
+  screen.write(
+    [
+      "─".repeat(50),
+      " ←  ☐ Color  ☐ Size  ✔ Submit  →",
+      "",
+      questions[0],
+      "",
+      "❯ 1. Blue",
+      "     Blue color option",
+      "  2. Green",
+      "     Green color option",
+      "",
+      "Enter to select · Tab/Arrow keys to navigate · Esc to cancel",
+    ].join("\r\n")
+  );
+  expect(formPage(await parsedRows(screen), questions)).toBe(0);
+  // The next question is drawn over the first, in place.
+  screen.write(`\x1b[6;1H\x1b[2K${questions[1]}`);
+  expect(formPage(await parsedRows(screen), questions)).toBe(1);
+  screen.write(
+    `\x1b[3;1H\x1b[J${[
+      "─".repeat(50),
+      " ←  ☒ Color  ☒ Size  ✔ Submit  →",
+      "",
+      "Review your answers",
+      "",
+      ` ● ${questions[0]}`,
+      "   → Blue",
+      ` ● ${questions[1]}`,
+      "   → Small",
+      "",
+      "Ready to submit your answers?",
+      "",
+      "❯ 1. Submit answers",
+      "  2. Cancel",
+    ].join("\r\n")}`
+  );
+  expect(formPage(await parsedRows(screen), questions)).toBe("submit");
+  // Once submitted, the form is gone.
+  screen.write("\x1b[3;1H\x1b[J⏺ CONVERSATION-QUESTION-DONE");
+  expect(formPage(await parsedRows(screen), questions)).toBeUndefined();
+});
+
+type AskedForm = { question: string; choices: string[] }[];
+/** A test terminal of `questionTerminal`, and the page each Return it took found. */
+type QuestionTerminal = {
+  session: Pick<NativeTerminal, "submit" | "keys" | "capture" | "journal">;
+  presses: (number | "submit" | "done" | undefined)[];
+};
+
+/**
+ * A Claude Code terminal at which the person's prompt draws an AskUserQuestion form of `drawn`'s
+ * questions, one page at a time as Claude Code 2.1.310 draws it, and each Return takes the page it
+ * shows to the next, the first one `slow` ms later. At Return on the review page it writes, to a
+ * transcript of its own in `directory`, the call with `recorded`'s questions, the answer `answer`
+ * and the turn's end. `early` writes the call and its answer at the prompt with no form drawn, as a
+ * refused call answered at once does, and `noTool` answers the prompt without the tool. `presses`
+ * records the page each Return found.
+ */
+function questionTerminal(
+  directory: string,
+  drawn: AskedForm,
+  {
+    recorded = drawn,
+    answer = { words: 'User has answered your questions: "Color"="Blue", "Size"="Small".' },
+    early = false,
+    noTool = false,
+    slow = 0,
+  }: {
+    recorded?: AskedForm;
+    answer?: { words: string; error?: boolean };
+    early?: boolean;
+    noTool?: boolean;
+    slow?: number;
+  } = {}
+): QuestionTerminal {
+  const path = join(directory, "question.jsonl");
+  writeFileSync(path, "");
+  const write = (row: Fields) =>
+    appendFileSync(path, `${JSON.stringify({ ...row, timestamp: new Date().toISOString() })}\n`);
+  const call = {
+    type: "assistant",
+    message: {
+      role: "assistant",
+      content: [
+        {
+          type: "tool_use",
+          id: "toolu_q",
+          name: "AskUserQuestion",
+          input: {
+            questions: recorded.map(({ question, choices }) => ({
+              question,
+              options: choices.map((label) => ({ label })),
+            })),
+          },
+        },
+      ],
+      stop_reason: "tool_use",
+    },
+  };
+  const result = {
+    type: "user",
+    message: {
+      role: "user",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "toolu_q",
+          content: answer.words,
+          ...(answer.error === true && { is_error: true }),
+        },
+      ],
+    },
+  };
+  const reply = {
+    type: "assistant",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "CONVERSATION-QUESTION-DONE" }],
+      stop_reason: "end_turn",
+    },
+  };
+  let prompt = "";
+  let page: number | "submit" | "done" | undefined;
+  let moving = false;
+  const presses: (number | "submit" | "done" | undefined)[] = [];
+  const bar = (answered: boolean) =>
+    ` ←  ${answered ? "☒" : "☐"} Color  ${answered ? "☒" : "☐"} Size  ✔ Submit  →`;
+  const session = {
+    journal: new Journal(path),
+    async submit(words: string) {
+      prompt = words;
+      write({ type: "user", message: { role: "user", content: words } });
+      if (noTool) {
+        write(reply);
+      } else if (early) {
+        write(call);
+        write(result);
+      } else {
+        page = 0;
+      }
+    },
+    keys(sequence: string) {
+      if (sequence !== "\r") return;
+      presses.push(page);
+      if (moving || page === undefined || page === "done") return;
+      const from = page;
+      const next = () => {
+        if (from === "submit") {
+          page = "done";
+          write(call);
+          write(result);
+          write(reply);
+        } else {
+          page = from + 1 < drawn.length ? from + 1 : "submit";
+        }
+      };
+      if (slow === 0 || presses.length > 1) return next();
+      moving = true;
+      setTimeout(() => {
+        moving = false;
+        next();
+      }, slow);
+    },
+    async capture() {
+      const form =
+        page === undefined || page === "done"
+          ? ["⏺ CONVERSATION-QUESTION-DONE"]
+          : page === "submit"
+            ? [
+                "─".repeat(50),
+                bar(true),
+                "Review your answers",
+                "Ready to submit your answers?",
+                "❯ 1. Submit answers",
+                "  2. Cancel",
+              ]
+            : [
+                "─".repeat(50),
+                bar(false),
+                drawn[page]?.question ?? "",
+                ...(drawn[page]?.choices.map((choice, index) => `  ${index + 1}. ${choice}`) ?? []),
+                "Enter to select · Tab/Arrow keys to navigate · Esc to cancel",
+              ];
+      return [`> ${prompt}`, "", ...form].join("\n");
+    },
+  };
+  return { session, presses };
+}
+
+const questionAsked: AskedForm = [
+  { question: "Which color should CONVERSATION-QUESTION-7 use?", choices: ["Blue", "Green"] },
+  { question: "Which size should CONVERSATION-QUESTION-7 use?", choices: ["Small", "Large"] },
+];
+
+/** `answerQuestionForm` at `terminal`, with every row in scope, the screens it keeps in `kept`. */
+function answerAt(terminal: QuestionTerminal, kept: string[] = []) {
+  return answerQuestionForm(
+    terminal.session,
+    (rows) => rows,
+    "Call the AskUserQuestion tool once.",
+    questionAsked,
+    0,
+    async (label) => {
+      kept.push(label);
+    },
+    AbortSignal.timeout(20_000),
+    15_000
+  );
+}
+
+test("The question form is answered once on each page as the terminal draws it, and the answer is the result Claude Code wrote after Submit answers", async () => {
+  const terminal = questionTerminal(temporary(), questionAsked);
+  const kept: string[] = [];
+  const result = await answerAt(terminal, kept);
+  expect(result.line).toBe(3);
+  expect(terminal.presses).toEqual([0, 1, "submit"]);
+  expect(kept).toEqual(["form question 1", "form question 2", "form submit"]);
+});
+
+test("A question page the form takes a while to leave is pressed once, and its next page only once the terminal draws it", async () => {
+  // Past the 3 s at which a fixed wait would press the first page again. The driver's wait runs on
+  // real timers, so the page stands that long in real time.
+  const terminal = questionTerminal(temporary(), questionAsked, { slow: 3_300 });
+  await answerAt(terminal);
+  expect(terminal.presses).toEqual([0, 1, "submit"]);
+});
+
+test("A question answer fails where Claude Code refused the call, answered it before Submit answers, answered without the tool, asked other questions, or names no choice chosen", async () => {
+  const refused =
+    "<tool_use_error>AskUserQuestion is not available in this session</tool_use_error>";
+  await expect(
+    answerAt(
+      questionTerminal(temporary(), questionAsked, {
+        early: true,
+        answer: { words: refused, error: true },
+      })
+    )
+  ).rejects.toThrow(
+    `Claude Code answered the AskUserQuestion call with an error: ${JSON.stringify(refused)}`
+  );
+  const unasked = questionTerminal(temporary(), questionAsked, { early: true });
+  await expect(answerAt(unasked)).rejects.toThrow(
+    "Claude Code answered the AskUserQuestion call before the driver pressed Submit answers"
+  );
+  expect(unasked.presses).toEqual([]);
+  await expect(
+    answerAt(questionTerminal(temporary(), questionAsked, { noTool: true }))
+  ).rejects.toThrow(
+    'Claude Code offered no AskUserQuestion: asked "Call the AskUserQuestion tool once.", it answered "CONVERSATION-QUESTION-DONE"'
+  );
+  const first = questionAsked.slice(0, 1);
+  await expect(answerAt(questionTerminal(temporary(), first, { recorded: first }))).rejects.toThrow(
+    `The session's AskUserQuestion asked ${JSON.stringify(first)}, not ${JSON.stringify(questionAsked)}`
+  );
+  const choices = questionAsked.map(({ question }) => ({ question, choices: ["Green", "Large"] }));
+  await expect(
+    answerAt(questionTerminal(temporary(), questionAsked, { recorded: choices }))
+  ).rejects.toThrow("The session's AskUserQuestion asked");
+  await expect(
+    answerAt(
+      questionTerminal(temporary(), questionAsked, {
+        answer: { words: 'User has answered your questions: "Color"="Blue".' },
+      })
+    )
+  ).rejects.toThrow('The AskUserQuestion answer names no "Small", the choices the driver chose');
+});
+
+test("The Claude Code terminal's settings ask the model nothing for a `!` command, and with dontAsk refuse a call that would ask the person's permission", () => {
+  expect(terminalSettings("history", "/memory", true)).toEqual({
+    respondToBashCommands: false,
+    autoMemoryEnabled: false,
+    permissions: { defaultMode: "dontAsk" },
+  });
+  expect(terminalSettings("history", "/memory", false)).toEqual({
+    respondToBashCommands: false,
+    autoMemoryEnabled: false,
+  });
+  expect(terminalSettings("resource", "/memory", false)).toEqual({
+    respondToBashCommands: false,
+    autoMemoryEnabled: true,
+    autoMemoryDirectory: "/memory",
+  });
 });

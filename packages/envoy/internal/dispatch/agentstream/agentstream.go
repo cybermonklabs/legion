@@ -53,8 +53,10 @@ type Source interface {
 	// and the only thing that tells a session that cannot stream from one that has not spoken
 	// yet - every plugin release that can stream answers, and none that cannot does. A session
 	// that does not answer before ctx ends returns an error matching ctx.Err(), which is no answer
-	// at all.
-	Replay(ctx context.Context, sessionID string) (Frame, error)
+	// at all. frames names the state frames the viewer reads (contracts.AgentStreamStateFrames),
+	// which the request carries so the replay holds them: a viewer that names none, as an older
+	// page, gets none.
+	Replay(ctx context.Context, sessionID string, frames []string) (Frame, error)
 	// History asks for an older page without attaching a viewer. It returns the session's
 	// reply verbatim, ErrNoResponder if nobody is listening, or ctx.Err() if the wait ends.
 	History(ctx context.Context, sessionID, before string) (Frame, error)
@@ -194,9 +196,21 @@ func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) 
 	return func() { _ = subscription.Unsubscribe() }, nil
 }
 
-// Replay asks the session for its live transcript.
-func (n *NATS) Replay(ctx context.Context, sessionID string) (Frame, error) {
-	frame, err := n.controlReply(ctx, sessionID, []byte(controlReplay), false)
+// Replay asks the session for its live transcript, with the state frames the viewer reads.
+func (n *NATS) Replay(ctx context.Context, sessionID string, frames []string) (Frame, error) {
+	body := []byte(controlReplay)
+	if len(frames) > 0 {
+		var err error
+		body, err = json.Marshal(struct {
+			Version int      `json:"v"`
+			Type    string   `json:"type"`
+			Frames  []string `json:"frames"`
+		}{contracts.AgentStreamProtocol, "replay", frames})
+		if err != nil {
+			return nil, fmt.Errorf("encode agent stream replay: %w", err)
+		}
+	}
+	frame, err := n.controlReply(ctx, sessionID, body, false)
 	if err != nil {
 		return nil, fmt.Errorf("request agent stream replay: %w", err)
 	}

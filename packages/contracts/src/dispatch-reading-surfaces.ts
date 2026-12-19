@@ -329,7 +329,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   // A session's live conversation, which Dispatch stores nothing of and indexes nothing from.
   {
     cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/agent-view/AgentThread.tsx"],
+    files: ["packages/dispatch/web/src/features/agent-view/parts/turn-parts.tsx"],
     reach: "/agents/<SESSION>/live, a turn's text part",
     reason:
       "A session's own turn is no record of the reference graph - it is the live transcript, which Dispatch stores nothing of and indexes nothing from - so a `#id` in it declares nothing and names nothing.",
@@ -339,7 +339,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/agent-view/AgentThread.tsx"],
+    files: ["packages/dispatch/web/src/features/agent-view/parts/turn-parts.tsx"],
     reach: '/agents/<SESSION>/live, `[data-testid="agent-reasoning"]`',
     reason:
       "The reasoning beside a turn is that same live transcript, stored nowhere and indexed from nowhere.",

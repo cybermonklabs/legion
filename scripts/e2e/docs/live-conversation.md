@@ -31,12 +31,13 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --baseline --older-d
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM"                              # expect exit 0
 ```
 
-The baseline builds both plugins and the web app from [the pinned main revision](https://github.com/cybermonklabs/legion/commit/ea1a15a6dd7ff40fe98228008d979e5071fe235e).
+The baseline builds both plugins and the web app from [the pinned main revision](https://github.com/cybermonklabs/legion/commit/b29a7d9a77a56035638243b50edeec6829a8f2cc), `main` before the first change this proof judges.
 It uses the same driver, fixtures, and loopback services as the head run.
 `--plugins-from REV` selects another revision.
 `--web-dist DIR` accepts a prebuilt dashboard under `TMPDIR`, which the driver hands the stack as `SESSION_DELIVERY_WEB_DIST`.
 For the baseline, build that dashboard from the same revision as the plugins.
 Neither command switches branches or replaces the checkout's `web/dist`.
+`--help` prints the usage and exits 0, starting nothing (`live-conversation.ts --help prints its usage and exits 0, starting nothing` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts)).
 
 `--older-dispatch` marks a run whose web app predates event rows: the baseline's, whose default web app comes from `main`, and both runs of `c-old-clients` that draw on `main`'s web app.
 The flag alone names the web's age; neither `--baseline` nor `--plugins-from` implies it, so a baseline drawn by the head's web app (`--web-dist` of it) omits it.
@@ -99,10 +100,10 @@ The second release waits for an above-Send insertion checked against that baseli
 The case requires the `inside-send` target and valid inside-Send baselines.
 At least one checked insertion must move the Send down the transcript by more than one pixel, measured by `scrollTop` plus its offset.
 A long body or final place alone cannot pass.
-The pinned baseline draws that Send at or above an earlier journal row.
+The pinned baseline draws that Send at or above an earlier journal row live, and its reload draws it at its journal place.
 Only this baseline case expects the wrong order.
-It must still show the stored Send once, with its exact words and source.
-Its `orderInversions` in `report.json` must record an inversion before reload and another after reload.
+It must still show the stored Send once, with its exact words and source, and its move on the reload is the same defect, so the baseline is not failed for it.
+Its `orderInversions` in `report.json` must record at least one inversion, before or after the reload.
 The head rejects every inversion, including this one.
 The other inputs use Envoy's delivery API and the runtimes' native input and extension APIs.
 The Oh My Pi cases cover all 45 indexed custom kinds, 28 additional kinds from pinned writers, and the historical `native-legacy-probe`.
@@ -151,8 +152,25 @@ The driver finds its `message.created` card in Claude's journal by the message I
 On head, the wire and the rendered row must show the exact source heading, live and after reload.
 Both must match the journal card's author, issue, kind, and exact body.
 The Claude picture case sends a synthetic image through the fresh bridge's private Unix socket.
-It checks the native user image block, the wire's `[image]` part, and the rendered placeholder.
-It checks Claude's startup attachments in the opening replay because the bridge needs a first prompt to start Claude's channel.
+No record of the plugin's names that inbox line, so on the head the case expects its whole event, its words and `[image]`, under `sender not recorded: Claude Code, Legion, a person, another session, Dispatch, a notice or a program the session runs`, and on the baseline the person's row of the same words.
+A person's own picture comes through the live view instead, in the case `user picture (Dispatch Send)`.
+The driver writes a line with a marker in the composer, attaches the fixture PNG through the composer's file input, and presses Send in Dispatch's Send mode.
+The composer uploads the PNG as an artifact of the session and adds its line after the words, `![conversation-picture.png](dispatch://agent/<session>/artifact/<slug>@v1)` (`uploadedFileText`), and Dispatch stores the words and that line as the Send's body.
+The plugin reads the picture back from Dispatch and writes the Send to the pane as the body's text and one image block (`withDeliveredPictures` and `claudeContentBlocks`).
+The case takes Claude Code's row of the Send by that image block and by text that says the body's words, with or without the picture's line (`pictureSendRow`).
+Live and after reload, the session's row must be drawn as the person's row under the Send's stored message (`dispatch:<id>`), from a frame that holds the row's text and then `[image]`, which the publisher keeps for older viewers.
+Dispatch's own copy of the Send must not be drawn beside it.
+The row draws the picture's line as the picture, which has no words; the head's web draws the picture again in the place of `[image]`, so its drawn words are the body's words without that line, and a web that predates that (`--older-dispatch`, or a baseline's plugins, which send no picture) draws them and then `[image]`.
+The baseline expects the same row (`shown`).
+At [main `b29a7d9a`](https://github.com/cybermonklabs/legion/commit/b29a7d9a77a56035638243b50edeec6829a8f2cc), the plugin tags the pane's row with the Send by its text without the picture's line ([`observe`](https://github.com/cybermonklabs/legion/blob/b29a7d9a77a56035638243b50edeec6829a8f2cc/packages/claude-envoy/src/user-turn-router.ts#L801-L838)).
+Its publisher writes the image block as `[image]` ([`conversationParts`](https://github.com/cybermonklabs/legion/blob/b29a7d9a77a56035638243b50edeec6829a8f2cc/packages/pi-shared/src/agent-stream.ts#L423-L427)), and its web lets such a row take the stored copy's place ([`turnSaysBody`](https://github.com/cybermonklabs/legion/blob/b29a7d9a77a56035638243b50edeec6829a8f2cc/packages/dispatch/web/src/features/agent-view/conversation.ts#L724-L741)).
+The stack's Claude Code is a stream-json session under the bridge, with no terminal a person types into, so no case types a picture at Claude Code's terminal.
+On the head, the Oh My Pi picture and the picture Send also require the row to draw the picture's bytes, a loaded `img` in each `agent-image`, live and after reload, since the row's words stand also where a picture draws its failed state; the inbox picture shows as an event with `[image]` and no picture.
+A turn the read scrolls into view or opens a fold of is read once each picture it draws has loaded or drawn its failed state, in the element the window draws the turn as then, so a turn the window draws again waits on its new element's pictures; a picture still loading at the read's bound fails the read, naming its turn (`ConversationPage.rows`).
+`A drawn turn's picture is read once it has loaded, however long that takes, ...` and `A drawn turn whose picture failed is read at once in its failed state, ...` check that wait.
+The Oh My Pi picture's row is likewise its words alone on the head's web and its words and `[image]` on an older one.
+``A person's picture Send is the session's row under the Send's stored message, its words alone on a web that draws the picture and with `[image]` on one that does not, never beside Dispatch's own copy``, ``A person's picture is drawn as its words alone on a web that draws the picture in its `[image]` part's place, and with that part on one that does not`` and `A picture Send's row in Claude Code's journal is a person's row whose text says the Send's words and that holds an image block` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) check how the case judges the drawn row and how it takes the native row.
+The driver checks Claude's startup attachments in the opening replay because the bridge needs a first prompt to start Claude's channel.
 The runner creates its synthetic skill in a private copy of the Claude Code fixture plugin for that run.
 It checks a `task_reminder` and the post-`/compact` `invoked_skills` as distinct attachments.
 Claude Code writes a task reminder at a cadence of its own, so the case takes the first written between the queued turn's Bash result and its queued input, and where none was written there the phase's first, and fails only on a phase that holds none (`taskReminder` in `lib/live-conversation-scenarios.ts`).
@@ -176,22 +194,71 @@ It records the interruption but not the model output.
 Without a gateway URL, the driver tries an abort and `/retry`.
 The case fails if the transcript contains no reminder.
 
+The regular run also causes the question kind, Claude Code's `AskUserQuestion` (`claudeQuestionScenario` in [`lib/live-conversation-terminal-cases.ts`](../lib/live-conversation-terminal-cases.ts)).
+The stack's Claude Code is a stream-json session under the bridge, and Claude Code 2.1.310 offers that tool only in an interactive session, so the case runs in the driver's own Claude Code terminal: the pinned CLI in a pseudo-terminal past its start dialogs (`startNativeTerminal` in `lib/live-conversation-native-terminal.ts`), the one the earlier-turns steps type `!` commands into.
+For this case the terminal runs on the served stack's model, as the stack's own sessions do: `ANTHROPIC_BASE_URL`, the key in `SESSION_DELIVERY_MODEL_KEY_FILE` (by default `/var/run/model-gateway-key/key`) and `SESSION_DELIVERY_MODEL` (by default `claude-haiku-4-5`), in place of its loopback stand-in (`servedModelProvider`).
+The person asks the model to call `AskUserQuestion` once with two single-choice questions, and answers both through Claude Code's own form in the terminal, as a person does.
+Claude Code writes the call's row to the session's transcript only once its form is answered, so the driver reads the form from the terminal's screen, a headless emulator of the terminal (`@xterm/headless`, as the Codex driver reads its terminal): Return on each question's highlighted first choice once the form shows that question ("Enter to select"), then on `Submit answers` once it shows its review page ("Ready to submit your answers?"), each page as `formPage` reads it.
+Each page takes one Return, so each press after the first waits for the form to draw its next page; a Return the form never takes fails the case at its bound, naming what the terminal shows (`answerQuestionForm`).
+Only the form drawn last counts, from its tab bar's `Submit →` on, so the questions' words in the prompt above it are no page.
+The call and its answer are then confirmed from the transcript: the call must ask exactly the two questions the prompt gave, with their choices, in order, and the answer must be no error (`is_error`), written after the driver pressed `Submit answers`, and name each choice the driver chose, so a refused call answered at once fails.
+The turn must then end before the earlier turns' `!` commands, as the paste cases below wait.
+The call's card must be headed `Question from the agent` and the first line of the prompt's first question, the call's frame and the form its opened card draws must hold both of the prompt's questions with their choices, in order, so a page that draws the first question alone fails, and the answer's card must hold the tool result's words (`questionCases`), live, after a reload and in the earlier turns behind `!` commands; with `--main-reference`, as `main` draws them.
+A model that answers without calling the tool fails the case, naming the prompt, the session's answer, what the terminal shows and the code of Claude Code 2.1.310 that decides whether a session offers the tool.
+A missing `ANTHROPIC_BASE_URL` or an empty key file fails the case before the terminal starts.
+Its reports in `report.json` are the phase `Claude Code terminal question`, with the kinds `question call`, `question result` and `the model's window`, and that phase's `Load earlier turns`.
+The window report reads the terminal session's own transcript.
+The terminal's screen before the prompt, at each press and at its stop, and the session's transcript, stay in the evidence directory's `claude-question/` (`terminalEvidence`).
+`A question case holds the call to the questions and choices the prompt asked, ...` checks the case; `The question form is answered once on each page as the terminal draws it, ...`, `A question page the form takes a while to leave is pressed once, ...` and `A question answer fails where Claude Code refused the call, answered it before Submit answers, answered without the tool, asked other questions, or names no choice chosen` check the answer; `The question form's page is read from the terminal's emulated screen: ...` checks the form's pages, and `A terminal on the served model takes the stack's base URL, key file and model, and refuses a missing URL or an empty key` the model's settings.
+
+A tool card's expected title comes from the session's own record of the call, never from the frame the view drew: a shell call's is Claude Code's description of it, else its command's first line, and Oh My Pi's intent of it, else the tool's name (`bashTitle` in `lib/live-conversation-scenarios.ts`).
+The frame must carry that title and the card must show it after the kind's words; a frame and a card that agree on another title fail.
+`A tool card is judged by the header that names its call, ...` and `A shell call's expected title comes from the session's own record: ...` check it.
+
 Read `report.json` for the native journal line and ID, the settled wire IDs, the rendered row count and content digest, the source, and the order.
 For each event, the driver checks the ordered wire parts and matches the visible source and exact body in the sender-styled row.
 If an attachment contains no conversation words, the driver expects a source with no body.
 For the event over 16,000 characters, it checks the initial folded preview, opens the disclosure, and compares the entire body through the final words, live and again after reload.
-Before each read of the rows, it opens each folded reasoning part, whose words a web that folds a finished one draws only while it is open; a web that never folds one has none to open.
+Before each read of the rows, it opens each fold whose words the web draws only while it is open: each folded reasoning part, each folded run of calls and each fold of a call's card where the phase checks a call, and each folded event row of a case, a compaction's among them.
+A web that never folds one of them has none of it to open.
+Where the thread holds a turn undrawn in its place, the driver scrolls that turn into view and reads it once it draws, and fails, naming the turn, where it draws anywhere but that place among the thread's turns.
+It opens such a turn's folds with a click in the page, each only once the fold has client rects, is enabled and is what the pointer finds at its centre, the checks Playwright waits on before its own click, and a fold that still fails one at the read's bound fails the read, naming the turn and the check.
+A turn drawn with such a fold still closed, as one the window drew after the browser's clicks looked, is opened the same way before it is read.
+A compaction's opened summary can quote earlier rows: a case is matched by its own row's id, and a compaction's row, known by its frame's `eventKind`, is never another case's row of the words it quotes.
 The person's message still uses the person row, and each stored Dispatch Send appears once.
 The exclusions are the synthetic raw metadata, complete system prompt, image bytes, tool bookkeeping, and, on the baseline, a slash command's output.
 On the head, the output of the bridge's seeded `/rename`, `/effort high`, `/usage` and `/compact` each shows under `Claude Code command output` with its words and no tags, after the command's echo; the baseline must omit each one.
 New Dispatch-first journal markers store the instructions inserted into the conversation; readers still show the source for older markers with no body.
 The fixture's provider-input hook independently records the session, turn, request and digest of the actual inserted instructions.
-For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited.
+For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited: the first delivery the bridge logs after the send, which names the plugin's own inbox line rather than the event, and the case fails where the bridge logs another with it.
+
+Once a session's last phase is judged, the driver judges every case of that session's phases again in the earlier turns: the Oh My Pi session after its Legion-managed inputs, the legacy session after its resume, and the Claude Code pane after its followed issue.
+The session first writes one row more than the replay keeps messages (`AGENT_STREAM_LIMITS.historyMessages`, 200), none of them a turn, as [Event rows older than the replay](#event-rows-older-than-the-replay) pads: 201 visible Envoy cards through the test extension's `/conversation-history-cards` in each Oh My Pi session, and 201 `/effort` commands in the pane (`padWithCards` and `padWithEfforts` in `lib/live-conversation-scenarios.ts`).
+The driver opens the view only then.
+Each case must be absent from the opening replay, then drawn once from the pages "Load earlier turns" reads back to the session's start, under its sender with its words, above every row the replay drew and in journal order with every other case of the session, and again after a reload.
+Before any press, Dispatch's own copy of a stored Send counts as no row of the Send unless a frame of the session's row of it takes the copy over, on the head's web and on `main`'s alike.
+Each case takes its native row from the rows its own phase's check read (`earlierTurnsCases` in `lib/live-conversation-check.ts`), so a later row of the same words is never taken for it.
+An Oh My Pi reply's case names its row by the id the stream gives the reply its turn selected, `a<timestamp>` on `main` as on the head (`piAssistantId` in `lib/live-conversation-scenarios.ts`), so another reply of the same words is that reply's row, while a row of its words under an id no reply of the session has still fails it (`An Oh My Pi reply's case takes its row by the id its stream gives the reply its turn selects, ...`).
+A failed native operation of its phase fails it here too, and a failed padding fails every case of the session.
+The busy Send, which the pinned baseline draws above an earlier row live, is expected at its journal place there, since those observations read the replay and its pages alone, where the baseline draws a stored Send at that place.
+Each session's `earlier turns` report records, for the opening replay and after the reload, the presses, whether they reached the session's start, the rows the opening drew and the size of the replay it opened on (`replay`: its frames, its messages and their bytes as JSON, `replaySize`), and the padding's rows, characters and model calls.
+The control of this step is the head with [`testdata/history-page-omits-python.patch`](../testdata/history-page-omits-python.patch) applied to `buildHistoryPage` in `packages/pi-shared/src/agent-stream-history.ts`, so that a history page leaves out the Oh My Pi Python execution and keeps every other row.
+Run from a scratch checkout of the head with the patch applied, so that the stack builds the plugins from it, the regular proof must exit 2 and fail the Python execution case of `Oh My Pi, Load earlier turns`, and no other case of that phase:
+
+```sh
+git apply scripts/e2e/testdata/history-page-omits-python.patch
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM"  # expect exit 2
+```
+
+`Each phase's cases are judged again in the earlier turns from that phase's own rows, a baseline's Send out of order live there in its place` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) (`earlierTurnsCases`) takes two phases that reply in the same words and requires each case's row from its own phase's rows, its carriers too, a baseline's out-of-order Send expected in its place, and each case with its own phase's failed operation.
+`The replay's size counts the frames and messages the opening replay carried, and their bytes, and no live frame or page` (`replaySize`) counts a replayed message and plan frame, and neither a live frame nor a page's.
+
 Exit 1 proves the baseline: the expected omissions, old user attribution, ordering defect, and ordinary checks hold live and after reload.
-The old user attribution checks include the task notification, both Pi Legion turns, the Claude bridge prompt, and the followed-issue card.
+The old user attribution checks include the task notification, both Pi Legion turns, the Claude bridge prompt, the Claude picture the driver writes at the bridge's inbox, and the followed-issue card.
 The pinned release must show their native text as a person message, not omit it.
 For the followed-issue card, the pinned release puts the whole card in a person row without a source heading.
 The head must show the exact event heading and journal-derived ID for each.
+The ordinary checks include each Dispatch Send, the person's picture Send among them, which the baseline must draw once as the person's row under its stored message.
 With `--main-reference`, exit 0 means each case is drawn as `main`'s own web app draws it ([Old clients](#old-clients)).
 Exit 2 means the proof failed.
 A missing witness, unexpected attribution, browser or stack error, or failed head assertion produces exit 2.
@@ -199,6 +266,11 @@ A missing expected ordering defect in either observation also produces exit 2.
 The driver saves `head-trace.zip` or `baseline-trace.zip` in the directory it prints, even when an assertion fails.
 The trace contains synthetic session data, not production data.
 Do not attach the raw stack directory or its credentials.
+
+Each phase that runs a session on the served model reports that session's window (`windowReport` in `lib/live-conversation-check.ts`): its largest prompt in input tokens, and each turn its model refused for the window, which fails the phase, since a run with such a refusal proves only what happened before it.
+After the stack stops, the run reads every transcript under the stack's `sessions` directory the same way (`sessionWindows`): each refusal fails the run, naming the transcript, the error record's line and the line and first words of the input that opened the turn, and `report.json` keeps each transcript's largest prompt as `sessionWindows`.
+A refusal is Claude Code's API error row (`isApiErrorMessage`, whose words say `Prompt is too long`), an Oh My Pi reply that stopped on an error, or a Codex `task_complete` with an error (Codex keeps its `error` events out of the rollout), whose words name the context window; any other error is no refusal.
+`A session's window: its largest prompt, and each turn its model refused for the window, ...` and `The stack's session windows are read from every transcript under its sessions directory that records a model call, ...` check it.
 
 ## Focused Claude Code attachment proof
 
@@ -226,7 +298,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments
 Both sides use the CI pin, Claude Code **2.1.311**, and the same scripted loopback model responses.
 The scripts return text and native tool requests to Claude Code; they write no journal rows or conversation frames.
 On exit from either profile, the stack stops its client sessions, then stops the loopback Claude model provider and waits for it to exit.
-The baseline builds both plugins and the web app from `ea1a15a6dd7ff40fe98228008d979e5071fe235e`.
+The baseline builds both plugins and the web app from `b29a7d9a77a56035638243b50edeec6829a8f2cc`.
 The regular proof above keeps its own inputs and cases.
 
 | Profile | Native append | What makes Claude Code write it |
@@ -257,6 +329,8 @@ It checks both groups again after reload.
 The baseline must omit these rows even though the same native appends exist.
 Both profiles also require a real `prompt_snapshot` append and check that it stays off the wire and page.
 Private path fields stay out of the public text.
+Once both groups are judged, the driver judges every case of both again in the earlier turns (`Claude Code native (<profile>), Load earlier turns`), as [the regular proof](#live-conversationts) does: the pane writes 201 `/effort` commands, and each case must be absent from the opening replay, then drawn once from the pages "Load earlier turns" reads back to the session's start, and again after a reload; the `prompt_snapshot` stays off the wire and page there too.
+Each attachment case's receipt is its first group's alone, so the receipt counts each append UUID once.
 
 Each run prints the directory holding `<head|baseline>-native-<plan|normal>-trace.zip` and `<head|baseline>-native-<plan|normal>-receipt.json`.
 The receipt records the reported binary version, whether it matches the exact pin, and whether the exact append UUIDs were observed.
@@ -268,6 +342,7 @@ The terminal waits for the fixture server to list its resource before it types t
 The model stand-in only replies to that prompt if Claude Code includes the resource text in its request.
 The headless bridge does not use the terminal's resource catalogue.
 Calling `ReadMcpResourceTool` through the bridge returns a tool result, not a resource attachment.
+Its cases are judged again in the earlier turns behind 101 `!` commands, each of which writes two rows the view draws (`padWithBashCommands`); every terminal fixture turns off `respondToBashCommands`, so no `!` command asks the model, and the padding fails on an assistant row written meanwhile.
 
 The `normal` profile primes a native Oh My Pi journal with `bash` and `write` using a synthetic provider bound to `127.0.0.1`.
 A second Oh My Pi process resumes that journal with the selected release's packed Envoy plugin, a changed system section, and `read` added.
@@ -279,6 +354,19 @@ On the baseline, the same native journal appends occur, but the two rows are abs
 Both runs check live frames and replay after reload.
 They require the private section name and words and the three state records to stay off the wire and page.
 The receipt records the provider request count and added tool names, not the private section.
+Its cases are then judged again in the earlier turns (`Oh My Pi native append-only context, Load earlier turns`), back to the session's start and again after a reload, on the head and the baseline, whose `main` answers history pages.
+The resumed session keeps its roster: its scripted provider answers, after its two turns, 101 padding prompts, each its own words and a reply of its number (`appendixAnswer` in `lib/live-conversation-native-pi.ts`), and refuses any other request, so the 202 rows they write push every case out of the replay on both sides.
+Those padding turns are the scripted provider's alone, so they are the one padding whose model calls are expected (`earlierTurnsPhase`'s `scriptedTurns`), and the padding fails unless that provider answered each prompt.
+`The native Oh My Pi appendix's scripted provider answers each padding prompt in turn after its two turns, and refuses any other request` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) checks that provider.
+The kinds it checks, each now judged in "Load earlier turns" by this phase, and whether another run reads that kind there too:
+
+- `system-prompt-change` (`The system prompt changed.` under `Oh My Pi runtime`): no other run.
+
+- `additional-tools` (`Added tools: read.` under `Oh My Pi runtime`): no other run; the regular proof's `runtime tool roster notice` is the other kind `tool-roster-notice`.
+
+- The state records `system-prompt`, `system-prompt-digest` and `openai-responses-prefix`, each withheld: no other run; the regular proof's withheld `instruction-section-notice` is another kind.
+
+- The assistant reply after the resume (`assistant order control`): the regular proof's Oh My Pi replies are judged in its earlier turns too.
 
 ## Native file and directory mentions
 
@@ -297,6 +385,7 @@ The browser joins each mention to its distinct native attachment UUID.
 It checks relative names, exact public text, the picture placeholder, folding, truncation, neighboring replies, and order live and after reload.
 Whole-page and all-frame checks exclude all four absolute attachment paths and the PNG bytes.
 The shared terminal's resource and instructions cases run too.
+The mention cases are judged again in the earlier turns behind `!` commands, as the resource cases are, with the same whole-page and all-frame guards.
 
 Each run writes `<head|baseline>-native-mentions-receipt.json` and `<head|baseline>-native-mentions-trace.zip`.
 The receipt includes the model-admission result, attachment UUIDs, and privacy-check counts without copying private content.
@@ -313,6 +402,9 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --claude-stop       
 A bridge prompt starts one foreground Bash call that sleeps, and once the call runs the driver presses the live view's own Stop, waits for `The turn stopped.` and for Claude Code's own `[Request interrupted by user` row in its journal.
 The head must show that row under `Claude Code` with its exact words, between the stopped call and the next reply, live and after reload; the baseline must draw it as the person's own message.
 The baseline builds the plugins and the web app from [main at #7231](https://github.com/cybermonklabs/legion/commit/f038551e7c3440bf5c3a087b4471834a6b65f95a), since the regular proof's pinned revision has no Stop, and each run writes `<head|baseline>-claude-stop-trace.zip` and `report.json`.
+The cases are then judged again in the earlier turns (`Claude Code live view Stop, Load earlier turns`) behind 201 `/effort` commands in the pane, back to the session's start.
+A baseline whose plugins predate [main `5f38fc74`](https://github.com/cybermonklabs/legion/commit/5f38fc74b966fd82f7a4f125c4661574a24e112e), the first whose sessions answer history pages, as #7231's do, expects no press to read a page and every case missing there (`servesHistoryPages` in `lib/live-conversation-scenarios.ts`, from `git merge-base --is-ancestor`).
+`A host that answers no history page draws no case in the earlier turns` (`earlierTurnsCases`) and `Plugins answer history pages where they are built from the first revision that does, or a later one, and an unknown revision is refused by name` (`servesHistoryPages`) in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) check both.
 
 ## Claude Code commands from Dispatch
 
@@ -325,6 +417,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --claude-commands   
 
 The person sends a Dispatch Send whose whole text is a `<local-command-stdout>` block of the driver's own words, and then picks another model in the live view's model picker (or posts the picker's own `/model` line where the page offers no other model); the head must show the Send as the person's own row with its Dispatch tag and exact words, and Claude Code's `/model` output under `Claude Code command output`, in their places, live and after reload.
 The baseline's session draws neither, so both cases expect `missing`; its page still shows Dispatch's own stored copy of the Send, which that case does not count.
+Both cases are then judged again in the earlier turns behind 201 `/effort` commands, which are local commands, so no turn runs on the model picked; the baseline expects them as the Stop's does.
 
 ## Event rows older than the replay
 
@@ -352,7 +445,7 @@ The terminal runs the stack's own Claude Code (`bin/claude`), with `BUN_INSTALL_
 
 While each phase writes its padding, the step counts the Pi journal's replies, the pane journal's replies and the stand-in's requests, and fails on any.
 Each target must be absent from the opening replay, with no row and no frame of it.
-The driver then presses the thread's own "Load earlier turns", at most eight times, until the thread draws each target or a page names no older one.
+The driver then presses the thread's own "Load earlier turns" back to the conversation's start, at most eight times, and an observation whose presses stop short of the start fails.
 It captures each history page the thread reads (`/stream/history?before=`, not the probe), so each target is checked against the page frame that drew it.
 Each target must be drawn once, under its sender with its exact words, above every row the opening replay drew, and in journal order with the other targets.
 A row the opening replay drew is one a frame of that replay drew, under the frame's id or the stored Dispatch message it takes over (`dispatch:<id>`): Dispatch's own copy of a stored Send whose turn the replay does not hold is no such row, and the pages place it.
@@ -402,7 +495,7 @@ A baseline of `--copied-rows` with another focused step names `--plugins-from`, 
 
 ## A row's sender from its delivery
 
-`--sender-origin` runs the native Codex **0.154.0** producer, the stack's installed Codex plugin, the real listener/NATS/Dispatch path, and one Chromium view.
+`--sender-origin` runs the native Codex producer of the release `.codex-pin` names, the stack's installed Codex plugin, the real listener/NATS/Dispatch path, and one Chromium view.
 It owns separate terminal and app-server installations; it does not use `Rig.codex` as producer evidence.
 The stack still prepares its Codex marketplace and stand-in for the other scenarios, whose interfaces are unchanged.
 The regular stack's Oh My Pi and Claude Code startup still needs its normal model settings.
@@ -412,18 +505,21 @@ Codex's realtime auth prerequisite gets only a fixed synthetic local `experiment
 Select the unmodified native binary, or its npm launcher, explicitly:
 
 ```sh
-export SESSION_DELIVERY_NATIVE_CODEX="/absolute/path/to/codex-0.154.0"
+export SESSION_DELIVERY_NATIVE_CODEX="/absolute/path/to/codex"
+export ANTHROPIC_BASE_URL="$MODEL_GATEWAY" SESSION_DELIVERY_MODEL_KEY_FILE=/var/run/model-gateway-key/key
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --web-dist "$HEAD_WEB" --sender-origin             # expect exit 0
 bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --web-dist "$HEAD_WEB" --sender-origin --baseline  # expect exit 1
 ```
 
 `--native-codex PATH` overrides `SESSION_DELIVERY_NATIVE_CODEX`; otherwise the driver tries `LEGION_TEST_CODEX`, then `codex` on `PATH`.
-It resolves an npm launcher to the actual Linux executable and refuses any version other than `codex-cli 0.154.0`.
+It resolves an npm launcher to the actual Linux executable and refuses any version other than the release `.codex-pin` names.
 Keep the existing loopback `LEGION_TEST_PG_DSN`, `TMPDIR`, `SESSION_DELIVERY_OMP`, stack model settings and optional five `SESSION_DELIVERY_*_BIN` inputs described above.
+The head run's terminal cases below also need the served model's `ANTHROPIC_BASE_URL` and `SESSION_DELIVERY_MODEL_KEY_FILE`, and optionally `SESSION_DELIVERY_MODEL`; the head run refuses to start without an absolute `SESSION_DELIVERY_OMP`.
 `--web-dist` uses the supplied dashboard without rebuilding it.
 For a different plugin build, use `--plugins-from REV`; the default full head check has no case filter or assertion switch.
+The head run writes `head-sender-origin-report.json` and `head-sender-origin-trace.zip` in the directory it prints; the terminal cases' phases are `Claude Code terminal senders from the person` and `Oh My Pi terminal senders from the person`, each with its `Load earlier turns` phase and its `the model's window` report, and their screens and transcripts are in `terminal-senders/claude-code/` and `terminal-senders/oh-my-pi/` under that directory.
 
-[`live-conversation-sender-origin.ts`](../lib/live-conversation-sender-origin.ts) selects the native scenario and the Claude Code pane cases.
+[`live-conversation-sender-origin.ts`](../lib/live-conversation-sender-origin.ts) selects the native scenario, the Claude Code pane cases and, on the head, the terminal cases of [`live-conversation-terminal-cases.ts`](../lib/live-conversation-terminal-cases.ts).
 [`live-conversation-native-codex.ts`](../lib/live-conversation-native-codex.ts) installs the already packed `<dirname(rig.manifest)>/codex-market` with native marketplace/plugin commands.
 It passes only the private config file path `<rig.cc.home>/config/envoy.json` as `ENVOY_CONFIG_FILE`, without reading or reporting its credentials.
 Each installation has its own `HOME`, `CODEX_HOME` and sibling process `TMPDIR` beneath the caller's scratch volume.
@@ -446,7 +542,8 @@ The first native prompt must produce the real SessionStart record and exactly on
   A separate native `exec` creates a thread, which the native app-server resumes for a later whole delegation block.
 
 - Native realtime covers an ordinary handoff, a handoff into a held running turn with the same native turn id, and an explicit stop after a completed input transcription with no handoff.
-  Codex itself must submit the last case's complete `transcript_tail_flush` delegation.
+  Codex itself must write the last case's complete `transcript_tail_flush` delegation.
+  Codex writes that turn to the rollout alone, with no `turn/started` or `turn/completed` (`codex-rs/core/src/realtime_conversation/transcript_tail.rs:83-84` at rust-v0.171.0), so the driver takes a turn the app server never started as ended at the rollout's `task_complete` (`nativeTurnEnd` in [`lib/live-conversation-native-codex.ts`](../lib/live-conversation-native-codex.ts)).
   All unmatched whole delegation inputs without a client id or delivery signal require exactly `sender not recorded: a realtime delegation or an app-server input`.
   Session source, settings sequence, active realtime state and the words alone are never accepted as a separating signal.
 
@@ -454,10 +551,23 @@ The first native prompt must produce the real SessionStart record and exactly on
   Its native `/effort` commands supply history padding without model calls.
   Each command is sent once the pane has settled, and one the pane refuses busy (`session_busy`), as a turn began after it settled, is sent once more when the pane settles again; a second refusal fails the run, naming the busy answer and the counts of each delivery that reached the pane more than once, as a bridge that redelivers a Send leaves the pane busy.
   A bridge can deliver one Send or the card more than once: each transcript row that carries it must be drawn by one row of its own, never by two and never beside Dispatch's own copy of the Send, and each row that carries a Send as the person's own, live, after a reload and in the earlier turns; a carrier no row draws fails ([`lib/live-conversation-sender-origin.ts`](./lib/live-conversation-sender-origin.md#liblive-conversation-sender-origints)).
-  Each pane case's report records, as `evidence.delivery`, the delivery's id, the bridge's deliveries of it, a Send's accepts in `dispatch.log` and the transcript rows that carry it, and no count fails the case by itself.
+  Each pane case's report records, as `evidence.delivery`, the delivery's id, the id of each inbox line the plugin wrote that put in a row carrying it, which the bridge reports with the row's uuid to an inputs watch the step holds on its inbox from the start and again after the restart (`watchPaneInputs` in `lib/live-conversation-runtime.ts`), the bridge's deliveries of those lines, a Send's accepts in `dispatch.log` and the transcript rows that carry it.
+  The check asks for the count of the bridge's deliveries of each Send, so a Send whose count is unknown, where the watch mapped fewer of the rows that carry it to an inbox line than carry it, fails each of its reports, naming both numbers (`countedReports`); no other count fails a case.
+
+- On the head, the person then pastes three whole blocks, the card the pane took, a realtime delegation block and a Claude Code command-output block, into an interactive Claude Code terminal and an interactive Oh My Pi, each in one bracketed paste, as a terminal pastes (`terminalSenderOrigin`).
+  Both run on the served stack's model, as the stack's own sessions do.
+  The Claude Code terminal is the driver's own, as the question case above starts it, with `permissions.defaultMode: "dontAsk"`, so a call that would ask the person's permission is refused at once: a card's `reply_with` names `envoy_send`, and a model that calls it in an interactive session holds the turn open on a permission dialog, which then takes the next paste (`terminalSettings`).
+  The Oh My Pi terminal is the release `SESSION_DELIVERY_OMP` names, its own terminal UI in a pseudo-terminal, with this run's pi-envoy and the test extension, in a `HOME` whose `.config/legion/envoy.json` is the stack's Oh My Pi's, so it registers with the served stack as that session does ([`lib/live-conversation-pi-terminal.ts`](../lib/live-conversation-pi-terminal.ts)).
+  Return goes only once the terminal shows the block in its composer, the whole text or the placeholder it stands in for a long paste: Claude Code's `[Pasted text #1 +12 lines]`, and Oh My Pi 18.18.6's attachment card, `📄 #1` in a frame with the block's first line and its line count (`pasteLanded`).
+  Each block must then reach the session as one input of exactly its words, by its transcript, within 60 s, or the case fails naming each input that did reach it, as a paste joined to a block the composer still held does (`reached`).
+  The turn it opens must end, by its transcript's end record, within 300 s before the terminal takes the next block; a turn still running then is interrupted with Escape, as a person stops it, and its case fails (`turnOver`, `pasteBlock`).
+  The screen before each paste, after its turn and at the terminal's stop, and the session's transcript, are kept (`terminalEvidence`).
+  Each block must show as the person's own row, under the id its plugin gives it (`u:<uuid>` in Claude Code, `u<time>` in Oh My Pi), with every word, live, after a reload and in the earlier turns behind padding that asks the model nothing: 101 `!` commands in Claude Code and 201 visible cards in Oh My Pi.
+  A Dispatch row of the same words is another input, never the block's row.
+  `A person's block pasted at a Claude Code or Oh My Pi terminal is judged by its own row only, ...` checks the case; `A paste has landed where the terminal drew its whole text or the placeholder ...` and `A person's paste at a terminal is one bracketed paste, ...` the paste; `A pasted block is confirmed from the session's transcript, ...`, `A terminal session answered an input once a reply after it ends the turn or the person interrupted it, ...`, `A terminal takes no input while a turn runs: ...` and `A paste step keeps the screen before the paste and after the turn, ...` its waits; and `A terminal phase keeps each screen it captures, ...` and `The Claude Code terminal's settings ask the model nothing for a ...` its evidence and settings.
 
 Every target is checked live and after reload, then again after it leaves the opening replay and the person presses the existing "Load earlier turns".
-The presses stop once the thread draws each target from its own native row (`stillUndrawn` in [`lib/live-conversation-check.ts`](../lib/live-conversation-check.ts)): a stored Send counts as drawn only once a frame of the session's row of it has come, since Dispatch draws its own copy of each Send whatever the session does.
+The presses go back to the session's start, as every earlier-turns phase's do ([Event rows older than the replay](#event-rows-older-than-the-replay)).
 Codex padding comes from a native turn whose local Responses peer returns 205 distinct assistant messages.
 The driver counts the actual native assistant rows and requires all their drawable message identities on the real plugin stream before reopening the thread.
 It never appends a rollout row or publishes a history frame.
@@ -505,14 +615,21 @@ bun test scripts/e2e/lib/live-conversation-sender-check.test.ts
 ```
 
 `Dispatch identity keeps equal words distinct and rejects duplicate message rows` feeds the actual assessor equal words with different Dispatch ids, duplicated ids and duplicated DOM rows.
+`A tool card is judged by the header that names its call, the case's kind and then the call's title, or its tool's name on a baseline's older plugins, and main's older card only on a run whose web may be main's` feeds the actual assessor an execute call's card as this checkout's web draws it, whose header names the call, calls it `Run` and then shows the call's title, and refuses it naming the tool, another call, other arguments, no output, no title, the tool's name where the call has a title, or another title.
+On a head run it refuses a call sent with no title, since this checkout's plugins title every call, with the tool's name where nothing better names it, and the case's shell call sent as `other`, with no kind or with a kind the web does not know, under the header the web draws for it and under `Run`; on a baseline, whose older plugins send no kind and no title, it passes the card under its tool's name and refuses it under `Run`.
+It passes `main`'s older card, which names no call and shows no title, only on an `--older-dispatch` or `--baseline` run, and refuses it on an `--older-dispatch` run of the head's plugins whose call names no kind or no title.
 `Literal terminal tags stay in their own native row and reject other tags, including a 1,000,000-character row within 1,000 ms` feeds the actual literal guard another row with the same tags and an intended row with an undeclared tag.
 It also checks multiline DOM whitespace against exact raw frame words, and bounds the forward text reader and assessor on at least 1,000,000 characters.
+`A native turn ends at its turn/completed, and at its rollout's task_complete only where the app server never started it` (`nativeTurnEnd`) takes a started turn as ended only at its notification, with its status, and a turn with no notification at its rollout's `task_complete`, failed where that names an error.
 `A frame's own literal words are its body part where it is a card that names its sender, and its one text part otherwise` (`frameBody`) takes a Send's words from the second part of the card it was taken as, under that card's `Envoy message from <sender>:` heading, and from a frame's one text part, finds none in a card under another heading, and still refuses the tags in a note of the card and in a frame of two parts that names no sender.
 `A stored Send's restored dispatch:<id> row keeps only its own literal words and refuses another Send's identity` feeds the literal guard and the assessor a reloaded Send's row, keyed by its stored message, and the same words under another Send's key or `data-dispatch-turn`, under an undeclared key, beside an undeclared tag, in a frame claiming that key, and under the Send's own native id naming another stored message.
 `Load earlier turns bounds the pages by the replay's own rows and refuses a reordered history row` draws the native layout, the opening's stored Send copies above the replay's rows, and requires every paged case at its place, then refuses a case out of journal order and one drawn among the replay's rows.
 `Load earlier turns refuses a stored Send left above paged rows older than it` leaves a Send's copy, and then both, where the opening drew them, above the older paged case, then draws a Send above an older reply that no case checks, and requires each refusal, and one for a Send's row that no frame of its native row draws.
+`Before any press of Load earlier turns, Dispatch's own copy of a stored Send that no frame of the session's row takes over is no row of the Send, on the head's web and on main's` counts no row for that copy, one row and a frame where the opening replay holds the session's row of the Send, and one row for the Send's words under a key of their own.
+`Load earlier turns presses back to the session's start, though every case is drawn before it` (`earlierTurnsProblems`) refuses an observation that stopped before the start.
+`A case's row is its own by its id and kind, never a compaction whose summary quotes its words` counts an event case once beside a compaction whose opened summary quotes it, on either web, and still counts another event of its words as the case drawn twice.
+`A turn the window drew after the browser's clicks looked, with a fold the read opens still closed, is opened before it is read` runs `ConversationPage.rows` on happy-dom's DOM over two drawn event rows with closed folds and requires the case's opened, its preview kept, and the other left closed.
 `Transcript order compares every pair of cases, and a bundle's items on their one line by their place in it` (`journalOrderInversions`) refuses an item of a bundled entry drawn below a later case, which a comparison of neighbours alone never makes, the entry's items drawn in each other's place, and a case drawn below every later case against each of them, and passes two cases of one line that name no item of it in either order.
-`Load earlier turns presses again while only Dispatch's copy of a stored Send is drawn, and stops once the session's row of it is` draws the opening's copy of a Send, which the assessor counts as the Send's row, with no frame of the session's row of it, and requires another press, then draws that row from the page that holds it and requires none.
 `Load earlier turns requires the session's replay rows of a baseline that answers no page too` (`earlierTurnsProblems`) refuses a baseline's view that drew only Dispatch's copy of a Send and none of the session's replay, and passes one that drew the replay and read no page.
 `A legacy Oh My Pi Envoy card takes the style of the web under test, not of its plugin` requires an old plugin's card as an event row naming its sender on the head's web and as the person's row on an older one, and refuses each other style and another sender.
 `A head event on an older web is its exact frame's row, heading first` takes that event's row with its words rendered as markdown, and refuses it without its source heading as its first line, with the heading after the words or run into them, from a frame without that heading, and in the other web's style.
@@ -525,7 +642,12 @@ It also requires a task notification whose words differ between the runs to show
 `On main's web, a head event is drawn once under its id, heading first` takes a compaction summary whose words that web renders as markdown, and refuses it drawn twice, its frame or its row under another id, and a first line that is not the heading alone.
 `Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers` passes a 200, a 101 and unrelated warnings, and refuses a 409, a 400, a 503, an error and a warning about a frame.
 `The older Codex host's step refuses each 4xx or 5xx answer in its part of Dispatch's log, and excuses a reference run's probe answers only as the driver excuses them` (`oldPluginRefusals`) refuses a 409 that Dispatch logs at INFO in the head run, even the probe's, and in the reference run excuses as many of its session's history 409s as the page saw the probe answered 409, and none where a page error, a probe answered 500, a failed probe or no probe answer stands beside them.
-`The older Codex host's step reads Dispatch's log only once the page recorded every history probe it sent, and names a probe still owed at its bound` (`settledOldPluginRefusals`) reads a log that holds the probe's 409 before the page records its answer and then its console error, and excuses the line once both are recorded, excuses it where both came before the read, and, at a bound already past, names a probe with no answer and counts an answer with no console error, and keeps the 409 refused.
+`The older Codex host's step reads Dispatch's log only once the page's document recorded every history probe it sent, and names a probe still owed at its bound` (`settledOldPluginRefusals`) drives the real page with the events of a Playwright page of its own: each probe's request, its answer and the answer's console error, and the main frame's navigation of a reload between two documents' probes.
+It excuses the reloaded document's 409 once the page records its answer and then its console error, and reports a refusal Dispatch writes only by then, so a step that read the log before its wait would miss it; it excuses the 409 where both came before the read.
+At a bound already past, it names a probe with no answer and counts an answer with no console error, and keeps the 409 refused.
+It owes nothing of the first document's probe, neither while it has no answer nor once it is answered 409 after the reload, and that answer, with no console error, excuses no line.
+`A turn read from its held place must draw where its placeholder stood among the thread's turns, or the read fails naming it` runs `ConversationPage.rows` on happy-dom's DOM over a thread whose window holds its second turn undrawn, which draws once scrolled into view: in its placeholder's place the read takes it there with its fold open, and drawn below the third turn the read fails naming it.
+`A held turn's fold opens only once a person could click it, or the read fails at its bound naming the turn and the check` runs the same read on a fold with no client rects, one `disabled`, one `aria-disabled="true"` and one whose centre another turn covers, and requires a failure at the read's bound naming the turn and the check it fails, then opens the fold where the pointer finds the fold itself, and one hidden at its first check and shown at the next.
 `A pending Send binds below the rows taken before it and above its own turn's rows` feeds the binding check (`bindingProblems`) an Oh My Pi Send bound below the context row the session wrote as it took the Send, then with the Send's reply below it, a Claude Code Send bound below the held turn's reply and above its own hook context and reply, and a Send the session never took bound below every row, and requires no refusal for any of them.
 `A binding refuses a replaced Send, a later turn above it and an older row below it` requires a refusal for another element bound in the Send's place or standing for it at the poll, a replacement with no record of the Send's own element binding it, a row written after the take above the Send, a row written before the take or drawn before the press below it, a row of the next turn below it, any row below a Send the session never took, a row that names no row of the journal, the Send's own take drawn again below it, and a focus that moved before the Send bound.
 `A waiting Send stands above a pending Send only if both wait and it was drawn first` passes an earlier Send, bound and still waiting, drawn above an Aside when the Aside binds, and refuses it once the session had taken the Aside by that binding, once the earlier Send was not drawn before the Aside's press, and once it stands below the Aside.
@@ -534,30 +656,34 @@ It passes a Send of the view whose stored message the page had not yet named, wh
 `The Codex host's revision is the checkout's merge base with origin/main, which a clone without it fetches by name` (`codexMergeBase`) clones an issue branch alone from a repository whose `main` moved past the branch's start, and requires that start and the fetched `origin/main`, then, for a checkout with no origin, a refusal that says the merge base is derived from origin's `main` and that the fetch failed.
 `The Codex host's revision is the merge base with origin's main of now, not with a stale origin/main` clones while `main` is older, moves `main` on and starts the issue branch from it, and requires the newer commit.
 `The driver derives the merge base for the older Codex host and an unnamed c-codex-history baseline, and only the baseline's failure names --plugins-from` (`driverMergeBase`) refuses a checkout with no origin, and one whose fetch succeeds but whose `HEAD` shares no history with origin's `main`, naming `--plugins-from` as the way round the fetch for a c-codex-history baseline and not for the older Codex host, which derives it whatever `--plugins-from` names, and derives none for a baseline the flag names, a head run or a run without c-codex-history.
-`A pasted card's case reads the pane's row written after the Send, never the card's own row` (`paneSendRow`) finds no row of the Send before the pane writes the paste, and refuses a row of its words written before the Send and the card's own row written again after it.
-`A pane Send's deliveries are counted from the bridge's logs, Dispatch's accepts and the transcript, and fail nothing by themselves` (`paneDelivery`) reads a `starts a turn` line before the restart and a `waits for the next step` line after it, a second accept attempt and a second row of the Send's exact words, and counts 2 of each, beside a row written before the press, a meta row and another delivery's lines, which it leaves out.
+`A pasted card's case reads the pane's row written after the Send, never the card's own row or a row the card's inbox line put in` (`paneSendRow`, `paneCardRow`) finds no row of the Send before the pane writes the paste, refuses a row of its words written before the Send, the card's own row written again after it and a row the card's inbox line put in again, which counts as the card's.
+`A pane Send's deliveries are counted from the bridge's logs of the plugin's inbox lines that carried it, Dispatch's accepts and the transcript` (`paneDelivery`) reads the two inbox lines of a Send the plugin wrote twice, a `starts a turn` line before the restart and a `waits for the next step` line after it, beside another delivery's line, with a second accept attempt and two rows of the Send's exact words, and counts 2 of each; it counts 1 for a Send written once, beside a line logged under the Send's Dispatch message, which names no line of the plugin's, records `unknown` bridge deliveries where a row that carries the Send has no line the watch mapped, and records no accepts for a card.
+`Each report of a pane Send whose bridge deliveries are unknown fails, ...` (`countedReports`, which the step calls on its reports) fails a Send's reports before and after the restart where two rows carry it and its watch mapped one line, naming both numbers, passes a Send carried by one row and a card whose count is unknown, and keeps each report's delivery as its evidence.
+`An inputs watch on the bridge's inbox maps each row an inbox line put in to that line's id` (`watchPaneInputs`) opens the watch on a socket that accepts it and reports an inbox line's row, a bridge prompt's row, a row of another watch and a card's row, and requires the two inbox lines' rows alone; `An inputs watch the bridge refuses fails, naming the refusal` requires that failure.
 `Each transcript row that carries a pane Send is drawn by one row of its own, as the person's` (`carrierProblems`) passes two carriers each drawn once as the person's row, and one drawn by the Send's own row under the view's key, and refuses a carrier drawn nowhere, one drawn twice, one drawn beside Dispatch's own copy, Dispatch's copy standing in for a second carrier the view hides, and one drawn as an event row.
 `A pane left busy after the bridge's deliveries fails naming each Send it redelivered and the busy answer` (`busyPaneFailure`) names the busy answer and the redelivered Send's id, bridge deliveries, accepts and transcript rows, and every delivery's counts where none was redelivered.
 `Case 4 counts a card that delivers the withdrawn Send as the Send entering the conversation` (`enteredConversation`) counts Oh My Pi's own row of the Send, its card naming the stored message or holding its words, and the pane's card holding its words, and not the later prompt, another Send's card or the handled attempt.
 `The driver's own live socket names a page build, as Dispatch requires of a person's socket` (`personLiveSocket`) requires `web_build=dev` on the socket the driver opens as the rig's person, and none on an agent's.
 `After a reload, case 2's Send stands below the peer's Envoy message, at its card` (`cardTakeOrder`, `namedOrder`) passes the Send drawn below the peer's message and above the reply to the card's turn and the row the driver wrote after it, and refuses it drawn at its press time, above the peer's message.
 `Case 2's Send stands above the first row the session wrote after its card, live and after a reload` (`cardTakeOrder`) refuses, live and after a reload, a Send drawn below the reply to the card's turn though above the driver's row, and one drawn as the last row, and judges the live order with no peer row where the peer's landing did not pass.
-`Where the driver's row is the first the session wrote after the card, case 2 names it once` (`cardTakeOrder`) takes Claude Code's `/effort` echo as both the first row after the card and the driver's row, passes the Send above it and refuses it below.
-`Case 2's Send stands below the last row the session wrote before its card, live and after a reload` (`cardTakeOrder`) takes a pane's rows with two event rows and the reply to the peer between the peer's message and the card, passes the Send below them, and refuses it drawn just below the peer's message, live and after a reload.
-`Case 2 fails where the thread draws a row near the card that no journal line keys, rather than drop a bound` (`cardBounds`, `cardBoundProblems`) draws the reply to the card's turn under an id `nativeLines` does not give, and refuses it by its id, with the Send above it and below it, live and after a reload.
+`Case 2's Send stands below the last row the session wrote before its card, live and after a reload` (`cardTakeOrder`, `cardBounds`) takes a pane's rows with two event rows and the reply to the peer between the peer's message and the card, passes the Send below them, and refuses it drawn just below the peer's message, live, under the key the page gave its press, and after a reload.
+`Where the driver's row is the first the session wrote after the card, case 2 names it once` (`cardTakeOrder`) takes a pane's rows with no row of the card's turn drawn, where Claude Code's `/effort` echo is both the first row after the card and the driver's row, passes the live Send above it and refuses it below.
+`Case 2 fails where the thread draws a row near the card that no journal line keys, rather than drop a bound` (`cardBounds`, `cardBoundProblems`) draws the reply to the card's turn under an id `nativeLines` does not give, and refuses it by its id, with the Send above it and below it, live, where no journal line names the Send's own key either, and after a reload.
+`Case 2 records both of the Send's bounds, naming the peer's message, the held turn's prompt or the driver's row where one bounds it` (`cardBounds`) records, on Oh My Pi, the peer's card above the Send and the reply to the card's turn below it, and the held turn's prompt above it where the peer's landing did not pass and the driver's card below it where no row of the card's turn is drawn, and on the pane the reply to the peer above it and the driver's `/effort` echo below it, each by its drawn id and its journal line where it has one.
 `Case 2's peer message must land in the journal between the press and the card, or the run is invalid` (`peerLanding`) takes a peer row between the two, and refuses, naming its line, one after the card and one before the press.
 `Case 2 reads the Send's take from its card in the journal and waits on no reply, whichever message the model answers` (`cardTakeJournal`) finds the Send's card and the peer's message in an Oh My Pi journal where the session took both in one turn, woke itself to read them and answered only the peer's message, and finds no take before the card is written after the restart.
 `Claude Code's pane holds case 2's Send once Dispatch has its accept, while the bridge logs only the peer's card ahead of it` (`paneHolds`, `bridgeWaiting`) takes a pane's log where the bridge logged the peer's card and no line of the accepted Send, refuses it before the accept and before the peer's line, and reads the Send's line after the peer's once the held call ends, and no waiting delivery in a started turn or in Claude Code's own stderr.
 `The task reminder case takes the queued turn's reminder, else the phase's first, says which, and fails only on a phase with none` (`taskReminder`) takes the phase's first reminder, as the phase's first, where Claude Code wrote none between the Bash result and the queued input, takes one written there over it, as the queued turn's, and finds none in a phase without one.
 `Each reply a held turn asked for and the session never gave is owed before the next case's hold` (`unansweredReplies`) finds case 1's held reply, which the session never gave, past the prompt that asked for it and a reply written before the call, and finds none owed once a later reply gives it.
-`The older Codex host's step counts frames named by their host's time, which the head's host never writes, from a host built from the merge base` (`oldHostWitness`) takes the merge base's `a<ms>`, `u<ms>` and `u<ms>:<tag>` frames, and refuses a run whose frames carry the head's ids (`msg_…`, `e:…`, a UserMessage uuid) and one whose host was built from another revision.
+`The older Codex host's step counts frames with a tool call that names no kind or a result that names no status, which the merge base's host writes and the head's never does, from a host built from the merge base` (`oldHostWitness`) takes a tool call and its result from the merge base's own committed frames, refuses a run of every frame the head's host publishes for the same rollout (`codexFixtureFrames`), and refuses one whose host was built from another revision.
+`The session's SessionStart contexts are a JSON hook's additionalContext word for word and a plain hook's output trimmed, in their order, and none of a hook that failed or printed nothing` (`sessionStartContexts`) reads a hook log in the stand-in's form, and takes the context of the plugin's plain `session-start` hook trimmed and the `additionalContext` of its JSON `dispatch-first` hook as it was printed, and none of a hook that printed nothing, a hook that exited 1 or a `PostToolUse` hook.
 These cases expose no assertion switch and leave the private-path, attachment, whole-DOM and all-frame guards in place.
 
 ### Local realtime backend
 
 [`lib/live-conversation-realtime-backend.ts`](../lib/live-conversation-realtime-backend.ts) supplies a loopback WebSocket peer for the native Codex realtime producer proof.
 No realtime model runs.
-Use the unmodified Codex **0.154.0** binary with `features.realtime_conversation = true`.
+Use the unmodified Codex release that `.codex-pin` names with `features.realtime_conversation = true`.
 Set `experimental_realtime_ws_base_url` in its isolated `CODEX_HOME/config.toml` to the `baseUrl` returned by `startLocalRealtimeBackend(evidenceDirectory)`, including `/v1`.
 This changes only the realtime address, not the ordinary app-server model provider.
 The server binds `127.0.0.1` on a kernel-chosen port and accepts native upgrades at `/v1/realtime`, including query parameters.
@@ -574,7 +700,7 @@ Arm one action before each native `thread/realtime/appendText`:
 
 - `arm("tail")` sends `conversation.item.input_audio_transcription.completed` with that message's exact text and no handoff.
   Start this session with `flushTranscriptTailOnSessionEnd: true`, wait for Codex to observe the transcript, then call native `thread/realtime/stop`.
-  Codex submits the remaining transcript with `source: transcript_tail_flush` after the stop.
+  Codex records the remaining transcript with `source: transcript_tail_flush` after the stop, as a turn of the rollout alone.
 
 Only `[USER] ` messages consume an action; `[BACKEND] ` result messages, function-call outputs, and model-response requests do not.
 Unarmed input triggers no server action, and a second pending arm throws rather than replacing the first.
@@ -588,6 +714,55 @@ Pair these frames with Codex's native `item/completed` rows rather than treating
 Always await `close()` in the owner's `finally` block: it stops all sockets and the listener, and reports client-protocol, send, or evidence-recording failures and any unconsumed action.
 Evidence appends are synchronous, so no writes remain buffered when it returns.
 Native voice stop closes only its socket; another native realtime session can connect until the owner closes the backend.
+
+### Step 6's driver
+
+[`lib/live-conversation-codex-stages.ts`](../lib/live-conversation-codex-stages.ts) drives step 6 as the `--codex-stages` mode of this driver, on a stack already served with `envoy-session-delivery.sh --serve --real-sessions --codex-plugins-from <first parent of #6995's merge>,<#6995's merge>`, whose banner names each input:
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-stages "$STACK_EVIDENCE" \
+  --dispatch "$DISPATCH_URL" --listener "$LISTENER_URL" --codex-thread "$THREAD" \
+  --codex-tmux "$TMUX -S $SOCKET" --codex-bin "$CODEX"  # expect exit 0
+```
+
+`$STACK_EVIDENCE` is the served stack's evidence directory, where the mode finds the thread's rollout, the plugin's state directory and inbox (`<PLUGIN_DATA>/codex-inbox/<thread id, URI-encoded>`), and writes `codex-next` and `codex-resume`; it takes no other step, starts no stack, and signs in as `--person`, `live-delivery` by default.
+On `main`'s plugin it sends an agent's card, hand-runs `codex queue` of words W and, once that line's turn ended, sends a person's Dispatch message of W, recording the `.queued` records' `afterByte` and both lines' byte offsets.
+Each line it makes while no turn runs is the first user message past the byte the rollout ended at just before it, taken once that line's turn ended (`putIn`), so the step finds no line by its words.
+
+No plugin puts two deliveries in one hook context, since each writes a line only once a hook took the one before, so the step delivers pairs, each delivery in a hook context of its own.
+Codex 0.171.0 runs a call's PostToolUse hook when the call returns with its result, and none for an `exec_command` that yields while its command still runs (`core/src/tools/context.rs:493-496`, `unified_exec.rs:141` and `registry.rs:1025-1042` at rust-v0.171.0; a later `write_stdin` poll runs it once the command ends, `write_stdin.rs:148-153`).
+So a pair (`deliverPair`) types a prompt of six commands, `sleep 20; echo <label>-<n>`, each to run as its own `exec_command` with `yield_time_ms: 30000`, so that each ends inside its call.
+That is the most Codex allows (`MAX_YIELD_TIME_MS`, `core/src/unified_exec/mod.rs:72` at rust-v0.171.0), and a call that names none yields at 10 s (`default_exec_yield_time_ms`, `core/src/tools/handlers/unified_exec.rs:113-115`), with its command still running and no hook until a `write_stdin` poll, which the prompt does not allow.
+Each prompt the step types goes with Return only once Codex's terminal shows it, read by its letters and digits as the composer wraps and frames it (`typePrompt`).
+Once the turn's first command is in the rollout, the pair sends the agent's card, waits until the inbox holds it waiting and then until a hook took it into `<inbox>/taken/`, and only then sends the person's Dispatch message and waits the same way, as the c-sender-origin run at `02ed0243` did, whose contexts carried card A, message A, card B and message B one each, at bytes 91186, 96040, 100658 and 105515.
+Each delivery is named by its id, the card by its listener event id and the message by its Dispatch message id, and its report records, in ms from the pair's prompt, when it was made, seen waiting and taken.
+Each part of a row that Codex marks as a hook's `additionalContext` is a hook context of its own (`pairContexts`), as the head's host names it.
+Of the hook contexts Codex records in the pair's turn, exactly one must carry each delivery's words and none the other's (`pairContextProblems`); otherwise that delivery fails, naming its id, the contexts that carry it and its timings.
+There are two pairs on `main`'s plugin; before the next plugin runs, `removeTaken(inbox, { card, message }, destination)` moves out of `<inbox>/taken/` the files of the second pair only, chosen by its deliveries' ids, never by their words.
+Each pair keeps, for each delivery, the one hook context part that carries it, by its row's byte and its place among the row's parts, and the hook contexts Codex wrote at the pair's prompt, ahead of it, as it writes the SessionStart contexts of a plugin that just started.
+
+It moves the thread to #6995's plugin (`codex-next`, then `codex-resume`, then Codex's prompt again), hand-runs `codex queue` and sends a card while idle.
+After each move it reads `codex-plugins.json`, which the stack writes after each install ([lib/session-delivery-codex.sh](./lib/session-delivery-codex.md#libsession-delivery-codexsh)), and the move fails, naming the commit the installed copy was built from and the stage's own, where those differ or the install failed (`installedPluginProblem`); the installed copy is a stage's build only where it holds every file of that build, byte for byte (`real_codex_holds_build`).
+Before the move to the head's plugin it drops the frames it captured: the head's host replays the whole thread once it starts, and the live view draws the thread from that replay, while the earlier plugins' frames name the same lines under ids of their own.
+On the head's plugin it delivers one pair and removes that pair's `taken/` files before the reading, so the head plugin's own records name them; then it types a line, hand-runs `codex queue`, sends a card and a person's message, and hand-runs that message's words before and after it, each within 30 s of it.
+Each line the step names is then a case (`stepSixCases`), under the sender the step expects; a pair's delivery that no one hook context carries has no line to build its case on, and a failed report stands for that case among the step's own reports.
+The card `main`'s plugin queued, the hand-run line of words W, and the hand-run line and the card of #6995's plugin each show their whole event under `sender not recorded: a person, another session, Dispatch or a notice`, and each hook context of `main`'s second pair under `senders not recorded: a hook, a person, another session, Dispatch or a notice`.
+Each SessionStart context of the head's plugin shows under `Codex hook`, each other card under `Envoy message from live-delivery-tester` with the card's words, and each other person's message as the person's Send (`dispatch:<id>`).
+The head's typed line and its three hand-run lines, the two of words X among them, show as the person's own rows of their words.
+A case names its line by the id the head's host gives it: a user message's item id, a hook context's row id and, for a delivery that context carries, the delivery's place in it.
+The cases are judged live and after a reload (`judgeLive`, which reads the head host's replay beside the live frames, `checkPhase`'s `liveReplay`): each drawn once, under its sender, with its words, and in rollout order.
+Then it pads past one replay with a typed prompt of 110 `exec_command` calls, each asked for `max_output_tokens` of 1, since each call's output enters the model's next prompt, and keeps the rows live, after a reload and from "Load earlier turns" back to the session's start (`s1-live.json` to `s6-earlier.json`, with screenshots, and `step6.jsonl`) for the step's reading of each row's sender.
+Last it opens the view anew and judges the cases again (`judgeEarlier`): no case may have a frame or a row in the opening replay, where a copy Dispatch draws of a stored Send counts once a frame of the session's row takes it over; a press of "Load earlier turns" must read a page, the presses must reach the session's start, and each case must be drawn from the pages above every row the replay drew; and the same after a reload.
+The size of each replay is recorded, in the `earlier turns` report and in each snapshot, and not judged: the step requires that its lines left the replay, which these absences show.
+The mode then reports the thread's window (`windowReport`), as the regular run reports each session's above; at c0855107, where the model chose that bound for 106 of the 110 calls, the thread's largest prompt was 33,168 input tokens.
+The mode exits 0 where each delivery of the three pairs landed in a hook context of its own, each case passed live, after a reload and in the earlier turns, the model refused no turn for its window, every operation passed and the page logged no error, and 2 otherwise.
+It writes `codex-stages-report.json`, which lists each case with its failures, and `codex-stages-trace.zip` in the directory it prints after `Evidence:`, and prints each case's verdict and failures.
+`Each delivery of a step-6 pair lands in a hook context of its own`, `A pair's hook contexts are counted by part, ...` and `A pair's taken files are removed by its deliveries' ids` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) check the pairs' verdict, that a row with two parts that each carry a delivery fails it and builds no case of it, and the removal.
+`Step 6's cases of the run at c0855107 pass on its rows, live, after a reload and in the earlier turns, each line under the sender the step names` builds that run's cases from what its operations knew and its rollout's lines of them ([`testdata/codex-stages/`](../lib/testdata/codex-stages)), and judges them with `judgeLive` and `judgeEarlier` on its snapshots' rows and frames of those lines, through a view that draws the snapshots one document after another.
+`Step 6's cases refuse a fact whose byte starts no line, a hook context's fact at a user message and a line's at a hook context, naming the case` (`stepSixCases`) requires each refusal by the case's name and the byte, and `A pair's delivery that no one hook context carries leaves its case unbuilt, and that case's report among the step's reports fails the step` the failed report in the reports the step judges.
+`Step 6's judgement fails a line drawn under another sender live, one lost after the reload, one drawn twice in the earlier turns and lines the opening replay holds, each under its case's name` requires those failures of `main`'s queued card drawn under the card's sender live, of the head pair's card gone from the reload, of the typed line drawn twice from the page, and of the last person's message and the hand-run line after it left in the opening replay, and no other case's.
+`A prompt typed at Codex's terminal goes with Return only once the terminal shows it, ...` checks the typed prompt.
+`A move whose plugin install fails leaves the earlier stage's build installed, and the stage fails naming both commits` runs the library's install and two moves over three builds, the second move's `plugin add` failing, and requires the record to name the second stage's commit as installed and the move to the third stage to fail naming both; `An installed copy is a stage's build only where it holds every file of it, ...` requires the same of a move whose `plugin add` leaves an earlier build that differs from the stage's only in its hook script.
 
 ## The order of a person's Send
 
@@ -650,7 +825,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --codex-old-plugin \
 
 The head run refuses to start without `--codex-reference`, and the first prints `Conversation proof: reference recorded`.
 Both require, in `dispatch.log` from the step's start, no error, no warning that names an agent, a frame or a stream, and no request answered 4xx or 5xx (`dispatchLogRefusals`), and both require some fixture row as a live frame.
-Both also require frames in the shape the merge base's Codex host writes and the head's does not, which the report names as `shape`: a message frame whose id is its row's time, `u<ms>`, `u<ms>:<tag>` or `a<ms>`, since the merge base's host hands the shared publisher no row id, and the head's hands it each row's rollout id and names an event `e:<id>`.
+Both also require frames in the shape the merge base's Codex host writes and the head's does not, which the report names as `shape`: a message frame with a tool-call part that names no `kind`, or a tool-result frame that names no `status`, since the head's host names each call's kind and each result's status through the shared publisher's `describeTools` and the merge base's names neither.
 `transport` counts those frames of the live and the replay observations, and the run fails where none crossed.
 The driver derives the merge base for both runs, fetching `main` from `origin` even where `--plugins-from` names the revision, and each fails unless the stack built the host from it: the report records, as `host`, the revision the stack built the plugins from, the merge base, and the SHA-256 of the host's `dist/envoy-channel.js`.
 The head run requires no browser error.
@@ -679,7 +854,7 @@ The reference exception requires all four conditions:
 A matching URL alone excuses nothing.
 HTTP 400, 403 and 500 responses, failed transfers, page errors and unrelated console errors invalidate the reference.
 Where all four hold, the reference run also excuses that Dispatch's log lines of the answers: Dispatch logs a request's path without its query, so as many lines of the session's `/stream/history` answered 409 as the probe's 409 answers are excused, and no other line; the head run excuses none.
-The control is the second command against a Dispatch or a web app built to refuse or throw on a message frame in that shape, through `SESSION_DELIVERY_DISPATCH_BIN` or `--web-dist`; it must exit 2.
+The control is the second command against a Dispatch or a web app built to refuse or throw on a frame in that shape, through `SESSION_DELIVERY_DISPATCH_BIN` or `--web-dist`; it must exit 2.
 Each run writes `<reference|head>-codex-old-plugin-report.json` and `<reference|head>-codex-old-plugin-trace.zip`, whose case records the host's revision, version and digests, the merge base, the fixture's digest, the shape, what the transport carried, the refusals and the rows drawn.
 
 ## Old clients
