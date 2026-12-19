@@ -289,8 +289,16 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 	if err != nil {
 		return
 	}
-	err = conn.QueryRow(ctx, `select relfrozenxid::text, age(relfrozenxid)::bigint from pg_catalog.pg_class where oid = $1`, t.OID).Scan(&result.xid, &result.age)
-	return
+	return readFrozen(ctx, conn, t.OID)
+}
+
+// frozenRead reads a relation after its VACUUM: its own relfrozenxid and that relfrozenxid's age.
+const frozenRead = `select relfrozenxid::text, age(relfrozenxid)::bigint from pg_catalog.pg_class where oid = $1`
+
+// readFrozen reads frozenRead of the relation oid.
+func readFrozen(ctx context.Context, q Querier, oid uint32) (result frozen, err error) {
+	err = q.QueryRow(ctx, frozenRead, oid).Scan(&result.xid, &result.age)
+	return result, err
 }
 
 var (
