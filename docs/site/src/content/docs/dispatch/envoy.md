@@ -553,9 +553,11 @@ When the outbox sends an event, it holds to the same rule each copy that goes to
 role through the issue's route, an ask's follower or a thread's follow, and judges it by the
 event's writer. A copy whose writer may not reach that session or role is not sent, and the
 outbox logs one line that names the event, the route and the way it came. So a route or a
-follower that a person who may reach the agent set, and a follower that a person added before
-follows were checked, carry no text of a writer who may not reach the agent. A listener read
-that fails holds the event back, as a failed read does, and the event is tried again.
+follower that a person who may reach the agent set, a follower that a person added before follows
+were checked, and a session's own follow, the asker's among them, carry no text of a writer who
+may not reach the agent: a private agent that asks on a public issue does not get the answer of
+such a writer, as it does not get that writer's direct message. A read that fails in the
+judgment holds the event back, as a failed read does, and the event is tried again.
 
 The reads of the listener's sessions answer each caller with no session that holds a Legion role
 of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents`,

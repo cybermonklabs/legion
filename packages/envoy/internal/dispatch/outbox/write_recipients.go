@@ -88,7 +88,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			result = append(result, answer)
 			continue
 		}
-		selected, selectErr := selectEventDestinations(item, found, newCopyReach(ctx, deps, item.event))
+		selected, selectErr := selectEventDestinations(item, found, newCopyReach(ctx, deps, item.event, false))
 		if selectErr != nil {
 			failures = append(failures, selectErr)
 		}

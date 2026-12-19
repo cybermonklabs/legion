@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // copyReach judges, for one event, whether the event's writer may reach a route the event would be
@@ -22,15 +23,23 @@ type copyReach struct {
 	ctx    context.Context
 	deps   Deps
 	event  model.Event
+	sends  bool
 	judged map[model.Route]bool
 }
 
 // newCopyReach is the copyReach of event, nil where deps judges nothing (Deps.WriterReaches).
-func newCopyReach(ctx context.Context, deps Deps, event model.Event) *copyReach {
+// sends is whether the selection is the one the event is sent by; a write's answer of its
+// recipients (SelectWriteDestinations) sends nothing, and its line says the copy is left out of
+// that answer rather than not sent.
+func newCopyReach(ctx context.Context, deps Deps, event model.Event, sends bool) *copyReach {
 	if deps.WriterReaches == nil {
 		return nil
 	}
-	return &copyReach{ctx: ctx, deps: deps, event: event, judged: map[model.Route]bool{}}
+	// The judgment reads the API server's pool, never the outbox's, so it runs on a mark of its
+	// own rather than the scan's one, which a sibling batch's cursor or transaction may hold
+	// (lease.go's scan): on that mark each of its reads would be refused as a second connection
+	// of one caller, and the event held back for a refusal of nothing it asked.
+	return &copyReach{ctx: poolguard.ForConcurrentWorker(ctx), deps: deps, event: event, sends: sends, judged: map[model.Route]bool{}}
 }
 
 // reaches reports whether the event's copy goes to route; way names, for the line of a copy left
@@ -48,8 +57,11 @@ func (c *copyReach) reaches(route model.Route, way string) (bool, error) {
 	}
 	c.judged[route] = reached
 	if !reached {
-		c.deps.log().Info("dispatch outbox: an event's copy to a route its writer may not reach is not sent",
-			"event", c.event.ID, "type", c.event.Type, "route", route.Kind+":"+route.ID, "way", way)
+		message := "dispatch outbox: an event's copy to a route its writer may not reach is not sent"
+		if !c.sends {
+			message = "dispatch outbox: an event's copy to a route its writer may not reach is left out of the write's recipients"
+		}
+		c.deps.log().Info(message, "event", c.event.ID, "type", c.event.Type, "route", route.Kind+":"+route.ID, "way", way)
 	}
 	return reached, nil
 }

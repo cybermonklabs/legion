@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The sessions of privateAndPublicHolders, and one the listener holds no record of.
@@ -352,5 +353,29 @@ func TestAFollowerListTheRosterCouldNotClearNamesNoSession(t *testing.T) {
 		if got := f.followersOf(t, path, restrictedCarol); len(got) != 0 {
 			t.Errorf("carol reads %s as %v while the listener answers no session list, want neither session", path, got)
 		}
+	}
+}
+
+// A judgment of a writer's reach whose read fails is an error, never "not reached": the outbox
+// backs the event off on an error and sends the copy on a later pass, where "not reached" drops the
+// copy for good, and a follow route answers the error rather than calling the session
+// unreachable. The read is made to fail as a held poolguard mark fails every guarded statement of
+// the pool. Bob's judgment of the reviewer of PRIV-1 on TEST-1, which reads the role's project
+// first, answers an error under the held mark; the same judgment on an unmarked context, the
+// control, reaches the role.
+func TestAWritersReachWhoseReadFailsIsAnErrorNotARefusal(t *testing.T) {
+	t.Parallel()
+	f := newFollowerReachFixture(t)
+	issue := "TEST-1"
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	route := model.Route{Kind: "role", ID: "legion-priv-priv-1-reviewer"}
+	if reached, err := f.server.writerReaches(t.Context(), bob, &issue, nil, route); !reached || err != nil {
+		t.Fatalf("bob's reach of role:%s on TEST-1 answered %t, %v; want true, nil", route.ID, reached, err)
+	}
+	held := poolguard.WithTransactionTracking(t.Context())
+	release := poolguard.Hold(held)
+	defer release()
+	if reached, err := f.server.writerReaches(held, bob, &issue, nil, route); err == nil {
+		t.Fatalf("bob's reach of role:%s on TEST-1 whose reads fail answered %t with no error, want the failed read as the error", route.ID, reached)
 	}
 }

@@ -1297,7 +1297,7 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
 	var failed []mentionAction
 	var failures []error
-	reach := newCopyReach(ctx, deps, item.event)
+	reach := newCopyReach(ctx, deps, item.event, true)
 	for {
 		selected, err := selectEventDestinations(item, look, reach)
 		performed := false

@@ -61,7 +61,7 @@ func legionStateNaming(legionProject string) string {
 // each attempt is taken. A role that is no Legion role keeps the listener's no-holder answer.
 //
 // Who may reach a role is one rule, judged before the listener is asked anything of the role
-// (roleReach, writerSeesProject), whether or not the role's no-holder answer would say that its
+// (roleReach, projectSeenBy), whether or not the role's no-holder answer would say that its
 // project answers: a writer reaches a role of the project of the post it writes, and a role of any
 // other project only where it sees that project. A role's project is its issue's, and a
 // controller's the project whose daemon reports its token. A role of a private project the post's
