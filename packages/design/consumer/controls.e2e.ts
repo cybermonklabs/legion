@@ -32,7 +32,8 @@ interface Item {
   readonly frameRight: number;
 }
 
-/** Each row's items, in their order; null for a row the page does not draw. */
+/** Each row's items, in their order; null for a row the page does not draw. An item that wraps a
+ *  control, as the Collapsible's root wraps its trigger, is read by that control's box. */
 function rowItems(page: Page, rows: readonly string[]): Promise<Record<string, Item[] | null>> {
   return page.evaluate((names) => {
     const nameOf = (element: Element) =>
@@ -52,11 +53,14 @@ function rowItems(page: Page, rows: readonly string[]): Promise<Record<string, I
               child.getBoundingClientRect().width > 1
           )
           .map((child) => {
-            const own = child.getBoundingClientRect();
+            const control = child.matches("button, label")
+              ? child
+              : (child.querySelector("button") ?? child);
+            const own = control.getBoundingClientRect();
             const gap = previous === undefined ? own.left - box.left : own.left - previous.right;
             previous = own;
             return {
-              name: nameOf(child),
+              name: nameOf(control),
               width: own.width,
               height: own.height,
               gap,
@@ -359,7 +363,16 @@ test("focus stays visible under forced colours", async ({ page }) => {
   ).toEqual([]);
 });
 
-test("a radio and a switch show their state under forced colours", async ({ page }) => {
+test("a radio and a switch show their state under forced colours", async ({
+  page,
+  browserName,
+}) => {
+  // WebKit matches (forced-colors: active) under Playwright's emulation but paints the author's
+  // colours: its run of this row failed the paint check below (the primary fill stayed the role's).
+  test.skip(
+    browserName !== "chromium",
+    "WebKit reports forced colours to the page and paints the author's colours"
+  );
   await open(page, 1440);
   await forceColours(page);
   const fill = await page
