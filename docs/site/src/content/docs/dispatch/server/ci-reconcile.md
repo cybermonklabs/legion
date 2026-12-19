@@ -41,14 +41,14 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Migration `20261130021129` adds the column null on every row, so the first passes of this release take up every open head once, and each costs a read of 2 or 3 requests, 500ms apart, since no record written before this release carries the webhook mark: some 200 of them fill a pass, and those passes end on their bound.
 
 - **A stopped head that is current again.**
-  `cistore.Writer.ReadHead` reports a stopped record's generation, its three `verify_*` fields, its exact KV revision and the bucket's stream identity, before the pass reads the head whole.
-  It reads the stream identity first and then the record again from the stream's leader, so a bucket made again between the two reads leaves the stop with an older stream, which the clear refuses.
+  Before the pass reads the head whole, `cistore.Writer.CarriesHead` reports the stop of the record under the key the pass asks: the record's generation, its three `verify_*` fields, its exact KV revision and the bucket's stream identity.
+  It reads the stream identity first and then the record from the stream's leader, so a bucket made again between the two reads leaves the stop with an older stream, which the clear refuses.
   After the whole read, the pass makes one fresh, unconditional `GET /repos/{owner}/{repo}/pulls/{number}` through the same installation client.
   Only HTTP 200 with the same number, `state` `open` and the same `head.sha` permits a guarded clear of that stop (`cistore.Writer.ClearVerifyStop`).
   The stored row only selects the head to read; it establishes no currentness.
   The clear compares the stream, the generation, all three stop fields and that exact KV revision, with no claim and no settlement, and clears only `verify_stopped`, `verify_stops` and `verify_retry_at`.
   It writes one revision-checked `UpdateWithin`, with no retry onto a newer revision.
-  A changed bucket stream, a record deleted and created again, or any other write to the record since `ReadHead` read it refuses the clear.
+  A changed bucket stream, a record deleted and created again, or any other write to the record since `CarriesHead` read it refuses the clear.
   After a refused clear, a head whose record still carries nothing is read again at the next pass, with none of the unrecorded heads' waits.
   Any other clear error, such as a NATS timeout, keeps the existing unrecorded-head wait.
   A clear keeps the snapshot, the generation and every other field unchanged, so a later stop always defeats an older clear, even when its three stop fields repeat.
@@ -186,7 +186,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The caller attribution and per-answer log fields of a read request are documented on `cireconcile.Reconciler.Verify` in `packages/envoy/internal/dispatch/cireconcile/verify.go`.
 
 - **A fork's workflow run waiting for approval.**
-  A suite that holds its head is one of GitHub Actions' that has not completed, or one of GitHub Actions' completed with the conclusion `action_required` on which GitHub lists no pull request: a workflow run waiting for a person to approve it, as GitHub holds the runs of a fork's pull request from a first-time contributor and lists no pull request on a fork's suite (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`; the record keeps that fact as the suite's `no_pull_request`, from the `pull_requests` list of the webhook body or of Dispatch's read).
+  A suite that holds its head is GitHub Actions' or one whose record names no App (`contracts.GithubSuiteCanHold`), and either has not completed, or has completed with the conclusion `action_required` while GitHub lists no pull request on it: a workflow run waiting for a person to approve it, as GitHub holds the runs of a fork's pull request from a first-time contributor and lists no pull request on a fork's suite (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`; the record keeps that fact as the suite's `no_pull_request`, from the `pull_requests` list of the webhook body or of Dispatch's read).
   Such a suite has no check run yet, and the workflows that need no approval run beside it; held, the head publishes no settlement until the approved runs are read, where before it settled green on CI GitHub had not run.
   The same suite listing its pull request holds nothing: on a head in the pull request's own repository GitHub waits for approval of a run a bot started -- a workflow that runs on every review, say, when an App's review starts a run nobody approves -- and holding on it would leave the head unsettled for good.
   Another App's suite concludes `action_required` only through a run of its own that concluded so, which the record holds and counts as failing, so such a head settles red rather than waiting.
@@ -252,7 +252,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Each check keeps optional `app_id`, `merge_window` and `merge_bot` fields, a settlement claim keeps an optional `id`, and the record keeps optional `settled_hash`, the last published settlement's snapshot.
   The writer takes a check's App from its observation and keeps its `merge_window` and `merge_bot` marks only while `check_run_id` is unchanged.
   A claim keeps its `id` while it stands.
-  A CI change that re-arms the head clears `settled_hash`, as does a change to an existing record's snapshot, with two exceptions: a `merge-window` run the listener marks as the merge window's own, in place of no run or of an earlier marked run, is left out of the snapshot (`State.snapshot`), and on a settled head it re-arms the record but keeps the verified `settled_hash`; a `merge-bot` run the listener marks as the merge bot's own is left out of the snapshot too, and re-arms nothing, a settled head included.
+  A CI change that re-arms the head clears `settled_hash`, as does a change to an existing record's snapshot, with two exceptions: a `merge-window` run the listener marks as the merge window's own, in place of no run or of an earlier marked run, is left out of the snapshot (`State.snapshot`), and on a settled head it re-arms the record but keeps the verified `settled_hash`; a `merge-bot` run the listener marks as the merge bot's own, in place of no run or of an earlier marked run, is left out of the snapshot too, and re-arms nothing, a settled head included.
+  Either marked run in place of an unmarked run of its name re-arms the record and clears `settled_hash` (`cistore.Store.applyCheckRun`).
   Restoring `app_id` alone writes the App without changing the generation, claim, quiet period or settled hash.
   Only the listener marks a run (`ENVOY_MERGE_WINDOW_APP_ID`, `ENVOY_MERGE_BOT_APP_ID`); Dispatch's writer keeps a stored mark and sets none.
   The listener gives a verify claim a random `id` when it takes the claim (`ClaimSettlement`), and sets `settled_hash` only when it publishes a verified settlement, or settles a verified snapshot again (`MarkSettled`).
@@ -350,7 +351,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 
 - Only the listener may first mark a run as the merge bot's own, as it marks the window's.
   The run must be named `merge-bot`, and its App must match the listener's `ENVOY_MERGE_BOT_APP_ID`; the listener logs `merge bot run marked` with the head and the run id.
-  The run passes on a head only after the head's group passed, and a group takes only approved heads, so no settlement waits on it: a marked run is left out of the snapshot, takes no claim away, writes no request, and settles no settled head again (`cistore.Store.applyCheckRun`).
+  The run passes on a head only after the head's group passed, and a group takes only approved heads, so no settlement waits on it: a marked run in place of no run or of an earlier marked run is left out of the snapshot, takes no claim away, writes no request, and settles no settled head again; in place of an unmarked run of its name it re-arms the record and clears `settled_hash` (`cistore.Store.applyCheckRun`).
   A settlement published for another change still names it.
   With `ENVOY_MERGE_BOT_APP_ID` unset, the listener marks no such run, and every writer preserves the stored mark for the same `CheckRunID`, as for the window's.
   A listener or Dispatch replica of an earlier release drops `merge_bot` at its next write of the record, after which the run counts as ordinary: it re-arms a settled head, which is published again naming the run.

@@ -16,6 +16,7 @@
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:639bf55a3122813650c267b3824c6d25104485ecff6a4f11124fa6f7d47f5860
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:42860b1e475b759d2ab3af7540f558595cfc01da413e28f535d4991cabce2079
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:5d59d49c63bbb3e94ccd21f5dbfbd6fcdb3e8506fdcbf04e9ccc1df9f92e9739
+-- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:352dc33bdf8f1a8f4ca320077baaf254face624e3173d811461d3e4750fe8c81
 --
 -- It takes both tables it changes in ACCESS EXCLUSIVE before it counts, and holds them to commit,
 -- so no earlier release's write commits between the count and the ALTERs: a create that commits
@@ -44,10 +45,10 @@
 -- and migrated, with a Kubernetes Deployment's `strategy: Recreate`.
 --
 -- Boot has no check that refuses a schema newer than the binary knows. The runner applies the
--- migrations the build knows whose versions are not recorded (`internal/dispatch/store/store.go`,
--- `migrate`, and `internal/pgmigrate`); it can read recorded versions it does not apply. A chain
--- beyond the cap can fail reads of affected issues with `500`, including a project list containing
--- them.
+-- migrations the build knows whose versions are not recorded (`Store.Migrate` and `migrateSet` in
+-- `internal/dispatch/store/store.go`, and `internal/pgmigrate`); it can read recorded versions it
+-- does not apply. A chain beyond the cap can fail reads of affected issues with `500`, including a
+-- project list containing them.
 --
 -- An acyclic chain can be repaired on the release still running: `PATCH /api/v1/issues/<ancestor>`
 -- with `{"parent": null}`. Pick an ancestor that still reads (its `GET` answers `200`). The patch
