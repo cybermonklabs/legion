@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { branchPosition, messageKey } from "@legion/pi-shared/context-request";
+import { mayHaveDropped } from "@legion/pi-shared/dropped-keys";
 import { PHASE_STALL_ENTRY, restorePhaseStallEntry } from "@legion/pi-shared/phase-stall";
 import type { HostEntry } from "@legion/pi-shared/pi-types";
 import { foldReducer } from "@legion/pi-shared/session-reducers";
@@ -108,12 +109,67 @@ const workspaceNotice = (id: string) => ({
   content: `notice ${id}`,
 });
 
-test("a workspace notice before the newest 16 fences its query, and one seen again after its bound dropped it is refused by exact", () => {
+/** A record's state of the workspace notices, and the entry its cut is at. */
+interface NoticeRecord {
+  readonly cut: string;
+  readonly state: unknown;
+}
+
+/** The ids `entries` notice, each once. */
+const noticeIds = (entries: readonly HostEntry[]) => [
+  ...new Set(
+    entries.flatMap(({ details }) =>
+      typeof details === "object" &&
+      details !== null &&
+      "id" in details &&
+      typeof details.id === "string"
+        ? [details.id]
+        : []
+    )
+  ),
+];
+
+/** The answer for `id` of a session resumed from `stored`: its state folded over `branch` from its
+ *  cut on. */
+function resumedNotice(branch: readonly HostEntry[], stored: NoticeRecord, id: string): boolean {
+  const state = JSON.parse(JSON.stringify(stored.state));
+  if (!workspaceNotices.validate(state)) throw new Error("workspace notices refused a record");
+  for (const entry of branch.slice(branch.findIndex((entry) => entry.id === stored.cut))) {
+    workspaceNotices.step(state, entry, { onPath: true });
+  }
+  return workspaceNotices.read(state, START, id);
+}
+
+test("a workspace notice noticed again between each of 100 others is never displaced, and its query reads no history", () => {
+  const entries = noticeBranch([
+    workspaceNotice("in-use"),
+    ...Array.from({ length: 100 }, (_, index) => [
+      workspaceNotice(`other-${index}`),
+      workspaceNotice("in-use"),
+    ]).flat(),
+  ]);
+  const onPath = new Set(entries.map((entry) => entry.id));
+  let stored: NoticeRecord | undefined;
+  for (let place = 10; place < entries.length; place += 10) {
+    stored = storedState(workspaceNotices, entries, onPath, `w${place}`, START, stored);
+    const state = stored.state;
+    if (!workspaceNotices.validate(state)) throw new Error("workspace notices refused a record");
+    expect(state.ids).toContain("in-use");
+    expect(mayHaveDropped(state.dropped, "in-use")).toBe(false);
+    expect(resumedNotice(entries, stored, "in-use")).toBe(true);
+  }
+  const state = stored?.state;
+  if (!workspaceNotices.validate(state)) throw new Error("workspace notices refused a record");
+  expect(mayHaveDropped(state.dropped, "other-0")).toBe(true);
+});
+
+test("a workspace notice the window displaced fences its query past a record, and one noticed again returns to the window", () => {
   const entries = noticeBranch([
     ...Array.from({ length: 40 }, (_, index) => workspaceNotice(`notice-${index}`)),
     { type: "custom", customType: "cut" },
     workspaceNotice("notice-3"),
     workspaceNotice("notice-new"),
+    { type: "custom", customType: "second-cut" },
   ]);
   for (const id of ["notice-30", "notice-3", "notice-new", "absent"]) {
     expect(resumedAcross(workspaceNotices, entries, entries, id, ["w40"], START)).toBe(
@@ -126,68 +182,60 @@ test("a workspace notice before the newest 16 fences its query, and one seen aga
   expect(fullAnswer(workspaceNotices, entries, entries, START, "notice-10")).toBe(true);
 
   const onPath = new Set(entries.map((entry) => entry.id));
-  const stored = storedState(workspaceNotices, entries, onPath, "w40", START).state;
-  if (!workspaceNotices.validate(stored)) throw new Error("workspace notices refused their state");
-  for (const entry of entries.slice(41)) workspaceNotices.step(stored, entry, { onPath: true });
-  expect(workspaceNotices.exact?.(stored)).toBe(false);
+  const first = storedState(workspaceNotices, entries, onPath, "w40", START);
+  const second = storedState(workspaceNotices, entries, onPath, "w43", START, first);
+  expect(JSON.stringify(second.state)).toBe(
+    JSON.stringify(storedState(workspaceNotices, entries, onPath, "w43", START).state)
+  );
+  const state = second.state;
+  if (!workspaceNotices.validate(state)) throw new Error("workspace notices refused a record");
+  expect(state.ids.slice(-2)).toEqual(["notice-3", "notice-new"]);
+  expect(mayHaveDropped(state.dropped, "notice-3")).toBe(true);
+  expect(workspaceNotices.exact).toBeUndefined();
 });
 
-test("workspace-notice records built on the record before are those built from every entry unless exact refuses them", () => {
-  let refused = 0;
+test("workspace-notice records built each on the one before equal those built from every entry, and each query answers as the full read or fences", () => {
+  let answered = 0;
+  let fenced = 0;
   for (let seed = 1; seed <= 8; seed++) {
-    const { entries, branch, now } = generatedHistory(seed, 900, START, 60_000, (index, random) =>
-      random(3) === 0
-        ? workspaceNotice(`notice-${index % 150 === 149 ? index - 100 - random(40) : index}`)
-        : { type: "message", message: { role: "assistant", content: `reply ${index}` } }
-    );
-    const onPath = new Set(branch.map((entry) => entry.id));
-    const cuts = branch.filter((_, place) => place > 0 && place % 60 === 0);
-    let base: { readonly cut: string; readonly state: unknown } | undefined;
-    for (const cut of cuts) {
-      const builtAt = Date.parse(String(cut.timestamp));
-      const whole = storedState(workspaceNotices, entries, onPath, String(cut.id), builtAt);
-      if (base !== undefined) {
-        const state = JSON.parse(JSON.stringify(base.state));
-        if (!workspaceNotices.validate(state))
-          throw new Error("workspace notices refused a record");
-        const from = branch.findIndex((entry) => entry.id === base?.cut);
-        for (const entry of branch.slice(from, branch.indexOf(cut))) {
-          workspaceNotices.step(state, entry, { onPath: true });
-        }
-        if (workspaceNotices.exact?.(state) === false) refused += 1;
-        else {
-          const built = JSON.parse(JSON.stringify(workspaceNotices.bound?.(state, builtAt)));
-          expect(built).toEqual(whole.state);
-        }
+    const { entries, branch, now } = generatedHistory(seed, 900, START, 60_000, (index, random) => {
+      if (random(3) !== 0) {
+        return { type: "message", message: { role: "assistant", content: `reply ${index}` } };
       }
-      base = whole;
-    }
-    const recent = branch.slice(-200).flatMap((entry) => {
-      const details = entry.details;
-      return typeof details === "object" &&
-        details !== null &&
-        "id" in details &&
-        typeof details.id === "string"
-        ? [details.id]
-        : [];
+      // A third of the notices name an earlier entry's notice: one the window keeps, one it
+      // displaced, or one an abandoned branch holds.
+      return workspaceNotice(
+        `notice-${random(3) === 0 ? Math.max(0, index - 1 - random(240)) : index}`
+      );
     });
-    const resumed = JSON.parse(JSON.stringify(base?.state));
-    if (!workspaceNotices.validate(resumed)) throw new Error("workspace notices refused a record");
-    for (const entry of branch.slice(branch.findIndex((entry) => entry.id === base?.cut))) {
-      workspaceNotices.step(resumed, entry, { onPath: true });
+    const onPath = new Set(branch.map((entry) => entry.id));
+    let stored: NoticeRecord | undefined;
+    for (const cut of branch.filter((_, place) => place > 0 && place % 25 === 0)) {
+      const builtAt = Date.parse(String(cut.timestamp));
+      stored = storedState(workspaceNotices, entries, onPath, String(cut.id), builtAt, stored);
+      const whole = storedState(workspaceNotices, entries, onPath, String(cut.id), builtAt);
+      expect(JSON.stringify(stored.state)).toBe(JSON.stringify(whole.state));
     }
-    for (const id of ["absent", ...recent]) {
+    if (stored === undefined) throw new Error("a record needs a cut");
+    const full = foldReducer(workspaceNotices, entries, branch);
+    for (const id of ["absent", ...noticeIds(entries)]) {
+      const expected = branchHoldsWorkspaceRecreatedNotice(branch, id);
+      expect(workspaceNotices.read(full, now, id)).toBe(expected);
       let answer: boolean;
       try {
-        answer = workspaceNotices.read(resumed, now, id);
+        answer = resumedNotice(branch, stored, id);
       } catch (error) {
         if (!(error instanceof NoticeFence)) throw error;
+        fenced += 1;
         continue;
       }
-      expect(answer).toBe(branchHoldsWorkspaceRecreatedNotice(branch, id));
+      answered += 1;
+      expect(answer).toBe(expected);
     }
   }
-  expect(refused).toBeGreaterThan(0);
+  expect(workspaceNotices.exact).toBeUndefined();
+  expect(answered).toBeGreaterThan(0);
+  expect(fenced).toBeGreaterThan(0);
 });
 
 test("the encoded workspace-notice state stays under a fixed bound as a session grows tenfold", () => {

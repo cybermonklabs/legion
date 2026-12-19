@@ -7,20 +7,27 @@ import {
 } from "@legion/pi-shared/dropped-keys";
 
 /**
- * Keys a session reducer's record keeps in filters, by the time of what each named, in
- * epoch-aligned time slices that a bound forgets once every time a slice covers is 72 hours old
- * at its horizon (`DELIVERY_LEDGER_TTL_MS`): the stream keeps a message no longer, so it shows a
- * frame, and so a card, again only within 72 hours of its first showing, and a key older than
- * that names nothing a later entry or read asks about. The keys a state holds are those of 72
- * hours of traffic, never those of the whole session, so the chance that a key it never held
- * reads as held stays where that traffic puts it.
+ * Keys a session reducer's state keeps in filters, each by a time, in epoch-aligned time slices
+ * forgotten once every time a slice covers is 72 hours old at a horizon (`DELIVERY_LEDGER_TTL_MS`):
+ * the stream keeps a message no longer, so it shows a frame, and so a card, again only within 72
+ * hours of its first showing, and a key older than that names nothing a later entry or read asks
+ * about. The keys a state holds are those of 72 hours of traffic, never those of the whole
+ * session, so the chance that a key it never held reads as held stays where that traffic puts it.
+ * Each reducer that keeps slices chooses the time and the horizon:
+ * - the replay ledger's bound adds each record and written card it drops, by its own time, and
+ *   forgets at the record's time; its read also passes over a slice no longer live at the read's
+ *   time;
+ * - card reads' bound adds every card id shown since the record before, by its card's time, and
+ *   forgets at `sliceHorizon`;
+ * - card times' step adds each event that leaves its rows, by its clock then, the newest time of
+ *   any entry, and forgets each slice once that clock is 72 hours past it.
  *
- * Each slice is the end of the span it covers (exclusive; null for what has no time, which no
- * bound forgets), how many keys were added to it, and those keys in a filter of `SLICE_BITS` bits
- * (`@legion/pi-shared/dropped-keys`). Which slice a key goes to depends on its time alone, and a
- * filter holds the same bits whatever order its keys came in, so a state built on a bounded one
- * holds the slices a state built from every entry holds, as long as each key is added once and
- * horizons do not go back.
+ * Each slice is the end of the span it covers (exclusive; null for what has no time, which is
+ * never forgotten), how many keys were added to it, and those keys in a filter of `SLICE_BITS`
+ * bits (`@legion/pi-shared/dropped-keys`). Which slice a key goes to depends on its time alone,
+ * and a filter holds the same bits whatever order its keys came in, so a state built on a bounded
+ * one holds the slices a state built from every entry holds, as long as both add the same keys
+ * with the same times and horizons do not go back.
  */
 export type DroppedSlice = [through: number | null, count: number, filter: string];
 
@@ -40,10 +47,10 @@ export function sliceLive(through: number | null, horizon: number): boolean {
 }
 
 /**
- * The horizon of a card reducer's bound: the record's time `builtAt`, or the newest message time
- * before its cut (`newest`) when that is earlier, so a record built after an idle gap forgets
- * nothing the entries from its cut can show again. With no message yet it forgets nothing. Both
- * only grow, so neither does the horizon.
+ * The horizon of card reads' bound (`cardReadsReducer`): the record's time `builtAt`, or the
+ * newest message time before its cut (`newest`) when that is earlier, so a record built after an
+ * idle gap forgets nothing the entries from its cut can show again. With no message yet it
+ * forgets nothing. Both only grow, so neither does the horizon.
  */
 export function sliceHorizon(builtAt: number, newest: number | null): number {
   return newest === null ? Number.NEGATIVE_INFINITY : Math.min(builtAt, newest);

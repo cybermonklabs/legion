@@ -49,7 +49,14 @@ import {
   withDroppedMessageKeys,
   withDroppedPositions,
 } from "@legion/pi-shared/dropped-keys";
-import type { HistoryFence, HostEntry, SessionReducer } from "@legion/pi-shared/pi-types";
+import type {
+  HistoryFence,
+  HostEntry,
+  SessionContext,
+  SessionReducer,
+  SessionTranscriptStorage,
+} from "@legion/pi-shared/pi-types";
+import { foldReducer } from "@legion/pi-shared/session-reducers";
 import { pushRow, rowAt } from "./keyed-rows";
 import { withdrawalChange, withdrawnMessages } from "./stop-withdrawn";
 import {
@@ -109,6 +116,10 @@ export interface AnswersOnBranch {
   /** The target identity and final outcome every list of the branch, anchored or not, gives
    *  each Dispatch id the decision checks (`factIds`), by id; absent where it checks none. */
   readonly targeted?: readonly TargetFact[];
+  /** Set where `targeted`, a read of every target fact, holds only the facts the reducer's window
+   *  keeps: a target was displaced, so a fact may lack an outcome or a list's targeted marking a
+   *  full read gives. Only the request's first branch read asks for every fact. */
+  readonly incomplete?: true;
 }
 
 /** The records of `records` whose anchor one of `messages` holds, in their order. */
@@ -1027,8 +1038,10 @@ export interface SessionAnswersRequest {
    *  `listed`, the Dispatch ids of the message items the read lists (`AnswersQuery.listed`), once
    *  every earlier request of the session has decided, for every answers message an earlier
    *  request of the session sent (`ANSWERS_SENT_ENTRY`) and the target facts its decision checks.
-   *  Undefined means the host left this session, so only then does the request decide from its
-   *  first branch read, whose target facts cover whatever the read lists. A read needing older
+   *  Undefined means the host left this session: the request then reads the session's stored
+   *  transcript (`left`), and where nothing read it, decides from its first branch read, whose
+   *  target facts cover whatever the read lists unless that read is `incomplete`, when the
+   *  request carries no list (`decideAfterRead`). A read needing older
    *  entries either throws the canonical fence synchronously or returns the `readHistory` promise
    *  that loads them on its manager. After any load, both branch and withdrawal reads run again
    *  before the decision; Dispatch's read and every decision effect run only once. */
@@ -1037,6 +1050,9 @@ export interface SessionAnswersRequest {
     position: boolean,
     listed?: readonly string[] | "every"
   ) => AnswersOnBranch | undefined | Promise<AnswersOnBranch | undefined>;
+  /** The request's read of the session it was built from once `branch` gives undefined
+   *  (`LeftSessionRead`). */
+  readonly left?: LeftSessionRead;
   /** A task subagent reads its parent's Stop state through that parent's history manager.
    *  Undefined selects this conversation's withdrawals. A pending load delays the decision,
    *  then both pure reads run again, so a Stop during either await cannot leave a stale set.
@@ -1157,8 +1173,9 @@ export interface SessionAnswersRequest {
  * deadline (800 ms, `readSessionAnswers`), and the reads of the requests before this one started
  * before its own, so this request waits on them about as long as on its own read. The second read
  * of the branch is of the session the request was built from: once the host is on another,
- * `request.branch` gives undefined, and the request decides from the branch as it began, and the
- * extension's `record` writes nothing.
+ * `request.branch` gives undefined, and the request reads that session's stored transcript
+ * (`LeftSessionRead`), else decides from the branch as it began, and the extension's `record`
+ * writes nothing.
  *
  * While a compaction may be converting the conversation (`request.compacting`, or the request
  * right after a remote compaction's cut) the request carries none of the messages sent, and the
@@ -1199,30 +1216,60 @@ export function withSessionAnswers(
   return withAnswersContext(messages, request, ALONE);
 }
 
+/** `request.branch`, or once the host is on another session, the read of the session's stored
+ *  transcript (`SessionAnswersRequest.left`). */
+function branchRead(
+  request: SessionAnswersRequest,
+  messages: readonly unknown[],
+  position: boolean,
+  listed: readonly string[] | "every"
+): AnswersOnBranch | undefined | Promise<AnswersOnBranch | undefined> {
+  const reading = request.branch(messages, position, listed);
+  return reading === undefined ? request.left?.answers({ messages, position, listed }) : reading;
+}
+
 /** Whether the request holds an anchor of a record an older copy wrote. */
 function holdsOlderRecord(messages: readonly unknown[], records: readonly AnswersSent[]): boolean {
   const keys = new Set(messages.map(messageKey));
   return records.some((sent) => sent.taken_rule !== true && keys.has(sent.after));
 }
 
-/** Read historical state before marking a request decided: a canonical fence has no effects. */
+/** Read historical state before marking a request decided: a canonical fence has no effects.
+ *  `earlier` is the request's first branch read where this decision begins after an await on it
+ *  (`placedLegacy`'s cache read), when the host may have left the session since. */
 function withAnswersContext(
   messages: readonly unknown[],
   request: SessionAnswersRequest,
-  older: OlderCopies
+  older: OlderCopies,
+  earlier?: AnswersOnBranch
 ): Promise<unknown[] | undefined> {
   if (decided.has(messages)) return Promise.resolve(undefined);
   const legacy = endsWithSessionAnswers(messages);
   const skipped = !legacy && isPrivateContextRequest(messages);
   const withdrawals = skipped ? undefined : request.withdrawals?.();
   if (withdrawals instanceof Promise) {
-    return withdrawals.then(() => withAnswersContext(messages, request, older));
+    return withdrawals.then(() => withAnswersContext(messages, request, older, earlier));
   }
   const reading = skipped
     ? NO_BRANCH
-    : request.branch(legacy ? messages.slice(0, -1) : messages, !legacy, "every");
+    : branchRead(request, legacy ? messages.slice(0, -1) : messages, !legacy, "every");
   if (reading instanceof Promise) {
-    return reading.then(() => withAnswersContext(messages, request, older));
+    return reading.then(() => withAnswersContext(messages, request, older, earlier));
+  }
+  // As in `decideAfterRead`: the host left after an incomplete first read, or the store failed to
+  // give the left session's transcript, and nothing read it. As on `placedLegacy`'s path, the
+  // request carries no list an older copy placed, the one it put last included.
+  if (
+    reading === undefined &&
+    (earlier?.incomplete === true || request.left?.unreadable === true)
+  ) {
+    markDecided(messages);
+    const records = earlier?.records ?? [];
+    if (!legacy || olderCopyList(messages) === undefined) {
+      return Promise.resolve(withoutPlacedLists(messages, records));
+    }
+    const clean = messages.slice(0, -1);
+    return Promise.resolve(withoutPlacedLists(clean, records) ?? clean);
   }
   const branch = reading ?? NO_BRANCH;
   const olderList = legacy ? olderCopyList(messages) : undefined;
@@ -1351,8 +1398,17 @@ function decideAfterRead(
   const retry = () => decideAfterRead(messages, initial, carried, request, previous, older);
   const withdrawals = request.withdrawals?.();
   if (withdrawals instanceof Promise) return withdrawals.then(retry);
-  const reading = request.branch(messages, false, listedMessages(carried?.snapshot));
+  const reading = branchRead(request, messages, false, listedMessages(carried?.snapshot));
   if (reading instanceof Promise) return reading.then(retry);
+  // The host left the session and nothing read its stored transcript (`LeftSessionRead`), so its
+  // history cannot be loaded here, and the first read's kept facts can lack the ended outcome or
+  // the targeted marking of a fact the window displaced: a decision from them could hold back a
+  // message the session took or show one it did not. Where the store failed to give that
+  // transcript, the first read can also lack what the session wrote since, such as a Stop. The
+  // request then carries no list, which shows neither.
+  if (reading === undefined && (initial.incomplete === true || request.left?.unreadable === true)) {
+    return undefined;
+  }
   const branch = reading ?? initial;
   const ids = targetedIds(branch, carried);
   const takes = ids.length === 0 ? NO_TAKES : request.takes(ids, messages);
@@ -1401,18 +1457,28 @@ async function placedLegacy(
     request.legacyFallback?.(snapshot === undefined ? "read" : "cache");
     if (snapshot === undefined) {
       return (
-        (await withAnswersContext(clean, request, {
-          unsafeLegacy: true,
-          alongOlder: true,
-        })) ?? clean
+        (await withAnswersContext(
+          clean,
+          request,
+          { unsafeLegacy: true, alongOlder: true },
+          initial
+        )) ?? clean
       );
     }
   }
   const finish = (): unknown[] | undefined | Promise<unknown[] | undefined> => {
     const withdrawals = request.withdrawals?.();
     if (withdrawals instanceof Promise) return withdrawals.then(finish);
-    const reading = request.branch(clean, false, listedMessages(snapshot));
+    const reading = branchRead(request, clean, false, listedMessages(snapshot));
     if (reading instanceof Promise) return reading.then(finish);
+    // As in `decideAfterRead`, no list from the kept facts alone or from a first read the store
+    // could not bring up to date, and none an older copy placed.
+    if (
+      reading === undefined &&
+      (initial.incomplete === true || request.left?.unreadable === true)
+    ) {
+      return withoutPlacedLists(clean, initial.records) ?? clean;
+    }
     const branch = reading ?? initial;
     const withdrawn =
       withdrawals === undefined || "unavailable" in withdrawals ? branch.withdrawn : withdrawals;
@@ -1476,10 +1542,15 @@ interface AnswerMessagePosition {
   call: string;
 }
 
-/** A target fact as the state keeps it: `uncertain` where its id was met again while a target
- *  the record dropped may have held it, so `ended` may lack an outcome the dropped fact held. */
-interface TargetRow extends TargetFact {
-  readonly uncertain?: true;
+function isTargetFact(value: unknown): value is TargetFact {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "id" in value &&
+    typeof value.id === "string" &&
+    "ended" in value &&
+    typeof value.ended === "boolean"
+  );
 }
 
 interface AnswersState {
@@ -1498,13 +1569,14 @@ interface AnswersState {
   /** The outstanding ids passed their id or byte bound at some entry; never cleared, so a fold
    *  from every entry and one on a record agree on `withdrawalsDropped`. */
   withdrawalsOverflowed: boolean;
-  /** The newest mentioned last. */
-  targeted: TargetRow[];
-  /** A bound dropped a target fact. */
-  targetsDropped: boolean;
-  /** Every target id a bound met once one was dropped, kept or not: the same filter whichever
-   *  records the facts were dropped at. */
-  seenTargets: string;
+  /** The window of target facts `step` keeps, the newest mentioned last, each holding only the
+   *  mentions since its id last entered the window. */
+  targeted: TargetFact[];
+  /** Every target id the window displaced. */
+  droppedTargets: string;
+  /** Each fact the window displaced, in a state folded from `init()` alone: `bound` leaves it
+   *  out, so a read past a record's bound answers from the full fold. */
+  displacedTargets?: TargetFact[];
 }
 
 /** What a request reads of the answers reducer: its `messages`; whether it needs where the last
@@ -1523,6 +1595,8 @@ const WITHDRAWN_IDS_KEPT = 256;
 const WITHDRAWN_IDS_BYTES = 16 * 1024;
 const TARGETS_KEPT = 256;
 const TARGET_ID_BYTES = 16 * 1024;
+
+const targetIdBytes = (id: string) => Buffer.byteLength(JSON.stringify(id), "utf8");
 
 const callIdOf = (call: string) => call;
 
@@ -1546,32 +1620,46 @@ function laterThan(state: AnswersState, found: number, fence: HistoryFence): boo
   return false;
 }
 
-/** The target facts a read for `listed` gives with `anchored`, the records it answers: the fence
- *  where one it gives may differ from a full read's. */
+/** The target facts a read for `listed` gives with `anchored`, the records it answers, and whether
+ *  they may lack facts the window displaced (`AnswersOnBranch.incomplete`). A fold from `init()`
+ *  merges them with the facts the window displaced. Any other state gives a read of every fact
+ *  (`listed` `"every"`, the request's first) the kept facts, incomplete once a target was
+ *  displaced; a read for the ids a request's lists name throws the fence where a fact the window
+ *  displaced may make the answer differ from a full read's. */
 function targetsRead(
   state: AnswersState,
   anchored: readonly AnswersSent[],
   listed: readonly string[] | "every",
   fence: HistoryFence
-): TargetFact[] {
+): { readonly facts: TargetFact[]; readonly incomplete: boolean } {
   const ids = factIds(anchored, listed);
-  if (ids === "every") {
-    if (state.targetsDropped) {
-      throw fence("read pi-envoy.answers (every target's outcome, after a target was dropped)");
+  if (state.displacedTargets !== undefined) {
+    const merged = new Map<string, boolean>();
+    for (const fact of [...state.displacedTargets, ...state.targeted]) {
+      merged.set(fact.id, merged.get(fact.id) === true || fact.ended);
     }
-  } else {
-    for (const id of ids) {
-      const fact = state.targeted.find((row) => row.id === id);
-      if (
-        fact === undefined
-          ? state.targetsDropped && mayHaveDropped(state.seenTargets, id)
-          : fact.uncertain === true && !fact.ended
-      ) {
-        throw fence("read pi-envoy.answers (a target's outcome before the cut)");
-      }
+    return {
+      facts: factsOf(
+        [...merged].map(([id, ended]) => ({ id, ended })),
+        ids
+      ),
+      incomplete: false,
+    };
+  }
+  if (ids === "every") {
+    const incomplete = state.droppedTargets !== "";
+    if (incomplete && listed !== "every") {
+      throw fence("read pi-envoy.answers (every target's outcome, after a target was displaced)");
+    }
+    return { facts: factsOf(state.targeted, ids), incomplete };
+  }
+  for (const id of ids) {
+    const ended = state.targeted.find((row) => row.id === id)?.ended === true;
+    if (!ended && mayHaveDropped(state.droppedTargets, id)) {
+      throw fence("read pi-envoy.answers (a target's outcome the window displaced)");
     }
   }
-  return factsOf(state.targeted, ids);
+  return { facts: factsOf(state.targeted, ids), incomplete: false };
 }
 
 /**
@@ -1582,17 +1670,22 @@ function targetsRead(
  * anchors' time span and filter (`DroppedMessageKeys`), and of the failed calls a filter of their
  * own. Outstanding withdrawals fit in 256 ids and 16 KiB of JSON; once they pass either, the
  * record stores only a fence flag, so no withdrawal read can mistake a truncated set for the full
- * set. Target facts keep the newest mentioned 256 ids and 16 KiB of ids, and once one was dropped
- * a filter of every id met. A full fold is never bounded, so it answers every read.
+ * set. `step` keeps the target facts of the 256 ids mentioned last within 16 KiB of ids, and puts
+ * each id it displaces in a filter for good: an id mentioned again after that starts a fresh fact,
+ * so a record built on the previous record holds the state a record built from every entry holds.
+ * A read of a fact that has not ended and whose id the filter may hold throws the fence, and so
+ * does a read of every fact once one was displaced, but for the request's first read (`listed`
+ * `"every"`), which gets the kept facts marked incomplete; an ended fact answers alone. A full
+ * fold keeps the displaced facts until `bound`, so it answers every read.
  */
 export function answersReducer(
   fence: HistoryFence
 ): SessionReducer<AnswersState, AnswersOnBranch, AnswersQuery> {
   return {
     id: "pi-envoy.answers",
-    version: 6,
+    version: 7,
     scope: "path",
-    retains: `no message position, answers record or failed call; of the dropped positions, ${DROPPED_POSITIONS_FORMAT}, or a fence for a position value JSON does not keep; of the dropped answers records' anchors, ${DROPPED_MESSAGE_KEYS_FORMAT}; ${DROPPED_KEYS_FORMAT} of the dropped failed calls; complete outstanding Stop ids, or a fence for good once they passed 256 ids or 16384 JSON bytes; target identities and final outcomes of the newest mentioned ids up to 256 ids and 16384 JSON bytes of ids, and once one was dropped ${DROPPED_KEYS_FORMAT} of every target id met`,
+    retains: `no message position, answers record or failed call; of the dropped positions, ${DROPPED_POSITIONS_FORMAT}, or a fence for a position value JSON does not keep; of the dropped answers records' anchors, ${DROPPED_MESSAGE_KEYS_FORMAT}; ${DROPPED_KEYS_FORMAT} of the dropped failed calls; complete outstanding Stop ids, or a fence for good once they passed 256 ids or 16384 JSON bytes; target identities and final outcomes of the ids mentioned last up to 256 ids and 16384 JSON bytes of ids, each since its id last entered that window, and ${DROPPED_KEYS_FORMAT} of every target id that window displaced`,
     init: () => ({
       messages: [],
       records: [],
@@ -1605,8 +1698,8 @@ export function answersReducer(
       withdrawalsDropped: false,
       withdrawalsOverflowed: false,
       targeted: [],
-      targetsDropped: false,
-      seenTargets: "",
+      droppedTargets: "",
+      displacedTargets: [],
     }),
     step(state, entry: HostEntry) {
       const message = entryMessage(entry);
@@ -1628,16 +1721,35 @@ export function answersReducer(
       const record = customEntryData(entry, ANSWERS_SENT_ENTRY);
       if (isAnswersSent(record)) {
         state.records.push(record);
-        for (const fact of targetFacts([record])) {
-          const index = state.targeted.findIndex((row) => row.id === fact.id);
-          const kept = index === -1 ? undefined : state.targeted.splice(index, 1)[0];
-          state.targeted.push(
-            kept !== undefined
-              ? { ...kept, ended: kept.ended || fact.ended }
-              : state.targetsDropped && mayHaveDropped(state.seenTargets, fact.id)
-                ? { ...fact, uncertain: true }
-                : fact
-          );
+        const facts = targetFacts([record]);
+        if (facts.length > 0) {
+          let bytes = 0;
+          for (const row of state.targeted) bytes += targetIdBytes(row.id);
+          const displaced: TargetFact[] = [];
+          for (const fact of facts) {
+            const index = state.targeted.findIndex((row) => row.id === fact.id);
+            if (index === -1) {
+              state.targeted.push(fact);
+              bytes += targetIdBytes(fact.id);
+            } else {
+              const ended = state.targeted.splice(index, 1)[0]?.ended === true || fact.ended;
+              state.targeted.push({ id: fact.id, ended });
+            }
+            let first = 0;
+            for (const row of state.targeted) {
+              if (state.targeted.length - first <= TARGETS_KEPT && bytes <= TARGET_ID_BYTES) break;
+              bytes -= targetIdBytes(row.id);
+              first += 1;
+            }
+            if (first > 0) displaced.push(...state.targeted.splice(0, first));
+          }
+          if (displaced.length > 0) {
+            state.droppedTargets = withDropped(
+              state.droppedTargets,
+              displaced.map(({ id }) => id)
+            );
+            state.displacedTargets?.push(...displaced);
+          }
         }
       }
       const change = withdrawalChange(entry);
@@ -1659,18 +1771,6 @@ export function answersReducer(
         ? undefined
         : withDroppedPositions(state.droppedPositions, state.messages);
       const withdrawalsDropped = state.withdrawalsDropped || state.withdrawalsOverflowed;
-      // Ids' bytes alone, not each fact's JSON, so an outcome that ends later keeps the same
-      // facts whether the record is built on the previous one or from every entry.
-      let firstTarget = state.targeted.length;
-      let targetBytes = 0;
-      const oldest = Math.max(0, state.targeted.length - TARGETS_KEPT);
-      for (let index = state.targeted.length - 1; index >= oldest; index--) {
-        const bytes = Buffer.byteLength(JSON.stringify(state.targeted[index]?.id), "utf8");
-        if (targetBytes + bytes > TARGET_ID_BYTES) break;
-        targetBytes += bytes;
-        firstTarget = index;
-      }
-      const targetsDropped = state.targetsDropped || firstTarget > 0;
       return {
         messages: [],
         records: [],
@@ -1685,22 +1785,10 @@ export function answersReducer(
         withdrawn: withdrawalsDropped ? [] : [...state.withdrawn],
         withdrawalsDropped,
         withdrawalsOverflowed: state.withdrawalsOverflowed,
-        // An ended outcome is the merge of every mention whatever a dropped fact held.
-        targeted: state.targeted
-          .slice(firstTarget)
-          .map((row) => (row.uncertain === true && row.ended ? { id: row.id, ended: true } : row)),
-        targetsDropped,
-        seenTargets: targetsDropped
-          ? withDropped(
-              state.seenTargets,
-              state.targeted.map((row) => row.id)
-            )
-          : "",
+        targeted: [...state.targeted],
+        droppedTargets: state.droppedTargets,
       };
     },
-    // A dropped target met again with no ended outcome may have lost the one the dropped fact
-    // held, which a fold from every entry merges in.
-    exact: (state) => !state.targeted.some((row) => row.uncertain === true && !row.ended),
     read(state, _now, query) {
       if (state.withdrawalsDropped) {
         throw fence(
@@ -1736,13 +1824,16 @@ export function answersReducer(
         }
       }
       const records = anchoredIn(query.messages, state.records);
-      const targeted =
-        query.listed === undefined ? [] : targetsRead(state, records, query.listed, fence);
+      const { facts, incomplete } =
+        query.listed === undefined
+          ? { facts: [], incomplete: false }
+          : targetsRead(state, records, query.listed, fence);
       return {
         position,
         records,
         withdrawn: new Set(state.withdrawn),
-        ...(targeted.length === 0 ? {} : { targeted }),
+        ...(facts.length === 0 ? {} : { targeted: facts }),
+        ...(incomplete ? { incomplete: true as const } : {}),
       };
     },
     validate: (state): state is AnswersState =>
@@ -1782,20 +1873,11 @@ export function answersReducer(
       typeof state.withdrawalsOverflowed === "boolean" &&
       "targeted" in state &&
       Array.isArray(state.targeted) &&
-      state.targeted.every(
-        (item: unknown) =>
-          typeof item === "object" &&
-          item !== null &&
-          "id" in item &&
-          typeof item.id === "string" &&
-          "ended" in item &&
-          typeof item.ended === "boolean" &&
-          (!("uncertain" in item) || item.uncertain === true)
-      ) &&
-      "targetsDropped" in state &&
-      typeof state.targetsDropped === "boolean" &&
-      "seenTargets" in state &&
-      isDroppedKeys(state.seenTargets),
+      state.targeted.every(isTargetFact) &&
+      "droppedTargets" in state &&
+      isDroppedKeys(state.droppedTargets) &&
+      (!("displacedTargets" in state) ||
+        (Array.isArray(state.displacedTargets) && state.displacedTargets.every(isTargetFact))),
   };
 }
 
@@ -1909,4 +1991,195 @@ export function answersTakesReducer(
           (!("key" in row) || row.key === undefined || typeof row.key === "string")
       ),
   };
+}
+
+/** The members of a session's manager a read of a session it left uses: Oh My Pi's
+ *  `SessionManager.getLeftSessions` and `getStorage`, absent on a build before them. */
+export type LeftSessionManager = Pick<
+  SessionContext["sessionManager"],
+  "getLeftSessions" | "getStorage"
+>;
+
+/** Oh My Pi's lock-free read of a stored transcript, the root exports `omp-host.d.ts` declares, and
+ *  its count of whole reads by reason (`SessionManager.historyFallbacks`), where a read past a
+ *  reducer's bound counts. */
+export interface TranscriptReader {
+  loadEntriesFromFile(filePath: string, storage: SessionTranscriptStorage): Promise<unknown[]>;
+  migrateToCurrentVersion(entries: unknown[]): unknown;
+  applyToolResultPrunes(entries: readonly unknown[]): unknown;
+  applyEntryPatches(entries: readonly unknown[]): unknown;
+  resolveSessionLeafId(entries: readonly unknown[]): string | null;
+  readonly SessionManager: { readonly historyFallbacks: Record<string, number> };
+}
+
+interface LeftStates {
+  readonly answers: AnswersState;
+  readonly takes: TakesState;
+}
+
+/**
+ * A request's read of the session it was built from, once the host serves another: the answers
+ * and take states folded from every entry of that session's stored transcript, along the branch to
+ * the leaf a resume of it opens at, so the request decides as a read of every entry does. Its
+ * first answers or takes read reads the transcript and gives a promise of its answer; every read
+ * after that settled answers at once, as the request's reads after a history load do. Oh My Pi
+ * records each session a manager leaves with the file it left it at (`getLeftSessions`), and an
+ * entry that lands in the session before the move is in that file by then: file storage writes an
+ * append before it returns, and an indexed store's queued writes are waited for here (`drain`). An
+ * entry written after the move lands in the session the host moved to. A read that finds the
+ * transcript is a whole read past the reducers' bound, so it counts once per request in Oh My Pi's
+ * whole reads by reason, as a history load for a read past the bound does; a store that fails to
+ * give it counts under a reason of its own and leaves the read `unreadable`. Undefined where
+ * nothing reads the left session (a session with no file or none written yet, a host without the
+ * read) and where the read failed (`failed`).
+ */
+export class LeftSessionRead {
+  readonly #manager: LeftSessionManager;
+  readonly #id: string;
+  readonly #answers: SessionReducer<AnswersState, AnswersOnBranch, AnswersQuery>;
+  readonly #takes: SessionReducer<TakesState, SessionTakes, TakesQuery>;
+  readonly #reader: TranscriptReader | undefined;
+  readonly #failed: (error: unknown) => void;
+  #loading: Promise<LeftStates | undefined> | undefined;
+  #loaded: { readonly states: LeftStates | undefined } | undefined;
+  #unreadable = false;
+
+  constructor(options: {
+    readonly manager: LeftSessionManager;
+    readonly id: string;
+    readonly answers: SessionReducer<AnswersState, AnswersOnBranch, AnswersQuery>;
+    readonly takes: SessionReducer<TakesState, SessionTakes, TakesQuery>;
+    readonly reader: TranscriptReader | undefined;
+    readonly failed: (error: unknown) => void;
+  }) {
+    this.#manager = options.manager;
+    this.#id = options.id;
+    this.#answers = options.answers;
+    this.#takes = options.takes;
+    this.#reader = options.reader;
+    this.#failed = options.failed;
+  }
+
+  /** Whether the left session's store failed to give its transcript: its `drain` or the load
+   *  threw. The request then carries no list, as after an incomplete first read: the branch as it
+   *  began lacks what the session wrote since, such as a later Stop. A transcript the store gave
+   *  is never unreadable, whatever it holds. */
+  get unreadable(): boolean {
+    return this.#unreadable;
+  }
+
+  /** The answers read of the session the host left, or undefined where nothing read it. */
+  answers(query: AnswersQuery): AnswersOnBranch | undefined | Promise<AnswersOnBranch | undefined> {
+    const states = this.#read();
+    return states instanceof Promise
+      ? states.then((loaded) => this.#answersOf(loaded, query))
+      : this.#answersOf(states, query);
+  }
+
+  /** The takes read of the session the host left, or undefined where nothing read it. */
+  takes(query: TakesQuery): SessionTakes | undefined | Promise<SessionTakes | undefined> {
+    const states = this.#read();
+    return states instanceof Promise
+      ? states.then((loaded) => this.#takesOf(loaded, query))
+      : this.#takesOf(states, query);
+  }
+
+  #answersOf(states: LeftStates | undefined, query: AnswersQuery): AnswersOnBranch | undefined {
+    return states === undefined ? undefined : this.#answers.read(states.answers, Date.now(), query);
+  }
+
+  #takesOf(states: LeftStates | undefined, query: TakesQuery): SessionTakes | undefined {
+    return states === undefined ? undefined : this.#takes.read(states.takes, Date.now(), query);
+  }
+
+  #read(): LeftStates | undefined | Promise<LeftStates | undefined> {
+    if (this.#loaded !== undefined) return this.#loaded.states;
+    this.#loading ??= this.#fold().then(
+      (states) => {
+        this.#loaded = { states };
+        return states;
+      },
+      (error: unknown) => {
+        this.#failed(error);
+        this.#loaded = { states: undefined };
+        return undefined;
+      }
+    );
+    return this.#loading;
+  }
+
+  async #fold(): Promise<LeftStates | undefined> {
+    const reader = this.#reader;
+    const storage = this.#manager.getStorage?.();
+    if (reader === undefined || storage === undefined) return undefined;
+    const file = await this.#leftFile();
+    if (file === undefined) return undefined;
+    let entries: unknown[];
+    try {
+      await storage.drain(file);
+      entries = await reader.loadEntriesFromFile(file, storage);
+    } catch (error) {
+      this.#unreadable = true;
+      this.#count(reader, "its stored transcript could not be read");
+      throw error;
+    }
+    // A stored session holds its header at least. A session the host left before it wrote its
+    // file (Oh My Pi writes none until an assistant message) is still listed under its path, and
+    // the host's load gives no entries for a missing path: nothing to read.
+    if (entries.length === 0) return undefined;
+    this.#count(reader, "its stored transcript");
+    reader.migrateToCurrentVersion(entries);
+    reader.applyToolResultPrunes(entries);
+    reader.applyEntryPatches(entries);
+    const body = entries.filter(
+      (entry): entry is HostEntry =>
+        typeof entry === "object" && entry !== null && "type" in entry && entry.type !== "session"
+    );
+    const branch = branchTo(body, reader.resolveSessionLeafId(body));
+    return {
+      answers: foldReducer(
+        this.#answers as SessionReducer<AnswersState, unknown, never>,
+        [],
+        branch
+      ),
+      takes: foldReducer(this.#takes as SessionReducer<TakesState, unknown, never>, body, branch),
+    };
+  }
+
+  /** Counts this request's read in Oh My Pi's whole reads by reason, as a read past the reducers'
+   *  bound: `what` says what it read. */
+  #count(reader: TranscriptReader, what: string): void {
+    const fallbacks = reader.SessionManager.historyFallbacks;
+    const reason = `read ${this.#answers.id} and ${this.#takes.id} (a request whose host left the session: ${what})`;
+    fallbacks[reason] = (fallbacks[reason] ?? 0) + 1;
+  }
+
+  /** The file the manager last left the session at. A resume records the session it left once
+   *  its load has adopted the new id, a few promise turns after `getSessionId` names that id; one
+   *  turn of the event loop is past them. */
+  async #leftFile(): Promise<string | undefined> {
+    const find = () =>
+      this.#manager.getLeftSessions?.().findLast((left) => left.id === this.#id)?.file;
+    const file = find();
+    if (file !== undefined) return file;
+    const turn = Promise.withResolvers<void>();
+    setImmediate(turn.resolve);
+    await turn.promise;
+    return find();
+  }
+}
+
+/** The entries from the root of `entries` to the one `leaf` names, root first. A parent chain that
+ *  loops, which only a damaged file holds, ends once it has passed every entry. */
+function branchTo(entries: readonly HostEntry[], leaf: string | null): HostEntry[] {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const branch: HostEntry[] = [];
+  for (
+    let entry = byId.get(leaf);
+    entry !== undefined && branch.length < entries.length;
+    entry = byId.get(entry.parentId)
+  ) {
+    branch.push(entry);
+  }
+  return branch.reverse();
 }

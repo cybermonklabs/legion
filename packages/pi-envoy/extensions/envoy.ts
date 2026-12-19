@@ -213,7 +213,6 @@ import {
   type AcceptedUserTurn,
   HANDLED_ATTEMPT_ENTRY,
   handledAttemptKey,
-  handledMessages,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
   slashCommandFrom,
@@ -265,6 +264,9 @@ import {
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
+// The namespace, not named imports: a host without one of the transcript-read exports below
+// leaves it undefined rather than failing the extension's load.
+import * as ompHost from "@oh-my-pi/pi-coding-agent";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger as hostLogger, postmortem, procmgr, VERSION } from "@oh-my-pi/pi-utils";
 import { encode } from "@toon-format/toon";
@@ -317,6 +319,8 @@ import {
   carriedAnswers,
   isPrivateContextRequest,
   LEGACY_OMISSIONS,
+  LeftSessionRead,
+  type TranscriptReader,
   withSessionAnswers,
 } from "../src/session-answers-context";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
@@ -398,6 +402,20 @@ const SESSION_REDUCERS = {
   ...envoySessionReducers(historyFence),
   takes: answersTakesReducer(historyFence),
 };
+
+// Oh My Pi's lock-free read of a stored transcript, through which a request reads the session the
+// host left while it waited (`LeftSessionRead`), and its count of whole reads, where that read
+// counts; undefined on a host without every export it uses.
+const transcriptReader: TranscriptReader | undefined =
+  typeof ompHost.loadEntriesFromFile === "function" &&
+  typeof ompHost.migrateToCurrentVersion === "function" &&
+  typeof ompHost.applyToolResultPrunes === "function" &&
+  typeof ompHost.applyEntryPatches === "function" &&
+  typeof ompHost.resolveSessionLeafId === "function" &&
+  typeof ompHost.SessionManager === "function" &&
+  typeof ompHost.SessionManager.historyFallbacks === "object"
+    ? ompHost
+    : undefined;
 
 // The host's built-in slash commands, each marked when only its terminal runs it, which our fork
 // exports beside `sendUserInput`. Loaded once and never awaited, through
@@ -8046,7 +8064,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     own: SessionContext["sessionManager"],
     ownID: string,
     ids: readonly string[],
-    messages: readonly unknown[]
+    messages: readonly unknown[],
+    left: LeftSessionRead
   ): SessionTakes | Promise<SessionTakes> => {
     if (session === "") return NO_TAKES;
     const failed = (error: unknown): SessionTakes => {
@@ -8066,7 +8085,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         manager,
         () => {
           if (manager.getSessionId() !== session) {
-            return failed("the host moved to another session while the request waited on the read");
+            const moved = "the host moved to another session while the request waited on the read";
+            // Only the request's own session has a stored-transcript read (`LeftSessionRead`).
+            const takes = session === ownID ? left.takes({ session, ids, messages }) : undefined;
+            return takes instanceof Promise
+              ? takes.then((read) => read ?? failed(moved))
+              : (takes ?? failed(moved));
           }
           const source =
             manager.readReducer !== undefined
@@ -8088,7 +8112,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         },
         "pi-envoy targeted-message takes"
       );
-      return reading instanceof Promise ? reading.catch(failed) : reading;
+      return reading instanceof Promise ? reading.then((takes) => takes, failed) : reading;
     } catch (error) {
       return failed(error);
     }
@@ -8188,6 +8212,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         return session;
       };
+      // Once the host serves another session, the request reads the stored transcript of the one
+      // it was built from, at most once.
+      const left = new LeftSessionRead({
+        manager: context.sessionManager,
+        id,
+        answers: SESSION_REDUCERS.answers,
+        takes: SESSION_REDUCERS.takes,
+        reader: transcriptReader,
+        failed: (error) =>
+          logger.warn(
+            "envoy: the session the host left could not be read for a request of people's answers that waited on it; the request decides without that read",
+            { error: messageFor(error) }
+          ),
+      });
       // Every pure query lifts its owning manager's fence. After any load all readers run again.
       const messages = await withSessionAnswers(queryMessages, {
         branch: (messages, position, listed) => {
@@ -8203,6 +8241,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         },
         session: context.sessionManager,
         id,
+        left,
         // Read off the live `AgentSession` after every await (`liveSessionCompacting`):
         // compaction may have started while Dispatch or a history load waited, and the host
         // may now serve another session. A session absent from the registry is not compacting.
@@ -8210,7 +8249,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         read: async () => sessionAnswersText(await resolveAnswersSession()),
         withdrawals: () => answersWithdrawals?.(),
         takes: (ids, messages) =>
-          answersTakes(answersSession, context.sessionManager, id, ids, messages),
+          answersTakes(answersSession, context.sessionManager, id, ids, messages, left),
         legacySnapshot: async (text, reason) => {
           await resolveAnswersSession();
           const url = await sessionDispatchUrl(CONFIG_FILE, process.env, { cwd: process.cwd() });

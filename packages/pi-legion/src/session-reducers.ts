@@ -62,55 +62,58 @@ export const PHASE_STALL: SessionReducer<
       (typeof state.record === "object" && phaseStallEntryFrom(state.record) !== undefined)),
 };
 
-/** The newest notice ids a record's state of `workspaceNoticesReducer` keeps, and the bits of its
- *  filter of the older ones: 1 KiB. */
+/** The notice ids the window of `workspaceNoticesReducer` keeps, and the bits of its filter of the
+ *  ids that window displaced: 1 KiB. */
 const KEPT_NOTICES = 16;
 const NOTICE_BITS = 1 << 13;
 
-type WorkspaceNoticesState = { ids: string[]; dropped: string; uncertain: boolean };
+type WorkspaceNoticesState = {
+  ids: string[];
+  dropped: string;
+  /** Every id the window displaced, in a state folded from `init()` alone: `bound` leaves it out,
+   *  so a read past a record's bound answers from the full fold. */
+  displaced?: string[];
+};
 
 /** Notice ids answer arbitrary current-process queries without walking the branch. A notice on
- *  an abandoned branch does not count as present. A record's state keeps the newest ids, in the
- *  order first seen, and a filter of the older ones: a query of an id that filter may hold throws
- *  the fence. A notice the filter may hold that comes again is one a state built from every entry
- *  holds where it was first seen, so `exact` refuses the state. */
+ *  an abandoned branch does not count as present. `step` keeps the 16 ids noticed last, a notice
+ *  again moving its id to the end, and puts each id it displaces in a filter for good, so a record
+ *  built on the previous record holds the state a record built from every entry holds. A query of
+ *  an id that is not kept and that the filter may hold throws the fence. */
 export function workspaceNoticesReducer(
   fence: HistoryFence
 ): SessionReducer<WorkspaceNoticesState, boolean, string> {
   return {
     id: "pi-legion.workspace-notices",
-    version: 3,
+    version: 4,
     scope: "path",
-    retains: `the newest ${KEPT_NOTICES} recreated-workspace notice ids on the branch, and ${droppedKeysFormat(NOTICE_BITS)} of the older ids`,
-    init: () => ({ ids: [], dropped: "", uncertain: false }),
+    retains: `the ${KEPT_NOTICES} recreated-workspace notice ids on the branch noticed last, and ${droppedKeysFormat(NOTICE_BITS)} of every id that window displaced`,
+    init: () => ({ ids: [], dropped: "", displaced: [] }),
     step(state, entry) {
       const details = entry.details;
       if (
         typeof details !== "object" ||
         details === null ||
         !("id" in details) ||
-        typeof details.id !== "string"
+        typeof details.id !== "string" ||
+        !branchHoldsWorkspaceRecreatedNotice([entry], details.id)
       )
         return;
-      if (
-        branchHoldsWorkspaceRecreatedNotice([entry], details.id) &&
-        !state.ids.includes(details.id)
-      ) {
-        if (mayHaveDropped(state.dropped, details.id)) state.uncertain = true;
-        state.ids.push(details.id);
-      }
+      const at = state.ids.indexOf(details.id);
+      if (at !== -1) state.ids.splice(at, 1);
+      state.ids.push(details.id);
+      if (state.ids.length <= KEPT_NOTICES) return;
+      const displaced = state.ids.splice(0, state.ids.length - KEPT_NOTICES);
+      state.dropped = withDropped(state.dropped, displaced, NOTICE_BITS);
+      state.displaced?.push(...displaced);
     },
-    bound: (state) => ({
-      ids: state.ids.slice(-KEPT_NOTICES),
-      dropped: withDropped(state.dropped, state.ids.slice(0, -KEPT_NOTICES), NOTICE_BITS),
-      uncertain: false,
-    }),
-    exact: (state) => !state.uncertain,
+    bound: (state) => ({ ids: [...state.ids], dropped: state.dropped }),
     read(state, _now, id) {
       if (state.ids.includes(id)) return true;
+      if (state.displaced !== undefined) return state.displaced.includes(id);
       if (mayHaveDropped(state.dropped, id)) {
         throw fence(
-          `read pi-legion.workspace-notices (whether notice ${id} is among the ids before the newest ${KEPT_NOTICES})`
+          `read pi-legion.workspace-notices (whether notice ${id} is among the ids the newest ${KEPT_NOTICES} displaced)`
         );
       }
       return false;
@@ -123,8 +126,9 @@ export function workspaceNoticesReducer(
       state.ids.every((id: unknown) => typeof id === "string") &&
       "dropped" in state &&
       isDroppedKeys(state.dropped, NOTICE_BITS) &&
-      "uncertain" in state &&
-      typeof state.uncertain === "boolean",
+      (!("displaced" in state) ||
+        (Array.isArray(state.displaced) &&
+          state.displaced.every((id: unknown) => typeof id === "string"))),
   };
 }
 

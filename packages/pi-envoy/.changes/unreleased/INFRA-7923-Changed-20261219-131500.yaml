@@ -3,13 +3,26 @@ body: |-
     The answers reducer's resume record no longer grows with the session. It keeps no message
     position, answers record or failed call: of the dropped positions it keeps each role's
     timestamp span, of the dropped answers records their anchors' time span and a filter asked only
-    inside it, and of the failed calls a filter of their own. Target facts keep the newest 256 ids
-    and, once one was dropped, a filter of every id met. A request's first read takes every target
-    fact, and its decision read only those of the ids its lists name. A request reads the session's
-    older entries only where it needs one: it ends at or holds a message from before the
-    compaction, or it reads every target fact after one was dropped. Stop withdrawals that once
-    passed their bound stay a fence for good. A record is built from every entry only where a
-    dropped target comes back without an ended command. Reducer version: answers 6.
+    inside it, and of the failed calls a filter of their own. Target facts keep the 256 ids
+    mentioned last, within 16 KiB of ids, and a filter of every id that window displaced. An id
+    mentioned again after that starts a new fact that holds only the mentions from then on. A
+    request's first read takes every target fact the record keeps, and its decision read only
+    those of the ids its lists name. A request reads the session's older entries only where it
+    needs one: it ends at or holds a message from before the compaction, it reads every target
+    fact for an older list with no words after one was displaced, or it reads a fact whose id was
+    displaced and whose command has not ended since. Once a target was displaced, the first read
+    marks its facts incomplete. When the host leaves the session while a request of it waits, the
+    request reads that session's stored transcript once the host serves another (the file Oh My Pi
+    records it left the session at, through its lock-free transcript read, along the branch to the
+    leaf a resume opens at) and decides from it as a full read does; an entry that lands in the
+    session before the move is in that file by then, and an indexed store's queued writes are
+    waited for. That read counts once per request as a whole read past the bound in Oh My Pi's
+    whole reads by reason (`SessionManager.historyFallbacks`). Where nothing reads the left session
+    (no file, or none written yet) and the first read was incomplete, the request carries no list;
+    where the store fails to give the transcript, the request carries no list either, and the read
+    counts under a reason of its own. Stop withdrawals that once passed their bound stay a fence
+    for good. No target fact makes the host build a record from every entry.
+    Reducer version: answers 7.
 time: 2026-12-19T13:15:00Z
 custom:
     Issue: INFRA-7923

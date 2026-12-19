@@ -488,8 +488,8 @@ export function replayOmissions(
   };
 }
 
-/** The newest handed notices' ids a record's state keeps (`heldNoticesReducer`), and the bits of
- *  its filter of the older ones: 1 KiB. */
+/** The handed notices' ids the window of `heldNoticesReducer` keeps, and the bits of its filter of
+ *  the ids that window displaced: 1 KiB. */
 const KEPT_HANDED = 16;
 const HANDED_BITS = 1 << 13;
 
@@ -497,58 +497,68 @@ type HeldNoticesState = {
   held: [id: string, content: string][];
   handed: string[];
   dropped: string;
-  uncertain: boolean;
+  /** Every handed id the window displaced, in a state folded from `init()` alone: `bound` leaves
+   *  it out, so a read past a record's bound answers from the full fold. */
+  displaced?: string[];
 };
 
 /**
  * The replay notices held and not handed, of every branch, in the order first held, each with its
- * first hold's text (`heldReplayNotices`). A record's state drops a notice once handed, and keeps
- * the newest handed ids and a filter of the older ones. A hold of a notice that filter may hold is
- * one a read cannot tell from a handed one, so the read throws the fence for it; a notice is
- * handed at most once, and rarely. A hold or hand of an id the filter may hold is one a state built
- * from every entry keeps in another place, so `exact` refuses the state.
+ * first hold's text (`heldReplayNotices`). `step` removes a notice's row when the notice is handed,
+ * keeps the 16 ids handed last, a hand again moving its id to the end, and puts each id it
+ * displaces in a filter for good, so a record built on the previous record holds the state a
+ * record built from every entry holds. A hold of a handed id the window keeps adds no row. A hold
+ * of one it displaced does, and a read cannot tell that row from a notice never handed while the
+ * filter may hold its id, so the read throws the fence for it.
  */
 export function heldNoticesReducer(
   fence: HistoryFence
 ): SessionReducer<HeldNoticesState, HeldReplayNotice[]> {
   return {
     id: "pi-envoy.held-notices",
-    version: 3,
+    version: 4,
     scope: "file",
-    retains: `the replay notices still held of every branch, the newest ${KEPT_HANDED} handed notices' ids, and ${droppedKeysFormat(HANDED_BITS)} of the older handed ids`,
-    init: () => ({ held: [], handed: [], dropped: "", uncertain: false }),
+    retains: `the replay notices of every branch held and not handed since, the ${KEPT_HANDED} notices' ids handed last, and ${droppedKeysFormat(HANDED_BITS)} of every handed id that window displaced`,
+    init: () => ({ held: [], handed: [], dropped: "", displaced: [] }),
     step(state, entry) {
       const data = customEntryData(entry, REPLAY_NOTICE_ENTRY);
       if (typeof data !== "object" || data === null) return;
       const id = stringField(data, "id");
       if (id === undefined) return;
-      const mayBeHanded = !state.handed.includes(id) && mayHaveDropped(state.dropped, id);
       if (Reflect.get(data, "handed") === true) {
-        if (state.handed.includes(id)) return;
-        if (mayBeHanded) state.uncertain = true;
+        const row = state.held.findIndex(([held]) => held === id);
+        if (row !== -1) state.held.splice(row, 1);
+        const at = state.handed.indexOf(id);
+        if (at !== -1) state.handed.splice(at, 1);
         state.handed.push(id);
+        if (state.handed.length <= KEPT_HANDED) return;
+        const displaced = state.handed.splice(0, state.handed.length - KEPT_HANDED);
+        state.dropped = withDropped(state.dropped, displaced, HANDED_BITS);
+        state.displaced?.push(...displaced);
         return;
       }
       const content = stringField(data, "content");
-      if (content !== undefined && !state.held.some(([held]) => held === id)) {
-        if (mayBeHanded) state.uncertain = true;
-        state.held.push([id, content]);
-      }
+      if (
+        content === undefined ||
+        state.handed.includes(id) ||
+        state.held.some(([held]) => held === id)
+      )
+        return;
+      state.held.push([id, content]);
     },
     bound: (state) => ({
-      held: state.held.filter(([id]) => !state.handed.includes(id)),
-      handed: state.handed.slice(-KEPT_HANDED),
-      dropped: withDropped(state.dropped, state.handed.slice(0, -KEPT_HANDED), HANDED_BITS),
-      uncertain: false,
+      held: [...state.held],
+      handed: [...state.handed],
+      dropped: state.dropped,
     }),
-    exact: (state) => !state.uncertain,
     read(state) {
       const notices: HeldReplayNotice[] = [];
       for (const [id, content] of state.held) {
-        if (state.handed.includes(id)) continue;
-        if (mayHaveDropped(state.dropped, id)) {
+        if (state.displaced !== undefined) {
+          if (state.displaced.includes(id)) continue;
+        } else if (mayHaveDropped(state.dropped, id)) {
           throw fence(
-            `read pi-envoy.held-notices (whether notice ${id} was handed before the newest ${KEPT_HANDED} handed notices)`
+            `read pi-envoy.held-notices (whether notice ${id} was handed before the ${KEPT_HANDED} notices handed last)`
           );
         }
         notices.push({ id, content });
@@ -564,7 +574,8 @@ export function heldNoticesReducer(
       Array.isArray(state.handed) &&
       state.handed.every((id) => typeof id === "string") &&
       isDroppedKeys(state.dropped, HANDED_BITS) &&
-      typeof state.uncertain === "boolean",
+      (state.displaced === undefined ||
+        (Array.isArray(state.displaced) && state.displaced.every((id) => typeof id === "string"))),
   };
 }
 

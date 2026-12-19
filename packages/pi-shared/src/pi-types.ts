@@ -33,6 +33,15 @@ export interface HostModel {
   readonly compat?: { readonly supportsDeveloperRole?: boolean; readonly [key: string]: unknown };
 }
 
+/** The store a session's transcripts are kept in (Oh My Pi's `SessionStorage`), as far as a plugin
+ *  uses it: the handle `loadEntriesFromFile` reads through. */
+export interface SessionTranscriptStorage {
+  /** Waits until every write the store queued is visible to readers: at once on file storage,
+   *  whose appends land before they return; an indexed store (Redis, SQL) waits for its queues.
+   *  Rejects with a failed write to `path` not reported before. */
+  drain(path?: string): Promise<void>;
+}
+
 export interface SessionContext {
   readonly cwd: string;
   /**
@@ -110,6 +119,15 @@ export interface SessionContext {
     /** Reads the session's older entries, after which every reader gets a full read's answer.
      *  Only a host with session reducers has it. */
     readonly loadHistory?: (reason?: string) => Promise<void>;
+    /**
+     * Every session this manager left, oldest first, with the file it last left it at
+     * (`SessionManager.getLeftSessions`): a resume, `/new`, a fork or a branch to a new session,
+     * or a move to a sibling file. A session with no file path (one not persisted) is not listed;
+     * one left before its file was written is, under that path. Absent on a build before it.
+     */
+    readonly getLeftSessions?: () => readonly { readonly id: string; readonly file: string }[];
+    /** The store this manager keeps its transcripts in (`SessionManager.getStorage`). */
+    readonly getStorage?: () => SessionTranscriptStorage;
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;
   /** The host's managed one-shot timer: a throw or rejection is contained, cleared on shutdown. */

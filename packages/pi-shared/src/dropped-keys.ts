@@ -31,20 +31,42 @@ export function droppedKeysFormat(bits: number = DEFAULT_BITS): string {
 /** `droppedKeysFormat` of a filter no reducer sizes. */
 export const DROPPED_KEYS_FORMAT = droppedKeysFormat();
 
-/** The last filter decoded, which a fold asks about many keys in a row. */
-let decoded: { readonly filter: string; readonly bytes: Uint8Array } | undefined;
+/**
+ * The bytes of the filters decoded last, by their text, least recently asked first. A key is
+ * checked against several filters in turn: the three reducers that keep time slices
+ * (`pi-envoy/src/dropped-slices.ts`) each hold at most ten live filters, nine slices younger than
+ * 72 hours and the slice of no time, and a host steps them entry by entry. Thirty-two filters keep
+ * all of those decoded while a fold asks of them, at most 256 KiB of bytes for the largest filters.
+ */
+const decoded = new Map<string, Uint8Array>();
+const DECODED_FILTERS = 32;
 
 /** The bytes of `filter`, a non-empty filter; the caller writes none of them. */
 function bytesOf(filter: string): Uint8Array {
-  if (decoded?.filter === filter) return decoded.bytes;
+  const held = decoded.get(filter);
+  if (held !== undefined) {
+    decoded.delete(filter);
+    decoded.set(filter, held);
+    return held;
+  }
   const bytes = new Uint8Array(Buffer.from(filter, "base64"));
-  decoded = { filter, bytes };
+  decoded.set(filter, bytes);
+  if (decoded.size > DECODED_FILTERS) {
+    const oldest = decoded.keys().next();
+    if (oldest.done !== true) decoded.delete(oldest.value);
+  }
   return bytes;
 }
 
+/** The digest of the key asked last: a check of one key asks each of several filters in turn. */
+let digested: { readonly key: string; readonly digest: Buffer } | undefined;
+
 /** The bits `key` sets in a filter of `bits` bits. */
 function positions(key: string, bits: number): number[] {
-  const digest = createHash("sha256").update(key, "utf8").digest();
+  if (digested?.key !== key) {
+    digested = { key, digest: createHash("sha256").update(key, "utf8").digest() };
+  }
+  const { digest } = digested;
   return Array.from({ length: HASHES }, (_, word) => digest.readUInt32BE(word * 4) % bits);
 }
 

@@ -16,6 +16,7 @@ import {
 } from "@legion/envoy-client/session-answers";
 import { messageKey } from "@legion/pi-shared/context-request";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import { mayHaveDropped } from "@legion/pi-shared/dropped-keys";
 import type { HostEntry, SessionReducer } from "@legion/pi-shared/pi-types";
 import {
   fullAnswer,
@@ -46,9 +47,12 @@ import {
   answersReducer,
   answersTakesReducer,
   type CarriedAnswers,
+  type LeftSessionManager,
+  LeftSessionRead,
   type LegacyOmission,
   onWholeBranch,
   type SessionAnswersRequest,
+  type TranscriptReader,
   withSessionAnswers,
 } from "./session-answers-context";
 import { STOP_WITHDRAWN_ENTRY, withdrawnMessages } from "./stop-withdrawn";
@@ -3440,15 +3444,14 @@ test("answers on a long branch of Gemini calls equal the full read, from a recor
   expect(branch.findIndex(({ id }) => id === cuts.at(-1))).toBeGreaterThan(2_000);
   expect(state.droppedAnchors.filter).not.toBe("");
   expect(state.droppedCalls).not.toBe("");
-  expect(state.targetsDropped).toBe(true);
-  expect(state.seenTargets).not.toBe("");
+  expect(state.droppedTargets).not.toBe("");
   expect(state.droppedPositions.map(({ role }) => role)).toEqual([
     "assistant",
     "toolResult",
     "user",
   ]);
   const onPath = new Set(branch.map(({ id }) => id));
-  expect(reducer.exact?.(foldedOn(reducer, branch, chained))).toBe(true);
+  expect(reducer.exact).toBeUndefined();
   expect(chained).toEqual(storedState(reducer, entries, onPath, String(cuts.at(-1)), START));
 });
 
@@ -3539,7 +3542,7 @@ test("the legacy scan of every target fences once a target was dropped", () => {
   }
 });
 
-test("a dropped target met again composes where it ended, and is refused and fenced where it did not", () => {
+test("a displaced target mentioned again starts a fresh fact, whose read fences unless it ended", () => {
   const reducer = answersReducer(fence);
   const lists = Array.from({ length: 300 }, (_, index) =>
     answersRecord(`user@${index}`, [targetItem(`target-${index}`, index % 2 === 1)])
@@ -3560,23 +3563,916 @@ test("a dropped target met again composes where it ended, and is refused and fen
     const first = storedState(reducer, entries, onPath, "m300", START);
     const second = `m${entries.length - 1}`;
     const chained = storedState(reducer, entries, onPath, second, START, first);
-    const fromEvery = storedState(reducer, entries, onPath, second, START);
-    // target-1 was dropped with its command ended; only a mention without that outcome loses it.
-    const exact = back?.id !== "target-1" || back.ended;
-    expect(reducer.exact?.(foldedOn(reducer, entries, first))).toBe(exact);
-    if (exact) expect(chained).toEqual(fromEvery);
-    else expect(chained).not.toEqual(fromEvery);
+    expect(JSON.stringify(chained.state)).toBe(
+      JSON.stringify(storedState(reducer, entries, onPath, second, START).state)
+    );
     const query = { messages: [], position: false, listed: [back?.id ?? "target-299"] };
-    if (exact) {
-      expect(resumedAcross(reducer, entries, entries, query, ["m300"], RESUME)).toEqual(
-        onWholeBranch(entries, [], query.listed)
-      );
-    } else {
+    const expected = onWholeBranch(entries, [], query.listed);
+    expect(fullAnswer(reducer, entries, entries, RESUME, query)).toEqual(expected);
+    // target-1 was displaced with its command ended, which a fresh fact that has not ended lacks.
+    if (back?.id === "target-1" && !back.ended) {
       expect(() => resumedAcross(reducer, entries, entries, query, ["m300"], RESUME)).toThrow(
         Fence
       );
+    } else {
+      expect(resumedAcross(reducer, entries, entries, query, ["m300"], RESUME)).toEqual(expected);
     }
   }
+  expect(reducer.exact).toBeUndefined();
+});
+
+test("a displaced target that comes back without an ended command fences its read until a mention ends it", () => {
+  const reducer = answersReducer(fence);
+  const entries = history([
+    ...Array.from({ length: 300 }, (_, index) =>
+      answersRecord(`user@${index}`, [targetItem(`target-${index}`, false)])
+    ),
+    custom("cut", {}),
+    answersRecord("user@400", [targetItem("target-0", false)]),
+    custom("second-cut", {}),
+    answersRecord("user@401", [targetItem("target-0", true)]),
+    custom("third-cut", {}),
+    custom("end", {}),
+  ]);
+  const onPath = new Set(entries.map(({ id }) => id));
+  const query = { messages: [], position: false, listed: ["target-0"] };
+  const beforeEnded = entries.slice(0, 303);
+  expect(() =>
+    resumedAcross(reducer, beforeEnded, beforeEnded, query, ["m300", "m302"], RESUME)
+  ).toThrow(Fence);
+  expect(fullAnswer(reducer, beforeEnded, beforeEnded, RESUME, query)).toEqual(
+    onWholeBranch(beforeEnded, [], query.listed)
+  );
+  expect(onWholeBranch(beforeEnded, [], query.listed).targeted).toEqual([
+    { id: "target-0", ended: false },
+  ]);
+  expect(resumedAcross(reducer, entries, entries, query, ["m300", "m302", "m304"], RESUME)).toEqual(
+    onWholeBranch(entries, [], query.listed)
+  );
+  expect(onWholeBranch(entries, [], query.listed).targeted).toEqual([
+    { id: "target-0", ended: true },
+  ]);
+  let stored: { readonly cut: string; readonly state: unknown } | undefined;
+  for (const cut of ["m300", "m302", "m304", "m305"]) {
+    stored = storedState(reducer, entries, onPath, cut, START, stored);
+    expect(JSON.stringify(stored.state)).toBe(
+      JSON.stringify(storedState(reducer, entries, onPath, cut, START).state)
+    );
+  }
+  expect(reducer.exact).toBeUndefined();
+});
+
+test("a target mentioned again between each of 300 others is never displaced, and its read loads no history", () => {
+  const reducer = answersReducer(fence);
+  const entries = history([
+    answersRecord("user@0", [targetItem("in-use", false)]),
+    ...Array.from({ length: 300 }, (_, index) =>
+      answersRecord(`user@${index + 1}`, [
+        targetItem(`other-${index}`, index % 2 === 0),
+        targetItem("in-use", false),
+      ])
+    ),
+  ]);
+  const onPath = new Set(entries.map(({ id }) => id));
+  const query = { messages: [], position: false, listed: ["in-use"] };
+  let stored: { readonly cut: string; readonly state: unknown } | undefined;
+  for (let place = 20; place < entries.length; place += 20) {
+    stored = storedState(reducer, entries, onPath, `m${place}`, START, stored);
+    const state = stored.state;
+    if (!reducer.validate(state)) throw new Error("the answers reducer refuses its record");
+    expect(state.targeted.some(({ id }) => id === "in-use")).toBe(true);
+    expect(mayHaveDropped(state.droppedTargets, "in-use")).toBe(false);
+    expect(reducer.read(foldedOn(reducer, entries, stored), RESUME, query)).toEqual(
+      onWholeBranch(entries, [], query.listed)
+    );
+  }
+  const state = stored?.state;
+  if (!reducer.validate(state)) throw new Error("the answers reducer refuses its record");
+  expect(mayHaveDropped(state.droppedTargets, "other-0")).toBe(true);
+});
+
+/**
+ * A session past 256 target facts: 300 answers records, each listing a person's targeted message,
+ * and one listing the waiting Send with its command ended, first or last; then a cut, the
+ * request's messages, which name none of the records' anchors, and `after`.
+ */
+function displacedTargetsBranch(
+  endedFirst: boolean,
+  after: readonly Record<string, unknown>[] = []
+): HostEntry[] {
+  const ended = answersRecord("user@20000", [{ ...waitingSend, command_outcome: "ran" }]);
+  const lists = Array.from({ length: 300 }, (_, index) =>
+    answersRecord(`user@${10_000 + index}`, [targetItem(`old-${index}`, index % 2 === 0)])
+  );
+  return history([
+    ...(endedFirst ? [ended, ...lists] : [...lists, ended]),
+    custom("cut", {}),
+    { type: "message", message: skill },
+    { type: "message", message: ask },
+    ...after,
+  ]);
+}
+
+test("a resumed session past 256 target facts decides its first request as a full read without loading its history", async () => {
+  const reducer = answersReducer(fence);
+  const entries = displacedTargetsBranch(false);
+  const read = async () => answeredWith(waitingSend, takenSend, threadComment);
+  const expected = await withSessionAnswers(
+    [skill, ask],
+    requestOf(read, () => entries)
+  );
+  expect(expected).toEqual([skill, ask, listOf(listText(waitingSend, threadComment))]);
+  let loads = 0;
+  const resumed = await withSessionAnswers([skill, ask], {
+    ...requestOf(read, noBranch),
+    // As `readHistory` does: a read the record cannot answer loads every entry and reads again.
+    branch: (messages, position, listed) => {
+      const query = { messages, position, listed };
+      try {
+        return resumedAcross(reducer, entries, entries, query, ["m301"], RESUME);
+      } catch (error) {
+        if (!(error instanceof Fence)) throw error;
+        loads += 1;
+        return fullAnswer(reducer, entries, entries, RESUME, query);
+      }
+    },
+  });
+  expect(resumed).toEqual(expected);
+  expect(loads).toBe(0);
+});
+
+// Once the host serves another session, the left session's history cannot be loaded, and the kept
+// facts lack the waiting Send's displaced ended command, which a full first read gives.
+test("a resumed session past 256 target facts whose host left during the read carries no list built from its kept facts", async () => {
+  const reducer = answersReducer(fence);
+  const entries = displacedTargetsBranch(true);
+  const read = async () => answeredWith(waitingSend, takenSend, threadComment);
+  const fullRequest = requestOf(read, () => entries);
+  let fullReads = 0;
+  expect(
+    await withSessionAnswers([skill, ask], {
+      ...fullRequest,
+      branch: (...args) => (fullReads++ === 0 ? fullRequest.branch(...args) : undefined),
+    })
+  ).toEqual([skill, ask, listOf(listText(waitingSend, threadComment))]);
+  for (const carried of [
+    [skill, ask],
+    [skill, ask, listOf(listText(waitingSend, threadComment))],
+  ]) {
+    const request = requestOf(read, noBranch);
+    let reads = 0;
+    const left = await withSessionAnswers(carried, {
+      ...request,
+      legacySnapshot: async () => answeredWith(waitingSend, takenSend, threadComment).snapshot,
+      branch: (messages, position, listed) =>
+        reads++ === 0
+          ? resumedAcross(
+              reducer,
+              entries,
+              entries,
+              { messages, position, listed },
+              ["m301"],
+              RESUME
+            )
+          : undefined,
+    });
+    // An older copy's list ends the second request; this copy cannot check it either.
+    expect(left).toEqual(carried.length === 2 ? undefined : [skill, ask]);
+    expect(reads).toBe(2);
+    expect(recordedFor(request.session)).toEqual([]);
+  }
+});
+
+// An older Dispatch marks no target, so neither the read nor the older copy's list holds one. With
+// no local cache of that list, its decision begins again after the cache read, by when the host
+// has left; it still knows the first read was incomplete.
+test("a resumed session past 256 target facts whose host left while an older copy's list missed the cache carries no list", async () => {
+  const reducer = answersReducer(fence);
+  const entries = displacedTargetsBranch(true);
+  const unmarked: SessionAnswer = {
+    ...ITEM,
+    id: waitingSend.id,
+    at: waitingSend.at,
+    text: waitingSend.text,
+  };
+  const request = requestOf(async () => answeredWith(unmarked), noBranch);
+  let reads = 0;
+  const left = await withSessionAnswers([skill, ask, sent(listText(unmarked))], {
+    ...request,
+    branch: (messages, position, listed) =>
+      reads++ === 0
+        ? resumedAcross(reducer, entries, entries, { messages, position, listed }, ["m301"], RESUME)
+        : undefined,
+  });
+  expect(left).toEqual([skill, ask]);
+  expect(reads).toBe(2);
+  expect(recordedFor(request.session)).toEqual([]);
+});
+
+/**
+ * The session `ses_a` of `stored` as Oh My Pi holds it while a request of it waits, and then
+ * leaves it. Its manager serves `ses_a` until `leave` moves it to `ses_b` and records that it left
+ * `ses_a` at `ses_a.jsonl` (`getLeftSessions`), or, with `recordLate`, records that only two
+ * promise turns after the first look at the record, as a resume does. `write` lands an entry in the
+ * session and its file at once, as file storage appends; `queue` lands it in the session and holds
+ * it from the file until the store's `drain`, as an indexed store queues a publish. With
+ * `unwritten`, the session's file was never written, as before Oh My Pi's first assistant message:
+ * the leave is still recorded under its path; with `file`, the file holds those records instead of
+ * a header and the session's entries. The reader gives that file's records, the header
+ * first, once `loading` settles, and no records for a path with no file, as Oh My Pi's load does;
+ * it resolves the leaf as Oh My Pi's `resolveSessionLeafId` does: the last entry, or the leaf that
+ * entry restores. Its `SessionManager.historyFallbacks` is the host's count of whole reads by
+ * reason (`fallbacks`).
+ */
+function leftSessionHost(
+  stored: readonly HostEntry[],
+  options: {
+    readonly recordLate?: boolean;
+    readonly loading?: Promise<void>;
+    readonly unwritten?: boolean;
+    readonly file?: readonly unknown[];
+  } = {}
+) {
+  let id = "ses_a";
+  let loads = 0;
+  let recording = false;
+  const entries = [...stored];
+  const file: unknown[] = [...(options.file ?? [{ type: "session", id: "ses_a" }, ...stored])];
+  const queued: unknown[] = [];
+  const left: { id: string; file: string }[] = [];
+  const record = () => {
+    left.push({ id: "ses_a", file: "ses_a.jsonl" });
+  };
+  const manager: LeftSessionManager = {
+    getLeftSessions: () => {
+      if (options.recordLate === true && id !== "ses_a" && !recording) {
+        recording = true;
+        queueMicrotask(() => queueMicrotask(record));
+      }
+      return left;
+    },
+    getStorage: () => ({
+      drain: async () => {
+        file.push(...queued.splice(0));
+      },
+    }),
+  };
+  const reader: TranscriptReader = {
+    loadEntriesFromFile: async (path) => {
+      loads += 1;
+      await options.loading;
+      return path === "ses_a.jsonl" && options.unwritten !== true ? structuredClone(file) : [];
+    },
+    migrateToCurrentVersion: () => false,
+    applyToolResultPrunes: () => false,
+    applyEntryPatches: () => false,
+    resolveSessionLeafId: (body) => {
+      const last = body.at(-1) as HostEntry | undefined;
+      if (last === undefined) return null;
+      return typeof last.activeLeafId === "string" ? last.activeLeafId : String(last.id);
+    },
+    SessionManager: { historyFallbacks: {} },
+  };
+  const landed = (row: Record<string, unknown>): HostEntry => {
+    const entry = {
+      id: `m${entries.length}`,
+      parentId: entries.at(-1)?.id ?? null,
+      timestamp: new Date(START + entries.length * 3_600_000).toISOString(),
+      ...row,
+    };
+    entries.push(entry);
+    return entry;
+  };
+  return {
+    manager,
+    reader,
+    entries,
+    getSessionId: () => id,
+    write: (row: Record<string, unknown>) => {
+      file.push(landed(row));
+    },
+    queue: (row: Record<string, unknown>) => {
+      queued.push(landed(row));
+    },
+    leave: () => {
+      id = "ses_b";
+      if (options.recordLate !== true) record();
+    },
+    loads: () => loads,
+    fallbacks: () => ({ ...reader.SessionManager.historyFallbacks }),
+  };
+}
+
+type LeftSessionHost = ReturnType<typeof leftSessionHost>;
+
+/** The read of `ses_a`'s stored transcript a request of it on `host` makes once the host left. */
+function leftRead(host: LeftSessionHost, failures: unknown[] = []): LeftSessionRead {
+  return new LeftSessionRead({
+    manager: host.manager,
+    id: "ses_a",
+    answers: answersReducer(fence),
+    takes: answersTakesReducer(fence),
+    reader: host.reader,
+    failed: (error) => {
+      failures.push(error);
+    },
+  });
+}
+
+/** A request of `ses_a` on `host` whose reads read the session while the host serves it, and its
+ *  stored transcript through `left` once the host has left, as the extension's `answersTakes`
+ *  does: no take where nothing read it. */
+function leftRequest(
+  host: LeftSessionHost,
+  read: () => Promise<CarriedAnswers | undefined>,
+  left: LeftSessionRead | undefined
+): SessionAnswersRequest {
+  return {
+    ...requestOf(read, noBranch, host.manager),
+    ...(left === undefined ? {} : { left }),
+    branch: (messages, _position, listed) =>
+      host.getSessionId() === "ses_a" ? onWholeBranch(host.entries, messages, listed) : undefined,
+    takes: (ids, messages) => {
+      if (host.getSessionId() === "ses_a") return sessionTakes(host.entries, "ses_a");
+      const takes = left?.takes({ session: "ses_a", ids, messages });
+      return takes instanceof Promise
+        ? takes.then((taken) => taken ?? NO_TAKES)
+        : (takes ?? NO_TAKES);
+    },
+  };
+}
+
+/** The decision of a request that reads `branch` and every take of `entries`, as a full read does. */
+function fullDecision(
+  carried: CarriedAnswers,
+  branch: readonly HostEntry[],
+  entries: readonly HostEntry[] = branch
+): Promise<unknown[] | undefined> {
+  return withSessionAnswers([skill, ask], {
+    ...requestOf(
+      async () => carried,
+      () => branch
+    ),
+    takes: () => sessionTakes(entries, "ses_a"),
+  });
+}
+
+// The host leaves while the read waits, after the request's first read gave the kept target facts
+// alone. The session's stored transcript gives the waiting Send's displaced ended command and the
+// take of the other Send, as a full read does.
+test("a resumed session past 256 target facts whose host left during the read decides from its stored transcript as a full read does", async () => {
+  const reducer = answersReducer(fence);
+  const entries = displacedTargetsBranch(true, [
+    custom(MESSAGE_TAKEN_ENTRY, messageTaken("ses_a", takenSend.id)),
+  ]);
+  const carried = answeredWith(waitingSend, takenSend, threadComment);
+  const expected = await fullDecision(carried, entries);
+  expect(expected).toEqual([skill, ask, listOf(listText(waitingSend, takenSend, threadComment))]);
+  for (const reads of [true, false]) {
+    const host = leftSessionHost(entries);
+    const read = Promise.withResolvers<CarriedAnswers | undefined>();
+    const deciding = withSessionAnswers([skill, ask], {
+      ...leftRequest(host, () => read.promise, reads ? leftRead(host) : undefined),
+      branch: (messages, position, listed) =>
+        host.getSessionId() === "ses_a"
+          ? resumedAcross(
+              reducer,
+              entries,
+              entries,
+              { messages, position, listed },
+              ["m301"],
+              RESUME
+            )
+          : undefined,
+    });
+    host.leave();
+    read.resolve(carried);
+    // With nothing read of the session it left, the request is left unchanged.
+    expect(await deciding).toEqual(reads ? expected : undefined);
+    expect(host.loads()).toBe(reads ? 1 : 0);
+  }
+});
+
+// The session goes on while a request of it waits: the extension records a take and a Stop
+// withdrawal in it before the host moves. File storage writes each at once; an indexed store
+// queues it until its drain. The request reads both in the stored transcript, as a full read does.
+test("a take and a Stop withdrawal written after a request began reach it once the host has left, from file or indexed storage", async () => {
+  const carried = answeredWith(waitingSend, takenSend, threadComment);
+  for (const storage of ["file", "indexed"] as const) {
+    const host = leftSessionHost(
+      history([
+        { type: "message", message: skill },
+        { type: "message", message: ask },
+        custom(MESSAGE_TAKEN_ENTRY, messageTaken("ses_a", waitingSend.id)),
+      ])
+    );
+    const read = Promise.withResolvers<CarriedAnswers | undefined>();
+    const deciding = withSessionAnswers(
+      [skill, ask],
+      leftRequest(host, () => read.promise, leftRead(host))
+    );
+    for (const row of [
+      custom(MESSAGE_TAKEN_ENTRY, messageTaken("ses_a", takenSend.id)),
+      custom(STOP_WITHDRAWN_ENTRY, { turnId: "turn", messageIds: [waitingSend.id], at: 0 }),
+    ]) {
+      if (storage === "file") host.write(row);
+      else host.queue(row);
+    }
+    host.leave();
+    const expected = await fullDecision(carried, host.entries);
+    expect(expected).toEqual([skill, ask, listOf(listText(takenSend, threadComment))]);
+    read.resolve(carried);
+    expect(await deciding).toEqual(expected);
+  }
+});
+
+// A card the host was handed before it left persists while the request waits: before the move it
+// lands in the session and its file, after it in the session the host moved to. The request
+// decides as the left session's stored transcript reads, with the card's take or without it. The
+// card comes after the request's last message, so the request's own first read gives its place.
+test("a card the host persists while a request waits proves its take only where it landed in the session the host left", async () => {
+  const card = {
+    type: "custom_message",
+    customType: "envoy-message",
+    content: "envoy:\n  message: Keep the old name.",
+    display: true,
+    details: { dispatchMessageId: takenSend.id },
+  };
+  const carried = answeredWith(waitingSend, takenSend, threadComment);
+  for (const beforeMove of [true, false]) {
+    const host = leftSessionHost(
+      history([
+        { type: "message", message: skill },
+        { type: "message", message: ask },
+      ])
+    );
+    const read = Promise.withResolvers<CarriedAnswers | undefined>();
+    const deciding = withSessionAnswers(
+      [skill, ask],
+      leftRequest(host, () => read.promise, leftRead(host))
+    );
+    if (beforeMove) host.write(card);
+    host.leave();
+    expect(sessionTakes(host.entries, "ses_a").taken.has(takenSend.id)).toBe(beforeMove);
+    read.resolve(carried);
+    expect(await deciding).toEqual([
+      skill,
+      ask,
+      listOf(beforeMove ? listText(takenSend, threadComment) : listText(threadComment)),
+    ]);
+  }
+});
+
+// A request waits while the host leaves; another of the same session starts after the move, while
+// the first reads the stored transcript. Each reads it once, and both decide as a full read does.
+test("a request that starts while another reads the stored transcript of the session the host left decides from it too", async () => {
+  const loading = Promise.withResolvers<void>();
+  const host = leftSessionHost(
+    history([
+      { type: "message", message: skill },
+      { type: "message", message: ask },
+      custom(MESSAGE_TAKEN_ENTRY, messageTaken("ses_a", takenSend.id)),
+    ]),
+    { loading: loading.promise }
+  );
+  const carried = answeredWith(waitingSend, takenSend, threadComment);
+  const expected = await fullDecision(carried, host.entries);
+  expect(expected).toEqual([skill, ask, listOf(listText(takenSend, threadComment))]);
+  const first = Promise.withResolvers<CarriedAnswers | undefined>();
+  const firstDecision = withSessionAnswers(
+    [skill, ask],
+    leftRequest(host, () => first.promise, leftRead(host))
+  );
+  host.leave();
+  first.resolve(carried);
+  while (host.loads() === 0) await Promise.resolve();
+  const secondDecision = withSessionAnswers(
+    [skill, ask],
+    leftRequest(host, async () => carried, leftRead(host))
+  );
+  while (host.loads() === 1) await Promise.resolve();
+  loading.resolve();
+  expect(await firstDecision).toEqual(expected);
+  expect(await secondDecision).toEqual(expected);
+  expect(host.loads()).toBe(2);
+});
+
+// A resume records the session it left a few promise turns after the manager names the session it
+// moved to; the request looks at the record again after one turn of the event loop.
+test("a request whose host resumed another session reads the left session once the manager records it", async () => {
+  const host = leftSessionHost(
+    history([
+      { type: "message", message: skill },
+      { type: "message", message: ask },
+      custom(MESSAGE_TAKEN_ENTRY, messageTaken("ses_a", takenSend.id)),
+    ]),
+    { recordLate: true }
+  );
+  const carried = answeredWith(waitingSend, takenSend, threadComment);
+  const read = Promise.withResolvers<CarriedAnswers | undefined>();
+  const deciding = withSessionAnswers(
+    [skill, ask],
+    leftRequest(host, () => read.promise, leftRead(host))
+  );
+  host.leave();
+  read.resolve(carried);
+  expect(await deciding).toEqual(await fullDecision(carried, host.entries));
+  expect(host.loads()).toBe(1);
+});
+
+// The stored transcript holds an abandoned branch with a Stop withdrawal of the taken Send, and
+// its last entry, appended under that branch, restores the leaf of the other, as Oh My Pi's late
+// usage records do. The request reads the branch to the leaf a resume opens at; takes count on
+// every branch.
+test("a request reads the left session's branch to the leaf a resume of it opens at", async () => {
+  const entries: HostEntry[] = [
+    { id: "m0", parentId: null, type: "message", message: skill },
+    { id: "m1", parentId: "m0", type: "message", message: ask },
+    {
+      id: "m2",
+      parentId: "m1",
+      ...custom(MESSAGE_TAKEN_ENTRY, messageTaken("ses_a", takenSend.id)),
+    },
+    {
+      id: "x3",
+      parentId: "m2",
+      ...custom(STOP_WITHDRAWN_ENTRY, { turnId: "turn", messageIds: [takenSend.id], at: 0 }),
+    },
+    { id: "m4", parentId: "m2", ...custom("note", {}) },
+    { id: "u5", parentId: "x3", activeLeafId: "m4", ...custom("late-usage", {}) },
+  ];
+  const branch = entries.filter(({ id }) => ["m0", "m1", "m2", "m4"].includes(String(id)));
+  const carried = answeredWith(waitingSend, takenSend, threadComment);
+  const expected = await fullDecision(carried, branch, entries);
+  expect(expected).toEqual([skill, ask, listOf(listText(takenSend, threadComment))]);
+  expect(await fullDecision(carried, entries.slice(0, 4))).toEqual([
+    skill,
+    ask,
+    listOf(listText(threadComment)),
+  ]);
+  const host = leftSessionHost(entries);
+  const read = Promise.withResolvers<CarriedAnswers | undefined>();
+  const deciding = withSessionAnswers([skill, ask], {
+    ...leftRequest(host, () => read.promise, leftRead(host)),
+    branch: (messages, _position, listed) =>
+      host.getSessionId() === "ses_a" ? onWholeBranch(branch, messages, listed) : undefined,
+  });
+  host.leave();
+  read.resolve(carried);
+  expect(await deciding).toEqual(expected);
+});
+
+/** A message an older Dispatch lists without `targeted`, so no take filters it out. */
+const plainSend: SessionAnswer = {
+  ...ITEM,
+  id: "message-plain",
+  at: "2026-10-27T11:15:00.000Z",
+  text: "Plain note.",
+};
+/** The host's whole reads by reason under which a read of a left session's transcript counts. */
+const LEFT_READ =
+  "read pi-envoy.answers and pi-envoy.answers-takes (a request whose host left the session: its stored transcript)";
+/** The reason a store that fails to give that transcript counts under. */
+const LEFT_UNREADABLE =
+  "read pi-envoy.answers and pi-envoy.answers-takes (a request whose host left the session: its stored transcript could not be read)";
+const stopOf = (id: string) =>
+  custom(STOP_WITHDRAWN_ENTRY, { turnId: "turn", messageIds: [id], at: 0 });
+
+/** `host`'s read of `ses_a` through a store whose `drain` or load throws. */
+function failingLeftRead(
+  host: LeftSessionHost,
+  failing: "drain" | "load",
+  failures: unknown[]
+): LeftSessionRead {
+  return leftRead(
+    {
+      ...host,
+      manager:
+        failing === "drain"
+          ? {
+              ...host.manager,
+              getStorage: () => ({
+                drain: async () => {
+                  throw new Error("drain refused");
+                },
+              }),
+            }
+          : host.manager,
+      reader:
+        failing === "load"
+          ? {
+              ...host.reader,
+              loadEntriesFromFile: async () => {
+                throw new Error("load refused");
+              },
+            }
+          : host.reader,
+    },
+    failures
+  );
+}
+
+// The left session's store fails to give its transcript, its drain or its load throwing, after the
+// session wrote a Stop the request's first read did not hold. The request carries no list, as
+// after an incomplete first read, reports the failure, and counts it under a reason of its own.
+test("a stored transcript its store fails to give leaves the request unchanged", async () => {
+  const carried = answeredWith(plainSend, threadComment);
+  for (const failing of ["drain", "load"] as const) {
+    const host = leftSessionHost(
+      history([
+        { type: "message", message: skill },
+        { type: "message", message: ask },
+      ])
+    );
+    const failures: unknown[] = [];
+    const left = failingLeftRead(host, failing, failures);
+    const read = Promise.withResolvers<CarriedAnswers | undefined>();
+    const deciding = withSessionAnswers(
+      [skill, ask],
+      leftRequest(host, () => read.promise, left)
+    );
+    host.write(stopOf(plainSend.id));
+    expect(await fullDecision(carried, host.entries)).toEqual([
+      skill,
+      ask,
+      listOf(listText(threadComment)),
+    ]);
+    host.leave();
+    read.resolve(carried);
+    expect(await deciding).toBeUndefined();
+    expect(left.unreadable).toBe(true);
+    expect(failures.map((error) => (error as Error).message)).toEqual([`${failing} refused`]);
+    expect(host.fallbacks()).toEqual({ [LEFT_UNREADABLE]: 1 });
+  }
+});
+
+// The same for a request an older copy of this extension placed its list in: the message an older
+// Dispatch lists without `targeted` passes take filtering, so a decision from the first read, which
+// lacks the later Stop, would show it.
+test("a request with an older copy's list whose left transcript its store fails to give carries no list", async () => {
+  const host = leftSessionHost(
+    history([
+      { type: "message", message: skill },
+      { type: "message", message: ask },
+    ])
+  );
+  const failures: unknown[] = [];
+  const left = failingLeftRead(host, "load", failures);
+  const cache = Promise.withResolvers<CarriedAnswers["snapshot"]>();
+  const deciding = withSessionAnswers([skill, ask, sent(listText(plainSend, threadComment))], {
+    ...leftRequest(host, async () => undefined, left),
+    legacySnapshot: () => cache.promise,
+  });
+  host.write(stopOf(plainSend.id));
+  host.leave();
+  cache.resolve(answeredWith(plainSend, threadComment).snapshot);
+  expect(await deciding).toEqual([skill, ask]);
+  expect(left.unreadable).toBe(true);
+  expect(failures.map((error) => (error as Error).message)).toEqual(["load refused"]);
+  expect(host.fallbacks()).toEqual({ [LEFT_UNREADABLE]: 1 });
+});
+
+// A request with an older copy's list starts after the host left, so its first read already reads
+// the left session's transcript, which its store fails to give: the request goes without that list
+// too, and is otherwise unchanged.
+test("a request with an older copy's list that starts after the host left and whose left transcript its store fails to give carries no list", async () => {
+  for (const failing of ["drain", "load"] as const) {
+    const host = leftSessionHost(
+      history([
+        { type: "message", message: skill },
+        { type: "message", message: ask },
+      ])
+    );
+    host.leave();
+    const failures: unknown[] = [];
+    const left = failingLeftRead(host, failing, failures);
+    const deciding = withSessionAnswers([skill, ask, sent(listText(plainSend, threadComment))], {
+      ...leftRequest(host, async () => undefined, left),
+      legacySnapshot: async () => answeredWith(plainSend, threadComment).snapshot,
+    });
+    expect(await deciding).toEqual([skill, ask]);
+    expect(left.unreadable).toBe(true);
+    expect(failures.map((error) => (error as Error).message)).toEqual([`${failing} refused`]);
+    expect(host.fallbacks()).toEqual({ [LEFT_UNREADABLE]: 1 });
+  }
+});
+
+// The same failure leaves a person's own last message quoting the list's marker where it is, and
+// another handler's message stamped 0 that is no list: only a list an older copy stamped 0 is
+// dropped.
+test("a last message that is no older copy's list stays when the left transcript's store fails to give it", async () => {
+  for (const failing of ["drain", "load"] as const) {
+    for (const last of [
+      { ...olderList, timestamp: 7 },
+      sent("Legion runtime: your open records"),
+    ]) {
+      const host = leftSessionHost(
+        history([
+          { type: "message", message: skill },
+          { type: "message", message: ask },
+        ])
+      );
+      host.leave();
+      const left = failingLeftRead(host, failing, []);
+      const deciding = withSessionAnswers(
+        [skill, ask, last],
+        leftRequest(host, async () => undefined, left)
+      );
+      expect(await deciding).toBeUndefined();
+      expect(left.unreadable).toBe(true);
+    }
+  }
+});
+
+// A transcript the store gives is read however little it holds, a header and no answers record or
+// its header alone: it folds as the session's every entry, counted as the read of a transcript.
+test("a stored transcript the store gives is folded however little it holds", async () => {
+  const carried = answeredWith(plainSend, threadComment);
+  const header = { type: "session", id: "ses_a" };
+  for (const file of [
+    [header, { type: "message", id: "m0", parentId: null, message: skill }],
+    [header],
+  ]) {
+    const host = leftSessionHost(
+      history([
+        { type: "message", message: skill },
+        { type: "message", message: ask },
+        stopOf(plainSend.id),
+      ]),
+      { file }
+    );
+    const failures: unknown[] = [];
+    const left = leftRead(host, failures);
+    const read = Promise.withResolvers<CarriedAnswers | undefined>();
+    const deciding = withSessionAnswers(
+      [skill, ask],
+      leftRequest(host, () => read.promise, left)
+    );
+    host.leave();
+    read.resolve(carried);
+    // The file holds no Stop, so the message the session withdrew in memory alone is shown.
+    expect(await deciding).toEqual([skill, ask, listOf(listText(plainSend, threadComment))]);
+    expect(left.unreadable).toBe(false);
+    expect(failures).toEqual([]);
+    expect(host.fallbacks()).toEqual({ [LEFT_READ]: 1 });
+  }
+});
+
+// The read of a left session's stored transcript is a whole read past the reducers' bound: it
+// counts once per request in the host's whole reads by reason, however often the request reads
+// it, and a request whose host stayed reads and counts nothing.
+test("a request whose host left counts one whole read past the bound, and one whose host stayed counts none", async () => {
+  const reason = LEFT_READ;
+  const entries = history([
+    { type: "message", message: skill },
+    { type: "message", message: ask },
+    custom(MESSAGE_TAKEN_ENTRY, messageTaken("ses_a", takenSend.id)),
+  ]);
+  const carried = answeredWith(waitingSend, takenSend, threadComment);
+  const expected = await fullDecision(carried, entries);
+  expect(expected).toEqual([skill, ask, listOf(listText(takenSend, threadComment))]);
+  const stayed = leftSessionHost(entries);
+  expect(
+    await withSessionAnswers(
+      [skill, ask],
+      leftRequest(stayed, async () => carried, leftRead(stayed))
+    )
+  ).toEqual(expected);
+  expect(stayed.fallbacks()).toEqual({});
+  const host = leftSessionHost(entries);
+  const read = Promise.withResolvers<CarriedAnswers | undefined>();
+  const deciding = withSessionAnswers(
+    [skill, ask],
+    leftRequest(host, () => read.promise, leftRead(host))
+  );
+  host.leave();
+  read.resolve(carried);
+  expect(await deciding).toEqual(expected);
+  expect(host.fallbacks()).toEqual({ [reason]: 1 });
+  // A request that starts after the move reads the left session from its first read: one more.
+  expect(
+    await withSessionAnswers(
+      [skill, ask],
+      leftRequest(host, async () => carried, leftRead(host))
+    )
+  ).toEqual(expected);
+  expect(host.fallbacks()).toEqual({ [reason]: 2 });
+  expect(host.loads()).toBe(2);
+});
+
+// The host leaves a session during its first request, before it wrote the session's file: the
+// leave is recorded under the file's path, whose load gives nothing. Nothing reads the left
+// session, so the request decides from its first read, which held the session's Stop withdrawal;
+// no whole read is counted and no failure reported.
+test("a request whose host left before the session's file was written decides from its first read", async () => {
+  const host = leftSessionHost(
+    history([
+      { type: "message", message: skill },
+      { type: "message", message: ask },
+      stopOf(plainSend.id),
+    ]),
+    { unwritten: true }
+  );
+  const failures: unknown[] = [];
+  const carried = answeredWith(plainSend, threadComment);
+  expect(await fullDecision(carried, host.entries)).toEqual([
+    skill,
+    ask,
+    listOf(listText(threadComment)),
+  ]);
+  const read = Promise.withResolvers<CarriedAnswers | undefined>();
+  const deciding = withSessionAnswers(
+    [skill, ask],
+    leftRequest(host, () => read.promise, leftRead(host, failures))
+  );
+  host.leave();
+  read.resolve(carried);
+  expect(await deciding).toEqual([skill, ask, listOf(listText(threadComment))]);
+  expect(host.loads()).toBe(1);
+  expect(host.fallbacks()).toEqual({});
+  expect(failures).toEqual([]);
+});
+
+test("answers records built each on the one before equal those built from every entry across displaced targets, returns and ended mentions, and each read answers as the full read, fences, or gives the kept facts marked incomplete", () => {
+  const reducer = answersReducer(fence);
+  let answered = 0;
+  let fenced = 0;
+  for (let seed = 1; seed <= 3; seed++) {
+    const { entries, branch } = generatedHistory(seed, 2_400, START, 1_000, (index, random, at) => {
+      if (index % 4 === 0) {
+        return { type: "message", message: { role: "user", timestamp: at, content: `${index}` } };
+      }
+      if (random(2) === 0) return custom("unrelated", {});
+      // Two new targets, and one an earlier record may have named: kept, displaced or never met.
+      const earlier = `target-${Math.max(0, index - 1 - random(1_600))}-${random(2) === 0 ? "a" : "b"}`;
+      return answersRecord(`user@${at - 1_000}`, [
+        targetItem(`target-${index}-a`, random(2) === 0),
+        targetItem(`target-${index}-b`, false),
+        targetItem(earlier, random(3) === 0),
+      ]);
+    });
+    const onPath = new Set(branch.map(({ id }) => id));
+    let stored: { readonly cut: string; readonly state: unknown } | undefined;
+    // `full` is the fold of every entry before the cut from `init()`, never bounded, stepped on
+    // from the cut before rather than folded again from the root; `unbounded` is that fold at the
+    // cut before, through JSON, from which `storedState` builds the record of every entry.
+    const full = reducer.init();
+    let folded = 0;
+    let unbounded: { readonly cut: string; readonly state: unknown } | undefined;
+    for (const cut of branch.filter((_, place) => place > 0 && place % 150 === 0)) {
+      const id = String(cut.id);
+      const end = branch.indexOf(cut);
+      const prefix = branch.slice(0, end);
+      for (const entry of branch.slice(folded, end)) reducer.step(full, entry, { onPath: true });
+      folded = end;
+      if (stored !== undefined) {
+        const state = foldedOn(reducer, prefix, stored);
+        const every = { messages: [], position: false, listed: "every" as const };
+        const wholeEvery = onWholeBranch(prefix, [], "every");
+        expect(reducer.read(full, START, every)).toEqual(wholeEvery);
+        const { targeted: all = [], ...whole } = wholeEvery;
+        // The targets of the entries just before the cut, and of some the window displaced.
+        const at = entries.indexOf(cut);
+        const named = [
+          ...Array.from({ length: 12 }, (_, back) => at - 1 - back),
+          ...Array.from({ length: 4 }, (_, back) => at - 300 - 97 * back),
+        ].flatMap((index) => [`target-${index}-a`, `target-${index}-b`]);
+        for (const target of named) {
+          const query = { messages: [], position: false, listed: [target] };
+          const facts = all.filter((fact) => fact.id === target);
+          const expected = facts.length === 0 ? whole : { ...whole, targeted: facts };
+          expect(reducer.read(full, START, query)).toEqual(expected);
+          try {
+            expect(reducer.read(state, START, query)).toEqual(expected);
+            answered += 1;
+          } catch (error) {
+            if (!(error instanceof Fence)) throw error;
+            fenced += 1;
+          }
+        }
+        // A first read of every fact never fences: past a displacement it gives the kept facts,
+        // each the full read's fact unless the filter may hold its id.
+        const { targeted: kept = [], incomplete, ...rest } = reducer.read(state, START, every);
+        expect(rest).toEqual(whole);
+        expect(incomplete).toBe(state.droppedTargets === "" ? undefined : true);
+        if (incomplete === undefined) expect(kept).toEqual(all);
+        const ended = new Map(all.map((fact) => [fact.id, fact.ended]));
+        expect(
+          kept.filter(
+            (fact) =>
+              !mayHaveDropped(state.droppedTargets, fact.id) && ended.get(fact.id) !== fact.ended
+          )
+        ).toEqual([]);
+      }
+      const fresh = storedState(reducer, entries, onPath, id, START, unbounded);
+      stored = storedState(reducer, entries, onPath, id, START, stored);
+      expect(JSON.stringify(stored.state)).toBe(JSON.stringify(fresh.state));
+      unbounded = { cut: id, state: JSON.parse(JSON.stringify(full)) };
+    }
+  }
+  expect(reducer.exact).toBeUndefined();
+  expect(answered).toBeGreaterThan(0);
+  expect(fenced).toBeGreaterThan(0);
 });
 
 test("Stop ids past their bound fence every read, and a record built on the previous one equals the full build", () => {
@@ -3595,7 +4491,7 @@ test("Stop ids past their bound fence every read, and a record built on the prev
   const onPath = new Set(entries.map(({ id }) => id));
   const first = storedState(reducer, entries, onPath, "m1", START);
   const chained = storedState(reducer, entries, onPath, "m102", START, first);
-  expect(reducer.exact?.(foldedOn(reducer, entries, first))).toBe(true);
+  expect(reducer.exact).toBeUndefined();
   expect(chained).toEqual(storedState(reducer, entries, onPath, "m102", START));
   const query = { messages: [], position: false };
   expect(() => resumedAcross(reducer, entries, entries, query, ["m1", "m102"], RESUME)).toThrow(

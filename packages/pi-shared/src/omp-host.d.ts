@@ -8,6 +8,28 @@ declare module "@oh-my-pi/pi-coding-agent" {
     constructor(operation: string);
   }
 
+  /** Oh My Pi's lock-free read of a stored transcript, as its `loadSessionMessagesReadOnly`
+   *  (`session/session-loader.ts`) reads one: it opens no writer and takes no claim. The load gives
+   *  the file's raw records, the header first; the next three edit them in place as the host does
+   *  after a load (`session-migrations.ts`, `tool-result-prunes.ts`, `entry-patches.ts`). */
+  export function loadEntriesFromFile(
+    filePath: string,
+    storage: import("./pi-types").SessionTranscriptStorage
+  ): Promise<unknown[]>;
+  export function migrateToCurrentVersion(entries: unknown[]): boolean;
+  export function applyToolResultPrunes(entries: readonly unknown[]): boolean;
+  export function applyEntryPatches(entries: readonly unknown[]): boolean;
+  /** The leaf a resume of the session opens at, from its entries in file order, the header
+   *  excluded (`session/session-entries.ts`). */
+  export function resolveSessionLeafId(entries: readonly unknown[]): string | null;
+  /** Oh My Pi's session manager class, as far as a plugin reads it: its count, for the process, of
+   *  whole reads by reason (`session/session-manager.ts`), where a history load for a read past a
+   *  reducer's bound counts under the load's reason. */
+  export const SessionManager: {
+    new (...args: never[]): unknown;
+    readonly historyFallbacks: Record<string, number>;
+  };
+
   /** The host's process-wide roster of agent sessions (`packages/coding-agent/src/registry/agent-registry.ts`). */
   export type AgentKind = "main" | "sub" | "advisor";
   export interface AgentRef {
