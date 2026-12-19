@@ -187,17 +187,18 @@ test("the first row seeds the block, and the kept tables' classes are the catalo
   first.replies = await bobReplies();
   first.coverage = await coverage();
 
+  // The server's kept answer, and the sequence the next row's first event takes: the title change
+  // is each row's first write, so its event is the first the row appends.
+  await patchIssue(issue, { title: "Title of the first row" });
+  const read = await newestEvent(issue);
+  expect(read.feed).toContain("Title of the first row");
+  first.eventId = read.id;
+
   // The coverage counts: a write that moves no count shows nothing.
   const created = await createIssue({ project: PROJECT, title: "Counted by the first row" });
   first.created = created.key;
   const after = await coverage();
   expect(after, "an issue created moved no coverage count").not.toEqual(first.coverage);
-
-  // The server's kept answer, and the sequence the next row's first event takes.
-  await patchIssue(issue, { title: "Title of the first row" });
-  const read = await newestEvent(issue);
-  expect(read.feed).toContain("Title of the first row");
-  first.eventId = read.id;
 
   // Bob reads his thread, which changes his user_threads row.
   await markThreadRead(ask, new Date().toISOString(), { login: "bob" });

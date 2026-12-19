@@ -895,21 +895,21 @@ export function restoreStatements(
   const at = snapshotSchema(schema);
   return {
     body: `
-        -- Each part's LOG line names the tables that took 2 ms or more of it, the record that says
-        -- which tables a block's restore pays for.
-        FOR snap IN SELECT rel, scenario FROM ${at}.e2e_tables ORDER BY ord LOOP
-          table_start := clock_timestamp();
-          EXECUTE format('DELETE FROM %s WHERE %s', snap.rel, snap.scenario);
-          GET DIAGNOSTICS moved = ROW_COUNT;
-          table_ms := round(1000 * extract(epoch FROM clock_timestamp() - table_start));
-          IF table_ms >= 2 THEN
-            slowest := slowest || format('%s=%sms/%s', snap.rel, table_ms, moved);
-          END IF;
-        END LOOP;
-        RAISE LOG 'restore: delete % ms; slowest: %', ${elapsed},
-          coalesce(nullif(array_to_string(slowest, ' '), ''), 'none');
+        -- One statement deletes from every table, as the reset's delete pass does: run one by one,
+        -- the 260 or so deletes took 20 to 34 ms of each restore, nearly all of it on empty tables
+        -- (INFRA-8839 B0's run bj-20261219t043854-6b48b18f-67d9). Under the replica role no
+        -- foreign key is checked, so no order among them is needed, and every CTE of a
+        -- data-modifying WITH runs whether the main query reads it or not.
+        SELECT 'WITH ' || string_agg(format('d%s AS (DELETE FROM %s WHERE %s)', ord, rel, scenario),
+                 ', ' ORDER BY ord) || ' SELECT 1', count(*)
+          INTO deletes, tables
+          FROM ${at}.e2e_tables;
+        EXECUTE deletes;
+        RAISE LOG 'restore: delete % ms, % tables', ${elapsed}, tables;
         phase_start := clock_timestamp();
-        slowest := '{}';
+        tables := 0;
+        -- The reload's LOG line names the tables that took 2 ms or more of it, the record that says
+        -- which tables a block's restore pays for.
         FOR snap IN
           SELECT rel, copy, columns, identity, rows FROM ${at}.e2e_tables WHERE rows > 0 ORDER BY ord
         LOOP
@@ -940,7 +940,7 @@ export function restoreStatements(
         snap_sequence record;
         table_start timestamptz;
         table_ms int;
-        moved bigint;
+        deletes text;
         tables int := 0;
         reloaded bigint := 0;
         slowest text[] := '{}';`,
