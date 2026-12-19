@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
@@ -126,7 +128,9 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	}
 	defer conn.Close()
 	if word == "apply" {
-		changes, err := reconcile.Apply(work, conn, topology.Declared(), names)
+		changes, err := applyWhilePeerOffline(work, clock.Real(), stderr, func(ctx context.Context) ([]reconcile.Change, error) {
+			return reconcile.Apply(ctx, conn, topology.Declared(), names)
+		})
 		for _, change := range changes {
 			fmt.Fprintln(stdout, change.String())
 		}
@@ -212,6 +216,75 @@ func awaitAdmission(ctx context.Context, servers, tokenFile, seedFile string, wa
 		}
 		if !time.Now().Before(end) {
 			return nil, ended(err)
+		}
+	}
+}
+
+// statszInterval is nats-server v2.15.4's statsHBInterval (server/events.go:102), the cap of the
+// heartbeat at which each server sends its STATSZ, the statistics the meta leader places copies by:
+// the heartbeat starts at 250 ms and doubles up to it (startStatszTimer and heartbeatStatsz,
+// server/events.go:1152-1183). The server marks it "make configurable", and no option sets it.
+const statszInterval = 10 * time.Second
+
+// statszRateLimit is defaultStatszRateLimit (server/events.go:105): a server sends at most one
+// STATSZ in it, and a heartbeat due sooner after the last one waits until it has passed.
+const statszRateLimit = time.Second
+
+// peerOfflinePause is the pause between two applies while the hub answers a create
+// reconcile.IsPeerOffline: the meta leader's record of a server changes only with that server's
+// STATSZ, which comes at most once in each statszRateLimit.
+const peerOfflinePause = statszRateLimit
+
+// peerOfflineWait is how long after the first apply that ended on reconcile.IsPeerOffline the
+// command applies again. A server whose route pool registers again on the meta leader has the
+// leader's record of it held with no statistics until its next STATSZ, at most statszInterval
+// later. The margin is statszRateLimit, by which a STATSZ can be put off, and one peerOfflinePause,
+// within which the next apply follows the STATSZ. The topology user holds no grant on $SYS, so a
+// create's own answer is the one fact of that record it can read, and applying again is the wait.
+const peerOfflineWait = statszInterval + statszRateLimit + peerOfflinePause
+
+// waitClock is the part of clock.Clock that applyWhilePeerOffline reads.
+type waitClock interface {
+	Now() time.Time
+	Sleep(ctx context.Context, d time.Duration) error
+}
+
+// applyWhilePeerOffline runs apply, and while a run ends on reconcile.IsPeerOffline it logs the
+// answer on stderr and runs apply again after peerOfflinePause on c, until peerOfflineWait has
+// passed on c since the first such end, a last pause ending where that wait does. It returns the
+// changes of every run, each once, in the order they were first made, and the last run's error,
+// its refusals among them; a ctx that ends during a pause adds ctx's error to that one.
+//
+// Running reconcile.Apply whole again is safe: it reads each declared store before it writes it,
+// so a store one run made the next compares as one the hub held, and sends it nothing where it
+// matches. A store that a lagging member still answers as missing it creates again, which
+// nats-server answers as made where the configuration is equal (jsClusteredStreamRequest,
+// server/jetstream_cluster.go:11589-11604), so a change two runs report is listed once.
+func applyWhilePeerOffline(ctx context.Context, c waitClock, stderr io.Writer, apply func(context.Context) ([]reconcile.Change, error)) ([]reconcile.Change, error) {
+	var changes []reconcile.Change
+	var end time.Time
+	for waiting := false; ; waiting = true {
+		made, err := apply(ctx)
+		for _, change := range made {
+			if !slices.Contains(changes, change) {
+				changes = append(changes, change)
+			}
+		}
+		if !reconcile.IsPeerOffline(err) {
+			return changes, err
+		}
+		now := c.Now()
+		if !waiting {
+			end = now.Add(peerOfflineWait)
+		}
+		if !now.Before(end) {
+			return changes, err
+		}
+		var answer *reconcile.APIError
+		errors.As(err, &answer)
+		fmt.Fprintf(stderr, "%s refused: %v; applying again until %s\n", now.Format(time.RFC3339Nano), answer, end.Format(time.RFC3339Nano))
+		if ended := c.Sleep(ctx, min(peerOfflinePause, end.Sub(now))); ended != nil {
+			return changes, errors.Join(err, ended)
 		}
 	}
 }

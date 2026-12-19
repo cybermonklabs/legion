@@ -72,6 +72,23 @@ func isAPIError(err error, code uint16) bool {
 	return errors.As(err, &answer) && answer.ErrCode == code
 }
 
+// peerOfflineDescription is the description of nats-server v2.15.4's ErrCodeNoSuitablePeers
+// answer whose one reason is a peer offline (selectPeerError.Error,
+// server/jetstream_cluster.go:11076-11122).
+const peerOfflineDescription = "no suitable peers for placement, peer offline"
+
+// IsPeerOffline reports whether err holds the answer ErrCodeNoSuitablePeers whose one reason is a
+// peer offline. The meta leader gives it while it holds no statistics of a server it may place on,
+// or while too few of those servers are online (selectPeerGroup,
+// server/jetstream_cluster.go:11299-11303 and 11404-11414); it holds none from the registration of
+// the first route of a server's route pool until that server's next STATSZ (addRoute,
+// server/route.go:2397-2414), so a later create can find the answer changed. Every other reason,
+// such as insufficient storage, a tag no server holds or JetStream not enabled, is not momentary.
+func IsPeerOffline(err error) bool {
+	var answer *APIError
+	return errors.As(err, &answer) && answer.ErrCode == ErrCodeNoSuitablePeers && answer.Description == peerOfflineDescription
+}
+
 // requestTimeout bounds each read of the JetStream API that Apply and Check send (readConfig), as
 // nats.go v1.55.0's jetstream client bounds each of its own (defaultAPITimeout,
 // jetstream/jetstream.go:461): a read whose answer is lost fails after it, though the caller's

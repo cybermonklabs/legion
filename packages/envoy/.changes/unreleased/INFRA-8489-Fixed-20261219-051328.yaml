@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `envoy-infra topology apply` runs again each second, for up to 12 seconds, while a stream create
+  draws `no suitable peers for placement, peer offline` (error code 10005), as it does for a moment
+  after a member's route pool registers again, and reports that answer only once the wait has
+  passed.
+time: 2026-12-19T05:13:28Z
+custom:
+  Issue: INFRA-8489
