@@ -17,7 +17,6 @@ import {
   type ClaudeSubagentState,
   ClaudeSubagents,
   RECORDS_MAX,
-  textOf,
   timeOf,
 } from "./claude-subagents"
 import {
@@ -39,6 +38,7 @@ import {
   fieldsOf,
   imageSource,
   isClaudeSubagentTool,
+  stringOf,
   todoWriteEntries,
 } from "./claude-tool-kinds"
 
@@ -58,9 +58,10 @@ interface BackgroundEnd {
  * A call whose result says its work runs on in the background: a command's background task
  * (`toolUseResult.backgroundTaskId`) or a `Monitor`'s watch (`toolUseResult.taskId`), which its
  * task notification ends, or a subagent Claude Code launched to run on (`status:
- * "async_launched"`, `isAsync`), which ends as its child's own records say. A subagent's own call
- * whose result says its work runs on is one too (`ClaudeSubagents`' `runsOn`), which a notice
- * among the subagent's own rows ends. Its result reads `in_progress` until then.
+ * "async_launched"`, `isAsync`), which ends as its child's own records say, also once the records
+ * let go of the child (`ClaudeSubagents`' `callStatus`). A subagent's own call whose result says
+ * its work runs on is one too (`ClaudeSubagents`' `runsOn`), which a notice among the subagent's
+ * own rows ends. Its result reads `in_progress` until then.
  */
 interface BackgroundCall {
   /** The id the work's task notification names it by: the background task's, or the child's;
@@ -236,7 +237,7 @@ export class ClaudeSessionRecords {
       return
     }
     if (row["type"] !== "user" || !Array.isArray(content)) return
-    const uuid = textOf(row["uuid"])
+    const uuid = stringOf(row["uuid"])
     if (uuid !== undefined && holdsImage(content)) {
       rememberBoundedEntry(this.#imageRows, uuid, at, RECORDS_MAX)
     }
@@ -294,7 +295,7 @@ export class ClaudeSessionRecords {
    *  row says how it ended. */
   resultStatus(toolCallId: string): ClaudeResultStatus | undefined {
     const call = this.#background.get(toolCallId)
-    return call === undefined ? undefined : this.#backgroundStatus(call)
+    return call === undefined ? undefined : this.#backgroundStatus(toolCallId, call)
   }
 
   /** The session's whole list right after the update the call `toolCallId` made. */
@@ -361,7 +362,7 @@ export class ClaudeSessionRecords {
     const record = fieldsOf(toolUseResult)
     if (!isClaudeSubagentTool(call.name)) {
       const watch = call.name === CLAUDE_MONITOR_TOOL
-      const task = failed ? undefined : textOf(record?.[watch ? "taskId" : "backgroundTaskId"])
+      const task = failed ? undefined : stringOf(record?.[watch ? "taskId" : "backgroundTaskId"])
       if (task !== undefined) {
         this.#runsOn(toolCallId, {
           agent: undefined,
@@ -409,7 +410,7 @@ export class ClaudeSessionRecords {
     work: Pick<BackgroundCall, "agent" | "live" | "subagent" | "task" | "watch">,
   ): void {
     const call: BackgroundCall = { ...work, drawn: undefined, end: undefined }
-    call.drawn = drawnStatus(this.#backgroundStatus(call))
+    call.drawn = drawnStatus(this.#backgroundStatus(toolCallId, call))
     rememberBoundedEntry(this.#background, toolCallId, call, RECORDS_MAX)
   }
 
@@ -422,23 +423,24 @@ export class ClaudeSessionRecords {
     return false
   }
 
-  /** What the result of the background call `call` reads now: a subagent's as its child's own
-   *  records say, other work's as its end record says, and `in_progress` before one. */
-  #backgroundStatus(call: BackgroundCall): ClaudeResultStatus {
-    const child =
-      call.subagent && call.task !== undefined ? this.#subagents.state(call.task) : undefined
-    if (child !== undefined) {
-      const { endedAt, state } = child
-      if (!agentStreamSubagentEnded(state)) return { status: "in_progress" }
-      return endedAt === undefined ? { status: state } : { endedAt, status: state }
+  /** What the result of the background call `toolCallId` reads now: a subagent's as its child's
+   *  own records say, or, once the records let go of the child, as the end they kept of it; other
+   *  work's as its end record says; and `in_progress` before one. */
+  #backgroundStatus(toolCallId: string, call: BackgroundCall): ClaudeResultStatus {
+    const status = call.subagent ? this.#subagents.callStatus(toolCallId) : undefined
+    if (status !== undefined) {
+      if (status === "in_progress") return { status }
+      const child = call.task === undefined ? undefined : this.#subagents.state(call.task)
+      const endedAt = child === undefined ? call.end?.at : child.endedAt
+      return endedAt === undefined ? { status } : { endedAt, status }
     }
     if (call.end === undefined) return { status: call.live ? "in_progress" : "incomplete" }
-    const { at, status } = call.end
-    return at === undefined ? { status } : { endedAt: at, status }
+    const { at, status: ended } = call.end
+    return at === undefined ? { status: ended } : { endedAt: at, status: ended }
   }
 
   /** The child `id` of the call `toolCallId` is let go of: its call's background result keeps the
-   *  end it had. */
+   *  end it had, whose time the records' `callStatus` does not say. */
   #forgot(toolCallId: string, id: string, { endedAt, state }: ClaudeSubagentState): void {
     const call = this.#background.get(toolCallId)
     if (call === undefined || !call.subagent || call.task !== id || call.end !== undefined) return
@@ -452,8 +454,9 @@ export class ClaudeSessionRecords {
    * status is an event of work that runs on, but where it says Claude Code ended a watch itself
    * (`taskNotificationWatchEnd`). A subagent's notification that it completed ends its child as
    * `ClaudeSubagents`' `notified` says, and the call that started a child the records keep reads
-   * as that child; one whose child they let go of reads the notification, where only its words
-   * say whether the child waits on work of its own (`taskNotificationWaits`).
+   * as that child; one whose child they let go of reads as the end they keep of it, at the time of
+   * the notification, where only its words say whether the child waits on work of its own
+   * (`taskNotificationWaits`).
    */
   #notification(text: string, at: number | undefined, agent?: string): void {
     const toolCallId = taskNotificationField(text, "tool-use-id")
@@ -499,7 +502,7 @@ export class ClaudeSessionRecords {
       case "TaskCreate": {
         const subject = input?.["subject"]
         if (typeof subject !== "string") return
-        const activeForm = textOf(input?.["activeForm"])
+        const activeForm = stringOf(input?.["activeForm"])
         if (created !== undefined) {
           this.#change(
             at,
@@ -548,11 +551,11 @@ export class ClaudeSessionRecords {
           at,
           toolCallId,
           {
-            activeForm: textOf(input?.["activeForm"]),
-            content: textOf(input?.["subject"]),
+            activeForm: stringOf(input?.["activeForm"]),
+            content: stringOf(input?.["subject"]),
             id,
             kind: "update",
-            status: textOf(input?.["status"]),
+            status: stringOf(input?.["status"]),
           },
           live,
         )
@@ -636,12 +639,17 @@ export class ClaudeSessionRecords {
     const redraw = this.#childrenChanged || this.#backgroundChanged
     if (this.#childrenChanged) {
       this.#childrenChanged = false
-      this.#options.publisher.setSubagents(subject, this.#subagents.list(), this.#subagents.omitted)
+      this.#options.publisher.setSubagents(
+        subject,
+        this.#subagents.list(),
+        this.#subagents.omitted,
+        this.#subagents.runningOmitted,
+      )
     }
     if (redraw) {
       this.#backgroundChanged = false
       for (const [toolCallId, call] of this.#background) {
-        const drawn = drawnStatus(this.#backgroundStatus(call))
+        const drawn = drawnStatus(this.#backgroundStatus(toolCallId, call))
         if (drawn === call.drawn) continue
         call.drawn = drawn
         this.#options.publisher.redrawResult(subject, toolCallId)

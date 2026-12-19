@@ -4345,26 +4345,21 @@ test("a held row goes out where it arrived once the session's events end", async
   }
 })
 
-// A stop closes the publisher before it stops the follower, so a row held for its place when the
-// stream stops goes out nowhere, not when the follower stops and not when its bound passes later,
-// and a later process's replay draws each row Claude Code wrote at its place.
+// A stop closes the publisher before it stops the follower, which sends each row held for its place
+// where it arrived, so a row held when the stream stops goes out nowhere, and a later process's
+// replay draws each row Claude Code wrote at its place. Nothing goes out once the publisher is
+// closed, so the frames to read are those the stop itself sends.
 test("no held row goes out after a stop, and a restart's replay draws each written row at its place", async () => {
   const { options, path } = await followedSession()
-  const live = running(undefined, SESSION, { ...options, heldRowMs: AGENT_STREAM_HELD_ROW_MS })
+  const live = running(undefined, SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
-    jest.useFakeTimers()
-    try {
-      live.mod.push(reportedPrompt("held", 1_002))
-      await settle()
-      expect(placesById(live.frames(SESSION)).has("u:held")).toBe(false)
-      live.runner.stop()
-      jest.advanceTimersByTime(AGENT_STREAM_HELD_ROW_MS)
-      await settle()
-    } finally {
-      jest.useRealTimers()
-    }
+    live.mod.push(reportedPrompt("held", 1_002))
+    await settle()
     expect(placesById(live.frames(SESSION)).has("u:held")).toBe(false)
+    const sent = live.frames(SESSION).length
+    live.runner.stop()
+    expect(live.frames(SESSION).slice(sent)).toEqual([])
   } finally {
     live.runner.stop()
     live.mod.close()

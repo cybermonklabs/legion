@@ -6,7 +6,6 @@ import {
   type AgentStreamDiff,
   type AgentStreamDiffHunk,
   type AgentStreamDiffLine,
-  type AgentStreamPlan,
   type AgentStreamPlanEntry,
   type AgentStreamPlanStatus,
   type AgentStreamQuestion,
@@ -14,8 +13,13 @@ import {
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
   type AgentStreamToolStatus,
+  agentStreamChildrenView,
+  agentStreamFirstLine,
+  agentStreamQuestion,
+  agentStreamQuestionView,
   capAgentStreamDiff,
-  capAgentStreamList,
+  capAgentStreamLine,
+  capAgentStreamPlan,
   capAgentStreamText,
 } from "@legion/contracts"
 import type {
@@ -67,22 +71,15 @@ export function fieldsOf(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-function stringOf(value: unknown): string | undefined {
+/** A string field Claude Code may leave out or leave empty. */
+export function stringOf(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined
 }
 
-/** The first line of `value` with words in it, trimmed. */
+/** The first line of `value` with words in it (`agentStreamFirstLine`), where it is a string that
+ *  holds any. */
 export function firstLine(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined
-  for (const line of value.split("\n")) {
-    const trimmed = line.trim()
-    if (trimmed !== "") return trimmed
-  }
-  return undefined
-}
-
-function line(value: string): string {
-  return capAgentStreamText(value, AGENT_STREAM_TOOL_LIMITS.lineChars)
+  return typeof value === "string" ? agentStreamFirstLine(value) || undefined : undefined
 }
 
 /** A plan entry's status as Claude Code spells it, or undefined for any other word: `deleted`
@@ -91,29 +88,18 @@ export function claudePlanStatus(value: unknown): AgentStreamPlanStatus | undefi
   return value === "pending" || value === "in_progress" || value === "completed" ? value : undefined
 }
 
-/** One plan entry, each of its texts cut to the contract's cap. */
+/** One plan entry, with no field it does not hold: `capAgentStreamPlan` cuts its texts. */
 export function planEntry(entry: {
   readonly id?: string | undefined
   readonly content: string
   readonly status: AgentStreamPlanStatus
   readonly activeForm?: string | undefined
 }): AgentStreamPlanEntry {
-  const cap = (text: string): string =>
-    capAgentStreamText(text, AGENT_STREAM_TOOL_LIMITS.planEntryChars)
   return {
-    ...(entry.id === undefined ? {} : { id: cap(entry.id) }),
-    content: cap(entry.content),
+    ...(entry.id === undefined ? {} : { id: entry.id }),
+    content: entry.content,
     status: entry.status,
-    ...(entry.activeForm === undefined ? {} : { activeForm: cap(entry.activeForm) }),
-  }
-}
-
-/** A whole list, its entries past the contract's cap counted as left out. */
-export function planOf(entries: readonly AgentStreamPlanEntry[]): AgentStreamPlan {
-  const capped = capAgentStreamList(entries, AGENT_STREAM_TOOL_LIMITS.planEntries)
-  return {
-    entries: capped.items,
-    ...(capped.omitted === undefined ? {} : { omitted: capped.omitted }),
+    ...(entry.activeForm === undefined ? {} : { activeForm: entry.activeForm }),
   }
 }
 
@@ -185,50 +171,19 @@ function argumentDiff(path: string, input: Record<string, unknown>): AgentStream
   return capAgentStreamDiff([{ hunks, path }])
 }
 
-/** One question of `AskUserQuestion`'s form, `{question, options: [{label}], multiSelect}`, its
- *  choices past the contract's cap counted as left out. */
+/** One question of `AskUserQuestion`'s form, `{question, options: [{label}], multiSelect}`. */
 function questionOf(value: unknown): AgentStreamQuestion | undefined {
   const asked = fieldsOf(value)
-  const text = stringOf(asked?.["question"])
-  if (asked === undefined || text === undefined) return undefined
+  const question = stringOf(asked?.["question"])
+  if (asked === undefined || question === undefined) return undefined
   const options = Array.isArray(asked["options"]) ? asked["options"] : []
-  const labels = options.flatMap((option) => {
-    const label = stringOf(fieldsOf(option)?.["label"]) ?? stringOf(option)
-    return label === undefined
-      ? []
-      : [capAgentStreamText(label, AGENT_STREAM_TOOL_LIMITS.entryChars)]
-  })
-  const { items: choices, omitted } = capAgentStreamList(
-    labels,
-    AGENT_STREAM_TOOL_LIMITS.questionChoices,
-  )
-  return {
-    choices,
-    question: capAgentStreamText(text, AGENT_STREAM_TOOL_LIMITS.entryChars),
-    ...(typeof asked["multiSelect"] === "boolean" ? { multiple: asked["multiSelect"] } : {}),
-    ...(omitted === undefined ? {} : { omitted }),
-  }
-}
-
-/** `AskUserQuestion`'s whole form: its first question, which the terminal shows first and an older
- *  viewer draws alone, and each later one in order, those past the contract's cap counted as left
- *  out. */
-function questionsView(
-  input: Record<string, unknown>,
-): Extract<AgentStreamToolCallView, { kind: "question" }> | undefined {
-  const asked = Array.isArray(input["questions"]) ? input["questions"] : []
-  const { items, omitted } = capAgentStreamList(
-    asked.flatMap((value) => questionOf(value) ?? []),
-    AGENT_STREAM_TOOL_LIMITS.questions,
-  )
-  const [question, ...more] = items
-  if (question === undefined) return undefined
-  return {
-    kind: "question",
+  return agentStreamQuestion({
+    choices: options.flatMap(
+      (option) => stringOf(fieldsOf(option)?.["label"]) ?? stringOf(option) ?? [],
+    ),
+    multiple: typeof asked["multiSelect"] === "boolean" ? asked["multiSelect"] : undefined,
     question,
-    ...(more.length === 0 ? {} : { more }),
-    ...(omitted === undefined ? {} : { omitted }),
-  }
+  })
 }
 
 /** What a call's arguments say: its kind from the table, its one-line title (Claude Code's own
@@ -258,7 +213,7 @@ export function claudeCallFields(
       )
       return titled(path, {
         kind: "read",
-        path: line(path),
+        path: capAgentStreamLine(path),
         ...(from === undefined ? {} : { line: from }),
         ...(limit === undefined ? {} : { limit }),
       })
@@ -272,7 +227,7 @@ export function claudeCallFields(
       const diff = name === "Edit" || name === "MultiEdit" ? argumentDiff(path, input) : undefined
       return titled(path, {
         kind: "edit",
-        path: line(path),
+        path: capAgentStreamLine(path),
         ...(diff === undefined ? {} : { diff }),
       })
     }
@@ -280,7 +235,7 @@ export function claudeCallFields(
       const command = stringOf(input["command"])
       if (command === undefined) return { kind }
       return titled(firstLine(input["description"]) ?? firstLine(command), {
-        command: line(command),
+        command: capAgentStreamLine(command),
         kind: "execute",
       })
     }
@@ -291,8 +246,8 @@ export function claudeCallFields(
       const path = stringOf(input["path"])
       return titled(firstLine(pattern), {
         kind: "search",
-        query: line(pattern),
-        ...(path === undefined ? {} : { path: line(path) }),
+        query: capAgentStreamLine(pattern),
+        ...(path === undefined ? {} : { path: capAgentStreamLine(path) }),
       })
     }
     case "WebFetch":
@@ -300,13 +255,13 @@ export function claudeCallFields(
       const url = stringOf(input[name === "WebFetch" ? "url" : "query"])
       return url === undefined
         ? { kind }
-        : titled(firstLine(url), { kind: "fetch", url: line(url) })
+        : titled(firstLine(url), { kind: "fetch", url: capAgentStreamLine(url) })
     }
     case "TodoWrite": {
       const entries = todoWriteEntries(input)
       return titled(undefined, {
         kind: "plan",
-        ...(entries === undefined ? {} : { plan: planOf(entries) }),
+        ...(entries === undefined ? {} : { plan: capAgentStreamPlan(entries) }),
       })
     }
     case "TaskCreate":
@@ -324,13 +279,14 @@ export function claudeCallFields(
         tasks: [
           {
             title: capAgentStreamText(title, AGENT_STREAM_TOOL_LIMITS.entryChars),
-            ...(agent === undefined ? {} : { agent: line(agent) }),
+            ...(agent === undefined ? {} : { agent: capAgentStreamLine(agent) }),
           },
         ],
       })
     }
     case "AskUserQuestion": {
-      const view = questionsView(input)
+      const asked = Array.isArray(input["questions"]) ? input["questions"] : []
+      const view = agentStreamQuestionView(asked.flatMap((value) => questionOf(value) ?? []))
       return view === undefined ? { kind } : titled(firstLine(view.question.question), view)
     }
     default:
@@ -384,7 +340,7 @@ export function claudeResultView(
     }
     case "subagent": {
       const agentId = stringOf(record["agentId"])
-      return agentId === undefined ? undefined : { children: [line(agentId)], kind: "subagent" }
+      return agentId === undefined ? undefined : agentStreamChildrenView([agentId])
     }
     default:
       return undefined

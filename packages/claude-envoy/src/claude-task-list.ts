@@ -2,9 +2,13 @@
 // subagent's, folded in the order Claude Code applied them, and the list Claude Code keeps itself.
 import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
-import type { AgentStreamPlan, AgentStreamPlanEntry } from "@legion/contracts"
+import {
+  type AgentStreamPlan,
+  type AgentStreamPlanEntry,
+  capAgentStreamPlan,
+} from "@legion/contracts"
 import { isNativeClaudeSessionId } from "./claude-session"
-import { claudePlanStatus, fieldsOf, planEntry, planOf } from "./claude-tool-kinds"
+import { claudePlanStatus, fieldsOf, planEntry, stringOf } from "./claude-tool-kinds"
 
 /** One task as Claude Code keeps it in its store, `tasks/<sessionId>/<id>.json`. */
 export interface ClaudeStoredTask {
@@ -48,8 +52,8 @@ const TASK_EVENTS_MAX = 1_000
 
 /** A task id as Claude Code writes it: a string, or a number where a model wrote one. */
 export function taskId(value: unknown): string | undefined {
-  if (typeof value === "string" && value !== "") return value
-  return typeof value === "number" && Number.isSafeInteger(value) ? String(value) : undefined
+  if (typeof value === "number" && Number.isSafeInteger(value)) return String(value)
+  return stringOf(value)
 }
 
 /** Claude Code's store of the session's list, oldest task first, or undefined where it keeps no
@@ -77,7 +81,7 @@ export async function readClaudeTaskStore(
     const { activeForm, description, status, subject } = task ?? {}
     if (id === undefined || typeof subject !== "string" || typeof status !== "string") continue
     tasks.push({
-      activeForm: typeof activeForm === "string" && activeForm !== "" ? activeForm : undefined,
+      activeForm: stringOf(activeForm),
       description: typeof description === "string" ? description : undefined,
       id,
       status,
@@ -93,7 +97,7 @@ export async function readClaudeTaskStore(
 
 /** The store's tasks as the list a viewer pins. */
 export function storedPlan(tasks: readonly ClaudeStoredTask[]): AgentStreamPlan {
-  return planOf(
+  return capAgentStreamPlan(
     tasks.flatMap((task) => {
       const status = claudePlanStatus(task.status)
       return status === undefined
@@ -143,7 +147,7 @@ export class ClaudeTaskList {
   /** The list after every update, and the call of the newest one. */
   latest(): { readonly plan: AgentStreamPlan; readonly toolCallId: string | undefined } {
     return {
-      plan: planOf(this.#fold(this.#events.length)),
+      plan: capAgentStreamPlan(this.#fold(this.#events.length)),
       toolCallId: this.#events.at(-1)?.toolCallId,
     }
   }
@@ -152,7 +156,7 @@ export class ClaudeTaskList {
    *  none this list still holds. */
   after(toolCallId: string): AgentStreamPlan | undefined {
     const index = this.#events.findLastIndex((event) => event.toolCallId === toolCallId)
-    return index === -1 ? undefined : planOf(this.#fold(index + 1))
+    return index === -1 ? undefined : capAgentStreamPlan(this.#fold(index + 1))
   }
 
   #fold(count: number): AgentStreamPlanEntry[] {

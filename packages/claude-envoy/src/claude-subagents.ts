@@ -12,6 +12,8 @@ import {
   AgentStreamSubagentRoster,
   type AgentStreamSubagentState,
   type AgentStreamToolStatus,
+  agentStreamSubagentEnded,
+  capAgentStreamLine,
   capAgentStreamText,
 } from "@legion/contracts"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
@@ -34,6 +36,7 @@ import {
   fieldsOf,
   firstLine,
   isClaudeSubagentTool,
+  stringOf,
 } from "./claude-tool-kinds"
 import { claudeResponseRow } from "./claude-transcript-events"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
@@ -136,8 +139,20 @@ export function timeOf(value: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-export function textOf(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined
+/** The meta file Claude Code writes beside the subagent `agentId`'s rows in `directory`, or
+ *  undefined where it is not there or reads as no object. */
+async function readMeta(
+  directory: string,
+  agentId: string,
+): Promise<Record<string, unknown> | undefined> {
+  const body = await readFile(join(directory, `agent-${agentId}.meta.json`), "utf8").catch(
+    () => undefined,
+  )
+  try {
+    return body === undefined ? undefined : fieldsOf(JSON.parse(body))
+  } catch {
+    return undefined
+  }
 }
 
 /** A child's state as its own records say it, where background work of its own still runs if
@@ -239,7 +254,7 @@ function childMessages(
         ...(toolName === undefined ? {} : { toolName }),
       })
     }
-    const uuid = textOf(row["uuid"])
+    const uuid = stringOf(row["uuid"])
     if (results.length > 0 || uuid === undefined) continue
     const parts = blocks.map(partOf).filter((part) => part.type !== "text" || part.text !== "")
     if (parts.length === 0) continue
@@ -299,7 +314,9 @@ export interface ClaudeSubagentsOptions {
  * file's `finished`, or, where it runs in the background, its task notification (`notified`); a
  * record that it stopped ends it only once no background work of its own runs on.
  * Past the most a `subagents` frame lists, the records let go of a child
- * (`AgentStreamSubagentRoster`), and a later record of it finds it no more.
+ * (`AgentStreamSubagentRoster`), and a later record of it finds it no more. One let go of while it
+ * ran is counted as running until its meta file or its task notification says it ended, or the
+ * session's process ends.
  */
 export class ClaudeSubagents {
   readonly #options: ClaudeSubagentsOptions
@@ -311,6 +328,9 @@ export class ClaudeSubagents {
   /** The call each meta file read names, so a meta file of no call of this session's is not read
    *  again at each poll. */
   readonly #metaCalls = new Map<string, string>()
+  /** The children the records let go of while they ran in the foreground, whose meta file's
+   *  `finished` ends them; a background one's task notification does (`notified`). */
+  readonly #leftOutForeground = new Set<string>()
   #directory: string | undefined
   #caughtUp = false
   #stopped = false
@@ -335,15 +355,18 @@ export class ClaudeSubagents {
   }
 
   /** The session's process ended: a child with no end record, or one that stopped with
-   *  background work of its own still running, reads `incomplete`; whether one did. */
+   *  background work of its own still running, reads `incomplete`, and so does each child the
+   *  records let go of while it ran; whether one did. */
   ended(): boolean {
-    let changed = false
+    let changed = this.#children.runningOmitted > 0
     for (const child of this.#children.values()) {
       if (child.end === undefined || this.#state(child).state === "running") {
         child.end = { at: undefined, source: "process", state: "incomplete" }
         changed = true
       }
     }
+    this.#children.endLeftOut()
+    this.#leftOutForeground.clear()
     return changed
   }
 
@@ -364,7 +387,7 @@ export class ClaudeSubagents {
       this.#starts,
       toolCallId,
       {
-        agent: textOf(args?.["subagent_type"]),
+        agent: stringOf(args?.["subagent_type"]),
         background: args?.["run_in_background"] === true,
         restored: !this.#caughtUp,
         title: firstLine(args?.["description"]) ?? firstLine(args?.["prompt"]),
@@ -379,7 +402,7 @@ export class ClaudeSubagents {
   result(toolCallId: string, agentId: unknown): string | undefined {
     const start = this.#starts.get(toolCallId)
     this.#starts.delete(toolCallId)
-    const id = textOf(agentId)
+    const id = stringOf(agentId)
     if (id === undefined || !AGENT_ID.test(id)) return undefined
     this.#link(id, toolCallId, undefined, start)
     return id
@@ -398,7 +421,8 @@ export class ClaudeSubagents {
    * again once that work ends. So where the child's own rows are read, they decide: the
    * notification ends the child where they hold no such work still running, read through to their
    * end first, since Claude Code writes them before the notification. Where none is read, or the
-   * file is gone, only the notification's words say which of the two stops it was (`waits`).
+   * file is gone, or the records let go of the child while it ran, so that its rows are read no
+   * more, only the notification's words say which of the two stops it was (`waits`).
    */
   notified(
     toolCallId: string | undefined,
@@ -410,7 +434,13 @@ export class ClaudeSubagents {
     const child = [...this.#children.values()].find(
       (known) => known.toolCallId === toolCallId || known.id === task,
     )
-    if (child === undefined) return
+    if (child === undefined) {
+      const stopped = ended === "failed" || !waits
+      if (task !== undefined && stopped && this.#children.leftOutEnded(task, ended)) {
+        this.#options.changed()
+      }
+      return
+    }
     if (ended === "failed") {
       this.#end(child, ended, at, "notification")
       return
@@ -427,8 +457,20 @@ export class ClaudeSubagents {
     return this.#children.omitted
   }
 
+  /** Of those, how many no record ended. */
+  get runningOmitted(): number {
+    return this.#children.runningOmitted
+  }
+
+  /** The status the children of the subagent call `toolCallId` give it, those the records let go
+   *  of included (`AgentStreamSubagentRoster`'s `callStatus`); undefined where the records know
+   *  none of them. */
+  callStatus(toolCallId: string): AgentStreamToolStatus | undefined {
+    return this.#children.callStatus(toolCallId)
+  }
+
   list(): AgentStreamSubagent[] {
-    const { activityChars, entryChars, lineChars, outcomeChars } = AGENT_STREAM_TOOL_LIMITS
+    const { activityChars, entryChars, outcomeChars } = AGENT_STREAM_TOOL_LIMITS
     return [...this.#children.values()].map((child) => {
       const { endedAt, state } = this.#state(child)
       const finished = state === "completed" || state === "failed"
@@ -437,7 +479,7 @@ export class ClaudeSubagents {
         id: child.id,
         toolCallId: child.toolCallId,
         title: capAgentStreamText(child.title ?? child.agent ?? child.id, entryChars),
-        ...(child.agent === undefined ? {} : { agent: capAgentStreamText(child.agent, lineChars) }),
+        ...(child.agent === undefined ? {} : { agent: capAgentStreamLine(child.agent) }),
         state,
         ...(finished && child.lastText !== undefined
           ? { outcome: capAgentStreamText(child.lastText, outcomeChars) }
@@ -454,8 +496,8 @@ export class ClaudeSubagents {
               recentCalls: child.recent.map(({ id, title, toolName, ...call }) => ({
                 ...call,
                 status: this.#options.callStatus(id) ?? call.status,
-                toolName: capAgentStreamText(toolName, lineChars),
-                ...(title === undefined ? {} : { title: capAgentStreamText(title, lineChars) }),
+                toolName: capAgentStreamLine(toolName),
+                ...(title === undefined ? {} : { title: capAgentStreamLine(title) }),
               })),
             }),
         ...(transcript === undefined ? {} : { transcript }),
@@ -537,7 +579,12 @@ export class ClaudeSubagents {
   /** Lets go of `child`, handing on how it stood, which its call's background result reads. */
   #forget(child: Child): void {
     child.follower?.stop()
-    this.#options.forgot(child.toolCallId, child.id, this.#state(child))
+    const stood = this.#state(child)
+    if (!child.background && !agentStreamSubagentEnded(stood.state)) {
+      rememberBounded(this.#leftOutForeground, child.id, RECORDS_MAX)
+      this.#watchSubagents()
+    }
+    this.#options.forgot(child.toolCallId, child.id, stood)
   }
 
   #state(child: Child): ClaudeSubagentState {
@@ -726,6 +773,7 @@ export class ClaudeSubagents {
   }
 
   #watching(): boolean {
+    if (this.#leftOutForeground.size > 0) return true
     for (const start of this.#starts.values()) if (!start.restored) return true
     for (const child of this.#children.values())
       if (child.live && (child.end === undefined || child.end.source === "response")) return true
@@ -736,7 +784,8 @@ export class ClaudeSubagents {
    *  child whose meta file says it `finished`. Claude Code writes `finished` at each stop of a child
    *  it runs in the background, waiting or not, and takes it back as the child's next run starts,
    *  which can be after a row of that run is read; so it ends such a child only where the child's
-   *  rows end with its final response and hold no background work of its own still running. */
+   *  rows end with its final response and hold no background work of its own still running. A
+   *  child the records let go of while it ran in the foreground ends with its meta file too. */
   async #scan(): Promise<void> {
     const directory = this.#directory
     if (this.#scanning || this.#stopped || directory === undefined) return
@@ -745,6 +794,13 @@ export class ClaudeSubagents {
       const names = await readdir(directory).catch(() => [] as string[])
       for (const name of names) {
         const agentId = META_FILE.exec(name)?.[1]
+        if (agentId !== undefined && this.#leftOutForeground.has(agentId)) {
+          const meta = await readMeta(directory, agentId)
+          if (this.#stopped || meta?.["finished"] !== true) continue
+          this.#leftOutForeground.delete(agentId)
+          if (this.#children.leftOutEnded(agentId, "completed")) this.#options.changed()
+          continue
+        }
         const known = agentId === undefined ? undefined : this.#children.get(agentId)
         if (
           agentId === undefined ||
@@ -754,19 +810,13 @@ export class ClaudeSubagents {
         }
         const named = this.#metaCalls.get(agentId)
         if (known === undefined && named !== undefined && !this.#starts.has(named)) continue
-        const body = await readFile(join(directory, name), "utf8").catch(() => undefined)
-        let meta: Record<string, unknown> | undefined
-        try {
-          meta = body === undefined ? undefined : fieldsOf(JSON.parse(body))
-        } catch {
-          continue
-        }
-        const toolCallId = textOf(meta?.["toolUseId"])
+        const meta = await readMeta(directory, agentId)
+        const toolCallId = stringOf(meta?.["toolUseId"])
         if (this.#stopped || toolCallId === undefined) continue
         rememberBoundedEntry(this.#metaCalls, agentId, toolCallId, RECORDS_MAX)
         const start = this.#starts.get(toolCallId)
         if (known === undefined && start === undefined) continue
-        const child = this.#link(agentId, toolCallId, textOf(meta?.["agentType"]), start)
+        const child = this.#link(agentId, toolCallId, stringOf(meta?.["agentType"]), start)
         if (child === undefined) continue
         child.title ??= firstLine(meta?.["description"])
         const stopped =

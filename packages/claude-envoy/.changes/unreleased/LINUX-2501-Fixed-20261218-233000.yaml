@@ -23,7 +23,10 @@ body: |-
   running, and its call in progress, until it stops with none left, where Claude Code's notification
   that it completed, which comes at each such stop, and its meta file's `finished` drew it
   "completed" and dropped it from the pinned bar; each such call of the subagent's own, and a
-  `Monitor` watch of the session's own, reads in progress until the notice that ends it.
+  `Monitor` watch of the session's own, reads in progress until the notice that ends it. A subagent
+  the list leaves out while it runs is now counted as running beside the ones it lists, until its
+  task notification, or for one run in the foreground its meta file's `finished`, says it ended,
+  or the session's process ends; the pinned bar counted it as ended.
 time: 2026-12-18T23:30:00Z
 custom:
   Issue: LINUX-2501
