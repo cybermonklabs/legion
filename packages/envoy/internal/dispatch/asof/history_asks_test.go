@@ -2,10 +2,12 @@ package asof_test
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -34,10 +36,7 @@ func init() {
 		table: "asks",
 		// The ask's state read and its hand-back read the seven state types; the hand-back's reply
 		// is the creating event of a reply in the ask's thread.
-		types: []string{
-			"ask.opened", "ask.answered", "ask.edited", "ask.resolved", "ask.handed_back", "ask.asked_of",
-			"ask.anchor_refreshed", "comment.created", "comment.answered",
-		},
+		types: slices.Concat(asof.AskStateTypes(), asof.CommentCreatedTypes()),
 		// Each read names its event by the id in its payload, the ask's or the reply's, whatever
 		// the event's owner; the reader keeps the thread's gate on the present comments.ask_id.
 		owners: func(row string) string { return row + ".payload->>'id' is not null" },
@@ -139,7 +138,7 @@ func init() {
 		table: "ask_followers",
 		// The shadow tests ask.opened alone of the ask's state events, so the other six state types
 		// decide no follower and are left out; a reply in the thread follows from its creating event.
-		types: []string{"ask.opened", "ask.follower_added", "ask.follower_removed", "comment.created", "comment.answered"},
+		types: slices.Concat([]string{"ask.opened"}, asof.AskFollowerTypes(), asof.CommentCreatedTypes()),
 		// The opening and the replies are read by the id in their payload, the follows by the ask's
 		// id in theirs (ask_id).
 		owners: func(row string) string {

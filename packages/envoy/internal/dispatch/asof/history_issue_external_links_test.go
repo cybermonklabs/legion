@@ -1,8 +1,7 @@
 package asof_test
 
 import (
-	"slices"
-
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -25,7 +24,7 @@ func trackedExternalLinksAt(clock string, want any) historyPin {
 func init() {
 	registerHistory(historyEntity{
 		table:        "issue_external_links",
-		types:        slices.Clone(issueStateHistoryTypes),
+		types:        asof.IssueStateTypes(),
 		owners:       trackedOwners,
 		ownerColumns: []string{"issue_key"},
 		keys:         []string{"issue_key", "url"},

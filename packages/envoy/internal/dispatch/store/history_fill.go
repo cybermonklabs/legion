@@ -54,13 +54,19 @@ type HistoryFillOptions struct {
 	// it.
 	RangesForTest int
 
+	// progressEvery is how often a running fill logs that it is filling, cursorFillProgressEvery
+	// where it is zero: a test shortens it to see the line in a fill of a few ranges.
+	progressEvery time.Duration
+
 	// picked runs in each range's transaction once the range has read the progress rows and picked
 	// its fill, before it takes that fill's row; holding runs once the range holds the row and its
-	// write's timeout is set, before the write; and ranged after each range commits or records its
-	// rest, and for each find of the row held by another process: the package's tests hold a range
-	// open and read each range's times through them.
+	// write's timeout is set, before the write; write, where it is set, runs the range's write in
+	// place of tx.Exec; and ranged after each range commits or records its rest, and for each find
+	// of the row held by another process: the package's tests hold a range open, fail its write
+	// with an error of their own and read each range's times through them.
 	picked  func(ctx context.Context, entity string)
 	holding func(ctx context.Context, tx pgx.Tx, entity string, from, to int64)
+	write   func(ctx context.Context, tx pgx.Tx, sql string, from, to int64) (pgconn.CommandTag, error)
 	ranged  func(historyRange)
 }
 
@@ -253,6 +259,9 @@ func newHistoryFiller(s *Store, gate *HistoryGate, opts HistoryFillOptions, cand
 	if opts.Timeout <= 0 {
 		opts.Timeout = historyFillTimeout
 	}
+	if opts.progressEvery <= 0 {
+		opts.progressEvery = cursorFillProgressEvery
+	}
 	arms := make([]string, len(candidates))
 	for place, index := range candidates {
 		arms[place] = fmt.Sprintf(
@@ -389,10 +398,16 @@ func (f *historyFiller) step(ctx context.Context) (historyStep, error) {
 	if f.opts.holding != nil {
 		f.opts.holding(ctx, tx, entity, from, to)
 	}
-	written, err := tx.Exec(ctx, historyFillWrites[entity], from, to)
+	var written pgconn.CommandTag
+	if f.opts.write != nil {
+		written, err = f.opts.write(ctx, tx, historyFillWrites[entity], from, to)
+	} else {
+		written, err = tx.Exec(ctx, historyFillWrites[entity], from, to)
+	}
 	if err != nil {
+		lost := historyConnectionLost(err, tx.Conn().PgConn())
 		_ = tx.Rollback(ctx)
-		return f.failed(ctx, index, from, to, started, err)
+		return f.failed(ctx, index, from, to, started, err, lost)
 	}
 	if _, err := tx.Exec(ctx, "set local statement_timeout = default"); err != nil {
 		return historyStep{}, fmt.Errorf("unbind a range of the %s history fill: %w", entity, err)
@@ -426,7 +441,7 @@ func (f *historyFiller) step(ctx context.Context) (historyStep, error) {
 		f.sawDone(index)
 		return historyStep{kind: historyDone}, nil
 	}
-	if now := time.Now(); now.Sub(state.said) >= cursorFillProgressEvery {
+	if now := time.Now(); now.Sub(state.said) >= f.opts.progressEvery {
 		state.said = now
 		slog.Info(historyFillLine(entity, "is filling"), "cursor", state.cursor, "rows", state.rows, "ranges", state.ranges,
 			"elapsed", now.Sub(state.began), "slowest_range", state.slowest)
@@ -461,11 +476,11 @@ func (f *historyFiller) pick(rows *[len(HistoryEntities)]historyFillRow) (int, t
 	return passed, 0
 }
 
-// failed handles a range whose write failed, after its rollback: a lost connection runs the same
-// range again; any other error halves it, down to one id, which the fill passes over, logging
-// the id at ERROR and recording it on the row while the fill stays owed. Either way the range
-// records its rest in a transaction of its own.
-func (f *historyFiller) failed(ctx context.Context, index int, from, to int64, started time.Time, writeErr error) (historyStep, error) {
+// failed handles a range whose write failed, after its rollback: where lost says the range's
+// connection was lost (historyConnectionLost), it runs the same range again; any other error halves
+// it, down to one id, which the fill passes over, logging the id at ERROR and recording it on the
+// row while the fill stays owed. Either way the range records its rest in a transaction of its own.
+func (f *historyFiller) failed(ctx context.Context, index int, from, to int64, started time.Time, writeErr error, lost bool) (historyStep, error) {
 	if ctx.Err() != nil {
 		return historyStep{}, ctx.Err()
 	}
@@ -473,7 +488,7 @@ func (f *historyFiller) failed(ctx context.Context, index int, from, to int64, s
 	state := &f.fills[index]
 	passing := false
 	switch {
-	case historyConnectionLost(writeErr):
+	case lost:
 		slog.Warn(historyFillLine(entity, "lost its connection in a range, which runs again"), "from", from, "to", to, "error", writeErr)
 	case to <= from:
 		passing = true
@@ -530,14 +545,18 @@ func (f *historyFiller) observe(r historyRange) {
 	}
 }
 
-// historyConnectionLost answers whether err is the loss of a range's connection rather than
-// Postgres refusing its write: no answer from Postgres at all, a connection exception (class 08),
-// or the server ending the session (admin_shutdown, crash_shutdown, cannot_connect_now). The range
-// that met it would meet the same rows again on a connection that holds.
-func historyConnectionLost(err error) bool {
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) {
+// historyConnectionLost answers whether err, the failure of a range's write on conn, is the loss of
+// the range's connection rather than a refusal of its write: Postgres's connection exception
+// (class 08) or its end of the session (admin_shutdown, crash_shutdown, cannot_connect_now), or
+// any failure after which pgx has closed conn, as pgx v5 does on every I/O error but a timeout and
+// on every FATAL error (pgconn's receiveMessage and its default OnPgError). The range that met it
+// would meet the same rows again on a connection that holds. Any other error, Postgres's refusal or
+// one pgx raises before it sends, such as an argument it cannot encode, halves the range.
+func historyConnectionLost(err error, conn *pgconn.PgConn) bool {
+	if conn.IsClosed() {
 		return true
 	}
-	return strings.HasPrefix(refused.Code, "08") || refused.Code == "57P01" || refused.Code == "57P02" || refused.Code == "57P03"
+	var refused *pgconn.PgError
+	return errors.As(err, &refused) &&
+		(strings.HasPrefix(refused.Code, "08") || refused.Code == "57P01" || refused.Code == "57P02" || refused.Code == "57P03")
 }

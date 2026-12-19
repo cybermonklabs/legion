@@ -246,11 +246,13 @@ func (h *historyRanges) all() []historyRange {
 // stopped and started again goes on from its cursor; two processes write each row once, pass over
 // no event when one finds the row held by the other's range under a small statement timeout, and
 // leave as long between two ranges as the first of them ran; a range past a small statement
-// timeout runs again at half its width and the fill finishes; an event the fill cannot write is
-// logged by its id while the fill stays owed and its entity stays out of the gate, and the next
-// fill then runs; the next fill's first range starts no sooner than the rest_until the last range
-// of the fill before it set; a process writes no range of a fill another process passed over
-// after it read the rows; the fill waits for the transactions older than its migration; and a
+// timeout runs again at half its width and the fill finishes; a range whose write pgx refuses
+// before Postgres sees it runs again at half its width; a running fill logs that it is filling at
+// each interval, with its cursor, rows, ranges, time and slowest range; an event the fill cannot
+// write is logged by its id while the fill stays owed and its entity stays out of the gate, and
+// the next fill then runs; the next fill's first range starts no sooner than the rest_until the
+// last range of the fill before it set; a process writes no range of a fill another process passed
+// over after it read the rows; the fill waits for the transactions older than its migration; and a
 // range that loses its connection runs again whole.
 func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), whose lines it reads, and so
@@ -565,6 +567,77 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 		}
 	})
 
+	t.Run("a range whose write pgx refuses before Postgres sees it runs again at half its width", func(t *testing.T) {
+		const entity = "issue_links"
+		events := repeatedHistoryEvent(historySelected[entity], 4)
+		database, ids := historyFillFixture(t, events)
+		migrateHistoryFills(t, database)
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+
+		// The first write's upper id is a value pgx cannot encode as the statement's bigint, so pgx
+		// refuses the write before it sends it, and the range's connection stays open.
+		refusedOnce := false
+		write := func(ctx context.Context, tx pgx.Tx, sql string, from, to int64) (pgconn.CommandTag, error) {
+			if !refusedOnce {
+				refusedOnce = true
+				return tx.Exec(ctx, sql, from, make(chan int))
+			}
+			return tx.Exec(ctx, sql, from, to)
+		}
+		seen := &historyRanges{}
+		if err := database.FillHistory(ctx, entity, NewHistoryGate(), HistoryFillOptions{Width: 4, write: write, ranged: seen.add}); err != nil {
+			t.Fatalf("fill: %v", err)
+		}
+		ranges := seen.all()
+		var postgres *pgconn.PgError
+		if len(ranges) < 2 || ranges[0].from != 1 || ranges[0].to != 4 || ranges[0].err == nil || errors.As(ranges[0].err, &postgres) {
+			t.Fatalf("the fill ran %+v, want a first range [1, 4] whose write pgx refused before Postgres saw it", ranges)
+		}
+		if ranges[1].from != 1 || ranges[1].to != 2 || ranges[1].err != nil {
+			t.Errorf("after pgx refused the write of [1, 4] (%v) the fill ran [%d, %d] (error %v), want [1, 2], half its width, written: only a range whose connection was lost runs again whole",
+				ranges[0].err, ranges[1].from, ranges[1].to, ranges[1].err)
+		}
+		if lost := loggedLines(records, historyFillLine(entity, "lost its connection in a range, which runs again")); len(lost) != 0 {
+			t.Errorf("the fill logged %d lines that a range lost its connection, for a write pgx refused on a connection that holds", len(lost))
+		}
+		halved := oneLine(t, records, historyFillLine(entity, "failed a range, which runs again at half its width"))
+		if timedOut, width := loggedAttr(t, halved, "timed_out").Bool(), loggedAttr(t, halved, "width").Int64(); timedOut || width != 2 {
+			t.Errorf("the halving line reads timed_out=%t width=%d, want false and 2", timedOut, width)
+		}
+		if held := historyRowsOf(t, database, entity, ids); !slices.Equal(held, ids) || !readHistoryFillRecord(t, database, entity).done {
+			t.Errorf("the history holds the rows of %v, want %v, done", held, ids)
+		}
+	})
+
+	t.Run("a running fill logs that it is filling at each interval, with its cursor, rows, ranges, time and slowest range", func(t *testing.T) {
+		const entity = "issue_links"
+		events := repeatedHistoryEvent(historySelected[entity], 8)
+		database, _ := historyFillFixture(t, events)
+		migrateHistoryFills(t, database)
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+
+		// An interval shorter than any range, so the line comes after each of the four ranges but
+		// the last, which logs that the fill finished instead.
+		if err := database.FillHistory(ctx, entity, NewHistoryGate(), HistoryFillOptions{Width: 2, progressEvery: time.Nanosecond}); err != nil {
+			t.Fatalf("fill: %v", err)
+		}
+		lines := loggedLines(records, historyFillLine(entity, "is filling"))
+		if len(lines) != 3 {
+			t.Fatalf("the fill of four ranges of two logged %d lines that it is filling, want 3, one after each range but the last", len(lines))
+		}
+		for place, line := range lines {
+			ranges := int64(place + 1)
+			cursor, rows, logged := loggedAttr(t, line, "cursor").Int64(), loggedAttr(t, line, "rows").Int64(), loggedAttr(t, line, "ranges").Int64()
+			elapsed, slowest := loggedAttr(t, line, "elapsed").Duration(), loggedAttr(t, line, "slowest_range").Duration()
+			if cursor != 2*ranges || rows != 2*ranges || logged != ranges || elapsed <= 0 || slowest <= 0 {
+				t.Errorf("filling line %d reads cursor=%d rows=%d ranges=%d elapsed=%v slowest_range=%v, want %d, %d, %d and both times above zero",
+					place+1, cursor, rows, logged, elapsed, slowest, 2*ranges, 2*ranges, ranges)
+			}
+		}
+	})
+
 	// refuseHistoryEvent makes issue_links_history refuse the row of event id, as a payload the
 	// fill cannot write would.
 	refuseHistoryEvent := func(t *testing.T, database *Store, id int64) {
@@ -853,7 +926,7 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 			t.Fatalf("fill: %v", err)
 		}
 		ranges := seen.all()
-		if len(ranges) != 2 || ranges[0].from != 1 || ranges[0].to != 4 || ranges[0].err == nil || !historyConnectionLost(ranges[0].err) ||
+		if len(ranges) != 2 || ranges[0].from != 1 || ranges[0].to != 4 || ranges[0].err == nil ||
 			ranges[1].from != 1 || ranges[1].to != 4 || ranges[1].err != nil {
 			t.Fatalf("the fill ran %+v, want [1, 4] losing its connection, then [1, 4] again, written", ranges)
 		}

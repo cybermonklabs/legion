@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -89,7 +90,7 @@ func init() {
 	}
 	registerHistory(historyEntity{
 		table: "message_deliveries",
-		types: []string{"message.delivery"},
+		types: asof.MessageDeliveryTypes(),
 		// An issue message's receipt is its issue's event; a direct message's is an event of no
 		// owner, seq 0.
 		owners: func(row string) string {

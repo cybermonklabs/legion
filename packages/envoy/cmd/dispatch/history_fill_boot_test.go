@@ -42,7 +42,8 @@ const (
 //
 // Negative control: a boot that runs the fills before it listens (store.RunHistoryFills called in
 // startStoreLoops in place of started) never listens while the transaction is open, and the wait for
-// the server to be healthy fails.
+// the server to be healthy fails at the binary's deadline less testwait's margin: a wait takes no
+// bound of its own (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
 func TestTheServerServesWhileAHistoryFillRuns(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

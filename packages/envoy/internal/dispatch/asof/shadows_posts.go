@@ -35,12 +35,30 @@ var (
 	messageRewriteTypes = []string{"message.edited", "message.deleted"}
 )
 
+// commentDeliveryTypes and messageDeliveryTypes are the receipts of a mention's attempt and of a
+// message's (model.CommentDeliveryEventPayload, model.MessageDeliveryEventPayload), which date the
+// attempt's state.
+var (
+	commentDeliveryTypes = []string{"comment.delivery"}
+	messageDeliveryTypes = []string{"message.delivery"}
+)
+
+// CommentDeliveryTypes are the event types the comment deliveries shadow reads an attempt's
+// receipts from.
+func CommentDeliveryTypes() []string { return slices.Clone(commentDeliveryTypes) }
+
+// MessageDeliveryTypes are the event types the message deliveries shadow reads an attempt's
+// receipts from.
+func MessageDeliveryTypes() []string { return slices.Clone(messageDeliveryTypes) }
+
 // The type lists of the posts' shadows as SQL lists (sqlList), each quoted once.
 var (
-	commentStateList   = sqlList(commentStateTypes)
-	messageStateList   = sqlList(messageStateTypes)
-	commentRewriteList = sqlList(commentRewriteTypes)
-	messageRewriteList = sqlList(messageRewriteTypes)
+	commentStateList    = sqlList(commentStateTypes)
+	messageStateList    = sqlList(messageStateTypes)
+	commentRewriteList  = sqlList(commentRewriteTypes)
+	messageRewriteList  = sqlList(messageRewriteTypes)
+	commentDeliveryList = sqlList(commentDeliveryTypes)
+	messageDeliveryList = sqlList(messageDeliveryTypes)
 )
 
 // CommentBodiesNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id of each
@@ -414,7 +432,7 @@ func commentDeliveriesShadow(cut string) string {
 	left join lateral (
 		select e.event_id as id, e.delivery, e.session_id, e.state, e.error, e.reply_id, e.duplicate
 		from public.comment_deliveries_history e
-		where e.kind = 'comment.delivery' and e.comment_id = d.comment_id
+		where e.kind in ` + commentDeliveryList + ` and e.comment_id = d.comment_id
 			and e.target = d.target and e.attempt = d.attempt
 			and e.created_at <= ` + cut + ` and ` + ownedBy("e", "c") + `
 		order by e.event_id desc limit 1
@@ -454,7 +472,7 @@ func commentDeliveriesPayloadShadow(cut string) string {
 	join public.comments c on c.id = d.comment_id
 	left join lateral (
 		select e.id, e.payload from public.events e
-		where e.type = 'comment.delivery' and e.payload->>'comment_id' = d.comment_id::text
+		where e.type in ` + commentDeliveryList + ` and e.payload->>'comment_id' = d.comment_id::text
 			and e.payload->>'target' = d.target and e.payload->>'attempt' = d.attempt::text
 			and e.created_at <= ` + cut + ` and ` + ownedBy("e", "c") + `
 		order by e.id desc limit 1
@@ -516,7 +534,7 @@ func messageDeliveriesShadow(cut string) string {
 	left join lateral (
 		select e.event_id as id, e.delivery, e.session_id, e.state, e.error, e.duplicate
 		from public.message_deliveries_history e
-		where e.kind = 'message.delivery' and e.message_id = d.message_id
+		where e.kind in ` + messageDeliveryList + ` and e.message_id = d.message_id
 			and e.attempt = d.attempt and e.created_at <= ` + cut + `
 			and (e.issue_key = m.issue_key
 				or (m.issue_key is null and e.issue_key is null and e.event_seq = 0
@@ -561,7 +579,7 @@ func messageDeliveriesPayloadShadow(cut string) string {
 	join public.messages m on m.id = d.message_id
 	left join lateral (
 		select e.id, e.payload from public.events e
-		where e.type = 'message.delivery' and e.payload->>'message_id' = d.message_id::text
+		where e.type in ` + messageDeliveryList + ` and e.payload->>'message_id' = d.message_id::text
 			and e.payload->>'attempt' = d.attempt::text and e.created_at <= ` + cut + `
 			and (e.issue_key = m.issue_key
 				or (m.issue_key is null and e.issue_key is null and e.seq = 0

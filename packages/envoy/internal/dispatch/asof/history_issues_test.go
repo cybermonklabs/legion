@@ -55,10 +55,6 @@ const (
 	trackedSpec     = "00000000-0000-4000-8000-0000000a1102"
 )
 
-// issueStateHistoryTypes are L of the three histories that read an issue's whole-issue events
-// alone: issue_links, issue_external_links and issue_components.
-var issueStateHistoryTypes = []string{"issue.created", "issue.updated", "issue.closed"}
-
 // trackedOwners is P of the four issue histories: each shadow reads its issue's own events.
 func trackedOwners(row string) string { return row + ".issue_key is not null" }
 

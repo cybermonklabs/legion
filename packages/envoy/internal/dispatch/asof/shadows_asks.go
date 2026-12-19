@@ -149,6 +149,10 @@ func optionsWithoutIDs(options string) string {
 // which a delivery callback's reply is created with (api/comment_delivery.go).
 var commentCreatedTypes = []string{"comment.created", "comment.answered"}
 
+// CommentCreatedTypes are the event types the asks, ask followers and comment deliveries shadows
+// read a reply's creating event from.
+func CommentCreatedTypes() []string { return slices.Clone(commentCreatedTypes) }
+
 // The type lists of the asks' shadows and of the creating events of a comment as SQL lists
 // (sqlList), each quoted once.
 var (

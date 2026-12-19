@@ -1,9 +1,11 @@
 package asof_test
 
 import (
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -90,7 +92,7 @@ func init() {
 	registerHistory(historyEntity{
 		table: "comment_deliveries",
 		// The receipts, and the creating events of the replies that date an attempt.
-		types: []string{"comment.delivery", "comment.created", "comment.answered"},
+		types: slices.Concat(asof.CommentDeliveryTypes(), asof.CommentCreatedTypes()),
 		// A receipt is read on the mentioned comment's owner (ownedBy), a reply's creating event by
 		// the reply's id in its payload, whatever owns it.
 		owners: func(row string) string {

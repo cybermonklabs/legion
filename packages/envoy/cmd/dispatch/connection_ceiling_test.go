@@ -15,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -281,32 +281,32 @@ func serverInt(t *testing.T, conn *pgx.Conn, name string) int {
 }
 
 // The server's connection count is the sum of what each pool's user declares (connectionsPerProcess):
-// each purpose pool's Size as its Purpose declares it is held to the size constant beside it, so a
-// declaration that changes without its size, or the reverse, fails here; and the counts testlimits
-// states for the test suites and envoy-infra, which this binary may not import, are held to the
-// server's own: the connections one process opens, with the test hooks' listener, and the fewest a
-// connection budget may give it (minBudget).
+// each purpose pool the server opens and holds is counted once among the pools it sums
+// (budgetedPools), the health probe's aside, and the sum is their Sizes, as their users' Purposes
+// declare them, beside the health probe's pool, the registry's, the HNSW freeze's connection and
+// the listeners' handed-off connections, so a pool that connectionsPerProcess leaves out or counts
+// twice fails here, also one of the same size as another; the listener pool only dials what it
+// hands off. And the counts testlimits states for the test suites and envoy-infra, which this
+// binary may not import, are held to the server's own: the connections one process opens, with the
+// test hooks' listener, and the fewest a connection budget may give it (minBudget).
 func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	t.Parallel()
-	for _, purpose := range []struct {
-		declared string
-		spec     store.Purpose
-		size     int
-	}{
-		{"store.SharedPurpose", store.SharedPurpose, store.SharedPoolSize},
-		{"docs.RoomsPurpose", docs.RoomsPurpose, docs.RoomsPoolSize},
-		{"docs.RoomAppendsPurpose", docs.RoomAppendsPurpose, docs.RoomAppendsPoolSize},
-		{"docs.CompactionPurpose", docs.CompactionPurpose, docs.CompactionPoolSize},
-		{"leasePurpose", leasePurpose, duty.LeasePoolSize},
-		{"processes.HealthPurpose", processes.HealthPurpose, processes.HealthPoolSize},
-		{"outbox.PoolPurpose", outbox.PoolPurpose, outbox.PoolSize},
-		{"texttreefill.PoolPurpose", texttreefill.PoolPurpose, texttreefill.PoolSize},
-		{"events.HorizonPurpose", events.HorizonPurpose, events.HorizonPoolSize},
-		{"listenPurpose", listenPurpose, pglisten.DialPoolSize},
+	counted := map[string]int{}
+	for _, pool := range budgetedPools {
+		counted[pool.Name]++
+	}
+	declared := int(processes.HealthPurpose.Size) + processes.RegistryPoolSize + hnswfreeze.Connections + pglisten.ListenerConnections
+	for _, purpose := range []store.Purpose{
+		store.SharedPurpose, docs.RoomsPurpose, docs.RoomAppendsPurpose, docs.CompactionPurpose, leasePurpose,
+		outbox.PoolPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,
 	} {
-		if int(purpose.spec.Size) != purpose.size {
-			t.Errorf("%s declares a pool of %d connections, and the size beside it counts %d", purpose.declared, purpose.spec.Size, purpose.size)
+		if counted[purpose.Name] != 1 {
+			t.Errorf("the pool %q is counted %d times among the pools connectionsPerProcess sums (budgetedPools), want once", purpose.Name, counted[purpose.Name])
 		}
+		declared += int(purpose.Size)
+	}
+	if got := connectionsPerProcess(); got != declared {
+		t.Errorf("connectionsPerProcess() = %d, and the pools the server's users declare, with the registry's, the HNSW freeze's and the listeners' connections, sum to %d", got, declared)
 	}
 	if got := connectionsPerProcess(); got != testlimits.ConnectionsPerProcess {
 		t.Errorf("the server's pools and listeners sum to %d connections (connectionsPerProcess) and testlimits.ConnectionsPerProcess states %d: raise the one with the other", got, testlimits.ConnectionsPerProcess)
