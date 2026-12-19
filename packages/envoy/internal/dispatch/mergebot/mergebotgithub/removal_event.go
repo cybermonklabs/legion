@@ -13,74 +13,26 @@ import (
 const removalTimelineQuery = `query MergeBotRemoval($owner:String!,$repo:String!,$number:Int!,$after:String){
  repository(owner:$owner,name:$repo){pullRequest(number:$number){
   timelineItems(first:100,after:$after,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){
-   nodes{__typename ... on RemovedFromMergeQueueEvent{id createdAt reason beforeCommit{oid} actor{login}}}
+   nodes{__typename ... on RemovedFromMergeQueueEvent{id createdAt reason beforeCommit{oid}}}
    pageInfo{hasNextPage endCursor}
   }
  }}
 }`
 
-type removalTimelineEvent struct {
-	Type         string    `json:"__typename"`
-	ID           string    `json:"id"`
-	CreatedAt    time.Time `json:"createdAt"`
-	Reason       *string   `json:"reason"`
-	BeforeCommit *struct {
-		OID string `json:"oid"`
-	} `json:"beforeCommit"`
-	// Actor is who removed the entry; GitHub names none for a deleted account.
-	Actor *struct {
-		Login string `json:"login"`
-	} `json:"actor"`
-}
-
-func (e removalTimelineEvent) actor() string {
-	if e.Actor == nil {
-		return ""
-	}
-	return e.Actor.Login
-}
-
 type removalTimelinePage struct {
-	Nodes    []removalTimelineEvent `json:"nodes"`
+	Nodes []struct {
+		Type         string    `json:"__typename"`
+		ID           string    `json:"id"`
+		CreatedAt    time.Time `json:"createdAt"`
+		Reason       *string   `json:"reason"`
+		BeforeCommit *struct {
+			OID string `json:"oid"`
+		} `json:"beforeCommit"`
+	} `json:"nodes"`
 	PageInfo *struct {
 		HasNextPage bool    `json:"hasNextPage"`
 		EndCursor   *string `json:"endCursor"`
 	} `json:"pageInfo"`
-}
-
-// walkRemovalTimeline reads a pull request's removal timeline whole, a page at a time through
-// read, and gives visit each event in order. It refuses an incomplete page, an event of another
-// type, a continuation cursor that is missing or repeated, and more than ten pages, so a reader
-// never takes an unread timeline for one without the event it seeks.
-func walkRemovalTimeline(repo string, number int, read func(after *string) (*removalTimelinePage, error), visit func(removalTimelineEvent) error) error {
-	var after *string
-	seen := map[string]bool{}
-	for range 10 {
-		page, err := read(after)
-		if err != nil {
-			return err
-		}
-		if page == nil || page.PageInfo == nil || page.Nodes == nil {
-			return fmt.Errorf("removal timeline of %s#%d is incomplete", repo, number)
-		}
-		for _, node := range page.Nodes {
-			if node.Type != "RemovedFromMergeQueueEvent" {
-				return fmt.Errorf("removal timeline of %s#%d answered another event type", repo, number)
-			}
-			if err := visit(node); err != nil {
-				return err
-			}
-		}
-		if !page.PageInfo.HasNextPage {
-			return nil
-		}
-		after = page.PageInfo.EndCursor
-		if after == nil || *after == "" || seen[*after] {
-			return fmt.Errorf("removal timeline of %s#%d did not advance", repo, number)
-		}
-		seen[*after] = true
-	}
-	return fmt.Errorf("removal timeline of %s#%d exceeded 1000 events", repo, number)
 }
 
 // RemovalEvent accepts only one exact-group event from a complete bounded read.
@@ -99,13 +51,17 @@ func (r Reads) RemovalEvent(ctx context.Context, repo string, number int, groupS
 	if err != nil {
 		return mergebot.RemovalEvent{}, false, err
 	}
-	read := func(after *string) (*removalTimelinePage, error) {
+	var after *string
+	seenCursors := map[string]bool{}
+	matches := 0
+	var event mergebot.RemovalEvent
+	for range 10 {
 		body, status, _, err := r.client.GraphQL(ctx, token, removalTimelineQuery, map[string]any{"owner": owner, "repo": name, "number": number, "after": after})
 		if err != nil {
-			return nil, err
+			return mergebot.RemovalEvent{}, false, err
 		}
 		if status != http.StatusOK {
-			return nil, fmt.Errorf("read removal timeline of %s#%d: HTTP %d", repo, number, status)
+			return mergebot.RemovalEvent{}, false, fmt.Errorf("read removal timeline of %s#%d: HTTP %d", repo, number, status)
 		}
 		var answer struct {
 			Errors []json.RawMessage `json:"errors"`
@@ -118,31 +74,39 @@ func (r Reads) RemovalEvent(ctx context.Context, repo string, number int, groupS
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(body, &answer); err != nil {
-			return nil, fmt.Errorf("decode removal timeline of %s#%d", repo, number)
+			return mergebot.RemovalEvent{}, false, fmt.Errorf("decode removal timeline of %s#%d", repo, number)
 		}
 		if len(answer.Errors) != 0 || answer.Data == nil || answer.Data.Repository == nil || answer.Data.Repository.PullRequest == nil || answer.Data.Repository.PullRequest.TimelineItems == nil {
-			return nil, fmt.Errorf("removal timeline of %s#%d was not read whole", repo, number)
+			return mergebot.RemovalEvent{}, false, fmt.Errorf("removal timeline of %s#%d was not read whole", repo, number)
 		}
-		return answer.Data.Repository.PullRequest.TimelineItems, nil
+		page := answer.Data.Repository.PullRequest.TimelineItems
+		if page.PageInfo == nil || page.Nodes == nil {
+			return mergebot.RemovalEvent{}, false, fmt.Errorf("removal timeline of %s#%d is incomplete", repo, number)
+		}
+		for _, node := range page.Nodes {
+			if node.Type != "RemovedFromMergeQueueEvent" {
+				return mergebot.RemovalEvent{}, false, fmt.Errorf("removal timeline of %s#%d answered another event type", repo, number)
+			}
+			if node.BeforeCommit == nil || node.BeforeCommit.OID != groupSHA {
+				continue
+			}
+			if node.ID == "" || node.CreatedAt.IsZero() {
+				return mergebot.RemovalEvent{}, false, fmt.Errorf("removal timeline of %s#%d has an unread event", repo, number)
+			}
+			matches++
+			event = mergebot.RemovalEvent{At: node.CreatedAt.UTC()}
+			if node.Reason != nil {
+				event.Reason = *node.Reason
+			}
+		}
+		if !page.PageInfo.HasNextPage {
+			return event, matches == 1, nil
+		}
+		after = page.PageInfo.EndCursor
+		if after == nil || *after == "" || seenCursors[*after] {
+			return mergebot.RemovalEvent{}, false, fmt.Errorf("removal timeline of %s#%d did not advance", repo, number)
+		}
+		seenCursors[*after] = true
 	}
-	matches := 0
-	var event mergebot.RemovalEvent
-	err = walkRemovalTimeline(repo, number, read, func(node removalTimelineEvent) error {
-		if node.BeforeCommit == nil || node.BeforeCommit.OID != groupSHA {
-			return nil
-		}
-		if node.ID == "" || node.CreatedAt.IsZero() {
-			return fmt.Errorf("removal timeline of %s#%d has an unread event", repo, number)
-		}
-		matches++
-		event = mergebot.RemovalEvent{At: node.CreatedAt.UTC(), Actor: node.actor()}
-		if node.Reason != nil {
-			event.Reason = *node.Reason
-		}
-		return nil
-	})
-	if err != nil {
-		return mergebot.RemovalEvent{}, false, err
-	}
-	return event, matches == 1, nil
+	return mergebot.RemovalEvent{}, false, fmt.Errorf("removal timeline of %s#%d exceeded 1000 events", repo, number)
 }

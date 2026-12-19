@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -192,7 +193,8 @@ type defineSubject struct {
 // holds none of the selections, and a Define of a document, sends none: the definition then names
 // no writer and no question.
 func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
-	deadline := s.clock().Now().Add(s.defineBound())
+	started := s.clock().Now()
+	deadline := started.Add(s.defineBound())
 	bounded, cancel := s.clock().WithDeadline(r.Context(), deadline)
 	defer cancel()
 	r = r.WithContext(bounded)
@@ -248,6 +250,12 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	// again, so a 5xx it answers is its key's answer (keepKeyedFailure).
 	keepKeyedFailure(ctx)
 	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{})
+	// Every way the Define ends from here logs its one run record: failed, with no words' time,
+	// unless its definition commits.
+	id := uuid.NewString()
+	run := s.modelAidRecord("define", id, defined.Calls)
+	run.Outcome, run.Started = "failed", started
+	defer func() { modelrun.Log(s.log(), run) }()
 	failure := ""
 	var failed *reviewer.ModelError
 	switch {
@@ -262,9 +270,8 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		definitions = []reviewer.Definition{}
 	}
 	lineFeedDefinitions(definitions)
-	id := uuid.NewString()
 	writer, question := "", ""
-	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer, true) {
+	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer) {
 		if question, err = reviewer.DefineQuestion(s.askAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(held)); err != nil {
 			slog.Warn("dispatch: write a definition's side question", "ask", *where.askID, "error", err)
 			question = ""
@@ -309,12 +316,13 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	finished := s.clock().Now()
 	if _, err := tx.Exec(ctx, `
 		insert into definitions (id, person, ask_id, artifact_id, version, project, words, inputs, definitions,
-			failure, calls, writer, agent_question, question_owed)
-		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8, $9, nullif($10, ''), $11, nullif($12, ''), nullif($13, ''), $14)`,
+			failure, calls, writer, agent_question, question_owed, started_at, finished_at)
+		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8, $9, nullif($10, ''), $11, nullif($12, ''), nullif($13, ''), $14, $15, $16)`,
 		id, person.ID, where.askID, where.artifactID, where.version, where.project, words, inputs, encodedDefinitions,
-		failure, encodedCalls, writer, question, writer != ""); err != nil {
+		failure, encodedCalls, writer, question, writer != "", started, finished); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -329,6 +337,11 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if failure == "" {
+		// The meaning shows whole, so its first words and the whole answer are one write.
+		run.Outcome, run.Whole = "defined", finished.Sub(started)
+		run.FirstText = run.Whole
 	}
 	if writer != "" {
 		// The side question reaches the writer session as a frame with no event, which no write's
@@ -683,7 +696,7 @@ func wordingParts(parts []string, wording model.TextWording) []string {
 // with its title drawn nowhere; any other as the name the server reads for its target, which the
 // page's batched reference read answers too (referenceTargets, refs.TargetNames,
 // useReferenceLabel). The names are read for person, so a target person may not see is no name,
-// and a document of a project caller, the request's credential, does not read is none either. A
+// and a target of a project caller, the request's credential, does not read is none either. A
 // reference with no name keeps the words written: a party's, one the grammar reads as no target
 // (parseRequestRef), one whose target is gone or has no name, and each past the first
 // referenceTargetsMax distinct ones, the most one read names. Texts that show no reference cost

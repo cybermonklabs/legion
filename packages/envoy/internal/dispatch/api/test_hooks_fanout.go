@@ -49,8 +49,9 @@ const (
 	// (store.OwnerLockNamespace, "OWNR"), the owner lock gate's (store.OwnerLockGateNamespace,
 	// "OWNG"), a conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"),
 	// a person's marks' (personMarksLockNamespace, "MARK"), the issue dependencies'
-	// (lockProjectIssueDependencies) and the deployment's own issue dependencies'
-	// (lockDeploymentIssueDependencies). The second key is the listening connection's
+	// (lockProjectIssueDependencies), the deployment's own issue dependencies'
+	// (lockDeploymentIssueDependencies) and the HNSW freeze backend's work guard
+	// (hnswfreeze.WorkNamespace, "FRZE", key zero). The second key is the listening connection's
 	// backend pid, which no other live connection has, so two processes' keys never meet.
 	testHookLockNamespace int32 = 0x484F4F4B
 	// testHookTimeout bounds a call: the wait for this process's own listener, and then for every

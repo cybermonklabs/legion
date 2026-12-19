@@ -1,17 +1,13 @@
 kind: Changed
 body: |-
   The merge bot's CI is ci.yaml's run on the push of each staging: ci.yaml runs on
-  a push of the bot's automation/merge-bot/ branches, routed as a merge group, and
-  the bot judges the push run its App started on the staging's own branch by its
-  ci-ok at the staged head, as main's ruleset reads a merge group. A last merge
-  group whose tree differs from the tree its group's staging tested gets CI the
-  same way: the bot pushes the group's head to that group's next staging ref and
-  follows that push run; a tested tree passes merge-bot with no CI, and an
-  earlier merge group of a tested group fails at once. The bot starts and cancels
-  no workflow run, so it needs no Actions write. Cancelled or setup-only work
-  runs again. The bot
-  reads a red run's cause from each failed job's bazel-failed-<check run id>
-  artifact, which ci.yaml does not upload yet, so today every red run's cause is
+  a push of the bot's automation/merge-bot/ branches, on ci-route.sh's group
+  route, and the bot judges the push run its App started on the staging's own
+  branch by its ci-ok at the staged head. The bot starts and cancels no workflow
+  run, so it needs no Actions write. Cancelled or setup-only work runs again.
+  The bot reads a red run's cause from each failed job's
+  bazel-failed-<check run id> artifact, which ci.yaml does not upload yet, so
+  today every red run's cause is
   unknown: the group splits in halves, and a group of one ends unknown. Only when
   ci.yaml uploads that file (#9728) does the member whose own test failed leave
   and a failure no member reaches land. Flaky-test retries stay off: they also

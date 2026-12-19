@@ -49,21 +49,20 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps, worker *conflicts.Client) *mergebot.Bot {
 	gate := api.NewGateReader(deps, worker)
 	records := mergebotstore.New(pool)
-	// pusher mints the Contents: write token that pushes each staging commit and each tree check's
-	// merge group head, so GitHub names its App as those push runs' actor: the reads keep only the
-	// runs that App started, and the two move together.
+	// pusher mints the Contents: write token that pushes each staging commit, so GitHub names its
+	// App as those push runs' actor: the reads keep only the runs that App started, and the two
+	// move together.
 	pusher := gitHub
 	reads := mergebotgithub.New(gitHub).WithStagingPusher(pusher)
 	stagingReads := reads.ForStaging(slog.Default())
 	bot := &mergebot.Bot{
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,
+		Stacks:        boot.MergeBotStacks,
 		Store:         mergeBotRecords{Store: records, pool: pool},
 		GitHub:        &reads,
 		Stagings:      records,
 		StagingGitHub: &stagingReads,
-		TreeChecks:    records,
-		TreeGitHub:    &reads,
 		Results:       gate.ResultsAt,
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{client: pusher},

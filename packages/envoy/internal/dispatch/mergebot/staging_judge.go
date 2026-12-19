@@ -18,10 +18,11 @@ const (
 const StagingRunEvent = "push"
 
 // judgeRun reads a staging run's verdict as main's ruleset reads a merge group's: ci-ok, once, at
-// the staging head, once every job of the run completed. The run's own private-names is not part of
-// that verdict, which ci-ok does not need; but its failure ends the run failed, and a run GitHub
-// ended failed is red (the staging step's run conclusion), as the queue's merge group run would
-// be. A missing verdict and unknown conclusions are never a green result.
+// the staging head, once every job of the run completed. It skips the run's own private-names job:
+// ci-ok needs it and, on the staging push, fails unless it ran and succeeded, so ci-ok carries it;
+// its failure also ends the run failed, and a run GitHub ended failed is red (the staging step's run
+// conclusion), as the queue's merge group run would be. A missing verdict and unknown conclusions
+// are never a green result.
 func judgeRun(jobs []RunJob, head string) RunState {
 	ci, red := false, false
 	for _, job := range jobs {

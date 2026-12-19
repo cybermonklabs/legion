@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,11 +64,13 @@ type PullRequestReview struct {
 // or, in a row an event created, that no event or read has given yet, until a read or an event
 // carries it, and holds mergewindow.UnreadReviews while the snapshot ReadWindow read the pull
 // request's reviews in holds an approval no writers-only read has returned (readWindowPullRequests);
-// it is sorted, each name once. Mergeable is GitHub's answer for the current head and base branch.
+// it is sorted, each name once. UnreadCauses keeps the last failed read's answer beside its fact.
+// Mergeable is GitHub's answer for the current head and base branch.
 // UNKNOWN clears that affirmative answer but retains a known conflict. The window's conflict
 // worker checks against the current base.
 // SuccessfulChecks keeps strict GitHub successes separately from the window's PassedChecks,
-// which can also include neutral and skipped runs.
+// which can also include neutral and skipped runs. StatusContexts are the contexts of the
+// commit statuses of that view, sorted, each once, nil where it holds none.
 // approvalCheck is the reconcile's last read of the approval check, and approvalCheckAnswered
 // is the greatest run id of that check a read has answered. windowApprovalCheck reads them with
 // checkRuns, the check runs of the view ChecksHead's checks are read from. ReviewDecision is
@@ -83,17 +86,31 @@ type WindowFacts struct {
 	PassedChecks          []string
 	RunningChecks         []string
 	SuccessfulChecks      []string
+	StatusContexts        []string
 	ChecksHead            string
 	StackHead, StackBase  string
 	StackNumber           *int
 	StackBaseRef          *string
 	Unread                []string
+	UnreadCauses          map[string]string
 	Mergeable             string
 	MergeableReadAt       time.Time
 	ReviewDecision        string
 	approvalCheck         *windowApprovalCheckRead
 	approvalCheckAnswered int64
 	checkRuns             []cistore.CheckRunRef
+}
+
+func (f *WindowFacts) addCause(fact, cause string) {
+	if f.UnreadCauses == nil {
+		f.UnreadCauses = map[string]string{}
+	}
+	f.UnreadCauses[fact] = cause
+}
+
+// CI failures and missing records must not be attributed to a different head.
+func windowChecksCauseKey(head string) string {
+	return mergewindow.UnreadChecks + "@" + head
 }
 
 // windowApprovalCheckRead is the reconcile's stored approval check read, nil where it found none.
@@ -104,12 +121,14 @@ type windowApprovalCheckRead struct {
 
 // WindowRepository is a repository's row of merge_window_repositories: its default branch and
 // that branch's head, the names its rulesets require (status-check contexts and code-scanning
-// tools), what their pull_request rules require of reviews, whether a complete read of this
-// release wrote those (ReviewsRead: false on a row an older release wrote, whose review rules the
-// columns' defaults hold), and when the reconcile's last complete read of it began.
+// tools), what else the reconcile's last complete read found of those rules (Rules, unread where a
+// read of an earlier release recorded the row), what their pull_request rules require of reviews,
+// whether a complete read of this release wrote those (ReviewsRead: false on a row an older
+// release wrote, whose review rules the columns' defaults hold), and when that read began.
 type WindowRepository struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
+	Rules                        mergewindow.BranchRules
 	Reviews                      mergewindow.ReviewRules
 	ReviewsRead                  bool
 	ReadAt                       time.Time
@@ -169,23 +188,71 @@ type WindowRead struct {
 	CodeOwners    *WindowCodeOwners
 }
 
-// unreadEdit is the SQL of a facts row's unread array with the names of the text[] parameter add
-// added and those of clear taken out, each name once, sorted: the one form every writer of the
-// array uses. Both parameters are windowNames, never null.
-func unreadEdit(add, clear string) string {
-	return unreadEditOf("unread", add, clear)
+// unreadSet is the assignments of one edit of a facts row's unread array and of its
+// unread_causes, the one form every writer of the array uses: the array with the names of the
+// text[] parameter add added and those of clear taken out, each name once, sorted; and the causes
+// with the cause of each fact of add and of clear taken out, then the jsonb parameter causes put
+// in, a cause by the name of each fact of add that a read gave one for (windowCauses). So a fact a
+// statement marks unread keeps only the cause that mark gives it, one it clears keeps none, and no
+// cause is kept against another fact. add and clear are windowNames, never null.
+func unreadSet(add, clear, causes string) string {
+	return unreadSetOf("", add, clear, causes)
 }
 
-// unreadEditOf is unreadEdit of the array column names, for a statement where unread alone is
-// ambiguous: an upsert's do update, which also sees excluded.unread.
-func unreadEditOf(column, add, clear string) string {
-	return "array(select distinct u from unnest(" + column + " || " + add + "::text[]) u where not (u = any(" + clear + "::text[])) order by u)"
+// unreadSetOf is unreadSet reading the columns of table, as "f." or "pull_request_window_facts.",
+// for a statement where the bare names are ambiguous: an upsert's do update, which also sees
+// excluded.unread.
+func unreadSetOf(table, add, clear, causes string) string {
+	return unreadSetDropping(table, add, clear, "'{}'", causes)
+}
+
+// unreadSetDropping is unreadSetOf that also takes out the causes of the facts of the text[]
+// expression drop, whose marks stay as they are: the answer a read of another head gave.
+func unreadSetDropping(table, add, clear, drop, causes string) string {
+	return "unread = array(select distinct u from unnest(" + table + "unread || " + add + "::text[]) u where not (u = any(" + clear + "::text[])) order by u), " +
+		"unread_causes = (coalesce(" + table + "unread_causes, '{}'::jsonb) - (" + add + "::text[] || " + clear + "::text[] || " + drop + "::text[])) || coalesce(" + causes + "::jsonb, '{}'::jsonb)"
 }
 
 // windowNames is names as a text[] parameter: never nil, since a null array would empty the
-// unread array unreadEdit builds.
+// unread array unreadSet builds.
 func windowNames(names ...string) []string {
 	return append([]string{}, names...)
+}
+
+// windowCauses is the causes parameter of unreadSet that gives cause, as a facts row keeps it
+// (windowStoredCause), to each of facts, and none where cause is "": never nil.
+func windowCauses(cause string, facts ...string) map[string]string {
+	causes := make(map[string]string, len(facts))
+	if cause == "" {
+		return causes
+	}
+	stored := windowStoredCause(cause)
+	for _, fact := range facts {
+		causes[fact] = stored
+	}
+	return causes
+}
+
+// windowVolatile matches the parts of an answer that change from one read to the next for one
+// failure: the request id GitHub's GraphQL asks to be quoted when reporting an error; the request
+// id and the time a secondary rate limit asks to be quoted to GitHub's support; the wait and the
+// recorded time of a rate limit (githubapp.RateLimitError), and the reset time a limit GitHub names
+// by its headers carries; and the addresses and ports of a connection that failed, the local one
+// a new port each time and the remote one any of GitHub's addresses.
+var windowVolatile = regexp.MustCompile(strings.Join([]string{
+	"\\s*Please include `[^`]*` when reporting this issue\\.?",
+	`(?i:\s*(?:If you reach out to GitHub Support for help, )?please include the request ID [0-9A-F:]+(?: and timestamp [0-9-]+ [0-9:]+ UTC)?\.?)`,
+	`, next request in [^:;]+`,
+	` recorded at \S+`,
+	`(?:; )?X-RateLimit-Reset: \d+`,
+	` (?:\S+->)?(?:\[[^\]\s]+\]|(?:\d{1,3}\.){3}\d{1,3}):\d+`,
+}, "|"))
+
+// windowStoredCause is cause as a facts row keeps it and a status names it: without its
+// windowVolatile parts, so one failure at each read is one text, and a check run that names it is
+// not patched for it again. The reconcile's log line keeps cause whole.
+func windowStoredCause(cause string) string {
+	return windowVolatile.ReplaceAllString(cause, "")
 }
 
 // RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
@@ -288,7 +355,9 @@ func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number
 // listener's, which leaves the stack as it was). Each pr envelope carries the head, the draft
 // flag, the fork flag and the stack whole, so an envelope older than the newest event or read
 // applied (event_at, GitHub's updated_at) writes none of them. Equal times apply, and an envelope
-// with no time applies.
+// with no time applies. One that moves the head takes out the reasons of the state, the stack and
+// the approval check, which a read of the head it leaves gave (unread_causes): a mark stays, but no
+// earlier head's reason shows beside it.
 //
 // A queue move, enqueued or dequeued, says nothing of the queue the window can keep: GitHub leaves
 // updated_at as it is when a pull request enters or leaves the queue, so two moves of one pull
@@ -384,10 +453,11 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 				closed_head = case when $12 and $10::timestamptz is not null and (f.event_at is null or $10 > f.event_at)
 					then null else f.closed_head end,
 				updated_at = stamp.written_at,
-				unread = `+unreadEditOf("f.unread", "'{}'", "$11")+`
+				`+unreadSetDropping("f.", "'{}'", "$11", "(case when $3 <> '' and $3 <> f.head_sha then $13::text[] else '{}'::text[] end)", "null")+`
 			from stamp
 			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`,
-			e.repo, number, head, draft, cross, stackRead, base, stack, trunk, eventAt, clear, e.p["state"] == "open")
+			e.repo, number, head, draft, cross, stackRead, base, stack, trunk, eventAt, clear, e.p["state"] == "open",
+			windowNames(mergewindow.UnreadState, mergewindow.UnreadApprovalCheck, mergewindow.UnreadStack))
 		if err != nil {
 			return false, err
 		}
@@ -638,23 +708,30 @@ func windowReviewer(login string) string {
 // every repository as one in review mode: Attributor.LoadWindowSnapshot reads the same rows with
 // both (readWindow).
 func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
-	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{})
+	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false)
 }
 
 // readWindow is ReadWindow with pulls, a windowPullRequestsQuery, as its statement of the head rows,
 // and check, the deployment's approval check, by which it also answers, in a repository in check
-// mode, each pull request with that mode's approval evidence (windowSubject).
-func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck) (WindowRead, error) {
+// mode, each pull request with that mode's approval evidence (windowSubject). With every, it
+// answers each open pull request that is not a draft for itself too, as a repository whose merge
+// bot is on judges every one (Attributor.LoadEveryWindowSnapshot).
+func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
 	read := WindowRead{ApprovalCheck: check}
 	var repository WindowRepository
+	var mergeQueue *bool
 	err := q.QueryRow(ctx, `
-		select repo, default_branch, base_sha, required_checks, read_at,
+		select repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 			required_reviewers, reviews_read
 		from merge_window_repositories where repo = $1`, repo).
 		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt,
+			&repository.Rules.CheckApps, &mergeQueue,
 			&repository.Reviews.Approvals, &repository.Reviews.CodeOwners, &repository.Reviews.LastPushApproval, &repository.Reviews.ThreadResolution,
 			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead)
+	// The reconcile writes both columns in one statement, so a null merge_queue is a row no read
+	// of this release recorded.
+	repository.Rules.Read, repository.Rules.MergeQueue = mergeQueue != nil, mergeQueue != nil && *mergeQueue
 	switch {
 	case err == nil:
 		read.Repository = &repository
@@ -668,7 +745,7 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	byHeadRef := windowLayers(all)
 	selected := make([]bool, len(all))
 	for i, p := range all {
-		if !windowSubject(p, read.Repository, check) {
+		if !windowSubject(p, read.Repository, check) && !(every && windowEverySubject(p, read.Repository)) {
 			continue
 		}
 		for layer := i; !selected[layer]; {
@@ -752,6 +829,20 @@ func windowSubject(p WindowPullRequest, repository *WindowRepository, check merg
 	reviewsUnread := p.Facts != nil && slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews)
 	queueUnread := p.Facts != nil && slices.Contains(p.Facts.Unread, mergewindow.UnreadQueue)
 	if !approved && !reviewsUnread && !queueUnread && (p.Facts == nil || !p.Facts.Queued) && !windowCheckEvidence(p, repository, check) {
+		return false
+	}
+	if repository == nil || p.Head.BaseRef == repository.DefaultBranch {
+		return true
+	}
+	known := p.Facts != nil && p.Facts.StackHead == p.Head.HeadSHA && p.Facts.StackBase == p.Head.BaseRef
+	return !known || (p.Facts.StackBaseRef != nil && *p.Facts.StackBaseRef == repository.DefaultBranch)
+}
+
+// windowEverySubject is whether an open pull request that is no subject of windowSubject's is one
+// for a repository whose merge bot is on: not a draft as its facts last said, and landing on the
+// default branch as windowSubject lands it. A row with no facts yet is one, its state unread.
+func windowEverySubject(p WindowPullRequest, repository *WindowRepository) bool {
+	if p.Facts != nil && p.Facts.Draft != nil && *p.Facts.Draft {
 		return false
 	}
 	if repository == nil || p.Head.BaseRef == repository.DefaultBranch {
@@ -896,6 +987,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		var factsHead, checksHead *string
 		var queueWaits, checksUnread bool
 		var settlement []byte
+		var causes map[string]string
 		var checkHead, checkName, checkConclusion *string
 		var checkRun, checkApp *int64
 		var checkCompleted *time.Time
@@ -904,7 +996,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
-			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
+			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
 			&checksHead, &settlement, &checksUnread, &p.linkedFrom,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision); err != nil {
 			return p, err
@@ -913,6 +1005,11 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			return p, nil
 		}
 		f.HeadSHA = *factsHead
+		for _, fact := range f.Unread {
+			if cause := causes[fact]; cause != "" {
+				f.addCause(fact, cause)
+			}
+		}
 		if mergeableReadAt != nil {
 			f.MergeableReadAt = *mergeableReadAt
 		}
@@ -933,10 +1030,14 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			}
 			f.ChecksHead = *checksHead
 			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
+			f.StatusContexts = windowStatusContexts(view)
 			f.checkRuns = view.CheckRuns
 		}
 		if checksUnread {
 			f.Unread = append(f.Unread, mergewindow.UnreadChecks)
+			if cause := causes[windowChecksCauseKey(p.Head.HeadSHA)]; cause != "" {
+				f.addCause(mergewindow.UnreadChecks, cause)
+			}
 		}
 		if queueWaits {
 			f.Unread = append(f.Unread, mergewindow.UnreadQueue)
@@ -1007,7 +1108,7 @@ func windowPullRequestsQuery(linkedFrom string) string {
 				and (h.base_ref = w.default_branch or
 					(f.stack_head = h.head_sha and f.stack_base = h.base_ref
 						and f.stack_number is not null and f.stack_base_ref = w.default_branch)), false),
-			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.cross_repository,
+			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.unread_causes, f.cross_repository,
 			coalesce(f.closed_head = f.head_sha, false),
 			case
 				when f.conflicting_head = h.head_sha and f.conflicting_base_ref = h.base_ref then $3::text

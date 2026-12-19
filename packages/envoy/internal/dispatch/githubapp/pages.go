@@ -465,20 +465,24 @@ type ReviewRule struct {
 	RequiredReviewers                              bool
 }
 
-// BranchRuleResult is a branch's required checks, what its pull_request rules require of reviews,
-// and its validator, if a single short page supplied one. NotModified tells the caller to keep its
-// cached result.
+// BranchRuleResult is a branch's required checks; by required status check, the integration_id
+// of each App a rule takes it from alone (CheckApps, ascending, a check no rule pins to an App
+// absent); whether a merge_queue rule applies (MergeQueue); what its pull_request rules require of
+// reviews; and its validator, if a single short page supplied one. NotModified tells the caller to
+// keep its cached result.
 type BranchRuleResult struct {
 	Reviews     ReviewRule
 	Required    []string
+	CheckApps   map[string][]int64
+	MergeQueue  bool
 	ETag        string
 	NotModified bool
 }
 
-// BranchRuleChecks lists required status contexts and code scanning tools, and reads the
-// pull_request rules (ReviewRule). If a
-// conditional first page returns 304 with a Link, discard its validator and read
-// the first page again unconditionally before following the new listing's links.
+// BranchRuleChecks lists required status contexts and code scanning tools, the Apps each context
+// is pinned to, and whether a merge_queue rule applies, and reads the pull_request rules
+// (ReviewRule). If a conditional first page returns 304 with a Link, discard its validator and
+// read the first page again unconditionally before following the new listing's links.
 func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branch string, maxPages int, etag string, discardValidator func()) (BranchRuleResult, error) {
 	if c == nil {
 		return BranchRuleResult{}, ErrNoAppKey
@@ -486,6 +490,7 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 	const pageSize = 100
 	path := RepoPath(owner, repo) + "/rules/branches/" + url.PathEscape(branch)
 	names := make(map[string]struct{})
+	apps := make(map[string][]int64)
 	var result BranchRuleResult
 	capped := fmt.Errorf("branch rules of %s: more than %d pages", branch, maxPages)
 	err := c.walkPages(path, pageWalk{perPage: pageSize, maxPages: maxPages, capped: capped}, func(target string, page int) (*github.Response, bool, error) {
@@ -529,7 +534,8 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 				} `json:"required_reviewers"`
 
 				Checks []struct {
-					Context string `json:"context"`
+					Context       string `json:"context"`
+					IntegrationID int64  `json:"integration_id"`
 				} `json:"required_status_checks"`
 				Tools []struct {
 					Tool string `json:"tool"`
@@ -561,11 +567,16 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 			case "required_status_checks":
 				for _, check := range rule.Parameters.Checks {
 					names[check.Context] = struct{}{}
+					if check.Context != "" && check.IntegrationID > 0 && !slices.Contains(apps[check.Context], check.IntegrationID) {
+						apps[check.Context] = append(apps[check.Context], check.IntegrationID)
+					}
 				}
 			case "code_scanning":
 				for _, tool := range rule.Parameters.Tools {
 					names[tool.Tool] = struct{}{}
 				}
+			case "merge_queue":
+				result.MergeQueue = true
 			}
 		}
 		return response, false, nil
@@ -582,5 +593,9 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 		result.Required = append(result.Required, name)
 	}
 	slices.Sort(result.Required)
+	for _, ids := range apps {
+		slices.Sort(ids)
+	}
+	result.CheckApps = apps
 	return result, nil
 }

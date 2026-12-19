@@ -40,7 +40,7 @@ func TestMergeWindowHolderNeedsTheCodeOwnersApproval(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			s := window(pull(1, issueRank(1, "ACME", "A"), row.change), pull(2, issueRank(2, "ACME", "A")))
+			s := window(pull(1, issueAt("ACME", 20), row.change), pull(2, issueAt("ACME", 30)))
 			verdicts := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads
 			requireKind(t, verdicts, 2, row.kind, row.title, row.holding...)
 		})

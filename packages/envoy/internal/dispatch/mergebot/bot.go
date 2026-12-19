@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -36,22 +35,23 @@ type GitHubReads interface {
 	Changes(ctx context.Context, repo string, number int, head string) (MemberChange, error)
 }
 
-// PullRequestState is a pull request as GitHub holds it now: its head, and whether it merged and
-// when (MergedAt, zero where it did not).
+// PullRequestState is a pull request as GitHub holds it now: its head and base branch, whether it
+// merged and when (MergedAt, zero where it did not), and the commit its merge made on the base
+// branch (MergeCommit, empty where it did not merge).
 type PullRequestState struct {
-	Head     string
-	Merged   bool
-	Closed   bool
-	MergedAt time.Time
+	Head        string
+	Base        string
+	Merged      bool
+	Closed      bool
+	MergedAt    time.Time
+	MergeCommit string
 }
 
-// RemovalEvent is GitHub's authoritative queue-removal reason and time, and the login of the
-// actor its timeline names ("" where it names none). Its clock is shared with Actions completion
-// times, not database queue snapshots.
+// RemovalEvent is GitHub's authoritative queue-removal reason and time. Its
+// clock is shared with Actions completion times, not database queue snapshots.
 type RemovalEvent struct {
 	Reason string
 	At     time.Time
-	Actor  string
 }
 
 // FailedJob keeps a job's evidence and classification together. A nil TargetsFile
@@ -132,12 +132,11 @@ const GitHubCaller = "merge_bot"
 type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
+	Stacks        Stacks
 	Store         BotStore
 	GitHub        GitHubReads
 	Stagings      StagingStore
 	StagingGitHub StagingReads
-	TreeChecks    TreeCheckStore
-	TreeGitHub    TreeCheckReads
 	Results       func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
 	Log           *slog.Logger
 	Now           func() time.Time
@@ -146,7 +145,9 @@ type Bot struct {
 	Teller        Teller
 	Flaky         FlakyRecord
 	Writes        LandWrites
-	QueueLease    func(context.Context, func(context.Context) error) (bool, error)
+	// WindowLease runs a landing step under the merge window's lease, so no window pass and no
+	// other process's step writes the repository's merges at the same time.
+	WindowLease func(context.Context, func(context.Context) error) (bool, error)
 	// TimeoutClock controls only GitHub read deadlines, not logical ages or
 	// polling. Nil uses the real clock and OutcomeReadTimeout.
 	TimeoutClock clock.Timeouts
@@ -155,10 +156,9 @@ type Bot struct {
 
 	stagingLogs stagingLogState
 
-	once         sync.Once
-	wake         chan struct{}
-	mu           sync.Mutex
-	treeClaimant uuid.UUID
+	once sync.Once
+	wake chan struct{}
+	mu   sync.Mutex
 	// pending keeps every judged evaluation in order until its group record succeeds.
 	pending        map[string][]evaluated
 	passes         map[string]time.Time
@@ -170,6 +170,15 @@ type Bot struct {
 	lastSeen map[string]time.Time
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
+	// swept holds each repository whose start sweep this process finished (sweepAtStart).
+	swept map[string]bool
+	// sweep holds, for each repository, what this process learned of the merge-bot check of the
+	// bot's App at each head its sweeps reached (sweepHeads), so a sweep that one step's lease
+	// cannot finish goes on at the next.
+	sweep map[string]map[string]headSweep
+	// otherApp holds, for each repository, the App other than MergeBotApp that landingAllowed last
+	// warned the bot's writes post as, so it warns once for each such App, not at each step.
+	otherApp map[string]int64
 }
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
@@ -203,11 +212,6 @@ type FlakyRecord interface {
 	// failed attempt and stay unchanged across staging retries. Missing, unreadable, incomplete
 	// or unsupported records answer false and an error.
 	Confirmed(ctx context.Context, repo, target, key string, failureRun int64, failedAt time.Time) (bool, error)
-}
-
-type LandWrites interface {
-	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
-	CompleteCheck(ctx context.Context, repo string, id int64, conclusion, title, summary string) error
 }
 
 // evaluated is one evaluation the window handed the bot, at the moment it handed it.
@@ -385,14 +389,6 @@ func (b *Bot) Step(ctx context.Context) {
 				b.stageStep(ctx, repo)
 			}
 		}
-		if finishesLanding(mode) && b.TreeChecks != nil {
-			claimed, err := b.TreeChecks.ClaimTreeStep(ctx, repo, b.intervals().Step)
-			if err != nil {
-				b.log().Warn("dispatch: merge bot: claim the tree step", "repo", repo, "error", err)
-			} else if claimed {
-				b.treeStep(ctx, repo)
-			}
-		}
 	}
 }
 
@@ -440,7 +436,8 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		return false
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
-		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen, orders), Size: b.GroupSizes[repo], Excluded: excluded, PersonOrders: orders})
+		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen, orders), Size: b.GroupSizes[repo], Excluded: excluded, PersonOrders: orders,
+		StacksProven: b.Stacks[repo]})
 	outcome := func(number int) (bool, string, bool) {
 		if slices.ContainsFunc(group.Members, func(m Member) bool { return m.Number == number && m.OrderLink != "" }) {
 			return true, "", true
@@ -470,7 +467,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		members[k] = m.Number
 	}
 	log.Info("dispatch: merge bot: recorded the group it would build", "group", group.ID, "mode", group.Mode, "base", group.BaseSHA,
-		"members", members, "size", group.Size, "left_out", len(group.LeftOut))
+		"members", members, "size", group.Size, "left_out", len(group.LeftOut), "waits", group.Waits)
 	return true
 }
 
@@ -508,7 +505,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 // SameGroup compares group contents, not their record ids, judgement ids or
 // decision times. A rank does not matter beside the member's resulting place.
 func SameGroup(a, b Group) bool {
-	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size &&
+	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size && a.Waits == b.Waits &&
 		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower && x.OrderLink == y.OrderLink && slices.Equal(x.OrderHolders, y.OrderHolders)
 		}) &&

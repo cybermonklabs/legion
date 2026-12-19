@@ -129,29 +129,6 @@ func TestStageRefusesAStaleStackWithItsUpperMember(t *testing.T) {
 	}
 }
 
-// A request of no members pushes its base itself to the staging ref, as the tree check pushes a
-// merge group's head; without push it is refused, since there is no chain to build.
-func TestStagePushesABaseAloneToTheStagingRef(t *testing.T) {
-	t.Parallel()
-	o := mergewindowtest.NewOrigin(t)
-	work := o.Clone(t)
-	head := o.Commit(t, work, o.SHA("main"), "merge group head", map[string]string{"group.txt": "group\n"})
-	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
-	defer server.Close()
-	client := conflicts.NewClient(server.URL, server.Client())
-	const ref = "automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
-	answer, err := client.Stage(t.Context(), conflicts.StageRequest{Repo: "o/r", Base: head, Push: true, Ref: ref, ExpectSHA: head})
-	if err != nil || !answer.Pushed || answer.SHA != head || answer.Changed {
-		t.Fatalf("push of the base alone = %+v, %v", answer, err)
-	}
-	if refs := o.Git(t, work, "ls-remote", "--heads", "origin", ref); !strings.HasPrefix(refs, head+"\t") {
-		t.Fatalf("the ref holds %q, want %s", refs, head)
-	}
-	if _, err := client.Stage(t.Context(), conflicts.StageRequest{Repo: "o/r", Base: head}); err == nil || !strings.Contains(err.Error(), "or none with push") {
-		t.Fatalf("a request of no members without push = %v, want refused", err)
-	}
-}
-
 func TestStageClientReturnsATypedStaleStackRefusal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

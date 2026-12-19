@@ -77,10 +77,8 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}
-	// In land and drain the bot is the queue's one writer, landing in flight or not; in stage the
-	// roles still enter the queue.
-	if finishesLanding(b.Modes.Of(repo)) {
-		b.sweepQueue(ctx, repo)
+	if mode := b.Modes.Of(repo); mode == ModeDrain || mode == ModeLand && b.landingAllowed(repo) {
+		b.sweepUnmergedChecks(ctx, repo)
 	}
 	cache := causeCache{}
 	budget := outcomeState{budget: outcomeReadBudget{left: OutcomeReadsPerStep}}
@@ -118,11 +116,22 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 }
 
 func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeState) (bool, error) {
-	if b.Modes.Of(repo) == ModeDrain {
+	mode := b.Modes.Of(repo)
+	if mode == ModeDrain {
 		return false, nil
 	}
+	// Land lands only a staging it started itself (endMode), so it starts none from a half of
+	// another mode's split, cut at that mode's group size: the half's members are candidates of the
+	// group again.
+	if mode == ModeLand {
+		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
+			return false, err
+		}
+	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
-	if err != nil || !ok {
+	// A group another mode recorded is built at that mode's size and, from stage, holds stacks
+	// whatever their route: the window's next pass records this mode's group.
+	if err != nil || !ok || group.Mode != mode {
 		return false, err
 	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
@@ -196,7 +205,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		if found && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
+		// Land tests again what another mode tested, and what passed in drain: it lands only a
+		// staging it started and that ended in land.
+		if found && (mode != ModeLand || last.StartedMode == ModeLand && last.EndedMode == ModeLand) && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
 			return false, nil
 		}
 		if _, err := b.Tokens.ContentsWriteToken(ctx, repo); err != nil {
@@ -207,7 +218,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: b.Modes.Of(repo)}
+		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: mode}
 		if hasHalf {
 			staging.HalfOf = split.ID
 		}
@@ -254,6 +265,9 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	mode := b.Modes.Of(s.Repo)
 	if (finishesLanding(mode) || mode == ModeStage) && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
+		if mode == ModeLand && !b.landingAllowed(s.Repo) {
+			return false, nil
+		}
 		return b.landStaging(ctx, s)
 	}
 	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)
@@ -529,6 +543,15 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	default:
 		halves := splitStaging(s.Members)
 		if len(halves) < 2 {
+			// A group of one member or one unit cannot split: on readable evidence that is not
+			// complete, with no member named alone, the failure is its own, as a batch of one's is.
+			if cause.Unknown == "" && !cause.Complete {
+				numbers := make([]int, len(s.Members))
+				for i, m := range s.Members {
+					numbers[i] = m.Number
+				}
+				return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, stagingLefts(s, numbers, LeftFailedAlone, push.Run, strings.Join(record.Tests, ", ")), nil)
+			}
 			reason := cause.Unknown
 			if reason == "" {
 				reason = "the failed targets do not identify a unique responsible member of this unit"
@@ -554,14 +577,37 @@ func stagingLefts(s Staging, numbers []int, reason string, run int64, test strin
 	return left
 }
 
-// endStaging ends s, expected at push n and run, with verdict, its departures and its halves.
+// endStaging ends s, expected at push n and run, with verdict, its departures and its halves. The
+// departures take each layer above a departed one with them (withLayersAbove).
 func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error) {
-	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, b.endMode(s)))
+	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, withLayersAbove(s, left, run), halves, b.endMode(s)))
 }
 
-// endMode is the mode s ends in: its repository's mode. Drain enters nothing new (spec "The
-// handover"), so a staging that ends in drain ends in drain and lands nothing, whatever mode it
-// started under; a landing already in flight is drained from the tail (Bot.drainLanding).
+// withLayersAbove is left with a departure for each member of s whose layer below departs and
+// that does not depart itself, on up the stack: a layer cannot stay in a group without the layer
+// it stands on, and its issue is told why. Members are in group order, each unit bottom first, so
+// one pass reaches every layer above. Each such departure names its layer below as "#<number>"
+// (LeftLayerBelow) and keeps no head out of a later group.
+func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {
+	departed := make(map[int]bool, len(left))
+	for _, l := range left {
+		departed[l.Number] = true
+	}
+	for _, m := range s.Members {
+		if m.Lower != 0 && departed[m.Lower] && !departed[m.Number] {
+			left = append(left, stagingLeft(s, m, LeftLayerBelow, run, fmt.Sprintf("#%d", m.Lower)))
+			departed[m.Number] = true
+		}
+	}
+	return left
+}
+
+// endMode is the mode s ends in: its repository's mode. A passed staging stays in flight to land
+// only when it ends in land and land started it (Store.EndStaging reads its stored start mode): a
+// staging that stage started was built at stage's group size, so it ends with no landing and its
+// members are staged again. Drain enters nothing new (spec "The handover"), so a staging that ends
+// in drain lands nothing, whatever mode it started under; a landing already in flight merges
+// nothing more and ends once no stack merge it asked for runs (landing.step).
 func (b *Bot) endMode(s Staging) string {
 	return b.Modes.Of(s.Repo)
 }

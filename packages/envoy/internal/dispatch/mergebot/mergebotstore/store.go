@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,7 +22,6 @@ type Store struct {
 var _ mergebot.Store = (*Store)(nil)
 var _ mergebot.BotStore = (*Store)(nil)
 var _ mergebot.StagingStore = (*Store)(nil)
-var _ mergebot.TreeCheckStore = (*Store)(nil)
 var _ mergebot.PersonOrderStore = (*Store)(nil)
 
 // New returns the Store on pool.
@@ -53,29 +53,30 @@ func membersOf(rows []memberRow) []mergebot.Member {
 	return members
 }
 
-// rankRow is a pull request's mergewindow.DeliveryRank as merge_bot_groups.members and left_out
-// keep it: priority is absent for an issue with none.
+// rankRow retains the display facts older groups carry beside the own and effective ranks.
+// An older row has no ranked field; its missing facts stay zero rather than being invented.
 type rankRow struct {
-	Known     bool   `json:"known"`
-	Unread    string `json:"unread,omitempty"`
-	HasIssue  bool   `json:"has_issue"`
-	IssueKey  string `json:"issue_key,omitempty"`
-	Project   string `json:"project,omitempty"`
-	Priority  *int   `json:"priority,omitempty"`
-	BoardRank string `json:"board_rank,omitempty"`
+	Known     bool                `json:"known"`
+	Unread    string              `json:"unread,omitempty"`
+	HasIssue  bool                `json:"has_issue"`
+	IssueKey  string              `json:"issue_key,omitempty"`
+	Project   string              `json:"project,omitempty"`
+	Priority  *int                `json:"priority,omitempty"`
+	BoardRank string              `json:"board_rank,omitempty"`
+	Ranked    deliveryrank.Ranked `json:"ranked"`
 }
 
 func rankRowOf(rank mergewindow.DeliveryRank) rankRow {
 	return rankRow{
 		Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
-		Project: rank.Project, Priority: rank.Priority, BoardRank: rank.BoardRank,
+		Project: rank.Project, Priority: rank.Priority, BoardRank: rank.BoardRank, Ranked: rank.Ranked,
 	}
 }
 
 func (r rankRow) rank() mergewindow.DeliveryRank {
 	return mergewindow.DeliveryRank{
 		Known: r.Known, Unread: r.Unread, HasIssue: r.HasIssue, IssueKey: r.IssueKey,
-		Project: r.Project, Priority: r.Priority, BoardRank: r.BoardRank,
+		Project: r.Project, Priority: r.Priority, BoardRank: r.BoardRank, Ranked: r.Ranked,
 	}
 }
 
@@ -170,10 +171,10 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
 	}
 	tag, err := tx.Exec(ctx, `
-		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (repo, id) do nothing`,
-		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement)
+		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement, string(g.Waits))
 	if err != nil {
 		return false, err
 	}
@@ -183,17 +184,19 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	return tag.RowsAffected() == 1, nil
 }
 
-const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement`
+const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits`
 
 func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	var (
 		g       mergebot.Group
 		members []memberRow
 		leftOut []leftOutRow
+		waits   string
 	)
-	if err := row.Scan(&g.Repo, &g.ID, &g.PassAt, &g.BaseSHA, &members, &g.Size, &leftOut, &g.Mode, &g.Judgement); err != nil {
+	if err := row.Scan(&g.Repo, &g.ID, &g.PassAt, &g.BaseSHA, &members, &g.Size, &leftOut, &g.Mode, &g.Judgement, &waits); err != nil {
 		return mergebot.Group{}, err
 	}
+	g.Waits = mergebot.LandingWait(waits)
 	g.PassAt = g.PassAt.UTC()
 	g.Members = membersOf(members)
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))

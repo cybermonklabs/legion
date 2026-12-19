@@ -25,6 +25,15 @@ type workflowRun struct {
 	HeadRepository struct {
 		FullName string `json:"full_name"`
 	} `json:"head_repository"`
+	// Actor started the run and TriggeringActor started this attempt, as GitHub names them.
+	// A record from before they were collected holds neither.
+	Actor           *runActor `json:"actor,omitempty"`
+	TriggeringActor *runActor `json:"triggering_actor,omitempty"`
+}
+
+type runActor struct {
+	Login string `json:"login"`
+	ID    int64  `json:"id"`
 }
 
 type job struct {
@@ -42,14 +51,17 @@ type ruleset struct {
 	Rules        []struct {
 		Type       string `json:"type"`
 		Parameters struct {
-			RequiredChecks      []requiredCheck `json:"required_status_checks"`
-			MaxBuild            *int            `json:"max_entries_to_build"`
-			MaxMerge            *int            `json:"max_entries_to_merge"`
-			GroupingStrategy    *string         `json:"grouping_strategy"`
-			MergeMethod         *string         `json:"merge_method"`
-			MinMerge            *int            `json:"min_entries_to_merge"`
-			MinWaitMinutes      *int            `json:"min_entries_to_merge_wait_minutes"`
-			CheckTimeoutMinutes *int            `json:"check_response_timeout_minutes"`
+			RequiredChecks               []requiredCheck `json:"required_status_checks"`
+			StrictPolicy                 *bool           `json:"strict_required_status_checks_policy"`
+			AllowedMergeMethods          []string        `json:"allowed_merge_methods"`
+			RequiredApprovingReviewCount *int            `json:"required_approving_review_count"`
+			MaxBuild                     *int            `json:"max_entries_to_build"`
+			MaxMerge                     *int            `json:"max_entries_to_merge"`
+			GroupingStrategy             *string         `json:"grouping_strategy"`
+			MergeMethod                  *string         `json:"merge_method"`
+			MinMerge                     *int            `json:"min_entries_to_merge"`
+			MinWaitMinutes               *int            `json:"min_entries_to_merge_wait_minutes"`
+			CheckTimeoutMinutes          *int            `json:"check_response_timeout_minutes"`
 		} `json:"parameters"`
 	} `json:"rules"`
 }
@@ -160,41 +172,6 @@ type pullRequest struct {
 	CreatedAt      time.Time  `json:"created_at"`
 	MergedAt       *time.Time `json:"merged_at"`
 	MergeCommitSHA string     `json:"merge_commit_sha"`
-	EnqueueCheck   *checkRun  `json:"enqueue_check,omitempty"`
-}
-
-type checkRun struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	Status      string    `json:"status,omitempty"`
-	Conclusion  string    `json:"conclusion"`
-	CompletedAt time.Time `json:"completed_at"`
-	HeadSHA     string    `json:"head_sha"`
-	App         struct {
-		ID int64 `json:"id"`
-	} `json:"app"`
-}
-
-type measuredGroup struct {
-	HeadSHA         string     `json:"head_sha"`
-	Tree            string     `json:"tree"`
-	Members         []int      `json:"members"`
-	CheckConclusion string     `json:"check_conclusion"`
-	CheckAt         time.Time  `json:"check_at"`
-	Checks          []checkRun `json:"checks"`
-}
-
-type githubGroupsRecord struct {
-	Repo             string          `json:"repo"`
-	Entries          int             `json:"entries"`
-	LastGroupDiffers bool            `json:"last_group_differs"`
-	TestedTree       string          `json:"tested_tree"`
-	PullRequests     []pullRequest   `json:"pull_requests"`
-	Groups           []measuredGroup `json:"groups"`
-	// FinalQueue is the last successfully read queue's pull requests. Nil means unread.
-	FinalQueue []int        `json:"final_queue"`
-	Timeline   []queueEvent `json:"timeline"`
-	Ruleset    ruleset      `json:"ruleset"`
 }
 
 type groupRecord struct {

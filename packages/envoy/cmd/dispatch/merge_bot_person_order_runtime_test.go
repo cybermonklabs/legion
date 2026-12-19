@@ -154,8 +154,13 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 					}
 				}
 				for _, request := range h.recorder.all() {
-					if strings.Contains(request.Body, "enqueuePullRequest") && strings.Contains(request.Body, "PR_2") {
-						t.Fatalf("%s enqueued an ineligible order: %s", tc.name, request.Body)
+					if request.Method == http.MethodPut && strings.HasPrefix(request.URL, runtimeRepoPath+"/pulls/2/merge") {
+						t.Fatalf("%s merged an ineligible order: %+v", tc.name, request)
+					}
+					var check runtimeCheck
+					if request.Method == http.MethodPost && request.URL == runtimeRepoPath+"/check-runs" && json.Unmarshal([]byte(request.Body), &check) == nil &&
+						check.Name == "merge-bot" && check.Head == h.pulls[1].Head && check.Conclusion == "success" {
+						t.Fatalf("%s posted merge-bot success on an ineligible order's head: %s", tc.name, request.Body)
 					}
 				}
 				return
@@ -183,41 +188,50 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 				err := h.database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(body, E'\n'),'') from comments where issue_key='ACME-1'`).Scan(&body)
 				return fmt.Sprintf("%s %v", body, err), err == nil && strings.Contains(body, askID) && strings.Contains(body, "#2") && strings.Contains(strings.ToLower(body), "conflict")
 			})
-			var enqueue runtimeHTTP
-			testwait.Until(t, "enqueue of the tested ordered head", func() (string, bool) {
+			var merge runtimeHTTP
+			testwait.Until(t, "the squash merge of the tested ordered head", func() (withOutput[string], bool) {
 				for _, request := range h.recorder.all() {
-					if strings.Contains(request.Body, "enqueuePullRequest") {
-						var body struct {
-							Variables map[string]any `json:"variables"`
-						}
-						if json.Unmarshal([]byte(request.Body), &body) == nil && body.Variables["id"] == "PR_2" && body.Variables["head"] == h.pulls[1].Head && request.Status == http.StatusOK {
-							enqueue = request
-							return request.Body, true
-						}
+					var body struct {
+						MergeMethod string `json:"merge_method"`
+						SHA         string `json:"sha"`
+					}
+					if request.Method == http.MethodPut && request.URL == runtimeRepoPath+"/pulls/2/merge" && request.Status == http.StatusOK &&
+						json.Unmarshal([]byte(request.Body), &body) == nil && body.MergeMethod == "squash" && body.SHA == h.pulls[1].Head {
+						merge = request
+						return readWith(request.Body, h.process.Output), true
 					}
 				}
-				return h.process.Output.String(), false
+				return readWith("no squash merge of #2 at its tested head", h.process.Output), false
 			})
-			if !strings.Contains(enqueue.Body, "expectedHeadOid") {
-				t.Fatalf("enqueue did not bind the tested head: %s", enqueue.Body)
+			var merged struct {
+				SHA string `json:"sha"`
 			}
-			var mutation struct {
-				Variables struct {
-					Intent string `json:"intent"`
-				} `json:"variables"`
+			if err := json.Unmarshal([]byte(merge.Answer), &merged); err != nil || merged.SHA == "" {
+				t.Fatalf("the merge of #2 answered no commit: %s (%v)", merge.Answer, err)
 			}
-			if err := json.Unmarshal([]byte(enqueue.Body), &mutation); err != nil {
-				t.Fatal(err)
+			// The merge-bot success GitHub took the merge on: posted on the tested head, under the
+			// journal row the merge confirms.
+			var success runtimeCheck
+			for _, request := range h.recorder.all() {
+				if request.Method == merge.Method && request.URL == merge.URL && request.At.Equal(merge.At) {
+					break
+				}
+				var check runtimeCheck
+				if request.Method == http.MethodPost && request.URL == runtimeRepoPath+"/check-runs" && request.Status == http.StatusCreated && json.Unmarshal([]byte(request.Body), &check) == nil &&
+					check.Name == "merge-bot" && check.Head == h.pulls[1].Head && check.Conclusion == "success" {
+					success = check
+				}
 			}
-			intent, err := strconv.ParseInt(mutation.Variables.Intent, 10, 64)
+			journal, err := strconv.ParseInt(strings.TrimPrefix(success.ExternalID, "merge-bot-merge-"), 10, 64)
 			if err != nil {
-				t.Fatalf("enqueue has no journal intent: %s", enqueue.Body)
+				t.Fatalf("no merge-bot success under a journal row preceded the merge of #2: %+v", success)
 			}
-			testwait.Until(t, "the enqueue and followed order to be journalled", func() (string, bool) {
-				var actions, orders int
-				actionErr := h.database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_queue_actions where id=$1 and repo=$2 and staging=$3 and number=2 and head=$4 and action='enqueue' and confirmed_at is not null`, intent, personOrderRepo, passed.ID, h.pulls[1].Head).Scan(&actions)
+			testwait.Until(t, "the merge and followed order to be journalled", func() (string, bool) {
+				var merges, orders int
+				mergeErr := h.database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_merges where id=$1 and repo=$2 and staging=$3 and confirmed_at is not null
+					and layers=jsonb_build_array(jsonb_build_object('number',2,'head',$4::text,'commit',$5::text))`, journal, personOrderRepo, passed.ID, h.pulls[1].Head, merged.SHA).Scan(&merges)
 				orderErr := h.database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_person_order_journal where ask_id=$1::uuid and number=2 and ordered_head=$2 and covered_head=$3 and followed`, askID, orderedHead, h.pulls[1].Head).Scan(&orders)
-				return fmt.Sprintf("actions=%d (%v) orders=%d (%v)", actions, actionErr, orders, orderErr), actionErr == nil && orderErr == nil && actions == 1 && orders > 0
+				return fmt.Sprintf("merges=%d (%v) orders=%d (%v)", merges, mergeErr, orders, orderErr), mergeErr == nil && orderErr == nil && merges == 1 && orders > 0
 			})
 		})
 	}

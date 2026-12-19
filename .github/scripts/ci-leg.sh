@@ -372,8 +372,7 @@ validate_selection() {
   unset REGISTRY_BASE_SHA
   export REGISTRY_MODE=head REGISTRY_HEAD_SHA="$GITHUB_SHA"
   # A merge group checks each commit of its merged range, and so does a dispatch of main and the
-  # merge bot's push of its own branch on the group route (a staging or a merge group's final tree,
-  # which merge members as a group does).
+  # merge bot's staging push on the group route, which merges members as a group does.
   if [ "$GITHUB_EVENT_NAME" = merge_group ] ||
      { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; } ||
      { [ "$GITHUB_EVENT_NAME" = push ] && [ "$(field route)" = group ] &&

@@ -96,8 +96,8 @@ var checkKinds = map[string]checkClass{
 	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
 	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
+	"merge_bot_merges.merge_bot_merges_action_check":                           words("mergebot.MergeActions", goWords(&mergebot.MergeActions), false),
 	"merge_bot_outcomes.merge_bot_outcomes_kind_check":                         words("mergebot.Outcome kinds", mergeBotOutcomeKinds, false),
-	"merge_bot_queue_actions.merge_bot_queue_actions_action_check":             words("mergebotstore.IntendQueueAction's enqueue and dequeue, and the removed row its removal records write", mergeBotQueueActions, false),
 	"merge_bot_run_causes.merge_bot_run_causes_verdict_check":                  words("mergebot.Bot.recordCause stores CauseVerdict values or unknown", mergeBotRunCauseVerdicts, false),
 	"merge_group_cancel_calls.merge_group_cancel_calls_state_check":            words("cancel.CallStates", goWords(&cancel.CallStates), false),
 	"merge_group_cancel_events.merge_group_cancel_events_action_check":         words("cancel.Actions", goWords(&cancel.Actions), false),
@@ -202,6 +202,7 @@ var checkKinds = map[string]checkClass{
 	"artifact_reviews.artifact_reviews_content_sha256_source_check":                   onlySQL("database triggers set review digest provenance during insert or backfill; Go reads it but does not validate the pairing"),
 	"artifact_reviews.artifact_reviews_event_seq_positive":                            numericInvariant,
 	"artifact_reviews.artifact_reviews_state_check":                                   onlySQL("the review routes map answers to state literals and give those to QueueReview; they have no state enum or validator"),
+	"artifact_version_counts.artifact_version_counts_version_count_check":             numericInvariant,
 	"artifacts.artifacts_kind_check":                                                  onlySQL("artifactKind detects the upload's kind and returns literals; it does not check a supplied kind"),
 	"artifacts.artifacts_one_owner":                                                   rowInvariant,
 	"artifacts.artifacts_primary_has_issue":                                           rowInvariant,
@@ -288,6 +289,14 @@ var checkKinds = map[string]checkClass{
 	"merge_group_cancel_events.merge_group_cancel_events_check3":                      rowInvariant,
 	"merge_group_cancel_events.merge_group_cancel_events_check4":                      rowInvariant,
 	"merge_group_cancel_events.merge_group_cancel_events_check5":                      rowInvariant,
+	"merge_window_decisions.merge_window_decisions_verdict_check":                     onlySQL("mergewindow writes the verdict from its unexported journal constants held, free and unread; no exported Go set holds them"),
+	"merge_window_events.merge_window_events_kind_check":                              canonicalText,
+	"merge_window_events.merge_window_events_number_check":                            numericInvariant,
+	"merge_window_events.merge_window_events_source_check":                            onlySQL("delivery writes github and the window's journal of Dispatch's changes writes dispatch, each as a string literal"),
+	"merge_window_events.merge_window_events_verdict_check":                           onlySQL("mergewindow writes the verdict from its unexported journal constants, or '' for a row that names no judged pull request"),
+	"merge_window_stack_lending.merge_window_stack_lending_check":                     rowInvariant,
+	"merge_window_stack_lending.merge_window_stack_lending_check1":                    rowInvariant,
+	"merge_window_stack_lending.merge_window_stack_lending_check2":                    onlySQL("mergewindow's stackLending skips a stack with no number or no trunk inline; no standalone Go predicate checks the stored stack"),
 	"merge_window_verdicts.merge_window_verdicts_conclusion_check":                    onlySQL("mergewindow assigns the conclusion as the string literals success and failure inline; no Go set or constants hold them"),
 	"message_blocks.message_blocks_check":                                             rowInvariant,
 	"message_deliveries.message_deliveries_accepted_check":                            rowInvariant,
@@ -421,10 +430,6 @@ func visibilityWords() []string {
 
 func mergeBotOutcomeKinds() []string {
 	return []string{mergebot.OutcomeLanded, mergebot.OutcomeLeftOwnFailure, mergebot.OutcomeLeftOther}
-}
-
-func mergeBotQueueActions() []string {
-	return []string{"enqueue", "dequeue", "removed"}
 }
 
 func mergeBotRunCauseVerdicts() []string {

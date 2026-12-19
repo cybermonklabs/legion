@@ -56,12 +56,12 @@ func TestMergeBotTellsAMemberThatLeavesNotReadyAtItsStagingsEnd(t *testing.T) {
 }
 
 func TestMergeBotTellsTheMemberWhoseChangeEndsALanding(t *testing.T) {
-	r, read, writes := newLandingRig(t)
+	r, g := newLandingRig(t)
 	linkGate(t, r, gateCase{"closed", true, true, new(false)}, 2)
 	r.step(t)
 	staging := r.first(t)
-	if staging.Verdict != mergebot.StagingNotReady || len(read.queue) != 0 || len(writes.sends) != 0 {
-		t.Fatalf("staging = %+v queue = %+v sends = %v, want the landing ended before any entry", staging, read.queue, writes.sends)
+	if staging.Verdict != mergebot.StagingNotReady || len(g.merges()) != 0 {
+		t.Fatalf("staging = %+v merges = %v, want the landing ended before any merge", staging, g.merges())
 	}
 	r.step(t)
 	got := departures(t, r, staging.ID)

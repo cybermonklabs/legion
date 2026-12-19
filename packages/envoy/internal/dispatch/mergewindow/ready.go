@@ -33,14 +33,15 @@ func queuedAndRead(pr PullRequest) bool {
 //
 // In review mode a reviews fact that was not read then answers Unread. An approval counts only
 // with a ready Approval.Proof: the evaluator proves that every commit since it merges the base,
-// including merges that resolved conflicts. The base's review rules (PullRequest.ReviewRules)
-// decide how many such approvals, by distinct reviewers, it needs, one at least, and each set of
-// owners of its change (PullRequest.CodeOwners) needs one by a member, or, for a set that names a
-// team, GitHub's review decision APPROVED at Head; no writer's request for changes may stand
-// (reviewApproval). The pull request is ready since the last of those needs came to hold, by the
-// standing approvals that a record dates (Approval.At). Review rules no complete read of this
-// release recorded, and a parameter of the base's pull_request rules that Ready does not enforce,
-// in either mode, answer Unread (unenforcedRule).
+// whatever tree each such merge records, a conflict's resolution or another edit included. The
+// base's review rules (PullRequest.ReviewRules) decide how many such approvals, by distinct
+// reviewers, it needs, one at least, and each set of owners of its change (PullRequest.CodeOwners)
+// needs one by a member, or, for a set that names a team, GitHub's review decision APPROVED at
+// Head; no writer's request for changes may stand (reviewApproval). The pull request is ready
+// since the last of those needs came to hold, by the standing approvals that a record dates
+// (Approval.At). Review rules no complete read of this release recorded, and a parameter of the
+// base's pull_request rules that Ready does not enforce, in either mode, answer Unread
+// (unenforcedRule).
 //
 // In check mode approval is only the approval check's run by its App at Head, concluded success
 // (PullRequest.ApprovalCheck), and the pull request is ready since that run completed. Reviews
@@ -70,9 +71,13 @@ func ReadyWithChecks(pr PullRequest, rules, checks []string, approval ApprovalCh
 		readiness = ApprovalReadinessWithChecks(pr, rules, checks, approval)
 	}
 	if !readiness.Ready && readiness.Unread == "" && QueuePlaceUnread(pr) {
-		return Readiness{Unread: fmt.Sprintf("the queue of #%d", pr.Number), Fact: UnreadQueue}
+		return pr.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", pr.Number))
 	}
 	return readiness
+}
+
+func (pr PullRequest) unreadAs(fact, text string) Readiness {
+	return Readiness{Unread: text, Fact: fact, Cause: pr.UnreadCauses[fact]}
 }
 
 // ApprovalReadiness is Ready's rule without its queued basis, which the merge bot also uses:
@@ -86,7 +91,7 @@ func ApprovalReadiness(pr PullRequest, required []string, approval ApprovalCheck
 func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approval ApprovalCheck) Readiness {
 	short := pr.Head[:min(7, len(pr.Head))]
 	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
-		return Readiness{Unread: fmt.Sprintf("the state of #%d at %s", pr.Number, short), Fact: UnreadState}
+		return pr.unreadAs(UnreadState, fmt.Sprintf("the state of #%d at %s", pr.Number, short))
 	}
 	if pr.Mergeable == MergeableConflicting {
 		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
@@ -110,7 +115,7 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approva
 		return approved
 	}
 	if pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
-		return Readiness{Unread: fmt.Sprintf("the checks of #%d at %s", pr.Number, short), Fact: UnreadChecks}
+		return pr.unreadAs(UnreadChecks, fmt.Sprintf("the checks of #%d at %s", pr.Number, short))
 	}
 	if name, refusal := requiredChecksRefusal(pr, checks, approvalCheck); refusal != "" {
 		return Readiness{Reason: refusal + " at " + short, Failed: name}
@@ -132,7 +137,7 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approva
 // owner is an email, which no read resolves to a login.
 func reviewApproval(pr PullRequest) Readiness {
 	if slices.Contains(pr.Unread, UnreadReviews) {
-		return Readiness{Unread: fmt.Sprintf("the reviews of #%d", pr.Number), Fact: UnreadReviews}
+		return pr.unreadAs(UnreadReviews, fmt.Sprintf("the reviews of #%d", pr.Number))
 	}
 	short := pr.Head[:min(7, len(pr.Head))]
 	if len(pr.ChangesRequested) > 0 {
@@ -262,7 +267,7 @@ func unenforcedRule(pr PullRequest, checkMode bool) Readiness {
 // for any other.
 func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readiness {
 	if slices.Contains(pr.Unread, UnreadApprovalCheck) {
-		return Readiness{Unread: fmt.Sprintf("the approval check of #%d at %s", pr.Number, short), Fact: UnreadApprovalCheck}
+		return pr.unreadAs(UnreadApprovalCheck, fmt.Sprintf("the approval check of #%d at %s", pr.Number, short))
 	}
 	run := pr.ApprovalCheck
 	if run == nil || run.Head != pr.Head || run.AppID != approval.AppID {

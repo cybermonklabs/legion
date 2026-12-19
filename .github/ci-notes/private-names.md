@@ -8,8 +8,8 @@ refer to that file.
 ## What this workflow checks, and why only it holds the list
 
 A pull request's head and its text (title, body, branch name, commit messages, issue comments, reviews
-and review comments) name no private deployment repository, company, internal host, tailnet
-host or term of the deployment's own list (.github/scripts/check-private-names.sh's five rules,
+and review comments) name no private deployment repository, company, internal host or term of
+the deployment's own list (.github/scripts/check-private-names.sh's four rules,
 and check-pr-text.sh over the text).
 
 The term list, PRIVATE_NAME_TERMS, is a secret, and a pull request could print any secret a job
@@ -67,7 +67,9 @@ holds back a hostile one.
 ci.yaml's job of that name runs on a merge group's first attempt, on the daily run as
 `private-names (schedule)`, and on the first attempt of the merge bot's push of its own branch as
 `private-names`, where a failure ends the run failed and so turns the staging red, as the queue's
-merge group run would. ci-ok does not need it on any route. On every other run GitHub skips it and
+merge group run would. ci-ok needs it, so on those runs ci-ok posts only once the scan has ended,
+and on the merge bot's push ci-ok also fails unless the scan ran and succeeded, since the bot
+reads ci-ok alone. On every other run GitHub skips it and
 its check run carries its name expression's text. Rule 9 reads that three-arm name beside the
 job's `if:` of its three conditions,
 and workflow_paths.py holds both (rule 13). So once main's ruleset requires
