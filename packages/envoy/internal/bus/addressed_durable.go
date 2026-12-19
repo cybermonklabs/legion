@@ -95,10 +95,11 @@ func ensureAddressedDurable(ctx context.Context, js nats.JetStreamContext, subje
 		filters = append(filters, deployed.FilterSubject)
 	}
 	slices.Sort(filters)
-	if slices.Equal(filters, slices.Sorted(slices.Values(want.FilterSubjects))) && deployed.InactiveThreshold == 0 {
+	if slices.Equal(filters, slices.Sorted(slices.Values(want.FilterSubjects))) && deployed.InactiveThreshold == 0 && deployed.MaxDeliver == -1 {
 		return true, nil
 	}
 	deployed.FilterSubject, deployed.FilterSubjects, deployed.InactiveThreshold = "", want.FilterSubjects, 0
+	deployed.MaxDeliver = -1
 	if _, err := js.UpdateConsumer(Stream, &deployed, nats.Context(ctx)); err != nil {
 		return false, fmt.Errorf("update the durable %s: %w", AddressedDurable, err)
 	}

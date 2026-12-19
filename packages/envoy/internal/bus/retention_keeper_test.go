@@ -10,6 +10,31 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestKeeperFiltersAreAcceptedAndOverlappingControlIsRefused(t *testing.T) {
+	t.Parallel()
+	_, js := startClusterJetStream(t)
+	cfg := *streamCfg
+	cfg.Replicas = 1
+	if _, err := js.AddStream(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	control := AddressedDurableConfig()
+	control.Durable = "overlapping-control"
+	control.FilterSubjects = append(control.FilterSubjects, "notifications.legion.wake")
+	if _, err := js.AddConsumer(Stream, &control); err == nil {
+		t.Fatal("server accepted overlapping legion filters")
+	} else {
+		var api *nats.APIError
+		if !errors.As(err, &api) || api.ErrorCode != 10138 {
+			t.Fatalf("overlap control returned %v; want JetStream error 10138", err)
+		}
+	}
+	keeper := AddressedDurableConfig()
+	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
+		t.Fatalf("create keeper: %v", err)
+	}
+}
+
 // The keeper must cover non-CI subjects even after another consumer is deleted.
 func TestKeeperRetainsNonCIWhenAConsumerIsDeleted(t *testing.T) {
 	t.Parallel()
@@ -24,7 +49,7 @@ func TestKeeperRetainsNonCIWhenAConsumerIsDeleted(t *testing.T) {
 	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
 		t.Fatalf("create the keeper on the full stream: %v", err)
 	}
-	other := nats.ConsumerConfig{Durable: "delivery-events-test", FilterSubject: "notifications.github.>", AckPolicy: nats.AckExplicitPolicy}
+	other := nats.ConsumerConfig{Durable: DispatchDeliveryDurable, FilterSubject: "notifications.github.>", AckPolicy: nats.AckExplicitPolicy}
 	if _, err := js.AddConsumer(Stream, &other); err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +62,19 @@ func TestKeeperRetainsNonCIWhenAConsumerIsDeleted(t *testing.T) {
 	}
 	if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
 		t.Fatalf("review lost after consumer deletion: %v", err)
+	}
+	other.DeliverPolicy = nats.DeliverByStartSequencePolicy
+	other.OptStartSeq = ack.Sequence
+	if _, err := js.AddConsumer(Stream, &other); err != nil {
+		t.Fatalf("re-create delivery-events at its floor: %v", err)
+	}
+	sub, err := js.PullSubscribe("notifications.github.>", other.Durable, nats.Bind(Stream, other.Durable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := sub.Fetch(1, nats.Context(testwait.Context(t)))
+	if err != nil || len(messages) != 1 || messages[0].Subject != "notifications.github.example.repo.pr.7.review" {
+		t.Fatalf("delivery-events after re-creation = %v, %v", messages, err)
 	}
 }
 
@@ -116,7 +154,7 @@ func TestCICopyLeavesAfterBothReadersAcknowledge(t *testing.T) {
 		t.Fatal(err)
 	}
 	for index, name := range []string{"ci-one", "ci-two"} {
-		sub, err := js.PullSubscribe("", name, nats.Bind(Stream, name))
+		sub, err := js.PullSubscribe("notifications.github.*.*.ci.>", name, nats.Bind(Stream, name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -155,5 +193,26 @@ func TestPassedOverCountOnThreeCopyInterestStream(t *testing.T) {
 	count, err := consumers.pendingOn(testwait.Context(t), "s-test", subject, 1)
 	if err != nil || count != 2 {
 		t.Fatalf("pendingOn = %d, %v; want two messages", count, err)
+	}
+}
+
+func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	limits := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithKeepInterval(testKeepInterval))...)
+	js := cluster.JetStream(t)
+	if got := readStream(t, js, Stream).Config.Retention; got != nats.LimitsPolicy {
+		t.Fatalf("default retention = %s, want limits", got)
+	}
+	if _, err := js.ConsumerInfo(Stream, AddressedDurable); err != nil {
+		t.Fatalf("keeper is missing before switch: %v", err)
+	}
+	interest := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithKeepInterval(testKeepInterval), WithInterestRetention(true))...)
+	if got := readStream(t, js, Stream).Config.Retention; got != nats.InterestPolicy {
+		t.Fatalf("opted-in retention = %s, want interest", got)
+	}
+	keeperPasses(t, []*Client{limits, interest}, 4)
+	if got := readStream(t, js, Stream).Config.Retention; got != nats.InterestPolicy {
+		t.Fatalf("retention after mixed settings = %s, want interest", got)
 	}
 }
