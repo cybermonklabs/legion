@@ -7,7 +7,7 @@
 // NATS hub and a stand-in `codex` binary that writes each `codex queue` it is asked for to a file.
 // The thread records are written where the hook writes them, `codex-sessions/<app server pid>/
 // <thread id>.json`, and the hook's own rows run the hook itself.
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import {
   appendFileSync,
   chmodSync,
@@ -22,6 +22,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
@@ -60,8 +61,10 @@ import { PROCESS_WAIT_MS, ROW_TIMEOUT_MS } from "./reopen-server"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // Each row runs whole server processes, which a loaded machine starts and runs slowly; every wait
-// ends the moment its fact holds, and its bound only names a step that is stuck.
+// ends the moment its fact holds, or at the row's guard (`useRowGuard`), naming the step that is
+// stuck.
 setDefaultTimeout(ROW_TIMEOUT_MS)
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
@@ -71,6 +74,9 @@ const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 // into it (`state/codex-servers/<pid>`), which outlives the row.
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
+  // The preload's mark at the row body's end forgets the row's guard, so a stop that waits through
+  // the shared wait (`waitFor`) ends by this hook's own 60 s, naming what it waited for.
+  useRowGuard(60_000)
   for (const stop of stops.splice(0).reverse()) await stop()
 })
 
@@ -300,8 +306,6 @@ async function startSharedAppServer(
         await waitFor(
           async () => running().length === 0,
           "the standbys of the stand-in app server to end",
-          undefined,
-          20_000,
         )
       } finally {
         for (const standby of running()) {
@@ -480,7 +484,7 @@ function until(
   condition: () => boolean,
   what: string,
 ): Promise<void> {
-  return waitFor(async () => condition(), what, run.describeState, PROCESS_WAIT_MS)
+  return waitFor(async () => condition(), what, run.describeState)
 }
 
 describe("Codex delivery transcript synchronization", () => {
@@ -891,12 +895,7 @@ describe("under Codex's shared app server", () => {
         type: "event_msg",
       })}\n`
     const takenWhen = (messageId: string, what: string): Promise<void> =>
-      waitFor(
-        async () => (await recordedTakes(state, A)).has(messageId),
-        what,
-        run.describeState,
-        PROCESS_WAIT_MS,
-      )
+      waitFor(async () => (await recordedTakes(state, A)).has(messageId), what, run.describeState)
     const first = "11111111-1111-4111-8111-111111111111"
     const second = "22222222-2222-4222-8222-222222222222"
 
@@ -1078,7 +1077,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread B's runtime to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     await waitFor(
       () =>
@@ -1088,7 +1086,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread A's runtime to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     expect(await whoami(B)).toMatchObject({ session_id: B, dir: join(run.root, "beta") })
     expect(await whoami(A)).toMatchObject({ session_id: A, dir: join(run.root, "alpha") })
@@ -1171,7 +1168,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread B's runtime on the next server to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     expect(await whoami()).toMatchObject({ session_id: B })
   })
@@ -1349,7 +1345,6 @@ describe("under Codex's shared app server", () => {
         async () => run.live(B),
         "the late first prompt registered by a successor",
         run.describeState,
-        10_000,
       )
       await until(
         run,
@@ -1370,7 +1365,6 @@ describe("under Codex's shared app server", () => {
           ),
         "the late first prompt's runtime to answer",
         run.describeState,
-        10_000,
       )
       expect(await whoami()).toMatchObject({ session_id: B })
       // A replacement must keep the newly live runtime, not clean it as an ended registration.
