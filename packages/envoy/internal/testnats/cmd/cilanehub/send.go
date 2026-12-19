@@ -200,22 +200,31 @@ const keepUpFloor = 0.99
 // about 250 ms.
 const issueGrace = 10 * time.Second
 
+// issueDeadline is how long after its start a schedule over duration issues sends: its window and
+// issueGrace. A send not issued by then has failed the phase already, so a sender held back without
+// end, such as by a listener that answers nothing, stops there rather than stretch the phase.
+func issueDeadline(duration time.Duration) time.Duration { return duration + lateAfter + issueGrace }
+
 // scheduleResult is what one schedule did over duration: the sends its rate makes over that time
 // (scheduled), those it issued, those of them it issued within its window (duration and lateAfter
 // from its start), those it issued more than lateAfter past their due time (late), the largest
-// lateness of any, and when it issued its last, from its start.
+// lateness of any, when it issued its last, from its start, and whether it stopped at its
+// issueDeadline with sends never issued (cut).
 type scheduleResult struct {
 	duration                          time.Duration
 	scheduled, issued, inWindow, late int
 	maxLate, last                     time.Duration
+	cut                               bool
 }
 
-// behind says how the schedule fell behind, "" when it kept up: it issued fewer sends than it
-// scheduled, fewer than keepUpFloor of them within its window, or its last more than issueGrace
-// after its window.
+// behind says how the schedule fell behind, "" when it kept up: it stopped at its issueDeadline or
+// otherwise issued fewer sends than it scheduled, issued fewer than keepUpFloor of them within its
+// window, or issued its last more than issueGrace after its window.
 func (s scheduleResult) behind() string {
 	window := s.duration + lateAfter
 	switch {
+	case s.cut:
+		return fmt.Sprintf("issued %d of %d scheduled before its window of %s and the %s grace ended", s.issued, s.scheduled, window, issueGrace)
 	case s.issued < s.scheduled:
 		return fmt.Sprintf("issued %d of %d scheduled", s.issued, s.scheduled)
 	case float64(s.inWindow) < keepUpFloor*float64(s.scheduled):
@@ -228,13 +237,15 @@ func (s scheduleResult) behind() string {
 
 // schedule calls issue for each send n of the int(rate * duration) its rate makes over duration,
 // the n-th (from 0) due (n+1)/rate seconds after start, and returns after the last, on that send's
-// own timer: no deadline races it. A send reached after its due time, because the sender was
-// stopped or issue held it, is issued late, never dropped, and the sends due meanwhile go out at
-// once after it, so the sender catches up; scheduleResult.behind judges whether it kept up. issue
-// returns false for a send it could not issue. ctx is a signal to stop early: the sends already due
-// are swept in and the rest are never issued.
+// own timer. A send reached after its due time, because the sender was stopped or issue held it,
+// is issued late, never dropped, and the sends due meanwhile go out at once after it, so the
+// sender catches up; scheduleResult.behind judges whether it kept up. issue returns false for a
+// send it could not issue. schedule issues nothing after its issueDeadline, and returns there with
+// the rest never issued (cut). ctx is a signal to stop early: the sends already due are swept in
+// and the rest are never issued.
 func schedule(ctx context.Context, start time.Time, rate float64, duration time.Duration, issue func(n int) bool) scheduleResult {
 	s := scheduleResult{duration: duration, scheduled: int(rate * duration.Seconds())}
+	stopAt := issueDeadline(duration)
 	dueAt := func(n int) time.Duration { return time.Duration(float64(n+1) / rate * float64(time.Second)) }
 	try := func(n int) {
 		if !issue(n) {
@@ -256,16 +267,21 @@ func schedule(ctx context.Context, start time.Time, rate float64, duration time.
 	timer := time.NewTimer(time.Until(start.Add(dueAt(0))))
 	defer timer.Stop()
 	for n := 0; n < s.scheduled; {
+		signalled := false
 		select {
 		case <-ctx.Done():
-			for ; n < due(); n++ {
-				try(n)
-			}
-			return s
+			signalled = true
 		case <-timer.C:
 		}
 		for ; n < due(); n++ {
+			if time.Since(start) > stopAt {
+				s.cut = true
+				return s
+			}
 			try(n)
+		}
+		if signalled {
+			return s
 		}
 		timer.Reset(time.Until(start.Add(dueAt(n))))
 	}

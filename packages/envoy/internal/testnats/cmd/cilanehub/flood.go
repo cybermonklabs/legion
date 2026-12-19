@@ -38,10 +38,11 @@ type floodResult struct {
 // bytes before the listener publishes that kind. Each message id is flood.<uuid>, which no
 // delivery GUID can equal, and which verify counts apart from deliveries. The messages follow
 // schedule, as replay's sends do: one reached after its due time is published late, never
-// dropped. It prints one summary line, with the messages published within the window, those
-// published more than lateAfter late and the largest lateness, writes floodResult to -out, and
-// fails when the stream acknowledged fewer messages than the schedule asked for or the schedule
-// fell behind (scheduleResult.behind).
+// dropped, up to the schedule's issueDeadline, after which it publishes nothing more. It prints
+// one summary line, with the messages published within the window, those published more than
+// lateAfter late and the largest lateness, writes floodResult to -out, and fails when the stream
+// acknowledged fewer messages than the schedule asked for or the schedule fell behind
+// (scheduleResult.behind).
 func flood(args []string) error {
 	fs := flag.NewFlagSet("flood", flag.ExitOnError)
 	dir := fs.String("dir", "", "setup's directory")

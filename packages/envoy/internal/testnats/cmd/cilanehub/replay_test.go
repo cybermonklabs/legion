@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -121,23 +123,23 @@ func TestEachClassSendsItsEventAtItsRate(t *testing.T) {
 	}, &stdout, &stderr, listener.Client())
 	// A runner stopped past the window's end can leave a send of a class this short outside its
 	// window, which the replay reports incomplete and exits 1 for: that is the replay's own rule, not
-	// this test's subject, so exit 1 is taken where its only report is a class behind its schedule
-	// and no send failed.
+	// this test's subject, so exit 1 is taken where every incomplete line names a class short within
+	// its window and no send failed. A send is never dropped, so each class sends its whole schedule.
 	switch out := stdout.String(); {
 	case code == 0:
-	case code == 1 && strings.Contains(out, "incomplete:") && !strings.Contains(out, "failed ") && !strings.Contains(out, "sent nothing"):
+	case code == 1 && onlyWindowShortfalls(out) && !strings.Contains(out, "failed "):
 	default:
-		t.Fatalf("exit %d, want 0, or 1 for a class behind its schedule alone\nstdout:\n%s\nstderr:\n%s", code, out, stderr.String())
+		t.Fatalf("exit %d, want 0, or 1 for a class short within its window alone\nstdout:\n%s\nstderr:\n%s", code, out, stderr.String())
 	}
 	byEvent := map[string]int{}
 	for _, p := range rec.taken() {
 		byEvent[p.event]++
 	}
-	if n := byEvent["workflow_job"]; n < 36 || n > 44 {
-		t.Errorf("the listener took %d workflow_job deliveries, want 40±4 (20 a second for 2 s): %v", n, byEvent)
+	if n := byEvent["workflow_job"]; n != 40 {
+		t.Errorf("the listener took %d workflow_job deliveries, want 40 (20 a second for 2 s): %v", n, byEvent)
 	}
-	if n := byEvent["workflow_run"]; n < 8 || n > 12 {
-		t.Errorf("the listener took %d workflow_run deliveries, want 10±2 (5 a second for 2 s): %v", n, byEvent)
+	if n := byEvent["workflow_run"]; n != 10 {
+		t.Errorf("the listener took %d workflow_run deliveries, want 10 (5 a second for 2 s): %v", n, byEvent)
 	}
 	if len(byEvent) != 2 {
 		t.Errorf("the listener took events %v, want workflow_job and workflow_run alone", byEvent)
@@ -155,6 +157,21 @@ func TestEachClassSendsItsEventAtItsRate(t *testing.T) {
 	if byClass["jobs"] != byEvent["workflow_job"] || byClass["runs"] != byEvent["workflow_run"] {
 		t.Errorf("-sent lines by class %v, want one per delivery the listener took (%v)", byClass, byEvent)
 	}
+}
+
+// onlyWindowShortfalls says whether every incomplete line of the replay's output out names a class
+// short within its window, and out holds one or more.
+func onlyWindowShortfalls(out string) bool {
+	seen := false
+	for line := range strings.Lines(out) {
+		if strings.HasPrefix(line, "incomplete: ") {
+			if !strings.Contains(line, " within its window") {
+				return false
+			}
+			seen = true
+		}
+	}
+	return seen
 }
 
 // runSchedule runs schedule from now at 4 a second for 1 s under ctx and returns what it did and
@@ -193,9 +210,9 @@ func TestASignalStopsAScheduleEarly(t *testing.T) {
 
 // A schedule whose sender stops for 250 ms, as a shared build node stops a load generator, issues
 // every arrival, the ones due while it was stopped late, in order, and reports how late: 20 a
-// second for 1 s, the sender stopped right after it issues arrival 4 (due at 0.25 s), issues all
-// 20; arrival 5, due at 0.30 s, goes out at 0.50 s or later, and arrival 6, due at 0.35 s, too,
-// so two or more are later than 100 ms and the largest lateness is 200 ms or more.
+// second for 1 s, the sender stopped for 250 ms inside its issue of arrival 4 (due at 0.25 s),
+// issues all 20. Arrival 4 is issued at 0.50 s or later, 250 ms late or more; arrival 5, due at
+// 0.30 s, and arrival 6, due at 0.35 s, go out after it, so three or more are later than 100 ms.
 func TestAPausedScheduleIssuesEveryArrivalLate(t *testing.T) {
 	var arrivals []int
 	s := schedule(context.Background(), time.Now(), 20, time.Second, func(n int) bool {
@@ -208,8 +225,28 @@ func TestAPausedScheduleIssuesEveryArrivalLate(t *testing.T) {
 	if s.issued != 20 || len(arrivals) != 20 || arrivals[19] != 19 {
 		t.Errorf("issued %d, arrivals %v; want 20 and [0 ... 19]", s.issued, arrivals)
 	}
-	if s.late < 2 || s.maxLate < 200*time.Millisecond {
-		t.Errorf("%d arrivals later than 100 ms, the largest lateness %s; want 2 or more and 200ms or more", s.late, s.maxLate)
+	if s.late < 3 || s.maxLate < 250*time.Millisecond {
+		t.Errorf("%d arrivals later than 100 ms, the largest lateness %s; want 3 or more and 250ms or more", s.late, s.maxLate)
+	}
+}
+
+// A schedule stops at its window's end and the grace: a send not issued by then has failed the
+// phase already, so a sender held back without end (a listener that never answers, every slot
+// taken) ends there rather than stretching the phase. 20 a second for 1 s, each issue held 2 s,
+// returns within the window (1.1 s), the 10 s grace and one more issue, with the sends it never
+// issued named.
+func TestAScheduleStopsAtItsWindowAndGrace(t *testing.T) {
+	start := time.Now()
+	s := schedule(context.Background(), start, 20, time.Second, func(int) bool {
+		time.Sleep(2 * time.Second)
+		return true
+	})
+	took := time.Since(start)
+	if bound := time.Second + lateAfter + issueGrace + 2*time.Second; took > bound+time.Second {
+		t.Errorf("the schedule returned after %s, want within %s and 1 s", took, bound)
+	}
+	if want := fmt.Sprintf("issued %d of 20 scheduled before its window of 1.1s and the 10s grace ended", s.issued); s.issued >= 20 || s.behind() != want {
+		t.Errorf("issued %d, behind %q; want fewer than 20 and %q", s.issued, s.behind(), want)
 	}
 }
 
@@ -238,6 +275,12 @@ func TestReplayReportJudgesEachClassAgainstItsWindow(t *testing.T) {
 			incomplete: "incomplete: jobs issued 95 of 100 scheduled within its window of 1m40.1s, below 99%",
 		},
 		{
+			name: "98 of 100 within the window", rate: 1,
+			s:          scheduleResult{duration: 100 * second, scheduled: 100, issued: 100, inWindow: 98, late: 2, maxLate: 3 * second, last: 102 * second},
+			row:        "jobs\t1.00\t100\t100\t98\t2\t3000\t0.98",
+			incomplete: "incomplete: jobs issued 98 of 100 scheduled within its window of 1m40.1s, below 99%",
+		},
+		{
 			name: "the last send at the grace's end", rate: 1,
 			s:   scheduleResult{duration: 100 * second, scheduled: 100, issued: 100, inWindow: 99, late: 1, maxLate: 10 * second, last: 110100 * time.Millisecond},
 			row: "jobs\t1.00\t100\t100\t99\t1\t10000\t0.99",
@@ -253,6 +296,12 @@ func TestReplayReportJudgesEachClassAgainstItsWindow(t *testing.T) {
 			s:          scheduleResult{duration: 100 * second, scheduled: 100, issued: 99, inWindow: 99, last: 99 * second},
 			row:        "jobs\t1.00\t100\t99\t99\t0\t0\t0.99",
 			incomplete: "incomplete: jobs issued 99 of 100 scheduled",
+		},
+		{
+			name: "a schedule stopped at its window and grace", rate: 1,
+			s:          scheduleResult{duration: 100 * second, scheduled: 100, issued: 97, inWindow: 90, late: 40, maxLate: 10 * second, last: 110 * second, cut: true},
+			row:        "jobs\t1.00\t100\t97\t90\t40\t10000\t0.90",
+			incomplete: "incomplete: jobs issued 97 of 100 scheduled before its window of 1m40.1s and the 10s grace ended",
 		},
 		{
 			name: "a run too short for its rate", rate: 1.5,
@@ -286,11 +335,14 @@ func TestReplayReportJudgesEachClassAgainstItsWindow(t *testing.T) {
 }
 
 // pauseProcess stops this test's whole process for d, after delay, as a shared build node's
-// scheduler stops a load generator: a child shell sends it SIGSTOP and, d later, SIGCONT.
+// scheduler stops a load generator: a child shell, in a process group of its own so a Ctrl-C at the
+// terminal does not reach it, sends it SIGSTOP and, d later, SIGCONT; a shell stopped by a signal
+// between the two still sends SIGCONT on its way out.
 func pauseProcess(t *testing.T, after, d time.Duration) {
 	t.Helper()
 	pid := os.Getpid()
-	cmd := exec.Command("sh", "-c", fmt.Sprintf("sleep %.3f; kill -STOP %d; sleep %.3f; kill -CONT %d", after.Seconds(), pid, d.Seconds(), pid))
+	cmd := exec.Command("sh", "-c", fmt.Sprintf("trap 'kill -CONT %d' EXIT; trap 'exit 1' INT TERM HUP; sleep %.3f; kill -STOP %d; sleep %.3f", pid, after.Seconds(), pid, d.Seconds()))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +391,8 @@ func (s *storingListener) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 // runPausedPhase replays workflow_job at 20 a second for 3 s to a storingListener that loses its
 // lose-th delivery (none for 0), the test's process stopped for 250 ms a second in, and returns
-// the replay's exit and output, the lane and the listener.
+// the replay's exit and output, the lane and the listener. It fails t unless the replay's row for
+// the class shows the pause: a send later than 100 ms and a largest lateness of 150 ms or more.
 func runPausedPhase(t *testing.T, lose int) (int, string, *testLane, *storingListener) {
 	t.Helper()
 	lane := newTestLane(t)
@@ -354,7 +407,18 @@ func runPausedPhase(t *testing.T, lose int) (int, string, *testLane, *storingLis
 		"-url", listener.URL + "/webhook/github", "-secret-file", secretFile(t), "-duration", "3s", "-sent", lane.sent,
 		"-class", "name=jobs,event=workflow_job,dir=" + lane.bodies + ",glob=workflow_job-*.json,rate=20",
 	}, &stdout, &stderr, listener.Client())
-	return code, stdout.String() + stderr.String(), lane, store
+	out := stdout.String() + stderr.String()
+	var late, maxLateMS int
+	for line := range strings.Lines(stdout.String()) {
+		if f := strings.Split(strings.TrimSuffix(line, "\n"), "\t"); len(f) == 8 && f[0] == "jobs" {
+			late, _ = strconv.Atoi(f[5])
+			maxLateMS, _ = strconv.Atoi(f[6])
+		}
+	}
+	if late < 1 || maxLateMS < 150 {
+		t.Fatalf("the replay's row shows %d sends later than 100 ms and a largest lateness of %d ms, want 1 or more and 150 ms or more: the pause did not land\n%s", late, maxLateMS, out)
+	}
+	return code, out, lane, store
 }
 
 // A phase whose sender is stopped for 250 ms, as a shared build node stops it, passes: the sends
@@ -412,6 +476,32 @@ func TestASenderHeldTo95PercentFailsItsPhase(t *testing.T) {
 	}
 	if n := len(rec.taken()); n != 300 {
 		t.Errorf("the listener took %d deliveries, want all 300 (100 a second for 3 s)\nstdout:\n%s", n, stdout.String())
+	}
+}
+
+// A listener that holds every answer ends the replay at the window and the grace, not when the
+// schedule would have drained: with one send slot and each answer held 5 s, a class at 20 a second
+// for 1 s issues its sends at 0.05 s, 5.05 s and 10.05 s, and its fourth waits for the slot until
+// the window (1.1 s) and the 10 s grace end, at 11.1 s; it is never sent. The replay waits for the
+// third answer, at 15.05 s, and exits 1 naming the sends it never issued. Without the end, the
+// fourth would go out at 15.05 s and the replay would wait for its answer to 20.05 s.
+func TestAStuckListenerEndsThePhaseAtItsGrace(t *testing.T) {
+	rec := &recorder{hold: 5 * time.Second}
+	listener := httptest.NewServer(rec)
+	defer listener.Close()
+	jobs := writeBodies(t, t.TempDir(), "workflow_job", "completed")
+	var stdout, stderr bytes.Buffer
+	start := time.Now()
+	code := runReplay(context.Background(), []string{
+		"-url", listener.URL + "/webhook/github", "-secret-file", secretFile(t), "-duration", "1s", "-concurrency", "1",
+		"-class", "name=jobs,event=workflow_job,dir=" + jobs + ",glob=workflow_job-*.json,rate=20",
+	}, &stdout, &stderr, listener.Client())
+	took := time.Since(start)
+	if want := "incomplete: jobs issued 3 of 20 scheduled before its window of 1.1s and the 10s grace ended"; code != 1 || !strings.Contains(stdout.String(), want) {
+		t.Errorf("exit %d, want 1 and %q\nstdout:\n%s\nstderr:\n%s", code, want, stdout.String(), stderr.String())
+	}
+	if n := len(rec.taken()); n != 3 || took > 17*time.Second {
+		t.Errorf("the listener took %d deliveries and the replay returned after %s, want 3 and within 17 s", n, took)
 	}
 }
 

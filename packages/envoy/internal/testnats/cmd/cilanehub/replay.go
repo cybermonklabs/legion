@@ -53,12 +53,13 @@ import (
 // issued within its window (-duration and lateAfter from the start), those it issued more than
 // lateAfter past their due time, the largest lateness of any in milliseconds, and the rate its
 // window achieved. A send due while the sender was stopped, or while every slot of -concurrency
-// was taken, goes out late, never dropped. It exits 0 when every class issued every scheduled
-// send, keepUpFloor of them within its window and its last within issueGrace after it, scheduled
-// within rateTolerance of the requested rate, and every delivery was answered 2xx; 1 when a class
-// sent nothing or fell behind (early cancellation included), when its run is too short for its
-// rate, when one was not answered 2xx or a send failed; and 2 on a usage error or an input it
-// cannot read.
+// was taken, goes out late, never dropped, up to the schedule's issueDeadline (the window and
+// issueGrace), after which the replay sends nothing more. It exits 0 when every class issued every
+// scheduled send, keepUpFloor of them within its window and its last within issueGrace after it,
+// scheduled within rateTolerance of the requested rate, and every delivery was answered 2xx; 1
+// when a class sent nothing or fell behind (early cancellation included), when its run is too
+// short for its rate, when one was not answered 2xx or a send failed; and 2 on a usage error or an
+// input it cannot read.
 func replay(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -391,15 +392,18 @@ const rateTolerance = 0.01
 // send sends deliveries in turn from start at rate a second over duration on schedule, each under a
 // new delivery id, and with redeliverEvery above 0 every redeliverEvery-th one again under its id
 // once it is answered. An arrival that finds every slot of -concurrency taken waits for one and
-// goes out late; only the signal stops it.
+// goes out late; the signal or the schedule's issueDeadline ends the wait, and the arrival is never
+// sent.
 func (r *replayer) send(ctx context.Context, start time.Time, name string, deliveries []delivery, rate float64, redeliverEvery int, duration time.Duration) classCount {
+	wait, cancel := context.WithDeadline(ctx, start.Add(issueDeadline(duration)))
+	defer cancel()
 	return classCount{name: name, rate: rate, scheduleResult: schedule(ctx, start, rate, duration, func(n int) bool {
 		select {
 		case r.slots <- struct{}{}:
 		default:
 			select {
 			case r.slots <- struct{}{}:
-			case <-ctx.Done():
+			case <-wait.Done():
 				return false
 			}
 		}
