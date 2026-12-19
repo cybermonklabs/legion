@@ -437,9 +437,12 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 			if want := map[string]int64{documentQueryChannel: 1}; !maps.Equal(rose, want) {
 				t.Errorf("task A's query raised %v, want %v", rose, want)
 			}
-			if answered := roomSyncSends(t, registryB)[documentAnswerChannel] - beforeB[documentAnswerChannel]; answered < 1 {
-				t.Errorf("task B's answer raised its %s count by %d, want at least 1 (one per part)", documentAnswerChannel, answered)
-			}
+			// Task B counts its answer once its pg_notify returns, which can come after task A
+			// has read the answer and ask has returned.
+			testwait.Until(t, "task B's answer to raise its "+documentAnswerChannel+" count", func() (int64, bool) {
+				answered := roomSyncSends(t, registryB)[documentAnswerChannel] - beforeB[documentAnswerChannel]
+				return answered, answered >= 1
+			})
 		},
 		issueOpenChangedChannel: func(t *testing.T) {
 			before := []map[string]int64{roomSyncSends(t, registryA), roomSyncSends(t, registryB)}
