@@ -700,31 +700,24 @@ function waitForRecord(
   })
 }
 
-/** How a fact `within` waits on ended: its value, or the error it rejected with. */
-type Outcome<T> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly error: unknown }
-
-/** A fact read once (`observe`): its outcome once it has one, and the waiter of each `within`
- *  still waiting on it, which that `within` takes off again when it ends. */
+/** A fact read once (`observe`): its value once it has one, and the waiter of each `within` still
+ *  waiting on it, which that `within` takes off again when it ends. */
 interface Observed<T> {
-  outcome?: Outcome<T>
-  readonly waiters: Set<(outcome: Outcome<T>) => void>
+  known?: { readonly value: T }
+  readonly waiters: Set<(value: T) => void>
 }
 
-/** `fact` with the one reaction it ever gets: a `within` that ends on a stop or its deadline takes
- *  its own waiter off, so repeated waits on a fact that never settles leave nothing behind on it. */
+/** `fact` with the one reaction it ever gets: a `within` that ends on a stop, its caller's signal or
+ *  its deadline takes its own waiter off, so repeated waits on a fact that never settles leave
+ *  nothing behind on it. Neither fact observed here rejects: `psLater` answers every failure of
+ *  `ps` as a value. */
 function observe<T>(fact: Promise<T>): Observed<T> {
   const observed: Observed<T> = { waiters: new Set() }
-  const settle = (outcome: Outcome<T>): void => {
-    observed.outcome = outcome
-    for (const waiter of observed.waiters) waiter(outcome)
+  void fact.then((value) => {
+    observed.known = { value }
+    for (const waiter of observed.waiters) waiter(value)
     observed.waiters.clear()
-  }
-  fact.then(
-    (value) => settle({ ok: true, value }),
-    (error: unknown) => settle({ ok: false, error }),
-  )
+  })
   return observed
 }
 
@@ -758,30 +751,29 @@ export async function runCodexEnvoyServer(): Promise<void> {
   const serverStderr = gatedStderr(() => stopping.signal.aborted)
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
   /** `fact` (one of the reads of a process above, observed once), or undefined once this server is
-   *  asked to stop or `ms` has passed: a `ps` that hangs holds neither a stop nor a caller past its
-   *  own deadline. A fact that has settled answers as it settled, even once a stop was asked. */
-  const within = async <T>(fact: Observed<T>, ms?: number): Promise<T | undefined> => {
-    const known = fact.outcome
-    if (known !== undefined) {
-      if (known.ok) return known.value
-      throw known.error
-    }
-    if (stopping.signal.aborted) return undefined
-    const { promise, resolve, reject } = Promise.withResolvers<T | undefined>()
-    const waiter = (outcome: Outcome<T>): void => {
-      if (outcome.ok) resolve(outcome.value)
-      else reject(outcome.error)
-    }
+   *  asked to stop, the caller's `signal` aborts or the `performance.now()` reading `by` passes: a
+   *  `ps` that hangs holds neither a stop nor a caller past its own end. A fact that has settled
+   *  answers as it settled, even once a stop was asked. */
+  const within = async <T>(
+    fact: Observed<T>,
+    signal?: AbortSignal,
+    by?: number,
+  ): Promise<T | undefined> => {
+    if (fact.known !== undefined) return fact.known.value
+    const ended =
+      signal === undefined ? stopping.signal : AbortSignal.any([stopping.signal, signal])
+    if (ended.aborted) return undefined
+    const { promise, resolve } = Promise.withResolvers<T | undefined>()
     const stop = (): void => resolve(undefined)
-    fact.waiters.add(waiter)
-    stopping.signal.addEventListener("abort", stop, { once: true })
-    const id = ms === undefined ? undefined : setTimeout(stop, ms)
+    fact.waiters.add(resolve)
+    ended.addEventListener("abort", stop, { once: true })
+    const id = by === undefined ? undefined : setTimeout(stop, Math.max(0, by - performance.now()))
     try {
       return await promise
     } finally {
       clearTimeout(id)
-      fact.waiters.delete(waiter)
-      stopping.signal.removeEventListener("abort", stop)
+      fact.waiters.delete(resolve)
+      ended.removeEventListener("abort", stop)
     }
   }
 
@@ -794,14 +786,14 @@ export async function runCodexEnvoyServer(): Promise<void> {
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const thread = callingThread(request.params._meta)
     if (request.params.name === "dispatch") {
-      const answer = await runDispatchTool(request.params.arguments, thread)
+      const answer = await runDispatchTool(request.params.arguments, thread, signal)
       return {
         content: [{ text: answer.text, type: "text" as const }],
         ...(answer.isError ? { isError: true } : {}),
       }
     }
     const { name, arguments: args } = request.params
-    if (await within(sharedness)) {
+    if (await within(sharedness, signal)) {
       return mcpResult(
         await callSharedCodexTool(
           serversDirectory,
@@ -824,6 +816,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
   const runDispatchTool = async (
     raw: unknown,
     thread: string | undefined,
+    signal: AbortSignal,
   ): Promise<{ readonly text: string; readonly isError?: boolean }> => {
     const parsed = DispatchToolArguments.safeParse(raw)
     if (!parsed.success)
@@ -840,18 +833,26 @@ export async function runCodexEnvoyServer(): Promise<void> {
       }
     }
     // The record, read now when the server has not seen it yet: the hook writes it before the turn's
-    // first request, and the server reads it on a poll. The facts it needs are waited for no longer
-    // than this call may run; one still unknown reads as the shared app server's, which has no
-    // process-wide record to fall back on, and as no start a record could name.
-    const shared = (await within(sharedness, DISPATCH_TOOL_TIMEOUT_MS)) ?? true
+    // first request, and the server reads it on a poll. The facts it needs share one wait, which
+    // ends on this call's cancel or once the command itself could have run
+    // (`DISPATCH_TOOL_TIMEOUT_MS`) since the call began; one still unknown reads as the shared app
+    // server's, which has no process-wide record to fall back on, and as no start a record could
+    // name.
+    const factsBy = performance.now() + DISPATCH_TOOL_TIMEOUT_MS
+    const shared = (await within(sharedness, signal, factsBy)) ?? true
     const read = shared
       ? await readCodexSessionRecord(sharedCodexRecordFile(stateDirectory, codexPid, thread))
       : await readCodexSessionRecord(recordFile)
     const current =
-      read !== undefined &&
-      recordOfProcess(read, await within(observedCodexStart, DISPATCH_TOOL_TIMEOUT_MS))
+      read !== undefined && recordOfProcess(read, await within(observedCodexStart, signal, factsBy))
         ? read
         : undefined
+    if (signal.aborted) {
+      return {
+        isError: true,
+        text: "dispatch: the call was cancelled before its command ran\n[exit 2]",
+      }
+    }
     const sessionId = thread
     const own = current?.session_id === sessionId ? current : undefined
     const home = own?.codex_home ?? codexHome(process.env)
