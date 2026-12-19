@@ -37,10 +37,9 @@ const (
 	lockDeadlock    = "pgmigrate/deadlock.go"
 )
 
-// rebuildWrongBuilds are cf-rebuild's wrong builds: the twenty-five Verification's negative control
-// names, each named as it names them, and cleanup-without-index-cleanup, which case (l)'s
-// dead_entries_gone catches. scripts/e2e/lib/index-upkeep.sh builds each and requires its case to
-// fail on its named predicate.
+// rebuildWrongBuilds are cf-rebuild's wrong builds: the twenty-six wrong builds Verification's
+// negative control names, each named as it names them. scripts/e2e/lib/index-upkeep.sh builds each
+// and requires its case to fail on its named predicate.
 var rebuildWrongBuilds = []wrongBuild{
 	// The option goes off once the cycle is due, before its rebuilds.
 	{"option-before-rebuilds", []substitution{{upkeepWorker,
