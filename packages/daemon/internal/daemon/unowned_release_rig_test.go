@@ -320,11 +320,11 @@ func idleRigPodMadeAgain(t *testing.T, rig *idleWakeRig, issue idleRigIssue, reg
 
 // stopRole stops the issue's role as an operator does — POST
 // /legion/v1/operator/claims/{token}/stop, which `legion claims stop` posts — and waits until
-// the claim reads retired holding no process. That leaves the pod this rule is for: its one
-// claim is in one of the three states no role can take a turn from, and nothing of the daemon's
-// starts such a worker again (TestAnOperatorsStopOfASlottedWorkerHolds). The pod, its disk and
-// its Sandbox stand, with the pod's reservation (2 CPU and 8 GiB at the defaults) held and nobody
-// in them, which is what the release takes.
+// the claim reads queued holding no process. That leaves the pod this rule is for: its one
+// claim runs nothing, and nothing of the daemon's starts that worker again until a boot of the
+// daemon, which starts a queued claim that owns its issue's phase. The pod, its disk and its
+// Sandbox stand, with the pod's reservation (2 CPU and 8 GiB at the defaults) held and nobody in
+// them, which is what the release takes.
 func (r *idleWakeRig) stopRole(issue idleRigIssue) {
 	r.t.Helper()
 	token := r.token(issue)
