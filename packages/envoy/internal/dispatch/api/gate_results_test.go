@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -92,10 +93,11 @@ func (r gateRig) readinessAt(t *testing.T, head string, number int) (mergebot.Is
 		t.Fatalf("the gate's answer of %s at %s: %v", r.issue, head, err)
 	}
 	priority := 1
+	own := deliveryrank.Base{Issue: r.issue, Project: "GATE", Board: "a"}
 	pr := mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
 		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head, Proof: mergewindow.Readiness{Ready: true}}}, PassedChecks: []string{mergebot.CIOKCheck}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: r.issue,
-			Project: "GATE", Priority: &priority, BoardRank: "a"}}
+			Project: "GATE", Priority: &priority, BoardRank: "a", Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
 	return results, mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, nil, "main", mergewindow.ApprovalCheck{})
 }
 
@@ -191,37 +193,46 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 	}
 }
 
-// TestTheGatesBranchReadStillListsEveryOpenHead holds the gate's ordinary read, the read naming no
-// commit that places the checks of an issue whose checks name branches, to its listing: p1 and
-// c1, a check CI proves, both name the part's branch, so #70, open on it, is a part and c1's one
-// subject; #71 is open on the whole issue's branch and #72 on another. Each head's go-checks run
-// passed, and p1 passed at #70's head. Asked at #70's head with the snapshot's checks there, the
-// gate answers no failing check, as for any part, and only the ordinary read lists GitHub, at c1's
-// subject: #70 once, #71 and #72 not at all. A read at the head that lists every open head lists
-// #70 twice, and #71 and #72 once each.
-func TestTheGatesBranchReadStillListsEveryOpenHead(t *testing.T) {
-	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
-	useTheNextReleasesManifest(t)
+// gatePartHeads are the heads of the part rig's open pull requests (newPartCIGateRig), by number.
+var gatePartHeads = map[int]string{70: headCommit, 71: newHeadCommit, 72: ciEachHeadH3}
+
+// newPartCIGateRig is newGateRig with p1 and c1, a check CI proves, both naming the part's branch:
+// #70, open on it, is a part and c1's one subject; #71 is open on the whole issue's branch and #72
+// on another. Each head's go-checks run passed, and p1 passed at #70's head. Its checks name
+// branches, so its test swaps pmdoc's schema manifest first (useTheNextReleasesManifest).
+func newPartCIGateRig(t *testing.T) gateRig {
+	t.Helper()
 	const partBranch, wholeBranch, otherBranch = "legion/GATE-1-p1", "legion/GATE-1", "legion/GATE-1-other"
 	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
 		":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\""+partBranch+"\"}\n"+
 		"The part's server builds at its head.\n:::\n")
-	heads := map[int]string{70: headCommit, 71: newHeadCommit, 72: ciEachHeadH3}
-	r.head(t, 70, partBranch, headCommit, nil)
-	r.head(t, 71, wholeBranch, newHeadCommit, nil)
-	r.head(t, 72, otherBranch, ciEachHeadH3, nil)
-	for number, head := range heads {
+	r.head(t, 70, partBranch, gatePartHeads[70], nil)
+	r.head(t, 71, wholeBranch, gatePartHeads[71], nil)
+	r.head(t, 72, otherBranch, gatePartHeads[72], nil)
+	for number, head := range gatePartHeads {
 		r.github.set(r.repo, head, completedRun(int64(number), "go-checks", "success"))
 	}
 	r.pass(t, "p1", headCommit)
+	return r
+}
 
+// TestTheGatesBranchReadStillListsEveryOpenHead holds the gate's ordinary read, the read naming no
+// commit that places the checks of an issue whose checks name branches, to its listing, on the part
+// rig (newPartCIGateRig). Asked at #70's head with the snapshot's checks there, the gate answers no
+// failing check, as for any part, and only the ordinary read lists GitHub, at c1's subject: #70
+// once, #71 and #72 not at all. A read at the head that lists every open head lists #70 twice, and
+// #71 and #72 once each.
+func TestTheGatesBranchReadStillListsEveryOpenHead(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	useTheNextReleasesManifest(t)
+	r := newPartCIGateRig(t)
 	got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70,
 		mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}})
 	if err != nil || !got.Read || len(got.Failing) != 0 {
 		t.Errorf("at the part's head the gate answers %+v (%v); want p1 and c1 passing", got, err)
 	}
 	listed := map[int]int{}
-	for number, head := range heads {
+	for number, head := range gatePartHeads {
 		listed[number] = r.github.requests(r.repo, head)
 	}
 	if want := map[int]int{70: 1, 71: 0, 72: 0}; !maps.Equal(listed, want) {
@@ -301,12 +312,14 @@ func TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead(t *testing.T)
 // TestTheGateFailsACheckTheReadCannotPlaceOrConfirm holds the gate to three answers of the
 // ordinary read. Where that read could not learn which pull requests carry a result's commit, it
 // answers the check unknown for read_failed, and the gate fails it, even where the read at head,
-// or the check's subject at head, holds a pass. Where a check's branches match no pull request,
-// the read places it at no head and answers no (no_pull_request_on_branches), and the gate fails it
+// or the check's subject at head, holds a pass, and answers the results not read: whether the bot
+// would take the pull request is not known. Where a check's branches match no pull request, the
+// read places it at no head and answers no (no_pull_request_on_branches), and the gate fails it
 // at every pull request. Where a push landed after the bot's snapshot, the head it asks about is
 // no head the read knows, so a branch check whose subjects are elsewhere is required there and
-// fails rather than being skipped. The controls are the branch check answered yes at its subject,
-// and one whose subjects are elsewhere asked about at another head the read knows.
+// fails rather than being skipped. Those two leave the results read. The controls are the branch
+// check answered yes at its subject, and one whose subjects are elsewhere asked about at another
+// head the read knows.
 func TestTheGateFailsACheckTheReadCannotPlaceOrConfirm(t *testing.T) {
 	t.Parallel()
 	branches := []string{"legion/GATE-1-p1"}
@@ -319,19 +332,20 @@ func TestTheGateFailsACheckTheReadCannotPlaceOrConfirm(t *testing.T) {
 		live     displaymodel.CheckPassStands
 		known    bool
 		want     []string
+		read     bool
 	}{
 		{"a check of the whole issue the read cannot confirm, passing at head", nil,
-			displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}, true, []string{"c1"}},
+			displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}, true, []string{"c1"}, false},
 		{"a branch check the read cannot confirm, whose subject at head passes", branches,
-			displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed, Subjects: passingSubject}, true, []string{"c1"}},
+			displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed, Subjects: passingSubject}, true, []string{"c1"}, false},
 		{"a branch check whose branches match no pull request", branches,
-			displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.ReasonNoPullRequestOnBranches}, true, []string{"c1"}},
+			displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.ReasonNoPullRequestOnBranches}, true, []string{"c1"}, true},
 		{"a branch check whose subject is elsewhere, at a head the read does not know (a push after the snapshot)", branches,
-			displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: subjectElsewhere}, false, []string{"c1"}},
+			displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: subjectElsewhere}, false, []string{"c1"}, true},
 		{"control: a branch check whose subject is elsewhere, at another head the read knows", branches,
-			displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: subjectElsewhere}, true, nil},
+			displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: subjectElsewhere}, true, nil, true},
 		{"control: a branch check whose subject at head passes", branches,
-			displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: passingSubject}, true, nil},
+			displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: passingSubject}, true, nil, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -344,6 +358,73 @@ func TestTheGateFailsACheckTheReadCannotPlaceOrConfirm(t *testing.T) {
 				gateHead{commit: headCommit, repo: widgets, number: number, issueRepo: &widgets, known: row.known})
 			if !slices.Equal(got.Failing, row.want) {
 				t.Errorf("the gate answers failing %v, want %v", got.Failing, row.want)
+			}
+			if got.Read != row.read {
+				t.Errorf("the gate answers the results read %t, want %t", got.Read, row.read)
+			}
+		})
+	}
+}
+
+// TestTheGateLeavesTheResultsUnreadWhereAReadAtThePullRequestFailed holds the gate to answer its
+// results not read wherever the answer that decides a check is a read that failed: the check read
+// at head, where no ordinary read decides it, and the ordinary read's subject at the requested
+// pull request and head. Failing still names the check, so the bot's own group leaves the pull
+// request out, while the window takes a lower pull request that conflicts with it as not judged
+// rather than free. The controls are a check with no result at head, which fails with its results
+// read, and two branch checks whose read at head failed but which the ordinary read decides: one
+// whose subject at head passes, and one it places at other heads.
+func TestTheGateLeavesTheResultsUnreadWhereAReadAtThePullRequestFailed(t *testing.T) {
+	t.Parallel()
+	branches := []string{"legion/GATE-1-p1"}
+	number := 70
+	readFailed := displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+	atHeadBasis := model.CheckBasis{Kind: model.CheckBasisPullRequest, PullRequest: &number, Commit: headCommit}
+	unreadSubject := displaymodel.CheckPassStands{Answer: model.PassStandsUnknown,
+		Subjects: []model.PassStandsSubject{{Basis: atHeadBasis, Answer: model.PassStandsUnknown, Reason: model.PassSubjectReasonReadFailed}}}
+	passingSubject := displaymodel.CheckPassStands{Answer: model.PassStandsYes,
+		Subjects: []model.PassStandsSubject{{Basis: atHeadBasis, Answer: model.PassStandsYes}}}
+	subjectElsewhere := displaymodel.CheckPassStands{Answer: model.PassStandsYes,
+		Subjects: []model.PassStandsSubject{{Basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, PullRequest: &number, Commit: newHeadCommit}, Answer: model.PassStandsYes}}}
+	for _, row := range []struct {
+		name     string
+		branches []string
+		atHead   displaymodel.CheckPassStands
+		live     *displaymodel.CheckPassStands
+		want     []string
+		read     bool
+	}{
+		{"a check whose read at head failed, where no check names branches", nil, readFailed, nil, []string{"c1"}, false},
+		{"a check of the whole issue whose read at head failed, with no subject at head", nil, readFailed,
+			&displaymodel.CheckPassStands{Answer: model.PassStandsYes}, []string{"c1"}, false},
+		{"a branch check whose subject at head could not be read", branches, displaymodel.CheckPassStands{Answer: model.PassStandsYes},
+			&unreadSubject, []string{"c1"}, false},
+		{"a check of the whole issue whose subject at head could not be read", nil, displaymodel.CheckPassStands{Answer: model.PassStandsYes},
+			&unreadSubject, []string{"c1"}, false},
+		{"control: a check with no result at head", nil, displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult},
+			nil, []string{"c1"}, true},
+		{"control: a branch check whose read at head failed, whose subject at head passes", branches, readFailed,
+			&passingSubject, nil, true},
+		{"control: a branch check whose read at head failed, whose subjects are at other heads", branches, readFailed,
+			&subjectElsewhere, nil, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			atHead := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, Branches: row.branches, PassStands: row.atHead}
+			var live []displaymodel.CheckBlock
+			if row.live != nil {
+				current := atHead
+				current.PassStands = *row.live
+				live = []displaymodel.CheckBlock{current}
+			}
+			widgets := "acme/widgets"
+			got := gateResultsOf([]displaymodel.CheckBlock{atHead}, live,
+				gateHead{commit: headCommit, repo: widgets, number: number, issueRepo: &widgets, known: true})
+			if !slices.Equal(got.Failing, row.want) {
+				t.Errorf("the gate answers failing %v, want %v", got.Failing, row.want)
+			}
+			if got.Read != row.read {
+				t.Errorf("the gate answers the results read %t, want %t", got.Read, row.read)
 			}
 		})
 	}

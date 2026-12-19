@@ -229,6 +229,7 @@ filegroup(
         "//packages/envoy/internal/cipher/wake:all_files",
         "//packages/envoy/internal/cipher/wire:all_files",
         "//packages/envoy/internal/cipherclient:all_files",
+        "//packages/envoy/internal/cipherclient/accountsessiontest:all_files",
         "//packages/envoy/internal/cipherclient/repeatprobe:all_files",
         "//packages/envoy/internal/ciphertoken:all_files",
         "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
@@ -259,6 +260,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:all_files",
         "//packages/envoy/internal/dispatch/benchtime:all_files",
         "//packages/envoy/internal/dispatch/boardrank:all_files",
+        "//packages/envoy/internal/dispatch/brokertokens:all_files",
         "//packages/envoy/internal/dispatch/bytelru:all_files",
         "//packages/envoy/internal/dispatch/cipher:all_files",
         "//packages/envoy/internal/dispatch/cireconcile:all_files",
@@ -682,6 +684,7 @@ filegroup(
         "//packages/envoy/internal/cipher/wake:context_files",
         "//packages/envoy/internal/cipher/wire:context_files",
         "//packages/envoy/internal/cipherclient:context_files",
+        "//packages/envoy/internal/cipherclient/accountsessiontest:context_files",
         "//packages/envoy/internal/cipherclient/repeatprobe:context_files",
         "//packages/envoy/internal/ciphertoken:context_files",
         "//packages/envoy/internal/ciphertoken/ciphertokentest:context_files",
@@ -712,6 +715,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:context_files",
         "//packages/envoy/internal/dispatch/benchtime:context_files",
         "//packages/envoy/internal/dispatch/boardrank:context_files",
+        "//packages/envoy/internal/dispatch/brokertokens:context_files",
         "//packages/envoy/internal/dispatch/bytelru:context_files",
         "//packages/envoy/internal/dispatch/cipher:context_files",
         "//packages/envoy/internal/dispatch/cireconcile:context_files",
@@ -1071,7 +1075,8 @@ harness_test(
 # that read the image hold it in their data (//packages/envoy/internal/smoke:smoke_test,
 # //packages/envoy:smoke_image_notices, and through the held-port image
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
-# Its data are the Dockerfile, the .dockerignore and each COPY source, a directory by its tree.
+# Its data are the Dockerfile, its own Dockerfile.dockerignore, which BuildKit reads in place of
+# the root .dockerignore, and each COPY source, a directory by its tree.
 # keep
 step_test(
     name = "smoke_image",
@@ -1090,10 +1095,10 @@ step_test(
     ],
     data = [
         "docker/Dockerfile",
+        "docker/Dockerfile.dockerignore",
         # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
         # internal/dispatch/pmdoc/schema/blocks.json among it.
         ":tree",
-        "//:.dockerignore",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
@@ -1852,6 +1857,7 @@ go_srcs(
         "//packages/envoy/internal/cipher/wake",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/cipherclient/accountsessiontest",
         "//packages/envoy/internal/cipherclient/repeatprobe",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
@@ -1881,6 +1887,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/boardrank",
+        "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
@@ -2275,6 +2282,7 @@ filegroup(
         "//packages/envoy/internal/cipher/wake:go_files",
         "//packages/envoy/internal/cipher/wire:go_files",
         "//packages/envoy/internal/cipherclient:go_files",
+        "//packages/envoy/internal/cipherclient/accountsessiontest:go_files",
         "//packages/envoy/internal/cipherclient/repeatprobe:go_files",
         "//packages/envoy/internal/ciphertoken:go_files",
         "//packages/envoy/internal/ciphertoken/ciphertokentest:go_files",
@@ -2305,6 +2313,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:go_files",
         "//packages/envoy/internal/dispatch/benchtime:go_files",
         "//packages/envoy/internal/dispatch/boardrank:go_files",
+        "//packages/envoy/internal/dispatch/brokertokens:go_files",
         "//packages/envoy/internal/dispatch/bytelru:go_files",
         "//packages/envoy/internal/dispatch/cipher:go_files",
         "//packages/envoy/internal/dispatch/cireconcile:go_files",

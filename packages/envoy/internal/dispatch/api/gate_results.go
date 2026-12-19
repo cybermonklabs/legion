@@ -112,6 +112,10 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	return results, nil
 }
 
+// acceptanceAt answers whether issueKey's plan requires the owner's acceptance and whether it
+// stands at head: each acceptance step passed at head, or at a commit from which head adds only
+// merges of base, whatever tree each records. A worker built before base_merges_only was added
+// sends ForwardMergeOnly alone, so a clean merge of the base still carries through it.
 func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string) (bool, bool, error) {
 	steps, err := workflowstore.AcceptanceSteps(ctx, g.s.deps.Store.Pool, issueKey)
 	if err != nil || len(steps) == 0 {
@@ -148,7 +152,7 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 		if answer.Pair != pairs[i] || answer.Error != "" || answer.ConflictMerges == nil {
 			return true, false, fmt.Errorf("read acceptance carry of %s: the worker left a pair unread", issueKey)
 		}
-		if !answer.ForwardMergeOnly {
+		if !answer.BaseMergesOnly && !answer.ForwardMergeOnly {
 			return true, false, nil
 		}
 	}
@@ -210,6 +214,15 @@ type gateHead struct {
 // head where it has none, and fails where the gate cannot tell whether a subject at that commit
 // and number is the requested pull request. A check whose ordinary answer is not known for
 // read_failed fails at every head: the pull request the read missed may be a head of it.
+//
+// Where the answer that decides a check is a read that failed (read_failed: the ordinary answer,
+// the subject at the requested head, or the answer at head where no other decides), the results
+// are not read (Read false), and Failing names the check too. The bot leaves such a pull request
+// out of its group either way, but the window must not take a failed read for the bot's refusal:
+// a lower pull request that conflicts with it is then not judged rather than free (spec R12).
+// A check the window's snapshot could not decide at head (snapshot_undecided,
+// passStandsReasonSnapshotUndecided) is unknown and fails, but no read failed, so the results stay
+// read.
 func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
 	byID := make(map[string]displaymodel.CheckBlock, len(live))
@@ -220,35 +233,39 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot
 		if scope := gateCIRepoScope(check); check.When != docs.CheckWhenBeforeMerge || scope != "" && scope != ciRepoScopeOf(at.repo) {
 			continue
 		}
-		stands := check.PassStands.Answer == model.PassStandsYes
+		answer, reason := check.PassStands.Answer, check.PassStands.Reason
 		if current, ok := byID[check.BlockID]; ok {
 			subject, atSubject, uncertainSubject := gateSubjectAt(current, at)
 			switch {
 			case current.PassStands.Answer == model.PassStandsUnknown && current.PassStands.Reason == model.PassStandsReasonReadFailed:
-				stands = false
+				answer, reason = current.PassStands.Answer, current.PassStands.Reason
 			case uncertainSubject:
-				stands = false
+				answer, reason = model.PassStandsNo, ""
 			case len(current.Branches) > 0 && !at.known:
-				stands = false
+				answer, reason = model.PassStandsNo, ""
 			case len(current.Branches) > 0 && atSubject:
-				stands = subject.Answer == model.PassStandsYes
+				answer, reason = subject.Answer, subject.Reason
 			case len(current.Branches) > 0 && len(current.PassStands.Subjects) > 0:
 				continue
 			case len(current.Branches) > 0:
 				if at.part {
 					continue
 				}
-				stands = current.PassStands.Answer == model.PassStandsYes
+				answer, reason = current.PassStands.Answer, current.PassStands.Reason
 			case current.PassStands.Reason == model.ReasonNotYetDue:
 				if at.part {
 					continue
 				}
-				stands = false
+				answer, reason = model.PassStandsNo, current.PassStands.Reason
 			case atSubject:
-				stands = subject.Answer == model.PassStandsYes
+				answer, reason = subject.Answer, subject.Reason
 			}
 		}
-		if !stands {
+		// A subject's read_failed (model.PassSubjectReasonReadFailed) is the same word as a check's.
+		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
+			results.Read = false
+		}
+		if answer != model.PassStandsYes {
 			results.Failing = append(results.Failing, check.BlockID)
 		}
 	}

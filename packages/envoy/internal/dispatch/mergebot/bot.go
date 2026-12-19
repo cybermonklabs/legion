@@ -181,9 +181,6 @@ type Bot struct {
 	// bot's App at each head its sweeps reached (sweepHeads), so a sweep that one step's lease
 	// cannot finish goes on at the next.
 	sweep map[string]map[string]headSweep
-	// otherApp holds, for each repository, the App other than MergeBotApp that landingAllowed last
-	// warned the bot's writes post as, so it warns once for each such App, not at each step.
-	otherApp map[string]int64
 }
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
@@ -192,8 +189,18 @@ type StagingBuilder interface {
 	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
 }
 
+// StagingTokens hands the bot the access each of its git writes reaches GitHub with: a staging
+// push, a ref delete, and the forward-merge fetch. workflows asks for the access that may also
+// write .github/workflows/, which GitHub requires of a push that creates or updates a ref whose
+// commits change a workflow file.
 type StagingTokens interface {
-	ContentsWriteToken(ctx context.Context, repo string) (string, error)
+	StagingAccess(ctx context.Context, repo string, workflows bool) (StagingAccess, error)
+}
+
+// StagingAccess is the token one git write carries and the proxy it goes through, nil for none.
+type StagingAccess struct {
+	Token string
+	Proxy *conflicts.Proxy
 }
 
 // Teller tells the issue why a member left a staging, once per staging and head.
@@ -422,6 +429,10 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	if latest > seen.evaluation.Judgement {
 		return true
 	}
+	// The window judges every open pull request of a bot repository (spec R12); the group is
+	// built from the ones it judged before, so an unapproved pull request, which Ready refuses,
+	// adds no left-out entry to every group of the day (mergewindow.ApprovalSubject).
+	seen.evaluation.Admissions = approvalSubjects(seen.snapshot, seen.evaluation.Admissions)
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
@@ -479,6 +490,23 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	log.Info("dispatch: merge bot: recorded the group it would build", "group", group.ID, "mode", group.Mode, "base", group.BaseSHA,
 		"members", members, "size", group.Size, "left_out", len(group.LeftOut), "waits", group.Waits)
 	return true
+}
+
+// approvalSubjects is each of admissions whose pull request is an approval subject of s
+// (mergewindow.ApprovalSubject), in their order; a new slice, so the evaluation the bot keeps is
+// unchanged.
+func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission) []mergewindow.Admission {
+	prs := make(map[int]mergewindow.PullRequest, len(s.PullRequests))
+	for _, p := range s.PullRequests {
+		prs[p.Number] = p
+	}
+	kept := make([]mergewindow.Admission, 0, len(admissions))
+	for _, a := range admissions {
+		if p, held := prs[a.Number]; !held || mergewindow.ApprovalSubject(s, p) {
+			kept = append(kept, a)
+		}
+	}
+	return kept
 }
 
 // issueResults is the issue results Build needs of seen's admission list: those of each pull
