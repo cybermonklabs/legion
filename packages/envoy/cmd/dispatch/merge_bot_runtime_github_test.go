@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -41,10 +42,11 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 	if run.ID == 900 {
 		path = ".github/workflows/ci-main-record.yaml"
 	}
-	// The bot's App pushed every branch a run here ran on, so GitHub names its bot user the run's
-	// actor and triggering actor: App 5341240's, legion-implementer[bot], whose slug /app answers,
-	// since merge-bot-check staging fails a run started by any other identity.
-	bot := map[string]any{"login": "legion-implementer[bot]", "id": 343353655, "type": "Bot"}
+	// The bot's writer App pushed every branch a run here ran on, so GitHub names its bot user the
+	// run's actor and triggering actor: App 5341240's, legion-implementer[bot], whose slug /app
+	// answers, since merge-bot-check staging fails a run started by any other identity.
+	_, writer := h.writerApp()
+	bot := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
 	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": h.repo()}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", h.repo(), run.ID), "actor": bot, "triggering_actor": bot}
 }
 
@@ -288,7 +290,12 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		_ = json.Unmarshal(body, &check)
 		h.nextCheck++
 		check.ID = h.nextCheck
-		check.App.ID = mergebot.MergeBotApp
+		// A check run posted with a token the broker issued is the broker's App's, and one posted
+		// with the stand-in's own installation token is that App's.
+		check.App.ID = 1
+		if token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); bearer && h.broker != nil && h.broker.TokenProfile(token) != "" {
+			check.App.ID = brokertokens.WriterAppID
+		}
 		h.checks = append(h.checks, check)
 		b, _ := json.Marshal(check)
 		return 201, b
@@ -449,7 +456,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			if p.Merged {
 				state, mergeCommit, mergedAt = "closed", p.MergeCommit, p.MergedAt
 			}
-			return encode(map[string]any{"number": number, "title": fmt.Sprintf("ACME-%d: Runtime member", number), "body": "", "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": fmt.Sprintf("feature-%d", number), "repo": map[string]any{"full_name": h.repo()}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": h.repo(), "archived": false}}})
+			return encode(map[string]any{"number": number, "title": h.pullTitle(number), "body": "", "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": fmt.Sprintf("feature-%d", number), "repo": map[string]any{"full_name": h.repo()}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": h.repo(), "archived": false}}})
 		}
 	}
 	return 0, nil
@@ -609,11 +616,13 @@ func (h *mergeBotRuntime) mergeRefusal(p runtimePull, sha string) (int, string) 
 	return 0, ""
 }
 
-// botCheck is the conclusion of the latest merge-bot check run the App completed on head, or "".
+// botCheck is the conclusion of the latest merge-bot check run the writer App completed on head,
+// or "": the ruleset requires merge-bot from that App.
 func (h *mergeBotRuntime) botCheck(head string) string {
+	app, _ := h.writerApp()
 	conclusion := ""
 	for _, c := range h.checks {
-		if c.Name == "merge-bot" && c.Head == head && c.App.ID == mergebot.MergeBotApp {
+		if c.Name == "merge-bot" && c.Head == head && c.App.ID == app {
 			conclusion = c.Conclusion
 			if c.Status != "completed" {
 				conclusion = ""

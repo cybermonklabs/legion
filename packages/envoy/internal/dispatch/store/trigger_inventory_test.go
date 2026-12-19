@@ -246,6 +246,13 @@ func dispatchTriggers() []triggerListing {
 	add("pull_request_window_checks", "pull_request_window_checks_version", "pull_request_window_checks_version", "delivery")
 	add("pull_request_window_checks", "pull_request_window_checks_cause_insert", "pull_request_window_checks_cause", "delivery")
 	add("pull_request_window_checks", "pull_request_window_checks_cause_update", "pull_request_window_checks_cause", "delivery")
+	// The merge window's events (migration 20261217165232).
+	add("merge_window_events", "merge_window_events_notify", "merge_window_notify", "delivery")
+	add("merge_window_dispatch_changes", "merge_window_dispatch_changes_notify", "merge_window_notify", "delivery")
+	add("events", "merge_window_event_rows", "merge_window_event_rows", "delivery")
+	add("design_gate_changes", "merge_window_design_gate_rows", "merge_window_design_gate_rows", "delivery")
+	add("workflow_nodes", "merge_window_workflow_rows", "merge_window_workflow_rows", "delivery")
+	add("merge_bot_stagings", "merge_window_group_rows", "merge_window_group_rows", "delivery")
 	return list
 }
 
