@@ -834,6 +834,103 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 	}
 }
 
+// The listener stores a record's topics sorted (store.MergedTopics), and a build that reads the
+// record whole keeps that order, so the removal names and removes topics in the stored order
+// however the route's base subjects are read and merged: the topic a 409 NOT_REMOVABLE names is the
+// first matching one in that order, and the topics of subscription.remove_requested, which
+// pendingSubscriptionRemoval compares by JSON equality with a request another build left pending,
+// and of the listener's unsubscribe are the exact ones in that order. One row's record holds a
+// topic over every Dispatch event and one over every event of the issue's project, which only the
+// issue's project form matches; the other's issue is stored under a project other than its key's
+// prefix, and the session follows both of its exact forms.
+func TestTheRemovalNamesAndRemovesTopicsInTheListenersStoredOrder(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project, key string
+		stored             []string
+		status             int
+		names              string
+		removed            []string
+	}{
+		{
+			name: "a topic over every event and one over the project's", project: "INFRA", key: "INFRA-1",
+			stored: []string{"notifications.dispatch.*.INFRA.>", "notifications.dispatch.>"},
+			status: http.StatusConflict, names: "notifications.dispatch.*.INFRA.>",
+		},
+		{
+			name: "both exact forms of an issue stored under another project", project: "ALPHA", key: "ZED-1",
+			stored:  []string{"notifications.dispatch.issue.ALPHA.ZED-1.>", "notifications.dispatch.issue.ZED-1.>"},
+			status:  http.StatusNoContent,
+			removed: []string{"notifications.dispatch.issue.ALPHA.ZED-1.>", "notifications.dispatch.issue.ZED-1.>"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if !slices.IsSorted(row.stored) {
+				t.Fatalf("the row's record %q is not sorted, as the listener stores one", row.stored)
+			}
+			database := storetest.Open(t)
+			bootstrap := newSubscribersHandler(t, database, "")
+			if strings.HasPrefix(row.key, row.project+"-") {
+				if created := createTestIssue(t, bootstrap, row.project, "Followed issue"); created != row.key {
+					t.Fatalf("created issue %s, want %s", created, row.key)
+				}
+			} else {
+				if created := dispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/projects", map[string]string{"key": row.project, "name": row.project}, "alice"); created.Code != http.StatusCreated {
+					t.Fatalf("create project %s: status=%d body=%s", row.project, created.Code, created.Body.String())
+				}
+				seedExec(t, database, "an issue whose stored project differs from its key prefix", `
+					insert into issues (key, project_key, number, title, created_by, rank)
+					values ('`+row.key+`', '`+row.project+`', 1, 'Stored issue', '{"kind":"user","id":"alice"}', 'U')
+				`)
+			}
+			envoyURL, listener := newFakeListener(t, map[string][]string{"follower": slices.Clone(row.stored)}, nil)
+			handler := newSubscribersHandler(t, database, envoyURL)
+
+			response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+row.key+"/subscribers/follower", nil, "alice")
+			if response.Code != row.status {
+				t.Fatalf("status=%d body=%s, want %d", response.Code, response.Body.String(), row.status)
+			}
+			if row.names != "" {
+				refusal := decodeBody[struct {
+					Error string `json:"error"`
+				}](t, response).Error
+				if !strings.Contains(refusal, "broader topic ("+row.names+")") {
+					t.Errorf("the refusal %q names another topic than %s, the first in the stored order", refusal, row.names)
+				}
+			}
+			// A removal the listener takes is one unsubscribe and one request, each of the exact
+			// topics; a refused one is neither.
+			var want [][]string
+			if row.removed != nil {
+				want = [][]string{row.removed}
+			}
+			var unsubscribed [][]string
+			for _, call := range listener.unsubscribeCalls() {
+				unsubscribed = append(unsubscribed, call.topics)
+			}
+			if !reflect.DeepEqual(unsubscribed, want) {
+				t.Errorf("the listener's unsubscribes = %q, want %q, the exact topics in the stored order", unsubscribed, want)
+			}
+			log := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+row.key+"/events", nil, "alice")
+			var requested [][]string
+			for _, event := range decodeBody[[]struct {
+				Type    string `json:"type"`
+				Payload struct {
+					Topics []string `json:"topics"`
+				} `json:"payload"`
+			}](t, log) {
+				if event.Type == "subscription.remove_requested" {
+					requested = append(requested, event.Payload.Topics)
+				}
+			}
+			if !reflect.DeepEqual(requested, want) {
+				t.Errorf("subscription.remove_requested topics = %q, want %q, the exact topics in the stored order", requested, want)
+			}
+		})
+	}
+}
+
 func TestUnsubscribeCommitsItsAuditEventBeforeAListenerFailureAndRetriesIdempotently(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

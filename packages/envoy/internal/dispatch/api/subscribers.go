@@ -620,6 +620,11 @@ func (s *server) unsubscribeSession(
 		}
 		matched = mergedTopics(matched, interest.Topics)
 	}
+	// The merge lists the topics base by base, and the listener stores a record's topics sorted
+	// (store.MergedTopics): sorted again, they come in the record's order, which a build that reads
+	// the record whole gives too, so a refusal names the same topic and pendingSubscriptionRemoval
+	// finds the request such a build left pending.
+	slices.Sort(matched)
 	if len(matched) == 0 {
 		s.finishPendingRemoval(w, r, own, sessionID, actor)
 		return
