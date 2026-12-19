@@ -30,7 +30,9 @@ def Limits.work (l : Limits) (b : Bound) : Time × Bool :=
   else if b = DeliverBound then (l.workDeliver, true)
   else (0, false)
 
-def Limits.budget (l : Limits) : Time := l.start + 2 * l.turn + 5 * l.runner
+/-- `Limits.Budget`: the escalation budget P = s/2 + n + 4r from an obligation's work point to its
+deadline. -/
+def Limits.budget (l : Limits) : Time := l.start / 2 + l.turn + 4 * l.runner
 
 structure ID where
   kind : String
@@ -48,12 +50,12 @@ structure Entry where
   owner : String
   created : Time
   workPoint : Time
-  controllerPoint : Time
+  alertPoint : Time
   outagePoint : Time
   deadline : Time
   workDue : Bool
   ownerTold : Bool
-  controllerTold : Bool
+  alerted : Bool
   outage : Int64
 deriving DecidableEq, Repr, Inhabited
 
@@ -75,7 +77,7 @@ def Table.empty : Table :=
   { entries := [], highest := [], outage := 0, lastOutage := 0, lastEffect := 0 }
 
 def pointWork : String := "work"
-def pointController : String := "controller"
+def pointAlert : String := "alert"
 def pointOutage : String := "outage"
 
 structure TableEvent where
@@ -154,10 +156,10 @@ def newEntry (l : Limits) (at_ work : Time) (o : Core.Open) : Entry :=
   let deadline := work + l.budget
   { id := openID o, owner := o.owner, created := at_,
     workPoint := work,
-    controllerPoint := deadline - (l.start / 2 + l.turn + 3 * l.runner),
+    alertPoint := deadline - 2 * l.runner,
     outagePoint := deadline - l.runner,
     deadline := deadline,
-    workDue := false, ownerTold := false, controllerTold := false, outage := 0 }
+    workDue := false, ownerTold := false, alerted := false, outage := 0 }
 
 def stepOpen (l : Limits) (t : Table) (at_ : Time) (o : Core.Open) : Table × List TableEffect :=
   if above t.highest (openID o) then
@@ -170,7 +172,7 @@ def stepOpen (l : Limits) (t : Table) (at_ : Time) (o : Core.Open) : Table × Li
                          highest := setHighest o.kind o.subject o.episode t.highest }
       let r := emit t [] { kind := "ask_point", ref := e.id, point := pointWork, at_ := e.workPoint }
       let r := emit r.1 r.2
-        { kind := "ask_point", ref := e.id, point := pointController, at_ := e.controllerPoint }
+        { kind := "ask_point", ref := e.id, point := pointAlert, at_ := e.alertPoint }
       emit r.1 r.2 { kind := "ask_point", ref := e.id, point := pointOutage, at_ := e.outagePoint }
   else (t, [])
 
@@ -219,9 +221,9 @@ def stepPoint (t : Table) (at_ : Time) (id : ID) (p : String) : Table × List Ta
     if p = pointWork ∧ at_ ≥ e.workPoint ∧ e.workDue = false then
       emit { t with entries := put id { e with workDue := true } t.entries } []
         { kind := "work_point", ref := id }
-    else if p = pointController ∧ at_ ≥ e.controllerPoint ∧ e.controllerTold = false then
-      emit { t with entries := put id { e with controllerTold := true } t.entries } []
-        { kind := "controller_notice", ref := id }
+    else if p = pointAlert ∧ at_ ≥ e.alertPoint ∧ e.alerted = false then
+      emit { t with entries := put id { e with alerted := true } t.entries } []
+        { kind := "issue_alert", ref := id }
     else if p = pointOutage ∧ at_ ≥ e.outagePoint ∧ e.outage = 0 then
       let t := nextOutage t
       emit { t with entries := put id { e with outage := t.outage } t.entries } []

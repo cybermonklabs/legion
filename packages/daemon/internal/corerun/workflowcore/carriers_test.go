@@ -68,7 +68,7 @@ func waitOpens(o workflow.Owe) workflow.Effect {
 // carry applies, under key, the scripted step of mutate and effects.
 func (r *rig) carry(key string, mutate func(*workflow.State), effects ...workflow.Effect) {
 	r.t.Helper()
-	if _, err := r.scripted(mutate, effects...).Apply(r.t.Context(), issueKey, key, workflowcore.Event(issueKey, workflow.NewRestart(0))); err != nil {
+	if _, err := r.scripted(mutate, effects...).Apply(r.t.Context(), issueKey, key, workflowcore.Event(issueKey, workflow.Event{})); err != nil {
 		r.t.Fatalf("apply %s: %v", key, err)
 	}
 }
@@ -203,7 +203,7 @@ func TestTheRetrosRatingAndALateReportReachTheirStepRecords(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Planning, nil)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
-	planner := runOf(t, r.load(workflow.NewRestart(0)), string(claim.RolePlanner))
+	planner := runOf(t, r.load(workflow.Event{}), string(claim.RolePlanner))
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update step_starts set run = 'ended', end_commit = 'c1' where issue = $1 and role = 'planner'`, issueKey)
 		return err
@@ -246,7 +246,10 @@ func TestALateReviewTellsTheReviewersReport(t *testing.T) {
 // An owed task carries the move's reason into the task its start gives, and the return of a failed
 // input the attesting step's report as its reason; the start of each waits for the move's end. The
 // settle's last pass returns a task whose own head's read lacks an input, or that cannot be read
-// (returnLacking), carrying no report: its start reads no row and names the task's own head.
+// (returnLacking), carrying no report: its start reads no row. Such a task gets main's words
+// (cybermonklabs/legion#9982, workflow/attestation.go:787-808 at 22fa0ba1): the inputs not contained
+// as key=head, sorted as main sorts those strings, or that its step has no run in this generation;
+// one that names neither names the task's own head.
 func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 	t.Parallel()
 	planned := workflow.Handoff{Word: "plan", Version: 1, Role: "planner", Session: "ses-planner", Head: "c1", Summary: "planned", Body: planBody}
@@ -263,6 +266,18 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 			says: "task default step 1 failed input b at h0: "},
 		{name: "a return that carries no report", failed: workflow.FailedInput{Task: "default", Place: 1, Input: "default", Head: "h0"},
 			says: "task default step 1 failed its own head h0", not: "failed input"},
+		{name: "a read lacking an input", failed: workflow.FailedInput{Task: "default", Place: 1, Input: "default", Head: "h1",
+			Lacking: []workflow.Input{{Key: "a", Head: "head-a"}}},
+			says: "task default head h1 does not contain every input it needs: inputs not contained: a=head-a. " +
+				"Merge those heads into the task's branch, keep your own commits, and hand off again."},
+		// The core names the inputs in key order (a before a-b); main sorts the key=head strings, where
+		// '-' sorts before '='.
+		{name: "a read lacking inputs, sorted as main sorts them", failed: workflow.FailedInput{Task: "default", Place: 1,
+			Input: "default", Head: "h1", Lacking: []workflow.Input{{Key: "a", Head: "head-a"}, {Key: "a-b", Head: "head-ab"}}},
+			says: "inputs not contained: a-b=head-ab, a=head-a."},
+		{name: "no read can serve it", failed: workflow.FailedInput{Task: "default", Place: 1, Input: "default", Head: "h1", Unread: true},
+			says: "task default head h1 cannot be read for its inputs: its step has no run in this generation of the issue. " +
+				"Make sure the task's branch contains every input it needs, keep your own commits, and hand off again."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -270,7 +285,7 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 			r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
 			r.completed(record.PhaseRow{Role: claim.RolePlanner, Claim: "legion-legion-legion-208-planner", StepPlace: 1, HandoffCommit: "c1",
 				Summary: "planned", HandoffRecord: "rec-plan", HandoffVersion: 1, HandoffReport: planBody, HandoffSession: "ses-planner"})
-			s := r.load(workflow.NewRestart(0))
+			s := r.load(workflow.Event{})
 			implementer := s.Tasks[0].Line[1].Claim
 			owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 1,
 				Report: tc.report, Reason: tc.reason, Failed: tc.failed}
@@ -331,7 +346,7 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 		s.Told = append(s.Told, told)
 		s.Receipts = append(s.Receipts, receipt)
 	})
-	s := r.load(workflow.NewRestart(0))
+	s := r.load(workflow.Event{})
 	if row, ok := rowOf(s, "reviewer"); !ok || !reflect.DeepEqual(row, reviewed) {
 		t.Errorf("the reviewer's row loads back as %+v, want %+v", row, reviewed)
 	}
@@ -346,6 +361,38 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	merger := workflow.Report{Key: "merge", Claim: receipt.Claim, Role: "merger", Task: "default", Commit: "m1"}
 	if got := r.load(workflow.NewReport(0, merger)).Receipts; !reflect.DeepEqual(got, []workflow.MergerReceipt{receipt}) {
 		t.Errorf("the merger's report loads the receipts %+v, want %+v", got, []workflow.MergerReceipt{receipt})
+	}
+}
+
+// The loader's contract of the core's readStands (main's merged #9982 row 2, record/attestations.go:152-188
+// at 22fa0ba1): where the task's read:<task> is the digest of the inputs an ancestry read of its head
+// compares now (record.ReadInputs, none for the default task, which needs nothing), the task loads with
+// ReadCompared those inputs and ReadComparedKnown; a digest of other inputs, or none, loads neither.
+func TestTheLoaderReadsTheInputsAReadComparedFromItsDigest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		read  []workflow.Input
+		known bool
+	}{
+		{name: "the digest of the inputs the task needs now",
+			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(map[string]string{})}}, known: true},
+		{name: "the digest of other inputs",
+			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(map[string]string{"b": "h0"})}}},
+		{name: "no digest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Testing, nil)
+			joined := append([]workflow.Input{{Key: "head:default", Head: "h1"}}, tc.read...)
+			r.carry("read", func(s *workflow.State) {
+				s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead, s.Tasks[0].JoinedInputs = "h1", "h1", joined
+			})
+			task := r.load(workflow.Event{}).Tasks[0]
+			if task.ReadComparedKnown != tc.known || len(task.ReadCompared) != 0 {
+				t.Errorf("the task loads ReadCompared %v, known %t; want none, known %t", task.ReadCompared, task.ReadComparedKnown, tc.known)
+			}
+		})
 	}
 }
 

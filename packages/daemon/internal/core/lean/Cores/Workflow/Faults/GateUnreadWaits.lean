@@ -37,7 +37,7 @@ def passedUnreadPass (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if passedUnreadReturns s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
 def gateCase : Stepping := { s := gateNoRun, effects := [], «at» := 100 }

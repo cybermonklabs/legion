@@ -13,13 +13,15 @@
 //   - Open at t makes one entry, created at t, when its episode is above the Highest of its kind and
 //     subject, or none was opened; its episode becomes that Highest. An Open at or below it makes
 //     nothing: it is a replay. Its work point is its Until where that is nonzero, else t plus the work
-//     limit of its Bound; its deadline the work point plus the budget P = s + 2n + 5r, its controller
-//     point the deadline minus (s/2 + n + 3r) and its outage point the deadline minus r. The step asks
-//     the runner for a point event at each of its three points. An Open with no Until and a Bound no
-//     core names is refused: it makes no entry, and the step answers RefuseOpen.
+//     limit of its Bound; its deadline the work point plus the budget P = s/2 + n + 4r, its alert
+//     point the deadline minus 2r and its outage point the deadline minus r. The step asks the runner
+//     for a point event at each of its three points. An Open with no Until and a Bound no core names
+//     is refused: it makes no entry, and the step answers RefuseOpen.
 //   - A point event at or after its point, of an entry, acts once: the work point answers
-//     AtWorkPoint, the controller point tells the project's controller, and the outage point puts the
-//     entry in the open outage item, opening the next item where none is open.
+//     AtWorkPoint; the alert point answers IssueAlert, which writes the entry on its issue and posts
+//     one alert, tells no agent, the controller included, and comes whatever the owner's turns read;
+//     and the outage point puts the entry in the open outage item, opening the next item where none
+//     is open.
 //   - The owner is never told at the work point itself. The composed step gives AtWorkPoint to the
 //     core that opened the entry, applies the Close or Moot that core answers, and then gives the
 //     table an owner check; an owner check of an entry whose work point came tells its owner, once.
@@ -30,8 +32,8 @@
 //     valid Close or a withdrawing Moot. When the last entry of an outage ends, the item ends. A
 //     valid Close or withdrawing Moot of an unheld ID is late at or below its Highest and refused
 //     above it. An invalid Moot is refused.
-//   - The table takes no restart: no field lives only in memory, so the runner's restart gives it
-//     nothing.
+//   - The table takes no restart: no field lives only in memory, and the runner tells no core that
+//     it started again.
 //
 // No event moves an entry's deadline or a point, and no event lowers a Highest, so an episode that
 // ended is never opened again. Every list keeps the order of its appends, StepTable returns nil for
@@ -53,7 +55,7 @@ type Limits struct {
 	Runner core.Time
 	// Turn (n) bounds the time from a send to a running session to a turn that carries it.
 	Turn core.Time
-	// Start (s) bounds the starts of the owner and of the controller together, s/2 each.
+	// Start (s) is the start limit; the budget gives the owner's start s/2 of it.
 	Start core.Time
 	// WorkStart and WorkDeliver are the work limits of core.StartBound and core.DeliverBound.
 	WorkStart   core.Time
@@ -81,9 +83,11 @@ func (l Limits) Work(b core.Bound) (core.Time, bool) {
 	return 0, false
 }
 
-// Budget is the escalation budget P = s + 2n + 5r from an obligation's work point to its deadline.
+// Budget is the escalation budget P = s/2 + n + 4r from an obligation's work point to its deadline:
+// the owner's start s/2 and its turn n, one r for the owner's act, and one r each for the alert and
+// the outage item (R7, version of 2026-12-19).
 func (l Limits) Budget() core.Time {
-	return l.Start + 2*l.Turn + 5*l.Runner
+	return l.Start/2 + l.Turn + 4*l.Runner
 }
 
 // ID names one obligation.
@@ -106,17 +110,17 @@ func withdrawing(by core.Withdrawal) bool {
 // Entry is one open obligation. WorkDue says its work point came; Outage is the outage item it
 // joined, 0 none.
 type Entry struct {
-	ID              ID
-	Owner           string
-	Created         core.Time
-	WorkPoint       core.Time
-	ControllerPoint core.Time
-	OutagePoint     core.Time
-	Deadline        core.Time
-	WorkDue         bool
-	OwnerTold       bool
-	ControllerTold  bool
-	Outage          int64
+	ID          ID
+	Owner       string
+	Created     core.Time
+	WorkPoint   core.Time
+	AlertPoint  core.Time
+	OutagePoint core.Time
+	Deadline    core.Time
+	WorkDue     bool
+	OwnerTold   bool
+	Alerted     bool
+	Outage      int64
 }
 
 // Highest is the highest episode of one kind and subject that the table opened.
@@ -141,9 +145,9 @@ type Table struct {
 type Point string
 
 const (
-	PointWork       Point = "work"
-	PointController Point = "controller"
-	PointOutage     Point = "outage"
+	PointWork   Point = "work"
+	PointAlert  Point = "alert"
+	PointOutage Point = "outage"
 )
 
 // TableEventKind names the kind of a TableEvent; the field of that kind carries its payload.
@@ -198,8 +202,10 @@ const (
 	AtWorkPoint TableEffectKind = "work_point"
 	// OwnerNotice tells To, Ref's owner, that Ref is open after its work point.
 	OwnerNotice TableEffectKind = "owner_notice"
-	// ControllerNotice tells the project's controller that Ref is open at its controller point.
-	ControllerNotice TableEffectKind = "controller_notice"
+	// IssueAlert writes Ref, open at its alert point, on its issue as a Dispatch message and gives the
+	// deployment's alert route one alert of it. It names no recipient: no agent carries it, and the
+	// project's controller is not told.
+	IssueAlert TableEffectKind = "issue_alert"
 	// OutageJoin puts Ref in the project's outage item Item.
 	OutageJoin TableEffectKind = "outage_join"
 	// OutageEnd ends the outage item Item: no entry of it is open.
@@ -319,15 +325,15 @@ func (st *stepping) open(l Limits, at core.Time, o core.Open) {
 	deadline := work + l.Budget()
 	e := Entry{
 		ID: id, Owner: o.Owner, Created: at,
-		WorkPoint:       work,
-		ControllerPoint: deadline - (l.Start/2 + l.Turn + 3*l.Runner),
-		OutagePoint:     deadline - l.Runner,
-		Deadline:        deadline,
+		WorkPoint:   work,
+		AlertPoint:  deadline - 2*l.Runner,
+		OutagePoint: deadline - l.Runner,
+		Deadline:    deadline,
 	}
 	st.t.Entries = append(slices.Clone(st.t.Entries), e)
 	st.raise(id)
 	st.emit(TableEffect{Kind: AskPoint, Ref: id, Point: PointWork, At: e.WorkPoint})
-	st.emit(TableEffect{Kind: AskPoint, Ref: id, Point: PointController, At: e.ControllerPoint})
+	st.emit(TableEffect{Kind: AskPoint, Ref: id, Point: PointAlert, At: e.AlertPoint})
 	st.emit(TableEffect{Kind: AskPoint, Ref: id, Point: PointOutage, At: e.OutagePoint})
 }
 
@@ -367,10 +373,10 @@ func (st *stepping) point(at core.Time, id ID, p Point) {
 		e.WorkDue = true
 		st.put(i, e)
 		st.emit(TableEffect{Kind: AtWorkPoint, Ref: id})
-	case p == PointController && at >= e.ControllerPoint && !e.ControllerTold:
-		e.ControllerTold = true
+	case p == PointAlert && at >= e.AlertPoint && !e.Alerted:
+		e.Alerted = true
 		st.put(i, e)
-		st.emit(TableEffect{Kind: ControllerNotice, Ref: id})
+		st.emit(TableEffect{Kind: IssueAlert, Ref: id})
 	case p == PointOutage && at >= e.OutagePoint && e.Outage == 0:
 		if st.t.Outage == 0 {
 			// 0 names no item, also once the count passes the last int64.

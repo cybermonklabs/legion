@@ -46,7 +46,7 @@ func TestTheOwnersSignOffIsTheAcceptanceStepsCompletion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, phase.Accepting, nil)
-			before := r.load(workflow.NewRestart(0)).Rows
+			before := r.load(workflow.Event{}).Rows
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				for _, s := range tc.signOffs {
 					if _, err := tx.Exec(ctx, `insert into step_sign_offs (issue, task, kind, place, generation, unproved, signed_at)
@@ -56,7 +56,7 @@ func TestTheOwnersSignOffIsTheAcceptanceStepsCompletion(t *testing.T) {
 				}
 				return nil
 			})
-			after := r.load(workflow.NewRestart(0)).Rows
+			after := r.load(workflow.Event{}).Rows
 			var added []workflow.Row
 			for _, row := range after {
 				if !slices.ContainsFunc(before, func(stood workflow.Row) bool { return reflect.DeepEqual(stood, row) }) {

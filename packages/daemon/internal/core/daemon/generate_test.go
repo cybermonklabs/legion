@@ -28,7 +28,8 @@ var (
 	genOutcomes = []core.Outcome{core.Started, core.Delivered, core.Advanced, "woken", "task", "news", "new_wait", "saved", "", "published"}
 	genBys      = []core.Withdrawal{core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted,
 		core.Backlog, core.ProjectPause, core.RunEnd, core.NothingToTell, "task_stopped", "task stopped", "the reviewer answered", ""}
-	genPoints = []daemon.Point{daemon.PointWork, daemon.PointController, daemon.PointOutage, "a point no entry has"}
+	// "controller" is the word of 0d2156a2's controller point, which no rule names now.
+	genPoints = []daemon.Point{daemon.PointWork, daemon.PointAlert, daemon.PointOutage, "a point no entry has", "controller"}
 )
 
 // sequence is the limits and the events that seed draws, each from the table the events before it
@@ -184,8 +185,8 @@ func pointTime(r *rand.Rand, e daemon.Entry, p daemon.Point) core.Time {
 	switch p {
 	case daemon.PointWork:
 		when = e.WorkPoint
-	case daemon.PointController:
-		when = e.ControllerPoint
+	case daemon.PointAlert:
+		when = e.AlertPoint
 	}
 	switch r.IntN(4) {
 	case 0:
@@ -242,12 +243,12 @@ var everyInput = []string{
 	"close of an open entry", "late close", "close of an episode never opened", "invalid close of an open entry",
 	"moot by a withdrawing event", "moot by another event", "moot by task_stopped, no longer a withdrawal",
 	"moot of an episode never opened",
-	"early point", "point of an identity with no entry", "late outage point",
+	"early point", "early alert point", "point of an identity with no entry", "late outage point",
 	"owner check before the work point", "owner check of an identity with no entry",
 	"a carried notice's word of an entry before any notice", "a carried notice's word of an entry after a notice",
 	"a restart's word with entries", "event no rule names", "outage item count skips 0",
 	"outage item count wraps past the last int64",
-	"effect ask_point", "effect work_point", "effect owner_notice", "effect controller_notice",
+	"effect ask_point", "effect work_point", "effect owner_notice", "effect issue_alert",
 	"effect outage_join", "effect outage_end", "effect refuse_open", "effect refuse_end", "effect refuse_moot", "effect refuse_close",
 }
 
@@ -285,6 +286,7 @@ func casesOf(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) []string {
 		add(!held && above, "moot of an episode never opened")
 	case daemon.TablePoint:
 		add(held && e.Point == daemon.PointWork && e.At < entry.WorkPoint, "early point")
+		add(held && e.Point == daemon.PointAlert && e.At < entry.AlertPoint && !entry.Alerted, "early alert point")
 		add(!held, "point of an identity with no entry")
 		add(held && e.Point == daemon.PointOutage && e.At > entry.Deadline, "late outage point")
 	case daemon.TableOwnerCheck:
@@ -293,9 +295,9 @@ func casesOf(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) []string {
 	default:
 		// The table takes neither a carried notice nor a restart; their words are reached with
 		// entries in every state the removed rules distinguished, so both copies ignore them there.
-		add(e.Kind == "notice_carried" && held && !entry.OwnerTold && !entry.ControllerTold,
+		add(e.Kind == "notice_carried" && held && !entry.OwnerTold && !entry.Alerted,
 			"a carried notice's word of an entry before any notice")
-		add(e.Kind == "notice_carried" && held && (entry.OwnerTold || entry.ControllerTold),
+		add(e.Kind == "notice_carried" && held && (entry.OwnerTold || entry.Alerted),
 			"a carried notice's word of an entry after a notice")
 		add(e.Kind == "restart" && len(tab.Entries) > 0, "a restart's word with entries")
 		add(true, "event no rule names")

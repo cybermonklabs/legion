@@ -22,8 +22,7 @@ import (
 )
 
 const (
-	// wakeRate is eight wakes a minute, the rate these tests chose, and wakeInterval what one
-	// costs at it.
+	// wakeRate is the shipped default, eight wakes a minute, and wakeInterval what one costs at it.
 	wakeRate     = 8
 	wakeInterval = time.Minute / wakeRate
 	// wakePart is the jitter every paced release of these tests draws: half an interval, so a
@@ -58,7 +57,7 @@ func pacedDeps(rate int) func(*Deps) {
 // pacedHarness is a harness whose machines take their places in one such pacer (pacedDeps), which
 // a restart builds afresh (harness.pace). tune is whatever else the test's own Deps need, set
 // before the first machine exists, as the daemon sets them (openSupervision, then the machines it
-// builds).
+// builds): the stale-plugin refresh gate is set that way (plugin_refresh_gate_test.go).
 func pacedHarness(t *testing.T, rate int, tune ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -215,7 +214,8 @@ func TestTheLineAWakeWritesNamesTheWaitAndThePace(t *testing.T) {
 }
 
 // The second claim of the same moment waits one interval and the part the jitter drew, and then
-// launches: that wait is the whole of what holds a restart's launches to the rate.
+// launches: that wait is the whole of what keeps a restart's launches inside the organization's
+// per-minute cap.
 func TestASecondClaimsWakeWaitsOneIntervalAndAPart(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
@@ -252,11 +252,11 @@ func TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain(t *testing.T) {
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	third := h.machineFor(wakeClaim(thirdToken, StateQueued))
 	pacer, start := h.deps.WakePace.Pacer, h.clock.Now()
-	old := pacer.Join(wakepace.Second, wakepace.Rank{})
+	old := pacer.Join(wakepace.Second)
 	h.clock.Advance(2 * wakeInterval)
-	recent := pacer.Join(wakepace.Second, wakepace.Rank{})
+	recent := pacer.Join(wakepace.Second)
 	h.clock.Advance(wakeInterval / 2)
-	waiting := pacer.Join(wakepace.Second, wakepace.Rank{})
+	waiting := pacer.Join(wakepace.Second)
 	if _, out := old.Let(); !out {
 		t.Fatal("the first place the pacer was asked for waits, want it let out at its join")
 	}
@@ -500,7 +500,7 @@ func TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate(t *testing.T) {
 			second := h.machineFor(wakeClaim(secondToken, StateSuspended))
 
 			h.must(RequestSpawn{Claim: h.token})
-			h.mustPostTo(second, MessageMarked{Claim: secondToken, At: h.clock.Now().Add(-row.marked)})
+			h.markMessage(second, h.clock.Now().Add(-row.marked))
 			h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
 			h.wantStarts(secondToken, 0)
 			h.clock.Advance(wakeInterval + wakePart)
@@ -515,6 +515,154 @@ func TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate(t *testing.T) {
 				t.Fatalf("the wake's line is a warning: %t, want %t: %s", warned, row.late, line)
 			}
 		})
+	}
+}
+
+// A message mark made before a claim retired never marks it (markMessage): the retirement cleared
+// the mark in the store, and the claim takes the mark the store holds when the event reaches it,
+// none while it is retired. The daemon posts MessageMarked once the store holds the mark, with the
+// mark its write answered. The event waits in the machine's inbox behind every decision posted
+// before it, the retirement among them, and it can also wait behind the start that then brings the
+// claim back, which the outbox hands the machine directly. Taken from the event either time, the
+// mark would live on in memory alone, and the token's next run would wait in the message queue for
+// a message Envoy dropped long before, and say it came late for it. Here the store takes a mark,
+// the claim retires before the event reaches it, and a retry brings it back. The event marks the
+// claim neither while it is retired nor once the retry has brought it back, and the retry's wake
+// waits in the second queue and names no reason. A mark the store takes after the retry marks the
+// brought-back claim, and the retry's wake waits in the message queue.
+//
+// The negative controls: markMessage taking the event's mark in every state holds it while the
+// claim is retired; a guard of the retired state alone holds it once the retry has brought the
+// claim back; and a guard that drops every mark of a claim that has retired fails the second row.
+func TestAMessageMarkMadeBeforeAClaimRetiredNeverMarksIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// fresh is whether the store takes a mark of its own after the retry brought the claim back.
+		fresh bool
+		queue string
+	}{
+		{name: "the event of a mark made before the retirement", queue: "other"},
+		{name: "a mark made after the retry", fresh: true, queue: "message"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := pacedHarness(t, wakeRate)
+			second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+
+			h.must(RequestSpawn{Claim: h.token})
+			// The daemon's write of the mark commits; the event it posts waits behind the retirement.
+			late := MessageMarked{Claim: secondToken, At: h.store.markMessage(secondToken, h.clock.Now().Add(-50*time.Minute))}
+			if late.At.IsZero() {
+				t.Fatal("fixture: the store took no mark of the suspended claim")
+			}
+			h.mustPostTo(second, RequestStop{Claim: secondToken, By: SuspendedByController})
+			if state := second.Claim().State; state != StateRetired {
+				t.Fatalf("the stopped claim is %s, want %s", state, StateRetired)
+			}
+			h.mustPostTo(second, late)
+			if c := second.Claim(); !c.MessageMarkAt.IsZero() {
+				t.Fatalf("the retired claim holds message mark %s; want none: a retired claim takes no mark", c.MessageMarkAt)
+			}
+
+			h.mustPostTo(second, RequestRetry{Claim: secondToken})
+			h.wantStarts(secondToken, 0)
+			if row.fresh {
+				made := h.clock.Now()
+				h.markMessage(second, made)
+				if c := second.Claim(); !c.MessageMarkAt.Equal(made) || !c.MessageMarked() {
+					t.Fatalf("the brought-back claim holds message mark %s, standing %t; want the mark the store took after the retry, %s, standing",
+						c.MessageMarkAt, c.MessageMarked(), made)
+				}
+			} else {
+				h.mustPostTo(second, late)
+				if c := second.Claim(); !c.MessageMarkAt.IsZero() {
+					t.Fatalf("the brought-back claim holds message mark %s, which its retirement ended; want none", c.MessageMarkAt)
+				}
+			}
+
+			h.clock.Advance(wakeInterval + wakePart)
+			second.Wait()
+			h.wantStarts(secondToken, 1)
+			if line := h.wantWakeLine(secondToken, "queue="+row.queue); !row.fresh {
+				wantNoReason(t, line)
+			}
+		})
+	}
+}
+
+// A claim whose retirement's store write is still owed takes no message mark (markMessage). The
+// machine holds the claim retired, while the store's row still holds it live, with the mark the
+// retirement ended: that write failed, and the claim's next decision makes it again (repair). A
+// MessageMarked that reaches the claim then leaves it with no mark, though the row it would read
+// holds one, and the repair of the retirement still fails in that decision. Read from the row, the
+// mark would stand in memory over a retired claim, and come back with the token's next run.
+//
+// The negative control is markMessage without its check of the retired state: it reads the row's
+// mark and holds it.
+func TestAClaimWhoseRetirementIsOwedTakesNoMessageMark(t *testing.T) {
+	t.Parallel()
+	h := pacedHarness(t, wakeRate)
+	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	mark := MessageMarked{Claim: secondToken, At: h.store.markMessage(secondToken, h.clock.Now().Add(-time.Minute))}
+	if mark.At.IsZero() {
+		t.Fatal("fixture: the store took no mark of the suspended claim")
+	}
+
+	owed := brokenConnection()
+	h.store.fail("PutClaim", owed)
+	if err := h.postTo(second, RequestStop{Claim: secondToken, By: SuspendedByController}); !errors.Is(err, owed) {
+		t.Fatalf("the stop answered %v, want the store's failure", err)
+	}
+	if state := second.Claim().State; state != StateRetired {
+		t.Fatalf("the stopped claim is %s in memory, want %s", state, StateRetired)
+	}
+	second.mu.Lock()
+	owing := second.owedWrite != nil
+	second.mu.Unlock()
+	if !owing {
+		t.Fatal("control: the retirement's write is not owed")
+	}
+	if row := h.store.load(secondToken); row.State != StateSuspended || !row.MessageMarkAt.Equal(mark.At) {
+		t.Fatalf("control: the row reads %s holding mark %s, want it suspended holding %s", row.State, row.MessageMarkAt, mark.At)
+	}
+
+	h.mustPostTo(second, mark)
+	if c := second.Claim(); !c.MessageMarkAt.IsZero() || c.MessageMarked() {
+		t.Fatalf("the claim whose retirement is owed holds message mark %s, standing %t; want none", c.MessageMarkAt, c.MessageMarked())
+	}
+}
+
+// A MessageMarked whose read of the store fails marks the claim with the event's mark
+// (markMessage), and the claim's wake that waits in the pacing's second queue moves to the first:
+// the event is the claim's one word of the mark, and a wake left in the second queue could wait
+// there past the hour Envoy keeps the message. The decision does not fail, so the event is not
+// dropped with it.
+//
+// The negative control is markMessage failing the decision on a failed read: the claim holds no
+// mark, and its wake stays in the second queue.
+func TestAMessageMarkWhoseReadFailsTakesTheEventsMark(t *testing.T) {
+	t.Parallel()
+	h := pacedHarness(t, wakeRate)
+	second := h.machineFor(wakeClaim(secondToken, StateSuspended))
+	h.must(RequestSpawn{Claim: h.token}) // Spend the burst.
+	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
+	if place := waitingPlace(t, second); place.Queue() != wakepace.Second {
+		t.Fatalf("fixture: the unmarked launch waits in %s, want the second queue", place.Queue())
+	}
+	mark := MessageMarked{Claim: secondToken, At: h.store.markMessage(secondToken, h.clock.Now())}
+	if mark.At.IsZero() {
+		t.Fatal("fixture: the store took no mark of the suspended claim")
+	}
+
+	h.store.fail("ReadClaim", brokenConnection())
+	if err := h.postTo(second, mark); err != nil {
+		t.Fatalf("the mark whose read failed answered %v, want the decision to go on", err)
+	}
+	if c := second.Claim(); !c.MessageMarkAt.Equal(mark.At) || !c.MessageMarked() {
+		t.Fatalf("the claim holds message mark %s, standing %t; want the event's mark %s, standing", c.MessageMarkAt, c.MessageMarked(), mark.At)
+	}
+	if place := waitingPlace(t, second); place.Queue() != wakepace.First {
+		t.Fatalf("the marked launch waits in %s, want the first queue", place.Queue())
 	}
 }
 
@@ -969,24 +1117,21 @@ func stalePluginClaim(c Claim, contract int) Claim {
 	return c
 }
 
-// A wave of tasks to forty idle stale claims, as a release's first tasks to a fleet can be. Each
-// task costs one paced wake and no ask at all: it relaunches its claim's process onto this
-// daemon's plugin under the launch kind (StaleTask), so the wave goes out at the spacing every
-// wave of launches does, one claim's process replaced at each turn.
-func TestAWaveOfTasksToStaleClaimsRelaunchesThemAtThePacedSpacing(t *testing.T) {
+// A plugin wave is forty stale live claims found in one pass. Each costs one paced wake and no
+// ask at all: the lane relaunches the process onto this daemon's plugin, so the wave goes out at
+// the spacing every wave of launches does, one claim's process replaced at each turn.
+func TestAWaveOfStalePluginsRelaunchesAtThePacedSpacing(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.deps.PluginContract = PodUpdateContract + 1
-	h.deps.PluginRelaunchable = true
 	const wave = 40
 	machines := make([]*Machine, wave)
 	for i := range machines {
 		machines[i] = h.machineFor(stalePluginClaim(wakeClaim(waveToken(i), StateReady), PodUpdateContract))
-		h.conns.Register(waveToken(i), fake.NewConn())
 	}
 
 	for i, m := range machines {
-		h.mustPostTo(m, RequestDeliver{Claim: waveToken(i), Task: "implement the plan"})
+		h.mustPostTo(m, StalePlugin{Claim: waveToken(i), Trigger: "sweep"})
 	}
 
 	for i, m := range machines {
@@ -998,19 +1143,18 @@ func TestAWaveOfTasksToStaleClaimsRelaunchesThemAtThePacedSpacing(t *testing.T) 
 		h.wantStarts(waveToken(i), 1)
 	}
 	for i := range machines {
-		h.wantWakeLine(waveToken(i), "kind=launch")
+		h.wantWakeLine(waveToken(i), "kind=plugin-refresh")
 		if got := machines[i].Claim().UpdateRound; got != "" {
 			t.Fatalf("claim %d holds round %q, want none: the lane asks its worker nothing", i, got)
 		}
 	}
 }
 
-// A StalePlugin post can reach a claim whose relaunch already waits in the pacing: the daemon's
-// pass reads each claim's published view, which lags a wake parked a moment before
-// (parkedWakes), and a post made in a turn reaches the claim after that turn's end has parked its
-// relaunch. Those posts must be free: the claim already holds a wake, so each of them returns
-// having taken no token and raised no second relaunch. What the limiter did is read through the
-// claim behind it — one that waits two turns rather than sixty-two.
+// The sweep posts StalePlugin to every stale live claim at every tick, and a claim whose
+// relaunch is merely queued is not one it skips, so the same claim is posted again every minute
+// of a wave. Those re-posts must be free: the claim already holds a wake, so each of them
+// returns having taken no token and raised no second relaunch. What the limiter did is read
+// through the claim behind it — one that waits two turns rather than sixty-two.
 func TestAMinuteOfStalePluginRePostsOverAWaitingWakeTakesNoSecondToken(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
@@ -1162,10 +1306,10 @@ func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 // served at a turn nothing finished (settle, retirePending). The task waits instead, exactly as
 // a launching claim's does, and goes to the process the launch starts.
 //
-// The path here is the stale-plugin lane's relaunch, parked through the paced gate over the idle
-// process it replaces, which it keeps until its turn (refreshPlugin, relaunchStale): the relaunch
-// a turn's end raises, or a post that reached the claim after its turn ended. repoint's stale
-// address and a pod round's replacement open the same window. The task is the workflow's
+// The path here is a rollout of the plugin contract, which is where the window is widest: a bump
+// makes every live claim stale, and the lane relaunches each of them through the paced gate
+// (refreshPlugin, relaunchStale), which keeps the process it replaces until its turn. repoint's
+// stale address and a pod round's replacement open the same window. The task is the workflow's
 // own, named by the outbox row it comes from: an operator's task, which names no row, runs that
 // launch where it arrives and is queued for the process the launch starts
 // (runParkedLaunchNow, TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow).
@@ -1229,8 +1373,8 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 // confirmed by that turn is one settle retires as served the moment the launch writes the claim
 // launching, though the turn was cut off by the launch itself (retirePending). So the launch's
 // turn takes such a turn back before it lets the process go, exactly as replaceProcess does
-// before the relaunch it makes (interrupted): the task goes back unconfirmed under a new id,
-// marked interrupted, and the resumed agent is told to carry on from where the turn stopped.
+// before the relaunch it makes (interrupted): the task goes back unconfirmed under its id, marked
+// interrupted, and the resumed agent is told to carry on from where the turn stopped.
 //
 // A prompt acknowledged before the park is not one of those turns any more: the park disarms the
 // wait for it with the rest of the dead-or-replaced process's timers (waitOnMachine), so a bare
@@ -1262,9 +1406,9 @@ func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.
 
 	h.wantState(StateLaunching)
 	p := h.pending()
-	if !p.ConfirmedAt.IsZero() || !p.Interrupted || p.ID == sent {
-		t.Fatalf("the task at the launch's turn is %+v, want it taken back unconfirmed under a new id and marked interrupted: the launch cut its turn off",
-			p)
+	if !p.ConfirmedAt.IsZero() || !p.Interrupted || p.ID != sent {
+		t.Fatalf("the task at the launch's turn is %+v, want %s taken back unconfirmed under its id and marked interrupted: the launch cut its turn off",
+			p, sent)
 	}
 	if p.Task != task || p.DeliveredAt.IsZero() {
 		t.Fatalf("the task taken back is %+v, want %q with the read mark it kept: its turn ran", p, task)
@@ -1349,8 +1493,9 @@ func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
 	// relaunch, and that launch waits its turn over the process the agent is on. The turn of the
 	// task starts and ends inside the wait, with Oh My Pi's result still to come, so the launch's
 	// turn finds a confirmed task to take back. The daemon's contract moves between the task and
-	// the sweep, as it does in life: a task handed to a claim already stale raises its relaunch
-	// rather than being sent (sendPending's relaunchReplacesStalePlugin).
+	// the sweep, as it does in life: a task handed to a claim already stale is held rather than
+	// sent, since every `legion` call of that process is refused (sendPending's
+	// staleRefusesClaim).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "outbox:7", Row: 7, Generation: 7})
 	sent := h.pending().ID
 	h.m.deps.PluginContract = 25
@@ -1382,7 +1527,7 @@ func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
 		t.Fatalf("the re-registration after the refused take-back = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{})
@@ -1802,7 +1947,7 @@ func TestTheBootsReplayOfAnEarlierGenerationRelaunchesNothing(t *testing.T) {
 // whatever joins it after them (WakeQueue, dispatch://INFRA-5682 R2).
 func firstAhead(pacer *wakepace.Pacer, n int) {
 	for range n {
-		pacer.Join(wakepace.First, wakepace.Rank{})
+		pacer.Join(wakepace.First)
 	}
 }
 
@@ -1830,7 +1975,7 @@ func TestTheBootsReplayMovesARelaunchItsReportParkedLaterToTheReplaysPlace(t *te
 	// The first launch after the restart takes the fresh bucket's one turn, so the places after it
 	// wait.
 	queueAhead(h, 1)
-	boot := pacer.Join(wakepace.First, wakepace.Rank{})
+	boot := pacer.Join(wakepace.First)
 	firstAhead(pacer, 3)
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
 	late := h.wantWaitingWake(WakeLaunch)
@@ -1884,7 +2029,7 @@ func TestTheBootsReplayMovesNoRelaunchOutsideItsRule(t *testing.T) {
 			pacer := h.deps.WakePace.Pacer
 			var carried *wakepace.Place
 			if row.early {
-				carried = pacer.Join(wakepace.First, wakepace.Rank{})
+				carried = pacer.Join(wakepace.First)
 				h.advance(wakeInterval)
 			}
 			queueAhead(h, 1)
@@ -1898,7 +2043,7 @@ func TestTheBootsReplayMovesNoRelaunchOutsideItsRule(t *testing.T) {
 				t.Fatalf("the report's relaunch publishes wake %+v with the project paused %v, want one only where no pause holds it", waiting, row.paused)
 			}
 			if carried == nil {
-				carried = pacer.Join(wakepace.First, wakepace.Rank{})
+				carried = pacer.Join(wakepace.First)
 			}
 
 			h.must(RecordedDeath{Claim: h.token, Generation: h.claim().Generation, Place: carried})
@@ -2126,8 +2271,7 @@ func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
 // an unpaced daemon's refusal leaves it charged and waiting (noTurn, promptFailed).
 //
 // The negative control is the arming reverted (runWake's watchAgain): nothing then bounds the
-// acknowledged prompt, so the task keeps its id past the wait and nothing is charged, which
-// this test reads at the pending task and the budgets.
+// acknowledged prompt, so nothing is charged past the wait, which this test reads at the budgets.
 func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
@@ -2138,9 +2282,8 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	// The task is sent and the agent acknowledges it, which is what arms the bound; the sweep
 	// then finds the claim's plugin stale and relaunches it, and that launch waits its turn
 	// over the process the agent is on. The contract moves between the two, as it does in life:
-	// a task handed to a claim already stale raises its relaunch rather than being sent, so no
-	// prompt of it would be acknowledged and no bound armed (sendPending's
-	// relaunchReplacesStalePlugin).
+	// a task handed to a claim already stale is held rather than sent, so no prompt of it would
+	// be acknowledged and no bound armed (sendPending's staleRefusesClaim).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
 	acked := h.wantPrompts(1)[0].DeliveryID
 	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
@@ -2168,8 +2311,8 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	h.advance(testRPC)
 
 	h.wantBudgets(Budgets{PromptFailures: 1})
-	if p := h.pending(); p.ID == acked || p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want it back under a new id with its read mark, past the bound of prompt %s", p, acked)
+	if p := h.pending(); p.ID != acked || p.DeliveredAt.IsZero() {
+		t.Fatalf("the task is %+v, want %s back under its id with its read mark, past the bound of its prompt", p, acked)
 	}
 }
 
@@ -2439,7 +2582,7 @@ func TestAStalePluginRelaunchRefusedAtItsTurnLeavesNoMarkBehind(t *testing.T) {
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
 		t.Fatalf("the re-registration after the refused relaunch = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{})
@@ -2515,7 +2658,7 @@ func TestARefusedRelaunchOnTheChargedPathKeepsTheMarkOfTheRelaunchThatRan(t *tes
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
 		t.Fatalf("the registration after the store answered again = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{LaunchFailures: 1})
@@ -2995,7 +3138,7 @@ func TestAReRegistrationInsideAStalePluginRelaunchsWaitIsChargedNothing(t *testi
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
 		t.Fatalf("the re-registration inside the wait = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{})
@@ -3057,7 +3200,7 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
 		t.Fatalf("the registration of the relaunched process = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{LaunchFailures: 1})

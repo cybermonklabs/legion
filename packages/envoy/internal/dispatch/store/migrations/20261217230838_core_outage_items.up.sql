@@ -1,6 +1,6 @@
 -- 20261217230838_core_outage_items.up.sql — the dedicated Legion-outage carrier's durable state.
 --
--- INFRA-3570: the Legion daemon opens one outage issue per project through the dedicated route
+-- The Legion daemon opens one outage issue per project through the dedicated route
 -- POST /api/v2/projects/{key}/legion-outages (route_api_v2_projects_{key}_legion-outages+post.go),
 -- not through generic issue creation. Two tables hold its idempotent state so a retry, a crash or a
 -- concurrent add never opens a second issue or double-adds an obligation.

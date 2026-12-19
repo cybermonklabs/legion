@@ -2,7 +2,7 @@ import Cores.Daemon.WorkflowProofs
 
 /-!
 Planted fault (acceptance D5, `Cores/Acceptance/Daemon/RouteStateFaults.lean`): an entry the step
-makes gets its deadline, controller point and outage point 1,000,000 ms later than R7's, while the
+makes gets its deadline, alert point and outage point 1,000,000 ms later than R7's, while the
 step still asks for the points R7 gives. `workflow_obligation_created` refutes it: the
 implementer's obligation the planner's pass makes has its deadline P + 1,000,000 ms after its work
 point.
@@ -14,7 +14,7 @@ open Daemon Daemon.WorkflowWitness
 
 def shift (s : WorkflowState) (x : Entry) : Entry :=
   if (find? x.id s.table.entries).isSome then x
-  else { x with deadline := x.deadline + 1000000, controllerPoint := x.controllerPoint + 1000000,
+  else { x with deadline := x.deadline + 1000000, alertPoint := x.alertPoint + 1000000,
                 outagePoint := x.outagePoint + 1000000 }
 
 def shiftRoute (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
@@ -33,7 +33,7 @@ theorem shift_route_breaks_workflow_obligation_created : ¬ WorkflowCreated shif
     obtain ⟨⟨-, -, -, -, hd, -⟩, -⟩ := hmade inv_empty x.id x hfind
       (by simp [opening, Table.empty, find?])
     have hb : ((shiftRoute defaultLimits opening passed).1.table.entries.headD default).deadline =
-          4890200 ∧
+          3020200 ∧
         ((shiftRoute defaultLimits opening passed).1.table.entries.headD default).workPoint = 120200 := by
       decide
     rw [hent] at hb
@@ -42,18 +42,18 @@ theorem shift_route_breaks_workflow_obligation_created : ¬ WorkflowCreated shif
     exact absurd hd (by decide)
 
 /-- The implementer's obligation the planner's pass opens, and the runner's event of the outage
-point the step asked for (3880200). -/
+point the step asked for (2010200). -/
 def madeRef : ID := ((stepWorkflow defaultLimits opening passed).1.table.entries.headD default).id
-def outageAsked : WorkflowEvent := workflowTableEvent (pointEvent 3880200 madeRef pointOutage)
+def outageAsked : WorkflowEvent := workflowTableEvent (pointEvent 2010200 madeRef pointOutage)
 
-/-- Control: the copy makes the implementer's obligation with deadline 3890200 and joins it to an
-outage item at the outage point the step asked for; `shiftRoute` makes it with deadline 4890200, and
+/-- Control: the copy makes the implementer's obligation with deadline 2020200 and joins it to an
+outage item at the outage point the step asked for; `shiftRoute` makes it with deadline 3020200, and
 the same point event leaves it in no item. -/
 theorem shift_route_control :
     (find? madeRef (stepWorkflow defaultLimits opening passed).1.table.entries).map (·.deadline) =
-      some 3890200 ∧
+      some 2020200 ∧
     (find? madeRef (shiftRoute defaultLimits opening passed).1.table.entries).map (·.deadline) =
-      some 4890200 ∧
+      some 3020200 ∧
     (find? madeRef (stepWorkflow defaultLimits (stepWorkflow defaultLimits opening passed).1
       outageAsked).1.table.entries).map (·.outage) = some 1 ∧
     (find? madeRef (shiftRoute defaultLimits (shiftRoute defaultLimits opening passed).1

@@ -10,7 +10,9 @@ import (
 // merges waiting at the merge's gate, whose own head's read lacks an input returns to its last
 // implementation step; a task whose own pull request merged stands as on main and holds no task. Each
 // case is field for field the Lean theorem of the same name in
-// Cores/Workflow/Witnesses/OwnHeadRead.lean (infra-6532/attest-coverage), on Step at a Settle.
+// Cores/Workflow/Witnesses/OwnHeadRead.lean, on Step at a Settle; the cases of main's merged #9982
+// (22fa0ba1) row 2, a read answers only for the inputs it compared, are those of
+// Cores/Workflow/Witnesses/Main9982.lean (infra-6532/main-9982-wip).
 
 var ownHeadReadStep = []LineStep{{Phase: Implementing, Role: Implementer, Claim: "impl", Implements: true}}
 
@@ -19,10 +21,12 @@ func ownHeadReadA() Task {
 }
 
 // ownHeadReadC: c needs a and passed at head-c with the record inputs, its pull request in state pull
-// at head-c.
+// at head-c. A read of head-c, where inputs holds one, compared a@head-a (ReadCompared), the inputs c
+// needs now.
 func ownHeadReadC(inputs []Input, pull string) Task {
 	return Task{ID: "c", Line: ownHeadReadStep, At: 1, State: TaskPassed, Needs: []string{"a"}, PassedHead: "head-c",
-		JoinedHead: "head-c", JoinedInputs: inputs, PullState: pull, PullHead: "head-c"}
+		JoinedHead: "head-c", JoinedInputs: inputs, PullState: pull, PullHead: "head-c",
+		ReadCompared: ownHeadCarried, ReadComparedKnown: true}
 }
 
 func ownHeadReadPlan(inputs []Input, pull string) State {
@@ -70,7 +74,7 @@ func TestOwnHeadReadTable(t *testing.T) {
 			ownHeadReadA(),
 			{ID: "m", At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"a"}, PassedHead: "h",
 				JoinedHead: "h", JoinedInputs: []Input{{Key: "head:m", Head: "h"}}, PullState: PullRequestOpen, PullHead: "h",
-				Line: ownHeadMergeLine()},
+				ReadCompared: ownHeadCarried, ReadComparedKnown: true, Line: ownHeadMergeLine()},
 		},
 		Rows: []Row{{Task: "m", Place: 1, Role: Implementer, Completed: 1}},
 		Runs: []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "impl-m", Entry: 1, Given: true}},
@@ -79,12 +83,28 @@ func TestOwnHeadReadTable(t *testing.T) {
 	dependent.Tasks = append(dependent.Tasks, Task{ID: "e", Line: ownHeadReadStep, At: 1, State: TaskPassed,
 		Needs: []string{"c"}, PassedHead: "head-e", JoinedHead: "head-e",
 		JoinedInputs: []Input{{Key: "c", Head: "head-c"}, {Key: "head:e", Head: "head-e"}},
-		PullState:    PullRequestOpen, PullHead: "head-e"})
+		PullState:    PullRequestOpen, PullHead: "head-e", ReadCompared: []Input{{Key: "c", Head: "head-c"}}, ReadComparedKnown: true})
+	// Main9982.lean: a passed again at head-a2, and a's attestation by x, which does not read c, added.
+	inputsChanged := ownHeadReadPlan(ownHeadHolding, PullRequestOpen)
+	inputsChanged.Tasks[0].PassedHead = "head-a2"
+	attestationAdded := ownHeadReadPlan(ownHeadHolding, PullRequestOpen)
+	attestationAdded.Evidence = []Attestation{{Task: "a", Attester: "x", Position: 1, Entry: 1, SourceHead: "head-a",
+		ReadHead: "r1", Verdict: VerdictPass}}
+	// Main9982.lean, row 5: c needs a and b, both done, and the read of head-c, which compared both,
+	// found neither.
+	ownHeadBoth := []Input{{Key: "a", Head: "head-a"}, {Key: "b", Head: "head-b"}}
+	lackingBoth := ownHeadReadPlan(ownHeadLacking, PullRequestOpen)
+	b := ownHeadReadA()
+	b.ID, b.PassedHead = "b", "head-b"
+	cBoth := lackingBoth.Tasks[1]
+	cBoth.Needs, cBoth.ReadCompared = []string{"a", "b"}, ownHeadBoth
+	lackingBoth.Tasks = []Task{lackingBoth.Tasks[0], b, cBoth}
 	for _, c := range []struct {
 		name   string
 		start  State
 		task   int
 		want   Task // the task's State, At, Pass and Wait, and JoinedInputs where Check is set
+		whole  bool // the task's whole value is want
 		inputs bool
 		kinds  []EffectKind
 		read   *ReadInputs
@@ -105,7 +125,7 @@ func TestOwnHeadReadTable(t *testing.T) {
 			read: &ReadInputs{Task: "m", Attempt: 0, Position: 1, Entry: 1}},
 		{name: "read_lacking_input_returns", start: ownHeadReadPlan(ownHeadLacking, PullRequestOpen), task: 1,
 			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
-			failed: &FailedInput{Task: "c", Place: 1, Input: "c", Head: "head-c"}},
+			failed: &FailedInput{Task: "c", Place: 1, Input: "c", Head: "head-c", Lacking: ownHeadCarried}},
 		{name: "merged_outside_holds_no_dependent", start: dependent, task: 2,
 			want: Task{State: TaskDone, At: 1}, kinds: []EffectKind{},
 			also: func(t *testing.T, got State) {
@@ -115,12 +135,33 @@ func TestOwnHeadReadTable(t *testing.T) {
 			}},
 		{name: "merge_gate_lacking_returns", start: gateLacking, task: 1,
 			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
-			failed: &FailedInput{Task: "m", Place: 1, Input: "m", Head: "h"}},
+			failed: &FailedInput{Task: "m", Place: 1, Input: "m", Head: "h", Lacking: ownHeadCarried}},
+		// Row 2 of main's #9982: the read of head-c compared a@head-a; a passed again at head-a2. The
+		// read stands for nothing c needs now, so c is neither done nor returned, and head-c is read again.
+		{name: "inputs_changed_is_read_again", start: inputsChanged, task: 1,
+			want: ownHeadReadC(ownHeadHolding, PullRequestOpen), whole: true,
+			kinds: []EffectKind{EffectReadInputs}, read: &ownHeadCRead},
+		// The inputs c needs now hold the head at which x attested a, which the read never compared: after the
+		// tell of a's passed head, head-c is read again.
+		{name: "attestation_added_is_read_again", start: attestationAdded, task: 1,
+			want: ownHeadReadC(ownHeadHolding, PullRequestOpen), whole: true,
+			kinds: []EffectKind{EffectTell, EffectReadInputs}, read: &ownHeadCRead},
+		// The control: the read compared what c needs now and found it, so c is done.
+		{name: "inputs_unchanged_read_stands", start: ownHeadReadPlan(ownHeadHolding, PullRequestOpen), task: 1,
+			want: Task{State: TaskDone, At: 1}, kinds: []EffectKind{}},
+		// Row 5: c returns, its start carrying its joined head and both inputs it does not contain, for its
+		// implementer to merge.
+		{name: "lacking_start_names_inputs", start: lackingBoth, task: 2,
+			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
+			failed: &FailedInput{Task: "c", Place: 1, Input: "c", Head: "head-c", Lacking: ownHeadBoth}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			got, effects := Step(c.start, NewSettle(100))
 			task := got.Tasks[c.task]
+			if c.whole && !reflect.DeepEqual(task, c.want) {
+				t.Errorf("task %s after the settle is %+v, want %+v", task.ID, task, c.want)
+			}
 			if task.State != c.want.State || task.At != c.want.At || task.Pass != c.want.Pass || task.Wait != c.want.Wait ||
 				c.inputs && !reflect.DeepEqual(task.JoinedInputs, c.want.JoinedInputs) {
 				t.Errorf("task %s after the settle: state %s, at %d, pass %d, wait %q, joined inputs %v; want %s, %d, %d, %q, %v",
@@ -130,10 +171,10 @@ func TestOwnHeadReadTable(t *testing.T) {
 			if kinds := effectKindsOf(effects); !reflect.DeepEqual(kinds, c.kinds) {
 				t.Fatalf("the settle emitted %v, want %v", kinds, c.kinds)
 			}
-			if c.read != nil && effects[0].Inputs != *c.read {
-				t.Errorf("the settle asked the read %+v, want %+v", effects[0].Inputs, *c.read)
+			if c.read != nil && effects[len(effects)-1].Inputs != *c.read {
+				t.Errorf("the settle asked the read %+v, want %+v", effects[len(effects)-1].Inputs, *c.read)
 			}
-			if c.failed != nil && (effects[0].Owe.Failed != *c.failed || !effects[0].Owe.MovedBack) {
+			if c.failed != nil && (!reflect.DeepEqual(effects[0].Owe.Failed, *c.failed) || !effects[0].Owe.MovedBack) {
 				t.Errorf("the return owed %+v moved back %v, want %+v moved back", effects[0].Owe.Failed,
 					effects[0].Owe.MovedBack, *c.failed)
 			}

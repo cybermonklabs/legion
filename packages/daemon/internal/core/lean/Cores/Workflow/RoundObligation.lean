@@ -2555,7 +2555,7 @@ def conflictPull : PullRequest := { pull "clean" with conflictingHead := "h2" }
 def reviewerReport : Report :=
   { (default : Report) with
     key := "reviewer-1", claim := reviewerClaim, role := Reviewer, task := "a", generation := 3,
-    serving := 3, entry := 1, commit := "h2", body := "{}", write := WriteWritten, record := "rec", version := 1,
+    serving := 3, entry := 1, commit := "h2", body := "{}", record := "rec", version := 1,
     session := "s" }
 
 /-- A review of `acme/app#7` at `h2` of `state`, by the review App for the reviewer's claim and entry 1. -/

@@ -22,9 +22,9 @@ import (
 // carries a private reference into a pull request.
 var lineIssueKeys = []string{"resk-", "acme-", "rescq-"}
 
-// linePrivateHosts are the hosts the tests below write into a reading or a check's words: a
-// Tailscale MagicDNS host, a host below `.internal.`, and the test server's own host.
-var linePrivateHosts = []string{".ts.net", ".internal.", "dispatch.example"}
+// linePrivateHosts are the hosts the tests below write into a reading or a check's words: a host
+// below `.internal.`, and the test server's own host.
+var linePrivateHosts = []string{".internal.", "dispatch.example"}
 
 // requireNoPrivateReference fails when line carries an issue key of lineIssueKeys, a host of
 // linePrivateHosts or `://`.
@@ -98,8 +98,16 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			want:     "The reading holds only words this line leaves out.",
 		},
 		{
-			name:     "a Tailscale MagicDNS host written without a scheme",
+			name:     "a Tailscale MagicDNS host written without a scheme stays",
 			observed: "Read logs.example-tailnet.ts.net/issues and it rendered.",
+			want:     "Read logs.example-tailnet.ts.net/issues and it rendered.",
+		},
+		{
+			// The control for the row above: a credential-shaped word still leaves the line, by
+			// plainWord, as it did before MagicDNS hosts stayed. It is spelled in pieces so no
+			// file of this repository holds it whole.
+			name:     "a credential-shaped word",
+			observed: "Read ghp" + "_" + strings.Repeat("a1", 18) + " and it rendered.",
 			want:     "Read … and it rendered.",
 		},
 		{
@@ -421,7 +429,7 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
 	if check.CI == nil {
 		t.Fatalf("c1 carries no ci")
 	}
-	want := "- Check c1 (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + ". … shows … build passing at the head."
+	want := "- Check c1 (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + ". logs.example-tailnet.ts.net/runs shows … build passing at the head."
 	if check.CI.Line != want {
 		t.Fatalf("c1's pull-request line = %q, want %q", check.CI.Line, want)
 	}
@@ -513,7 +521,7 @@ func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 		},
 		{
 			name: "dropped words before the cut, so later words move in",
-			body: "ACME-1 dispatch://ACME-2/spec logs.example-tailnet.ts.net ab " + strings.Repeat("abcd ", 20) + "ACME-3",
+			body: "ACME-1 dispatch://ACME-2/spec vm.internal. ab " + strings.Repeat("abcd ", 20) + "ACME-3",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

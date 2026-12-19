@@ -171,12 +171,16 @@ theorem case_stale_head_untold :
     step ownHeld (pullOf (ownAt "h7") false) = ({ ownHeld with pullRequest := ownAt "h7" }, []) := by
   decide +kernel
 
-/-- Closed: the task's own pull request closed at the completion's head is Own; it lets no implementation move and,
-not open, is told to nobody: PullRequest becomes the event's and nothing more changes. -/
+/-- Closed: the task's own pull request closed at the completion's head is Own; it can change no more, so it ends the
+hold as the refusal the completion would have had (LEGION 2026-12-18 17:48Z, `PullRequestRules.refused`): the
+implementer is owed again with its start opened, and the held run ends. -/
 theorem case_closed :
     Own ownHeld (pullOf { ownAt "h9" with state := PullRequestClosed } true).pullRequest ∧
     step ownHeld (pullOf { ownAt "h9" with state := PullRequestClosed } true) =
-      ({ ownHeld with pullRequest := { ownAt "h9" with state := PullRequestClosed } }, []) := by
+      refused ownHeld 300 (pullOf { ownAt "h9" with state := PullRequestClosed } true).pullRequest 0
+        (ownHeld.tasks.getD 0 default) (implementerRow ownHeld (ownHeld.tasks.getD 0 default)) ∧
+    (step ownHeld (pullOf { ownAt "h9" with state := PullRequestClosed } true)).2.map (·.kind) =
+      [EffectOweTask, EffectOpen, EffectEndStep] := by
   decide +kernel
 
 /-- None recorded: where the state holds no pull request of the task (PullRequest's State empty), no event is Own, not

@@ -15,14 +15,14 @@ const (
 )
 
 // The points of a deliver obligation opened at 1000 under DefaultLimits: work 2 min after creation,
-// the deadline P = 1 h 2 min 50 s after the work point, the controller point 1 h 1 min 30 s (s/2 +
-// n + 3r) before the deadline and the outage point r before it.
+// the deadline P = 31 min 40 s (s/2 + n + 4r) after the work point, the alert point 2r before the
+// deadline and the outage point r before it.
 const (
-	opened          core.Time = 1_000
-	workPoint       core.Time = opened + 120_000
-	deadline        core.Time = workPoint + 3_770_000
-	controllerPoint core.Time = deadline - 1_890_000
-	outagePoint     core.Time = deadline - 10_000
+	opened      core.Time = 1_000
+	workPoint   core.Time = opened + 120_000
+	deadline    core.Time = workPoint + 1_900_000
+	alertPoint  core.Time = deadline - 20_000
+	outagePoint core.Time = deadline - 10_000
 )
 
 var task = ID{Kind: "step", Subject: issue, Episode: 3}
@@ -45,7 +45,7 @@ func mooting(at core.Time, id ID, by core.Withdrawal) TableEvent {
 func entryAt(id ID) Entry {
 	return Entry{
 		ID: id, Owner: architect, Created: opened,
-		WorkPoint: workPoint, ControllerPoint: controllerPoint, OutagePoint: outagePoint, Deadline: deadline,
+		WorkPoint: workPoint, AlertPoint: alertPoint, OutagePoint: outagePoint, Deadline: deadline,
 	}
 }
 
@@ -61,7 +61,7 @@ func highest(ids ...ID) []Highest {
 func asks(first core.EffectID, id ID) []TableEffect {
 	return []TableEffect{
 		{ID: first, Kind: AskPoint, Ref: id, Point: PointWork, At: workPoint},
-		{ID: first + 1, Kind: AskPoint, Ref: id, Point: PointController, At: controllerPoint},
+		{ID: first + 1, Kind: AskPoint, Ref: id, Point: PointAlert, At: alertPoint},
 		{ID: first + 2, Kind: AskPoint, Ref: id, Point: PointOutage, At: outagePoint},
 	}
 }
@@ -208,16 +208,37 @@ func tableCases() []tableCase {
 			},
 		},
 		{
-			name:    "the controller point tells the controller once",
-			control: "a controller point that tells nobody or tells twice",
+			name:    "the alert point alerts the issue once, and tells no agent",
+			control: "an alert point that alerts nobody, alerts twice, alerts early, names a recipient or tells the controller",
 			start:   open,
 			steps: []tableStep{
-				{PointEvent(controllerPoint+20_000, task, PointController),
-					Table{Entries: []Entry{with(entryAt(task), func(e *Entry) { e.ControllerTold = true })}, Highest: hi, LastEffect: 4},
-					[]TableEffect{{ID: 4, Kind: ControllerNotice, Ref: task}}},
-				{PointEvent(controllerPoint+30_000, task, PointController),
-					Table{Entries: []Entry{with(entryAt(task), func(e *Entry) { e.ControllerTold = true })}, Highest: hi, LastEffect: 4}, nil},
+				{PointEvent(alertPoint-1, task, PointAlert), open, nil},
+				{PointEvent(alertPoint+20_000, task, PointAlert),
+					Table{Entries: []Entry{with(entryAt(task), func(e *Entry) { e.Alerted = true })}, Highest: hi, LastEffect: 4},
+					[]TableEffect{{ID: 4, Kind: IssueAlert, Ref: task}}},
+				{PointEvent(alertPoint+30_000, task, PointAlert),
+					Table{Entries: []Entry{with(entryAt(task), func(e *Entry) { e.Alerted = true })}, Highest: hi, LastEffect: 4}, nil},
 			},
+		},
+		{
+			name:    "the alert point alerts an obligation whose owner was told, whatever the owner read",
+			control: "an alert point that skips an obligation whose owner a turn told",
+			start:   open,
+			steps: []tableStep{
+				{PointEvent(workPoint, task, PointWork), Table{Entries: []Entry{due}, Highest: hi, LastEffect: 4},
+					[]TableEffect{{ID: 4, Kind: AtWorkPoint, Ref: task}}},
+				{OwnerCheckEvent(workPoint, task), Table{Entries: []Entry{told}, Highest: hi, LastEffect: 5},
+					[]TableEffect{{ID: 5, Kind: OwnerNotice, Ref: task, To: architect}}},
+				{PointEvent(alertPoint, task, PointAlert),
+					Table{Entries: []Entry{with(told, func(e *Entry) { e.Alerted = true })}, Highest: hi, LastEffect: 6},
+					[]TableEffect{{ID: 6, Kind: IssueAlert, Ref: task}}},
+			},
+		},
+		{
+			name:    "a point event of the controller's old word does nothing",
+			control: "a point of 0d2156a2's controller point that still tells the controller",
+			start:   open,
+			steps:   []tableStep{{PointEvent(alertPoint, task, "controller"), open, nil}},
 		},
 		{
 			name:    "an event the table does not take changes nothing, also after the owner was told",
@@ -315,12 +336,12 @@ func untilCase() tableCase {
 			{OpenEvent(opened, core.Open{Kind: wait.Kind, Subject: wait.Subject, Episode: wait.Episode, Owner: architect, WorkLimit: core.DeliverBound, Until: until}),
 				Table{Entries: []Entry{{
 					ID: wait, Owner: architect, Created: opened,
-					WorkPoint: until, ControllerPoint: until + 3_770_000 - 1_890_000, OutagePoint: until + 3_770_000 - 10_000, Deadline: until + 3_770_000,
+					WorkPoint: until, AlertPoint: until + 1_900_000 - 20_000, OutagePoint: until + 1_900_000 - 10_000, Deadline: until + 1_900_000,
 				}}, Highest: highest(wait), LastEffect: 3},
 				[]TableEffect{
 					{ID: 1, Kind: AskPoint, Ref: wait, Point: PointWork, At: until},
-					{ID: 2, Kind: AskPoint, Ref: wait, Point: PointController, At: until + 3_770_000 - 1_890_000},
-					{ID: 3, Kind: AskPoint, Ref: wait, Point: PointOutage, At: until + 3_770_000 - 10_000},
+					{ID: 2, Kind: AskPoint, Ref: wait, Point: PointAlert, At: until + 1_900_000 - 20_000},
+					{ID: 3, Kind: AskPoint, Ref: wait, Point: PointOutage, At: until + 1_900_000 - 10_000},
 				}},
 		},
 	}
@@ -372,10 +393,12 @@ func TestEachBoundNamesItsWorkLimit(t *testing.T) {
 	}
 }
 
-// R7: with r 10 s, n 1 min and s 1 h, the escalation budget P = s + 2n + 5r is 1 h 2 min 50 s.
-func TestTheDefaultBudgetIsOneHourTwoMinutesFiftySeconds(t *testing.T) {
+// R7, version of 2026-12-19: with r 10 s, n 1 min and s 1 h, the escalation budget
+// P = s/2 + n + 4r is 31 min 40 s; it was s + 2n + 5r, 1 h 2 min 50 s, while a controller point told
+// the controller.
+func TestTheDefaultBudgetIsThirtyOneMinutesFortySeconds(t *testing.T) {
 	t.Parallel()
-	if got, want := DefaultLimits().Budget(), core.Time((3600+2*60+50)*1000); got != want {
+	if got, want := DefaultLimits().Budget(), core.Time((31*60+40)*1000); got != want {
 		t.Errorf("Budget() = %d ms, want %d ms", got, want)
 	}
 }

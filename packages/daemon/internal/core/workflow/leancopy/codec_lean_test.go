@@ -171,7 +171,8 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		PassedHeadOnMain: g.flag(), Reruns: codecList(g, (*codecGen).num), Round: g.num()}
+		PassedHeadOnMain: g.flag(), Reruns: codecList(g, (*codecGen).num), Round: g.num(),
+		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -251,7 +252,7 @@ func (g *codecGen) report() workflow.Report {
 	return workflow.Report{Key: g.text(), Claim: g.text(), Role: g.text(), Task: g.text(), Generation: g.num(),
 		Serving: g.num(), ClaimHolds: g.text(), Entry: g.num(), Commit: g.text(), Verdict: g.text(),
 		Summary: g.text(), ReturnTo: g.num(), FailedTasks: codecList(g, (*codecGen).text), Body: g.text(),
-		Write: workflow.Write(g.text()), Record: g.text(), Version: g.num(), Session: g.text(),
+		Record: g.text(), Version: g.num(), Session: g.text(),
 		GitHubUnread: g.flag(), Rating: g.num(), Reason: g.text(), MustRate: g.flag(), OwnClaim: g.flag(),
 		Read: g.attestationRead()}
 }
@@ -312,7 +313,7 @@ func (g *codecGen) owe() workflow.Owe {
 
 func (g *codecGen) failedInput() workflow.FailedInput {
 	return workflow.FailedInput{Task: g.text(), Place: g.num(), Input: g.text(), Head: g.text(),
-		ReviewHead: g.text(), ReviewBody: g.text()}
+		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag()}
 }
 
 func (g *codecGen) handoff() workflow.Handoff {

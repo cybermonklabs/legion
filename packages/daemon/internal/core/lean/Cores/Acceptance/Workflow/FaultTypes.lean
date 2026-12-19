@@ -17,7 +17,6 @@ import Cores.Workflow.Faults.OweAgain
 import Cores.Workflow.Faults.RefusalReceipt
 import Cores.Workflow.Faults.ReleaseKeepsOwed
 import Cores.Workflow.Faults.ResetAllocator
-import Cores.Workflow.Faults.RestartMoots
 import Cores.Workflow.Faults.ReturnOweFailure
 import Cores.Workflow.Faults.RunEndLeavesOwed
 import Cores.Workflow.Faults.RunEndOwnEnds
@@ -76,4 +75,3 @@ set_option pp.funBinderTypes true
 #check @Workflow.Faults.StartPointClosesOther.refutes
 #check @Workflow.Faults.StartPointClosesOther.unchanged
 #check @Workflow.Faults.OweAgain.refutes
-#check @Workflow.Faults.RestartMoots.refutes

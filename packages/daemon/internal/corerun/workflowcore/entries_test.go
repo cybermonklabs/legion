@@ -49,7 +49,7 @@ func TestAMergeAlreadyMadeIsTakenAtTheMoveIntoMerging(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting, nil)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestMerged, HeadSHA: "m1"})
-	s := r.load(workflow.NewRestart(0))
+	s := r.load(workflow.Event{})
 	if s.CloseHeld {
 		t.Fatal("the state reads the close held, want it free: no link holds it and no boot is awaited")
 	}
@@ -71,7 +71,7 @@ func TestAMergeAlreadyMadeIsTakenAtTheMoveIntoMerging(t *testing.T) {
 	if merged != 1 {
 		t.Errorf("the merge step's ended records = %d, want its record written whole once", merged)
 	}
-	if task := r.load(workflow.NewRestart(0)).Tasks[0]; task.At != 7 || task.State != workflow.TaskVerifying && task.State != workflow.TaskDone {
+	if task := r.load(workflow.Event{}).Tasks[0]; task.At != 7 || task.State != workflow.TaskVerifying && task.State != workflow.TaskDone {
 		t.Errorf("the task stands at place %d, %s; want its merge, place 7, verifying or done", task.At, task.State)
 	}
 }

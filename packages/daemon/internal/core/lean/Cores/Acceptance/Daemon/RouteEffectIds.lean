@@ -95,15 +95,19 @@ theorem zeroIds_owner_told : WorkflowOwnerTold zeroIds := by
     simp only [clearId_part, clearId_kind, clearId_ref, clearId_to] at hfp hfk ⊢
     exact o2 g hg hfp hfk
 
-theorem zeroIds_controller_told : WorkflowControllerTold zeroIds := by
+theorem zeroIds_alerted : WorkflowAlerted zeroIds := by
   intro l s e
-  obtain ⟨c1, c2⟩ := workflow_controller_told l s e
-  refine ⟨fun x hp hk hpc hx hat htold => ?_, fun f hf hfp hfk => ?_⟩
-  · obtain ⟨g, hg, h1, h2, h3⟩ := c1 x hp hk hpc hx hat htold
-    exact ⟨clearId g, mem_zero' hg, by simpa using h1, by simpa using h2, by simpa using h3⟩
+  obtain ⟨c1, c2, c3⟩ := workflow_alerted l s e
+  refine ⟨fun x hp hk hpc hx hat htold => ?_, fun f hf hfp hfk => ?_, fun f hf hfp => ?_⟩
+  · obtain ⟨g, hg, h1, h2, h3, h4⟩ := c1 x hp hk hpc hx hat htold
+    exact ⟨clearId g, mem_zero' hg, by simpa using h1, by simpa using h2, by simpa using h3,
+      by simpa using h4⟩
   · obtain ⟨g, hg, rfl⟩ := mem_zero hf
-    simp only [clearId_part, clearId_kind, clearId_ref] at hfp hfk ⊢
+    simp only [clearId_part, clearId_kind, clearId_ref, clearId_to] at hfp hfk ⊢
     exact c2 g hg hfp hfk
+  · obtain ⟨g, hg, rfl⟩ := mem_zero hf
+    simp only [clearId_part, clearId_kind] at hfp ⊢
+    exact c3 g hg hfp
 
 theorem zeroIds_outage_holds : WorkflowOutageHolds zeroIds := by
   intro l s e hinv hoinv
@@ -174,9 +178,9 @@ theorem zeroIds_deadline_met : WorkflowDeadlineMet zeroIds := by
 /-- The statements that read no table effect's identity hold of `zeroIds`. -/
 theorem zeroIds_satisfies_others :
     WorkflowCreated zeroIds ∧ WorkflowKept zeroIds ∧ WorkflowOwnerTold zeroIds ∧
-      WorkflowControllerTold zeroIds ∧ WorkflowOutageHolds zeroIds ∧ WorkflowForwards zeroIds ∧
+      WorkflowAlerted zeroIds ∧ WorkflowOutageHolds zeroIds ∧ WorkflowForwards zeroIds ∧
       WorkflowNoNotice zeroIds ∧ WorkflowDeadlineMet zeroIds :=
-  ⟨zeroIds_created, zeroIds_kept, zeroIds_owner_told, zeroIds_controller_told, zeroIds_outage_holds,
+  ⟨zeroIds_created, zeroIds_kept, zeroIds_owner_told, zeroIds_alerted, zeroIds_outage_holds,
    zeroIds_forwards, zeroIds_no_notice, zeroIds_deadline_met⟩
 
 open WorkflowWitness in

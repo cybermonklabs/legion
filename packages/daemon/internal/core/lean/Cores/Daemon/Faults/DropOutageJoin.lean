@@ -15,11 +15,11 @@ theorem drop_outage_join_breaks_effects_emitted : ¬ EffectsEmitted stepDropOuta
   rintro ⟨-, -, -, houtage, -⟩
   obtain ⟨k, -, -, h⟩ := houtage defaultLimits
     (stateAt stepDropOutageJoin defaultLimits [openEvent 1000 (deliver task)] 1)
-    (pointEvent 3881000 task pointOutage) (newEntry defaultLimits 1000 121000 (deliver task))
+    (pointEvent 2011000 task pointOutage) (newEntry defaultLimits 1000 121000 (deliver task))
     (by decide) (by decide) (by decide) (by decide) (by decide)
   have hnone : (stepDropOutageJoin defaultLimits
       (stateAt stepDropOutageJoin defaultLimits [openEvent 1000 (deliver task)] 1)
-      (pointEvent 3881000 task pointOutage)).2 = [] := by decide
+      (pointEvent 2011000 task pointOutage)).2 = [] := by decide
   rw [hnone] at h
   cases h
 

@@ -5,7 +5,8 @@ import Cores.Workflow.Witnesses.Round
 # RoundTakeThrough: an entry at the merge takes a merge already made while a rerun is owed
 
 The entry before LEGION's decision of 2026-12-18 16:27Z ((b)): `enterReady` takes a merge already made at a merge step
-whenever the state lets a move take it (`takesMergeAtMove`), without reading the task's reruns. A task at its merge
+whenever a move would take it (`takesMergeAtMove`: the task's own pull request merged to main, no close held), without
+reading the task's reruns. A task at its merge
 whose own pull request was merged by hand, its review step (2) owed again: the start of its merge step enters the merge,
 the planted entry takes it, and the task is verifying with its rerun still owed: the stale step never runs again.
 
@@ -21,8 +22,8 @@ namespace Workflow.Faults.RoundTakeThrough
 
 open Workflow Workflow.MergeKept Workflow.Witnesses.Round
 
-/-- The copy's `takesMergeNow` before 16:27Z: the state's test only. -/
-def takesMergeThrough (s : State) (_ : Task) : Bool := takesMergeAtMove s
+/-- The copy's `takesMergeNow` before 16:27Z: the move's test only. -/
+def takesMergeThrough (s : State) (t : Task) : Bool := takesMergeAtMove s t
 
 /-- The copy's `enterReady` with the entry's test before 16:27Z (`takesMergeThrough`), every other line as the copy. -/
 def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
@@ -40,7 +41,7 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   if step.phase == Merging && takesMergeThrough st.s t then
     return takeMerge st t step claim ended
-  if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && st.s.pullRequest.mergedIntoIssueBase then
+  if step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase then
     return tellEnded st ended
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
@@ -52,10 +53,10 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     reason, failed, fromAgentWait := fromAgent }
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
-  if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && !st.s.pullRequest.mergedIntoIssueBase then
+  if step.phase == Merging && onMainByOwnPullRequest t then
     st := (emit st { (default : Effect) with
       kind := EffectTellCloseHolds
-      merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
+      merge := { repo := t.pullRepo, number := t.pullNumber } }).2
   return st
 
 /-- Task `a` at its merge (3), its review step (2) owed again, its own pull request merged by hand (merged, not into
@@ -63,7 +64,7 @@ the issue base), no link holding the close. -/
 def mergedByHand : State :=
   let s := at_ 3 1 MergeStateClean
   { s with
-    tasks := s.tasks.map fun t => { t with reruns := [2] }
+    tasks := s.tasks.map fun t => { t with reruns := [2], pullState := PullRequestMerged }
     pullRequest := { s.pullRequest with state := PullRequestMerged } }
 
 def entered : Stepping := stepping mergedByHand

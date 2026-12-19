@@ -69,11 +69,22 @@ theorem ownHeadCovered_spec {t : Task} (h : ownHeadCovered t = true) :
   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at h
   exact h
 
-theorem passedHeadCurrent_spec {t : Task} (h : passedHeadCurrent t = true) :
+/-- A read of `t`'s own current head stands for the inputs `t` needs now: it covered the joined head, and compared
+those inputs (main's `ReadStands` at cybermonklabs/legion#9982's 22fa0ba1). -/
+theorem readStands_spec {s : State} {t : Task} (h : readStands s t = true) :
+    t.joinedHead ≠ "" ∧ headOf t.joinedInputs (ownKey t) = t.joinedHead ∧
+      t.readComparedKnown = true ∧ t.readCompared = (readInputs s t).1 := by
+  unfold readStands at h
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  obtain ⟨⟨⟨-, hc⟩, hk⟩, he⟩ := h
+  exact ⟨(ownHeadCovered_spec hc).1, (ownHeadCovered_spec hc).2, hk, he⟩
+
+theorem passedHeadCurrent_spec {s : State} {t : Task} (h : passedHeadCurrent s t = true) :
     t.joinedHead ≠ "" ∧ headOf t.joinedInputs (ownKey t) = t.joinedHead := by
   unfold passedHeadCurrent at h
   simp only [Bool.and_eq_true] at h
-  exact ownHeadCovered_spec h.2
+  obtain ⟨h1, h2, -⟩ := readStands_spec h.2
+  exact ⟨h1, h2⟩
 
 /-- A loop whose every pass from `(none, ())` leaves with `some false` where `bad` names its element, and goes on with
 `(none, ())` where it does not, leaves with `some false` or ends with `(none, ())` after no bad element. -/

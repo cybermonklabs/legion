@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Dispatch's OpenAPI description of `POST /api/v1/issues/{key}/results` no longer says the
+  result's pull-request line leaves out a Tailscale MagicDNS host: the line now keeps one.
+time: 2026-12-17T22:56:44Z
+custom:
+    Issue: result-line-keeps-tailnet-hosts

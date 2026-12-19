@@ -2354,7 +2354,9 @@ test("submit_review posts the review through the daemon and answers its id and h
   const answer = { reviewId: 3021984, head: TIP };
   const { calls, daemon } = recordingDaemon({ answers: { reviewSubmit: answer } });
   const comments = [{ path: "src/a.ts", line: 3, side: "RIGHT", body: "This branch never runs." }];
-  const result = await defectTool(daemon, claimSession("reviewer"), { LEGION_REVIEW_HEAD: TIP }).execute(
+  const result = await defectTool(daemon, claimSession("reviewer"), {
+    LEGION_REVIEW_HEAD: TIP,
+  }).execute(
     "",
     {
       op: "submit_review",
@@ -2398,7 +2400,11 @@ const DEFECT_REPORT = {
 } as const;
 
 /** The tool over `daemon` for `active`, refusing to tell the session of an update's answer. */
-const defectTool = (daemon: () => LegionDaemonClient, active: LegionToolSession, env?: NodeJS.ProcessEnv) =>
+const defectTool = (
+  daemon: () => LegionDaemonClient,
+  active: LegionToolSession,
+  env?: NodeJS.ProcessEnv
+) =>
   createLegionTool({
     pi,
     daemon,

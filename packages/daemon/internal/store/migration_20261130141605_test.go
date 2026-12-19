@@ -78,7 +78,7 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 			values ('` + key + `', '` + key + `', 'LEGION', 'an issue', '` + at + `', ` + held + `, 1, 'in_progress', 'A', 1)`
 	}
 	// A phases row as this release writes it: the round column left the record at
-	// 20261217002208_no_round_count, so it is named nowhere here.
+	// 20261217084908_no_round_count, so it is named nowhere here.
 	phasesRowOf := func(issue, role string) string {
 		return `insert into phases (issue, role, claim, handoff_commit, verdict)
 			values ('` + issue + `', '` + role + `', '', '', '')`

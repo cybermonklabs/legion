@@ -35,7 +35,7 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
   by_cases hI : Case.stands s r = Implementing
   · by_cases hh : r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit
     · exact Or.inr (Or.inl ⟨hI, hh.1, hh.2.1, hh.2.2⟩)
-    · cases hl : letsImplementationMove s.pullRequest
+    · cases hl : appliesImplementation s.pullRequest
       · exact Or.inr (Or.inr (Or.inl (Or.inl ⟨hI, hl, hh⟩)))
       · exact Or.inl (Or.inr (Or.inr (Or.inl ⟨hI, hl, hh⟩)))
   by_cases hT : Case.stands s r = Testing ∨ Case.stands s r = StepPhase

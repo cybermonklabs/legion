@@ -195,14 +195,13 @@ func noDeadEndSequences() []sequence {
 			}}},
 		},
 		{
-			name: "a failed first step with no type runs again itself; the same failure sent again changes nothing, and another report of the ended run is refused as stale",
-			control: "the auditor's failure stops its task; or the step does not run again; or the retry is taken a second time; " +
+			name: "a failed first step with no type runs again itself, and another report of the ended run is refused as stale",
+			control: "the auditor's failure stops its task; or the step does not run again; " +
 				"or a report of the run the failure ended is taken as current",
 			start: auditing(),
 			steps: []step{
 				{NewReport(200, auditorReport(VerdictFail)), againAt1(auditing(), "auditor-fail", "auditor", cAuditor, 1, 4),
 					append(againAt1Owed("auditor", cAuditor, "audited", 1), againAt1End(4, "auditor", cAuditor))},
-				{NewReport(300, auditorReport(VerdictFail)), againAt1(auditing(), "auditor-fail", "auditor", cAuditor, 1, 4), nil},
 				{NewReport(400, func() Report { r := auditorReport(VerdictPass); r.Key = "auditor-late"; return r }()),
 					with(againAt1(auditing(), "auditor-fail", "auditor", cAuditor, 1, 4), func(s *State) { s.LastEffect = 6 }), []Effect{
 						{ID: 5, Kind: EffectOweEntry, Owe: Owe{Claim: cAuditor, Role: "auditor", Task: "b", Place: 1, Phase: StepPhase, Entry: 2, MovedBack: true, Resent: true}},

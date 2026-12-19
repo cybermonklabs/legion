@@ -979,6 +979,16 @@ theorem KeepsStarts.waitOnGitHub {a x : Stepping} {ti : Nat} (h : KeepsStarts a 
   ok_unfold [Workflow.waitOnGitHub]
   repeat' keeps_step
 
+theorem KeepsStarts.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsStarts a x) :
+    KeepsStarts a (endHold x ti reason w) := by
+  ok_unfold [Workflow.endHold]
+  repeat' keeps_step
+
+theorem KeepsStarts.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice}
+    {w : StepRecord} {head : String} (h : KeepsStarts a x) : KeepsStarts a (applyOnMain x at' ti c n w head) := by
+  ok_unfold [Workflow.applyOnMain]
+  repeat' keeps_step
+
 theorem KeepsStarts.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time}
     {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsStarts a x) :
     KeepsStarts a (settleRound x ti row by_ at' c n w) := by
@@ -1082,22 +1092,14 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   | ite _ _ iha ihb => exact keeps_ite iha ihb
 
 theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (report s t r) := by
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
     exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · rw [report_appliedSame h]
-    exact keptBy_same rfl
-  · rw [report_changedRetry h]
-    exact keptBy_refuse (KeepsStarts.refl _) rfl
-  · rw [report_writeFailed h]
-    exact keptBy_refuse (KeepsStarts.refl _) rfl
   · rw [report_noRun h]
-    rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
-      with h1 | ⟨code, w, h1⟩
-    · rw [h1]
-      exact keptBy_same rfl
-    · rw [h1]
-      exact keptBy_refuse (KeepsStarts.refl _) rfl
+    obtain ⟨code, w, h1⟩ :=
+      servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [h1]
+    exact keptBy_refuse (KeepsStarts.refl _) rfl
   · obtain ⟨w, hw⟩ := report_stale (t := t) h
     rw [hw]
     exact keptBy_refuseSpent (KeepsStarts.refl _) rfl
@@ -1128,7 +1130,10 @@ theorem keptBy_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEven
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
     Id.run_bind]
+  generalize hst : ({ s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :
+    Stepping) = st0
   repeat' split
+  all_goals subst hst
   all_goals first
     | exact keptBy_same rfl
     | (refine keptBy_of (a := { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t })

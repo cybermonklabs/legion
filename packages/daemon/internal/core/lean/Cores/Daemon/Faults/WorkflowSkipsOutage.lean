@@ -21,8 +21,8 @@ theorem skips_outage_breaks_workflow_outage_item_holds : ¬ WorkflowOutageHolds 
   have hinv : OutageInv delivering.table := by unfold OutageInv; decide
   have hx : find? owedID delivering.table.entries ≠ none := by decide
   obtain ⟨x, hx⟩ := Option.ne_none_iff_exists'.mp hx
-  have hat : x.outagePoint ≤ (3880100 : Core.Time) := by
-    have hm : (find? owedID delivering.table.entries).map (fun x => decide (x.outagePoint ≤ 3880100)) =
+  have hat : x.outagePoint ≤ (2010100 : Core.Time) := by
+    have hm : (find? owedID delivering.table.entries).map (fun x => decide (x.outagePoint ≤ 2010100)) =
         some true := by decide
     rw [hx] at hm
     simpa using hm

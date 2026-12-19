@@ -28,10 +28,12 @@ var wantControllerNoticeClasses = map[NoticeKind]NoticeClass{
 	WorkspaceNoReaderNotice:   ClassWake,
 	"held":                    ClassEscalation,
 	ArchitectEscalationNotice: ClassEscalation,
-	// The core obligation controller notice wakes the controller to act on an obligation open at
-	// its controller point; the table classes it ClassWake (outbox.go controllerNoticeClasses).
+	// The core obligation controller notice wakes the controller to act on a step whose start the
+	// deployment refused (workflow's refuseLostStart); the table classes it ClassWake.
 	CoreObligationControllerNotice: ClassWake,
 	UpdateStalledNotice:            ClassWake,
+	AgentQuestionNotice:            ClassWake,
+	AgentDecisionNotice:            ClassWake,
 	MemoryGuardKillNotice:          ClassWake,
 	ProviderErrorsNotice:           ClassWake,
 	ClosedCheckFailedNotice:        ClassWake,
@@ -40,6 +42,9 @@ var wantControllerNoticeClasses = map[NoticeKind]NoticeClass{
 	"session-store-fault":          ClassAlert,
 	"worker-stalled":               ClassAlert,
 	StallStoppedNotice:             ClassAlert,
+	// An obligation still open at its alert point goes to the alert route and never to the
+	// controller (R7, version of 2026-12-19).
+	CoreObligationAlertNotice: ClassAlert,
 }
 
 // The daemon's table classes each kind as R12 does, and classes no kind it does not name: a kind

@@ -213,15 +213,21 @@ stored claim of the task's own open run at that place where the record holds one
 def startBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :=
   agentBusyUnder s t step claim (startIdentity s t step claim)
 
-def takesMergeAtMove (s : State) : Bool :=
-  s.pullRequest.state == PullRequestMerged && !s.pullRequest.mergedIntoIssueBase && !s.closeHeld
+/-- Go's `takesMergeAtMove`: the move of `t` into its merge takes the merge already made: `t`'s own pull request merged
+to main (`onMainByOwnPullRequest`, so the merge taken is `t`'s own, which `take_merge` names) and no link holds the
+issue's close. LEGION's decision of 2026-12-18 01:51Z (INFRA-3570, on INFRA-6532's 7a(2) finding, planted in
+`Faults/MergeTakenOffMain.lean`): the move into a merge decides from the moving task's own pull request, never from the
+pull request the loader gives the state, which is the pull request of the task the event names (`load.go`'s
+`subjectOf`) and not of a task another task's event moves (the settle's `moveOn`, `settleAttestations`). -/
+def takesMergeAtMove (s : State) (t : Task) : Bool :=
+  onMainByOwnPullRequest t && !s.closeHeld
 
 /-- The move into `t`'s merge takes a merge already made (`takeMerge`): the task's own pull request merged to main and
 no close is held (`takesMergeAtMove`). Since S3 it waits while a stale step of `t` still has to pass again
 (`t.reruns`): the merge holds until every owed rerun passed (A8; R24's "in order, so that no step starts before the
 steps before it passed again"; LEGION 2026-12-18 16:27Z, after the probe that showed a hand-merged pull request taken
 at an entry with a rerun still owed, the task leaving its merge with its reruns dropped). -/
-def takesMergeNow (s : State) (t : Task) : Bool := takesMergeAtMove s && t.reruns.isEmpty
+def takesMergeNow (s : State) (t : Task) : Bool := takesMergeAtMove s t && t.reruns.isEmpty
 
 def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) : Stepping := Id.run do
   let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
@@ -232,7 +238,7 @@ def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (end
   return (emit st { (default : Effect) with
     kind := EffectTakeMerge
     step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim }
-    merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
+    merge := { repo := t.pullRepo, number := t.pullNumber } }).2
 
 def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
     (carried : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
@@ -249,7 +255,7 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   if step.phase == Merging && takesMergeNow st.s t then
     return takeMerge st t step claim ended
-  if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && st.s.pullRequest.mergedIntoIssueBase then
+  if step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase then
     return tellEnded st ended
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
   st := { st with s.runs := putRun st.s.runs { (default : Run) with task := t.id, place := t.«at», role := step.role,
@@ -261,10 +267,10 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     reason, failed, fromAgentWait := fromAgent }
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
-  if step.phase == Merging && st.s.pullRequest.state == PullRequestMerged && !st.s.pullRequest.mergedIntoIssueBase then
+  if step.phase == Merging && onMainByOwnPullRequest t then
     st := (emit st { (default : Effect) with
       kind := EffectTellCloseHolds
-      merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
+      merge := { repo := t.pullRepo, number := t.pullNumber } }).2
   return st
 
 /-! ## S3: the steps that run again in place at the merge, and what the merger is told -/
@@ -492,7 +498,9 @@ attestation and each revocable failed input goes back to its last implementation
 change of the owner's model, which `enter` starts, with no rerun of the task at the same failing head. LEGION's
 decision of 2026-12-16 16:46Z (INFRA-3570), on the owner's comment
 dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1; a failure every failed input of which is on main
-by its own pull request never reaches here, since `attestationOf` refuses it (FAILED_INPUTS_ON_MAIN). -/
+by its own pull request never reaches here, since `attestationOf` refuses it (FAILED_INPUTS_ON_MAIN). The tasks that
+need a failed input are told its failed head only where it can go back: an input whose work is on main (`onMain`) is
+told to nobody (main's `returnable`, `workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1). -/
 def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
@@ -505,7 +513,7 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
   if failed.length == 0 then
     return (false, st)
   st := waitAttestation st ti
-  for id in failed do
+  for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
   st := returnInputs st failed { (default : FailedInput) with
@@ -664,11 +672,14 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
-    -- A task whose own pull request merged to main stands as on main: a stale join does not rejoin it (LEGION
-    -- 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it).
-    if !implements t && !onMain t && ready &&
+    -- A stale join rejoins an attester whose own work is on main too, as main's engine does
+    -- (`workflow/attestation.go:672-677` at 3161ca6b; LEGION 2026-12-18 20:16Z): the rejoin runs its attesting step
+    -- again and sends none of its merged work back, since it implements nothing (`MergedNeverBack.lean`). A first
+    -- start is a start, not a return (LEGION's decision with CHECK, 2026-12-18 15:28Z): a task before its first step
+    -- (`«at» = 0`) waits for the engine's start (`workflow.startReady`), and this clause leaves it.
+    if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t then
+        !joinedCurrent settled.tasks t && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -680,7 +691,11 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
+    -- A rejected or stale wait rejoins an attester whose own work is on main too, as main's engine does
+    -- (`workflow/attestation.go:719` at 6ad3bb3e; LEGION 2026-12-19 02:28:59Z, its 20:16Z rule for this branch): the
+    -- rejoin runs its attesting step again and sends none of its merged work back, since it implements nothing. Moved
+    -- on instead, such a task passes at its rejected row's head ("" where it never passed), which no finish takes.
+    if !implements t && (rejected || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
     -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge.
@@ -699,6 +714,45 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
+
+/-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570): a held completion's pull request that can change no
+more and does not hold its commit (closed without merging, or merged, into any branch, at another head) ends the hold
+of the task at `ti` as the refusal the completion would have had then (`reason`, the words of that refusal). The
+task, its wait cleared and its pass count raised, enters its place again moved back, carrying no report, since the
+refusal is of the one it held, so the implementer's start is owed again with `reason`, and the held run `worked` ends
+failed, returned to that place. -/
+def endHold (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let t := { t with wait := "", pass := t.pass + 1 }
+  let mut st := { st with s.tasks := putTask st.s.tasks ti t }
+  st := enter st t true default reason default
+  return (emit st { (default : Effect) with
+    kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := t.«at» } }).2
+
+/-- The pull request `pr` merged to main: merged, and not into another issue's branch. -/
+def mergedToMain (pr : PullRequest) : Bool :=
+  pr.state == PullRequestMerged && !pr.mergedIntoIssueBase
+
+/-- The head that holds the work of `t`, a task whose work is on main, at its own pull request's event `pr`: the merged
+head where `pr` merged to main, else the head of its own pull request where that merged to main, else its passed head,
+which a person merged outside the pull request (`onMain`). -/
+def mainHead (t : Task) (pr : PullRequest) : String :=
+  if mergedToMain pr then pr.head else if onMainByOwnPullRequest t then t.pullHead else t.passedHead
+
+/-- LEGION's ruling of 2026-12-18 20:12Z (INFRA-3570): the hold of a task whose work is on main ends by applying the
+task's step as work on main (R7: no more work is asked of a merged task, LEGION 15:49Z). The task at `ti` moves on as
+a report's move does (`carried`, the held completion as the record holds it, so the runner finds its row; `ended`,
+`worked`), and its passed head is the head on main (`head`). Where that head moves, the loader's ancestry fact of the
+head before it falls, as `passAttested` drops it where it writes a passed head (WF-OM1: the loader computes the fact
+from the passed head, and gives it again at the next load). The held commit, on no merged head, stays in the
+implementer's row (`Row.commit`), the carried report (`Handoff.head`) and the run's end (`worked.commit`), where the
+loader reads it for the close's unmerged heads. -/
+def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
+    (head : String) : Stepping :=
+  let st := moveOn { st with s.movedAt := «at» } ti carried ended worked
+  let t := st.s.tasks.getD ti default
+  let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
+  { st with s.tasks := putTask st.s.tasks ti t }
 
 /-- What happened to the task's own pull request, as an event of the copy carries it, for the approval's resets: a
 review (`reviewOn` reads it of a review that decides, R27 "Who decides", or of a dismissal), or a change of the pull
@@ -767,8 +821,25 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
-  if row.commit == pr.head then
-    if !s.lingers && letsImplementationMove pr then
+  -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request that can change no more holds no completion; one closed without
+  -- merging, or merged at another head, ends the hold as the refusal the completion would have had then. LEGION
+  -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main. A task whose steps
+  -- passed holds no completion to end (`standing` reads a passed task at its implementation step as implementing), so
+  -- its settled pull request changes nothing more: ending its hold would owe its implementer's start again and leave
+  -- it passed (Guarantee 1's Occupants and Carried, G1On10082's witness).
+  if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
+    if !s.lingers && !stepsPassed t then
+      if onMain t || mergedToMain pr then
+        let (word, _) := handoffOf Implementing
+        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+        st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
+                                       head := row.commit, verdict := row.verdict, summary := row.summary,
+                                       body := row.report } ended worked (mainHead t pr)
+      else
+        st := endHold st ti (settledPullRequestWords t.id row.commit pr)
+          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+  else if row.commit == pr.head then
+    if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer
@@ -1085,19 +1156,21 @@ def runsFreeAt (tasks : List Task) (id : String) (place : Int64) : Bool :=
   (taskIndex tasks id).2 && (tasks.getD (taskIndex tasks id).1 default).state == TaskRunning &&
     (tasks.getD (taskIndex tasks id).1 default).wait == "" && (tasks.getD (taskIndex tasks id).1 default).«at» == place
 
+/-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
+both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
+
+- The key: the report's `key` is the runner's event key (`ReportOf(key, fact)`, `corerun/workflowcore/report.go:16-17`,
+  called with the apply's key at `completion.go:41`). The runner answers a key an earlier apply spent with that apply's
+  stored result, `Repeat`, before it loads or steps anything (`corerun/apply.go:198-206`), and a report spends its key
+  exactly where the step added it to `applied` (`Spent`, `workflowcore.go:198-212`). The loader leaves `applied` empty
+  (`load.go:34-37`). So no step meets a key `applied` holds, and the retry against `applied` (`step.go:81-86`) is gone.
+- The write: `ReportOf` sets `Write` to `WriteWritten` or leaves it `WriteNone` (`report.go:22-24`), so the
+  refusals of `key_reused` and `failed` (`step.go:87-92`) are gone with those values, and with them every read of
+  `Write`: the copy's `Report` holds no such field (`Types.lean`). -/
 def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
     return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
-  let (a, ok) := appliedOf s.applied r.key
-  if ok then
-    if a.report == r.body then
-      return (s, [])
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  if r.write == WriteKeyReused then
-    return refuse st 409 "HANDOFF_RETRY_CHANGED" (retryChangedWords s.issue)
-  else if r.write == WriteFailed then
-    return refuse st 502 "DISPATCH_WRITE_FAILED" (writeFailedWords s.issue)
   if r.serving == 0 then
     let (ti, found) := taskIndex s.tasks r.task
     if found then
@@ -1237,7 +1310,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       st := tellPullRequestAtAnotherHead st t r.commit pr
     else if rerun then
       st := rerunPassed st ti place worked
-    else if letsImplementationMove pr then
+    else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if phase == Testing || phase == StepPhase then
     if phase == StepPhase then
@@ -1477,15 +1550,28 @@ def returnsLacking (s : State) (t : Task) : Bool :=
 
 /-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
 runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
-main and holds no task), `t` passed, implements nothing, and cannot be read (`unreadable`; LEGION's decision of
-2026-12-17 08:05Z). INFRA-3570. -/
+main and holds no task, or as merged at the merge's gate), `t` passed, or merges and waits for attestation at the
+merge's gate, implements nothing, and cannot be read (`unreadable`; LEGION's decisions of 2026-12-17 08:05Z for a
+passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its gate: with no run in the generation no
+read of its head is ever asked, so its gate stays shut, and the rejoin runs its step again, whose run lets the read be
+asked; main's `returnLacking`, `workflow/attestation.go:774` and `:800-804` at cybermonklabs/legion#9982's 22fa0ba1,
+which joins again such a task at its gate too). INFRA-3570. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t && t.state == TaskPassed && !implements t && unreadable s t
+  s.attests && !s.lingers && !onMain t &&
+    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
+    !implements t && unreadable s t
 
-/-- Go's `lackingWhy`: what the return of `t` carries to its implementer, its own head as the one that failed, as the
-task `u` the stepping holds of its id. -/
-def lackingWhy (t u : Task) : FailedInput :=
-  { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead }
+/-- Go's `lackingWhy`: what the return of `t` of `s` carries to its implementer, as the task `u` the stepping holds of
+its id, and as main's `returnLacking` words its start (`workflow/attestation.go:787-808` at cybermonklabs/legion#9982's
+22fa0ba1). Where its head's read lacks inputs (`readLacksInput`), its joined head and each input that head does not
+contain (`lackingInputs`), which the start names for its implementer to merge; else no read can serve it
+(`unreadable`): its passed head, marked as having no run in this generation (`unread`). -/
+def lackingWhy (s : State) (t u : Task) : FailedInput :=
+  if readLacksInput s t then
+    { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.joinedHead,
+                                   lacking := lackingInputs s t }
+  else
+    { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead, unread := true }
 
 /-- Go's `returnLacking`, the settle's last pass: each task of the state the pass begins with (`s0`) that the pass
 returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
@@ -1503,7 +1589,7 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy t u) default
+      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
     else if rejoinsUnread s0 t then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
@@ -1532,10 +1618,5 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else (s, [])
-
-/-- Go's `Recorded`. -/
-def recorded (s : State) (r : Report) : Bool :=
-  let (a, ok) := appliedOf s.applied r.key
-  ok && a.report == r.body || !ok && r.write != WriteKeyReused && r.write != WriteFailed && recoversByReceipt s r
 
 end Workflow

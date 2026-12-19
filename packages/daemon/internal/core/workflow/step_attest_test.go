@@ -72,16 +72,19 @@ func implementing(claim string) []LineStep {
 }
 
 // attesting is LEG-7 on a plan that attests its tasks' inputs: tasks a and b implement and passed at
-// heads a1 and b1, each head proved; task c needs both, implements nothing, and runs its testing
-// step, which attests them, on the tester's first entry, its join of attempt 1 holding older heads.
+// heads a1 and b1, each head proved by a read that compared the inputs each needs now (none); task c
+// needs both, implements nothing, and runs its testing step, which attests them, on the tester's first
+// entry, its join of attempt 1 holding older heads.
 func attesting() State {
 	return State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "c1", Number: 12, Task: "c"},
 		MovedAt:     100,
 		Tasks: []Task{
-			{ID: "a", Line: implementing(cImplA), At: 1, State: TaskPassed, PassedHead: "a1", JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}},
-			{ID: "b", Line: implementing(cImplB), At: 1, State: TaskPassed, PassedHead: "b1", JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}}},
+			{ID: "a", Line: implementing(cImplA), At: 1, State: TaskPassed, PassedHead: "a1", JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}},
+				ReadComparedKnown: true},
+			{ID: "b", Line: implementing(cImplB), At: 1, State: TaskPassed, PassedHead: "b1", JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}},
+				ReadComparedKnown: true},
 			{ID: "c", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}, At: 1, State: TaskRunning,
 				Needs: []string{"a", "b"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
 				PullState: PullRequestOpen, PullHead: "c1"},
@@ -98,7 +101,7 @@ var bothInputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}
 
 func cReport(change func(*Report)) Report {
 	r := Report{Key: "c-pass", Claim: cTester, Role: Tester, Task: "c", Generation: 3, Serving: 3, Entry: 1, Commit: "c1",
-		Verdict: VerdictPass, Summary: "tests pass", Body: testBody, Write: WriteWritten, Record: "rec-c", Version: 1, Session: "s-tester",
+		Verdict: VerdictPass, Summary: "tests pass", Body: testBody, Record: "rec-c", Version: 1, Session: "s-tester",
 		Read: AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1", Inputs: bothInputs}}
 	if change != nil {
 		change(&r)
@@ -120,7 +123,8 @@ func evidenceOfC(task, source, verdict string) Attestation {
 }
 
 // mergingTask is LEG-7 on an attesting plan of one task, m, whose line merges: it implemented at
-// m1 and stands at its testing step, which attests its own work.
+// m1, a read of m1 that compared the inputs m needs now (none) stands, and m stands at its testing
+// step, which attests its own work.
 func mergingTask() State {
 	return State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
@@ -132,7 +136,7 @@ func mergingTask() State {
 			{Phase: Retro, Role: Implementer, Claim: cImplementer},
 			{Phase: Merging, Role: Merger, Claim: cMerger},
 		}, At: 2, State: TaskRunning, PassedHead: "m1", JoinedHead: "m1", JoinedInputs: []Input{{Key: "head:m", Head: "m1"}},
-			PullState: PullRequestOpen, PullHead: "m1"}},
+			ReadComparedKnown: true, PullState: PullRequestOpen, PullHead: "m1"}},
 		Runs: []Run{
 			{Task: "m", Place: 1, Role: Implementer, Claim: cImplementer, Entry: 1, Given: true},
 			{Task: "m", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Given: true},
@@ -142,7 +146,7 @@ func mergingTask() State {
 
 func mReport(read bool) Report {
 	r := Report{Key: "m-pass", Claim: cTester, Role: Tester, Task: "m", Generation: 3, Serving: 3, Entry: 1, Commit: "m1",
-		Verdict: VerdictPass, Summary: "tests pass", Body: testBody, Write: WriteWritten, Record: "rec-m", Version: 1, Session: "s-tester"}
+		Verdict: VerdictPass, Summary: "tests pass", Body: testBody, Record: "rec-m", Version: 1, Session: "s-tester"}
 	if read {
 		r.Read = AttestationRead{Task: "m", Position: 2, Head: "m1", Entry: 1, Inputs: []Input{{Key: "m", Head: "m1"}}}
 	}
@@ -194,7 +198,7 @@ func attestSequences() []sequence {
 		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionApproved, Head: "c2"}}}
 	})
 	review := Report{Key: "c-review", Claim: cReviewer, Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1, Commit: "c1",
-		Summary: "reviewed", Body: reviewBody, Write: WriteWritten, Record: "rec-c-review", Version: 1, Session: "s-reviewer",
+		Summary: "reviewed", Body: reviewBody, Record: "rec-c-review", Version: 1, Session: "s-reviewer",
 		Read: AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1", Inputs: []Input{{Key: "a", Head: "a1"}}}}
 
 	// returning is attesting with task d, which implements and needs a, at its implementation step.
@@ -227,7 +231,7 @@ func attestSequences() []sequence {
 		Rows: []Row{{Task: "c", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "fix a"}}},
 	}
 	lateReport := Report{Key: "c-review-late", Claim: cReviewer, Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1, Commit: "c1",
-		Summary: "reviewed", Body: reviewBody, Write: WriteWritten, Record: "rec-c-review", Version: 1, Session: "s-reviewer"}
+		Summary: "reviewed", Body: reviewBody, Record: "rec-c-review", Version: 1, Session: "s-reviewer"}
 	lateTaken := with(late, func(s *State) {
 		s.Applied = []Applied{{Key: lateReport.Key, Report: reviewBody}}
 		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Summary: "reviewed", Record: "rec-c-review", Version: 1,
@@ -248,7 +252,7 @@ func attestSequences() []sequence {
 		s.LastEffect = 3
 	})
 	implA := Report{Key: "a-impl", Claim: cImplA, Role: Implementer, Task: "a", Generation: 3, Serving: 3, Entry: 3, Commit: "a2",
-		Summary: "implemented", Body: implBody, Write: WriteWritten, Record: "rec-a", Version: 2, Session: "s-impl-a"}
+		Summary: "implemented", Body: implBody, Record: "rec-a", Version: 2, Session: "s-impl-a"}
 
 	// criticizing is attesting with c's step run by the deployment's critic, a role of the type
 	// review, and criticFails its fail of a.
@@ -259,7 +263,7 @@ func attestSequences() []sequence {
 	criticFails := cReport(func(r *Report) {
 		cFail(r)
 		r.Key, r.Claim, r.Role, r.FailedTasks = "critic-fail", trClaim, trCritic, []string{"a"}
-		r.Body, r.Write, r.Record, r.Version = "", WriteNone, "", 0
+		r.Body, r.Record, r.Version = "", "", 0
 	})
 	criticReturned := func(start State) State {
 		return with(start, func(s *State) {

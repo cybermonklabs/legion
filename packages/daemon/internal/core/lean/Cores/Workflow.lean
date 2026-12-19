@@ -8,6 +8,9 @@ import Cores.Workflow.Proofs
 import Cores.Workflow.SettleRules
 import Cores.Workflow.AwaitAgentRepeat
 import Cores.Workflow.Faults.AwaitAgentRetakes
+import Cores.Workflow.LegacyWaits
+import Cores.Workflow.LegacyWaitsTable
+import Cores.Workflow.Faults.LegacyWaitUnconverted
 import Cores.Workflow.SettlePasses
 import Cores.Workflow.C5
 import Cores.Workflow.PullRequestMergeWitness
@@ -47,7 +50,7 @@ import Cores.Workflow.Faults.QueueReversed
 import Cores.Workflow.Faults.OweAgain
 import Cores.Workflow.Faults.OpenOnResend
 import Cores.Workflow.Faults.ReturnOweFailure
-import Cores.Workflow.Faults.RestartMoots
+import Cores.Workflow.Faults.InferredRecorded
 import Cores.Workflow.Faults.SettleStartRetro
 import Cores.Workflow.Faults.RunEndOwnEnds
 import Cores.Workflow.Faults.SettleReleaseFirst
@@ -69,7 +72,15 @@ import Cores.Workflow.MergedRejectionRules
 import Cores.Workflow.Faults.MergedReturns
 import Cores.Workflow.Faults.MergedRejection
 import Cores.Workflow.Faults.MergedStands
+import Cores.Workflow.HeldCompletion
+import Cores.Workflow.Faults.NoPullRefused
+import Cores.Workflow.Faults.MergedHeld
 import Cores.Workflow.Faults.SilentRound
+import Cores.Workflow.Faults.HeldForever
+import Cores.Workflow.Faults.OnMainHeldForever
+import Cores.Workflow.Faults.EndHoldOnMain
+import Cores.Workflow.Faults.PassedHoldEnd
+import Cores.Workflow.UnmergedHeads
 import Cores.Workflow.Faults.OnMainOutside
 import Cores.Workflow.Faults.OnMainRefusalSpends
 import Cores.Workflow.DoneOnly
@@ -86,12 +97,24 @@ import Cores.Workflow.Faults.OnMainHolds
 import Cores.Workflow.Witnesses.MergedGate
 import Cores.Workflow.MergedGate
 import Cores.Workflow.Faults.MergedGateWaits
-import Cores.Workflow.Faults.MergedGateUnloaded
+import Cores.Workflow.Witnesses.MergedGateUnloaded
 import Cores.Workflow.Witnesses.UnreadReturn
 import Cores.Workflow.UnreadRules
 import Cores.Workflow.Faults.UnreadWaits
 import Cores.Workflow.Faults.GateUnreadWaits
 import Cores.Workflow.Faults.AttesterUnreadWaits
+import Cores.Workflow.Witnesses.Main9982
+import Cores.Workflow.Main9982Rules
+import Cores.Workflow.Faults.ReadAnswersUncompared
+import Cores.Workflow.Faults.ReadDigestStale
+import Cores.Workflow.Faults.GateAttesterUnreadWaits
+import Cores.Workflow.Faults.UnreadJoinUnready
+import Cores.Workflow.Faults.LackingNamesNothing
+import Cores.Workflow.Faults.MergedGateReads
+import Cores.Workflow.Faults.MergedInputTold
+import Cores.Workflow.GateUnreadRules
+import Cores.Workflow.Witnesses.GateUnreadable
+import Cores.Workflow.Faults.GateUnreadableWaits
 import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.Witnesses.EntryZeroRuns
 import Cores.Workflow.Witnesses.StationaryMove
@@ -172,6 +195,22 @@ import Cores.Workflow.Faults.ApprovalBool
 import Cores.Workflow.RoundObligation
 import Cores.Workflow.Faults.RoundObligation
 import Cores.Workflow.Faults.RerunReportRefused
+import Cores.Workflow.DoneKept
+import Cores.Workflow.DoneKeptWalk
+import Cores.Workflow.DoneKeptStep
+import Cores.Workflow.MergeDoneWalk
+import Cores.Workflow.MergeDoneStep
+import Cores.Workflow.Faults.DropsTasks
+import Cores.Workflow.Faults.DoneEarly
+import Cores.Workflow.Faults.DoneOnStalePass
+import Cores.Workflow.Faults.MergeTakenOffMain
+import Cores.Workflow.Witnesses.DoneUnattested
+import Cores.Workflow.Faults.LateReportTaken
+import Cores.Workflow.Faults.FirstStartRejoin
+import Cores.Workflow.Faults.FlagOutlivesHead
+import Cores.Workflow.OnMainRejoin
+import Cores.Workflow.Faults.OnMainStaleJoinSkips
+import Cores.Workflow.Faults.OnMainWaitingPasses
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

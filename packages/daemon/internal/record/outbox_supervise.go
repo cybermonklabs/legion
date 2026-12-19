@@ -2,6 +2,7 @@ package record
 
 import (
 	"cmp"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -133,7 +134,7 @@ type SuperviseRequest struct {
 	// (internal/corerun/workflowcore): the daemon applies that task's delivery to the core under its
 	// id once the outbox hands the task to its claim, and the core closes the task's wait. 0 for a
 	// start the core owes no task of. A release before this field refuses a row that carries it
-	// (DisallowUnknownFields), so the way back of store migration 20261217002203_core_runner takes
+	// (DisallowUnknownFields), so the way back of store migration 20261217084903_core_runner takes
 	// the key off every supervise row.
 	OwedEffect int64 `json:"owedEffect,omitempty"`
 	// Obligation is the exact open episode carried by this owed start. A legacy start has none;
@@ -384,6 +385,21 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
+	// ExitWake marks the start of a wake of a tree root's architect that its own exit suspended
+	// (workflow's listenerWakeExited, the one writer that sets it). Its task says that the
+	// architect's own exit stopped its session and that this wake starts it again (workflow.WakeTask,
+	// StoppedByExit), so the start executor finishes it without acting once the claim is no longer
+	// suspended by its exit: another start or the daemon's exitWake resumed it, or another holder
+	// took it over, and those words would then be false. It is a start of the architect with a wake
+	// kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a
+	// retro's finding (RetroWake) nor a first message's start (FirstMessage), and the validation
+	// refuses any other row that carries it. The
+	// field is decoded strictly, as every field is (DecodeOutboxPayload), so a daemon of an earlier
+	// release refuses a row this one wrote and retries it on its backoff until this release runs
+	// again; a rollback deletes such rows first
+	// (docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped.md,
+	// store's exit_wake_way_back.sql). Every other request carries none.
+	ExitWake bool `json:"exitWake,omitempty"`
 	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
 	// sign-off of the issue's head (workflow's followsSignOff), and the launch a pause owed that
 	// start's claim when it stopped it with the mark standing (workflow.PauseWakeRow): the same
@@ -411,6 +427,25 @@ type SuperviseRequest struct {
 	// of the project first, with store's first_message_way_back.sql
 	// (docs/rollbacks/sections/rolling-back-the-release-that-starts-a-role-on-its-first-message.md).
 	FirstMessage bool `json:"firstMessage,omitempty"`
+}
+
+// validateObligation refuses an obligation on anything but a start, an incomplete one, one whose
+// original generation is missing or out of range or whose episode is not the owed effect, and an
+// original generation without its obligation.
+func (r SuperviseRequest) validateObligation() error {
+	if r.Obligation == nil {
+		if r.ObligationGeneration != 0 {
+			return fmt.Errorf("an obligation generation requires its original obligation")
+		}
+		return nil
+	}
+	if err := r.Obligation.validate(); err != nil {
+		return err
+	}
+	if r.Op != "start" || r.ObligationGeneration == 0 || r.ObligationGeneration > maxInt64 || r.OwedEffect != r.Obligation.Episode {
+		return fmt.Errorf("a start's obligation requires its original generation and matching owed effect")
+	}
+	return nil
 }
 
 // firstMessageStart is whether value has the shape that may carry FirstMessage: a start of a role

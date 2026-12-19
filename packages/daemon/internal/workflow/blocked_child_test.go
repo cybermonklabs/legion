@@ -255,7 +255,7 @@ func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
 	}
 	// The child's planner's start is the last row: the workflow core decides it at the fact's
 	// settle, after the move's own rows (INFRA-3570 S2).
-	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "notice", "issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 }
 
 // An unblocked child whose tree would not start it now is in no line either: the tree's gate is

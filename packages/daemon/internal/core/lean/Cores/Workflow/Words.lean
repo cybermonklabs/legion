@@ -14,12 +14,6 @@ def RatingMost : Int64 := 5
 
 def StaleEntryInstruction : String := "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's report, commit or verdict"
 
-def retryChangedWords (issue : String) : String :=
-  s!"the same completion of {issue} was sent again with another report: the daemon holds the first call's report under this completion's key, and a retry sends that report again; nothing was recorded"
-
-def writeFailedWords (issue : String) : String :=
-  s!"Dispatch did not take the handoff record of this completion of {issue}; send the same completion again; nothing was recorded"
-
 def staleGenerationWords (issue : String) (generation reported : Int64) : String :=
   s!"{issue} is on generation {generation} and this completion is generation {reported}'s; the run it reports is over"
 

@@ -21,14 +21,15 @@ import (
 )
 
 type layoutCaptureFile struct {
-	Dir, Project, StateDir, DSN                     string
-	Bind, AdvertiseHost                             string
-	Port, WorkerStreamPort                          int
-	DaemonURL, EnvoyURL, DispatchURL                string
-	NatsURLs                                        []string
-	EnvoyTokenFile, OperatorTokenFile, DispatchFile string
-	Image, Kubeconfig, Context                      string
-	PodEnv, ProviderKeys                            map[string]string
+	Dir, Project, StateDir, DSN       string
+	Bind, AdvertiseHost               string
+	Port, WorkerStreamPort            int
+	DaemonURL, EnvoyURL, DispatchURL  string
+	NatsURLs                          []string
+	EnvoyTokenFile, OperatorTokenFile string
+	Image, Kubeconfig, Context        string
+	PodEnv, ProviderKeys              map[string]string
+	Broker                            kindBroker
 }
 
 func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
@@ -44,7 +45,7 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 		"project": f.Project, "controller": string(config.ControllerLaunchOperator), "postgres_dsn": f.DSN, "state_dir": f.StateDir,
 		"bind": f.Bind, "advertise_host": f.AdvertiseHost, "port": f.Port, "worker_stream_port": f.WorkerStreamPort,
 		"daemon_url": f.DaemonURL, "envoy_url": f.EnvoyURL, "envoy_token_file": f.EnvoyTokenFile,
-		"operator_token_file": f.OperatorTokenFile, "dispatch_url": f.DispatchURL, "dispatch_token_file": f.DispatchFile,
+		"operator_token_file": f.OperatorTokenFile, "dispatch_url": f.DispatchURL, "dispatch_token_broker": true,
 		"nats_urls": f.NatsURLs, "worker_boot_timeout_seconds": 600, "worker_wakes_per_minute": 0,
 		"projects": map[string]any{f.Project: map[string]any{"default_steps": []string{"implementer", "checker"}}}, "admission_cap": 10,
 		// overrides.workflowTokens stands in for both Apps, so neither key signs anything.
@@ -60,7 +61,8 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 		"runtime": map[string]any{"kubernetes": map[string]any{
 			"namespace": roleProfileNamespace, "image": f.Image, "storage_class": "standard", "kubeconfig": f.Kubeconfig, "context": f.Context,
 			"session_store": "postgres", "session_dsn_secret": "SESSION_DSN", "setup": []any{"/bin/sh", "-ceu", setupScript},
-			"resources": map[string]any{"issue": kindSmallResources}, "pod": map[string]any{"env": f.PodEnv},
+			"resources": map[string]any{"issue": kindSmallResources}, "pod": f.Broker.trustedBy(map[string]any{"env": f.PodEnv}),
+			"agent_secrets": f.Broker.agentSecrets(),
 			// Above the 90-minute driver deadline, so no idle release takes a pod during capture.
 			"idle_release": map[string]int{"idle_minutes": 120, "backstop_minutes": 180},
 		}},
@@ -94,7 +96,7 @@ func TestTheClaudePluginLayoutProofsFilesLoad(t *testing.T) {
 	}
 	envoyToken := write("envoy-token", "placeholder-envoy\n")
 	operatorToken := write("operator-token", "placeholder-operator\n")
-	dispatchToken := write("dispatch-token", "placeholder-dispatch\n")
+	brokerToken := write("broker-token", "placeholder-broker\n")
 	kubeconfig := write("kubeconfig", "apiVersion: v1\nkind: Config\n")
 	claudeKey := "ANTHROPIC_" + "API_KEY"
 	f := layoutCaptureFile{
@@ -102,7 +104,8 @@ func TestTheClaudePluginLayoutProofsFilesLoad(t *testing.T) {
 		Bind: "0.0.0.0", AdvertiseHost: "172.18.0.9", Port: 18080, WorkerStreamPort: 18081,
 		DaemonURL: "http://172.18.0.9:18082", EnvoyURL: "http://172.18.0.9:18083", DispatchURL: "http://172.18.0.9:18084",
 		NatsURLs:       []string{"nats://172.18.0.9:4222"},
-		EnvoyTokenFile: envoyToken, OperatorTokenFile: operatorToken, DispatchFile: dispatchToken,
+		EnvoyTokenFile: envoyToken, OperatorTokenFile: operatorToken,
+		Broker:     kindBroker{URL: "https://172.18.0.2:30443", TokenFile: brokerToken},
 		Kubeconfig: kubeconfig, Context: "kind-claude-plugin-layout",
 		PodEnv: map[string]string{
 			"ANTHROPIC_BASE_URL": "http://172.18.0.9:18085", "ANTHROPIC_MODEL": "claude-model",
@@ -143,8 +146,11 @@ func TestTheClaudePluginLayoutProofsFilesLoad(t *testing.T) {
 			if !slices.Equal(steps, []planmodel.Step{{Role: "implementer"}, {Role: "checker"}}) {
 				t.Errorf("the capture's default steps are %v, want implementer checker", steps)
 			}
-			if !maps.Equal(k.Pod.Env, f.PodEnv) {
-				t.Errorf("the capture's Claude model environment is %v, want %v", k.Pod.Env, f.PodEnv)
+			if want := f.Broker.trustedBy(map[string]any{"env": f.PodEnv})["env"].(map[string]string); !maps.Equal(k.Pod.Env, want) {
+				t.Errorf("the capture's Claude model environment is %v, want %v", k.Pod.Env, want)
+			}
+			if !cfg.DispatchTokenBroker || k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience != kindBrokerExchangeAudience {
+				t.Errorf("the capture is not on the broker: dispatch_token_broker %t, agent_secrets %+v", cfg.DispatchTokenBroker, k.AgentSecrets)
 			}
 			if k.IdleRelease != (config.IdleReleaseConfig{IdleMinutes: 120, BackstopMinutes: 180}) {
 				t.Errorf("the capture's release clocks are %+v, want 120 and 180 minutes", k.IdleRelease)

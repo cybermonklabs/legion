@@ -29,9 +29,11 @@ import (
 // ended is a run a start counted, or one a boot before this one opened, and stays as it stands, so
 // a boot that runs again opens nothing. A step whose role or model the deployment no longer defines
 // gets none either (Walk.lostWork): no agent of it can run, and the engine refused its start
-// (refuseLostStart), so the task stands there with its start owed and no run. It answers how many
-// runs it opened. The daemon runs it at each boot, before any fact applies (internal/daemon's
-// openUncountedRuns).
+// (refuseLostStart), so the task stands there with its start owed and no run. Nor does a step whose
+// start the engine refused that way and the core still owes, whose role or model this deployment
+// defines again (CoreEvents.Refused): no release started it, and the boot's fact starts it
+// (booted's handBackRefusedStarts). It answers how many runs it opened. The daemon runs it at each
+// boot, before any fact applies (internal/daemon's openUncountedRuns).
 func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) {
 	ctx = pods.WithClaimRoles(ctx, e.claimRoles)
 	issues, err := e.store.LiveIssues(ctx, tx, e.cfg.Project)
@@ -70,6 +72,13 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 				continue
 			}
 			if _, _, lost := s.walk.lostWork(step.place.TaskPlace(), e.cfg.Deployment); lost {
+				continue
+			}
+			refused, err := e.coreEvents.Refused(ctx, tx, issue.Key, s.walk.Task, step.place.TaskPlace())
+			if err != nil {
+				return 0, err
+			}
+			if refused {
 				continue
 			}
 			_, open, err := e.uncountedRunOpen(ctx, tx, booting, s, read)

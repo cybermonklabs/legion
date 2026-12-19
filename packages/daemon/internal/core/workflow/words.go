@@ -12,14 +12,6 @@ const (
 // names the entries: the one text the plugins' STALE_ENTRY_INSTRUCTION holds.
 const StaleEntryInstruction = "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's report, commit or verdict"
 
-func retryChangedWords(issue string) string {
-	return fmt.Sprintf("the same completion of %s was sent again with another report: the daemon holds the first call's report under this completion's key, and a retry sends that report again; nothing was recorded", issue)
-}
-
-func writeFailedWords(issue string) string {
-	return fmt.Sprintf("Dispatch did not take the handoff record of this completion of %s; send the same completion again; nothing was recorded", issue)
-}
-
 func staleGenerationWords(issue string, generation, reported int64) string {
 	return fmt.Sprintf("%s is on generation %d and this completion is generation %d's; the run it reports is over", issue, generation, reported)
 }

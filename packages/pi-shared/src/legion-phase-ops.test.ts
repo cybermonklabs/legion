@@ -788,8 +788,10 @@ test("submit_review refuses a missing or malformed launch head before minting a 
   for (const head of [undefined, "", "not-a-head"]) {
     const { ops, routes } = runtime();
     await expect(
-      executePhaseOp({ ...ops, env: head === undefined ? {} : { LEGION_REVIEW_HEAD: head } },
-        { op: "submit_review", event: "approve" })
+      executePhaseOp(
+        { ...ops, env: head === undefined ? {} : { LEGION_REVIEW_HEAD: head } },
+        { op: "submit_review", event: "approve" }
+      )
     ).rejects.toThrow("LEGION_REVIEW_HEAD");
     expect(routes).toEqual([]);
   }
@@ -799,11 +801,15 @@ test("submit_review never substitutes the pane head for a named pull request", a
   for (const head of [undefined, "a".repeat(40)]) {
     const { ops, posted } = runtime();
     await executePhaseOp(ops, {
-      op: "submit_review", event: "approve", pull_request: { repo: "acme/widgets", number: 77 },
+      op: "submit_review",
+      event: "approve",
+      pull_request: { repo: "acme/widgets", number: 77 },
       ...(head === undefined ? {} : { head }),
     });
     expect(posted.at(-1)).toEqual({
-      grantId: "grant-for-one-command", event: "approve", body: "",
+      grantId: "grant-for-one-command",
+      event: "approve",
+      body: "",
       pullRequest: { repo: "acme/widgets", number: 77 },
       ...(head === undefined ? {} : { head }),
     });

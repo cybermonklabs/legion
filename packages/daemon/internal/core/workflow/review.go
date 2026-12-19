@@ -341,8 +341,7 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 // settleRound acts on what the review round of the task at ti comes to after its reviewer's
 // completion, row being the reviewer's row as the completion wrote it and before the round as the
 // completion found it; a move it makes tells ended and ends the reviewer's run (worked). Every exit
-// that moves nothing asks for the round's obligation (openRound): a review round that answers
-// nothing is not silent (LEGION 2026-12-17 23:07Z, INFRA-3570).
+// that moves nothing asks for the round's obligation (openRound), which the runner drops.
 func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	r := reviewRound(st.s, t, row, at)
@@ -473,7 +472,7 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 // review event sends. It writes only evidence; what a rejection that returns nothing tells the
 // reviewer is rejectionTell's.
 func (st *stepping) rejectedAttestation(t Task, row Row) bool {
-	if onMainByOwnPullRequest(t) {
+	if onMain(t) {
 		return false
 	}
 	if implements(t) {
@@ -519,7 +518,7 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 // rejection where t's own row holds no decision tells that it names no task; anything else tells
 // nothing.
 func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool) {
-	if onMainByOwnPullRequest(t) {
+	if onMain(t) {
 		return ToldFailureOnMain, []string{t.ID}, true
 	}
 	if implements(t) {

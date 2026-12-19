@@ -13,7 +13,9 @@ gate on the same proof.
 The fixture: a plan that attests; `a` implements and is done at `head-a`; `c` implements, needs `a`, and passed at
 `head-c`, its pass carrying its join's input `a@head-a` to `head-c` (`carried`); `c`'s implementer ran at place 1, so its
 read can be asked. A read's answer is what #9982's engine writes for it: the read's inputs alone, `head:c` naming the
-head it read (`attestationJoined` in `workflow/attestation.go`, `daemon/outbox_task_attestations.go:103`).
+head it read (`attestationJoined` in `workflow/attestation.go`, `daemon/outbox_task_attestations.go:103`), and beside it
+`read:c`, the digest of the inputs it compared, which the loader reads back as `readCompared` (`a@head-a`, the inputs
+`c` needs now, so the read stands for them; main's 22fa0ba1).
 
 - `merged_head_is_read`: `c`'s pull request merged at `head-c`, no read of `head-c`: `c` stays passed, and the read of
   `head-c` is asked.
@@ -28,12 +30,12 @@ head it read (`attestationJoined` in `workflow/attestation.go`, `daemon/outbox_t
   merged at its gate instead (LEGION's decision of 2026-12-17 04:13Z, `Witnesses/MergedGate.lean`).
 - `read_lacking_input_returns`: the read of `head-c` found `a` missing, `c`'s pull request open: the settle returns `c`
   to its implementation step, running, its count of returns raised, its start owed carrying `head-c` as the head that
-  failed (LEGION 22:36Z).
+  failed and `a@head-a` as the input it does not contain (LEGION 22:36Z; main's start words, 22fa0ba1).
 - `merged_outside_holds_no_dependent`: as in `read_lacking_input_keeps_passed`, and `e` needs `c` and passed at
   `head-e`, whose read found `c@head-c`: `c` holds no task, so `e` is done while `c` stays passed (LEGION 22:42Z).
 - `merge_gate_lacking_returns`: `m` merges, needs `a`, and waits for attestation at the merge's gate, the read of its
   head `h` lacking `a`: the gate stays shut, and the settle returns `m` to its implementation step, its start owed
-  carrying `h` (LEGION 22:53Z).
+  carrying `h` and the input `a@head-a` it lacks (LEGION 22:53Z).
 -/
 
 namespace Workflow.Witnesses.OwnHeadRead
@@ -57,11 +59,13 @@ def lacking : List Input := [{ key := "head:c", head := "head-c" }]
 /-- The read of `head-c` that found `a` at `head-a`. -/
 def holding : List Input := [{ key := "a", head := "head-a" }, { key := "head:c", head := "head-c" }]
 
-/-- `c`: needs `a`, passed at `head-c`, with the record `inputs` and its pull request in state `pull` at `head-c`. -/
+/-- `c`: needs `a`, passed at `head-c`, with the record `inputs` and its pull request in state `pull` at `head-c`. A read
+of `head-c`, where `inputs` holds one, compared `a@head-a` (`readCompared`), the inputs `c` needs now. -/
 def cTask (inputs : List Input) (pull : String) : Task :=
   { (default : Task) with
     id := "c", line := [implStep], «at» := 1, state := TaskPassed, needs := ["a"],
-    passedHead := "head-c", joinedHead := "head-c", joinedInputs := inputs, pullState := pull, pullHead := "head-c" }
+    passedHead := "head-c", joinedHead := "head-c", joinedInputs := inputs, pullState := pull, pullHead := "head-c",
+    readCompared := carried, readComparedKnown := true }
 
 /-- `c`'s implementer's run at place 1, the run its read names. -/
 def cRun : Run :=
@@ -128,9 +132,10 @@ theorem merge_gate_waits_for_read :
 
 def returnedOut : State × List Effect := step (withC lacking PullRequestOpen) (NewSettle 100)
 
-/-- What the return's start carries: `c`'s own head as the head that failed. -/
+/-- What the return's start carries: `c`'s own head as the head that failed, and the input `a@head-a` that head does not
+contain, which the start names for `c`'s implementer to merge (main's `lackingInputs`). -/
 def cFailed : FailedInput :=
-  { (default : FailedInput) with task := "c", place := 1, input := "c", head := "head-c" }
+  { (default : FailedInput) with task := "c", place := 1, input := "c", head := "head-c", lacking := carried }
 
 theorem read_lacking_input_returns :
     (returnedOut.1.tasks.getD 1 default).state = TaskRunning ∧ (returnedOut.1.tasks.getD 1 default).«at» = 1 ∧
@@ -140,12 +145,13 @@ theorem read_lacking_input_returns :
     (returnedOut.2.getD 0 default).owe.failed = cFailed := by
   decide +kernel
 
-/-- `e` needs `c`, passed at `head-e`, whose read found `c@head-c`. -/
+/-- `e` needs `c`, passed at `head-e`, whose read found `c@head-c`, the input it compared. -/
 def eTask : Task :=
   { (default : Task) with
     id := "e", line := [implStep], «at» := 1, state := TaskPassed, needs := ["c"], passedHead := "head-e",
     joinedHead := "head-e", joinedInputs := [{ key := "c", head := "head-c" }, { key := "head:e", head := "head-e" }],
-    pullState := PullRequestOpen, pullHead := "head-e" }
+    pullState := PullRequestOpen, pullHead := "head-e", readCompared := [{ key := "c", head := "head-c" }],
+    readComparedKnown := true }
 
 /-- `c` stands as on main (its pull request merged, its head's read lacking `a`), and `e` needs it. -/
 def dependent : State :=
@@ -159,7 +165,7 @@ theorem merged_outside_holds_no_dependent :
   decide +kernel
 
 /-- `m` merges, needs `a`, and waits for attestation at the merge's gate, its implementer's row completed, the read of
-its head `h` lacking `a`; its pull request is open at `h`. -/
+its head `h`, which compared `a@head-a`, lacking `a`; its pull request is open at `h`. -/
 def gateLacking : State :=
   { (default : State) with
     attests := true,
@@ -167,7 +173,7 @@ def gateLacking : State :=
       { (default : Task) with
         id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"], passedHead := "h",
         joinedHead := "h", joinedInputs := [{ key := "head:m", head := "h" }], pullState := PullRequestOpen,
-        pullHead := "h",
+        pullHead := "h", readCompared := carried, readComparedKnown := true,
         line := [implStep, { (default : LineStep) with phase := Merging, role := Merger, claim := "merger" }] }],
     rows := [{ (default : Row) with task := "m", place := 1, role := Implementer, completed := 1 }],
     runs := [{ (default : Run) with
@@ -180,7 +186,7 @@ theorem merge_gate_lacking_returns :
     (gateLackingOut.1.tasks.getD 1 default).pass = 1 ∧ (gateLackingOut.1.tasks.getD 1 default).wait = "" ∧
     gateLackingOut.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
     (gateLackingOut.2.getD 0 default).owe.failed =
-      { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h" } := by
+      { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h", lacking := carried } := by
   decide +kernel
 
 /-- info: 'Workflow.Witnesses.OwnHeadRead.merged_head_is_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/

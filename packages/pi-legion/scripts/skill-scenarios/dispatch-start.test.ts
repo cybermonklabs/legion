@@ -59,7 +59,7 @@ test(
           rig("start_broker"),
           scriptFunctions(library)("start_process").replace(/^start_process/, "launch_process"),
           'start_process() { : >"$READINESS_MARKER"; launch_process "$@"; }',
-          "trap 'for pid in \"$dispatch_pid\" \"$broker_pid\"; do stop_tree \"$pid\" && wait \"$pid\" 2>/dev/null || true; done' EXIT",
+          'trap \'for pid in "$dispatch_pid" "$broker_pid"; do stop_tree "$pid" && wait "$pid" 2>/dev/null || true; done\' EXIT',
           'start_dispatch "postgres:///unused" "$4"',
           'printf "port=%s\\n" "$dispatch_port"',
         ].join("\n"),

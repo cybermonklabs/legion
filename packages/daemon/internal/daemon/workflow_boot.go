@@ -50,7 +50,7 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error
 	if err != nil {
 		return err
 	}
-	w.bootRecord, w.bootStore, w.bootStarted = id, st, startedAt
+	w.bootRecord, w.bootStore = id, st
 	if err := st.SetBootRelease(ctx, id, w.release); err != nil {
 		return err
 	}
@@ -196,16 +196,10 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 // carries what the boot read of the pull requests each running issue links (readLinksAtBoot), which
 // the workflow applies before it sweeps (dispatch://INFRA-5910 decision 9): the read is made once
 // the boot's other stages are done and before the fact is applied (applyBoot), and a boot that
-// retries reads again. Before the fact the workflow core is told of the restart (restartCore). Each
-// obligation point that fell due while the daemon was down is a core_point row the outbox's first
-// sweep runs, once the outbox starts (run).
+// retries reads again. Each obligation point that fell due while the daemon was down is a
+// core_point row the outbox's first sweep runs, once the outbox starts (run).
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
-	fact := intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)}
-	_, eventID := w.bootFact(bootID)
-	if err := w.restartCore(ctx, eventID); err != nil {
-		return fmt.Errorf("restart the workflow core of %s: %w", w.dispatchProject, err)
-	}
-	return w.applyBoot(ctx, fact)
+	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)})
 }
 
 // applyBoot applies fact, the boot's, under the boot's event id (bootFact). A pull request a
@@ -253,23 +247,15 @@ func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
 	return "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID)
 }
 
-// applyCore applies e to the workflow core's state of issue under key, under the fact lock every
-// writer of the workflow's tables takes: the core's apply settles the engine's fact.
-func (w *workflowRuntime) applyCore(ctx context.Context, issue, key string, e coreworkflow.Event) error {
-	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
-		_, err := w.runner.Apply(ctx, issue, key, coredaemon.WorkflowCoreEvent(issue, e))
-		return err
-	})
-}
-
 // owedTaskDelivered tells the workflow core that the task its effect id owed reached its claim
 // (the outbox's start) at at, the moment the outbox saw it delivered, which ends the core's wait for
-// it. at is the event's source time, which the core's runner stores beside its runner time.
+// it. at is the event's source time, which the core's runner stores beside its runner time. The
+// runner's Apply opens the transaction, takes the fact lock and waits its turn among the composed
+// facts, as the core-point lane's DeliverPoint does.
 func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID, at time.Time) error {
-	return w.applyCore(ctx, issue, workflowcore.DeliveredKey(id), coreworkflow.NewDelivered(workflowcore.TimeOf(at), id))
+	e := coreworkflow.NewDelivered(workflowcore.TimeOf(at), id)
+	_, err := w.runner.Apply(ctx, issue, workflowcore.DeliveredKey(id), coredaemon.WorkflowCoreEvent(issue, e))
+	return err
 }
 
 // deliverCorePoint applies, in the workflow core's runner, the point a core_point row of issue
@@ -287,27 +273,6 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 	return err
 }
 
-// restartCore tells the workflow core's state of each issue of this daemon's project the runner
-// holds (ownsCoreSubject) that the runner started again, under key, the boot's, at the boot's start
-// (bootStarted), the restart's source time. The restart changes no state, so an issue whose apply
-// fails is logged and holds up neither the other issues nor the boot.
-func (w *workflowRuntime) restartCore(ctx context.Context, key string) error {
-	subjects, err := w.runner.Subjects(ctx)
-	if err != nil {
-		return err
-	}
-	started := workflowcore.TimeOf(w.bootStarted)
-	for _, issue := range subjects {
-		if !w.ownsCoreSubject(issue) {
-			continue
-		}
-		if err := w.applyCore(ctx, issue, key, coreworkflow.NewRestart(started)); err != nil {
-			w.log.Error("apply the workflow core's restart to an issue", "issue", issue, "error", err)
-		}
-	}
-	return nil
-}
-
 // wireCore gives the runtime the workflow core as the daemon runs it: the adapter over the runtime's
 // records and engine, the core's runner on the daemon's clock, the engine's, and the engine's door
 // to that runner (UseCoreEvents). openWorkflow wires it once the engine stands, and so does every
@@ -317,15 +282,6 @@ func (w *workflowRuntime) wireCore() {
 	adapter := workflowcore.New(w.records, w.engine)
 	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(w.engine)
 	w.engine.UseCoreEvents(workflowcore.NewEvents(w.runner, adapter))
-}
-
-// ownsCoreSubject says whether subject, a subject of the workflow core's runner, is an issue of this
-// daemon's project (claim.KeyOfProject). Every project's daemon on the database shares the runner's
-// tables, and each restarts only its own issues (restartCore): the core loads an issue from the
-// daemon's records, which hold no other project's. Each daemon's outbox runs only its own
-// project's points (record.Store.DueRows scopes every list by the row's project).
-func (w *workflowRuntime) ownsCoreSubject(subject string) bool {
-	return claim.KeyOfProject(w.dispatchProject, subject)
 }
 
 // repairOwnersAcceptances applies the repair of the acceptances a release before this one left

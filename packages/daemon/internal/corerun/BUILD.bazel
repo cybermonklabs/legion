@@ -24,18 +24,19 @@ go_test(
         "apply_in_test.go",
         "choice_test.go",
         "fact_turn_test.go",
+        "keep_before_carry_test.go",
+        "point_time_test.go",
         "points_test.go",
         "reentrant_test.go",
         "runner_test.go",
         "settle_test.go",
         "tally_test.go",
     ],
-    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
-    # the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "x86_64",
-    ],  # keep
+    # Its tests need the Postgres server LEGION_TEST_PG_DSN names, and the sandbox reaches no
+    # server of the job's (.bazelrc's nosandbox_default_allow_network), so the target starts one
+    # of its own.
+    services = ["postgres"],
+    tags = ["x86_64"],  # keep
     deps = [
         ":corerun",
         "//packages/daemon/internal/clock/clocktest",

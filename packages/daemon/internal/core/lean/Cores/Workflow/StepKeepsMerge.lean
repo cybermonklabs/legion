@@ -907,6 +907,25 @@ theorem Stays.returnWork {x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
     · exact Stays.emit hr
     · exact hr
 
+/-- The end of a hold as a refusal (`endHold`): the task, its wait cleared and its pass count raised, at its place, in
+its state and with its reruns, entered again there. -/
+theorem Stays.endHold {x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : Stays id x) :
+    Stays id (endHold x ti reason w) := by
+  have hT : HoldsOf id
+      { x.s.tasks.getD ti default with wait := "", pass := (x.s.tasks.getD ti default).pass + 1 } :=
+    HoldsOf.fields (h.getD ti) rfl rfl rfl rfl rfl
+  unfold Workflow.endHold
+  exact Stays.emit (Stays.enter (Stays.put h rfl hT) hT)
+
+/-- The end of a hold as work on main (`applyOnMain`): a move on of the task at `ti`, which owes no rerun where it has
+the tracked id (`Stays.moveOn`), then its passed head written, its place, state and reruns kept. -/
+theorem Stays.applyOnMain {x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} (h : Stays id x) (hf : MergeKept.FreeOf id (x.s.tasks.getD ti default)) :
+    Stays id (applyOnMain x at' ti c n w head) := by
+  have hm : Stays id (Workflow.moveOn { x with s.movedAt := at' } ti c n w) := Stays.moveOn (Stays.mk h rfl) hf
+  unfold Workflow.applyOnMain
+  exact Stays.put hm rfl (HoldsOf.fields (hm.getD ti) rfl rfl rfl rfl rfl)
+
 theorem Stays.releaseHeldRetro {x : Stepping} (h : Stays id x) : Stays id (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
   repeat' ms_step
@@ -1056,22 +1075,22 @@ theorem AtMerge.standing {T : Task} (h : AtMerge T) :
   obtain ⟨hp, -, -, hv⟩ := h
   unfold Workflow.standing
   by_cases h1 : (T.state == TaskRunning || T.state == TaskPassed) = true
-  · rw [if_pos h1]
+  · rw [ite_eq_left h1]
     rcases hs : stepAt T T.«at» with ⟨step, ok⟩
     rw [hs] at hp
     simp only [] at hp ⊢
     cases ok
     · exact Or.inr (Or.inl rfl)
     · exact Or.inl hp
-  · rw [if_neg h1]
+  · rw [ite_eq_right h1]
     by_cases h2 : (T.state == TaskHeldForChildren || T.state == TaskHeld) = true
-    · rw [if_pos h2]; exact Or.inr (Or.inr (Or.inl rfl))
-    · rw [if_neg h2]
+    · rw [ite_eq_left h2]; exact Or.inr (Or.inr (Or.inl rfl))
+    · rw [ite_eq_right h2]
       by_cases h3 : (T.state == TaskAwaitingChildren) = true
-      · rw [if_pos h3]; exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
-      · rw [if_neg h3]
+      · rw [ite_eq_left h3]; exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
+      · rw [ite_eq_right h3]
         have h4 : ¬ (T.state == TaskVerifying) = true := by simpa using hv
-        rw [if_neg h4]
+        rw [ite_eq_right h4]
         exact Or.inr (Or.inr (Or.inr (Or.inr rfl)))
 
 theorem AtMerge.not_reviewing {T : Task} (h : AtMerge T) : Workflow.standing T ≠ Reviewing := by
@@ -1317,7 +1336,7 @@ theorem Stays.afterTaken {s : State} {t : Core.Time} {r : Report} (hS : StaysIn 
         | ((with_reducible refine free_clear' _ _ _ ?_); rfl)
     · have hph : phaseOf s r = Workflow.standing (Case.task s r) := by
         unfold phaseOf
-        rw [if_neg hrr]
+        rw [ite_eq_right hrr]
       have hc : ∀ q : Phase, (q = Planning ∨ q = Retro ∨ q = Implementing ∨ q = Testing ∨ q = StepPhase ∨
           q = Reviewing) → (phaseOf s r == q) = false := by
         intro q hq
@@ -1365,22 +1384,14 @@ theorem stays_refuse {X : Stepping} {status : Int64} {code w : String} (h : Stay
 theorem stays_report (s : State) (t : Core.Time) (r : Report) (hS : StaysIn id s.tasks)
     (hN : (s.tasks.map (·.id)).Nodup) : StaysOut id (report s t r) := by
   have ha : Stays id { s, effects := [], «at» := t } := hS
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
     exact stays_refuse ha
-  · rw [report_appliedSame h]
-    exact hS
-  · rw [report_changedRetry h]
-    exact stays_refuse ha
-  · rw [report_writeFailed h]
-    exact stays_refuse ha
   · rw [report_noRun h]
-    rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
-      with h1 | ⟨code, w, h1⟩
-    · rw [h1]
-      exact hS
-    · rw [h1]
-      exact stays_refuse ha
+    obtain ⟨code, w, h1⟩ :=
+      servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [h1]
+    exact stays_refuse ha
   · obtain ⟨w, hw⟩ := report_stale (t := t) h
     rw [hw]
     exact stays_refuse (Stays.spend ha)
@@ -1402,8 +1413,8 @@ theorem stays_report (s : State) (t : Core.Time) (r : Report) (hS : StaysIn id s
     · rw [hw]
       exact stays_refuse ha
   · have hti : Case.index s r < s.tasks.length := (taskIndex_found_proof (OfTask.bools h.1.1.1).2.1).1
-    have hD := reachAt_doneSince hN hti (reachAt_afterTaken s t r)
-    have hNA : ((afterTaken s t r).s.tasks.map (·.id)).Nodup := by rw [DoneOnly.ids_of_shape hD.2.1]; exact hN
+    obtain ⟨a, -, hk⟩ := reachAt_reached hN hti (reachAt_afterTaken s t r)
+    have hNA : ((afterTaken s t r).s.tasks.map (·.id)).Nodup := hk.nodup
     rw [report_afterTaken h]
     exact Stays.settleAttestations (Stays.afterTaken hS) hNA
 
@@ -1420,14 +1431,20 @@ theorem free_of_standing {l : List Task} {i : Nat} {p : Phase} (hS : StaysIn id 
   · exact hm.2.2.2.2 (hst.symm.trans e)
 
 set_option maxHeartbeats 1000000 in
-/-- The implementing gate's own event moves only a task that implements, which does not stand at its merge; off
-implementing it tells the merger (`tellMerger`), which writes no task. -/
+/-- The implementing gate's own event moves only a task that implements, which does not stand at its merge: a move on,
+or the end of its hold (`endHold`, `applyOnMain`); off implementing it tells the merger (`tellMerger`), which writes no
+task. -/
 theorem stays_pullRequestEvent {s : State} {t : Core.Time} {p : PullRequestEvent} (hS : StaysIn id s.tasks) :
     StaysOut id (pullRequestEvent s t p) := by
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
     Id.run_bind]
+  -- `split` on the expanded event exceeds `simp`'s steps with the stepping written out; name it first.
+  generalize hst : ({ s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :
+    Stepping) = st0
   repeat' split
+  all_goals subst hst
+  all_goals (try dsimp only)
   all_goals (try (show Stays id _))
   all_goals (repeat' ms_step)
   all_goals first

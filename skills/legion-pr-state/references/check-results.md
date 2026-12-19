@@ -88,14 +88,14 @@ Also read it before a tester's or reviewer's neutral cleanup, and before you mar
 
 7. **Record a live observation at the current program deploy commit shown by `dispatch results`.**
    A live pass requires that deploy to contain the merge.
-   If no deploy exists or none contains the merge, record a failed live result at the merge commit.
+   For a `production` or `graph` check, if no deploy exists or none contains the merge, record a failed live result at the merge commit.
    State the missing deploy evidence, not an unobserved behaviour failure.
    Dispatch then reads the live check as not known.
+   For any other check, missing deploy evidence is no result: record what you observed.
    The look verdict is separate: production missing the merge can mean `pending`.
    With no `after_merge` check, invent no result for one, and name the gap.
    The newest eligible observation at the current program deploy decides, including fail after pass.
-   Keep earlier valid observations: supersession needs no retraction.
-   Retraction remains available to correct false evidence.
+   Keep earlier valid observations: supersession needs no retraction, and retraction corrects false evidence.
    Other `after_merge` results need a commit containing the merge on a compared branch.
    A new deployment or changed observation input requires a new live observation.
    Unchanged pre-merge inputs retain the unaffected-carry rule of step 4.

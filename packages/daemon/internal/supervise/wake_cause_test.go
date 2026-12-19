@@ -227,7 +227,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	otherJoin := h.wantJoinLine(other, "other", 0, 0, 0, 1)
 	messageWake := func(token claim.Token) *Machine {
 		m := h.machineFor(wakeClaim(token, StateSuspended))
-		h.mustPostTo(m, MessageMarked{Claim: token, At: h.clock.Now()})
+		h.markMessage(m, h.clock.Now())
 		h.mustPostTo(m, RequestRuleResume{Claim: token, Reason: "an Envoy message waits for its role"})
 		return m
 	}
@@ -507,7 +507,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	var firstDue time.Time
 	if err := h.insideDecision(replaced, func() error {
 		park := func() (*wake, error) {
-			place := replaced.deps.WakePace.Pacer.Join(wakepace.Second, wakepace.Rank{})
+			place := replaced.deps.WakePace.Pacer.Join(wakepace.Second)
 			if _, out := replaced.bindWake(place); out {
 				return nil, errors.New("the place behind the waiting ones was let out at its join")
 			}
@@ -642,8 +642,8 @@ func TestARelaunchMovedToAnEarlierPlaceLogsThatPlacesWait(t *testing.T) {
 	// wait: one that leaves while the relaunch waits at the boot's place, the boot's place itself,
 	// and three the boot's pass took for other deaths, which the report's relaunch joins behind.
 	queueAhead(h, 1)
-	leaving := pacer.Join(wakepace.First, wakepace.Rank{})
-	boot := pacer.Join(wakepace.First, wakepace.Rank{})
+	leaving := pacer.Join(wakepace.First)
+	boot := pacer.Join(wakepace.First)
 	firstAhead(pacer, 3)
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: dead, Kind: runtime.Gone, At: h.clock.Now()}})
 	joins := h.linesOf(h.token, joinFields...)

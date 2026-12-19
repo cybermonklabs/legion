@@ -14,8 +14,8 @@ var workflowProofs = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowPr
 	"Daemon.workflow_obligation_kept_coverage", "Daemon.workflow_owner_told_at_check_coverage",
 	"Daemon.workflow_outage_item_holds_coverage", "Daemon.workflow_opens_no_notice",
 	"Daemon.workflow_opens_no_notice_coverage", "Daemon.workflow_no_notice_end",
-	"Daemon.workflow_controller_told", "Daemon.workflow_forwards",
-	"Daemon.workflow_obligation_created_points_coverage", "Daemon.workflow_controller_told_coverage",
+	"Daemon.workflow_alerted", "Daemon.workflow_forwards",
+	"Daemon.workflow_obligation_created_points_coverage", "Daemon.workflow_alerted_coverage",
 	"Daemon.workflow_outage_item_holds_effects_coverage", "Daemon.workflow_forwards_coverage",
 	"Daemon.workflow_obligation_kept_untaken_coverage",
 )
@@ -68,8 +68,8 @@ func TestLean_workflow_no_notice_end(t *testing.T) {
 	workflowProofs.Check(t, "Daemon.workflow_no_notice_end")
 }
 
-func TestLean_workflow_controller_told(t *testing.T) {
-	workflowProofs.Check(t, "Daemon.workflow_controller_told")
+func TestLean_workflow_alerted(t *testing.T) {
+	workflowProofs.Check(t, "Daemon.workflow_alerted")
 }
 
 func TestLean_workflow_forwards(t *testing.T) {
@@ -80,8 +80,8 @@ func TestLean_workflow_obligation_created_points_coverage(t *testing.T) {
 	workflowProofs.Check(t, "Daemon.workflow_obligation_created_points_coverage")
 }
 
-func TestLean_workflow_controller_told_coverage(t *testing.T) {
-	workflowProofs.Check(t, "Daemon.workflow_controller_told_coverage")
+func TestLean_workflow_alerted_coverage(t *testing.T) {
+	workflowProofs.Check(t, "Daemon.workflow_alerted_coverage")
 }
 
 func TestLean_workflow_outage_item_holds_effects_coverage(t *testing.T) {

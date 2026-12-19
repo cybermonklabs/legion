@@ -113,8 +113,8 @@ theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (cla
 theorem enterReady_base_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (failed : FailedInput)
     (ht : (step.phase == Merging && takesMergeNow st.s t) = false)
-    (hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
-      st.s.pullRequest.mergedIntoIssueBase) = true) :
+    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
+      t.pullMergedIntoIssueBase) = true) :
     (enterReady st t step claim mb c reason default true failed).s.tasks = st.s.tasks ∧
       (enterReady st t step claim mb c reason default true failed).s.owed =
         st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ∧
@@ -130,8 +130,8 @@ theorem enterReady_base_fields (st : Stepping) (t : Task) (step : LineStep) (cla
 theorem enterReady_owe_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (failed : FailedInput)
     (ht : (step.phase == Merging && takesMergeNow st.s t) = false)
-    (hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
-      st.s.pullRequest.mergedIntoIssueBase) = false) :
+    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
+      t.pullMergedIntoIssueBase) = false) :
     (enterReady st t step claim mb c reason default true failed).s.tasks = st.s.tasks ∧
       (∃ n : Owed, (enterReady st t step claim mb c reason default true failed).s.owed =
         st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ++ [n] ∧
@@ -343,8 +343,8 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
     exact inv_of_frame F (put_quiet F (Or.inl (hSr.trans hHk.agents)) hsnap hap
       (fun h => verifying_ne_running h.1.1))
   have htk' : ((stepAt t t.«at»).1.phase == Merging && takesMergeNow H.s t2) = false := by simpa using htk
-  by_cases hmb : ((stepAt t t.«at»).1.phase == Merging && H.s.pullRequest.state == PullRequestMerged &&
-      H.s.pullRequest.mergedIntoIssueBase) = true
+  by_cases hmb : ((stepAt t t.«at»).1.phase == Merging && t2.pullState == PullRequestMerged &&
+      t2.pullMergedIntoIssueBase) = true
   · -- the merge is in the issue's base already: the task stays at its merge, which reserves no agent
     obtain ⟨hSt, hSo, hSr, hSk, hSa⟩ := enterReady_base_fields H t2 _ claim mb c reason failed htk' hmb
     generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed).s = S
@@ -356,8 +356,8 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
     rintro ⟨-, -, -, -, -, hmg, -⟩
     simp only [Bool.and_eq_true, beq_iff_eq] at hmb
     exact hmg (by rw [hstep]; exact hmb.1.1)
-  have hmb' : ((stepAt t t.«at»).1.phase == Merging && H.s.pullRequest.state == PullRequestMerged &&
-      H.s.pullRequest.mergedIntoIssueBase) = false := by simpa using hmb
+  have hmb' : ((stepAt t t.«at»).1.phase == Merging && t2.pullState == PullRequestMerged &&
+      t2.pullMergedIntoIssueBase) = false := by simpa using hmb
   -- the start is owed
   obtain ⟨hSt, ⟨n, hSo, hn⟩, hSr, hSk, hSa⟩ := enterReady_owe_fields H t2 _ claim mb c reason failed htk' hmb'
   generalize (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed).s = S
@@ -511,43 +511,46 @@ theorem release_rerun {st : Stepping} {w : AgentWaiter} {ti : Nat} {t : Task} {s
   simp only [Bool.and_eq_true, beq_iff_eq] at hrr
   exact hr.2.2.2.2.1 hrr.1.2
 
-/-- A pull request event keeps the invariant wherever a move of the implementing task keeps it: it changes only the
-pull request (`gatePull`) and the time of the move, tells the merger off implementing (`tellMerger_keeps`), tells the
-owner, or moves the task on (`moveOn`). -/
+/-- A pull request event keeps the invariant wherever a move of the implementing task, a merge's end of its hold, and
+the end of a hold as work on main keep it: it changes only the pull request (`gatePull`) and the time of the move, tells
+the merger off implementing (`tellMerger_keeps`), tells the owner, moves the task on (`moveOn`), enters it again at its
+place (`endHold`), or moves it on as work on main (`applyOnMain`). -/
 theorem pullRequest_keeps_of
     (hmove : ∀ (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord),
       ti < st.s.tasks.length → AgentInv st.s → AgentInv (moveOn st ti carried ended worked).s)
+    (hend : ∀ (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord),
+      ti < st.s.tasks.length → AgentInv st.s → AgentInv (endHold st ti reason worked).s)
+    (hmain : ∀ (st : Stepping) (at' : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
+      (head : String), ti < st.s.tasks.length → AgentInv st.s →
+      AgentInv (applyOnMain st at' ti carried ended worked head).s)
     (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
     AgentInv (pullRequestEvent s at_ p).1 := by
-  unfold pullRequestEvent
-  simp only [Id.run_bind, id_bind, id_pure, id_run]
   have hc : ∀ X : State, X.tasks = s.tasks → X.owed = s.owed → X.runningAgents = s.runningAgents →
       X.runningAgentsKnown = s.runningAgentsKnown → X.ownArchitect = s.ownArchitect → AgentInv X :=
     fun X h1 h2 h3 h4 h5 => calm_keeps (calm_of_tasks h1 h4 h5 h3 (fun o ho => by rw [h2] at ho; exact ho)) h
-  split
-  · exact h
-  split
-  · exact hc _ rfl rfl rfl rfl rfl
-  rename_i hfound
-  have hf : (taskIndex s.tasks p.task).2 = true := by
-    cases hb : (taskIndex s.tasks p.task).2
-    · rw [hb] at hfound
-      exact (hfound rfl).elim
-    · rfl
-  have hti := (C5Frames.taskIndex_found hf).1
-  split
-  · exact tellMerger_keeps _ _ (hc _ rfl rfl rfl rfl rfl)
-  split
-  · exact hc _ rfl rfl rfl rfl rfl
-  split
-  · exact hc _ rfl rfl rfl rfl rfl
-  split
-  · split
-    · exact hmove _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl)
-    · exact hc _ rfl rfl rfl rfl rfl
-  · split
-    · exact hc _ rfl rfl rfl rfl rfl
-    · exact hc _ rfl rfl rfl rfl rfl
+  have hti : ¬ (!(taskIndex s.tasks p.task).2) = true → (taskIndex s.tasks p.task).1 < s.tasks.length :=
+    fun hn => (C5Frames.taskIndex_found (by simpa using hn)).1
+  unfold pullRequestEvent
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
+    Id.run_bind]
+  -- `split` on the expanded event exceeds `simp`'s steps with the stepping written out; name it first.
+  generalize hst : ({ s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := at_ } :
+    Stepping) = st0
+  repeat' split
+  all_goals subst hst
+  all_goals (try dsimp only [Id.run_pure])
+  -- Each leaf by its head: a failed `exact` against another head would unfold the whole step.
+  all_goals first
+    | (with_reducible exact h)
+    | (with_reducible show AgentInv (tellMerger _ _).s
+       exact tellMerger_keeps _ _ (hc _ rfl rfl rfl rfl rfl))
+    | (with_reducible show AgentInv (applyOnMain _ _ _ _ _ _ _).s
+       exact hmain _ _ _ _ _ _ _ (hti ‹_›) (hc _ rfl rfl rfl rfl rfl))
+    | (with_reducible show AgentInv (endHold _ _ _ _).s
+       exact hend _ _ _ _ (hti ‹_›) (hc _ rfl rfl rfl rfl rfl))
+    | (with_reducible show AgentInv (moveOn _ _ _ _ _).s
+       exact hmove _ _ _ _ _ (hti ‹_›) (hc _ rfl rfl rfl rfl rfl))
+    | exact hc _ rfl rfl rfl rfl rfl
 
 end StartAgentRelease
 
@@ -624,10 +627,11 @@ theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) 
         release_pass
 
 /-- A pull request event keeps the invariant: it changes only the pull request and the time of the move, tells the
-merger or the owner, or moves the implementing task on (`moveOn_keeps`). -/
+merger or the owner, moves the implementing task on (`moveOn_keeps`), enters it again at its place (`endHold_keeps`), or
+moves it on as work on main (`applyOnMain_keeps`). -/
 theorem pullRequest_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
     AgentInv (pullRequestEvent s at_ p).1 :=
-  pullRequest_keeps_of moveOn_keeps s at_ p h
+  pullRequest_keeps_of moveOn_keeps endHold_keeps applyOnMain_keeps s at_ p h
 
 /-! ## S3's pull request event: the review, the change, and the round after them -/
 
