@@ -27,7 +27,8 @@ const SearchWordCountsListedSQL = `exists (select 1 from search_word_projects wh
 
 // SearchWordCountsFillBatch is the most rows one batch of the walk reads. The walk sizes its
 // batches by the time each holds the search items lock, as the search items fill does
-// (nextSearchItemsFillBatch): a walk starts at one row, and each kind at one row again.
+// (nextSearchItemsFillBatch), against SearchWordCountsFillBatchTarget: a walk starts at one row,
+// and each kind at one row again.
 //
 // It is higher than SearchItemsFillBatch because a row costs the walk less: it reads the row's
 // stored vector and adds its words to the counts in the database, where the search items fill reads
@@ -35,6 +36,16 @@ const SearchWordCountsListedSQL = `exists (select 1 from search_word_projects wh
 // batch pays its fixed costs - its transaction, the lock, five statements and their round trips -
 // once for up to this many rows. It is a bound and not a measured optimum.
 const SearchWordCountsFillBatch = 1000
+
+// SearchWordCountsFillBatchTarget is how long one batch of the walk may hold the search items lock
+// before the next batch reads fewer rows, for the reason SearchItemsFillBatchTarget is the fill's.
+// A batch's size is set from the batch before it, so a batch runs past the target by as much as
+// its rows cost more than the last batch's, and on a seeded database of 390,486 rows walked under
+// writes at thirteen times production's mean rate, a walk sized against 250 ms held the lock
+// 288.6 ms at p95 over 6,722 batches, 1.15 times the target. At 150 ms the same overrun lands
+// near 175 ms, inside 250 ms, the bound a hold of the lock has at p95, at the cost of more
+// batches, each paying the fixed costs above.
+const SearchWordCountsFillBatchTarget = 150 * time.Millisecond
 
 // The lines a walk writes, distinct sentences so that a reader of a stopped deployment's log tells a
 // walk still running from one that finished.
@@ -105,7 +116,7 @@ func (s *Store) FillSearchWordCounts(ctx context.Context) (int64, error) {
 				"relisted", batch.relisted)
 			return counted, nil
 		}
-		size = nextSearchItemsFillBatch(size, SearchWordCountsFillBatch, batch.held, batch.newKind)
+		size = nextSearchItemsFillBatch(size, SearchWordCountsFillBatch, SearchWordCountsFillBatchTarget, batch.held, batch.newKind)
 		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
 			said = now
 			slog.Info(searchWordCountsWalkCountingLine, "rows", counted, "batches", batches, "batch", size, "elapsed", now.Sub(started))
