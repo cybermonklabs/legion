@@ -350,6 +350,7 @@ def wrapper_contract_tests():
         _no_job_urls(name)
     docker_contract()
     shared_contract()
+    outside_sandbox_contract()
     inherited_tool_contract()
 
 # The image the requires-docker fixtures start, and a loader they do not name.
@@ -455,6 +456,30 @@ def shared_contract():
         _require([label for label in data if label.endswith("//bazel/tools:with-tools.sh")], "%s runs %s without with-tools.sh, so the tools it names reach no run; its data: %r" % (part, test, data))
         _require([label for label in data if label.endswith(":%s_inner" % base)], "%s does not run %s_inner, the binary it shares" % (part, base))
         _require(not native.existing_rule(part + "_inner"), part + " compiles a binary of its own")
+
+def outside_sandbox_contract():
+    """A service owner that sets outside_sandbox keeps its sandbox exit and external, takes no
+    block-network, and inherits the job's PATH and none of its server URLs; it still starts its own
+    server, which its test reaches. Its twin without outside_sandbox, shared_service_part_tools_test,
+    runs in the sandbox under block-network."""
+    go_test_part(
+        name = "shared_service_outside_part_test",
+        of = "shared_service_pipeline_test",
+        args = ["-test.run", "^TestServicesTools$$"],
+        tools = ["go"],
+        tags = ["no-sandbox"],
+        outside_sandbox = True,
+        shared = True,
+    )
+    public = native.existing_rule("shared_service_outside_part_test")
+    _require(public["kind"] == "timed_service_test", "shared_service_outside_part_test lost its service owner's outer deadline")
+    _require("no-sandbox" in public["tags"] and "external" in public["tags"], "shared_service_outside_part_test dropped its sandbox exit or external, got %r" % (public["tags"],))
+    _require("block-network" not in public["tags"], "shared_service_outside_part_test runs under block-network outside the sandbox, got %r" % (public["tags"],))
+    owner = native.existing_rule("shared_service_outside_part_test_service")
+    _require("PATH" in owner["env_inherit"], "shared_service_outside_part_test does not inherit the job's PATH, got env_inherit %r" % (owner["env_inherit"],))
+    _no_job_urls("shared_service_outside_part_test_service")
+    _owner_external("shared_service_part_tools_test", False, "it has no sandbox exit")
+    _require("block-network" in native.existing_rule("shared_service_part_tools_test")["tags"], "shared_service_part_tools_test left the sandbox without outside_sandbox")
 
 def inherited_tool_contract():
     """A part that names a tool whose variable its base inherits (daemon_test inherits

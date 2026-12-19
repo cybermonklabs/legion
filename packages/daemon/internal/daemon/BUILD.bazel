@@ -628,8 +628,9 @@ go_test_part(
 
 # The real-server grant rows (test_groups.bzl's NATS_GRANT_SERVERS), apart from daemon_test's other
 # tests: they start nats-server containers of the two hub releases through the image helper, which
-# needs the host's Docker socket, so this part runs outside the sandbox with no service. It reads
-# no Postgres and no other NATS server.
+# needs the host's Docker socket, so this part runs outside the sandbox: its subject is those images.
+# Two of its rows read a Postgres: the part starts its own (services), and outside_sandbox keeps
+# that owner outside the sandbox beside the Docker it reads. It reads no other NATS server.
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
@@ -644,7 +645,8 @@ go_test_part(
         "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
     },  # keep
     env_inherit = [],
-    services = [],
+    outside_sandbox = True,
+    services = ["postgres"],
     shared = True,
     tags = [
         "no-sandbox",

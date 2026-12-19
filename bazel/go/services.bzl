@@ -107,12 +107,12 @@ SERVICES = {
 
 # The tags that take a test out of the sandbox or let it reach the network. A target with services
 # runs in the sandbox under block-network: linux-sandbox gives it a network namespace of its own,
-# and its servers answer on its own loopback. The one owner that keeps its exits is
-# dispatch_build_test's that prepares a build from git history (bazel/sh/defs.bzl's
-# service_runner_test, outside_sandbox). Where no linux-sandbox runs (processwrapper-sandbox, or
-# such an owner), svcinit on Linux still holds each port it assigned until the server binds it
-# (bazel/patches' rules_itest-hold-service-ports.patch), so no other test's bind of port 0 or
-# connect() gets it.
+# and its servers answer on its own loopback. An owner outside_sandbox keeps its exits
+# (service_owner): dispatch_build_test's that prepares a build from git history, and a Go test
+# whose subject is a container image it runs on the host's Docker, which no sandbox reaches. Where
+# no linux-sandbox runs (processwrapper-sandbox, or such an owner), svcinit on Linux still holds
+# each port it assigned until the server binds it (bazel/patches'
+# rules_itest-hold-service-ports.patch), so no other test's bind of port 0 or connect() gets it.
 SANDBOX_EXITS = ["no-sandbox", "requires-network", "local"]
 
 def without(tags, dropped):
@@ -201,3 +201,19 @@ def service_test_tags(tags):
     host's tools), and linux-sandbox mounts the host's files read-only, so the owner's sandbox does
     not stop such a read: the external test_tags gave the target for it stays."""
     return without(tags, SANDBOX_EXITS + ["block-network"]) + ["block-network"]
+
+def service_owner(target, tags, env_inherit, outside_sandbox):
+    """The public tags and env_inherit of the service owner `target` (its macro and label), from
+    test_tags' tags of the target and its own env_inherit.
+
+    In the sandbox, the owner takes service_test_tags' tags and its own env_inherit. An owner
+    outside_sandbox, whose tests read what no sandbox holds, keeps its tags as they are, its sandbox
+    exits and external among them, and takes no block-network. As an external test does, it
+    inherits the job's PATH; it inherits none of the job's server URLs, since it starts its own. An
+    owner outside_sandbox that carries no sandbox exit is refused: it would run in the sandbox all
+    the same."""
+    if not outside_sandbox:
+        return struct(tags = service_test_tags(tags), env_inherit = env_inherit)
+    if not [tag for tag in tags if tag in SANDBOX_EXITS]:
+        fail("%s: outside_sandbox keeps a service owner's sandbox exits, and it carries none of %s" % (target, ", ".join(SANDBOX_EXITS)))
+    return struct(tags = tags, env_inherit = list(env_inherit) + [key for key in ["PATH"] if key not in env_inherit])

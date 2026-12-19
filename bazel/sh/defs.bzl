@@ -58,7 +58,7 @@ also be.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "SERVICES", "job_url_refusal", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
+load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "SERVICES", "job_url_refusal", "service_data", "service_env", "service_owner", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # How long and how a test runs, which the service_test takes from the inner test.
@@ -195,7 +195,7 @@ def deadline_of(rule):
             return int(tag[len(_DEADLINE_TAG):])
     return None
 
-def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], timeout = None, size = None, cacheable = False, services = [], **kwargs):
+def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], timeout = None, size = None, cacheable = False, services = [], outside_sandbox = False, **kwargs):
     """An sh_test of src, run under //bazel/sh:deadline.sh when deadline is given.
 
     With a deadline, the test's src is deadline.sh, which runs src (put in data) with args,
@@ -207,7 +207,8 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
 
     With services, src is `<name>_run` under a service_test that starts and healthchecks the
     servers and gives src their URLs, as harness_test's services do; the deadline then bounds the
-    servers' startup and cleanup too, and the public test takes service_test_tags' tags.
+    servers' startup and cleanup too, and the public test takes service_owner's tags
+    (bazel/go/services.bzl): service_test_tags', or with outside_sandbox its own.
 
     Args:
       name: the test's name.
@@ -220,13 +221,17 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
       size: the test's size, if it gives one.
       cacheable: opt out of automatic external tagging for this target only.
       services: the servers the target starts for src (bazel/go/services.bzl); none by default.
+      outside_sandbox: keep a service owner's sandbox exits, for tests that read what no sandbox
+        holds (bazel/go/services.bzl's service_owner); it takes services.
       **kwargs: passed to sh_test.
     """
     if REQUIRES_DOCKER in (tags or []) and not (kwargs.get("env") or {}).get("LEGION_TEST_IMAGES"):
         fail("%s: a %s test runs with-tools.sh, which loads its images before it; a Go test, a bun_test and a tool_harness_test take images" % (name, REQUIRES_DOCKER))
     if services:
-        _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, kwargs)
+        _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, outside_sandbox, kwargs)
         return
+    if outside_sandbox:
+        fail("%s: outside_sandbox keeps a service owner's sandbox exits, and it names no services" % name)
     tags = test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable)
     if deadline == None:
         sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = size, **kwargs)
@@ -246,7 +251,7 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
         **kwargs
     )
 
-def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, kwargs):
+def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, outside_sandbox, kwargs):
     """deadline_test with services: src as `<name>_run`, the test of a service_test, the
     service_test under deadline.sh when a deadline is given (service_deadline_test). The runner is
     named as go_test's service path names its own, so a package's `<name>_inner` stays free."""
@@ -264,8 +269,9 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         **kwargs
     )
     # test_tags first: a target tagged with a sandbox exit stays external unless it is cacheable,
-    # and service_test_tags then drops only the exits (bazel/go/services.bzl says why).
-    public_tags = service_test_tags(test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable))
+    # and service_owner then drops only the exits, unless it stays outside_sandbox.
+    owner = service_owner(target, test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable), env_inherit, outside_sandbox)
+    public_tags = owner.tags
     service_name = name + "_service" if deadline != None else name
     service_test(
         name = service_name,
@@ -274,7 +280,7 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         env = env | given,
         data = data,
         args = args,
-        env_inherit = env_inherit,
+        env_inherit = owner.env_inherit,
         tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
         timeout = None if deadline != None else timeout,
         size = None if deadline != None else size,
@@ -449,18 +455,17 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     reads off every test whose src is runner), holds the runner and data. The
     service_test (with a deadline, the manual `<name>_service`, which the public timed_service_test
     `<name>` bounds) carries args, env with each server's URL beside it (service_env, whose refusal
-    names caller), the run attributes and the public tags: the owner runs in the sandbox under
-    block-network, without the sandbox exits (service_test_tags). test_tags comes first, so a target
-    tagged with an exit keeps its external (bazel/go/services.bzl's service_test_tags says why). A
-    requires-docker owner is refused (docker_images_check): block-network's namespace of its own
-    cannot reach Docker.
+    names caller), the run attributes and the public tags, service_owner's (bazel/go/services.bzl):
+    the owner runs in the sandbox under block-network, without the sandbox exits. test_tags comes
+    first, so a target tagged with an exit keeps its external (bazel/go/services.bzl's
+    service_test_tags says why). A requires-docker owner is refused (docker_images_check):
+    block-network's namespace of its own cannot reach Docker.
 
     An owner outside_sandbox, whose runner reads what no sandbox holds (dispatch_build_test's that
-    prepares a build from the checkout's git history with the host's go), keeps the tags test_tags
-    gives the target, its sandbox exits and external among them, and takes no block-network. As an
-    external test does, it inherits the job's PATH; it inherits none of the job's server URLs, since
-    it starts its own. svcinit starts them on the host's loopback and holds each port it assigned
-    until the server binds it (bazel/go/services.bzl's SANDBOX_EXITS).
+    prepares a build from the checkout's git history with the host's go), keeps its sandbox exits
+    and external, takes no block-network, and inherits the job's PATH but none of its server URLs
+    (service_owner). svcinit starts its servers on the host's loopback and holds each port it
+    assigned until the server binds it (bazel/go/services.bzl's SANDBOX_EXITS).
     """
     docker_images_check(caller, tags, [], services)
     given = service_env(caller, services, env)
@@ -473,11 +478,8 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
         tags = ["manual", "ci-service-inner"] + inner_tags,
         **kwargs
     )
-    if outside_sandbox:
-        public_tags = test_tags(tags, cacheable = cacheable)
-        env_inherit += [key for key in ["PATH"] if key not in env_inherit]
-    else:
-        public_tags = service_test_tags(test_tags(tags, cacheable = cacheable))
+    owner = service_owner(caller, test_tags(tags, cacheable = cacheable), env_inherit, outside_sandbox)
+    public_tags = owner.tags
     run_attrs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
     service_name = name + "_service" if deadline != None else name
     service_test(
@@ -487,7 +489,7 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
         env = env | given,
         data = data,
         args = args,
-        env_inherit = env_inherit,
+        env_inherit = owner.env_inherit,
         tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
         **run_attrs
     )
