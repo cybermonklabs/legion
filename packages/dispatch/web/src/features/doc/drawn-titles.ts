@@ -6,7 +6,7 @@ import type {
 } from "@legion/proof-editor/reference-titles";
 
 import type { ReferenceTarget } from "../../api/types";
-import { statusGlyphElement } from "../../components/status-glyph";
+import { statusGlyphElement } from "../../components/list/status-glyph";
 import { issueReferenceName } from "../refs/issue-reference-name";
 import type { ReferenceName as PlainReferenceName } from "../refs/markdown-engine";
 import type { SeededNames } from "../refs/plain-text";
