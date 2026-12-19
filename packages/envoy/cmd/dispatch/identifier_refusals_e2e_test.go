@@ -49,7 +49,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -2214,7 +2213,7 @@ func newIdentifierSharedRig(t *testing.T, issuerBin string) *identifierSharedRig
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
 	})
-	githubKey, githubPEM := githubapptest.Key(t)
+	githubKey, githubPEM := githubtest.Key(t)
 
 	return &identifierSharedRig{
 		pool:              authority.Pool(),

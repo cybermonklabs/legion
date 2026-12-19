@@ -254,7 +254,10 @@ func TestPermanentJobsReasonKeepsItsOutcome(t *testing.T) {
 		})
 	}
 
-	t.Run("pull-request-reason-unchanged", func(t *testing.T) {
+	// The pull request's reason is the tested main's to word: the change refuses no part of it and
+	// prepares none of it, so the row keeps the fetch error's text byte for byte, a lone carriage
+	// return in GitHub's body included.
+	t.Run("pull-request-reason-is-the-fetch-error-byte-for-byte", func(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		seedDeliverySettings(t, ctx, pool)
@@ -270,15 +273,23 @@ func TestPermanentJobsReasonKeepsItsOutcome(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"message":"Not` + "\r" + `Found"}`))
 		})
-		if err := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).reconcilePartialPullRequests(ctx); err != nil {
+		reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+		_, fetchErr := FetchPullRequest(ctx, reconcile.clock, reconcile.github, "acme", "widgets", 71)
+		if !errors.Is(fetchErr, ErrPullRequestNotFound) || !strings.Contains(fetchErr.Error(), "Not\rFound") {
+			t.Fatalf("FetchPullRequest = %v, want ErrPullRequestNotFound carrying GitHub's body", fetchErr)
+		}
+		if err := reconcile.reconcilePartialPullRequests(ctx); err != nil {
 			t.Fatalf("complete the partial rows: %v", err)
 		}
 		pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 71))
 		if err != nil {
 			t.Fatalf("read the pull request: %v", err)
 		}
-		if pr.UnfetchableReason == nil || !strings.Contains(*pr.UnfetchableReason, "not found or gone") || strings.Contains(*pr.UnfetchableReason, "Found\"") {
-			t.Errorf("unfetchable_reason changed from its fixed wording")
+		switch {
+		case pr.UnfetchableReason == nil:
+			t.Errorf("unfetchable_reason is null, want the fetch error's text %q", fetchErr.Error())
+		case *pr.UnfetchableReason != fetchErr.Error():
+			t.Errorf("unfetchable_reason = %q, want the fetch error's text %q", *pr.UnfetchableReason, fetchErr.Error())
 		}
 	})
 }
