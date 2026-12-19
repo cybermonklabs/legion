@@ -2,9 +2,11 @@
 //
 // The session a `dispatch` command acts as under the host that runs it, with the session's state
 // directory, and the Dispatch it reads there (`hostSessionDirectory`, `hostedDispatch`), or, where
-// no host runs `dispatch api`, the Dispatch it reads from the environment alone
-// (`unhostedDispatch`); `dispatch-cli.ts` takes each from here. Neither `dispatch-cli.ts` nor
-// `api.ts` is imported here, so neither import is a cycle.
+// no host runs a command that also runs with none (`DispatchCommand.hostless`, table.ts), the
+// Dispatch it reads from the environment alone (`unhostedDispatch`); and the session a spec
+// command's call acts as either way, with the Dispatch its call and its dry run read
+// (`callSession`, `callDispatch`, `dryRunDispatch`). `dispatch-cli.ts` takes each from here.
+// Neither `dispatch-cli.ts` nor `api.ts` is imported here, so neither import is a cycle.
 
 import { brokerRouteConfigured } from "../broker-credential";
 import {
@@ -15,7 +17,7 @@ import {
 } from "../dispatch-config";
 import type { DispatchHost } from "../dispatch-cwd";
 import { sessionDirectory } from "../dispatch-session-directory";
-import type { EnvoyConfig } from "../envoy-config";
+import type { EnvoyConfig, SectionOff } from "../envoy-config";
 import { messageFor } from "../errors";
 import {
   handedConfigFile,
@@ -26,8 +28,8 @@ import {
 
 const HOSTS = ["omp", "claude", "codex"] as const satisfies readonly DispatchHost[];
 
-/** What `dispatch api` refuses with, where it has no host, when the environment names no
- *  Dispatch or no credential for it. */
+/** What a command refuses with, where it has no host, when the environment names no Dispatch or
+ *  no credential for it. */
 const NO_DISPATCH =
   "no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)";
 
@@ -170,13 +172,16 @@ function namesNoCredential(env: DispatchEnvironment): boolean {
 }
 
 /**
- * Dispatch as `dispatch api` reads it where no host is found (`commandHost`), as in a GitHub
- * Actions job: from the environment alone, reading no envoy.json, its broker trade naming the
- * session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION, else the session the job entry
- * fixes; or the usage error the command refuses with, each word of it the command's own.
+ * Dispatch as a command that also runs with no host (`DispatchCommand.hostless`) reads it where
+ * no host is found (`commandHost`), as in a GitHub Actions job or a program a systemd timer
+ * starts: from the environment alone, reading no envoy.json, its broker trade naming the session
+ * of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION, else the session the job entry fixes or
+ * the device login names; or the usage error `dispatch <command>` refuses with, `command` being
+ * the name the command is called by (`commandName`), each word of it the command's own.
  */
 export async function unhostedDispatch(
-  env: DispatchEnvironment
+  env: DispatchEnvironment,
+  command: string
 ): Promise<{ readonly config: ActiveDispatchConfig } | { readonly problem: string }> {
   const resolution = await dispatchSettings(env, NO_FILE, {
     session: env.DISPATCH_SESSION_ID,
@@ -189,7 +194,86 @@ export async function unhostedDispatch(
   return {
     problem:
       tokenFilesSet(env) === undefined && (env.DISPATCH_URL === undefined || namesNoCredential(env))
-        ? `dispatch api was not called: ${NO_DISPATCH}`
-        : `dispatch api was not called: dispatch config: ${resolution.error ?? resolution.notice}`,
+        ? `dispatch ${command} was not called: ${NO_DISPATCH}`
+        : `dispatch ${command} was not called: dispatch config: ${resolution.error ?? resolution.notice}`,
   };
+}
+
+/**
+ * The session a spec command's call acts as. Under a host it is that host's session, with its
+ * state directory and the envoy.json the host's plugin chose (`hostSessionDirectory`). Where no
+ * host runs a command that also runs with none (`DispatchCommand.hostless`), it is the session
+ * `DISPATCH_SESSION_ID` names, if any, which its broker trade names too, with no state directory
+ * and no envoy.json: Dispatch is read from the environment alone and no session's state is kept.
+ */
+export type CallSession =
+  | Exclude<HostSessionDirectory, { readonly problem: string }>
+  | {
+      readonly host: undefined;
+      readonly sessionId: string | undefined;
+      readonly file: undefined;
+      readonly dir: undefined;
+    };
+
+/** The session a spec command's call acts as ({@link CallSession}): with no host where `hostless`
+ *  is true, else the session of the host `hostName` names, or the usage error the command refuses
+ *  that host's session with (`hostSessionDirectory`). */
+export function callSession(
+  hostless: boolean,
+  hostName: string | undefined,
+  env: Readonly<Record<string, string>>
+): CallSession | { readonly problem: string } {
+  if (!hostless) return hostSessionDirectory(hostName, env);
+  return { host: undefined, sessionId: env.DISPATCH_SESSION_ID, file: undefined, dir: undefined };
+}
+
+/** Dispatch as the call reads it where `session` runs it, read now: from the envoy.json its host's
+ *  plugin chose (`hostedDispatch`), else from the environment alone (`unhostedDispatch`), whose
+ *  refusal names `command`, the name the command is called by. */
+export async function callDispatch(
+  session: CallSession,
+  env: DispatchEnvironment,
+  options: { readonly cwd: string; readonly command: string }
+): Promise<HostedDispatch> {
+  return session.file === undefined
+    ? { warnings: [], ...(await unhostedDispatch(env, options.command)) }
+    : await hostedDispatch(session.file, env, { cwd: options.cwd, session: session.sessionId });
+}
+
+/** Why the session's Dispatch is off, in the words a dry run's step is refused with. */
+function dispatchOffText(off: SectionOff): string {
+  return off.error === null ? off.notice : `dispatch config: ${off.error}`;
+}
+
+/** Dispatch as a dry run's step asks it, where `session` runs the call: its configuration, or
+ *  why it is off, with the lines its read prints first, each `dispatch: ` and a file the read found
+ *  and did not read. `command` is the name the command is called by, which the refusal of a
+ *  missing Dispatch or credential names where no host runs it (`unhostedDispatch`). */
+export async function dryRunDispatch(
+  session: CallSession,
+  env: DispatchEnvironment,
+  options: { readonly cwd: string; readonly command: string }
+): Promise<
+  { readonly warnings: readonly string[] } & (
+    | { readonly config: ActiveDispatchConfig }
+    | { readonly off: string }
+  )
+> {
+  if (session.file === undefined) {
+    const resolved = await unhostedDispatch(env, options.command);
+    return "problem" in resolved
+      ? { warnings: [], off: resolved.problem }
+      : { warnings: [], config: resolved.config };
+  }
+  const { file } = session;
+  const resolved = await sessionDispatchSettings(file, env, {
+    cwd: options.cwd,
+    session: session.sessionId,
+    tokenFiles: true,
+  });
+  const settings = resolved.dispatch;
+  const warnings = resolved.warnings.map((warning) => `dispatch: ${warning}`);
+  return settings.enabled
+    ? { warnings, config: settings }
+    : { warnings, off: file.path === null ? file.error : dispatchOffText(settings) };
 }

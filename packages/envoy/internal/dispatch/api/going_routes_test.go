@@ -191,6 +191,19 @@ func seedGoingProject(t *testing.T, handler http.Handler, project string) (strin
 	}](t, issue).Key, title
 }
 
+// TestTheShortAnswersWindowStaysAt30SecondsUntilItsLimitsShip: a run of the short answer lasts its
+// whole window on s.detached, which shutdown waits for with no bound, and nothing limits how many
+// runs one person starts or how many streams poll them. A window past 30 s needs those limits
+// first: shutdown that ends each run in flight, one run for each person and 32 at once, and the
+// stream ending with the server's lifetime. The pull request that ships them raises the window and
+// changes this test.
+func TestTheShortAnswersWindowStaysAt30SecondsUntilItsLimitsShip(t *testing.T) {
+	t.Parallel()
+	if contracts.GoingRunWindow > 30*time.Second {
+		t.Fatalf("contracts.GoingRunWindow is %v: a window past 30 s ships with the limits it needs (shutdown ending runs in flight, one run for each person, 32 at once, streams that end with the server), and this build has none of them", contracts.GoingRunWindow)
+	}
+}
+
 // The POST records the question and answers its run, and the answer that runs behind it reaches
 // the record: the words, the hits of the project's own search and each hit's text are what the
 // answerer is given, and every frame it emits is stored in order, the last of them ending the

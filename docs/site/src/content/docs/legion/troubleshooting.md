@@ -466,7 +466,7 @@ Check, in order:
    ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
 
    Each waiting issue's `waitingLine` says where it stands and why.
-   `priority` gives the decision's band under priority first, not the issue's own priority.
+   `priority` gives the decision's band, not the issue's own priority, and only in a decision of a Dispatch release before the one board order.
    `partPlace` and `partLength` count within the same band and part.
    `holdsSlot` is true when the issue already holds a slot.
    The entry carries `since` for returned work, or `ownRank` and `rootKey` for a new start.
@@ -475,13 +475,18 @@ Check, in order:
    the `admission:` counts, each line reading `<KEY> <place> of <N>, <part>: <reason>`, and then
    `and <N> more`. It prints `waiting line: none` while nothing waits, and `waiting line: the
    daemon sent no reasons at this caller's contract` where the daemon served this caller no
-   sentence. Dispatch's delivery rank decides the order.
+   sentence.
+   Dispatch's delivery rank decides the order: one board order across projects, where no
+   priority and no project orders an issue.
    Within each band, returned work stands before new starts, oldest first.
-   Under board rank alone, there is only one band and `waitingLine.priority` is absent.
+   Dispatch decides one band, `board_rank_alone`, and `waitingLine.priority` is then absent; only
+   a Dispatch release before the one board order decides priority bands.
    Check `admission.rank.unread` or the `rank:` line if the daemon starts nothing from the line.
-   The daemon waits for a current decision from Dispatch before it starts an issue from the line.
-   It does not wait where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`.
-   It then starts the line in the order it used before that release, priority first, and logs `delivery rank fallback` at each read.
+   While Dispatch's decision is not current, the daemon asks Dispatch for a new decision.
+   It still starts the issues that the last decision ranks, in that decision's order.
+   It starts no issue that the last decision does not rank.
+   Where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`, the daemon still starts the line, in the order it used before the reader release, priority first.
+   It logs `delivery rank fallback` at each such read.
 
 5. **GitHub refuses its branch.** Before the architect starts, the daemon creates the issue's
    branch, `legion/<KEY>`, on GitHub in the issue's recorded repository at its recorded default
@@ -542,7 +547,7 @@ opened. While the root stands in the line, `waitingLine` on the
 issue gives its place in the line and the line's length, its `part` `returned`,
 its `kind` `answered`, its `holdsSlot` true and a `reason` saying a person answered it and that it holds
 its slot already, and its `why.state` is `waiting`.
-`waitingLine.priority` gives the decision's band only under priority first.
+`waitingLine.priority` gives the decision's band only in a decision of a Dispatch release before the one board order.
 If the last decision does not rank the root, such as when it was answered after that decision's read, the root waits behind the issues the decision ranks until the daemon reads the next decision,
 and the root's `reason` says that Dispatch's last delivery rank decision does not rank it, so it waits behind the issues that decision ranks.
 If no decision ranks the line, the daemon lists the waiting issues but starts none of them from the line, this resume included,
@@ -610,7 +615,9 @@ root's own version. `basis` names the ancestor `issue`, its `artifactId`, the ap
 the `approver` and `approvedAt`, and `approvedVersion` is the root's version that its architect
 registered. A step that reads `pending_on_basis` is closed until a person approves the ancestor's
 version that `basis` names; `basis.askId` is the open approval request, so read that request on the
-ancestor, not an approval request on the root. On a root, `treeRuns` says whether its tree runs:
+ancestor, not an approval request on the root. A root that leaves the workflow ends the wait. The
+daemon then drops the read of the request it had queued, and a read that runs after the wait ended
+reads nothing of Dispatch. On a root, `treeRuns` says whether its tree runs:
 `false` on a root that lingers, or that waits in the line for its tree to open after a
 re-admission, whatever its architect's claim reads.
 
@@ -755,12 +762,14 @@ JSON log names the issue and the root on each of these lines but one, which the 
   set to `todo` already, so no controller is told, and its architect's start names the decision.
   The daemon keeps the decision under the issue it was made on, so the architect it is owed to is
   the one of the tree that issue stands in now: a child handed over into a tree of its own, an
-  orphaned child and a queued root adopted into a live tree each take what was decided on them
-  with them. It is kept until the one start or catch-up that names it has told an architect of
-  that tree — a catch-up at its publish, a start's task at the moment the turn that takes it
-  starts — and one that reaches no architect hands it to a fresh catch-up of that tree's current
-  architect (`outbox start finished without giving its claim the task; the decisions it named are
-  handed over`), or leaves it for the next start while the tree is parked.
+  orphaned child, a queued root adopted into a live tree, and a member of a closed or a parked
+  tree that a release adopts (a parked tree's member with every issue of that tree beneath it)
+  each take what was decided on them with them. It is kept until the one start or catch-up that
+  names it has told an architect of that tree — a catch-up at its publish, a start's task at the
+  moment the turn that takes it starts — and one that reaches no architect hands it to a fresh
+  catch-up of that tree's current architect (`outbox start finished without giving its claim the
+  task; the decisions it named are handed over`), or leaves it for the next start while the tree
+  is parked.
 - `supervise: the root of this task's tree has no architect to hear it; the task stays pending`: a
   root architect's start task met a parked, lingering or waiting tree. It is sent when the tree's
   next start runs; nothing to do.
@@ -1706,11 +1715,65 @@ Under tmux the `jj` in the state directory's `bin/` does, or the image's wrapper
 
 **The adoption sets the author of `@`.**
 Before the daemon sends a phase task to a role that commits in that phase, it asks that role's shim to adopt the shared working copy under the role's App identity.
-The shim runs `jj log` on `@`, which snapshots the working copy.
-Then it runs `jj metaedit --update-author` on an `@` that has no description, or `jj new` on an `@` that has one.
+First the shim takes the lock of the working copy it adopts, and holds it until its last jj command has ended.
+In the issue's own working copy that is the workspace lock, `.jj/legion-workspace.lock`; in the working copy of a task's own branch, beside the issue's, it is the lock of that working copy, the file `<task's working copy>.lock` beside it, under which the adoption runs that working copy's provision, so the shim takes it before it makes or brings up to date that working copy.
+The shim's read of the work the workspace holds, which a pod update round and an idle release ask for, and its start at the branch hold the issue's workspace lock, so no two of the three run at once in the issue's working copy, in any role's shim of the workspace.
+The read also records each task's working copy, and only tries each task's lock: where an adoption holds it, the read is refused rather than waiting for it.
+A refused read is a read that could not be made, and what follows depends on what asked for it.
+An idle release declines and keeps the pod, tells nobody, records the pod as held, and reads again an hour later.
+An update round over a drift that the pod's roles can keep working under ends with no replacement and keeps the pod, and the daemon tells the issue's architect.
+An update round over a drift that breaks the pod replaces the pod whatever its read found, a refused read included, and tells the issue's architect what the replacement took.
+A frame that finds its lock held writes one line to the shim's log, `the adoption waits for the workspace lock`, `the workspace read waits for the workspace lock` or `the start at the branch waits for the workspace lock` (in a task's working copy, `the adoption waits at most <time>: Another holder keeps the lock of the working copy <dir>`), and a wait that lasts the frame's whole budget refuses the frame, naming the lock and the wait.
+The daemon sends a refused adoption again at its next sweep, as it does every refused adoption.
+Next the shim waits until jj's own working-copy lock, `.jj/working_copy/working_copy.lock`, is free, so that a jj command that is taking a snapshot of the workspace commits first.
+A wait writes `the adoption waits for jj's working-copy lock` to the shim's log, and a wait that lasts the whole budget refuses the adoption, naming that lock and the wait.
+Then the shim reads whether the working copy is stale, without snapshotting it.
+It compares the operation and the tree that the working copy recorded (`jj debug working-copy`) with the repository's head operation and the tree of `@`, as jj's own check does.
+The working copy is fresh where the recorded operation is the head, or where the recorded tree is the tree of `@` and the recorded operation still loads, however far the head has moved past it; it is stale where the two trees differ.
+A working copy whose recorded operation a `jj op abandon` removed, so that the operation is a sibling of the head, also reads fresh by its tree: the adoption answers success, and the role's next jj command fails with jj's own error that the working copy "seems to be a sibling" of the head and to run `jj op integrate`, which the role runs, as jj says.
+The shim runs no update there, because `jj workspace update-stale` would repair that working copy by moving the edits into a divergent commit, off the disk.
+Once `jj util gc` has also deleted that operation, jj fails every ordinary command with `Could not read working copy's operation` and hints at `jj workspace update-stale`, which recovers the working copy with the edits kept on disk.
+The shim reads that working copy as stale: where the two trees are equal, it reads the recorded operation (`jj --ignore-working-copy op show <operation> --no-op-diff`), and jj answers `No operation ID matching`.
+Only on a working copy that this check reads as stale does the shim run `jj workspace update-stale`, which snapshots the working copy.
+Where the check cannot be read, because one of its jj commands failed or printed what the shim does not parse, the shim runs no update and refuses the adoption, and the daemon sends the task again at its next sweep.
+The refusal names the check, before or after the adoption's change, and the jj command, and the shim's log says the same in one line that starts `warning: the freshness check`.
+An update there could take the edits off the disk: after an adoption's change that wrote an operation, and until the role's next jj command, `@` was rewritten after the operation that the working copy recorded, and jj finds that working copy fresh while its tree is kept.
+On a stale working copy, the update leaves the edits that no jj command recorded in a commit of `@`'s change that is not checked out: `@`'s change is then divergent, and those edits are no longer on disk.
+The shim names each such commit in its answer (`editsCommits`) and in one line of its log.
+The daemon records the commit on the role's claim, and every prompt it sends that role names the commit and says that the edits are there, until a turn takes one of those prompts.
+So a later send of the same task names it, and so does the next task when that task is dropped or replaced before any prompt of it reaches the agent.
+A role restores the edits from that commit, which `jj show <commit>` prints.
+Where the recorded operation no longer loads, the update instead makes a commit on `@` described "RECOVERY COMMIT FROM `jj workspace update-stale`", checks it out without writing a file, and takes the files on disk into it, so the edits stay on disk and the shim names no commit.
+The diff of that commit is the disk measured against `@`, so where another workspace had rewritten `@`, the diff also takes that rewrite back, as jj's description of the commit warns.
+That commit has a description, so the change that follows is `jj --ignore-working-copy new` on it, and the role finds its edits in `@-`, the recovery commit.
+Next the shim runs `jj --ignore-working-copy log` on `@`, which takes no snapshot either.
+Then it runs `jj --ignore-working-copy metaedit --update-author` on an `@` that has no description, or `jj --ignore-working-copy new` on an `@` that has one.
+These commands take no lock of jj's, which is why the shim takes the two locks above.
+After that change the shim waits for jj's working-copy lock again and reads again whether the working copy is stale.
+The adoption is done when the working copy reads fresh and `@` has no description and has the role's identity as its author, which both changes make.
+Otherwise a jj command wrote while the adoption ran.
+A jj command that another workspace ran can leave the working copy stale.
+A jj command that snapshots this workspace, and that loaded the repository before the change and committed after it, made an operation beside the change's, and jj merges the two at its next command.
+`@`'s change is then divergent, and `@` is one of its commits: the change's commit, while the working copy recorded the snapshot's tree, which reads stale; the snapshot's commit, which still has the author it had before; or, after `jj new`, the described commit.
+So the shim runs the adoption again (the update of a stale working copy, the read and the one change), at most three times in all within its budget, and then refuses, naming what its last check found.
+When the snapshot's commit already holds the edits, the update has nothing new to snapshot and takes the edits off the disk, so the shim names that commit as well.
+Where the merge left the commit that the adoption's change wrote beside `@`, that commit stays: it holds no edit of its own, since the metaedit's commit has the tree that `@` had before the adoption and the commit of `jj new` is empty, and the role can abandon it (`jj abandon <commit>`).
+The merge writes no git `HEAD`, so after `jj new` git's `HEAD` can still name the described commit as it was before the snapshot rewrote it.
+So when the change is done, the shim also reads the head operation (`jj --ignore-working-copy op log -n1`): where it is a merge, or an operation whose parent is not the head that the change started from, another jj command wrote beside the change.
+Then the shim runs `jj --ignore-working-copy metaedit --force-rewrite -r @`, which keeps the tree, the author and the description of `@` and has jj point git's `HEAD` at the parent of `@`, and checks once more, within the same three rounds.
+An adoption that no other jj command overlapped runs no such rewrite.
 The metaedit fills an author that is empty: an `@` that jj makes with no identity has an empty author.
 `jj git push` refuses such a commit, unless the push step first gives it the author of the role that its `Legion-Role` trailer names.
 An adoption can also make one role the author of edits that another role left in `@`.
+
+**A role's own jj command can still overlap the adoption.**
+A jj command that the role runs itself, in a background job or a subagent's shell, can load the repository before the adoption's change and take jj's working-copy lock only after the shim's last check.
+It then commits its snapshot beside the change after the adoption has answered, and nothing that the adoption reads can see it.
+The role's next jj command reports `The working copy is stale`, or `jj log` shows `@` as divergent.
+For a stale working copy, the role runs `jj workspace update-stale`.
+The edits that were on disk are then in the commit of `@`'s change that is not `@`: `jj log -r @ -T change_id` prints the change id, `jj log -r 'change_id(<id>)'` lists both commits, and `jj show <commit>` prints the edits.
+For a divergent `@` that reads fresh, the edits are in `@`, and the other commit is the adoption's change, which the role reads with `jj show <commit>` and can abandon.
+The daemon's own read of the workspace no longer causes this, since it holds the workspace lock that the adoption holds.
 
 **Which tasks adopt the working copy.**
 The daemon adopts only for a task that names a phase, and only for the role that owns that phase and commits in it (`plan.Deployment.CommitsInPhase`, read with the role the issue's plan defines):
@@ -1748,15 +1811,15 @@ These tasks adopt nothing:
 
 Notices, hooks, merge-forward messages and phase reminders reach the agent through Envoy or through its plugin, not as a task, so they adopt nothing either.
 
-**Adoption and branch starts wait for other claims that hold adoption in their working copy, for background work there, and for the agent's own turn.**
+**Adoption and branch starts wait for other claims that hold adoption in their working copy, for the waiting claim's own background work, and for the agent's own turn.**
 A phase task adopts the working copy of its task: the issue's own for the first task of a plan, and for each other task the copy of the task's branch, `legion/<KEY>.<slug>`.
 A task that must start the working copy at its issue's branch (`Delivery.StartAt`) waits the same way as a task that adopts it, even if it adopts no identity.
 The daemon holds either task while another claim of the same issue holds adoption in that working copy: while that claim is in a turn there, unless it is an architect, or while a prompt is on its way to it there.
 An architect's live turn alone does not hold another claim's adoption, so the architect can stay active while a phase worker runs.
-An architect's send in flight and any background work that the architect reports still hold adoption.
+An architect's send in flight still holds adoption.
 A review claim, the reviewer's or that of a role of type review that the deployment or the issue's plan defines (the plan's type decides for a name both define), works in the same working copy as its task's other roles, so its turn and its send in flight hold adoption too, though its own phase task adopts nothing.
 A claim's agent works in the copy of the last phase task whose prompt it took, and its turns and jobs stay there after that task ends.
-Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
+Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns hold every working copy of the issue.
 So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
@@ -1766,10 +1829,12 @@ The daemon queues no further turn-hold notice for that delivery while the task r
 
 The notice does not release the hold.
 After the holding turn or send ends, the daemon runs the adoption or branch start and sends the task at its next decision, unless another hold remains.
+The end of another claim's turn wakes the waiting claim, so the task goes between that claim's turns.
 
-The daemon also holds adoption or a branch start while a live claim of the issue that may work in that copy reports background work running, and while the waiting claim itself reports it, in any copy.
+The daemon also holds adoption or a branch start while the waiting claim itself reports background work running, in any copy.
+Another claim's background work does not hold it: that work can run for hours while its claim takes turn after turn, and the task would have no moment to go in.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
-After a turn ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
+After a turn of the waiting claim ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.
 This wait does not protect against work the session never reports.
 For example, Claude Code may send no report after `StopFailure` or a `Stop` report timeout.
@@ -1777,10 +1842,12 @@ For example, Claude Code may send no report after `StopFailure` or a `Stop` repo
 When a running report reaches `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.
 It uses the stored report time, including after a daemon restart.
 The notice does not release the hold.
-End the job in the reporting session, or ask the controller to stop or retry that claim.
+End the job in the waiting claim's session, or ask the controller to stop or retry that claim.
 
-Before the adoption, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
+Before the adoption or start at the branch, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
 An agent that answers yes is recorded in a turn, and the end of that turn sends the task.
+A hold for another claim's turn or send that lasts more than 10 minutes is also told to the issue's architect once, in a `worker-stalled` notice, as the log lines below describe.
+A hold for background work gets no such notice.
 
 **The daemon's log shows what each adoption did.**
 Each line carries the `claim` attribute, whose value is `legion-<project>-<key in lower case>-<role>`, for example `legion-widgets-widgets-12-implementer`.
@@ -1790,8 +1857,10 @@ Read the log of the daemon's pod under Kubernetes, or the output of `legion star
 ```sh
 kubectl -n <namespace> logs <the daemon's pod> > daemon.log
 grep -i '<KEY>-' daemon.log | grep -e 'adopted for the phase task' \
-  -e 'rather than adopt the working copy' -e 'refused to adopt the working copy' \
-  -e 'lost to the transport' -e 'for an earlier prompt of this phase task'
+  -e 'rather than adopt or start the working copy' -e 'waited more than 10 minutes' \
+  -e 'left the edits no jj command had recorded' -e 'refused to adopt the working copy' \
+  -e 'lost to the transport' -e 'for an earlier prompt of this phase task' \
+  -e 'a daemon restart before that loses them'
 ```
 
 `kubectl logs` gives only the log file that the node keeps now, for the daemon's pod that runs now.
@@ -1802,26 +1871,67 @@ A search that finds no line for a time before the first line does not show that 
 
 - `supervise: the working copy was adopted for the phase task` is one adoption that the shim answered `ok`.
   It names the `claim`, the `delivery`, the `phase`, the App's git name as `identity`, and, as `took` in nanoseconds, how long the daemon's call to adopt took: the daemon's own check of where the claim's process runs, then the round trip to the shim and back, with the shim's own work inside it.
+  Where the shim brought a stale working copy up to date, it also names `editsCommits`, the commits that hold the edits no jj command had recorded.
   The release that carries cybermonklabs/legion#3971 is the first to write this line.
 
-- `supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share` is a phase task that waits.
+- `supervise: a claim of this issue is in a turn; the phase task waits rather than adopt or start the working copy they share` is a phase task that waits.
   `inTurn` names the claim whose turn or send holds it, and `branch` the branch of the working copy the task waits to adopt.
-  `supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records a turn or send hold at its notice limit.
+  `supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt or start the working copy` records a turn or send hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
 
-- `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share` records the start of a background hold for a delivery and holder.
+- `supervise: the adoption brought a stale working copy up to date and left the edits no jj command had recorded in a commit; the task names it` is an adoption whose update left edits in a commit.
+  It names the task as `delivery`, the `issue` and `editsCommits`.
+  The line is written before the adoption's own outcome, so a refused adoption writes it too.
+  The claim keeps the commit until a turn takes a prompt that names it, so the next prompt that the claim is sent names the commit, whichever task that prompt carries, unless the daemon restarts before the claim's row holds the commit, as the Error lines below say.
+  When the task has stopped being that send's task during the adoption, the daemon writes `supervise: the adoption left the edits no jj command had recorded in a commit, and the task it was made for is no longer this send's; the claim's next prompt names the commit` at Warn instead.
+
+- `supervise: the store refused a claim write before the claim's row held the commits the adoption left the edits in; the claim carries them and writes them again once its row is read, and a daemon restart before that loses them` is a refused claim write that dropped the commits from the claim that the daemon holds in memory.
+  The daemon writes it at Error for each refused claim write until a write that holds the commits lands, with the `delivery` that the adoption was made for, `editsCommits`, the refused `store` call and its `error`.
+  The claim carries the commits, writes them again once its row is read, and names them in the next prompt that it is sent.
+  A daemon restart before that write loses them, and then no prompt names them: only the daemon's log, where this line names them, and the shim's log do.
+  Where the adoption itself failed after it named the commits and the refusal ended its send, `adoptionError` holds the adoption's error, because no prompt went out and the task counts no send failure.
+  `supervise: a read of the claim's row is owed, so the commits the adoption left the edits in were not written; no prompt names them yet; the claim carries them and writes them again once its row is read, and a daemon restart before that loses them` is the same Error line for an adoption that answered while the daemon waited to read the claim's row after a refused claim write.
+
+- `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt or start the working copy they share` records the start of a background hold for a delivery and holder.
   `background` names the holding claim, `branch` the branch of the working copy the task waits to adopt, and `kinds` the work the session reported, if any.
   `reason` distinguishes reported running work from a missing report near turn end.
-  `supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records the hold at its notice limit.
+  `supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt or start the working copy` records the hold at its notice limit.
   `notice` says whether the daemon queued a notice for the architect.
 
-- `supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it` is a phase task that waits for a turn of its own agent.
-- `supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task` names a turn that belongs to the task.
+- `supervise: a phase task has waited more than 10 minutes behind another claim of its issue in a turn; the issue's architect is told` is a hold for another claim's turn, or for a prompt on its way to one, that has lasted more than 10 minutes.
+  The daemon writes it at Warn, once per hold, with the `delivery`, its `phase`, the `issue`, `holder`, `heldBy`, `heldSince` and `held`.
+  `holder` names the claim that holds the task when the line is written, and `heldBy` is `turn`.
+  The hold keeps its start when the claim that holds the task changes, because the task waits the whole time.
+  A hold for background work between two turn holds neither starts the 10 minutes again nor ends them.
+  A daemon restart starts the 10 minutes again.
+  The issue's architect gets one `worker-stalled` notice that names the held claim, its task, the claim that holds it and what holds it.
+  A turn or send hold can also bring the `worker-background-stalled` notice, when it reaches `worker_background_hours`.
+  Neither notice releases the hold.
+
+- `supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt or start the working copy under it` is a phase task that waits for a turn of its own agent.
+
+- `supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted, started at the branch or sent, and that prompt's result settles the task` names a turn that belongs to the task.
   Before retrying a held prompt, the daemon asks whether the agent is in that prompt's turn.
   If not, the task stays unconfirmed and retries under its original ID.
 
-- `supervise: the shim refused to adopt the working copy; the prompt was never sent` is an adoption that failed, with the shim's own words.
-  The task stays queued, and the refusal counts against the prompt budget of the claim.
+- `supervise: the shim refused to adopt the working copy; the prompt was never sent` is an adoption that failed.
+  The task stays queued and is sent again at the next sweep.
+  The refusal costs the claim no prompt budget, because the shim answered, and the pending task counts it in `sendFailures`.
+  The shim's words name the workspace lock or jj's working-copy lock where its wait for that lock lasted the whole budget, they say that the adoption ran its change three times where jj commands kept writing while it ran, and they name the freshness check and its jj command where that check could not be read.
+  Where the line's `error` holds `shimwire: malformed frame: adopt-working-copy-result`, the reason comes from the daemon's validation of the shim's answer, not from a jj command.
+
+- `supervise: the shim refused to start the working copy at the branch; the prompt was never sent and the delivery waits` is a start of the working copy at the issue's branch that failed, with the shim's own words.
+  The send adopted nothing and sent no prompt.
+  The refusal costs the claim no prompt budget, because the shim answered, and the pending task counts it in `sendFailures`.
+  It also counts as one of the task's answered failures, so when they reach the prompt-failure limit, the issue's architect gets a `worker-stalled` notice that the task keeps failing.
+  The owning architect is also told of the refusal itself, once per task, with the shim's words, in a `next-change-workspace` notice.
+  The task stays queued, and the next sweep, hello, turn end or ready tries the start again.
+
+- `supervise: the daemon's store could not read or write the issue's mark of its start at the branch; the prompt was never sent and the delivery waits` is a send that failed on the daemon's own store, before its adoption and its prompt.
+  The daemon reads the mark before the start at the branch and writes it once the start has run, before the adoption, and `error` says which of the two failed.
+  The failure costs the claim no prompt budget, and the pending task counts it in `sendFailures`.
+  It is no answer of the shim or the agent, so it counts as none of the task's answered failures.
+  The task stays queued; where the shim's hello came while the send was out, the daemon sends the task again at once, and otherwise at the next sweep, hello, turn end or ready.
 
 - `supervise: the prompt was lost to the transport; the delivery waits` is a send that got no answer.
   When its `error` starts `adopt <claim>'s working copy for <identity>`, the daemon asked over the claim's connection, and the call did not succeed.
@@ -1835,6 +1945,29 @@ On a daemon that carries the rule, every adoption line names a phase, and its `c
 
 A daemon from a release before `legion-v20.5.0` (cybermonklabs/legion#2539) adopts the working copy before every task that it sends, and it holds no task for the turn of another role.
 On such a daemon, an update round or a message wake can take the author of the commit that the implementer works on.
+
+**Seven lines in the shim's own log show the adoption's steps.**
+The shim writes them to the role's log: the role's pane under tmux, and under Kubernetes the issue pod's `roles` container, whose lines for one role start `<role>: `.
+The shim's log has no times, so read where each line falls among the lines around it:
+
+```sh
+kubectl -n <namespace> logs <the issue's pod> -c roles | grep '^<role>: ' > role.log
+grep -e 'waits for the workspace lock' -e "waits for jj's working-copy lock" \
+  -e 'warning: the freshness check' -e 'the working copy is stale; bringing it up to date' \
+  -e 'the working copy recorded no longer loads' -e 'left the edits that no jj command had recorded' role.log
+```
+
+- `[worker-shim] the adoption waits for the workspace lock <path>, …`, `[worker-shim] the workspace read waits for the workspace lock <path>, …` and `[worker-shim] the start at the branch waits for the workspace lock <path>, …` are a frame that found the workspace lock held, by another adoption, workspace read or start at the branch of the workspace, and waited for it, at most for the time the line names.
+
+- `[worker-shim] the adoption waits for jj's working-copy lock <path>, which a jj command that snapshots the workspace holds, <where>: …` is an adoption that waited for a snapshot to commit, before its first jj command or before its check after its change.
+
+- `[worker-shim] warning: the freshness check …` is a check, before or after the adoption's change, that could not read what jj printed, or one of whose jj commands failed: the adoption runs no `jj workspace update-stale` and refuses, and the daemon sends the task again at its next sweep.
+
+- `[worker-shim] the working copy is stale; bringing it up to date with jj workspace update-stale` is an update that the check asked for, on a working copy that it read as stale.
+
+- `[worker-shim] the operation the working copy recorded no longer loads; recovering the working copy with jj workspace update-stale, which keeps the edits on disk` is that update on a working copy whose recorded operation jj no longer loads: the edits stay on disk, and after the adoption they are in `@-`, the recovery commit.
+
+- `[worker-shim] bringing the stale working copy up to date left the edits that no jj command had recorded in commit <commit>: they are there, and no longer on disk` names each commit of the answer's `editsCommits`.
 
 **Other paths change an author, and no adoption line shows them.**
 
@@ -1942,10 +2075,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   agent never registered` for an agent that never registered). A prompt retirement waits the same
   way, its error `retire <claim> after <n> prompt failures: launch claim <claim>: bind work of tree
   <tree>: tree cleanup is reserved`, on the Error line of the prompt failure that reached the limit:
-  `supervise: timer` with `timer=turn` for a prompt that started no turn, `supervise: prompt
-  outcome` for a prompt the agent refused, and `supervise: an event failed` with
-  `event=supervise.StreamLateRefusal` for a late refusal. Nothing to do: the lines stop once the
-  tree has closed.
+  `supervise: timer` with `timer=turn`, a prompt that started no turn and drew no answer, the one
+  prompt failure that is charged. Nothing to do: the lines stop once the tree has closed.
 - **`supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging
   nothing`** (WARN) means a launch's spec read something that has not caught up yet: GitHub did
   not answer a reviewer's pull request read, or answered it at another head than the record's, or
@@ -2709,9 +2840,12 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   consumer that is caught up.
 - **`oldest`** (`oldestAt`, `oldestAgeSeconds`) is how long ago the oldest waiting message was
   stored: how long the event at the back of the line has waited. Seconds are normal. Minutes that
-  keep growing are a consumer behind its stream, and once it handles a message stored more than
-  five minutes before, the daemon logs `intake: a durable consumer is behind its stream; …`
-  ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)).
+  keep growing are a consumer behind its stream, and once it handles the first delivery of a
+  message stored more than five minutes before, the daemon logs `intake: a durable consumer is
+  behind its stream; …` ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)). They can
+  also be one event that keeps failing: a retried event keeps the time it was first stored, and the
+  consumer hands on every event stored after it while it waits out its retry, so only that event
+  waits.
 - **`STALLED`** (`stalled`) is messages waiting and none of that consumer's handled for 60
   seconds, since the last one (`lastHandledAt`) or, before the first, since the daemon started.
   The daemon is handling none of them: each delivery fails and is put back to retry (the database
@@ -2737,8 +2871,8 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   daemon applies it again and logs `an intake fact waits and is applied again after its delay` at
   INFO, with `retry_in` and an `error` that names the issue, the role, when the release was marked
   and the deadline. A report sent back to wait is not handled, so the consumer shows `stalled` after
-  60 s when no other wake report is handled in that time. Past 5 minutes it also shows in the
-  warning `intake: a durable consumer is behind its stream; …` with `delivered` above 1. Nothing
+  60 s when no other wake report is handled in that time, and its `oldest` grows past 5 minutes
+  when the release runs that long. Nothing
   to do: it ends when the release ends. A report the release does not end for within 15 minutes is
   dropped with the warning `wake: a wake that came during a release was dropped: the release did not
   end within 15 minutes of the report`.
@@ -3093,15 +3227,16 @@ tells nothing: that completion decides the issue.
   of other subjects. `intake: an earlier release's durable consumer could not be deleted, …`
   is a delete that failed with another error, which the line's `error` names.
 - **`intake: a durable consumer is behind its stream; every event it has not reached yet waits for
-  it`** (a warning with `consumer`, `behindSeconds`, `pending` and `delivered`). The daemon is
-  handling events JetStream stored more than five minutes before; it says so at most once a minute
-  per consumer. `pending` near zero with `delivered` above one is most often one event retried
-  after failures, not a backlog: a retried event keeps the time it was first stored. It can also
-  be a second delivery of one event, which raises `delivered` with no failure of its own ([a
-  handling that outlives its window](#a-handling-that-outlives-its-window)); the line `an intake
-  fact was delivered again and dropped as already applied` is what names one. On the wake
-  consumer it can also be a wake report held for a release, which is expected
-  ([GitHub events wait](#github-events-wait)).
+  it`** (a warning with `consumer`, `behindSeconds`, `pending` and `delivered`, which is always 1).
+  The daemon is handling the first delivery of events JetStream stored more than five minutes
+  before; it says so at most once a minute per consumer. An event delivered again writes no such
+  line, however old: it keeps the time it was first stored, so its age is its own, and the consumer
+  hands on the events stored after it while it waits out its retry. Each failure of such an event
+  writes the warning with `retry_in` and `delivered` instead, and a wait that is no failure writes
+  `an intake fact waits and is applied again after its delay` at INFO
+  ([GitHub events wait](#github-events-wait)); a
+  second delivery of an event that had already applied writes `an intake fact was delivered again
+  and dropped as already applied` ([a handling that outlives its window](#a-handling-that-outlives-its-window)).
   Every event that consumer has not reached waits: on the GitHub consumer a pull request's opened
   or push, on the Dispatch consumer a status change. `legion state`'s `consumer` lines
   (`consumers` in `--json`) show how many wait and how old the oldest is now, and whether the
@@ -3374,16 +3509,22 @@ tells nothing: that completion decides the issue.
   GitHub failing; `this Dispatch does not answer the webhook App check` is a Dispatch older than
   the check: upgrade it. None of these leaves the repository out or stops the daemon.
   For a linked pull request, a failed lookup, including `BROKER_UNAVAILABLE`, leaves its read incomplete rather than refusing it as unserved.
-  The boot queues incomplete reads in the durable outbox even when the link is saved as unserved or unreadable, and failed outbox attempts stay queued on the existing retry backoff.
+  The boot queues incomplete reads in the durable outbox even when the link is saved as unserved or unreadable, and a failed read is made again 1 s later, then twice as long after each failure, up to an hour, and a merge or close of the pull request reads it again at once.
+  A change of the issue's links does not make a failed read again; it reads a new link, and a link saved as unserved or unreadable.
+  A linked pull request's read of an issue out of the workflow ends after its 24th failed attempt, and a gate seed of such an issue at its first failure a day or more after it was queued.
+  Each ends with one ERROR line, `outbox row ends: its issue is out of the workflow and its read kept failing past its bound`, which names the issue, the kind, the bound and the last error.
+  A re-admission reads the links again and seeds its gates again, and a next change reads the links again.
   Once the lookup answers that the App is installed, a retry records eligible pull requests and clears their saved refusals without editing links or restarting again.
   Confirmed `installed:false` and a missing webhook-check route remain deterministic unserved refusals, checked again at a later boot or a change of the issue's links.
 - **`intake: a missing durable consumer is created at the last message it applied`** (an info line
-  with `consumer` and `start`). One of the daemon's durable consumers was gone when the daemon
-  opened it, at boot or when the project's repositories changed (deleted by hand, or its stream
-  recreated), and the daemon created it again starting at the stream time of the last message it
-  applied, so the messages published while it was missing are delivered; the one at `start`,
-  applied already, is dropped as a duplicate. Nothing to do. A consumer the daemon has no applied
-  message recorded for starts at the next message instead, with no line.
+  with `consumer` and `start`), on the fixed names, the default. One of the daemon's durable
+  consumers was gone when the daemon opened it, at boot or when the project's repositories changed
+  (deleted by hand, or its stream recreated), and the daemon created it again starting at the
+  stream time of the last message it applied, so the messages published while it was missing are
+  delivered; the one at `start`, applied already, is dropped as a duplicate. Nothing to do. A
+  consumer the daemon has no applied message recorded for starts at the next message instead, with
+  no line. On fresh names (`consumer_names: fresh`) a missing consumer is made again under a
+  new name at the start its `intake_consumers` row proves, never by time, with no line.
 - **`intake: a missing durable consumer's last applied message is older than the stream's first
   message; …`** (a warning with `consumer`, `start` and `stream_first`). The stream keeps 72 hours
   of messages, and the last message the consumer applied is older than the oldest it still holds.
@@ -3393,6 +3534,64 @@ tells nothing: that completion decides the issue.
   missed: the daemon applied none of them, and nothing replays them, so an issue one of them would
   have moved waits for its next event, or for the daemon's own read of its pull request at that
   issue's next handoff.
+- **`intake: a durable consumer's physical name could not be settled`** (an error line with
+  `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
+  each of its durable consumers, the logical names `legion-go-<project>-dispatch`, `-github`,
+  `-wake` and the hand-off consumer's `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
+  daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
+  refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a
+  create another boot left open or a convert's replace of the fixed name, `update` is the boot's
+  update of the selected consumer,
+  `connect` and `info` are the dial of one name's own connection and a read on it, and
+  `last_floor` records its floor. At the boot every step but `last_floor`, whose record only
+  narrows a later restart, stops the boot. The same line from a later step does not stop the
+  daemon: a repositories change is tried again, the state route's lag says the consumer is
+  unavailable, and the poll of a held release reads again. The `error` says why:
+  - `consumer names: the cutover has not run`: the project's sentinel row
+    (`envoy.sentinel/daemon/<project>`) does not say `done`, or says `rolled_back`. Each project's
+    daemon reads only its own sentinel, so another project's cutover changes nothing here. The
+    operator's `envoy-infra consumer-names convert` writes it in the maintenance window; until
+    then run the daemon with the fixed names (`consumer_names: fixed`, the default).
+  - `the selection store is missing` or `the selection store's sentinel is missing`: the table or
+    its sentinel row is gone. The daemon never falls back to the fixed names; the operator restores
+    the row.
+  - `intake_consumers' sentinel records no stream identity (stream_id)`: the cutover is marked done
+    but the sentinel does not say which ENVOY_NOTIFICATIONS the daemon's floors belong to, which
+    the operator's `convert` and `enroll` write. The daemon tags each floor it records with that
+    identity, and stops at its boot until it is written.
+  - `a durable consumer has a checkpoint and no selection record`: `consumer_positions` holds a
+    position for the logical name and `intake_consumers` no row, so the record was lost; a new
+    consumer at the next message would skip what the daemon had not applied. The operator gives it
+    a start with `envoy-infra consumer-names replay`.
+  - `no safe start is known`: the row selects a consumer the stream no longer holds, and proves no
+    start for one made again (no saved start, no floor read from that consumer on this stream).
+    The daemon never creates it by time or at the next message; the operator's `replay` gives it
+    a start.
+  - `connect <logical>/<id>: …`: every call on a consumer of fresh name `<logical>~<id>` goes on
+    a NATS connection of its own named `<logical>/<id>`, dialled with the daemon's own credential,
+    and that connection was not admitted. The connection presents the daemon's own credential and
+    takes the daemon's whole grant, as the daemon's own connection does, which reaches every
+    consumer of `ENVOY_NOTIFICATIONS`. Nothing was deleted, and the next boot settles the step it left.
+  - `recover` with `physical` the fixed name, `legion-go-<project>-<kind>`, and an error naming
+    `no consumer delete`: the operator's `convert` replaced the fixed name, and its delete of the
+    fixed name did not land, so the replace is still open and the stream still holds the fixed
+    consumer. The daemon reads the fixed name on its own connection and closes the replace once the
+    stream no longer holds it, but its grant has no consumer delete. The operator deletes it with
+    the operator's credential (`nats consumer rm ENVOY_NOTIFICATIONS legion-go-<project>-<kind>`),
+    and the next boot closes the replace.
+
+  A name the daemon retired after a create nobody answered stays on the server, since the daemon's
+  grant has no consumer delete: `envoy-infra consumer-names status` lists it and `cleanup` deletes
+  it.
+- **`intake_consumers says this database's durable consumers were converted to fresh names (cutover
+  done), and legion.yaml's consumer_names is fixed: …`** (the daemon stopped). The operator's
+  consumer-names cutover converted the daemon's durable consumers to fresh names, and the daemon
+  runs with `consumer_names: fixed`, or with no `consumer_names`: creating the fixed names again
+  would run the race the cutover removed. The daemon reads the marker at its start and again after
+  each reconnect of its NATS connection, so one that only reconnected across the cutover stops at
+  that reconnect. Set `consumer_names: fresh` in `legion.yaml` and start it again. A database whose
+  cutover was rolled back (the sentinel reads `rolled_back`) runs the fixed names.
 - **`agent-secrets: the token login failed; retrying`** (an error line with the cause, the class
   it was sorted into and the retry schedule that class takes).
   With `runtime.kubernetes.agent_secrets` set, the daemon logs in to the

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/agenthistory"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -60,6 +63,11 @@ type supervision struct {
 	// the pod-update walk reads for a start that waits on its pod or a claim on it
 	// (readPodPlanRoles); nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
+	// recorder records the daemon's agents' conversations and writes them to the Envoy listener's
+	// Legion agent registry for supervision's life (registryRecorder): every claim's registration
+	// (supervise.Deps.Registered) and the operator's controller's (api.Options.ControllerRegistered).
+	// Its Mirror is started with the machines, and is nil with no envoy_url.
+	recorder agenthistory.Recorder
 	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
 	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
 	// test sets it on the supervision it builds by hand, and no production path sets it.
@@ -329,6 +337,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.Project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
+	sup.claimCall = p.claimCall
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
 	if err != nil {
@@ -437,6 +446,16 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		NoPluginInstall:    noPluginInstall(cfg),
 		PaneDataDirs:       paneDataDirs(rt, cfg),
 	}
+	// Every registration a claim persists is recorded, and written to the listener's Legion agent
+	// registry (registryRecorder). The claims loaded above, every claim of the project in any state,
+	// are the agents the daemon ran before it recorded registrations: each session they record now,
+	// the one each last abandoned, and each other session claim_sessions holds for one of them are
+	// restored into the record before the mirror's first batch reads it, so the registry names each
+	// of those sessions too (agenthistory.Recorder.Restore). So is the session the project's
+	// controllers row records, the operator's controller's, which holds no claim (controllerOfRecord).
+	recorder := registryRecorder(cfg, p, st, backends, log)
+	recorder.Restore(boot, p.project, append(slices.Clip(claims), controllerOfRecord(boot, st, p.project, log)...))
+	sup.deps.Registered = recorder.Registered
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
 			pauses.service.Paused, pauses.stopped, pauses.wakeLetOut, pauses.wakeQueued
@@ -451,12 +470,15 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
-	supervisionOf.planRole = planRole
-	// The machines' report of a stalled turn they ended goes to supervision, which is built
-	// after their deps: the one callback whose receiver is supervision itself, set here before
-	// any machine exists, as every answer the workflow lends supervision is on the plan built
-	// before it.
+	supervisionOf.planRole, supervisionOf.recorder = planRole, recorder
+	// The machines' report of a stalled turn they ended, of a task whose sends keep failing with
+	// an answer, and of a phase task held long behind another claim's turn or a claim's background
+	// work, goes to supervision, which is built after their deps: the three callbacks whose
+	// receiver is supervision itself, set here before any machine exists, as every answer the
+	// workflow lends supervision is on the plan built before it.
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
+	sup.deps.PromptAnswersReached = supervisionOf.promptAnswersReached
+	sup.deps.IssueHoldReached = supervisionOf.issueHoldReached
 	supervisionOf.holdReviewDeliveries(sup)
 	return supervisionOf, nil
 }
@@ -488,6 +510,79 @@ func (s *supervision) holdReviewDeliveries(sup *supervisor) {
 	sup.deps.DeliveryHoldEnds = func(c supervise.Claim, source string) {
 		s.reviewRolePods.release(c.Issue, c.Token, source)
 	}
+}
+
+// claimCallBound is the bound of each dependency call of the boot's claim steps: the one a test
+// set (overrides.bootCall), else bootCallBound.
+func (p plan) claimCallBound() time.Duration {
+	return cmp.Or(p.bootCall, bootCallBound())
+}
+
+// The names bootCallBegan is told the boot's bounded calls by (tellBootCall), one for each
+// bounded call of the boot; restoreWriteCall, stopControllerCall and suspendCall name a call by the
+// claim it is made for.
+const (
+	heldCatchUpsRestoreCall      = "restore held catch-ups"
+	pauseReadCall                = "pause read"
+	startStoppedResumeClocksCall = "start stopped resume clocks"
+	holdRecordedSessionsCall     = "hold recorded sessions"
+	askLivePauseStopsCall        = "ask live pause stops"
+	expeditePauseStopsCall       = "expedite pause stops"
+	readControllerRecordCall     = "read controller record"
+	mintControllerCall           = "mint controller"
+	readSessionConflictsCall     = "read session conflicts"
+)
+
+// restoreWriteCall is the name of the restore's write of the claim token (supervisor.restore).
+func restoreWriteCall(token claim.Token) string { return "restore write " + string(token) }
+
+// stopControllerCall is the name of the boot's stop of the controller's claim token, the
+// Handle(RequestStop) of stopLaunchedController.
+func stopControllerCall(token claim.Token) string { return "stop controller " + string(token) }
+
+// suspendCall is the name of the boot's suspension of the claim token (suspendSessionConflicts).
+func suspendCall(token claim.Token) string { return "suspend " + string(token) }
+
+// claimCall is the context of one dependency call of the boot's claim steps, named call, and its
+// cancel: parent bounded by claimCallBound, made just before the call and cancelled as soon as it
+// returns, so the bound is that call's alone and never a budget over the calls after it. A test's
+// bootCallBegan is told of it before this returns (tellBootCall).
+func (p plan) claimCall(parent context.Context, call string) (context.Context, context.CancelFunc) {
+	began := p.bootCallMade()
+	ctx, cancel := context.WithTimeout(parent, p.claimCallBound())
+	p.tellBootCall(ctx, call, began)
+	return ctx, cancel
+}
+
+// heldCatchUpsRestore is the context of settle's restore of the held catch-ups, and its cancel:
+// parent under pg.BoundAfterAcquire, so the restore's transaction waits at most replayAcquire for
+// a connection and runs at most bootTimeout from the moment it holds one, or the bound a test set
+// (overrides.bootCall). A test's bootCallBegan is told of it with that context's own deadline:
+// replayAcquire, the restore's bound and pg.CommitSettleBound after it was made (tellBootCall).
+func (p plan) heldCatchUpsRestore(parent context.Context) (context.Context, context.CancelFunc) {
+	began := p.bootCallMade()
+	ctx, cancel := pg.BoundAfterAcquire(parent, replayAcquire, cmp.Or(p.bootCall, programbound.Of(&bootTimeout)))
+	p.tellBootCall(ctx, heldCatchUpsRestoreCall, began)
+	return ctx, cancel
+}
+
+// bootCallMade is the moment the context of a bounded call of the boot is made, read only for a
+// test's bootCallBegan; the zero time, with no clock read, where none is set.
+func (p plan) bootCallMade() time.Time {
+	if p.bootCallBegan == nil {
+		return time.Time{}
+	}
+	return time.Now()
+}
+
+// tellBootCall tells a test's bootCallBegan, where one is set, of the bounded call named call whose
+// context, ctx, was made at began: the call's name, began and ctx's deadline, before the call runs.
+func (p plan) tellBootCall(ctx context.Context, call string, began time.Time) {
+	if p.bootCallBegan == nil {
+		return
+	}
+	deadline, _ := ctx.Deadline()
+	p.bootCallBegan(call, began, deadline)
 }
 
 // start supervises every claim the store holds. A claim with a live locator is re-adopted — its
@@ -523,9 +618,12 @@ func (s *supervision) holdReviewDeliveries(sup *supervisor) {
 // round 9 of #4220). Then every claim recording a name it does not hold is suspended
 // (suspendSessionConflicts); a restored timer that fires between restore and that suspension
 // relaunches its claim into the hold's refusal, which holdRecorded refuses before anything starts
-// and charges one launch failure. The steps before the relaunches run on boot; settle and the
-// stale-plugin pass run on budgets of their own, since the boot's can be spent by then; and the
-// relaunches run on the machines' context. The daemon's stop ends every one of them (run).
+// and charges one launch failure. The steps before the relaunches run on starting, which carries
+// no deadline: each dependency call of the claim steps runs on a bound of its own (plan.claimCall)
+// and the orphan reconciliation on a bound of its own (bootOrphanReconcileBound), so no budget
+// covers two of the steps or a loop over the claims. Settle runs on a bound of its own, and the
+// stale-plugin pass and the relaunches on the machines' context. The daemon's stop ends every one
+// of them (run).
 //
 // The project's pause is read before any claim is restored: the flag holds the open pause
 // before any machine exists, so every launch
@@ -534,44 +632,54 @@ func (s *supervision) holdReviewDeliveries(sup *supervisor) {
 // the relaunches and the stale-plugin pass below meet the gate, so the boot launches nothing but
 // the controller (R5). A boot that cannot read the pause, or cannot ask those stops, does not
 // start: it would launch roles a pause holds.
-func (s *supervision) start(boot context.Context, settle func() error) error {
+func (s *supervision) start(starting context.Context, settle func() error) error {
 	var open store.Pause
 	paused := false
 	if s.pauses != nil {
 		var err error
-		if open, paused, err = s.pauses.service.Load(boot); err != nil {
+		reading, endReading := s.plan.claimCall(starting, pauseReadCall)
+		open, paused, err = s.pauses.service.Load(reading)
+		endReading()
+		if err != nil {
 			return fmt.Errorf("read whether the project is paused: %w", err)
 		}
 		// Before any claim is restored, so the machines that park a launch again stop its
 		// resume's clock after this has started it (projectPause.startStoppedResumeClocks).
-		if err := s.pauses.startStoppedResumeClocks(boot); err != nil {
+		clocks, endClocks := s.plan.claimCall(starting, startStoppedResumeClocksCall)
+		err = s.pauses.startStoppedResumeClocks(clocks)
+		endClocks()
+		if err != nil {
 			return err
 		}
 	}
-	if err := s.holdRecordedSessions(boot); err != nil {
+	if err := s.holdRecordedSessions(starting); err != nil {
 		return err
 	}
-	unfinished, err := s.supervisor.restore(boot, s.claims)
+	unfinished, err := s.supervisor.restore(starting, s.claims)
 	if err != nil {
 		return err
 	}
 	if paused {
-		if err := s.pauses.askBootStops(boot, open); err != nil {
+		if err := s.pauses.askBootStops(starting, open, s.plan.claimCall); err != nil {
 			return fmt.Errorf("ask the stops of pause %d: %w", open.ID, err)
 		}
 	}
 	if s.cfg.ControllerLaunch != config.ControllerLaunchDaemon {
-		if err := s.stopLaunchedController(boot); err != nil {
+		if err := s.stopLaunchedController(starting); err != nil {
 			return err
 		}
 		controller := claim.ControllerToken(s.plan.project)
 		unfinished = slices.DeleteFunc(unfinished, func(token claim.Token) bool { return token == controller })
 	}
-	if err := s.suspendSessionConflicts(boot); err != nil {
+	if err := s.suspendSessionConflicts(starting); err != nil {
 		return err
 	}
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
-	reconciled := s.reconcileBootOrphans(boot)
+	// The reconciliation ends without failing the boot when its time runs out, so it runs on a
+	// bound of its own (bootOrphanReconcileBound), on starting, which a stop of the daemon ends.
+	reconciling, endReconciling := context.WithTimeout(starting, bootOrphanReconcileBound())
+	reconciled := s.reconcileBootOrphans(reconciling)
+	endReconciling()
 	if !reconciled {
 		for _, token := range unfinished {
 			s.log.Warn("supervise: unrecorded launch remains uncertain; not relaunching", "claim", token)
@@ -583,6 +691,14 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		}
 	}
 	close(s.supervisor.restored)
+	// The registry mirror writes for supervision's life, beside the machines (registryRecorder).
+	if mirror := s.recorder.Mirror; mirror != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			mirror.Run(s.supervisor.ctx)
+		}()
+	}
 
 	observations, err := s.runtime.Observe(s.supervisor.ctx)
 	if err != nil {

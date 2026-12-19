@@ -481,6 +481,12 @@ and does not register.
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
+  Whether a turn runs is what the session's rollout last said. The plugin reads the rollout
+  through the file it last opened at the rollout's path, so a rollout moved away while the
+  session runs still tells it: Codex keeps appending to the file it opened. "Load earlier turns"
+  reads that file too. When another file takes the path's place, the plugin first reads the file
+  it held to its end, then reads the new file on from after the last line it read, or whole where
+  the new file does not hold that line, as a copy taken before that line was written does not.
 - A BTW is answered by a separate `codex app-server` that forks the session's conversation
   ephemerally with plugins and hooks off, a read-only sandbox and no approvals
   (`src/codex/codex-cli.ts`); the session's own conversation is left as it was.
@@ -1238,10 +1244,10 @@ with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or st
 directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with
 `(cd packages/claude-envoy && LEGION_E2E_ENVOY_STACK=1 bun run test:stall)`, with that variable
 set as the target sets it: that script is the command of `//packages/claude-envoy:bun_test_stall`,
-which CI runs in the `test-arm64` leg after that leg's prepare step has built natsd and the
-listener once and set `LEGION_ENVOY_STACK_BIN` to their directory, with the one guard of that
-command, its `--timeout`, under the target's `deadline = 900`, and the row-deadline preload,
-where a bare `bun test` of the file gets Bun's 5 s.
+which CI runs in the `test-arm64` leg, in the sandbox, with `LEGION_ENVOY_STACK_BIN` naming the
+runfiles path of `//packages/envoy:envoy_stack_binaries`, which Bazel builds once for the target,
+with the one guard of that command, its `--timeout`, under the target's `deadline = 900`, and the
+row-deadline preload, where a bare `bun test` of the file gets Bun's 5 s.
 
 To run `tests/answers-claude.test.ts` locally:
 

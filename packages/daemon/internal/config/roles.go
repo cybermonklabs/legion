@@ -79,9 +79,9 @@ func readRoleTypes(value *yaml.Node, key string) ([]plan.Type, error) {
 // hook's reader any name of the role grammar other than the architect (readHookRoles), and this
 // check, run once every key it judges is set, refuses a name that is none of Legion's roles for
 // that key, listing them. It is the one refusal of such a name. Its keys: `worker_backends`,
-// `role_config_files`, `worker_stall_backstop_hours` and each hook's `roles`. Then it judges each
-// project's `default_steps`, which readDefaultSteps only parses, in the order of the projects'
-// keys (checkDefaultSteps).
+// `role_config_files`, `worker_stall_backstop_hours`, `runtime.kubernetes.agent_secrets.github`
+// and each hook's `roles`. Then it judges each project's `default_steps`, which readDefaultSteps
+// only parses, in the order of the projects' keys (checkDefaultSteps).
 func checkDeploymentRoleKeys(cfg Config) error {
 	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", claim.Roles); err != nil {
 		return err
@@ -91,6 +91,11 @@ func checkDeploymentRoleKeys(cfg Config) error {
 	}
 	if err := namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", RoleConfigRoles); err != nil {
 		return err
+	}
+	if k := cfg.Runtime.Kubernetes; k != nil && k.AgentSecrets != nil {
+		if err := namedRoles(k.AgentSecrets.GitHub, agentSecretsKey+".github", "a Legion role", RoleConfigRoles); err != nil {
+			return err
+		}
 	}
 	// readHookRoles refuses the architect, so a hook takes every other role of an issue.
 	hookRoles := slices.DeleteFunc(slices.Clone(claim.Roles), func(role claim.Role) bool { return role == claim.RoleArchitect })

@@ -124,7 +124,6 @@ type idleWakeRig struct {
 	logs        *syncBuffer
 	built       *built
 	api         *daemon
-	clock       supervise.Clock
 	// issues are the rig's issues, in the order they were seeded.
 	issues []idleRigIssue
 	// daemonLog is where a copy of the daemon's log is kept.
@@ -134,6 +133,27 @@ type idleWakeRig struct {
 	baseline map[string]int
 	// toolsPath holds the rig's `legion` and `omp` stand-ins, made once.
 	toolsPath string
+	// orphanSweep is the daemon's sweep interval (overrides.orphanSweep), which carries the pod
+	// update rounds a step among the rest; zero is the daemon's own minute.
+	orphanSweep time.Duration
+	// clock is the supervisor's clock (overrides.clock): idleRigOptions.Clock, which Tune can
+	// replace; nil is stillClock, whose timers never fire, so a test sees only what it drove.
+	clock supervise.Clock
+	// launchTools changes the runtime's options after newRuntime has set the rig's own, before
+	// sandbox.New: a driver that starts the real `legion` and Oh My Pi in place of the rig's
+	// stand-ins names them there (the launch adapter, launch_adapter_rig_test.go), set through
+	// idleRigOptions.Tune. nil changes nothing.
+	launchTools func(*sandbox.Options)
+	// wrapRuntime is what the daemon is handed in place of the Sandbox runtime newRuntime built,
+	// set through idleRigOptions.Tune: a driver that reads every Spawn and Resume the daemon asks of
+	// the runtime wraps it in a recorder there (relaunch_plugin_contract_live_test.go). nil hands the
+	// daemon the runtime itself. A wrapper that embeds *sandbox.Runtime keeps every method, so every
+	// interface the daemon asks the runtime for; what it cannot keep is the daemon's reads of the
+	// concrete type (repositoryCachesOf, dispatchTokensOf, callerPodOf, newReviewerPods and the
+	// boot's image probe), each of which answers nothing for this rig either way: it caches no
+	// repository, runs without dispatch_token_broker, gives its pods no address, runs no reviewer
+	// and probes no image.
+	wrapRuntime func(*sandbox.Runtime) legionruntime.Runtime
 	// streamSocket is the worker stream's listening socket, which every boot of the rig serves on
 	// (heldSocketListen, cfg.WorkerStreamPort), so the launchers of a pod built before a restart
 	// reach the daemon after it, as they reach a deployment's restarted daemon at its one address.
@@ -194,9 +214,13 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 // idleRigOptions is what a test changes of the rig's parts before it boots. ListenerEnv is each
 // NAME=VALUE the Envoy listener is started with beside the rig's own, such as the session windows
 // a test shortens so a session it stops hearing from is unresponsive, then gone, and its role
-// claim freed within the test.
+// claim freed within the test. Tune changes the rig after its parts are built, before the issues
+// are seeded and the daemon boots: its configuration (cfg), the daemon's sweep interval
+// (orphanSweep), the supervisor's clock (clock), the runtime's tools (launchTools) and what wraps
+// the runtime (wrapRuntime); nil changes nothing.
 type idleRigOptions struct {
 	ListenerEnv []string
+	Tune        func(*idleWakeRig)
 	BeforeBoot  func(*idleWakeRig)
 	Clock       supervise.Clock
 	Parents     map[string]string
@@ -269,10 +293,12 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	rig.kube.onPodGone = rig.pods.podGone
 	rig.kube.onSecret = rig.pods.project
 	rig.kube.run(t)
-
 	rig.clock = opts.Clock
 	if rig.clock == nil {
 		rig.clock = stillClock{}
+	}
+	if opts.Tune != nil {
+		opts.Tune(rig)
 	}
 	for i, name := range issues {
 		key, tree := cfg.Project+"-"+strconv.Itoa(i+1), ""
@@ -579,10 +605,14 @@ func (r *idleWakeRig) boot() {
 	// registered after r.stopDaemon and so run before it, printing a log that ends where the
 	// shutdown begins, or none at all when the stop is what failed.
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	var clock supervise.Clock = stillClock{}
+	if r.clock != nil {
+		clock = r.clock
+	}
 	go func() {
 		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, overrides{
-			listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: r.clock,
-			idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
+			listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: clock,
+			idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep, orphanSweep: r.orphanSweep,
 			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
 		}))
 	}()
@@ -716,7 +746,9 @@ func (r *idleWakeRig) restart() {
 // newRuntime is the runtime factory the daemon boots with: the real Sandbox runtime
 // (sandbox.New) over the rig's Kubernetes API, with the worker stream, the boot's reader of a
 // claim's App, the store and connection directory the boot hands it, and the rig's own tools — a
-// `legion` that is the role process stand-in, and an agent command it never has to run.
+// `legion` that is the role process stand-in, and an agent command it never has to run — which
+// launchTools, where a test set it, changes last. Where a test set wrapRuntime, the daemon is
+// handed what it answers for the runtime.
 func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 ) (legionruntime.Runtime, error) {
@@ -763,12 +795,18 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	opts.Agent = idleRigAgentTool(r.t, tools)
 	opts.DaemonURL = r.cfg.DaemonURL
 	opts.EnvoyURL = r.cfg.EnvoyURL
+	if r.launchTools != nil {
+		r.launchTools(&opts)
+	}
 	rt, err := sandbox.New(ctx, sandboxRESTConfig(r.kube.url), opts)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox.New: %w", err)
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
 	_ = tokens
+	if r.wrapRuntime != nil {
+		return r.wrapRuntime(rt), nil
+	}
 	return rt, nil
 }
 
@@ -969,6 +1007,23 @@ func (r *idleWakeRig) quietIssues(issues ...idleRigIssue) {
 	}
 }
 
+// quietWritten is quietIssues for only the rows of those claims written since they were last
+// back-dated: a row already back-dated is older than any moment it could be moved to, so it is
+// left as it is, and a wait may ask this at every poll while writing only what a role or the
+// daemon wrote since.
+func (r *idleWakeRig) quietWritten(issues ...idleRigIssue) {
+	r.t.Helper()
+	keys := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		keys = append(keys, issue.key)
+	}
+	if _, err := r.pool.Exec(context.Background(),
+		`update claims set updated_at = now() - interval '30 minutes'
+		 where project = $1 and issue = any($2) and updated_at > now() - interval '30 minutes'`, r.project, keys); err != nil {
+		r.t.Fatalf("back-date the claims of %v written since their last back-dating: %v", keys, err)
+	}
+}
+
 // keepListenerGateShut ages the project's `listener_reports` row past the window the daemon
 // reads it in, which shuts the one gate the idle release passes before it takes a pod
 // (workflowRuntime.listenerLive, listenerReadyWindow), and keeps every report written after it
@@ -1042,17 +1097,17 @@ func (r *idleWakeRig) awaitReleased(issues ...idleRigIssue) {
 			r.t.Log(r.diagnose())
 		}
 	}()
-	var quieted time.Time
 	// This is every launch undone at once: the wait with the most work behind it.
 	idleRigEventually(r.t, "every pod of the rig released", func() bool {
 		// The pods are back-dated rather than waited out: the idle rule reads the claim rows and
 		// nothing else (pods.IdleView), so those rows are the clock it is measured against. Only
 		// the claims of the issues this waits for are back-dated, so a pod that a wake brings
-		// back while this waits is not made idle and released again.
-		if time.Since(quieted) > 2*time.Second {
-			quieted = time.Now()
-			r.quietIssues(issues...)
-		}
+		// back while this waits is not made idle and released again. A row is back-dated at the
+		// first poll that finds it written since its last back-dating: a woken role's turn end and
+		// its activity report can land after this wait began, and the idle period runs from the
+		// newest of them. A row back-dated only every two seconds would hold the release up to two
+		// seconds longer.
+		r.quietWritten(issues...)
 		// One listing for every pod of the rig, not one each: the operator's route answers every
 		// claim at once (daemon.claims, which daemon.claim reads to find one), and the pass this
 		// waits for reads the same rows through the same pool, so a wait that asked once for each
@@ -1076,8 +1131,9 @@ func (r *idleWakeRig) awaitReleased(issues ...idleRigIssue) {
 
 // awaitStopping waits until the issue's role process has begun a held stop
 // (idleRigPlan.StopDelaySeconds): the release has reached that role's stop, the process has
-// deleted its session record, and it still runs. The claim rows are back-dated as awaitReleased
-// back-dates them, because this wait is inside the same release wave.
+// deleted its session record, and it still runs. Every claim row of the project is back-dated, at
+// most every two seconds (quiet), because this wait is inside the same release wave as
+// awaitReleased's.
 func (r *idleWakeRig) awaitStopping(issue idleRigIssue) {
 	r.t.Helper()
 	defer func() {

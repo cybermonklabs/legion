@@ -133,6 +133,13 @@ type SenderRateLimited struct {
 	Burst             int    `json:"burst"`
 }
 
+// PublishDeniedPrefix starts APIError.Error on a 403 when the bus denies a
+// publish under the listener's own grant, not when the caller's bearer is refused.
+// The listener and daemon ship separately, so keep this exact prefix: an older
+// daemon stops on a grant denial only when the 403's error starts with this
+// text, and would otherwise retry the denial without end.
+const PublishDeniedPrefix = "envoy: the message bus denied the publish under this listener's own permissions"
+
 // CodeMaybeStored is the code of a send's or a publish's 503 after which the stream may hold the
 // message: its publish went out and was never acknowledged, or its request ended while the stream
 // was still storing an earlier publish under the same message id, an earlier attempt of the same
@@ -261,21 +268,24 @@ type SendRequest struct {
 	Role string `json:"role,omitempty"`
 	// KeepFor asks the listener to keep a role-marked send for a Go duration in whole minutes
 	// from 1 minute to 3 hours. The listener first refuses it with 403 from any caller other
-	// than Dispatch's own verified principal, including when no principal is configured. It
-	// then refuses an unmarked send with 400, then a bad duration with 400 naming both bounds.
-	// A marked send with no live holder can be handed off or kept (202); ConnectedOnly instead
-	// refuses it with 409 and keeps nothing. An empty value keeps the default.
+	// than Dispatch's own verified principal or a Legion daemon's own broker token, including
+	// when no principal is configured. It then refuses an unmarked send with 400 (so a daemon's
+	// send, which may carry no role, is refused there), then a bad duration with 400 naming both
+	// bounds. A marked send with no live holder can be handed off or kept (202); ConnectedOnly
+	// instead refuses it with 409 and keeps nothing. An empty value keeps the default.
 	KeepFor string `json:"keep_for,omitempty"`
 }
 
 // PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no
 // successful handoff, Keep false asks the listener to return 404 without keeping the message.
 // Keep defaults to true. With no live holder or successful handoff, an otherwise eligible
-// keep with no SourceSession, no DispatchPost and no KeepFor returns 404 by default: no session
-// can receive a dead letter if the copy expires. With ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1,
-// the listener can keep that publish and return 202.
-// DispatchPost and KeepFor can already be kept without a source session because Dispatch
-// receives the expiry notice.
+// keep with no SourceSession returns 404 by default, unless it is Dispatch's (a DispatchPost, or
+// a KeepFor under source dispatch from Dispatch's own verified principal): no session can receive
+// a dead letter if the copy expires. With ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1, the listener
+// can keep that publish and return 202. Dispatch's copies can be kept without a source session
+// because Dispatch receives the expiry notice. A Legion daemon's KeepFor publish names its own
+// session (legion-daemon:<project>) as SourceSession, and its copy that no session takes ends as a
+// dead letter to that session.
 type PublishRequest struct {
 	MessageBody
 	Topic string `json:"topic,omitempty"`
@@ -285,14 +295,17 @@ type PublishRequest struct {
 	// role publish can set it; absent, nothing changes.
 	ConnectedOnly bool `json:"connected_only,omitempty"`
 	// KeepFor asks the listener to keep a role publish for a Go duration in whole minutes from
-	// 1 minute to 3 hours. The listener first refuses it with 403 from any caller other than
-	// Dispatch's own verified principal, including when no principal is configured. It then
-	// refuses a publish to a non-role topic with 400, then a bad duration with 400 naming both
-	// bounds. With a live holder, a successful publish answers 200 and the frame carries
-	// Envoy-Keep-For and Envoy-Keep-Key, even with ConnectedOnly. With no live holder,
-	// ConnectedOnly refuses the publish with 409 and keeps nothing. Otherwise, Keep false
-	// still refuses it with 404 and keeps nothing if no hand-off takes it. An empty value keeps
-	// the default.
+	// 1 minute to 3 hours, or to 1 hour, Envoy's keep, from a Legion daemon. The listener first
+	// refuses it with 403 from any caller other than Dispatch's own verified principal or a
+	// Legion daemon's own broker token, including when no principal is configured. It then
+	// refuses a publish to a non-role topic with 400, then a daemon's publish to a role of
+	// another project with 403, then a bad duration with 400 naming both bounds. With a live
+	// holder, a successful publish answers 200 and the frame carries Envoy-Keep-For and
+	// Envoy-Keep-Key, even with ConnectedOnly. With no live holder, ConnectedOnly refuses the
+	// publish with 409 and keeps nothing. Otherwise, Keep false still refuses it with 404 and
+	// keeps nothing if no hand-off takes it. A daemon's publish must name its own session as
+	// SourceSession, or it is refused 404 as any publish whose copy would tell no one. An empty
+	// value keeps the default.
 	KeepFor string `json:"keep_for,omitempty"`
 	// DispatchPost names the Dispatch post this publish is a delivery of: Dispatch's publish of a
 	// person's message or mention for a role no session holds, kept for the role's first holder
@@ -336,12 +349,16 @@ type DispatchPost struct {
 // Retry-After: 1 that the listener writes under its storedCopyUnreadablePrefix, never an envelope
 // the stream does not hold.
 // What recognises that repeat, and for how long, is stated on DELIVERY_DUPLICATE_WINDOW_MS in
-// @legion/contracts (contracts.DeliveryDuplicateWindow in the listener's module). It can only be
-// true for a send whose dedupe key names the upstream event
-// (contracts.DedupeKeyNamesTheUpstreamEvent): one of Dispatch's, and an agent's send under a key
-// minted once for its message, which @legion/envoy-client mints for every send that names none,
-// so a repeat of either gets it. The listener's sender limit reads the same verdict and charges
-// such a repeat nothing (its senderCharge.published), unless the verdict answers the bus's resend
+// @legion/contracts (contracts.DeliveryDuplicateWindow in the listener's module). It can be true
+// for a send that names its idempotency_key, whatever the key's form, which the listener stores
+// under the message id of the send's dedupe key (bus.PublishAckByKeyWithinKeptFor), and for a
+// send whose dedupe key names the upstream event (contracts.DedupeKeyNamesTheUpstreamEvent): one
+// of Dispatch's, and an agent's send under a key minted once for its message, which
+// @legion/envoy-client mints for every send that names none. A repeat of any of them gets it
+// inside that window. Past it, a repeat under a key of the caller's own form is stored and
+// delivered again, since no host recognises such a key. The listener's sender limit reads the
+// same verdict and charges such a repeat nothing (its senderCharge.published), unless the verdict
+// answers the bus's resend
 // after a lost connection (bus.StoredAck.Resent). A send handed to a stopped Legion agent's
 // daemon (the listener's handOffToLegion) answers the verdict of that hand-off's publish instead,
 // whose MsgId comes from the envelope's dedupe key whatever that key names, so a repeat under one
@@ -385,8 +402,10 @@ type SendResponse struct {
 	// reads as connected, since that daemon answers it now from the agent's own conversation.
 	State string `json:"state"`
 	// LastSeen is that recipient's last registration (Unix ms), so an unresponsive recipient's
-	// sender can say how long it has been stalled: its entry's where it holds one, else its
-	// known-session record's last write.
+	// sender can say how long it has been stalled: its entry's where it holds one, else the later
+	// of the final heartbeat the listener still remembers of it and its known-session record's
+	// last_seen, which the session reaper sets to the session's last heartbeat before it deletes
+	// the entry.
 	LastSeen  int64 `json:"last_seen,omitempty"`
 	Duplicate bool  `json:"duplicate,omitempty"`
 }
@@ -497,11 +516,12 @@ type PublishResponse struct {
 	RecipientsConnected *int `json:"recipients_connected,omitempty"`
 	// Duplicate reports that the stream already held another request's copy of this message,
 	// under this one's message id, so it stored nothing new and the envelope comes from the copy it
-	// holds (the listener's publishHeld) as a send's does (SendResponse). Only a
-	// publish whose dedupe key names its event gets a message id
-	// (contracts.DedupeKeyNamesTheUpstreamEvent in the listener's module), so only such a repeat
-	// gets it: the shared transport's, under the idempotency_key it mints once per message, among
-	// them. A role send's 200 carries it for a forward the stream already held for its holder (the
+	// holds (the listener's publishHeld) as a send's does (SendResponse). A publish that names its
+	// idempotency_key gets a message id from its dedupe key whatever the key's form
+	// (bus.PublishAckByKeyOn), and so does one whose dedupe key names its event
+	// (contracts.DedupeKeyNamesTheUpstreamEvent in the listener's module), so a repeat of either
+	// gets it inside DELIVERY_DUPLICATE_WINDOW_MS. A role send's 200 carries it for a forward the
+	// stream already held for its holder (the
 	// listener's roleSend.deliveredHeld), whatever the key's form, since every forward has a
 	// message id, and its 202 for a repeat whose kept copy is another request's (roleSend.kept).
 	// Beside Recipient it reports that the stream already held the hand-off of a role publish
@@ -575,12 +595,14 @@ type SessionInfo struct {
 // StoppedSessionInfo is what GET /v1/registry/<session_id>?include=unresponsive,stopped answers
 // for a session the session registry holds no entry for within the accepted states and the
 // known-session store holds a record of (session.KnownSession): the record's own fields, and
-// nothing it does not hold. It carries no port and no host, not even empty ones, because the
-// record holds neither and a session that is not running has no address to be reached at - a
-// caller that read an empty host as one would dial nothing. State is always stopped, which is
-// never a SessionState: a session that holds an entry is answered SessionInfo with the state its
-// entry's age gives it, so both shapes of this one request carry state, their shared fields under
-// the same names, and a reader of it needs no second rule.
+// nothing it does not hold, but for LastSeen, which is read as SendResponse.LastSeen is: the
+// heartbeat of an entry the listener still holds outside those states, else the later of the final
+// heartbeat it remembers of the session and the record's last_seen. It carries no port and no
+// host, not even empty ones, because the record holds neither and a session that is not running
+// has no address to be reached at - a caller that read an empty host as one would dial nothing.
+// State is always stopped, which is never a SessionState: a session that holds an entry is
+// answered SessionInfo with the state its entry's age gives it, so both shapes of this one request
+// carry state, their shared fields under the same names, and a reader of it needs no second rule.
 type StoppedSessionInfo struct {
 	SessionID    string   `json:"session_id"`
 	State        string   `json:"state"`
@@ -667,10 +689,12 @@ type Interest struct {
 // InterestRow is one persisted interest as GET /v1/interests/ and GET /v1/interests/<session_id>
 // answer it: the stored record plus LastSeen, the session's last heartbeat (Unix ms) as the
 // listener's session cache knows it, zero when it does not know it (it lost it in a restart, or
-// predates the field). UpdatedAt, the last write of a row that is not stopped, can lag that
-// heartbeat by up to the listener's interest refresh age (store.InterestRefreshAge), since an
-// unchanged row is rewritten only that often; a stopped row's is the time its stop wrote
-// (Interest.Stopped).
+// predates the field). LastSeen, not UpdatedAt, is the heartbeat. UpdatedAt, the last write of a
+// row that is not stopped, lags that heartbeat with no bound while the session changes nothing:
+// a heartbeat that changes nothing writes no row, and a full registration (a change, or a repair
+// the listener owes the session) rewrites an unchanged one only once it is the listener's interest
+// refresh age old (store.InterestRefreshAge). A stopped row's UpdatedAt is the time its
+// stop wrote (Interest.Stopped).
 type InterestRow struct {
 	Interest
 	LastSeen int64 `json:"last_seen,omitempty"`
@@ -767,8 +791,17 @@ type DeliveryAnswer struct {
 	// StreamID is the stream's identity: the one a relay frame carries and the plugin's resume
 	// point names.
 	StreamID string `json:"stream_id,omitempty"`
-	// Gap is true when this registration created the consumer at a start below the stream's first
-	// sequence: messages it would have delivered are gone.
+	// Gap is true when this registration created the consumer below the stream's first sequence
+	// (messages it would have delivered are gone), when the create clamped a start past the
+	// sequence after the stream's last to its first sequence, when the registration's resume
+	// point names StreamID with a seq above the stream's last sequence, or when that point names a
+	// non-empty stream_id other than StreamID. A resume point past the stream's end, or of another
+	// stream, is answered a gap wherever the consumer starts: created, lowered to the session's
+	// resume record, or found where it stands. The plugin tells its session each gap once: on a
+	// gap answered to a resume point of StreamID above ConsumerStart it lowers its point to
+	// ConsumerStart less one, so its next registration is not answered the same gap, and a gap
+	// answered to a point of another stream is the replacement it tells as a recreated stream
+	// (packages/envoy-client consumer-delivery.ts, answered).
 	Gap *bool `json:"gap,omitempty"`
 	// ConsumerStart is the stream sequence the session's consumer starts at, which the plugin
 	// keeps as the floor of its resume point: a session that has received nothing holds no point
@@ -926,14 +959,16 @@ type LegionAgentEntry struct {
 	// legionProjectToken in packages/contracts): legion.yaml's project lowercased with every
 	// non-alphanumeric dropped. It is not the Dispatch project.
 	LegionProject string `json:"legion_project"`
-	// Issue is the Dispatch issue key the session works, upper case.
+	// Issue is the Dispatch issue key the session works, upper case; "" for a project's
+	// controller, the one agent of no issue.
 	Issue string `json:"issue"`
-	// Role is one of the six workflow roles (legionclaim.Roles), a role the issue's plan defines in
-	// its settings or a role the issue's plan defines: a name of the role grammar
-	// ^[a-z][a-z0-9-]{0,31}$ but controller.
+	// Role is one of the six workflow roles (legionclaim.Roles), a role the issue's plan defines - a
+	// name of the role grammar ^[a-z][a-z0-9-]{0,31}$ but controller - or controller, the project's
+	// controller.
 	Role string `json:"role"`
 	// RoleToken is legion-<legion_project>-<issue lower-cased>-<role>, byte for byte what
-	// claim.NewToken and roleToken build.
+	// claim.NewToken and roleToken build; for the controller, legion-<legion_project>-controller
+	// (claim.ControllerToken).
 	RoleToken string `json:"role_token"`
 	// Title is the session's title as stamped (`Legion tester · ACME-71`).
 	Title string `json:"title"`
@@ -1069,15 +1104,15 @@ const (
 )
 
 // Health is the body of every GET /healthz answer. Every answer carries Google and OIDC, which
-// report and never decide its status. A starting answer carries Status beside them alone; an
-// answer about one failed dependency carries Status and Error beside them, and only the fields
-// that name that dependency further (Bucket and Key, ConsumerNames and ConsumerNamesUnknown, or
-// MissingBuckets); a waiting answer carries Status, Error and MissingBuckets; a not_ready answer
-// carries Status, Error, Bucket, ConsumerNames, Reason and, where they apply, Key and Cutover;
-// every other answer carries the fields below that apply to it. The fields are declared in the
-// alphabetical order of their JSON names; a new field keeps that order. A group of fields some
-// answers carry at their zero values is an embedded pointer, set on every answer that carries the
-// group.
+// report and never decide its status. A starting answer carries Status and an optional Error
+// naming what it waits for beside them; an answer about one failed dependency carries Status and
+// Error beside them, and only the fields that name that dependency further (Bucket and Key,
+// ConsumerNames and ConsumerNamesUnknown, or MissingBuckets); a waiting answer carries Status,
+// Error and MissingBuckets; a not_ready answer carries Status, Error, Bucket, ConsumerNames,
+// Reason and, where they apply, Key and Cutover; every other answer carries the fields below that
+// apply to it. The fields are declared in the alphabetical order of their JSON names; a new field
+// keeps that order. A group of fields some answers carry at their zero values is an embedded
+// pointer, set on every answer that carries the group.
 type Health struct {
 	// Bucket names the selection bucket on a not_ready start answer or a stalled cutover marker
 	// read.
@@ -1093,8 +1128,9 @@ type Health struct {
 	// Cutover is the selection sentinel's cutover marker on a not_ready start answer whose cutover
 	// is not done, including an empty string when the sentinel carries no cutover marker yet.
 	Cutover *string `json:"cutover,omitempty"`
-	// Error names what made the answer waiting, degraded, unhealthy or not_ready; a degraded answer
-	// carries each report after the one before it.
+	// Error optionally names what a starting answer waits for, or what made the answer waiting,
+	// degraded, unhealthy or not_ready; a degraded answer carries each report after the one before
+	// it.
 	Error string `json:"error,omitempty"`
 	// Google is whether the listener has read the discovery document of Google's issuer, which its
 	// Google identity tokens are checked against: false until it has, when it answers each of them

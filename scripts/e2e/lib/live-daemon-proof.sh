@@ -10,9 +10,6 @@
 # from (its checkout, or a scratch tree of a base commit), and reads the subshell's status and the
 # driver's proof.log afterwards, to count the proof's checks and judge its negative control. In a
 # run of both parts it hands each part's run the driver its plan check built (DRIVER).
-# merger-queued-conflict.sh calls it in a subshell of its own too, over its checkout, hands that
-# run the driver its plan check built (DRIVER), and reads the subshell's status and the driver's
-# proof.log afterwards, to count each scenario's runs and judge each one's control.
 # busy-relaunch-delivery.sh's negative control also calls it in a subshell of its own, whose root
 # is a `git archive` of the base commit, so this run's EXIT trap is that subshell's and the script
 # goes on to read the run's proof.log.
@@ -35,16 +32,17 @@
 # The refusal line tells that case apart, and names libpq and the package to install. The status
 # does not: the helper answers every refusal with one status, so a status of its own here would
 # need this file to read the helper's wording, or to ask for libpq a second time. broker starts
-# that nats-server with JetStream on a port the kernel picks, on a loopback address the run claims
-# (packages/envoy/scripts/lib/nats-host.sh; 127.0.0.1 off Linux). driver builds the daemon package's
-# `-tags e2e` test binary (build_daemon_driver), unless the caller hands it DRIVER, a binary it
+# that nats-server with JetStream and HTTP monitoring on ports the kernel picks, on a loopback
+# address the run claims (packages/envoy/scripts/lib/nats-host.sh; 127.0.0.1 off Linux). driver
+# builds the daemon package's `-tags e2e` test binary (build_daemon_driver), unless the caller
+# hands it DRIVER, a binary it
 # built that way before the run: the check then notes DRIVER and builds nothing. proof runs the
 # one test TEST against them and holds that it passed: the driver exits 0 and prints its own
 # `--- PASS: TEST (` line, which go_tests_passed (lib/go-tests-passed.sh) reads, since a driver
 # that skipped, or whose -test.run matched no test, exits 0 too. It runs under the test binary's
 # own deadline TIMEOUT (a Go duration; 20m when the caller gives none, or gives it empty):
-# approved-version-news.sh's part two and merger-queued-conflict.sh run real model sessions for
-# longer than that. The driver check builds with STAMP when the caller gives one
+# approved-version-news.sh's part two runs real model sessions for longer than that. The driver
+# check builds with STAMP when the caller gives one
 # (build_daemon_driver's second argument); a handed DRIVER uses its caller's stamp.
 #
 # SLUG names the run's own files: the work directory legion-e2e-SLUG.<pid>.* under TMPDIR (or /tmp
@@ -117,11 +115,11 @@ require_dispatch_cli() {
 
 # check_jj fails the run unless the jj the daemon runs is 0.38 or later: LEGION_JJ_PATH where it is
 # set, which the daemon reads first (packages/daemon/internal/daemon/tools.go, toolEnv), and the jj
-# on PATH otherwise. approved-version-news.sh and merger-queued-conflict.sh call it in their
-# arguments checks: each of their runs boots the whole daemon over the tmux runtime with a project,
-# and its boot refuses a jj older than that (tools.go, minimumJJ), deep inside a driver the run has
-# built by then. The release is read as the daemon reads it: `jj <major>.<minor>.<patch>` opening
-# the first line of `jj --version`, a build's suffix after it ignored.
+# on PATH otherwise. approved-version-news.sh calls it in its arguments check: each of its runs
+# boots the whole daemon over the tmux runtime with a project, and its boot refuses a jj older than
+# that (tools.go, minimumJJ), deep inside a driver the run has built by then. The release is read
+# as the daemon reads it: `jj <major>.<minor>.<patch>` opening the first line of `jj --version`, a
+# build's suffix after it ignored.
 check_jj() {
   local jj=${LEGION_JJ_PATH:-jj} said
   said=$("$jj" --version 2>/dev/null) || fail "$jj --version failed, so this run cannot tell its jj is 0.38 or later"
@@ -133,8 +131,8 @@ check_jj() {
 
 # key_leaks KEY_FILE EVIDENCE prints how many times the key in the file KEY_FILE, or a part of it,
 # occurs in the evidence directory EVIDENCE, and prints nothing of the key: grep reads what it
-# looks for from a pipe, and only the count of matches leaves it. approved-version-news.sh and
-# merger-queued-conflict.sh call it in their key-leak checks, once their runs ended. It looks for
+# looks for from a pipe, and only the count of matches leaves it. approved-version-news.sh calls it
+# in its key-leak check, once its runs ended. It looks for
 # the key's first 8 characters, or, where the key is a JWT (three base64url parts joined by dots),
 # for its header, the part before its first dot: a JWT's first 8 characters are those of every JWT
 # whose header names its algorithm first, so they would count any token the evidence holds. The
@@ -173,6 +171,7 @@ work=''
 driver=''
 nats_pid=''
 port_nats=''
+port_nats_monitor=''
 check=setup
 started=''
 check_started=''
@@ -243,7 +242,8 @@ require_nats_server() {
   note "nats-server $("$nats_bin" --version)"
 }
 
-# start_nats_broker keeps its pid and port in the run's state for cleanup and the driver.
+# start_nats_broker keeps its pid and client and monitoring ports in the run's state for cleanup
+# and the driver. testnats needs both endpoints of the same server to lend it to the proof's rig.
 start_nats_broker() {
   mkdir -p "$work/nats-store"
   # Both logs are this run's, whatever an evidence directory a caller named already holds: the port
@@ -255,7 +255,7 @@ start_nats_broker() {
   # promise, and a pod with no `ss` runs the proof all the same. The address is the run's own
   # (claim_nats_host), so no client of another stack on this machine reaches the server.
   claim_nats_host "$work/bin" || fail "no loopback address could be claimed for the nats-server (above)"
-  "$nats_bin" -js -a "$nats_host" -p -1 -sd "$work/nats-store" >>"$evidence/nats.log" 2>&1 &
+  "$nats_bin" -js -a "$nats_host" -p -1 -m -1 -sd "$work/nats-store" >>"$evidence/nats.log" 2>&1 &
   nats_pid=$!
   for _ in $(seq 1 120); do
     grep -q 'Server is ready' "$evidence/nats.log" && break
@@ -265,7 +265,9 @@ start_nats_broker() {
   grep -q 'Server is ready' "$evidence/nats.log" || fail "the nats-server was not ready within 60s; see $evidence/nats.log"
   port_nats=$(awk -F: '/Listening for client connections on/ {print $NF; exit}' "$evidence/nats.log")
   [ -n "$port_nats" ] || fail "the nats-server logged no client port; see $evidence/nats.log"
-  note "JetStream on nats://$nats_host:$port_nats, store $work/nats-store, log $evidence/nats.log"
+  port_nats_monitor=$(awk -F: '/Starting http monitor on/ {print $NF; exit}' "$evidence/nats.log")
+  [ -n "$port_nats_monitor" ] || fail "the nats-server logged no monitoring port; see $evidence/nats.log"
+  note "JetStream on nats://$nats_host:$port_nats, monitor http://$nats_host:$port_nats_monitor, store $work/nats-store, log $evidence/nats.log"
 }
 
 cleanup() {
@@ -337,8 +339,13 @@ live_daemon_proof() {
   begin proof
   # The driver's steps print their own `== <name>` / `ok <name>` pair between this check's, so the
   # run's checks and the proof's read alike. The daemon's own log goes to the evidence directory
-  # rather than into them.
+  # rather than into them. testnats gives the pool variables precedence over the single-server
+  # pair, so an inherited pool must not send the rig to a server this run does not own.
   LEGION_E2E_NATS_URL="nats://$nats_host:$port_nats" \
+    LEGION_TEST_NATS_URLS='' \
+    LEGION_TEST_NATS_MONITOR_URLS='' \
+    LEGION_TEST_NATS_URL="nats://$nats_host:$port_nats" \
+    LEGION_TEST_NATS_MONITOR_URL="http://$nats_host:$port_nats_monitor" \
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     TMPDIR="$work" \
     "$driver" -test.count=1 -test.timeout="$timeout" -test.v \

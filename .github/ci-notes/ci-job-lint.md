@@ -4,15 +4,105 @@ The lint job and its workflow are gone: each of its checks is a Bazel test, whic
 `.github/workflows/ci.yaml` runs wherever a change reaches it, or a step of the `targets` job of
 ci.yaml where it asks Bazel about the whole graph
 ([whole-graph checks](ci-job-targets.md#whole-graph-checks-and-other-targets-steps)).
-The quality report runs in `pr-title`; the sections here describe checks that outlived the lint job.
+The quality report runs in its own job, `quality`; the sections here describe checks that outlived the lint job.
 
 ## Where each check runs now
 
 Each lint check is a Bazel test selected by the build graph.
 Pull requests run every check their changes reach, except a check tagged `slow` (one measured above 600 s uncached in `.github/ci/test-times.json`); merge groups run reached checks and Bazel's cache answers unchanged inputs.
-The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), changed-file ShellCheck (`//.github/scripts:shellcheck_changed`), whole-tree Biome (`//.github/scripts:check_biome_tree`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
+The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), changed-file ShellCheck (`//.github/scripts:shellcheck_changed`), whole-tree Biome (`//.github/scripts:check_biome_tree`), the TypeScript tests' sleep rule (`//.github/scripts:check_biome_sleeps`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
 Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
+The code rules of `packages/envoy/internal/lint` run as `//packages/envoy:code_rules_vet` ([the code-rule vet](#the-code-rule-vet)), and the sleep rule of every Go module's tests as `//.github/scripts:check_test_sleeps` ([the sleep rule of the Go tests](#the-sleep-rule-of-the-go-tests)).
 The test inventory is a whole-graph check in the `targets` job or a test leg.
+
+## The code-rule vet
+
+The code rules under `packages/envoy/internal/lint` are `go/analysis` analyzers, except the sleep rule of the Go tests ([below](#the-sleep-rule-of-the-go-tests)), and `packages/envoy/cmd/code-rules` is the multichecker of all of them.
+`//packages/envoy:code_rules_vet`, a test-arm64 target, builds that command and runs `go vet -vettool` with it over every package of the module, with `GOOS=linux`, once for each tag set that `.github/scripts/go_build_tags.py . linux <arch>` prints, so it reads every file that linux builds under some tags (`go_code_rules_vet` in `bazel/go/defs.bzl`).
+Its log starts with `code-rules help`, which names every analyzer, and names each tag set before its vet; a finding is a line `<file>:<line>:<column>: <analyzer>: <detail>`, and it fails the target once every set is vetted.
+The target reads the tag sets from the script at run time, so a new tag needs no edit of a BUILD file.
+It holds every file of the module, the script and `.github/scripts/go-vet-tool.sh` in its data (`//packages/envoy:tree`, `//.github/scripts:go_build_tags.py`, `//.github/scripts:go-vet-tool.sh`), so a change to any of them reaches it, and Bazel reuses its result only for an unchanged tree.
+The analyzers' own tests are the `go_test` targets of the packages under `internal/lint`, of the kind `go_analysis_test`, which Gazelle writes there and which run analysistest with the declared go.
+
+The vet starts from an empty Go build cache, the one the declared go keeps under the test's own `TEST_TMPDIR` (`bazel/tools/with-tools.sh`), and it must.
+go vet keys a package's vet result on the package's compile, which hashes only the files the build compiles, with the vet tool, its flags and the facts of the packages it imports.
+Some analyzers also read the files the build leaves out (`pass.IgnoredFiles`), so a cache that held an earlier tree's results could pass a new finding in such a file.
+The tag sets share that one cache within the run, and `code-rules` runs through `go-vet-tool.sh`, as the darwin vet does, which keeps the multichecker's `-tags` flag out of each package's vet key (that script says why), so a package that two sets build alike is compiled and vetted once.
+
+The target is tagged `exclusive`: its go vet compiles several of the module's packages at once, the dispatch API's among them, as the darwin vet does, whose compiles held 11.5 GB at once in a test-x86_64 leg (`packages/envoy/BUILD.bazel`, `go_vet_darwin`).
+So Bazel runs it alone, after the leg's other tests.
+
+## The sleep rule of the TypeScript tests
+
+`//.github/scripts:check_biome_sleeps` runs `.github/scripts/check-biome-sleeps.sh`: Biome's plugin `.github/biome/no-test-sleep.grit` alone (`biome lint . --only=plugin`) over the whole tree, then the policy check `.github/scripts/check-biome-sleeps.ts`.
+The whole-tree Biome check runs every other rule and skips the plugin (`--skip=plugin`), so neither target pays for the other's rules.
+The target is sized medium and tagged `cpu:4`, since the plugin over every test file in scope takes several CPU-minutes.
+
+The plugin reports a real-clock sleep written in a test file, with its file and line.
+It reads each tracked `*.test.ts`, `*.test.tsx` and `*.e2e.ts` file outside `packages/dispatch/e2e` and `packages/dispatch/web/src`; the check requires nothing of those two paths.
+The forms are calls of `Bun.sleep`, `Bun.sleepSync`, `realTime` from `@legion/test-fixtures/fake-clock` and `waitForTimeout`, and promises that only wait for `setTimeout`: a `new Promise` whose executor only gives its resolver to `setTimeout`, a resolver of `Promise.withResolvers()` given to `setTimeout`, or a call of the `setTimeout` of `node:timers/promises`.
+It reports such a call written directly or through one binding the file makes of the function, of `Bun` or of its module, and the comments above the patterns of `.github/biome/no-test-sleep.grit` list each binding form.
+It follows no value through a function argument, a return value, an object property or a second alias.
+It reads the test file alone, so a sleep inside a helper of another module, such as `span` and `quiet` of `@legion/test-fixtures/wait`, is not reported where a test calls it.
+An override of each configuration whose files it reads names the plugin: the root `biome.json`, `packages/claude-envoy/biome.json`, which extends nothing, and `packages/test-fixtures/biome.json`, whose inherited globs match from its own directory.
+So the root's plugin override leaves out `packages/dispatch/e2e/**` and `packages/dispatch/web/src/**`, which the rule does not read, and `packages/claude-envoy/**` and `packages/test-fixtures/**`, whose own configurations run it.
+
+A test file that keeps a reported sleep has an entry in `.github/biome/bun-sleep-allowlist.json`, and the plugin override of its configuration leaves it out with one `!` entry.
+Biome refuses a comment in `biome.json`, so the reason is in the list, and the check holds the list and the `!` entries equal.
+An entry gives a category and a reason of at least eight words.
+The category is `outside-process-or-server` or `timing-as-subject`, except for the entries the fixed boundary sets.
+The boundary is fixed in `.github/scripts/check-biome-sleeps.ts`: no run reads it from the list, a scan or a commit, and no flag turns it off.
+It holds the 26 paths of `SEED`; `ADDED`, each path added after the seed with the one category its entry takes; and `PENDING`, each path whose sleeps an open pull request converts, whose entry takes `converted-by-pull-request` and a reason that names that pull request.
+That pull request removes its own entries, in the list and in `PENDING`, in the change that converts them.
+So a test file outside the boundary, a new or a renamed one too, converts its sleeps rather than joining the list.
+
+The list is compared with the list at `BIOME_SLEEP_BASE`, which `.github/scripts/with-legion-base.sh` sets from `LEGION_BASE_SHA`, the base CI gives the target.
+A key the list at the base does not hold is refused, so a path that left the list cannot come back.
+Where the base holds no list, as the base of the first list does, and where no base is set (`CI_COMPARISON_KIND=none`, or a local run), the boundary alone is the limit, and the run says it proves no shrink-only result.
+
+The policy check exits 2 when it cannot read the policy: the plugin or the list is missing, the list is not JSON, a tracked `biome.json` or `biome.jsonc` is not valid, TypeScript cannot load, the base is not a commit of the checkout or its list is not JSON, or Biome's output cannot be parsed.
+The wrapper also exits 2 when Biome fails, prints no summary line, or checked no file.
+Each of these exits 1, naming the file:
+
+- Biome reports a sleep in a test file the list does not name;
+- an entry is out of order, names no tracked test file in scope, lies outside the boundary, has the wrong category, or has no reason of eight words, or a pending entry's reason does not name its pull request;
+- the plugin does not report its canary under a configuration whose overrides name it, or no canary can go under that configuration;
+- Biome does not read a test file in scope: a verbose lint run must list each one under `Files processed:`, so a `files.includes` force-ignore, a `.gitignore` line or a linter turned off fails by the file's name;
+- no plugin override of a test file's configuration includes it, or the linter is off for it;
+- a plugin override leaves out a directory, a glob or a force-ignore, other than the root's four scope paths, or the root's override does not leave out one of them;
+- a `!` entry names a path the list does not hold, or sits in another configuration than the one that holds its file, or a listed file has other than one `!` entry;
+- a comment suppresses the rule: a `biome-ignore`, `biome-ignore-all` or `biome-ignore-start` that names `lint`, `lint/plugin` or `lint/plugin/no-test-sleep` among its categories, read with TypeScript's parser so that a string holds none;
+- a listed file in which the plugin, alone in a configuration of its own, reports no sleep any more;
+- a key of the list that the list at the base does not hold.
+
+The canary is there because Biome 2.5.15's clean run does not show that the plugin ran: it can skip a configured plugin without a diagnostic (fixed in 2.6.7), and it reports a plugin that fails to run as info and exits 0 (fixed in 2.6.5).
+So each run writes, under each configuration whose overrides name the plugin, a canary test file with one `Bun.sleep` call, at a path that configuration holds, includes and lints, and removes it before the next check.
+A run stopped by a signal can leave one behind, named `check-biome-sleeps-canary-<id>.test.ts`: the next run reports its sleep, and deleting it ends that report.
+A clean run's last line is `check-biome-sleeps: sleep policy clean:`, with the count of test files in scope and of those listed, and what the list was compared with.
+
+## The sleep rule of the Go tests
+
+`packages/envoy/internal/lint/testsleep` holds the rule that a Go test takes no new real-clock sleep: a call of `time.Sleep` or envoy's `testwait.Pause`, either one taken as a value, or a statement that only receives from `time.After` or `time.Tick` (an expression statement, or an assignment or declaration of blanks alone), outside a function literal passed to `synctest.Test` or `testwait.Bubble`.
+It reads every `_test.go` file of the modules of `go.work` (`packages/daemon`, `packages/envoy`, `packages/envoy/infra`, `tools`, and the root module once `go.work` names it) and the Dispatch server's test helper files (under `packages/envoy/internal/dispatch`, `packages/envoy/cmd/dispatch` and `dispatch`), each by its syntax alone, whatever its build constraint, so it compiles nothing and needs no tag set.
+It is no analyzer of `cmd/code-rules`: a typed vet of the four modules took 448 s from an empty build cache on four cores, and the same matcher over the same files' syntax reported the same 859 sleeps at the same lines.
+
+`//.github/scripts:check_test_sleeps`, a test-arm64 target, runs `.github/scripts/check-test-sleeps.sh` through `with-legion-base.sh`, with the `sleeplist` command Bazel built.
+It fails naming the module when `go.work` drops one of the four modules the rule was widened to, or when a module root of `go.work` gave the rule no test file to read or is missing from the target's data.
+A sleep that stays is a line of `packages/envoy/internal/lint/testsleep/sleeps.txt`, `<path> <count> <category> <reason>`; a finding is a line `<file>:<line>[:<column>]: testsleep: <detail>`.
+The target refuses each sleep past its file's allowance, each allowance above the file's sleeps (a change that converts a sleep lowers or deletes its line), and, against the list at `LEGION_BASE_SHA`, a file the base does not list or an allowance above the base's.
+The rule follows the structural moves of `tools/moves/registry` (`tools/moves/README.md`), in the order `main`'s first-parent history applies them, which `sleeplist` reads with git: a file a map put where it is from a file the rule reads is read wherever the map put it, back through every map and whatever its new directory is named, so a moved helper stays a helper.
+Against the base, the target composes the relation from the base to `HEAD` per file: the maps the base did not hold, replayed in order on the paths each step has, and the renames git reports (`git diff -M`).
+Each file the rule read at the base is counted wherever the relation puts it, and the target fails at each such place the head does not read (under `testdata`, a directory go ignores, a module of its own or none, or a neutral name a git rename alone gave a helper, since a git rename leaves no map in the tree for later changes to follow).
+A line keyed by a file's old path counts for the paths the head's maps moved it to, until a change writes the new path into the list; a file git alone renamed must have its lines in `sleeps.txt` and `seed.txt` renamed in the same change, and a file that only takes a listed file's name elsewhere is a new file.
+A split puts every file under its destinations in the shared file's group, and makes each of them read where the shared file was.
+A move group is the files the rule read at the base that a map since the base or git's rename moved, or that the head holds nowhere, with every path the relation takes them to, joined where they share a path; `sleeplist` reads their sleeps at the base with git.
+A change in which a move group holds fewer real-clock sleeps at the head than at the base, while a new file that no file of the base reaches and that the rule does not read holds one, fails at that file, which names the group and the sleeps it lost and asks to record the move (a map in `tools/moves/registry`, or a rename git detects) or to split the change.
+The cost is known: a change that converts a sleep in a moved file and adds unrelated new non-test code that sleeps fails too, and goes in as two changes.
+So a map's pull request, which holds only the map and the trees `legion-carry apply` makes, needs no edit to the list or the rule: the rule's modules come from `go.work`, its server tree includes `dispatch` from the start, a helper stays a helper where a map moves it, and the target's data are the whole tree.
+The categories are `outside-process-or-server` and `timing-as-subject`, the two reasons a sleep may stay for, and two that end: `convertible`, a sleep that waits on something the test can wait for instead, whose reason begins with the issue that carries its conversion (`<carrier>: <what it waits on>: <what to wait for>`) and which leaves only as that sleep is converted, and `pending`, a sleep whose reason is not yet written.
+A `pending` or `convertible` line is allowed only for a file of `seed.txt`, the census at the widening, at most its count there; against the base, a file's `pending` count never rises, a `convertible` sleep comes only from a `pending` one, and a `convertible` sleep leaves only as it is converted, never to a reason.
+The list's first expansion, against a base that holds #6934's list and no seed, also bounds the seed by the census of the base's tree: each file `seed.txt` names holds sleeps at the base, at least as many as its seed count.
+With the no-base fact `CI_COMPARISON_KIND=none` the target judges the list against the seed alone, which proves no shrink-only result; it exits 2 for a base that holds no list, a base that holds #6934's list and a seed, and an unreadable base list, seed, file or rename.
 
 ## Why every buildx step skips the builder's teardown
 
@@ -64,45 +154,50 @@ The fix is `bazel run //:gazelle` from the repository root, followed by committi
 
 ## The quality report
 
-`pr-title` checks the pull request's text, then runs its quality report.
-The text check keeps its own admission: no draft or schedule.
-The report runs on every pull request, a draft too, after the text check whatever its result, and nothing it does decides the job's result.
+`pr-title` checks the pull request's text: no draft or schedule.
 A dispatch (a named job, a release comparison, the train or main) starts no `pr-title`: none of its steps checks anything there, so such a run starts only its route's jobs.
 Its name keeps the dispatch's own, so no check run of a dispatch carries the plain `pr-title` whether GitHub names the skipped job or not.
+A run of another label's event than `merge-window:held` starts neither `pr-title` nor `quality` ([the pull-request gate](ci-job-targets.md#the-pull-request-gate)).
 
-On every pull request, including a draft, `pr-title` runs the quality report independently of `targets`.
-The text check still runs first, only on a ready pull request or a merge group, never on a draft, dispatch or schedule.
-Its failure does not suppress the report: every report step uses `!cancelled()` and `continue-on-error`, so a report or setup failure cannot fail an otherwise valid title check.
-Cancellation still stops the report's wait; non-pull-request runs do no report work.
+On every pull request, including a draft, the `quality` job runs the quality report independently of `targets` and of `pr-title`.
+No job needs it: `ci-ok` and the required `pr-title`, which checks the pull request's text alone, finish without waiting for the report.
+When the report ran in `pr-title`, that job's 90th percentile on the passing pull-request runs of 2026-12-17 was 14.18 minutes, mostly the report's wait, and `ci-ok` waited for it.
+Every report step uses `!cancelled()` and `continue-on-error`, so a report or setup failure fails no job and no check; the report's verdict is the `quality-report` check below.
+Cancellation still stops the report's wait; the job runs on no event but a pull request.
 
 The job checks out the full pull-request merge tree, fetches HEAD's and main's history without their files ([the comparison base](ci-job-targets.md#the-comparison-base)), and resolves its base with `.github/scripts/edited-migrations-base.sh`, the same base writer `targets` uses.
-A failed fetch loses the report alone on a pull request, since the base writer then refuses the shallow checkout; on a merge group it fails the job before the text check reads the group's range.
+A failed fetch loses the report alone, since the base writer then refuses the shallow checkout.
 It restores the native `go-envoy` cache filled by `ci-caches.yaml`, installs the dependencies, builds tools/quality/cmd/quality and starts `quality report` in its own harness pool.
 The report compares that base with a worktree of the checked-out merge head, using the head's tools and the base's configuration.
 The worktree keeps the tools' installs and build outputs out of the checkout holding the report binary and scripts.
 All eight tools and the base/head original/twin comparisons are unchanged.
-The pool retains its 15-minute bound and the report its 14-minute deadline; its wait, provenance and upload stay together in `pr-title`.
+The pool retains its 15-minute bound and the report its 14-minute deadline; its wait, provenance and upload stay together in `quality`.
 The repository variable `QUALITY_REPORT=off` disables the build and report; deleting it enables them.
 
-The job has a provisional 35-minute ceiling, also passed as `JOB_TIMEOUT_MINUTES`.
-The known bounds total 30 minutes: the old title/checkout allowance of 10, the base writer's 3, the report's 14-minute deadline and the 3 minutes the report leaves for the steps after it.
-The other 5 minutes allow for report setup, whose individual steps have no existing bounds.
+The job has a provisional 25-minute ceiling, also passed as `JOB_TIMEOUT_MINUTES`.
+The known bounds total 20 minutes: the history fetch's 2, the base writer's 1, the report's 14-minute deadline and the 3 minutes the report leaves for the steps after it.
+The other 5 minutes allow for the checkout and the report setup, whose individual steps have no existing bounds.
 This ceiling is unmeasured: it is not a ten-minute-job exception or a measured timing pass.
-Setup that takes longer can still narrow the report's deadline, which the report records; the resulting job and graph still need their required timing measurements.
+Setup that takes longer can still narrow the report's deadline, which the report records.
 
 Inside the report's deadline, each tool's plan and each of its two sides have a deadline of their own: 9 minutes for golangci-lint and 6 minutes for every other tool (`GolangciDeadline` and `DefaultDeadline` in `tools/quality/internal/run/env.go`).
 A side that its deadline ends is a FAILED row that names the deadline and compares nothing, and the report's conclusion is then failure.
 golangci-lint's base side runs first: it builds golangci-lint, and analyses every package the change's packages import while golangci-lint's own cache is empty.
 On the merge of a change to six packages of `packages/envoy/internal/dispatch` (merge tree 91cb99c1b97e), with the per-side deadline lifted, the three legs of scratch run 49746656861 measured that base side at 5m21s, 6m51s and 7m01s, the head side at 3m38s to 4m38s, and the whole golangci-lint row at 8m59s to 11m39s.
 The longest base side times 1.15 is 8m04s, rounded up to 9 minutes.
-With 9 minutes, the report over that merge, run as `pr-title` runs it, finished in 658.0 s and 615.1 s (scratch runs 49751228376 and 49752447649), its golangci-lint row in 10m53s and 10m10s.
+With 9 minutes, the report over that merge, run as `pr-title` ran it then, finished in 658.0 s and 615.1 s (scratch runs 49751228376 and 49752447649), its golangci-lint row in 10m53s and 10m10s.
 At 6 minutes, golangci-lint's base side failed 30 of the 113 reports that the 150 latest pull-request runs of ci.yaml (created 2026-12-16 04:59Z to 07:46Z) left.
 The tools still run one after another under the report's 14 minutes: the longest row times 1.15, 13m24s, fits, but a change that selects both golangci-lint and tsc can now reach the report's deadline in tsc, which then fails tsc and each selected tool after it, each a FAILED row.
 Of the 40 reports in that sample that selected both, 8 had golangci-lint stop at 6 minutes and tsc then complete: those are the reports where the report's deadline can now end tsc instead.
 
-When the job waited longer than 5 minutes for its runner (the report's `--busy-limit`), or the report cannot read when the job started, the report runs none of its whole-tree tools (golangci-lint, tsc, dependency-cruiser and knip).
-Each of them that the change selects is a FAILED row that names why, for example "could not run: the job waited 7m12s for a runner, above the 5m limit" or "could not run: the job's start is unknown, so the time its limit leaves is too", so the conclusion is failure.
-Such a row used to read "skipped" and the conclusion stayed success, so a change whose linters never ran read as clean: 3 of the 113 reports above skipped golangci-lint after their job waited 5m13s to 6m42s, and so did #9736's reports at aca4c178 and cac9d330 (runs 49668399160 and 49698531027, waits 5m26s and 5m51s).
+When the report cannot read when the job started, from the job's record or its Runner.Worker process, nothing keeps it inside the job's limit, so it runs none of its whole-tree tools (golangci-lint, tsc, dependency-cruiser and knip).
+Each of them that the change selects is a FAILED row that names why, "could not run: the job's start is unknown, so the time its limit leaves is too", so the conclusion is failure.
+Such a row used to read "skipped" and the conclusion stayed success, so a change whose linters never ran read as clean (#9835).
+
+How long the job waited for its runner sheds no tool. The report used to skip its whole-tree tools when that wait passed 5 minutes (`--busy-limit`), and since #9835 each skipped tool failed the report: #10129's report at `a2b322a8` failed "tsc: could not run: the job waited 7m14s for a runner, above the 5m limit" (run 50122985791), on a change it never ran tsc on.
+That wait says how full the shared runner pool was when the job was queued, not anything about the change, and the job's own limit counts from its start (`--job-timeout`, from the record's `started_at`), so a long wait does not shorten the time the tools have.
+The report therefore runs every selected tool whatever the wait, inside the job's limit and its own 14-minute deadline, and its conclusion is the change's (INFRA-7852).
+The cost is the relief the skip gave the pool: while the pool is full, a `pr-title` job now holds its `ubuntu-24.04-arm` runner for up to the report's 14 minutes more. The skip fired on 3 of the 113 reports #9835 sampled.
 
 Within one report, the TypeScript adapter reuses successful Plan-time `tsc --showConfig` discovery when Run reads the same prepared side root, compiler path and program.
 Run queries configurations missing from that side's discovery; a plan that discovers no configurations leaves Run to query them all.
@@ -115,4 +210,4 @@ Provenance identifies the run, attempt and pull-request head, distinct from the 
 After CI finishes, main's quality-report-post.yaml checks that provenance and posts the nonrequired `quality-report` check on a same-repository pull request's head.
 A fork gets the job summary but no published check.
 No CI job needs `checks: write` for this follow-up.
-The report gives `GH_TOKEN` only to its queue read and removes it before starting tools, git or Docker.
+The report gives `GH_TOKEN` only to its read of the job's record and removes it before starting tools, git or Docker.

@@ -97,7 +97,7 @@ func syntheticParts(t *testing.T) map[string][]byte {
 func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	t.Helper()
 	source := syntheticParts(t)
-	composer, err := newComposer(t.TempDir(), source)
+	composer, err := newComposer(t.TempDir(), source, ReviewApprove)
 	if err != nil {
 		t.Fatalf("snapshot and assemble the synthetic parts: %v", err)
 	}
@@ -272,7 +272,7 @@ func TestTheControllersTextIsItsRolePartTheCommonPartThenItsLaunchsPart(t *testi
 	}
 }
 
-// Every selected part must be embedded, nonblank and snapshotted unchanged by New.
+// Every selected part must be embedded, nonblank and snapshotted by New as ReviewApprove reads it.
 // A role has an embedded core part exactly when its composition uses one; the merger has none.
 func TestEveryRoleHasThePartsItJoinsAndACoreOnlyWhereItJoinsOne(t *testing.T) {
 	t.Parallel()
@@ -284,7 +284,7 @@ func TestEveryRoleHasThePartsItJoinsAndACoreOnlyWhereItJoinsOne(t *testing.T) {
 	if err := eachPart(func(name string, body []byte) error {
 		holdsText[name] = strings.TrimSpace(string(body)) != ""
 		snapshot, err := os.ReadFile(composer.Part(name))
-		if err != nil || !slices.Equal(snapshot, body) {
+		if err != nil || !slices.Equal(snapshot, forReview(body, ReviewApprove)) {
 			t.Errorf("the snapshot's %s differs from the embedded part: %v", name, err)
 		}
 		return nil
@@ -349,4 +349,108 @@ func TestEveryPartStartsWithAHeadingAndEndsWithOneNewline(t *testing.T) {
 		t.Fatalf("read interactive mechanics: %v", err)
 	}
 	check(interactive, body)
+}
+
+// reviewMarker is the marker that ends a line of a part that is in review's texts alone (Review).
+func reviewMarker(review Review) string {
+	return string(reviewMarkerStart) + string(review) + string(reviewMarkerEnd)
+}
+
+// A line of a part that ends with a Review's marker (reviewMarker) is in that Review's texts alone,
+// without its marker, and every other line is in each Review's: in the whole text Compose gives, in
+// the snapshot of the part a configured step reads (ComposeStepWithPrompt), in a sub-owner's text
+// and in the Working with Legion section a `mode: replace` launch keeps. The stand-ins mark one line
+// of the reviewer's own part and one of the merger's for each Review, in two sections; nothing of
+// Legion's words is read. A Review no marker can name is refused.
+func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
+	t.Parallel()
+	source := syntheticParts(t)
+	mark := func(part, section string) {
+		text := string(source[part])
+		at := part + " in " + section + "\n"
+		for _, review := range reviews {
+			at += part + " " + string(review) + " line in " + section + reviewMarker(review) + "\n"
+		}
+		source[part] = []byte(strings.Replace(text, part+" in "+section+"\n", at, 1))
+	}
+	for _, part := range []string{"reviewer.md", "merger.md"} {
+		mark(part, "Workflow")
+		mark(part, "Working with Legion")
+	}
+	read := func(t *testing.T, paths []string, err error) string {
+		t.Helper()
+		if err != nil || len(paths) == 0 {
+			t.Fatalf("compose = %q, %v", paths, err)
+		}
+		body, err := os.ReadFile(paths[len(paths)-1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	for _, review := range reviews {
+		t.Run(string(review), func(t *testing.T) {
+			composer, err := newComposer(t.TempDir(), source, review)
+			if err != nil {
+				t.Fatalf("newComposer: %v", err)
+			}
+			reviewer, err := composer.Compose(claim.RoleReviewer, false)
+			merger, mergerErr := composer.Compose(claim.RoleMerger, false)
+			legion, legionErr := composer.WorkingWithLegion(claim.RoleReviewer, false)
+			subOwner, subOwnerErr := composer.ComposeSubOwner(claim.RoleReviewer)
+			texts := map[string]string{
+				"the reviewer's text":            read(t, reviewer.RolePromptPaths, err),
+				"the merger's text":              read(t, merger.RolePromptPaths, mergerErr),
+				"the reviewer's Legion section":  read(t, legion.RolePromptPaths, legionErr),
+				"a reviewer sub-owner's text":    read(t, subOwner.RolePromptPaths, subOwnerErr),
+				"the reviewer's configured step": read(t, composer.ComposeStepWithPrompt(claim.RoleReviewer, composer.Part("pod.md")).RolePromptPaths[2:3], nil),
+			}
+			for name, text := range texts {
+				part := "reviewer.md"
+				if name == "the merger's text" {
+					part = "merger.md"
+				}
+				for _, other := range reviews {
+					line := part + " " + string(other) + " line in Working with Legion"
+					if kept := strings.Contains(text, line+"\n"); kept != (other == review) {
+						t.Errorf("%s keeps %q: %t, want %t:\n%s", name, line, kept, other == review, text)
+					}
+				}
+				if strings.Contains(text, "<!--") {
+					t.Errorf("%s keeps a marker:\n%s", name, text)
+				}
+				if !strings.Contains(text, part+" in Working with Legion\n") {
+					t.Errorf("%s lost the line no marker holds:\n%s", name, text)
+				}
+			}
+		})
+	}
+	if _, err := newComposer(t.TempDir(), source, ""); err == nil {
+		t.Fatal("newComposer took a Review no marker names, want it refused")
+	}
+}
+
+// A Review's marker ends its line and names a Review, and no part under roles/core/ holds one:
+// sjawhar/dotfiles' `sdd` skill joins those parts as they are written, so a marker there would
+// reach its subagents unread.
+func TestAReviewsMarkerEndsItsLineInAPartTheDaemonAloneComposes(t *testing.T) {
+	t.Parallel()
+	if err := eachPart(func(name string, body []byte) error {
+		for number, line := range strings.Split(string(body), "\n") {
+			at := strings.Index(line, "<!-- review_on_github:")
+			if at < 0 {
+				continue
+			}
+			if strings.HasPrefix(name, "core/") {
+				t.Errorf("roles/%s line %d marks a line for a review, which sdd would read as written", name, number+1)
+			}
+			ends := slices.ContainsFunc(reviews, func(review Review) bool { return strings.HasSuffix(line, reviewMarker(review)) })
+			if !ends || strings.Count(line, "<!-- review_on_github:") != 1 {
+				t.Errorf("roles/%s line %d holds a marker that does not end it as one Review's marker does: %q", name, number+1, line[at:])
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the embedded parts: %v", err)
+	}
 }

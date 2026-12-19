@@ -119,7 +119,8 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 }
 
 // adoptionBackgroundStalled queues an architect notice for a turn, send or running report holding
-// adoption. The holding claim need not own the phase or be owed a prompt.
+// a phase task that waits to adopt or start its working copy. The holding claim need not own the
+// phase or be owed a prompt.
 func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
 	if p.enqueueOnce == nil {
 		return false, nil
@@ -129,7 +130,7 @@ func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.C
 		// A delivery gets one turn-hold notice, even if its holder changes or a daemon restart
 		// starts its in-memory wait clock again. Background notices keep their report identity.
 		id = fmt.Sprintf("adoption-turn:%s:%s", waiting.Token, stall.DeliveryID)
-		reason = fmt.Sprintf("Phase task %s for %s still cannot adopt after waiting %s. %s currently holds adoption with a turn or send in flight. The task still waits. Let that turn or send finish, or ask the controller to stop or retry the holding claim.",
+		reason = fmt.Sprintf("Phase task %s for %s still cannot adopt or start its working copy after waiting %s. %s currently holds it with a turn or send in flight. The task still waits. Let that turn or send finish, or ask the controller to stop or retry the holding claim.",
 			stall.DeliveryID, waiting.Token, stall.Age.Round(time.Second), stall.Holder)
 	} else {
 		work := "background work"
@@ -138,7 +139,7 @@ func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.C
 		}
 		id = fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
 			stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
-		reason = fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
+		reason = fmt.Sprintf("Phase task %s for %s waits to adopt or start its working copy. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
 			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second))
 	}
 	return p.enqueueOnce(ctx, waiting.Issue, id, record.Notice{
@@ -297,6 +298,21 @@ func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *
 		return supervise.NewPodStartsSettling(clock, settle)
 	}
 	return supervise.NewPodStarts(clock)
+}
+
+// gatewayClassWriter is the runtime's write of the gateway-class mark: rt itself under
+// `runtime: kubernetes`, where rt writes it (runtime.GatewayClassWriter, the Sandbox runtime), and
+// none otherwise. tmux runs every role in a pane of the host's, with no pod template to mark, so
+// under it the boot queues no row for the mark, no launch tells of one, no runner of the
+// gateway-class lane of its own starts, and a gateway_class row that PutStanding queued finishes
+// with no act (outbox.gatewayClass). Every part of the daemon that writes or queues the mark reads
+// this one rule, as the idle release reads idleRelease, so none decides otherwise.
+func gatewayClassWriter(cfg config.Config, rt runtime.Runtime) (runtime.GatewayClassWriter, bool) {
+	if cfg.Runtime.Name != "kubernetes" {
+		return nil, false
+	}
+	marks, ok := rt.(runtime.GatewayClassWriter)
+	return marks, ok
 }
 
 // adoptIdentity is the supervisor's identity for a working copy's adoption (supervise.Deps.Identity)

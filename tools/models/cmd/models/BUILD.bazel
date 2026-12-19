@@ -30,6 +30,7 @@ go_binary(
 
 go_test(
     name = "models_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 42.9 s
     srcs = [
         "buildgo_test.go",
         "ci_test.go",
@@ -37,6 +38,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":models_lib"],
+    tools = ["go"],  # keep
     deps = [
         "//tools/models/internal/buildjob",
         "//tools/models/internal/manifest",
