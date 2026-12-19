@@ -736,7 +736,9 @@ var productionPoolSizes = PoolSizes{
 //     takes a second (LeasePoolSize), and the three intakes - the two delivery intakes and the
 //     Legion state intake, which runs with or without the GitHub App - take their durables over
 //     independently, so three connections can be held while all three take-overs wait for a
-//     fourth. Every other caller holds one at a time.
+//     fourth. The CI intake takes no durable over, and its hold holds one connection for one
+//     statement, never while it waits for another, so it adds none. Every other caller holds one
+//     at a time.
 //   - Outbox, 1: the scan and the hold's renewal take turns. Production's second connection is
 //     what keeps a renewal from waiting behind a batch's statement (outboxPoolSize).
 //   - Compaction, 1: one serves one compaction (compactionPoolSize).
