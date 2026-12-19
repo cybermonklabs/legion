@@ -44,10 +44,11 @@ type Loss struct {
 }
 
 // DocumentSpelling is what Spell makes of a document: the tree the write stores, which is what its
-// rendering reads back as (the tree given where nothing of it is lost), the losses, and the
-// rendering with its offsets and layout. Rendered is false where the tree holds no candidate
-// (holdsCandidate): nothing was rendered, and the caller renders the tree as it always does. Fits is
-// whether the rendering is within the room Spell was given.
+// rendering reads back as (the tree given where nothing of it is lost, and the tree as written for
+// an unspelled form, Form.Unspelled), the losses, and the rendering with its offsets and layout.
+// Rendered is false where the tree holds no candidate (holdsCandidate): nothing was rendered, and
+// the caller renders the tree as it always does. Fits is whether the rendering is within the room
+// Spell was given.
 type DocumentSpelling struct {
 	Tree     *Node
 	Losses   []Loss
@@ -71,6 +72,11 @@ func Spell(doc ValidDocument, room int) (DocumentSpelling, error) {
 	if tree == nil || !holdsCandidate(tree) {
 		return DocumentSpelling{Tree: tree, Fits: true}, nil
 	}
+	return spellWithin(tree, room)
+}
+
+// spellWithin is tree's nearest spelling rendered (renderSpelling) within room as Spell spells it.
+func spellWithin(tree *Node, room int) (DocumentSpelling, error) {
 	faithful, err := renderSpelling(tree)
 	if err != nil {
 		return DocumentSpelling{}, err
@@ -109,7 +115,7 @@ func Spell(doc ValidDocument, room int) (DocumentSpelling, error) {
 // renderSpelling is tree's nearest spelling (spelledTree) rendered, with its losses.
 func renderSpelling(tree *Node) (DocumentSpelling, error) {
 	spelled, losses := spelledTree(tree)
-	r, err := renderDocumentWith(spelled, maxSpanCells, false, true, renderOptions{spelled: true})
+	r, err := renderDocumentWith(spelled, maxSpanCells, false, true, renderSpelled)
 	if err != nil {
 		return DocumentSpelling{}, err
 	}
@@ -139,9 +145,9 @@ func (f Form) Room() int { return f.room }
 // Base reports whether f is the base's form (BaseForm), within a room or not.
 func (f Form) Base() bool { return f.base }
 
-// Unspelled is f writing the tree as written: Spell in it returns the tree unchanged, with its
-// rendering, which writes each shape no markdown spells in its nearest spelling, and that
-// spelling's losses, with CauseDecodeCap. A write whose spelled tree's update the decode cap
+// Unspelled is f writing the tree as written: Spell in it returns the tree unchanged, with the
+// rendering Spell writes within f's room, whose losses of a shape no markdown spells name
+// CauseDecodeCap and of a fallback CauseBound. A write whose spelled tree's update the decode cap
 // refuses runs again so (docs' recordLiveOperation), and the history keeps the written tree.
 func (f Form) Unspelled() Form {
 	f.unspelled = true
@@ -151,8 +157,8 @@ func (f Form) Unspelled() Form {
 // IsUnspelled reports whether f writes the tree as written (Unspelled).
 func (f Form) IsUnspelled() bool { return f.unspelled }
 
-// Spell is Spell of f's tree of tree (Form.Tree) within f's room, or the tree as written where f is
-// Unspelled. It validates the tree first.
+// Spell is Spell of f's tree of tree (Form.Tree) within f's room, or where f is Unspelled the tree
+// as written beside that rendering. It validates the tree first.
 func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 	valid, err := ValidateDocument(f.Tree(tree), "Spell")
 	if err != nil {
@@ -164,15 +170,17 @@ func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 	if !holdsCandidate(valid.doc) {
 		return DocumentSpelling{Tree: valid.doc, Fits: true}, nil
 	}
-	_, losses := spelledTree(valid.doc)
-	for index := range losses {
-		losses[index].Cause = CauseDecodeCap
-	}
-	markdown, offsets, layout, err := valid.RenderWithLayout()
+	spelling, err := spellWithin(valid.doc, f.room)
 	if err != nil {
 		return DocumentSpelling{}, err
 	}
-	return DocumentSpelling{Tree: valid.doc, Losses: losses, Rendered: true, Markdown: markdown, Offsets: offsets, Layout: layout, Fits: true}, nil
+	for index := range spelling.Losses {
+		if spelling.Losses[index].Cause == CauseNearestSpelling {
+			spelling.Losses[index].Cause = CauseDecodeCap
+		}
+	}
+	spelling.Tree = valid.doc
+	return spelling, nil
 }
 
 // BaseBytes is the markdown the release before linked images and the writers' spellings stores
@@ -182,7 +190,7 @@ func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 // It is only ever weighed (docs' admission of a write a bound refuses in this build's spelling),
 // never stored: those bytes do not read back as the tree.
 func BaseBytes(tree *Node) (string, error) {
-	r, err := renderDocumentWith(BaseForm.Tree(tree), maxSpanCells, true, false, renderOptions{base: true})
+	r, err := renderDocumentWith(BaseForm.Tree(tree), maxSpanCells, true, false, renderBase)
 	if err != nil {
 		return "", err
 	}
@@ -190,13 +198,13 @@ func BaseBytes(tree *Node) (string, error) {
 }
 
 // LossyAsBaseBytes is the markdown tree is written as with no shape replaced by its nearest
-// spelling: each node of the five writers that no markdown spells is written as the release before
-// wrote it, which the parser refuses or reads back as another tree, and every other node as this
-// build writes it, a linked image's link and each faithful spelling among them. It is only ever
-// judged (docs' stored-text check of an edit), never stored: a write that leaves a node no markdown
-// spells is refused where, and in the words in which, that release refuses it.
+// spelling (renderAsGiven): each node of the five writers that no markdown spells is written as the
+// release before wrote it, which the parser refuses or reads back as another tree, and every other
+// node as this build writes it, a linked image's link and each faithful spelling among them. It is
+// only ever judged (docs' stored-text check of an edit), never stored: a write that leaves a node no
+// markdown spells is refused where, and in the words in which, that release refuses it.
 func LossyAsBaseBytes(tree *Node) (string, error) {
-	r, err := renderDocumentWith(tree, maxSpanCells, true, false, renderOptions{spelled: true})
+	r, err := renderDocumentWith(tree, maxSpanCells, true, false, renderAsGiven)
 	if err != nil {
 		return "", err
 	}

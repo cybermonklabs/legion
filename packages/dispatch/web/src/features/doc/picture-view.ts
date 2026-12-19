@@ -1,6 +1,7 @@
 import {
   DOMSerializer,
   type EditorView,
+  linkedImageAnchor,
   type NodeView,
   type NodeViewConstructor,
   type ProseMirrorNode,
@@ -65,17 +66,14 @@ function fallbackWords(route: DispatchReferenceRoute, document: Document): HTMLS
   return words;
 }
 
-/** The anchor the image node's own drawing puts around a linked picture (`@legion/proof-editor`'s
- *  `linked-image.ts`, whose `toDOM` holds a text link's protections), emptied; undefined for a
- *  picture no link holds and for a link whose address no text link would draw, which the drawing
- *  leaves bare. */
+/** The anchor a linked picture is drawn inside, with the attributes of the image node's own
+ *  drawing (`linkedImageAnchor`, which holds a text link's protections) and nothing in it: the
+ *  drawing's `<img>` would start a load of the `dispatch://` source no browser can fetch.
+ *  Undefined for a picture no link holds and for a link whose address no text link would draw. */
 function pictureLinkAnchor(node: ProseMirrorNode, document: Document): HTMLElement | undefined {
-  const toDOM = node.type.spec.toDOM;
-  if (toDOM === undefined) return undefined;
-  const { dom } = DOMSerializer.renderSpec(document, toDOM(node));
-  if (!(dom instanceof HTMLElement) || dom.nodeName !== "A") return undefined;
-  dom.replaceChildren();
-  return dom;
+  const anchor = linkedImageAnchor(node);
+  if (anchor === undefined) return undefined;
+  return DOMSerializer.renderSpec(document, ["a", anchor]).dom as HTMLElement;
 }
 
 /** Watches the bytes route of a version-less picture's latest version: calls its listener at once

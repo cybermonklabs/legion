@@ -57,7 +57,7 @@
 -- file over a backfilled store with the rest of the pending migrations and checks the resulting
 -- schema, node values and tuples, and
 -- TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema applies it over a
--- backfilled store of the release before, where it is the one pending migration.
+-- backfilled store of the release before.
 --
 -- Locks. The updates take ROW EXCLUSIVE on graph_nodes and a row lock on each of the thirteen
 -- nodes they name, and the inserts of the tuples take ROW EXCLUSIVE on graph_tuples. None blocks a

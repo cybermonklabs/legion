@@ -131,11 +131,9 @@ type renderer struct {
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
 	layout *Layout
-	// base writes the five writers that write their text as they stand as the release before
-	// wrote them (BaseBytes): a title's line feeds raw, a language's lines after its first in the
-	// code (languagesAsTheBaseWrites), and a heading setext only where it holds a hard break. Every
-	// other render spells them (writeTitle, spelledLanguage, heading).
-	base bool
+	// mode is how the render writes the five writers that write their text as they stand
+	// (renderMode).
+	mode renderMode
 	// inlinePrefix is the prefix the inline run being written writes its later lines behind, which
 	// a title judges the line it opens with (writeTitle).
 	inlinePrefix string
@@ -172,7 +170,7 @@ func Render(doc *Node) (string, error) {
 // spends one budget in all. It writes each node no markdown spells as LossyAsBaseBytes does, as
 // the release before wrote it, so a write that leaves one is refused where that release refuses it.
 func renderSpanless(doc *Node) (string, error) {
-	r, err := renderDocumentWith(doc, 0, true, false, renderOptions{spelled: true})
+	r, err := renderDocumentWith(doc, 0, true, false, renderAsGiven)
 	if err != nil {
 		return "", err
 	}
@@ -220,26 +218,37 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 	return renderDocument(doc, spanCells, true, false)
 }
 
-// renderOptions is how a render writes the five writers that write their text as they stand
-// (spelledTree): spelled says the tree is spelled already (Spell), so the render does not spell it
-// again, and base writes each of them as the release before R4 wrote it (BaseBytes), never spelled.
-type renderOptions struct {
-	spelled, base bool
-}
+// renderMode is how a render writes the five writers that write their text as they stand
+// (spelledTree).
+type renderMode int
+
+const (
+	// renderNearest writes the tree's nearest spelling (spelledTree), each writer in this build's
+	// spelling (writeTitle, spelledLanguage, heading).
+	renderNearest renderMode = iota
+	// renderSpelled writes a tree spelled already (Spell) in this build's spelling.
+	renderSpelled
+	// renderAsGiven writes a tree no spelling replaced anything in: each node of the five writers
+	// that no markdown spells as the release before wrote it, a level-one or level-two heading whose
+	// code span's line feed no markdown spells ATX among them, and every other node in this build's
+	// spelling (LossyAsBaseBytes).
+	renderAsGiven
+	// renderBase writes each of the five writers as the release before wrote it, never spelled
+	// (BaseBytes): a title's line feeds raw, a language's lines after its first in the code
+	// (languagesAsTheBaseWrites), and a heading setext only where it holds a hard break.
+	renderBase
+)
 
 // renderDocument is render, validating doc first only when validate says so and recording the
 // renderer's layout as well when recordLayout says so: ValidDocument's rendering passes false for
 // the tree it validated once already. A nil or non-doc tree is refused either way, every refusal
 // of the renderer's own runs either way, and a panic is an ErrPanic either way.
 func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
-	return renderDocumentWith(doc, spanCells, validate, recordLayout, renderOptions{})
+	return renderDocumentWith(doc, spanCells, validate, recordLayout, renderNearest)
 }
 
-// renderDocumentWith is renderDocument with options. Every render but the base's writes doc's
-// nearest spelling (spelledTree): each shape of the five writers that no markdown spells is
-// written as the tree its nearest spelling reads back as, so the rendering reads back as that
-// tree, and every other node as it stands.
-func renderDocumentWith(doc *Node, spanCells int, validate, recordLayout bool, options renderOptions) (r *renderer, err error) {
+// renderDocumentWith is renderDocument writing the five writers as mode says.
+func renderDocumentWith(doc *Node, spanCells int, validate, recordLayout bool, mode renderMode) (r *renderer, err error) {
 	// The renderer reads back what it writes (blockKinds, parseInlineWithDefinitions).
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
@@ -253,7 +262,7 @@ func renderDocumentWith(doc *Node, spanCells int, validate, recordLayout bool, o
 			return nil, err
 		}
 	}
-	if !options.spelled && !options.base {
+	if mode == renderNearest {
 		doc, _ = spelledTree(doc)
 	}
 	// Anchor marks render nothing, but one that starts or ends inside a word splits its text into
@@ -261,7 +270,7 @@ func renderDocumentWith(doc *Node, spanCells int, validate, recordLayout bool, o
 	// the runs, so a mark never changes the markdown (`snake_case`, never `snake\_case`). The line
 	// breaks the browser editor holds that markdown has no form for are written as it draws them.
 	written := asWritten(doc)
-	if options.base {
+	if mode == renderBase {
 		written = languagesAsTheBaseWrites(written)
 	}
 	breakLineHTML := htmlOnBreakLines(doc, written)
@@ -274,14 +283,14 @@ func renderDocumentWith(doc *Node, spanCells int, validate, recordLayout bool, o
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, options.base)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, mode)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
-	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
-	// shape this parser reads only as the browser editor does, where that line is refused
-	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
+	// fences, except in a document holding a shape this parser reads only as the browser editor
+	// does, where that line is refused (emptyCodeWrittenBare): there the document is written again
+	// with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, options.base)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, mode)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -292,8 +301,8 @@ func renderDocumentWith(doc *Node, spanCells int, validate, recordLayout bool, o
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout, base bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, base: base}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, mode renderMode) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, mode: mode}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -478,7 +487,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	case "code_block":
 		language := attrsOf[CodeBlockAttrs](n.Attrs.Core).Language.Value()
 		fence := codeBlockFence(n)
-		if !r.base {
+		if r.mode != renderBase {
 			language = spelledLanguage(language, fence[0])
 		}
 		if emptyCode(n) && r.emptyCodeWrittenBare() {
@@ -634,26 +643,49 @@ func typedFence(n *Node, column int) int {
 // writes it. Only levels one and two have that form; past them the break is written as a space, as
 // the browser editor also writes it. A code span holding a line feed in a level-one or level-two
 // heading forces the setext form too (spelledTree left the line feed only where each line reads on
-// there), and a title holding a line break takes it where that is shorter than the ATX form, whose
-// one line writes every such break as a reference (writeTitle).
+// there; a render of the tree as given, renderAsGiven, writes one no markdown spells ATX, as the
+// release before does, codeLinesReadOn), and a title holding a line break takes it where that is
+// shorter than the ATX form, whose one line writes every such break as a reference (writeTitle).
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
-	if !holdsHardBreak(n.Children) && (r.base || level > 2 || !holdsCodeLineFeed(n.Children)) {
-		if !r.base && level <= 2 && holdsTitleLineBreak(n.Children) && (len(n.Children) == 0 || n.Children[0].Type != "html") {
-			r.shorterHeading(n, prefix, level)
+	if holdsHardBreak(n.Children) {
+		if level <= 2 {
+			r.setextHeading(n.Children, prefix, level)
 			return
 		}
 		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(n.Children, prefix)
+		r.headingInline(hardBreaksAsSpaces(n.Children), prefix)
 		return
 	}
-	switch level {
-	case 1, 2:
-		r.setextHeading(n.Children, prefix, level)
-	default:
-		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(hardBreaksAsSpaces(n.Children), prefix)
+	if r.mode != renderBase && level <= 2 {
+		switch {
+		case holdsCodeLineFeed(n.Children):
+			if r.mode != renderAsGiven || r.codeLinesReadOn(n) {
+				r.setextHeading(n.Children, prefix, level)
+				return
+			}
+		case holdsTitleLineBreak(n.Children) && (len(n.Children) == 0 || n.Children[0].Type != "html"):
+			r.shorterHeading(n, prefix, level)
+			return
+		}
 	}
+	r.writeSyntax(strings.Repeat("#", level) + " ")
+	r.headingInline(n.Children, prefix)
+}
+
+// codeLinesReadOn reports whether every line feed of the code spans of heading n, of level one or
+// two and holding no hard break, reads on in its setext form (spellWalk.codeLines) inside the
+// containers being written.
+func (r *renderer) codeLinesReadOn(n *Node) bool {
+	frame := r.scope()
+	w := spellWalk{}
+	w.codeLines(n, n.Children, blockContext{inList: frame.items > 0, inQuote: frame.quotes > 0, inFootnote: frame.footnote != nil, inTyped: frame.typed != nil})
+	for _, loss := range w.losses {
+		if loss.Shape == "line-feed" {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *renderer) setextHeading(nodes []*Node, prefix string, level int) {
@@ -1123,7 +1155,7 @@ func (r *renderer) writeTitle(title string, context inlineContext) {
 	}
 	escapePipes := context.tableCell
 	written := quotedTitle(title, '"', escapePipes)
-	if r.base || strings.IndexByte(title, '\n') < 0 {
+	if r.mode == renderBase || strings.IndexByte(title, '\n') < 0 {
 		r.writeSyntax(written)
 		return
 	}
@@ -1193,136 +1225,86 @@ func titleLines(title string, delimiter byte, escapePipes bool) []string {
 }
 
 // titleLinesReadOn reports whether each raw line feed of title, written in double quotes as the
-// release before writes it, opens a line that reads on as the title's text (titleLineReadsOn).
+// release before writes it, opens a line that reads on as the title's text after the line before
+// it as written, the title's raw line before it (titleLineReadsOn).
 func (r *renderer) titleLinesReadOn(title string, escapePipes bool) bool {
 	lines := titleLines(title, '"', escapePipes)
+	before := r.titleHead(lines[0], '"')
 	for index := 1; index < len(lines); index++ {
 		line := lines[index]
 		if index == len(lines)-1 {
 			line += `")`
 		}
-		if !r.titleLineReadsOn(r.titleLineBefore(lines, index, '"'), line) {
+		if !r.titleLineReadsOn(before, line) {
 			return false
 		}
+		before = appendToLine("", lines[index])
 	}
 	return true
 }
 
-// titleLineBefore is the line of markdown written before the title's line index: the textblock's
-// current line up to the title and its first line, for the first, and the title's line before it
-// otherwise.
-func (r *renderer) titleLineBefore(lines []string, index int, delimiter byte) string {
-	if index > 1 {
-		return lines[index-1]
-	}
+// titleHead is the line of markdown a title's first line is written on, as written: the
+// textblock's current line up to the title, past the prefix its later lines are written behind
+// where it opens with that prefix, then the title's delimiter and first line.
+func (r *renderer) titleHead(first string, delimiter byte) string {
 	written := r.b.Bytes()
-	line := string(written[markdownLineStart(written, len(written)):])
-	if strings.HasPrefix(line, r.inlinePrefix) || len(line) >= len(r.inlinePrefix) {
-		line = line[len(r.inlinePrefix):]
-	}
-	return line + " " + string(delimiter) + lines[0]
+	start := markdownLineStart(written, len(written))
+	line := written[start:min(len(written), start+len(r.inlinePrefix)+lineBeforeBytes)]
+	return appendToLine("", strings.TrimPrefix(string(line), r.inlinePrefix), " ", string(delimiter), first)
 }
 
 // titleLineReadsOn reports whether line, a title's text written raw after a line feed, reads on as
-// the title's: it opens with no whitespace, which a paragraph's line drops, and opens nothing other
-// than the paragraph's next line (paragraphLineOpens).
+// the title's after before, the line as written ahead of it: it opens with no whitespace, which a
+// paragraph's line drops, and opens nothing other than the paragraph's next line
+// (paragraphLineOpens).
 func (r *renderer) titleLineReadsOn(before, line string) bool {
 	if line == "" || line[0] == ' ' || line[0] == '\t' {
 		return false
 	}
-	return !paragraphLineOpens(before, line, len(r.scopes) > 0)
+	return !paragraphLineOpens(func() string { return before }, line, len(r.scopes) > 0)
 }
 
-// title spellings of a line feed, and their cost in bytes.
-const (
-	titleRaw = iota
-	titleBackslash
-	titleReference
-	titleSpellings
-)
-
-var titleSpellingCost = [titleSpellings]int{titleRaw: 1, titleBackslash: 2, titleReference: 5}
-
 // spelledTitle is title's shortest faithful spelling in delimiter. In a heading's one line or a
-// table cell's (oneLine) each line feed is its reference, `&#10;`. Elsewhere each line feed is
-// written raw where the line it opens reads on as the title's (titleLineReadsOn), raw with one
-// backslash before that line's first punctuation where that reads on (titleBackslashed), and as
-// `&#10;` otherwise; a raw line feed right before another raw one would write a blank line, which
-// ends the paragraph, so of two adjacent line feeds at most one is raw. Only adjacent line feeds
-// constrain each other, so one pass from the end finds the fewest bytes, and the first line feeds
-// are written raw where two spellings cost the same: `a\n\nb` is `a\n&#10;b`.
+// table cell's (oneLine) each line feed is its reference, `&#10;`. Elsewhere each line feed in turn
+// takes its cheapest spelling that reads back after the line before it as written: raw, a byte,
+// where the line it opens reads on as the title's (titleLineReadsOn); raw with one backslash
+// before that line's first punctuation, two bytes, where that reads on (titleBackslashed); and
+// `&#10;`, five bytes, otherwise, which joins the line to the one before. A raw line feed opening an
+// empty line makes the next one a reference, since a raw one would write a blank line, which ends
+// the paragraph; a reference in its place costs no less with the line feed after it and leaves the
+// one after those no freer, so the cheapest spelling at each line feed writes the fewest bytes, and
+// the first line feeds are raw where two spellings cost the same: `a\n\nb` is `a\n&#10;b`.
 func (r *renderer) spelledTitle(title string, delimiter byte, escapePipes, oneLine bool) string {
 	lines := titleLines(title, delimiter, escapePipes)
 	closer := string(titleCloser(delimiter))
-	feeds := len(lines) - 1
 	if oneLine {
 		return " " + string(delimiter) + strings.Join(lines, numericEntity('\n')) + closer
 	}
-	// valid[feed][spelling] says whether a spelling of the line feed before lines[feed+1] reads
-	// back, and backslashed is that line with its backslash.
-	valid := make([][titleSpellings]bool, feeds)
-	backslashed := make([]string, feeds)
-	for feed := range feeds {
-		valid[feed][titleReference] = true
-		next := lines[feed+1]
-		last := feed+1 == feeds
-		if next == "" {
-			// The line opens with the closer, or with the next line feed, which then must be a
-			// reference.
-			valid[feed][titleRaw] = true
-			continue
-		}
-		tail := ""
-		if last {
-			tail = closer + ")"
-		}
-		before := r.titleLineBefore(lines, feed+1, delimiter)
-		valid[feed][titleRaw] = r.titleLineReadsOn(before, next+tail)
-		if line, ok := titleBackslashed(next); ok && !valid[feed][titleRaw] {
-			backslashed[feed] = line
-			valid[feed][titleBackslash] = r.titleLineReadsOn(before, line+tail)
-		}
-	}
-	const unspelled = int(^uint(0) >> 2)
-	cost := make([][titleSpellings]int, feeds+1)
-	for feed := feeds - 1; feed >= 0; feed-- {
-		for spelling := range titleSpellings {
-			cost[feed][spelling] = unspelled
-			if !valid[feed][spelling] {
-				continue
-			}
-			rest := 0
-			if feed+1 < feeds {
-				if spelling == titleRaw && lines[feed+1] == "" {
-					rest = cost[feed+1][titleReference]
-				} else {
-					rest = min(cost[feed+1][titleRaw], cost[feed+1][titleBackslash], cost[feed+1][titleReference])
-				}
-			}
-			cost[feed][spelling] = titleSpellingCost[spelling] + rest
-		}
-	}
 	var written strings.Builder
 	written.WriteString(" " + string(delimiter) + lines[0])
-	previous := -1
-	for feed := range feeds {
-		choice := titleReference
-		if previous != titleRaw || lines[feed] != "" {
-			for spelling := titleReference - 1; spelling >= titleRaw; spelling-- {
-				if cost[feed][spelling] <= cost[feed][choice] {
-					choice = spelling
-				}
+	// before is the line of markdown the next line feed ends, as written: empty only where a raw
+	// line feed opened an empty line.
+	before := r.titleHead(lines[0], delimiter)
+	for index := 1; index < len(lines); index++ {
+		next, tail := lines[index], ""
+		if index == len(lines)-1 {
+			tail = closer + ")"
+		}
+		if before != "" {
+			// An empty line opens with the closer or with the next line feed, a reference.
+			if next == "" || r.titleLineReadsOn(before, next+tail) {
+				written.WriteString("\n" + next)
+				before = appendToLine("", next)
+				continue
+			}
+			if line, ok := titleBackslashed(next); ok && r.titleLineReadsOn(before, line+tail) {
+				written.WriteString("\n" + line)
+				before = appendToLine("", line)
+				continue
 			}
 		}
-		switch choice {
-		case titleRaw:
-			written.WriteString("\n" + lines[feed+1])
-		case titleBackslash:
-			written.WriteString("\n" + backslashed[feed])
-		default:
-			written.WriteString(numericEntity('\n') + lines[feed+1])
-		}
-		previous = choice
+		written.WriteString(numericEntity('\n') + next)
+		before = appendToLine(before, numericEntity('\n'), next)
 	}
 	written.WriteString(closer)
 	return written.String()
@@ -1698,8 +1680,8 @@ func languageLinesAsCode(node *Node) *Node {
 	if !held || !strings.ContainsAny(language, "\r\n") {
 		return node
 	}
-	first, rest, _ := strings.Cut(LoneCRLineFeeds(language), "\n")
-	core.Language = Some(strings.TrimSuffix(first, "\r"))
+	first, rest := languageLines(language)
+	core.Language = Some(first)
 	attrs := node.Attrs
 	attrs.Core = core
 	moved := rest
@@ -1716,6 +1698,14 @@ func languageLinesAsCode(node *Node) *Node {
 		children = append([]*Node{{Type: "text", Text: moved}}, children...)
 	}
 	return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: children}
+}
+
+// languageLines is a code block's language cut where the release before ends its info string, at
+// its first line ending: that first line, and the lines after it, which that release writes as the
+// code's (languageLinesAsCode).
+func languageLines(language string) (first, rest string) {
+	first, rest, _ = strings.Cut(LoneCRLineFeeds(language), "\n")
+	return strings.TrimSuffix(first, "\r"), rest
 }
 
 // textLineFeeds is nodes with each text holding a lone carriage return written with a line feed

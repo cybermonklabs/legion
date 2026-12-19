@@ -2,6 +2,7 @@ import {
   DISPLAY_HIGHLIGHT_MARK,
   DOMSerializer,
   documentFromJSON,
+  linkedImageAnchor,
   type RenderSpecWithAttrs,
   Schema,
 } from "@legion/proof-editor/display";
@@ -71,12 +72,11 @@ function pictureSerializer(schema: Schema): DOMSerializer {
           "data-dispatch-picture": buildDispatchReference(route),
           "data-picture-caption": picture.caption,
         };
-        // Proof's own drawing puts a linked picture inside its link's anchor, `["a", attributes,
-        // picture]` (`@legion/proof-editor`'s `linked-image.ts`, whose `toDOM` holds a text
-        // link's protections), and draws a link no text link would draw as the picture alone.
-        const drawn = image(node);
-        if (Array.isArray(drawn) && drawn[0] === "a") {
-          return ["a", drawn[1], ["span", placeholder]];
+        // Proof draws a linked picture inside its link's anchor (`linkedImageAnchor`, which holds
+        // a text link's protections), and a link no text link would draw as the picture alone.
+        const anchor = linkedImageAnchor(node);
+        if (anchor !== undefined) {
+          return ["a", anchor, ["span", placeholder]];
         }
         // The gate every sink of a typed reference goes through (`appHref`): a picture whose
         // reference names no artifact, and one whose route opens no page of this dashboard,

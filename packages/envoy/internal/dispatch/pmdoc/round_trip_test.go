@@ -52,6 +52,20 @@ func roundTripHardBreak() *Node {
 	return &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
 }
 
+// roundTripPastedBreak is a hard break the browser editor pasted, which the render writes as a space.
+func roundTripPastedBreak() *Node {
+	return &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}}
+}
+
+func roundTripQuote(children ...*Node) *Node { return &Node{Type: "blockquote", Children: children} }
+
+// roundTripItem is a tight bullet list of one item holding children, with the attributes a parse
+// reads it with.
+func roundTripItem(children ...*Node) *Node {
+	item := &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}}, Children: children}
+	return &Node{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{item}}
+}
+
 // roundTripContexts are the blocks an inline shape is written in: each template's `X` is the
 // shape's nodes.
 var roundTripContexts = []struct{ name, template string }{
@@ -62,6 +76,8 @@ var roundTripContexts = []struct{ name, template string }{
 	{"table cell", "| h |\n| --- |\n| X |\n"},
 	{"list item", "- X\n"},
 	{"quote", "> X\n"},
+	{"footnote definition", "x[^n]\n\n[^n]: X\n"},
+	{"typed block", ":::callout{#c1 kind=\"note\" title=\"T\"}\nX\n:::\n"},
 }
 
 // inContext is template's tree with its `X` text node replaced by nodes.
@@ -120,14 +136,23 @@ func requireReadsBack(t *testing.T, markdown string, want *Node) {
 	}
 }
 
-// requireSpelling holds tree's spelling to markdown, its losses to losses (writer/shape, each the
-// nearest spelling's) and both parses to lossy where it is not nil, and to tree otherwise; Spell's
-// tree reads as that tree, and spelling it again loses nothing.
+// requireSpelling holds tree's rendering to markdown, and its spelling to requireSpelledTree.
 func requireSpelling(t *testing.T, tree *Node, markdown string, lossy *Node, losses ...string) {
 	t.Helper()
-	rendered, err := Render(tree)
-	if err != nil || rendered != markdown {
+	if rendered, err := Render(tree); err != nil || rendered != markdown {
 		t.Fatalf("Render() = %q, %v, want %q", rendered, err, markdown)
+	}
+	requireSpelledTree(t, tree, lossy, losses...)
+}
+
+// requireSpelledTree holds tree's spelling: its losses to losses (writer/shape, each the nearest
+// spelling's), Spell's tree to lossy where it is not nil and to tree otherwise, its rendering to
+// Render's, both parses of that rendering to Spell's tree, and spelling that tree again to no loss.
+func requireSpelledTree(t *testing.T, tree, lossy *Node, losses ...string) {
+	t.Helper()
+	rendered, err := Render(tree)
+	if err != nil {
+		t.Fatal(err)
 	}
 	want := tree
 	if lossy != nil {
@@ -155,8 +180,8 @@ func requireSpelling(t *testing.T, tree *Node, markdown string, lossy *Node, los
 		wantJSON, _ := want.JSON()
 		t.Fatalf("Spell().Tree = %s, want %s", got, wantJSON)
 	}
-	if spelling.Rendered && spelling.Markdown != markdown {
-		t.Fatalf("Spell().Markdown = %q, want %q", spelling.Markdown, markdown)
+	if spelling.Rendered && spelling.Markdown != rendered {
+		t.Fatalf("Spell().Markdown = %q, want Render's %q", spelling.Markdown, rendered)
 	}
 	again, err := ValidateDocument(spelling.Tree, "test")
 	if err != nil {
@@ -166,6 +191,13 @@ func requireSpelling(t *testing.T, tree *Node, markdown string, lossy *Node, los
 		t.Fatalf("Spell(Spell().Tree) lost %v, %v, want nothing", respelled.Losses, err)
 	}
 }
+
+// The spellings of a title's line feed (spelledTitle), in the order everyTitleSpelling counts them.
+const (
+	titleRaw = iota
+	titleBackslash
+	titleReference
+)
 
 // everyTitleSpelling is every spelling of title in each of the three delimiters, each line feed
 // raw, raw before a backslash, or `&#10;`, and each carriage return `&#13;`.
@@ -349,6 +381,25 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			{"an HTML value that is no construct", func() []*Node { return []*Node{roundTripText("x "), roundTripHTML("~~~")} }},
 			{"an HTML comment holding a fence line", func() []*Node { return []*Node{roundTripText("x "), roundTripHTML("<!--\n~~~\n-->")} }},
 			{"an HTML value holding a carriage return", func() []*Node { return []*Node{roundTripText("x "), roundTripHTML("<span\rtitle=\"x\">")} }},
+			{"a title whose line after a backslashed one opens a block", func() []*Node { return []*Node{roundTripText("see "), roundTripLink("x", "a\n~~~\n# b")} }},
+			{"a title whose line after a joined one opens a block", func() []*Node { return []*Node{roundTripText("see "), roundTripLink("x", "a\n  ~~~\n# b")} }},
+			{"a title whose line after a joined one is a delimiter row", func() []*Node { return []*Node{roundTripText("see "), roundTripLink("x", "a|b\n x\n|-|-|\nc")} }},
+			{"a code span whose line after a joined one opens a block", func() []*Node { return []*Node{roundTripCode("a\n~~~\n# b\nc")} }},
+			{"a code span holding a setext underline after an escaped #", func() []*Node { return []*Node{roundTripText("# "), roundTripCode("a\n===\nb")} }},
+			{"a code span whose kept line a joined one makes a rule", func() []*Node { return []*Node{roundTripCode("x\n**\n*\ny")} }},
+			{"a code span holding a delimiter row after a link holding a pipe", func() []*Node {
+				return []*Node{{Type: "text", Text: "x", Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("u|v"), Title: Null[string]()}}}}}, roundTripText(" "), roundTripCode("c\n|-|-|\nd")}
+			}},
+			{"an HTML value whose later line is indented", func() []*Node {
+				return []*Node{roundTripText("x "), roundTripHTML("<span\n  title=\"x\">"), roundTripText(" y")}
+			}},
+			{"an HTML value holding a ::: line", func() []*Node {
+				return []*Node{roundTripText("x "), roundTripHTML("<a title=\"\n:::\n\">"), roundTripText(" y")}
+			}},
+			{"an HTML value holding a pipe", func() []*Node {
+				return []*Node{roundTripText("x "), roundTripHTML("<b title=\"a|b\">"), roundTripText(" y")}
+			}},
+			{"an HTML value holding a delimiter row after a line holding a pipe", func() []*Node { return []*Node{roundTripText("a | b "), roundTripHTML("<a title=\"\n|-|-|\n\">")} }},
 		}
 		for _, context := range roundTripContexts {
 			for _, shape := range shapes {
@@ -384,6 +435,71 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 		}
 	})
 
+	// Each line feed of a title, a code span and an HTML value is judged after the line before it as
+	// the render writes it: backslashed, joined to the line before by a reference or a space, after
+	// escaped text, a pasted line break (a space) or a link's syntax, and inside the containers
+	// around it.
+	t.Run("each line feed is judged after the line as written", func(t *testing.T) {
+		t.Parallel()
+		title := func(title string) *Node { return roundTripParagraph(roundTripText("see "), roundTripLink("x", title)) }
+		code := func(before []*Node, text string) *Node {
+			return roundTripParagraph(append(before, roundTripCode(text))...)
+		}
+		typed := func(children ...*Node) *Node {
+			return &Node{Type: "callout", Attrs: Attrs{BlockID: Some("c1"), Block: BlockValues{"kind": "note", "title": "T"}}, Children: children}
+		}
+		footnote := func(children ...*Node) []*Node {
+			return []*Node{
+				roundTripParagraph(roundTripText("x"), &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("n")}}}),
+				{Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("n")}}, Children: children},
+			}
+		}
+		pipeLink := &Node{Type: "text", Text: "x", Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("u|v"), Title: Null[string]()}}}}}
+		for _, row := range []struct {
+			name        string
+			tree, lossy *Node
+			losses      []string
+		}{
+			{name: "a title a\\n~~~\\n# b in a paragraph", tree: roundTripDoc(title("a\n~~~\n# b"))},
+			{name: "a title a\\n~~~\\n# b in a quote", tree: roundTripDoc(roundTripQuote(title("a\n~~~\n# b")))},
+			{name: "a title a\\n~~~\\n# b in a list item", tree: roundTripDoc(roundTripItem(title("a\n~~~\n# b")))},
+			{name: "a title a\\n~~~\\n# b in a footnote definition", tree: roundTripDoc(footnote(title("a\n~~~\n# b"))...)},
+			{name: "a title a\\n~~~\\n# b in a typed block", tree: roundTripDoc(typed(title("a\n~~~\n# b")))},
+			{name: "a title a\\n~~~\\n# b in a heading written setext", tree: roundTripDoc(roundTripHeading(1, roundTripText("h"), roundTripHardBreak(), roundTripLink("x", "a\n~~~\n# b")))},
+			{name: "a title whose line after a reference opens a block", tree: roundTripDoc(title("a\n  ~~~\n# b"))},
+			{name: "a title whose line after a reference is a delimiter row of that line's cells", tree: roundTripDoc(title("a|b\n x\n|-|-|\nc"))},
+			{name: "text whose line after a hard break opens a fence, in a footnote definition", tree: roundTripDoc(footnote(roundTripParagraph(roundTripText("a\n~~~\nb")))...)},
+			{name: "a code span a\\n~~~\\n# b\\nc", tree: roundTripDoc(code(nil, "a\n~~~\n# b\nc")),
+				lossy: roundTripDoc(code(nil, "a ~~~ # b\nc")), losses: []string{"code/line-feed"}},
+			{name: "a code span a\\n~~~\\n# b\\nc in a quote", tree: roundTripDoc(roundTripQuote(code(nil, "a\n~~~\n# b\nc"))),
+				lossy: roundTripDoc(roundTripQuote(code(nil, "a ~~~ # b\nc"))), losses: []string{"code/line-feed"}},
+			{name: "text # and a code span a\\n===\\nb", tree: roundTripDoc(code([]*Node{roundTripText("# ")}, "a\n===\nb")),
+				lossy: roundTripDoc(code([]*Node{roundTripText("# ")}, "a ===\nb")), losses: []string{"code/line-feed"}},
+			{name: "text # and a code span a\\n===\\nb in a level-one heading", tree: roundTripDoc(roundTripHeading(1, roundTripText("# "), roundTripCode("a\n===\nb"))),
+				lossy: roundTripDoc(roundTripHeading(1, roundTripText("# "), roundTripCode("a === b"))), losses: []string{"code/line-feed"}},
+			{name: "text # and a code span a\\n===\\nb in a heading written setext", tree: roundTripDoc(roundTripHeading(1, roundTripText("h"), roundTripHardBreak(), roundTripText("# "), roundTripCode("a\n===\nb"))),
+				lossy: roundTripDoc(roundTripHeading(1, roundTripText("h"), roundTripHardBreak(), roundTripText("# "), roundTripCode("a ===\nb"))), losses: []string{"code/line-feed"}},
+			{name: "a code span whose kept line a joined one makes a rule, in a list item", tree: roundTripDoc(roundTripItem(code(nil, "x\n**\n*\ny"))),
+				lossy: roundTripDoc(roundTripItem(code(nil, "x ** *\ny"))), losses: []string{"code/line-feed"}},
+			{name: "a code span after a pasted line break, holding a delimiter row of that line's cells", tree: roundTripDoc(code([]*Node{roundTripText("a | b"), roundTripPastedBreak()}, "c\n|-|-|\nd")),
+				lossy: roundTripDoc(code([]*Node{roundTripText("a | b"), roundTripPastedBreak()}, "c |-|-|\nd")), losses: []string{"code/line-feed"}},
+			{name: "a code span after a link holding a pipe, holding a delimiter row of that line's cells", tree: roundTripDoc(code([]*Node{pipeLink, roundTripText(" ")}, "c\n|-|-|\nd")),
+				lossy: roundTripDoc(code([]*Node{pipeLink, roundTripText(" ")}, "c |-|-|\nd")), losses: []string{"code/line-feed"}},
+			{name: "an HTML value whose later line is indented", tree: roundTripDoc(roundTripParagraph(roundTripText("x "), roundTripHTML("<span\n  title=\"x\">"), roundTripText(" y"))),
+				lossy: roundTripDoc(roundTripParagraph(roundTripText("x "), roundTripHTML("<span\ntitle=\"x\">"), roundTripText(" y"))), losses: []string{"html/line-indent"}},
+			{name: "an HTML value holding a ::: line in a typed block", tree: roundTripDoc(typed(roundTripParagraph(roundTripText("x "), roundTripHTML("<a title=\"\n:::\n\">"), roundTripText(" y")))),
+				lossy: roundTripDoc(typed(roundTripParagraph(roundTripText("x <a title=\"\n:::\n\"> y")))), losses: []string{"html/not-one-construct"}},
+			{name: "an HTML value holding a pipe in a table cell", tree: inContext(t, "| h |\n| --- |\n| X |\n", roundTripText("x "), roundTripHTML("<b title=\"a|b\">"), roundTripText(" y")),
+				lossy: inContext(t, "| h |\n| --- |\n| X |\n", roundTripText("x "), roundTripHTML("<b title=\"a&#124;b\">"), roundTripText(" y")), losses: []string{"html/table-pipe"}},
+			{name: "an HTML value holding a delimiter row of the cells of the line it opens on", tree: roundTripDoc(roundTripParagraph(roundTripText("a | b "), roundTripHTML("<a title=\"\n|-|-|\n\">"))),
+				lossy: roundTripDoc(roundTripParagraph(roundTripText("a | b <a title=\"\n|-|-|\n\">"))), losses: []string{"html/not-one-construct"}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				requireSpelledTree(t, row.tree, row.lossy, row.losses...)
+			})
+		}
+	})
+
 	t.Run("front matter that is not the first block is a code block", func(t *testing.T) {
 		t.Parallel()
 		requireSpelling(t,
@@ -400,6 +516,11 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			roundTripDoc(roundTripFrontmatter("---\r\na: 1\r\n---"), roundTripParagraph(roundTripText("after"))),
 			"---\na: 1\n---\n\nafter\n",
 			roundTripDoc(roundTripFrontmatter("---\na: 1\n---"), roundTripParagraph(roundTripText("after"))),
+			"frontmatter/carriage-return")
+		requireSpelling(t,
+			roundTripDoc(roundTripFrontmatter("---\na\rb\n---"), roundTripParagraph(roundTripText("after"))),
+			"---\na\nb\n---\n\nafter\n",
+			roundTripDoc(roundTripFrontmatter("---\na\nb\n---"), roundTripParagraph(roundTripText("after"))),
 			"frontmatter/carriage-return")
 	})
 
@@ -487,35 +608,118 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				t.Fatalf("Spell() fits %v, lost %v, %v, want the faithful spelling, not fitting", spelling.Fits, spelling.Losses, err)
 			}
 		})
-		// Over the corpus and layout_test.go's generated documents, each node's fallback changes
-		// that node alone, and once every node holds its fallback the rendering is no longer than
-		// the base's bytes (a document holding no linked image, whose link the base drops).
+		// An unspelled write keeps the tree as written and spells its rendering within its room as
+		// Spell does: the nearest spelling of a shape no markdown spells, lost with the decode cap, and
+		// from the document's end each node's fallback, lost with the bound, until it fits.
+		t.Run("an unspelled write within its room", func(t *testing.T) {
+			tree := roundTripDoc(roundTripParagraph(roundTripHTML("~~~")), filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\n\nb")))
+			faithful, err := Render(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			room := len(faithful) - 1
+			spelling, err := Form{}.Unspelled().Within(room).Spell(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !spelling.Fits || len(spelling.Markdown) > room {
+				t.Fatalf("Spell() = %d bytes, fits %v, want at most %d", len(spelling.Markdown), spelling.Fits, room)
+			}
+			if spelling.Tree != tree {
+				got, _ := spelling.Tree.JSON()
+				t.Fatalf("Spell().Tree = %s, want the tree as written", got)
+			}
+			if got := lossKeys(spelling.Losses); !slices.Equal(got, []string{"html/not-one-construct/decode-cap", "title/line-break/bound"}) {
+				t.Fatalf("Spell() lost %q, want the HTML value with the decode cap and the title with the bound", got)
+			}
+			requireReadsBack(t, spelling.Markdown, roundTripDoc(roundTripParagraph(roundTripText("~~~")), filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a  b"))))
+		})
+		// Each kind of fallback, for one node, is no longer than the base's bytes for that node: a
+		// language's fallback is the base's first line of it, so a backtick on a later line forces no
+		// tilde fence the base never wrote, and front matter's and an HTML value's drop a U+FEFF, which
+		// the render writes `&#xFEFF;` where it opens the document.
+		t.Run("each fallback kind against the base's bytes for its node", func(t *testing.T) {
+			image := &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("i.png"), Alt: Some("x"), Title: Some("a\n\nb")}}}
+			for _, row := range []struct {
+				name string
+				doc  *Node
+			}{
+				{"a language a\\n` over ~~~", roundTripDoc(roundTripCodeBlock("a\n`", "~~~"))},
+				{"a language a\\n` over ten tildes", roundTripDoc(roundTripCodeBlock("a\n`", strings.Repeat("~", 10)))},
+				{"a language a\\n`b over backticks", roundTripDoc(roundTripCodeBlock("a\n`b", "````"))},
+				{"a language a b", roundTripDoc(roundTripCodeBlock("a b", "x"))},
+				{"a language ~~a`b over tildes", roundTripDoc(roundTripCodeBlock("~~a`b", "~~~~"))},
+				{"front matter opening with a U+FEFF", roundTripDoc(roundTripFrontmatter("\ufeffx"))},
+				{"front matter that is not the first block", roundTripDoc(roundTripParagraph(roundTripText("x")), roundTripFrontmatter("---\na: 1\n---"))},
+				{"an HTML value opening with a U+FEFF after its <", roundTripDoc(roundTripParagraph(roundTripHTML("<\ufeffa")))},
+				{"an HTML value holding a line break in a heading written ATX", roundTripDoc(roundTripHeading(3, roundTripText("x "), roundTripHTML("<span\ntitle=\"x\">")))},
+				{"a title a\\n\\nb in a level-one heading", roundTripDoc(roundTripHeading(1, roundTripLink("x", "a\n\nb")))},
+				{"a title a\\n\\n\\nb in a paragraph", roundTripDoc(roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\n\n\nb")))},
+				{"an image's title a\\n\\nb", roundTripDoc(roundTripParagraph(roundTripText("see "), image))},
+				{"a code span a\\n~~~\\nb in a list item", roundTripDoc(roundTripItem(roundTripParagraph(roundTripCode("a\n~~~\nb"))))},
+				{"a code span c\\nd in a level-two heading", roundTripDoc(roundTripHeading(2, roundTripCode("c\nd")))},
+				{"a code span's carriage return in a quote", roundTripDoc(roundTripQuote(roundTripParagraph(roundTripCode("a\rb"))))},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					candidates := fallbackCandidates(row.doc)
+					if len(candidates) != 1 {
+						t.Fatalf("fallbackCandidates() = %d candidates, want the one node", len(candidates))
+					}
+					fallen, err := Render(candidates[0].apply(row.doc))
+					if err != nil {
+						t.Fatal(err)
+					}
+					base, err := BaseBytes(row.doc)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(fallen) > len(base) {
+						t.Fatalf("the fallback renders %q, %d bytes, past the base's %q, %d", fallen, len(fallen), base, len(base))
+					}
+				})
+			}
+		})
+		// Over the corpus and layout_test.go's generated documents, each node's fallback changes that
+		// node alone and is no longer than the base's bytes for that node: the document with every
+		// fallback renders no longer than the base writes it with every fallback but that node's (a
+		// document holding no linked image, whose link the base drops).
 		t.Run("each fallback over the corpus", func(t *testing.T) {
 			documents := roundTripCorpus(t)
 			documents = append(documents, generatedDocument(t, 1<<14))
 			for index, doc := range documents {
 				candidates := fallbackCandidates(doc)
-				all := doc
 				for _, candidate := range candidates {
 					applied := candidate.apply(doc)
 					if changed := changedPaths(doc, applied); !pathsOn(changed, candidate) {
 						t.Fatalf("document %d: the fallback of the node at %v changed %v", index, candidate.path, changed)
 					}
-					all = candidate.apply(all)
 				}
-				if BaseFormDiffers(doc) {
+				if len(candidates) == 0 || BaseFormDiffers(doc) {
 					continue
 				}
-				fallen, err := Render(all)
+				// From the document's end, as Spell takes them, so a fallback that drops an inline
+				// node moves no index an earlier one names.
+				fallenBut := func(kept int) *Node {
+					tree := doc
+					for at := len(candidates) - 1; at >= 0; at-- {
+						if at != kept {
+							tree = candidates[at].apply(tree)
+						}
+					}
+					return tree
+				}
+				fallen, err := Render(fallenBut(-1))
 				if err != nil {
 					t.Fatalf("document %d: %v", index, err)
 				}
-				base, err := BaseBytes(doc)
-				if err != nil {
-					t.Fatalf("document %d: %v", index, err)
-				}
-				if len(fallen) > len(base) {
-					t.Fatalf("document %d: every fallback renders %d bytes, past the base's %d", index, len(fallen), len(base))
+				for kept, candidate := range candidates {
+					base, err := BaseBytes(fallenBut(kept))
+					if err != nil {
+						t.Fatalf("document %d: %v", index, err)
+					}
+					if len(fallen) > len(base) {
+						t.Fatalf("document %d: with the fallback of the node at %v the rendering is %d bytes, past the base's %d for that node as written", index, candidate.path, len(fallen), len(base))
+					}
 				}
 			}
 		})
@@ -651,5 +855,30 @@ func TestLossyAsBaseBytesWritesOnlyTheLossyNodeAsTheBaseDid(t *testing.T) {
 	}
 	if lossy, err := LossyAsBaseBytes(tree); err != nil || lossy != "~~~\n\n"+spellable {
 		t.Fatalf("LossyAsBaseBytes() = %q, %v, want the HTML value as it stands beside the title's faithful spelling", lossy, err)
+	}
+}
+
+// LossyAsBaseBytes writes a level-one or level-two heading whose code span holds a line feed no
+// markdown spells ATX, as the release before writes it, so a refusal of it is that release's in its
+// words; a heading whose code span's every line reads on is written setext, as Render writes it.
+func TestLossyAsBaseBytesWritesALossyHeadingCodeSpanATX(t *testing.T) {
+	t.Parallel()
+	for _, level := range []int{1, 2} {
+		lossy := roundTripDoc(roundTripHeading(level, roundTripCode("a\n~~~\nb")))
+		base, err := BaseBytes(lossy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if written, err := LossyAsBaseBytes(lossy); err != nil || written != base {
+			t.Fatalf("level %d: LossyAsBaseBytes() = %q, %v, want the base's %q", level, written, err, base)
+		}
+		spellable := roundTripDoc(roundTripHeading(level, roundTripCode("c\nd")))
+		rendered, err := Render(spellable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if written, err := LossyAsBaseBytes(spellable); err != nil || written != rendered {
+			t.Fatalf("level %d: LossyAsBaseBytes() = %q, %v, want Render's setext %q", level, written, err, rendered)
+		}
 	}
 }

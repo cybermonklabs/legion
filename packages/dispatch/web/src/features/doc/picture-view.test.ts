@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { Schema } from "@legion/proof-editor/display";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { pictureClassName } from "../refs/DispatchPicture";
@@ -490,6 +490,26 @@ test("a Dispatch picture linked to dispatch:// carries the address its click ope
   expect(pictureOf(wrapper).getAttribute("src")).toBe(
     "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
   );
+});
+
+// A browser starts to load an `<img>` as soon as its `src` is set, in the document or not, and it
+// cannot load `dispatch://`: the view makes a picture of the version's bytes route alone.
+test("a linked Dispatch picture makes no picture of its dispatch:// source", () => {
+  const made = spyOn(document, "createElement");
+  let pictures: HTMLElement[];
+  try {
+    linkedView("dispatch://CORE-1/artifact/shot-png@v1", "https://u.com");
+    linkedView("dispatch://CORE-1/artifact/shot-png", "dispatch://CORE-2", fakeWatch().watch);
+    pictures = made.mock.results
+      .map(({ value }) => value as HTMLElement)
+      .filter((element) => element.tagName === "IMG");
+  } finally {
+    made.mockRestore();
+  }
+
+  expect(pictures.map((picture) => picture.getAttribute("src"))).toEqual([
+    "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1",
+  ]);
 });
 
 test("a link no text link would draw draws no anchor: the picture is drawn as an unlinked one", () => {

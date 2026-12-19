@@ -352,12 +352,12 @@ const (
 	// The newest migration of the release before, the build of 18: the store the test starts from,
 	// whose type nodes 20261211221433 and 20261212000635 left at version 18, with plan_role,
 	// check's ci_repo and branches and plan_task's size and issue created from 19.
-	releaseBeforeLinkedImages = 20261217084804
+	releaseBeforeLinkedImages = 20261217112821
 )
 
 // TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema migrates the release
 // before, whose store holds every block type at version 18, then applies
-// 20261218120000_graph_supertags_linked_images, its one pending migration, and compares the block
+// 20261218120000_graph_supertags_linked_images and the migrations after it, and compares the block
 // schema with blocks.json: every block type at 19, and plan_role, check's ci_repo and branches and
 // plan_task's size and issue created from 20. The store of the release before is the control: it
 // builds a schema that creates plan_role from 19, and without the migration schemaDrift reports it

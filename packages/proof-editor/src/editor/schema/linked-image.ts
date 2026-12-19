@@ -16,9 +16,8 @@
  * - The image schema declares both attributes as the preset declares `title` (default `""`), and
  *   its markdown reader passes `null` for an absent link or title, as the preset passes `title`.
  *   Its writer puts a link around the image when `link` is set, its title left out when empty,
- *   and writes each line feed and carriage return of the link title as `&#10;` and `&#13;`, as Go's
- *   writer does (`linkTitleSuffix`, packages/envoy/internal/dispatch/pmdoc/render.go): a raw line
- *   ending would end a heading or a table row, and two would end the paragraph
+ *   and writes each line feed and carriage return of the link title as `&#10;` and `&#13;`: a raw
+ *   line ending would end a heading or a table row, and two would end the paragraph
  *   (`linkedImageToMarkdown`).
  * - Drawn, the `<img>` carries the link as `data-link` and `data-link-title`: the preset's drawing
  *   spreads every attribute onto the `<img>`, which has no `link` attribute. An address a text link
@@ -158,13 +157,35 @@ function linksOnePicture(element: Element): boolean {
   );
 }
 
-/** The link a drawn or pasted picture holds: its own `data-link`, else its anchor's. */
+/** The link a drawn or pasted picture holds: its own `data-link`, else its anchor's. A link with
+ *  no address is none, and takes no title, which no reader shows and no writer writes. */
 function pictureLink(picture: HTMLElement): LinkedImageData {
-  const link = picture.getAttribute("data-link");
-  if (link !== null) return { link, linkTitle: picture.getAttribute("data-link-title") };
+  const own = picture.getAttribute("data-link");
   const anchor = picture.parentElement;
-  if (anchor === null || !linksOnePicture(anchor)) return {};
-  return { link: anchor.getAttribute("href") ?? "", linkTitle: anchor.getAttribute("title") };
+  const read =
+    own !== null
+      ? { link: own, linkTitle: picture.getAttribute("data-link-title") }
+      : anchor !== null && linksOnePicture(anchor)
+        ? { link: anchor.getAttribute("href") ?? "", linkTitle: anchor.getAttribute("title") }
+        : undefined;
+  return read?.link ? read : {};
+}
+
+/**
+ * The attributes of the anchor `image` is drawn inside, which a text link's anchor would have: the
+ * address the preset's `sanitizeLinkHref` keeps, or a `dispatch://` address carried for the host
+ * (../../dispatch-links.ts), and the link title. Undefined for an image no link holds, and for an
+ * address no text link would draw: the picture is drawn bare, so nothing can be clicked.
+ */
+export function linkedImageAnchor(
+  image: ProseMirrorNode
+): Readonly<Record<string, string | null>> | undefined {
+  const { link, linkTitle } = image.attrs;
+  if (!link) return undefined;
+  const href = sanitizeLinkHref(link);
+  const dispatch = dispatchHrefAttribute(link);
+  if (href === "" && !("data-dispatch-href" in dispatch)) return undefined;
+  return { href, title: linkTitle || null, ...dispatch };
 }
 
 const linkedImageSchema = imageSchema.extendSchema((prev) => (ctx) => {
@@ -196,11 +217,8 @@ const linkedImageSchema = imageSchema.extendSchema((prev) => (ctx) => {
           "data-link-title": (link && linkTitle) || null,
         },
       ] as const;
-      if (!link) return picture;
-      const href = sanitizeLinkHref(link);
-      const dispatch = dispatchHrefAttribute(link);
-      if (href === "" && !("data-dispatch-href" in dispatch)) return picture;
-      return ["a", { href, title: linkTitle || null, ...dispatch }, picture];
+      const anchor = linkedImageAnchor(node);
+      return anchor === undefined ? picture : ["a", anchor, picture];
     },
     parseMarkdown: {
       match: image.parseMarkdown.match,

@@ -163,11 +163,13 @@ func hardBreakRowTree(t *testing.T, before string, children ...*Node) *Node {
 // HTML, a later line of which ends in a space or a tab, at the top level, in a bullet list item and
 // in a quote, and Go writes it back as it is. Then the text `x`, a soft line break or a line feed
 // in text, and HTML whose later line opens with two spaces stand in each container: Go writes the
-// soft break as a space and the line feed as a backslash break, and the HTML as it is. So does the
-// text `x`, a hard break, and inline code holding a line feed, which ends the break's line, before
-// HTML whose later line is `-- `, in a bullet list item and in a quote, whose later lines are lazy;
-// at the top level `-- ` would underline a setext heading, so no reader reads that HTML back, and Go
-// writes it in its nearest spelling, as text (spelledTree).
+// soft break as a space and the line feed as a backslash break, and the HTML in its nearest
+// spelling, that later line without the spaces it opens with, which a paragraph's later line drops
+// (spelledTree). The text `x`, a hard break, and inline code holding a line feed, which ends the
+// break's line, before HTML whose later line is `-- ` are written as they are in a bullet list item
+// and in a quote, whose later lines are lazy; at the top level `-- ` would underline a setext
+// heading, so no reader reads that HTML back, and Go writes it in its nearest spelling, as text
+// (spelledTree).
 func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -189,9 +191,9 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	code := &Node{Type: "text", Text: "a\nb", Marks: []Mark{{Type: "inlineCode"}}}
 	dashes := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<span a=\"\n-- \n\">")}}}
 	writings := map[string][3]string{
-		"at the top level":      {"x <span a=\"\n  foo\n\">\n", "x\\\n<span a=\"\n  foo\n\">\n", "x\\\n`a\nb`\\<span a=\"\\\n-- \\\n\">\n"},
-		"in a bullet list item": {"- x <span a=\"\n  foo\n\">\n", "- x\\\n  <span a=\"\n  foo\n\">\n", "- x\\\n  `a\nb`<span a=\"\n-- \n\">\n"},
-		"in a quote":            {"> x <span a=\"\n  foo\n\">\n", "> x\\\n> <span a=\"\n  foo\n\">\n", "> x\\\n> `a\nb`<span a=\"\n-- \n\">\n"},
+		"at the top level":      {"x <span a=\"\nfoo\n\">\n", "x\\\n<span a=\"\nfoo\n\">\n", "x\\\n`a\nb`\\<span a=\"\\\n-- \\\n\">\n"},
+		"in a bullet list item": {"- x <span a=\"\nfoo\n\">\n", "- x\\\n  <span a=\"\nfoo\n\">\n", "- x\\\n  `a\nb`<span a=\"\n-- \n\">\n"},
+		"in a quote":            {"> x <span a=\"\nfoo\n\">\n", "> x\\\n> <span a=\"\nfoo\n\">\n", "> x\\\n> `a\nb`<span a=\"\n-- \n\">\n"},
 	}
 	for _, container := range hardBreakGridContainers {
 		for form, children := range [][]*Node{

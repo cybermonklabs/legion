@@ -245,7 +245,7 @@ export type {
   RecordMarkPlacement,
   SelectionBarActionKind,
 } from "./dispatch-marks";
-export { DOMSerializer, type ProseMirrorNode } from "./display";
+export { DOMSerializer, linkedImageAnchor, type ProseMirrorNode } from "./display";
 export type {
   BlockMark,
   BlockWidget,

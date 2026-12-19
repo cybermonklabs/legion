@@ -1,3 +1,16 @@
+/** A link around one whole picture - `[![x](i.png)](https://u.com "lt")`, a README badge - is a
+ *  picture that keeps its link: the shape
+ *  `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/linked-images.md` holds, whose reading
+ *  Go's fixture tests pin for both readers. Every place Dispatch draws a picture draws its link as
+ *  it draws a text link, so these rows bring a linked picture into a document both ways a document
+ *  takes one - a paste into the live editor and a write through the documents API - and into a
+ *  comment, and open it the way each place opens a link: the live editor on a Ctrl or Cmd click (a
+ *  plain click selects the picture), a past version's read-only view on a plain click, and a
+ *  comment as the browser follows any link. A `dispatch://` link opens the issue it names in the
+ *  dashboard, the picture still drawn, and a link no text link would draw draws no link at all.
+ *
+ *  @stack real a paste into the live spec editor (`/ws/doc`) is saved and read back after a
+ *  reload, and a write through the documents API is read back as the markdown it stored */
 import {
   createComment,
   createIssue,
@@ -20,17 +33,6 @@ import {
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
-
-// A link around one whole picture - `[![x](i.png)](https://u.com "lt")`, a README badge - is a
-// picture that keeps its link: the shape
-// `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/linked-images.md` holds, whose reading
-// Go's fixture tests pin for both readers. Every place Dispatch draws a picture draws its link as
-// it draws a text link, so these rows bring a linked picture into a document both ways a document
-// takes one - a paste into the live editor and a write through the documents API - and into a
-// comment, and open it the way each place opens a link: the live editor on a Ctrl or Cmd click (a
-// plain click selects the picture), a past version's read-only view on a plain click, and a
-// comment as the browser follows any link. A `dispatch://` link opens the issue it names in the
-// dashboard, the picture still drawn, and a link no text link would draw draws no link at all.
 
 declare global {
   interface Window {
@@ -143,7 +145,8 @@ function issuePath(key: string): RegExp {
 }
 
 // SLOW(>=2s): a paste the document stores, a reload of the spec and a picture loaded twice.
-test("a linked picture pasted into a spec keeps its link through a save and a reload, and a Ctrl or Cmd click opens it", async ({
+// @pr: Linked pictures on a pull request: a pasted linked picture keeps its link through a save and a reload, and the live editor opens it.
+test("a linked picture pasted into a spec keeps its link through a save and a reload, and a Ctrl or Cmd click opens it @pr", async ({
   browser,
 }) => {
   const issue = await specIssue("A pasted linked picture");
@@ -254,7 +257,8 @@ test("a linked picture written through the documents API opens its link, a linke
     await expect(linkAround(notesPicture)).toHaveAttribute("href", BUILD);
 
     // A past version is the read-only view, which opens a link on a plain click: the web picture's,
-    // and the link around the picture that failed.
+    // the Dispatch picture's, which opens no full-size view, and the link around the picture that
+    // failed.
     await pickVersion(page, written);
     const versionView = page.getByTestId("version-view");
     const pastPicture = versionView.getByRole("img", { name: "build status" });
@@ -263,12 +267,22 @@ test("a linked picture written through the documents API opens its link, a linke
     const pastHere = page.url();
     await pastPicture.click();
     await expect.poll(opened).toEqual([newTab(BUILD), newTab(BUILD)]);
+    const pastShot = versionView.getByRole("img", { name: "shot.png" });
+    await expectLoaded(pastShot);
+    await expect(pastShot).toHaveAttribute(
+      "src",
+      `/api/v1/issues/${issue.key}/artifacts/shot-png/versions/1`
+    );
+    await expect(linkAround(pastShot)).toHaveAttribute("href", BUILD);
+    await pastShot.click();
+    await expect.poll(opened).toEqual([newTab(BUILD), newTab(BUILD), newTab(BUILD)]);
+    await expect(page.getByRole("dialog", { name: "shot.png" })).toHaveCount(0);
     const pastNotes = versionView.locator(`[data-dispatch-doc-picture="${notes}"]`);
     await pastNotes.scrollIntoViewIfNeeded();
     await expect(pastNotes).toHaveText(`${issue.key} notes-md`);
     await expect(pastNotes.locator("a, img")).toHaveCount(0);
     await pastNotes.click();
-    await expect.poll(opened).toEqual([newTab(BUILD), newTab(BUILD), newTab(BUILD)]);
+    await expect.poll(opened).toEqual([newTab(BUILD), newTab(BUILD), newTab(BUILD), newTab(BUILD)]);
     expect(page.url()).toBe(pastHere);
   } finally {
     await alice.close();
@@ -397,16 +411,16 @@ test("a picture with no link, and one linked to javascript:, have no link to fol
   browser,
 }) => {
   const issue = await specIssue("Pictures with nothing to follow");
-  const body = [
-    `Plain: ![plain badge](${BADGE})`,
-    `Unsafe: ${linkedPicture("unsafe badge", BADGE, "javascript:window.__pwned=1")}`,
-  ].join("\n\n");
+  const unsafeLink = linkedPicture("unsafe badge", BADGE, "javascript:window.__pwned=1");
+  const body = [`Plain: ![plain badge](${BADGE})`, `Unsafe: ${unsafeLink}`].join("\n\n");
   await editArtifact(
     issue.primary_artifact_id,
     { ops: [{ after: "end", markdown: `${body}\n\nBelow the pictures.`, op: "insert" }] },
     agentSession
   );
   const written = await newestVersion(issue.primary_artifact_id);
+  // The document stores the link, so the page is handed it: only the drawing keeps it unfollowed.
+  expect((await getIssueArtifactText(issue.key, "spec")).markdown).toContain(unsafeLink);
   const comment = await createComment(issue.key, { body }, agentSession);
 
   const alice = await asUser(browser, "alice");

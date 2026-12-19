@@ -6727,7 +6727,7 @@ It moves `creatable_since` from 19 to 20 on `plan_role` and on the attribute nod
 It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight attributes and `ask`'s `shaped` at 15 and that of `plan_task`'s `skills` and `docs` at 16, so it writes none of their attribute nodes.
 It sorts above both, so the runner applies it after them on every store.
 Like every migration, it uses the runner's lock and statement timeouts and CI's migration lint ("Migration guardrails" above).
-`TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` runs it over a backfilled store of the release before (`releaseBeforeLinkedImages` in `supertag_nodes_test.go`), where it is the one pending migration, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` applies it over a backfilled store with the rest of the pending migrations.
+`TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` runs it over a backfilled store of the release before (`releaseBeforeLinkedImages` in `supertag_nodes_test.go`), and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` applies it over a backfilled store with the rest of the pending migrations.
 
 ### The view over the store
 

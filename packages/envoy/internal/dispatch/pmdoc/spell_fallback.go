@@ -13,7 +13,9 @@ import (
 //
 //   - a title's or a code span's line breaks are written as spaces, so the backslashes and
 //     references that kept the lines go, and a setext heading its code span forced is ATX again;
-//   - a language drops each character that needs an escape or a reference (spelledLanguage);
+//   - a language is the base's first line of it (languageLines) less each character that needs an
+//     escape or a reference there (spelledLanguage), so no backtick on a later line forces a tilde
+//     fence the base never wrote;
 //   - front matter or an HTML value written in its nearest spelling is written as its text in a
 //     paragraph, its line breaks as spaces and each character that could need an escape dropped
 //     (plainText).
@@ -71,7 +73,7 @@ func fallbackCandidates(tree *Node) []fallbackCandidate {
 			language := attrsOf[CodeBlockAttrs](node.Attrs.Core).Language.Value()
 			if language != "" && spelledLanguage(language, codeBlockFence(node)[0]) != language {
 				candidates = append(candidates, fallbackCandidate{path: at, writer: WriterLanguage, shape: "escaped-character", blockID: blockID,
-					upper: 5 * len(language), fallback: languageFallback})
+					upper: 5*len(language) + 2*len(codeBlockFence(node)), fallback: languageFallback})
 			}
 			return
 		case "paragraph", "heading":
@@ -226,8 +228,8 @@ func htmlFallback(block *Node, from, _ int) *Node {
 }
 
 func languageFallback(block *Node, _, _ int) *Node {
-	language := attrsOf[CodeBlockAttrs](block.Attrs.Core).Language.Value()
-	fence := codeBlockFence(block)[0]
+	language, _ := languageLines(attrsOf[CodeBlockAttrs](block.Attrs.Core).Language.Value())
+	fence := codeFenceChar(language)
 	for {
 		var kept strings.Builder
 		for index := range len(language) {
@@ -274,12 +276,13 @@ func frontmatterFallback(block *Node, _, _ int) *Node {
 	return paragraph
 }
 
-// plainText is text as a paragraph's plain text no escape is written for: each line break a space,
-// each ASCII punctuation character and control character dropped, and no space at either end.
+// plainText is text as a paragraph's plain text no escape or reference is written for: each line
+// break a space, each ASCII punctuation character, control character and U+FEFF (which a text
+// opening the document writes as its reference) dropped, and no space at either end.
 func plainText(text string) string {
 	var kept strings.Builder
 	for _, char := range lineBreaksAsSpaces(text) {
-		if char < utf8.RuneSelf && (isASCIIPunctuation(byte(char)) || asciiControl(char)) || char == utf8.RuneError {
+		if char < utf8.RuneSelf && (isASCIIPunctuation(byte(char)) || asciiControl(char)) || char == utf8.RuneError || char == '\ufeff' {
 			continue
 		}
 		kept.WriteRune(char)

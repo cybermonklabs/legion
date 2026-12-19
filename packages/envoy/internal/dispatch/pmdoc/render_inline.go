@@ -679,8 +679,10 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 // which goldmark can read as a paragraph. A lone `:::` at the prefix of the typed block around it
 // closes that block, which the line read on its own cannot show. A line the textblock goes on past,
 // at a line ending in its text or a hard break (continues), is judged with a line of text after
-// it: a task marker opens a list item only where the paragraph goes on. A paragraph's colon is
-// escaped, too, where the browser editor's reading refuses its line (refusedByTheBrowserReading).
+// it, behind the textblock's prefix as that line is written, so a footnote definition's lines read
+// as its content: a task marker opens a list item only where the paragraph goes on. A paragraph's
+// colon is escaped, too, where the browser editor's reading refuses its line
+// (refusedByTheBrowserReading).
 // A line inline HTML opens after a hard break is judged first, as a whole (indentHTMLLine). A line
 // right after a line of inline HTML that needs the paragraph above it (htmlLine) is read after that
 // line as written, in its containers, behind a paragraph line no table heads (htmlProbeHead): that
@@ -708,7 +710,8 @@ func (r *renderer) endLine(continues bool) {
 		offset := candidate.at - lineFrom
 		judged, rewritten := line, line[:offset]+escape+line[offset+width:]
 		if continues {
-			judged, rewritten = judged+"\nx", rewritten+"\nx"
+			next := "\n" + candidate.prefix + "x"
+			judged, rewritten = judged+next, rewritten+next
 		}
 		htmlBlock := candidate.char == '<' && candidate.firstOnLine && htmlBlockStart(line[offset:], candidate.afterLine)
 		var reads bool

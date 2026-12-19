@@ -8,6 +8,7 @@
 
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
+import { NodeSelection } from "@milkdown/kit/prose/state";
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
@@ -21,6 +22,8 @@ import {
 } from "../src/pending-sync";
 import { readField } from "../src/sync-wire";
 import { withFakeIndexedDB } from "./fake-indexeddb";
+import { withMarksEditor } from "./marks-editor";
+import { pasteHtml, withHTMLElementGlobal } from "./paste";
 import {
   appendParagraph,
   artifactId,
@@ -931,6 +934,57 @@ test("a restored row that deletes a linked image whole applies", async () => {
   expect(sent).toEqual([saved.update]);
   expect(await rowsOf(artifact)).toEqual([saved.key]);
   expect(states.at(-1)).toMatchObject({ count: 1, kept: 0 });
+});
+
+// A person who node-selects a linked picture and pastes another picture over it replaces the
+// picture, but y-prosemirror (1.3.7, `updateYFragment`) matches the two `image` elements by name
+// and writes the new picture's attributes onto the old element, `link: ""` among them. The rows
+// of that edit, as this build's editor writes them, are a person's edit and apply.
+test("a restored row that replaces a linked picture with another picture applies", async () => {
+  const artifact = artifactId();
+  const server = serverWithLinkedImage(100);
+  const browser = browserDoc(7401, server);
+  const element = linkedImageOf(browser);
+  const updates: Uint8Array[] = [];
+  browser.on("update", (update: Uint8Array, origin: unknown) => {
+    if (origin !== SERVER) {
+      updates.push(update);
+    }
+  });
+  await withMarksEditor(browser, ({ view }) => {
+    let picture = -1;
+    view.state.doc.descendants((node, pos) => {
+      if (node.type.name === "image") {
+        picture = pos;
+      }
+    });
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, picture)));
+    withHTMLElementGlobal(() => pasteHtml(view, '<img src="j.png" alt="y">'));
+  });
+  // The element the server wrote stands, holding the pasted picture and no link.
+  expect(firstParagraph(browser).get(1)).toBe(element);
+  expect(element.getAttribute("src")).toBe("j.png");
+  expect(element.getAttribute("link")).toBe("");
+  expect(updates.length).toBeGreaterThan(0);
+  const store = await storeFor(artifact, browser.clientID);
+  const keys: PendingKey[] = [];
+  for (const update of updates) {
+    const row = store.record(update);
+    await row.written;
+    keys.push(newFormKey(artifact, browser.clientID, row.seq));
+  }
+  const { doc, sent, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+
+  await admit(sync, false);
+
+  const image = linkedImageOf(doc);
+  expect(image.getAttribute("src")).toBe("j.png");
+  expect(image.getAttribute("link")).toBe("");
+  expect(sent).toEqual(updates);
+  expect((await storedRowsOf(artifact)).map((row) => row.parked)).toEqual(
+    keys.map(() => undefined)
+  );
+  expect(states.at(-1)).toMatchObject({ count: keys.length, kept: 0 });
 });
 
 test("a first sync parks every row that parks in one IndexedDB write and keeps each row that applies", async () => {

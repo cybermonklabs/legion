@@ -38,8 +38,9 @@ type diffDump struct {
 	// by the head's own binary at the comparison (refusesItsRendering), since the dump is written
 	// by each revision's binary and a refusal's sentence is no contract.
 	Write string `json:"write,omitempty"`
-	// Render is Tree's rendering, the markdown the document is stored as, and ReadsBack whether
-	// Parse reads it back as Tree.
+	// Render is Tree's rendering, the markdown the document is stored as, and ReadsBack whether the
+	// parse TreeFrom names reads it back as Tree: Parse, or for the write's tree ParseForWrite, which
+	// decodes a language the rendering spells with a reference where Parse refuses it.
 	Render    *string `json:"render"`
 	RenderErr string  `json:"render_err,omitempty"`
 	ReadsBack bool    `json:"reads_back"`
@@ -283,7 +284,11 @@ func TestDifferentialDump(t *testing.T) {
 		}
 		if tree != nil {
 			dump.Tree, _ = diffJSON(tree)
-			dump.Render, dump.RenderErr, dump.ReadsBack = diffRender(&dump, "render", tree)
+			readBack := Parse
+			if dump.TreeFrom == "write" {
+				readBack = func(markdown string) (*Node, error) { return ParseForWrite(markdown, nil) }
+			}
+			dump.Render, dump.RenderErr, dump.ReadsBack = diffRender(&dump, "render", tree, readBack)
 			dump.FixedPoint = dump.Render != nil && *dump.Render == source.MD
 		}
 		if diffDisplayRead != nil {
@@ -295,7 +300,7 @@ func TestDifferentialDump(t *testing.T) {
 			}
 		}
 		if engineTree := diffTree(read.MD); engineTree != nil {
-			dump.EngineRender, dump.EngineRenderErr, dump.EngineReadsBack = diffRender(&dump, "engine render", engineTree)
+			dump.EngineRender, dump.EngineRenderErr, dump.EngineReadsBack = diffRender(&dump, "engine render", engineTree, Parse)
 		}
 		line, err := json.Marshal(dump)
 		if err != nil {
@@ -305,14 +310,14 @@ func TestDifferentialDump(t *testing.T) {
 	}
 }
 
-// diffRender renders tree and reports whether Parse reads the rendering back as tree.
-func diffRender(dump *diffDump, name string, tree *Node) (*string, string, bool) {
+// diffRender renders tree and reports whether readBack reads the rendering back as tree.
+func diffRender(dump *diffDump, name string, tree *Node, readBack func(string) (*Node, error)) (*string, string, bool) {
 	var markdown string
 	if err := diffStep(dump, name, func() (err error) { markdown, err = Render(tree); return err }); err != nil {
 		return nil, err.Error(), false
 	}
 	var back *Node
-	if err := diffStep(dump, name+" read back", func() (err error) { back, err = Parse(markdown); return err }); err != nil {
+	if err := diffStep(dump, name+" read back", func() (err error) { back, err = readBack(markdown); return err }); err != nil {
 		return &markdown, "", false
 	}
 	return &markdown, "", StripAnchorMarks(tree).Equal(back)

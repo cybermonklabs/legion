@@ -763,6 +763,7 @@ func corpusSkips(file string, markdown []byte) bool {
 // edit here.
 var corpusSkippedWhereTheReaderLacksTheFix = map[string]string{
 	"hard-breaks-before-inline-html.md": "the previous build writes a hard break before HTML that opens a block at the start of a line in a form that Go's reader refuses, the defect this build fixes, so its edit cannot keep this build's bytes for those blocks",
+	"writer-spellings.md":               "the previous build writes a link title's, a code span's and a code language's line breaks, front matter and HTML values as their text stands, the defect this build fixes, so its edit cannot keep this build's bytes for those blocks",
 }
 
 // skipsWhereTheReaderLacksTheFix is the reason this row leaves file out of the pairing of writer

@@ -443,11 +443,12 @@ func TestDifferentialCompare(t *testing.T) {
 // gen/differential.sh runs it under the no-base fact, over a head dump alone. With one clean
 // document, which the engine could not read, it passes, saying it has no base, with a GATE line
 // for each gate that reads the head alone and a NO-BASE line for each that compares the head with
-// a base. Beside it, each of three documents fails a gate with no base, and the report holds it
+// a base. Beside it, each of four documents fails a gate with no base, and the report holds it
 // alone, under that gate's class, with the head and no base: one whose dump records a panic (the
-// head-panic gate), one whose engine reading Go's schema refuses (the schema-refuses gate) and one
-// whose display read differs from the read-only engine's (a cross-reader gate). The no-base fact
-// beside a base, or of another value, fails the comparison.
+// head-panic gate), one whose engine reading Go's schema refuses (the schema-refuses gate), one
+// whose display read differs from the read-only engine's (a cross-reader gate) and one the engine
+// reads with a link around a whole image that the head does not store (the whole-image-link
+// gate). The no-base fact beside a base, or of another value, fails the comparison.
 func TestDifferentialCompareWithNoBase(t *testing.T) {
 	for _, name := range []string{"PMDOC_DIFF_NO_BASE", "PMDOC_DIFF_BASE", "PMDOC_DIFF_BASE_ENGINE"} {
 		if _, set := os.LookupEnv(name); set {
@@ -466,7 +467,8 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 		return fmt.Sprintf(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":%q}]}]}`, text)
 	}
 	// files writes the comparison's inputs for the documents ids under names starting prefix.
-	// The engine reads none of them but schema-refused, whose reading Go's schema refuses.
+	// The engine reads none of them but schema-refused, whose reading Go's schema refuses, and
+	// loses-image-link, a link around a whole image, of which the head's dump holds no tree.
 	files := func(prefix string, ids ...string) []string {
 		var corpus, engine, readOnly, dumps, readings []string
 		for _, id := range ids {
@@ -478,6 +480,8 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 				read = `{"pm":{"type":"no_such_node"}}`
 			case "display-differs":
 				shown, dumped = `{"pm":`+paragraph("shown")+`}`, `,"display":`+paragraph("displayed")
+			case "loses-image-link":
+				read = `{"pm":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"src":"i.png","alt":"x","link":"https://u.test"}}]}]}}`
 			}
 			corpus = append(corpus, fmt.Sprintf(`{"id":%q,"md":"text\n"}`, id))
 			engine = append(engine, fmt.Sprintf(`{"id":%q,"md":%s}`, id, read))
@@ -524,6 +528,7 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 		{id: "panics", class: "head panic"},
 		{id: "schema-refused", class: "engine reading Go's schema refuses"},
 		{id: "display-differs", class: "display differs from the read-only engine"},
+		{id: "loses-image-link", class: "head loses a whole-image link"},
 	} {
 		out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(files(failing.id, "clean", failing.id), "PMDOC_DIFF_NO_BASE=1")...)
 		if err == nil {
@@ -558,5 +563,44 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 		if out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(clean, extra...)...); err == nil || lines(out, "GATE ") != 0 {
 			t.Errorf("with %q the comparison exited %v and printed:\n%s%s", extra, err, out, stderr)
 		}
+	}
+}
+
+// TestDifferentialDumpReadsAWriteTreeBackAsTheWrite runs the dump in a child of this binary over
+// one document Parse refuses and the write takes, a code block whose language holds a space: the
+// document is judged by the write's tree, whose rendering spells that space as a reference, and
+// that rendering reads back through the write's parse, which decodes a language as Parse does not.
+func TestDifferentialDumpReadsAWriteTreeBackAsTheWrite(t *testing.T) {
+	for _, name := range []string{"PMDOC_DIFF_OUT", "PMDOC_DIFF_CORPUS", "PMDOC_DIFF_ENGINE"} {
+		if _, set := os.LookupEnv(name); set {
+			t.Skipf("%s is set, and would reach every child this test starts: testwait.RunChild adds a child's variables to this process's environment", name)
+		}
+	}
+	dir := t.TempDir()
+	write := func(name, line string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(line+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	dump := filepath.Join(dir, "head.jsonl")
+	out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialDump$",
+		"PMDOC_DIFF_CORPUS="+write("corpus.jsonl", `{"id":"language","md":"`+"```a&#32;b\\nx\\n```\\n"+`"}`),
+		"PMDOC_DIFF_ENGINE="+write("engine.jsonl", `{"id":"language","md":{"err":"not read"}}`),
+		"PMDOC_DIFF_OUT="+dump)
+	if err != nil {
+		t.Fatalf("the dump failed: %v\n%s%s", err, out, stderr)
+	}
+	raw, err := os.ReadFile(dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record diffDump
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatalf("dump %q: %v", raw, err)
+	}
+	if record.TreeFrom != "write" || record.Render == nil || !record.ReadsBack {
+		t.Fatalf("the dump judged the document by %q, rendered %v and read it back %v (%s), want the write's tree read back", record.TreeFrom, record.Render, record.ReadsBack, raw)
 	}
 }

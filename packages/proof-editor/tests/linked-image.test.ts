@@ -254,6 +254,23 @@ test("an HTML paste of a rendered README's linked image keeps the anchor's link 
   }
 });
 
+// A link title with no address is shown by no reader and written by no writer, so the editor
+// takes none: a picture read from HTML keeps its link title only beside a link it keeps.
+test("an HTML paste of a picture whose link has no address keeps no link title", async () => {
+  for (const html of [
+    '<a href="" title="lt"><img src="i.png" alt="x"></a>',
+    '<img src="i.png" alt="x" data-link="" data-link-title="lt">',
+  ]) {
+    await withMarksEditor("", ({ handle, view }) => {
+      withHTMLElementGlobal(() => pasteHtml(view, html));
+      expect(images(view.state.doc), html).toEqual([
+        { attrs: { src: "i.png", alt: "x", title: "x", link: "", linkTitle: "" }, marks: [] },
+      ]);
+      expect(handle.getMarkdown(), html).toBe('![x](i.png "x")\n');
+    });
+  }
+});
+
 test("an HTML paste of an anchor holding an image and text keeps a link mark on the text alone", async () => {
   await withMarksEditor("", ({ view }) => {
     withHTMLElementGlobal(() =>
@@ -373,10 +390,9 @@ test("an image inside an Ask span keeps its link, and the span writes it as it w
   );
 });
 
-// Go writes each line feed and carriage return of a linked image's link title as `&#10;` or
-// `&#13;` (`linkTitleSuffix`, packages/envoy/internal/dispatch/pmdoc/render.go), and so does the
-// editor: a raw line ending ends a heading or a table row, and two of them make a blank line that
-// ends the paragraph, so the title would not read back. An `&#10;` the title holds as text is
+// The editor writes each line feed and carriage return of a linked image's link title as `&#10;`
+// or `&#13;`: a raw line ending ends a heading or a table row, and two of them make a blank line
+// that ends the paragraph, so the title would not read back. An `&#10;` the title holds as text is
 // still escaped (`\&#10;`). A text link's title and an image's own title keep a raw line feed.
 test("a link title's line feeds and carriage returns are written as &#10; and &#13;, and read back", async () => {
   const { parseMarkdown, serializeMarkdown } = await createHeadlessProof();
