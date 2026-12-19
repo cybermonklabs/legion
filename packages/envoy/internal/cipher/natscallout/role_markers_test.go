@@ -36,6 +36,7 @@ func TestTheAuthServiceGivesEachListenerTheRoleBucketPurge(t *testing.T) {
 		config.NATSOSSVFind:          false,
 		config.NATSOSSVFindConsumers: false,
 		config.NATSTopology:          false,
+		config.NATSConsumerAge:       false,
 		config.NATSProbe:             false,
 		config.NATSOperator:          false,
 	}
