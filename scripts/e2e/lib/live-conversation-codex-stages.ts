@@ -697,7 +697,7 @@ async function codexStages(
         evidence: { delivery, contexts: contexts.map(({ offset }) => offset) },
         failures,
         kind: `${label} ${delivery.path} ${delivery.id} hook context`,
-        operation: `deliver the ${label} pair while a turn runs`,
+        operation: pairOperation(label),
         phase: stepSix,
         ...(failures.length === 0 && { verdict: "shown" as const }),
       });
@@ -901,6 +901,31 @@ async function codexStages(
   return reports;
 }
 
+/** The words before and after a pair's label in the operation of each report of its deliveries. */
+const PAIR_OPERATION = ["deliver the ", " pair while a turn runs"] as const;
+
+function pairOperation(label: string): string {
+  return `${PAIR_OPERATION[0]}${label}${PAIR_OPERATION[1]}`;
+}
+
+/** The deliveries of step 6's three pairs, a card and a person's message each. */
+const PAIR_DELIVERIES = 6;
+
+/**
+ * Whether `reports` drove step 6: one report for each delivery of its three pairs, found by the
+ * pair's operation, since a sender case of a hook context ends its kind in the same words as a
+ * delivery's report does, and no report with a failure.
+ */
+export function stagesDriven(reports: readonly Report[]): boolean {
+  const pairs = reports.filter(
+    ({ operation }) =>
+      operation.startsWith(PAIR_OPERATION[0]) && operation.endsWith(PAIR_OPERATION[1])
+  );
+  return (
+    pairs.length === PAIR_DELIVERIES && reports.every((report) => report.failures.length === 0)
+  );
+}
+
 /**
  * The `--codex-stages` mode of `live-conversation.ts`: c-sender-origin step 6 on the served
  * `stack` (`codexStages`), with one Chromium page, its trace and the step's evidence in a fresh
@@ -941,11 +966,7 @@ export async function runCodexStages(
     process.removeListener("SIGINT", interrupt);
     process.removeListener("SIGTERM", interrupt);
   }
-  const valid =
-    failures.length === 0 &&
-    errors.length === 0 &&
-    reports.filter(({ kind }) => kind.endsWith("hook context")).length === 6 &&
-    reports.every((report) => report.failures.length === 0);
+  const valid = failures.length === 0 && errors.length === 0 && stagesDriven(reports);
   const verdict = valid ? "step driven" : "invalid proof";
   await writeFile(
     join(evidence, "codex-stages-report.json"),

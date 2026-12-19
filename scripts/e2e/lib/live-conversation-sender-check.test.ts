@@ -65,6 +65,7 @@ import {
   pairContextProblems,
   rolloutLines,
   type StageFacts,
+  stagesDriven,
   stepSixCases,
 } from "./live-conversation-codex-stages";
 import { nativeTurnEnd } from "./live-conversation-native-codex";
@@ -3672,6 +3673,30 @@ test("Step 6's cases of the run at c0855107 pass on its rows, live, after a relo
   ]);
   // A judgement waits 12 s for each observation it fails, of the four, so a failing run names its
   // cases inside this bound.
+}, 90_000);
+
+test("Step 6 is driven by its six pair deliveries alone, though its sender cases of a hook context end their kind in the same words", async () => {
+  const cases = await judgeStages(stagesReadings());
+  expect(cases.filter(({ kind }) => kind.endsWith("hook context")).length).toBeGreaterThan(0);
+  const delivery = (label: string, path: string) => ({
+    baseline: "shown" as const,
+    failures: [],
+    kind: `${label} ${path} event-1 hook context`,
+    operation: `deliver the ${label} pair while a turn runs`,
+    phase: "c-sender-origin step 6",
+    verdict: "shown" as const,
+  });
+  const pairs = ["main", "main second", "head"].flatMap((label) => [
+    delivery(label, "card"),
+    delivery(label, "message"),
+  ]);
+  expect(stagesDriven([...pairs, ...cases])).toBe(true);
+  expect(stagesDriven([...pairs.slice(1), ...cases])).toBe(false);
+  const [first, ...rest] = cases;
+  if (first === undefined) throw new Error("no step-6 case");
+  expect(
+    stagesDriven([...pairs, { ...first, failures: ["drawn under another sender"] }, ...rest])
+  ).toBe(false);
 }, 90_000);
 
 test("Step 6's cases refuse a fact whose byte starts no line, a hook context's fact at a user message and a line's at a hook context, naming the case", async () => {
