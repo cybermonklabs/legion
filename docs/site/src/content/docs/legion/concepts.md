@@ -278,7 +278,7 @@ yet, and the child's first step takes the newest plan its owner gave. Legion run
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
-take, a key's 32 bytes, and collisions between effective claim slots and the runtime's volume or GitHub-directory names.
+take, a key's 32 bytes, a task's line of at most 64 steps, and collisions between effective claim slots and the runtime's volume or GitHub-directory names.
 The answer holds the
 first reasons of each kind of cause, and one more reason for each kind with more that counts the
 rest of it. Each reason quotes the plan's words and lists its task ids within a bound of bytes,
@@ -287,8 +287,17 @@ hyphens, starting with a letter or a digit, at most 64 bytes) is refused, so the
 whatever the plan holds. An issue whose owner gives it no plan, or a task with
 no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`,
 which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;
-so does an issue whose work started before its owner gave it a plan, until the owner stops that
-task with `stop_task` and gives a plan whose one task replaces it.
+so does an issue whose work started before its owner gave it a plan: a later version can change
+its task `default`, but not remove it once it has implementation work.
+A task has implementation work once it holds a branch of its own, a pull request in any state or a
+run of a step, and also where an earlier run of the issue left work under its id that has not
+merged: a run of one of its steps, the branch that run worked on and an open pull request there.
+A later version that removes such a task is refused with `PLAN_REFUSED` whatever the task's state,
+but done or left, with a reason that names the task and its work: removing that work needs a
+recorded disposition of it, which this release cannot take, so keep the task in the plan.
+A run's first plan, given before its first step, is refused the same way where it leaves out such
+a task of the plan the first step would carry, or the task `default` of the project's default
+steps, which the first step writes where no owner gave the earlier plan.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
 A version of `plan.md` that Dispatch serves as a stored file's bytes, one the document keeps from the file it was before a Markdown upload under `plan.md` made it the plan, is no plan: `register_plan` refuses it `409 PLAN_VERSION_STORED_FILE`, which names the version and asks for a version of the plan written as Markdown, and records nothing, never a plan with no tasks.
@@ -994,7 +1003,7 @@ For an open issue whose own pull request merged, it reports a missing `before_me
 The checks themselves can still hold the close until their required passes stand.
 
 If the owner stops the task and restarts it with a revised plan, the restarted work takes the eligible reports of its generation.
-This applies when the task keeps its ID or a new task replaces it.
+This applies when the task keeps its ID, or when a new task replaces a task with no implementation work.
 The same applies when a person's `todo` on a root held for a stopped task restarts it at its first step.
 Legion records which task carries each report.
 Each later start of that task's first step names those reports, including a start held for open children, a start that waited for the tasks it needs, and a start after the task is stopped and restarted again.
