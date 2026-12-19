@@ -26,4 +26,5 @@ var routePostV1IssuesKeyAsks = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: shapedAsk{}, Request: createAskInput{}, Advice: writeAdvice{},
 	},
+	DecisionBlockExempt: askExemption,
 })

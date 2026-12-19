@@ -26,4 +26,6 @@ var routePostV1AsksIdResolve = declareRoute(routeDecl{
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 	Shape:      routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: resolveAskInput{}},
+
+	DecisionBlockExempt: "a resolution's reason is a person's or a session's own wording on an ask that already reached a person, left alone by the same decision (dispatch://INFRA-1201/artifact/decisions-md)",
 })
