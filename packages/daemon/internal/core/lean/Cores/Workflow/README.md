@@ -106,7 +106,9 @@ Faults/Progress*, Witnesses/Reach*).
 
 The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`;
 `Occupants` where no hold stands; `Ledger []` where neither a hold nor a PR-9 state stands), `Kept`, and the contract on
-acts `FactActsL` (`ActsL`: a write leaves `ContractL`, and `Occupants` where no hold stands). Three configurations the Go
+acts `FactActsL` (`ActsL`: a write leaves `ContractL`, and `Occupants` where no hold stands; `EventOK`'s report clause
+admits row 3's wait, `RefusedStart`: a start the engine refused for a lost role or model stays owed with no run, the
+controller told once, and counts as M1). Three configurations the Go
 reaches are excluded by no premise: a hold (`NoHolds`; the loader gives held task states, `corerun/workflowcore/line.go`),
 a carried running task that carries nothing (`Writes.ReadmitStalls`; `CarryPlan`), and an owe beside an open run of
 another place or generation (`OwesApart`). `fact_keeps_progress_step` reads the proof's form (`FactKeepsInv`,
