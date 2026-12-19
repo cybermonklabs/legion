@@ -384,6 +384,37 @@ func (w backlinkWake) clear() {
 	}
 }
 
+// backlinkBroadcast is a wake every waiter hears at once: each signal closes the channel the
+// waiters took (wait) and puts a new one in its place, where a backlinkWake's one buffered signal
+// reaches one reader. The fill's passes of a process wait on one (BacklinkIdentity.fillReleased).
+// A nil one never signals.
+type backlinkBroadcast struct {
+	mu      sync.Mutex
+	waiting chan struct{}
+}
+
+func newBacklinkBroadcast() *backlinkBroadcast {
+	return &backlinkBroadcast{waiting: make(chan struct{})}
+}
+
+// wait is the channel the next signal closes; nil for a nil b.
+func (b *backlinkBroadcast) wait() <-chan struct{} {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.waiting
+}
+
+// signal wakes every waiter, of a channel taken before it, and never blocks.
+func (b *backlinkBroadcast) signal() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	close(b.waiting)
+	b.waiting = make(chan struct{})
+}
+
 // BacklinkIdentity is a process's count definition, kept current: the definition its worker
 // counts and fills under and its reads answer stored counts of, registered before the process
 // serves (Refresh) and again whenever the catalog its build reads moves (RunBacklinkIdentity).
@@ -392,7 +423,7 @@ func (w backlinkWake) clear() {
 // the process's mark loop and fill: each registration of a definition the process did not hold
 // wakes both (Refresh), and each count's commit wakes a mark loop whose last pass skipped an issue
 // another worker's claim held (CountCommitted, and the end of a round of the fill that counted an
-// issue).
+// issue) and every pass of the fill that found no free slot (CountCommitted).
 type BacklinkIdentity struct {
 	pool    BacklinkPool
 	process string
@@ -408,8 +439,10 @@ type BacklinkIdentity struct {
 	// marksRegistered and fillRegistered are the mark loop's (RunBacklinkMarks) and the fill's
 	// (RunBacklinkFill) wakes at each registration of a definition the process did not hold, and
 	// released the mark loop's at each commit that let go of a claim its last pass may have
-	// skipped.
+	// skipped. fillReleased is the fill's passes' at each count's commit, which may have freed a
+	// slot: up to N of them wait on it at once.
 	marksRegistered, fillRegistered, released backlinkWake
+	fillReleased                              *backlinkBroadcast
 }
 
 // NewBacklinkIdentity is this build's identity in the process named process (docs.Service.ProcessID)
@@ -421,7 +454,8 @@ func NewBacklinkIdentity(pool BacklinkPool, process string, logger *slog.Logger)
 
 func newBacklinkIdentity(pool BacklinkPool, process string, logger *slog.Logger, build *backlinkBuild) *BacklinkIdentity {
 	return &BacklinkIdentity{pool: pool, process: process, log: logger, build: build, logged: map[string]string{},
-		marksRegistered: newBacklinkWake(), fillRegistered: newBacklinkWake(), released: newBacklinkWake()}
+		marksRegistered: newBacklinkWake(), fillRegistered: newBacklinkWake(), released: newBacklinkWake(),
+		fillReleased: newBacklinkBroadcast()}
 }
 
 func (i *BacklinkIdentity) logger() *slog.Logger {
@@ -518,16 +552,20 @@ func (i *BacklinkIdentity) unverifiable(differ []string, catalog backlinkCatalog
 
 // CountCommitted wakes the process's mark loop where its last pass skipped an issue another
 // worker's claim held (RunBacklinkMarks): a count has committed and let its issue's claim go, so
-// the loop passes again at once rather than at its next BacklinkFallbackTick. The process calls it
-// for each notice on BacklinkCountsChannel, which a count that stored a changed part set, in any
-// process, sends at its commit. It never blocks.
+// the loop passes again at once rather than at its next BacklinkFallbackTick. It also wakes every
+// pass of the process's fill that found no free slot, since the count may have held one
+// (RunBacklinkFill). The process calls it for each notice on BacklinkCountsChannel, which a count
+// that stored a changed part set, in any process, sends at its commit. It never blocks.
 func (i *BacklinkIdentity) CountCommitted() {
 	i.released.signal()
+	i.fillReleased.signal()
 }
 
-// worker is a worker of definition in this process.
+// worker is a worker of definition in this process, whose fill passes wait on the process's
+// fill wake.
 func (i *BacklinkIdentity) worker(definition BacklinkDefinition) *BacklinkWorker {
-	return &BacklinkWorker{Pool: i.pool, Definition: definition.ID, Process: i.process, Logger: i.log, build: definition.build}
+	return &BacklinkWorker{Pool: i.pool, Definition: definition.ID, Process: i.process, Logger: i.log, build: definition.build,
+		fillWake: i.fillReleased}
 }
 
 // RunBacklinkIdentity keeps identity current until ctx ends: at each signal of tick (a

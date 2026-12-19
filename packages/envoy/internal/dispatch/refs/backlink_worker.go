@@ -129,6 +129,11 @@ type BacklinkWorker struct {
 	// sets another, for a definition of another build over the same database.
 	build *backlinkBuild
 
+	// fillWake is the fill's wake of the worker's process (BacklinkIdentity.CountCommitted), which
+	// a fill pass that found no free slot waits for beside its back-off; nil, as in a worker no
+	// identity made, is no wake, and such a pass waits out its back-off.
+	fillWake *backlinkBroadcast
+
 	// at, set only by a test, is told of each point a pass reaches, with the pass's transaction
 	// where one is open there and the issue of a count; an error it answers stops the pass there as
 	// a crash would, its transaction rolled back.
@@ -150,8 +155,9 @@ const (
 	backlinkTakeAfterMarkRead  backlinkPoint = "take-after-mark-read"
 	backlinkTakeAfterExpansion backlinkPoint = "take-after-expansion"
 	backlinkTakeAfterCommit    backlinkPoint = "take-after-commit"
-	// backlinkCountBegun is after the claim row is made and before the count's transaction's
-	// first statement, which takes its snapshot.
+	// backlinkCountBegun is a mark loop's count pass's, after the claim row is made and before its
+	// transaction's first statement, the claim, which takes its snapshot. A fill pass, whose first
+	// statement is its slot, reaches backlinkFillAfterSlot instead.
 	backlinkCountBegun               backlinkPoint = "count-begun"
 	backlinkCountAfterClaim          backlinkPoint = "count-after-claim"
 	backlinkCountAfterPublicPart     backlinkPoint = "count-after-public-part"
@@ -432,13 +438,12 @@ func retireBacklinkDefinitions(ctx context.Context, tx pgx.Tx) ([]string, error)
 	return retired, nil
 }
 
-// count is one count pass of issue. It answers whether it counted the issue and acknowledged its
-// marks, a count that found the part set stored and so stored nothing included: false for an
-// issue another worker's claim holds or whose claim a later commit refused, and for an issue the
-// test hold keeps from being counted (HoldBacklinkIssues), each of which keeps its marks. It logs
-// `dispatch: backlink count stored` for a count that stored a changed part set, and `dispatch:
-// backlink count unchanged`, with the same fields and the generation still stored, for one that
-// did not.
+// count is one count pass of issue, the mark loop's: it makes the issue's claim row where none
+// exists, and runs the pass's transaction from its claim to its commit, which logs its line
+// (countAndLog). It answers whether it counted the issue and acknowledged its marks, a count
+// that found the part set stored and so stored nothing included: false for an issue another
+// worker's claim holds or whose claim a later commit refused, and for an issue the test hold
+// keeps from being counted (HoldBacklinkIssues), each of which keeps its marks.
 func (w *BacklinkWorker) count(ctx context.Context, issue string) (bool, error) {
 	if backlinkIssueHeld(issue) {
 		return false, nil
@@ -454,6 +459,14 @@ func (w *BacklinkWorker) count(ctx context.Context, issue string) (bool, error) 
 	if err := w.reach(ctx, backlinkCountBegun, tx, issue); err != nil {
 		return false, err
 	}
+	return w.countAndLog(ctx, tx, issue)
+}
+
+// countAndLog runs the count pass's transaction tx, a mark loop's or a fill pass's, from its claim
+// to its commit (countIn), and answers as count does. It logs `dispatch:
+// backlink count stored` for a count that stored a changed part set, and `dispatch: backlink count
+// unchanged`, with the same fields and the generation still stored, for one that did not.
+func (w *BacklinkWorker) countAndLog(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	counted, err := w.countIn(ctx, tx, issue)
 	switch {
 	case err != nil && backlinkRetry(err):
@@ -494,10 +507,11 @@ func (w *BacklinkWorker) makeClaim(ctx context.Context, issue string) error {
 	return nil
 }
 
-// claimBacklinkIssue claims issue in tx, the first statement of tx's REPEATABLE READ transaction:
-// the issue's claim row, skipped where another worker holds it, and updated, so a pass whose
-// snapshot this statement took before another pass's commit is refused here (40001). It answers
-// false for a claim another worker holds.
+// claimBacklinkIssue claims issue in tx, a REPEATABLE READ transaction whose snapshot its first
+// statement takes: this claim, in a pass of the mark loop or the sweep, or the slot
+// (backlinkFillSlotSQL), in a fill pass. The claim is the issue's claim row, skipped where another
+// worker holds it, and updated, so a pass whose snapshot was taken before another pass's commit is
+// refused here (40001). It answers false for a claim another worker holds.
 func claimBacklinkIssue(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	var claimed bool
 	switch err := tx.QueryRow(ctx, `
