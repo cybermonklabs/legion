@@ -8,6 +8,7 @@ usage: scripts/e2e/dispatch-identifier-refusals-recovery.sh
   --recovery-image <repository>@sha256:<platform manifest digest>
   --recovery-commit <40-hex>
   --image-evidence <signature and provenance record, JSON>
+  --selection-record <the record that selected the image, JSON>
   [--recovery-index-digest sha256:<64 hex> --index-manifest <signed index bytes>]
   --head-commit <40-hex> [--role recovery|rehearsal]
   --namespace <namespace> --node-selector <key=value>[,<key=value>...]
@@ -93,6 +94,7 @@ harness_main() {
   printf '%s\n' "$INPUT_MANIFEST" > /work/out/inputs.json
   printf '%s\n' "$IMAGE_EVIDENCE" > /work/out/image-evidence.json
   printf '%s\n' "$MEMBERSHIP_EVIDENCE" > /work/out/index-membership.json
+  printf '%s' "$SELECTION_RECORD" > /work/out/selection-record.json
   fetch_source() {
     local commit=$1 dest=$2
     mkdir -p "$dest"
@@ -130,7 +132,7 @@ harness_main() {
   export IDENTIFIER_REFUSALS_RECOVERY_URL=http://127.0.0.1:8790 IDENTIFIER_REFUSALS_RECOVERY_COORD_DIR=/coord
   export IDENTIFIER_REFUSALS_RECOVERY_COMMIT=$RECOVERY_COMMIT IDENTIFIER_REFUSALS_RECOVERY_ROLE=$RECOVERY_ROLE
   export IDENTIFIER_REFUSALS_RECOVERY_IMAGE=$RECOVERY_IMAGE IDENTIFIER_REFUSALS_RECOVERY_INDEX_DIGEST=$RECOVERY_INDEX_DIGEST
-  export IDENTIFIER_REFUSALS_RECOVERY_EVIDENCE_DIR=/work/out/go
+  export IDENTIFIER_REFUSALS_RECOVERY_EVIDENCE_DIR=/work/out/go IDENTIFIER_REFUSALS_RECOVERY_SELECTION_RECORD=/work/out/selection-record.json
   say "running recovery exercise and oracle controls"
   go -C /work/head/packages/envoy test -tags e2e ./cmd/dispatch/ \
     -run '^(TestIdentifierRefusalsRecoveryLive|TestIdentifierRecoveryOraclesRejectCorruption)$' -count=1 -v -timeout=60m 2>&1 |
@@ -151,7 +153,7 @@ harness_main() {
       report.negative_controls_passed === true && report.sidecar_starts === 1 &&
       report.healthz_commit === process.env.RECOVERY_COMMIT && report.role === process.env.RECOVERY_ROLE &&
       (report.rehearsal_notice ?? "") === process.env.NOTICE && report.records?.length === 79 &&
-      report.raw_bindings_complete === true;
+      report.raw_bindings_complete === true && report.selection_record_sha256 === process.env.SELECTION_RECORD_SHA256;
     if (!ok) throw new Error("the recovery report does not hold every passed assertion");
     const raw = await Bun.file(`${root}/recovery-raw-exchanges.json`).json();
     const keys = await Bun.file(`${root}/recovery-request-keys.json`).json();
@@ -188,7 +190,8 @@ harness_main() {
     const startup = JSON.parse(startupBytes.toString("utf8"));
     if (digest(startupBytes) !== report.startup_state_sha256 || report.startup_unchanged !== true ||
         !Array.isArray(startup.changes) || startup.changes.length !== 0 || startup.problems?.length !== 0 ||
-        startup.recovery_commit !== process.env.RECOVERY_COMMIT || !Array.isArray(report.recovery_only_tables)) {
+        startup.recovery_commit !== process.env.RECOVERY_COMMIT || !Array.isArray(report.recovery_only_tables) ||
+        startup.selection_record_sha256 !== process.env.SELECTION_RECORD_SHA256) {
       throw new Error("the startup state does not bind, or names a change");
     }
     for (const table of startup.compared_tables ?? []) {
@@ -206,6 +209,7 @@ harness_main() {
 }
 
 recovery_image='' recovery_commit='' recovery_index_digest='' image_evidence='' index_manifest=''
+selection_record='' selection_record_sha256=''
 head_commit='' role=recovery namespace='' kubeconfig='' worker_kubeconfig='' node_selector='' out=''
 harness_image='ghcr.io/cybermonklabs/legion/ci@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d'
 go_image='ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb'
@@ -226,6 +230,7 @@ while [ "$#" -gt 0 ]; do
     --recovery-commit) recovery_commit=$val ;;
     --recovery-index-digest) recovery_index_digest=$val ;;
     --image-evidence) image_evidence=$val ;;
+    --selection-record) selection_record=$val ;;
     --index-manifest) index_manifest=$val ;;
     --head-commit) head_commit=$val ;;
     --role) role=$val ;;
@@ -252,7 +257,7 @@ set -e
 set -o pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] || refuse "TMPDIR must name a scratch directory"
-for tool in kubectl jq python3 gcloud; do
+for tool in kubectl jq python3 gcloud git; do
   command -v "$tool" >/dev/null || refuse "$tool is required on PATH"
 done
 digest_re='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
@@ -269,6 +274,7 @@ elif [ -n "$index_manifest" ]; then
   refuse "--index-manifest needs --recovery-index-digest"
 fi
 [ -r "$image_evidence" ] || refuse "--image-evidence must name a readable record"
+[ -r "$selection_record" ] || refuse "--selection-record must name a readable record"
 [[ $namespace =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || refuse "--namespace must be a Kubernetes name"
 [ -n "$node_selector" ] || refuse "--node-selector is required"
 [[ $deadline =~ ^[1-9][0-9]*$ ]] && [ "$deadline" -le 43200 ] || refuse "--deadline must be 1..43200 seconds"
@@ -320,8 +326,8 @@ cleanup() {
     rm -rf "$work" "$work.tar.gz"
   fi
   run_verdict "$rc" \
-    "${notice:+$notice: }dispatch-identifier-refusals-recovery: PASS: every recovery assertion, the running image binding and both evidence uploads; evidence=$out_uri" \
-    "${notice:+$notice: }dispatch-identifier-refusals-recovery: FAIL: the recovery exercise, its image binding or its evidence did not pass; evidence=$out_uri"
+    "${notice:+$notice: }dispatch-identifier-refusals-recovery: PASS: every recovery assertion, the running image binding and both evidence uploads; selection_record_sha256=$selection_record_sha256; evidence=$out_uri" \
+    "${notice:+$notice: }dispatch-identifier-refusals-recovery: FAIL: the recovery exercise, its image binding or its evidence did not pass${selection_record_sha256:+; selection_record_sha256=$selection_record_sha256}; evidence=$out_uri"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -358,9 +364,65 @@ if index_digest:
     result.update(member_of_index=True, member=members[0])
 (p / 'index-membership.json').write_text(json.dumps(result, indent=2) + '\n')
 PY
+# A --depth fetch into a complete clone would make it shallow, so only a shallow clone fetches with one.
+have_commit() {
+  local flag=$1 commit=$2 depth=()
+  git -C "$repo_root" cat-file -e "$commit^{commit}" 2>/dev/null && return
+  [ "$(git -C "$repo_root" rev-parse --is-shallow-repository)" = true ] && depth=(--depth 1)
+  git -C "$repo_root" fetch --quiet --no-tags "${depth[@]}" origin "$commit" >&2 &&
+    git -C "$repo_root" cat-file -e "$commit^{commit}" 2>/dev/null ||
+    refuse "$flag $commit is not in the checkout and git fetch origin $commit did not bring it"
+}
+have_commit --recovery-commit "$recovery_commit"
+have_commit --head-commit "$head_commit"
+cp "$selection_record" "$work/selection-record.json"
+selection_record_sha256=$(python3 - "$work" "$recovery_image" "$recovery_commit" "$recovery_index_digest" "$repo_root" "$head_commit" <<'PY'
+import hashlib, json, pathlib, re, subprocess, sys
+
+work, image, commit, index_digest, repo, head = sys.argv[1:]
+raw = (pathlib.Path(work) / 'selection-record.json').read_bytes()
+def need(ok, why):
+    if not ok:
+        sys.exit(f'dispatch-identifier-refusals-recovery: --selection-record {why}')
+try:
+    record = json.loads(raw.decode('utf-8'))
+except ValueError as err:
+    need(False, f'is not UTF-8 JSON: {err}')
+need(isinstance(record, dict), 'is not a JSON object')
+selected = record.get('selected')
+need(isinstance(selected, dict), 'holds no selected object')
+need(isinstance(selected.get('tag'), str) and selected['tag'] != '', 'names no selected.tag')
+for key, want in (('tag_commit', commit), ('amd64_platform_digest', image.rsplit('@', 1)[1]), ('index_digest', index_digest)):
+    need(selected.get(key) == want, f'names selected.{key}={selected.get(key)!r}, the run names {want!r}')
+expectation = record.get('startup_expectation')
+need(isinstance(expectation, dict), 'holds no startup_expectation object')
+for key, form in (('migrations', r'[0-9]+_[a-z0-9_]+\.up\.sql'), ('recovery_only', r'[a-z_][a-z0-9_]*')):
+    names = expectation.get(key)
+    need(isinstance(names, list) and all(isinstance(name, str) and re.fullmatch(form, name) for name in names),
+         f'startup_expectation.{key} is not a list of names of the form {form}')
+    need(len(set(names)) == len(names), f'startup_expectation.{key} names an entry twice')
+migrations_dir = 'packages/envoy/internal/dispatch/store/migrations/'
+def git(*args):
+    return subprocess.run(['git', '-C', repo, *args], check=True, capture_output=True, text=True).stdout
+def up_files(rev):
+    return {path.rsplit('/', 1)[1] for path in git('ls-tree', '--name-only', rev, migrations_dir).splitlines() if path.endswith('.up.sql')}
+derived = sorted(up_files(commit) - up_files(head))
+need(sorted(expectation['migrations']) == derived,
+     f'startup_expectation.migrations is {sorted(expectation["migrations"])}, but the migrations of {commit} that {head} lacks are {derived}')
+need(derived or not expectation['recovery_only'],
+     f'startup_expectation.recovery_only is {expectation["recovery_only"]}, but {commit} has no migration that {head} lacks')
+sources = [git('show', f'{commit}:{migrations_dir}{name}') for name in derived]
+for table in expectation['recovery_only']:
+    creates = re.compile(rf'\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?{re.escape(table)}(?![a-z0-9_])', re.I)
+    need(any(creates.search(source) for source in sources),
+         f'startup_expectation.recovery_only names {table}, which no migration of {derived} creates')
+(pathlib.Path(work) / 'derived-migrations.json').write_text(json.dumps(derived) + '\n')
+print(hashlib.sha256(raw).hexdigest())
+PY
+)
 
 export RECOVERY_IMAGE=$recovery_image RECOVERY_COMMIT=$recovery_commit RECOVERY_INDEX_DIGEST=$recovery_index_digest
-export RECOVERY_ROLE=$role HEAD_COMMIT=$head_commit WARNING_COMMIT=$warning_commit NOTICE=$notice
+export RECOVERY_ROLE=$role HEAD_COMMIT=$head_commit WARNING_COMMIT=$warning_commit NOTICE=$notice SELECTION_RECORD_SHA256=$selection_record_sha256
 export RUN_ID=$run_id OUT_URI=$out_uri JOB_NAMESPACE=$namespace NODE_SELECTOR=$node_selector DEADLINE=$deadline
 export HARNESS_IMAGE=$harness_image GO_IMAGE=$go_image POSTGRES_IMAGE=$postgres_image POSTGRES_COMMAND=$postgres_command
 IMAGE_EVIDENCE=$(cat "$work/image-evidence.json")
@@ -457,12 +519,15 @@ stop_server
 idle
 '''
 inputs = {k.lower(): e[k] for k in ('RECOVERY_ROLE', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST',
-                                    'HEAD_COMMIT', 'WARNING_COMMIT', 'RUN_ID', 'OUT_URI', 'NOTICE',
+                                    'SELECTION_RECORD_SHA256', 'HEAD_COMMIT', 'WARNING_COMMIT', 'RUN_ID', 'OUT_URI', 'NOTICE',
                                     'HARNESS_IMAGE', 'GO_IMAGE', 'POSTGRES_IMAGE', 'POSTGRES_COMMAND')}
+inputs['derived_migrations'] = json.loads((p / 'derived-migrations.json').read_text())
 (p / 'inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
 env = {k: e[k] for k in ('RECOVERY_ROLE', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST', 'HEAD_COMMIT',
-                         'WARNING_COMMIT', 'OUT_URI', 'NOTICE', 'IMAGE_EVIDENCE', 'MEMBERSHIP_EVIDENCE')}
-env.update({'INPUT_MANIFEST': json.dumps(inputs), 'PATH': '/toolchain/go/bin:/usr/local/bin:/usr/bin:/bin',
+                         'WARNING_COMMIT', 'OUT_URI', 'NOTICE', 'IMAGE_EVIDENCE', 'MEMBERSHIP_EVIDENCE', 'SELECTION_RECORD_SHA256')}
+# The record's exact bytes, so that the test's digest of the file it reads is the one recorded here.
+env.update({'SELECTION_RECORD': (p / 'selection-record.json').read_bytes().decode('utf-8'),
+            'INPUT_MANIFEST': json.dumps(inputs), 'PATH': '/toolchain/go/bin:/usr/local/bin:/usr/bin:/bin',
             'HOME': '/work/home', 'TMPDIR': '/work/tmp', 'GOCACHE': '/work/gocache', 'GOMODCACHE': '/work/gomod',
             'CGO_ENABLED': '0'})
 pod = {

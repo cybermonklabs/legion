@@ -44,6 +44,7 @@ const (
 	idRefRecoveryEvidenceDirEnv = "IDENTIFIER_REFUSALS_RECOVERY_EVIDENCE_DIR"
 	idRefRecoverySigningKeyEnv  = "IDENTIFIER_REFUSALS_RECOVERY_SIGNING_KEY"
 	idRefRecoveryAgentTokenEnv  = "IDENTIFIER_REFUSALS_RECOVERY_AGENT_TOKEN"
+	idRefRecoverySelectionEnv   = "IDENTIFIER_REFUSALS_RECOVERY_SELECTION_RECORD"
 
 	idRefRecoveryRoleRecovery  = "recovery"
 	idRefRecoveryRoleRehearsal = "rehearsal"
@@ -74,6 +75,9 @@ type recoveryInputs struct {
 	WarningSHA  string
 	HeadBin     string
 	HeadSHA     string
+
+	SelectionSHA256 string
+	Expectation     recoveryStartupExpectation
 }
 
 type recoveryStoredKey struct {
@@ -178,6 +182,7 @@ type recoveryEvidenceReport struct {
 	RecoveryImage           string                  `json:"recovery_image"`
 	RecoveryIndexDigest     string                  `json:"recovery_index_digest,omitempty"`
 	RecoveryCommit          string                  `json:"recovery_commit"`
+	SelectionSHA256         string                  `json:"selection_record_sha256"`
 	WarningCommit           string                  `json:"warning_commit"`
 	HeadCommit              string                  `json:"head_commit"`
 	VersionsExitCode        int                     `json:"versions_exit_code"`
@@ -842,6 +847,7 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 		const (
 			hCommit     = "00000000000000000000000000000000000c0a01"
 			otherCommit = "00000000000000000000000000000000000c0a02"
+			rCommit     = "00000000000000000000000000000000000c0a03"
 			killed      = "0195d1a0-3242-7000-8000-0000000000a1"
 			live        = "0195d1a0-3242-7000-8000-0000000000a2"
 			own         = "0195d1a0-3242-7000-8000-0000000000a3"
@@ -949,8 +955,48 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 			}
 			return snap
 		}
-		for commit, expectation := range recoveryStartupExpectations {
-			t.Run(commit[:10], func(t *testing.T) {
+		record := func(t *testing.T, commit string, expectation any) []byte {
+			t.Helper()
+			selection := map[string]any{"selected": map[string]any{"tag": "legion-envoy-v0.0.1", "tag_commit": commit,
+				"index_digest": "sha256:" + strings.Repeat("1", 64), "amd64_platform_digest": "sha256:" + strings.Repeat("2", 64)}}
+			if expectation != nil {
+				selection["startup_expectation"] = expectation
+			}
+			return []byte(row(t, selection))
+		}
+		t.Run("selection-record", func(t *testing.T) {
+			want := recoveryStartupExpectation{Migrations: []string{"20261220000000_control.up.sql"}, RecoveryOnly: []string{"control_recovery_only"}}
+			got, err := recoveryParseSelectionRecord(record(t, rCommit, want), rCommit)
+			if err != nil || !slices.Equal(got.Migrations, want.Migrations) || !slices.Equal(got.RecoveryOnly, want.RecoveryOnly) {
+				t.Fatalf("the record of the run's commit was read as %+v, %v; want %+v", got, err, want)
+			}
+			for name, refused := range map[string]struct {
+				raw   []byte
+				named string
+			}{
+				"of-another-commit":     {record(t, otherCommit, want), `selects commit "` + otherCommit + `"`},
+				"without-expectation":   {record(t, rCommit, nil), "holds no startup_expectation"},
+				"without-migrations":    {record(t, rCommit, map[string]any{"recovery_only": []string{}}), "holds no migrations list"},
+				"without-recovery-only": {record(t, rCommit, map[string]any{"migrations": []string{}}), "holds no recovery_only list"},
+				"not-json":              {[]byte("{"), "read the selection record"},
+			} {
+				if _, err := recoveryParseSelectionRecord(refused.raw, rCommit); err == nil || !strings.Contains(err.Error(), refused.named) {
+					t.Errorf("a record %s was not refused naming %q: %v", name, refused.named, err)
+				}
+			}
+		})
+		for name, selected := range map[string]recoveryStartupExpectation{
+			"applies-none": {Migrations: []string{}, RecoveryOnly: []string{}},
+			"applies-two-and-creates-a-table": {
+				Migrations:   []string{"20261220000000_control_first.up.sql", "20261220000001_control_second.up.sql"},
+				RecoveryOnly: []string{"control_recovery_only"},
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				expectation, err := recoveryParseSelectionRecord(record(t, rCommit, selected), rCommit)
+				if err != nil {
+					t.Fatal(err)
+				}
 				// startup is base as a startup that does all its allowances permit leaves it: its
 				// migrations recorded, the killed process's registry rows pruned and its own added, the
 				// keyword fill's hold taken, a pass of a lease the exercise does not hold (the reference
@@ -970,7 +1016,7 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					}
 					in["server_processes"].rows = []string{
 						in["server_processes"].rows[1],
-						row(t, map[string]any{"instance": own, "commit": commit, "heartbeat_at": at(0)}),
+						row(t, map[string]any{"instance": own, "commit": rCommit, "heartbeat_at": at(0)}),
 					}
 					in["server_process_keyword_spec_vectors"].rows = []string{
 						in["server_process_keyword_spec_vectors"].rows[1],
@@ -987,12 +1033,12 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					in["text_tree_builds"].rows = []string{
 						row(t, map[string]any{"build_commit": "00000000000000000000000000000000000c0a00", "version": nil, "last_started": at(-time.Hour)}),
 						with(t, in["text_tree_builds"].rows[0], "last_started", at(0)),
-						row(t, map[string]any{"build_commit": commit, "version": 10, "last_started": at(0)}),
+						row(t, map[string]any{"build_commit": rCommit, "version": 10, "last_started": at(0)}),
 					}
-					in["dashboard_builds"].rows = append(in["dashboard_builds"].rows, row(t, map[string]any{"build": "r-build", "commit": commit}))
+					in["dashboard_builds"].rows = append(in["dashboard_builds"].rows, row(t, map[string]any{"build": "r-build", "commit": rCommit}))
 					in["dashboard_build_assets"].rows = append(in["dashboard_build_assets"].rows, row(t, map[string]any{"build": "r-build", "path": "/b.js"}))
 					in["dashboard_assets"].rows = append(in["dashboard_assets"].rows, row(t, map[string]any{"path": "/b.js", "size": 2}))
-					in["server_build_announcements"].rows = append(in["server_build_announcements"].rows, row(t, map[string]any{"seq": 2, "commit": commit, "published_at": nil}))
+					in["server_build_announcements"].rows = append(in["server_build_announcements"].rows, row(t, map[string]any{"seq": 2, "commit": rCommit, "published_at": nil}))
 					for i, line := range in["issue_facts_cursor"].rows {
 						in["issue_facts_cursor"].rows[i] = with(t, line, "updated_at", at(-30*time.Second))
 					}
@@ -1011,7 +1057,7 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					t.Helper()
 					old := snapshot(t, before)
 					old.Now = now.Add(-time.Minute)
-					return recoveryStartupChanges(newRecoveryStartupContext(commit, expectation, old, snapshot(t, after)))
+					return recoveryStartupChanges(newRecoveryStartupContext(rCommit, expectation, old, snapshot(t, after)))
 				}
 				if changes := changesOf(t, recoveryStartupExpectation{}, base(t), base(t)); len(changes) != 0 {
 					t.Fatalf("two equal snapshots differ: %v", changes)
@@ -1087,7 +1133,7 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					control{name: "row-of-another-commit", table: "server_processes",
 						after: add("server_processes", map[string]any{"instance": "0195d1a0-3242-7000-8000-0000000000a4", "commit": otherCommit, "heartbeat_at": at(0)})},
 					control{name: "second-row-of-its-commit", table: "server_processes",
-						after: add("server_processes", map[string]any{"instance": "0195d1a0-3242-7000-8000-0000000000a5", "commit": commit, "heartbeat_at": at(0)})},
+						after: add("server_processes", map[string]any{"instance": "0195d1a0-3242-7000-8000-0000000000a5", "commit": rCommit, "heartbeat_at": at(0)})},
 					control{name: "row-of-a-live-instance-deleted", table: "server_process_keyword_spec_vectors", after: func(t *testing.T, in startupInputs) {
 						in["server_process_keyword_spec_vectors"].rows = in["server_process_keyword_spec_vectors"].rows[1:]
 					}},
@@ -1174,17 +1220,21 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 				recorded := []recoveryMigration{{Version: 1, Name: "0001_control.up.sql"}}
 				applied := recoveryStartupMigrations(snapshot(t, startup(t)))[1:]
 				unreviewed := []recoveryMigration{{Version: 20991231235959, Name: "20991231235959_unreviewed.up.sql"}}
-				variants := map[string][]recoveryMigration{
-					"one-more":            slices.Concat(recorded, applied, unreviewed),
-					"an-earlier-one-gone": applied,
+				type variant struct {
+					after []recoveryMigration
+					named string
+				}
+				variants := map[string]variant{
+					"one-more":            {slices.Concat(recorded, applied, unreviewed), "applied " + unreviewed[0].Name + ", which the expectation does not name"},
+					"an-earlier-one-gone": {applied, "version 1 (0001_control.up.sql) is recorded no longer"},
 				}
 				if len(applied) > 0 {
-					variants["one-fewer"] = slices.Concat(recorded, applied[1:])
-					variants["another"] = slices.Concat(recorded, applied[1:], unreviewed)
+					variants["one-fewer"] = variant{slices.Concat(recorded, applied[1:]), "did not apply " + applied[0].Name}
+					variants["another"] = variant{slices.Concat(recorded, applied[1:], unreviewed), "did not apply " + applied[0].Name}
 				}
-				for name, after := range variants {
-					if _, err := recoveryStartupMigrationsAdded(recorded, after, expectation.Migrations); err == nil {
-						t.Errorf("schema_migrations with %s migration was accepted", name)
+				for name, v := range variants {
+					if _, err := recoveryStartupMigrationsAdded(recorded, v.after, expectation.Migrations); err == nil || !strings.Contains(err.Error(), v.named) {
+						t.Errorf("schema_migrations with %s migration was not refused naming %q: %v", name, v.named, err)
 					}
 				}
 			})
@@ -2674,6 +2724,15 @@ func loadRecoveryInputs(t *testing.T) recoveryInputs {
 		HeadBin:     requireExecutableFile(t, idRefDispatchBinEnv, strings.TrimSpace(os.Getenv(idRefDispatchBinEnv))),
 		HeadSHA:     requireCommit(idRefDispatchCommitEnv),
 	}
+	recordPath := requireNonEmpty(idRefRecoverySelectionEnv)
+	record, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatalf("%s: %v", idRefRecoverySelectionEnv, err)
+	}
+	if in.Expectation, err = recoveryParseSelectionRecord(record, in.Commit); err != nil {
+		t.Fatalf("%s=%s: %v", idRefRecoverySelectionEnv, recordPath, err)
+	}
+	in.SelectionSHA256 = recoverySHA256Bytes(record)
 	if in.EvidenceDir == "" {
 		in.EvidenceDir = t.TempDir()
 	}
@@ -3622,12 +3681,35 @@ type recoveryStartupExpectation struct {
 	RecoveryOnly []string `json:"recovery_only"`
 }
 
-// recoveryStartupExpectations is the reviewed expectation of each image the exercise may run, by
-// its commit; a run of any other commit fails its startup check.
-var recoveryStartupExpectations = map[string]recoveryStartupExpectation{
-	// H's migrations are R's, file for file: R (legion-envoy-v40.30.0) is main b53a7a8d itself,
-	// which H merges. So R's startup applies none and creates no table.
-	"b53a7a8dc62853ee41df9f9dcbaef6381964a919": {Migrations: []string{}, RecoveryOnly: []string{}},
+// recoverySelectionRecord is what the exercise reads of the record that selected the image
+// (selection-record.json): the commit it selected and that image's startup expectation, which the
+// record carries so that a run of another image needs no change to the exercise.
+type recoverySelectionRecord struct {
+	Selected struct {
+		TagCommit string `json:"tag_commit"`
+	} `json:"selected"`
+	StartupExpectation *recoveryStartupExpectation `json:"startup_expectation"`
+}
+
+// recoveryParseSelectionRecord answers the startup expectation of the selection record raw, and
+// refuses a record that selects another commit than commit or whose expectation lacks a list.
+func recoveryParseSelectionRecord(raw []byte, commit string) (recoveryStartupExpectation, error) {
+	var record recoverySelectionRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return recoveryStartupExpectation{}, fmt.Errorf("read the selection record: %w", err)
+	}
+	expectation := record.StartupExpectation
+	switch {
+	case record.Selected.TagCommit != commit:
+		return recoveryStartupExpectation{}, fmt.Errorf("the selection record selects commit %q, not the recovery commit %s", record.Selected.TagCommit, commit)
+	case expectation == nil:
+		return recoveryStartupExpectation{}, errors.New("the selection record holds no startup_expectation")
+	case expectation.Migrations == nil:
+		return recoveryStartupExpectation{}, errors.New("the selection record's startup_expectation holds no migrations list")
+	case expectation.RecoveryOnly == nil:
+		return recoveryStartupExpectation{}, errors.New("the selection record's startup_expectation holds no recovery_only list")
+	}
+	return *expectation, nil
 }
 
 // recoveryStartupRow is one row of a startup snapshot: its key (identifierSnapshotRowKey) and its
@@ -4328,21 +4410,17 @@ func recoveryStartupMigrationsAdded(before, after []recoveryMigration, expected 
 	return added, nil
 }
 
-// recoveryJudgeStartup holds the image's startup to its commit's expectation
-// (recoveryStartupExpectations) and to recoveryStartupAllowances: across it, every table of schema
+// recoveryJudgeStartup holds the image's startup to the expectation of its selection record
+// (recoveryInputs.Expectation) and to recoveryStartupAllowances: across it, every table of schema
 // public keeps its schema and keeps its rows but what those permit (recoveryStartupChanges), and
 // schema_migrations gains exactly the expected versions. It retains both snapshots, the changes,
 // the migrations and the tables only the image's schema holds in recovery-startup-state.json, binds
 // that file in report, and fails the run naming each problem.
 func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvidenceReport, before, after recoveryStartupSnapshot) {
 	t.Helper()
-	expectation, reviewed := recoveryStartupExpectations[in.Commit]
-	var problems []string
-	if !reviewed {
-		problems = append(problems, "no reviewed startup expectation names recovery commit "+in.Commit)
-	}
+	expectation := in.Expectation
 	changes := recoveryStartupChanges(newRecoveryStartupContext(in.Commit, expectation, before, after))
-	problems = append(problems, changes...)
+	problems := slices.Clone(changes)
 	added, err := recoveryStartupMigrationsAdded(recoveryStartupMigrations(before), recoveryStartupMigrations(after), expectation.Migrations)
 	if err != nil {
 		problems = append(problems, "schema_migrations: "+err.Error())
@@ -4367,7 +4445,7 @@ func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvide
 	encoded, err := json.MarshalIndent(map[string]any{
 		"role": in.Role, "target_label": in.targetLabel(), "rehearsal_notice": in.Banner, "recovery_commit": in.Commit,
 		"compared_tables": compared, "recovery_only_tables": recoveryOnly, "created_partitions": partitions,
-		"expectation": expectation, "before": before, "after": after,
+		"expectation": expectation, "selection_record_sha256": in.SelectionSHA256, "before": before, "after": after,
 		"changes": changes, "added_migrations": added, "problems": append([]string{}, problems...),
 	}, "", "  ")
 	if err != nil {
@@ -4580,6 +4658,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		RecoveryImage:       in.Image,
 		RecoveryIndexDigest: in.IndexDigest,
 		RecoveryCommit:      in.Commit,
+		SelectionSHA256:     in.SelectionSHA256,
 		WarningCommit:       in.WarningSHA,
 		HeadCommit:          in.HeadSHA,
 		StorageDigests:      map[string]string{},
