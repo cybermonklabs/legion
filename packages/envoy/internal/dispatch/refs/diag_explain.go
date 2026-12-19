@@ -56,6 +56,9 @@ func DiagExplain(ctx context.Context, tx pgx.Tx, who model.Actor, query Referenc
 		{"check-outer", outer, dropMode(outerArgs)},
 		{"check-inner", check, dropMode(checkArgs)},
 		{"count", count, dropMode(countArgs)},
+		{"count-block", strings.Replace(count, "where true", "where true and other_kind = 'block'", 1), dropMode(countArgs)},
+		{"count-comment-block", strings.Replace(count, "where true", "where true and other_kind = 'comment_block'", 1), dropMode(countArgs)},
+		{"count-rest", strings.Replace(count, "where true", "where true and other_kind not in ('block', 'comment_block')", 1), dropMode(countArgs)},
 	}
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 		for _, statement := range statements {
@@ -65,6 +68,12 @@ func DiagExplain(ctx context.Context, tx pgx.Tx, who model.Actor, query Referenc
 				continue
 			}
 			fmt.Fprintf(&out, "== %s %s\n%s\n", statement.name, mode, plan)
+			quiet, err := diagExplainQuiet(ctx, tx, statement.sql, statement.args, mode)
+			if err != nil {
+				fmt.Fprintf(&out, "== %s %s timing off: %v\n", statement.name, mode, err)
+				continue
+			}
+			fmt.Fprintf(&out, "== %s %s timing off\n%s\n", statement.name, mode, quiet)
 		}
 	}
 	return out.String(), nil
@@ -79,7 +88,15 @@ func dropMode(args []any) []any {
 	return args
 }
 
+func diagExplainQuiet(ctx context.Context, tx pgx.Tx, statement string, args []any, mode string) (string, error) {
+	return diagExplainWith(ctx, tx, statement, args, mode, "analyze, timing off, summary")
+}
+
 func diagExplainOne(ctx context.Context, tx pgx.Tx, statement string, args []any, mode string) (string, error) {
+	return diagExplainWith(ctx, tx, statement, args, mode, "analyze, buffers, summary")
+}
+
+func diagExplainWith(ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options string) (string, error) {
 	sp, err := tx.Begin(ctx)
 	if err != nil {
 		return "", err
@@ -117,7 +134,7 @@ func diagExplainOne(ctx context.Context, tx pgx.Tx, statement string, args []any
 	// Run it twice and keep the second, so the first warms the buffers and the plan cache.
 	var lines []string
 	for range 2 {
-		rows, err := sp.Query(ctx, "explain (analyze, buffers, summary, format text) "+execute)
+		rows, err := sp.Query(ctx, "explain ("+options+", format text) "+execute)
 		if err != nil {
 			return "", err
 		}
